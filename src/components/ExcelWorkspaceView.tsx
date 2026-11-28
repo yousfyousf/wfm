@@ -13,6 +13,7 @@ import {
   Download,
   FileSpreadsheet,
   Italic,
+  Layers,
   ListFilter,
   Pencil,
   Plus,
@@ -30,6 +31,7 @@ import {
   ARABIC_MONTH_NAMES,
   ARABIC_WEEKDAYS_SHORT,
   buildCalendarMonthGrid,
+  extractMonthYear,
   formatArabicMonthLabel,
   getTodayDDMMYYYY,
   parseDateDDMMYYYY,
@@ -43,6 +45,7 @@ import {
   cellKey,
   cellRefToCoords,
   colIndexToLetter,
+  consolidateAllSheetsIntoMaster,
   coordsToCellRef,
   createBlankExcelSheet,
   createReportsLinkedSheet,
@@ -176,6 +179,10 @@ export const ExcelWorkspaceView: React.FC<ExcelWorkspaceViewProps> = ({
   } | null>(null);
 
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+
+  const [addDatedModalOpen, setAddDatedModalOpen] = useState<boolean>(false);
+  const [newDatedSheetName, setNewDatedSheetName] = useState<string>('');
+  const [autoConsolidateAfterAdd, setAutoConsolidateAfterAdd] = useState<boolean>(true);
 
   const gridContainerRef = useRef<HTMLDivElement>(null);
   const cellEditorRef = useRef<HTMLInputElement>(null);
@@ -685,6 +692,93 @@ export const ExcelWorkspaceView: React.FC<ExcelWorkspaceViewProps> = ({
     });
   };
 
+  const handleConsolidateAllToFront = () => {
+    const { masterSheet, allRecords, allSheetsWithMaster, newCustomColumns } =
+      consolidateAllSheetsIntoMaster(
+        sheets,
+        reports,
+        customColumns,
+        knownLocations,
+        'جميع البلاغات (شامل)'
+      );
+
+    onChangeSheets(() => allSheetsWithMaster, masterSheet.id);
+    setSelection({ start: { row: 1, col: 1 }, end: { row: 1, col: 1 } });
+
+    if (onSyncMultipleSheetsToTable) {
+      onSyncMultipleSheetsToTable({
+        validRecords: allRecords,
+        newCustomColumns,
+        rowIdsBySheetId: { [masterSheet.id]: masterSheet.rowReportIds },
+      });
+    }
+
+    setSyncNotice({
+      type: 'success',
+      title: `تم تجميع كل البلاغات (${allRecords.length} بلاغ) من جميع الصفحات في الصفحة الأولى الشاملة وتحديث التقارير بنجاح.`,
+    });
+  };
+
+  const handleCreateDatedSheet = () => {
+    const rawName = newDatedSheetName.trim();
+    if (!rawName) return;
+
+    const detectedMonth =
+      parseMonthYearFromSheetName(rawName) ||
+      extractMonthYear(rawName) ||
+      undefined;
+
+    const sheetId = `sheet-date-${Date.now()}`;
+    const matchingReports = detectedMonth
+      ? reports.filter((r) => r.monthYear === detectedMonth)
+      : [];
+
+    const newSheet = createReportsLinkedSheet(
+      matchingReports,
+      customColumns,
+      knownLocations,
+      rawName,
+      sheetId,
+      detectedMonth
+    );
+
+    const nextSheets = [...sheets, newSheet];
+
+    if (autoConsolidateAfterAdd) {
+      const { masterSheet, allRecords, allSheetsWithMaster, newCustomColumns } =
+        consolidateAllSheetsIntoMaster(
+          nextSheets,
+          reports,
+          customColumns,
+          knownLocations,
+          'جميع البلاغات (شامل)'
+        );
+
+      onChangeSheets(() => allSheetsWithMaster, newSheet.id);
+      if (onSyncMultipleSheetsToTable) {
+        onSyncMultipleSheetsToTable({
+          validRecords: allRecords,
+          newCustomColumns,
+          rowIdsBySheetId: { [masterSheet.id]: masterSheet.rowReportIds },
+          targetMonthToSelect: detectedMonth,
+        });
+      }
+      setSyncNotice({
+        type: 'success',
+        title: `تم إنشاء صفحة "${rawName}" وتجميع كل البلاغات تلقائياً في الصفحة الأولى الشاملة وترحيلها للتقارير.`,
+      });
+    } else {
+      onChangeSheets(() => nextSheets, newSheet.id);
+      setSyncNotice({
+        type: 'success',
+        title: `تم إنشاء صفحة "${rawName}" بنجاح.`,
+      });
+    }
+
+    setAddDatedModalOpen(false);
+    setNewDatedSheetName('');
+  };
+
   const syncMultipleSheets = (
     targetSheets: SpreadsheetSheet[],
     sourceLabel?: string
@@ -998,6 +1092,17 @@ export const ExcelWorkspaceView: React.FC<ExcelWorkspaceViewProps> = ({
             >
               <Calendar className="w-3.5 h-3.5" aria-hidden="true" />
               كل شهر في صفحة
+            </button>
+
+            <button
+              type="button"
+              data-testid="consolidate-sheets-btn"
+              onClick={handleConsolidateAllToFront}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-600 dark:border-sky-500 bg-sky-50 dark:bg-sky-950/50 px-3 py-1.5 text-xs font-semibold text-sky-800 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 transition-colors"
+              title="تجميع كل البلاغات من كل الصفحات في صفحة رئيسية شاملة في البداية وعرضها في التقارير"
+            >
+              <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+              تجميع الكل في الصفحة الأولى
             </button>
 
             <button
@@ -2013,6 +2118,19 @@ export const ExcelWorkspaceView: React.FC<ExcelWorkspaceViewProps> = ({
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
             صفحة من جدول البلاغات
           </button>
+          <button
+            type="button"
+            data-testid="add-dated-sheet-btn"
+            onClick={() => {
+              setNewDatedSheetName(getTodayDDMMYYYY());
+              setAddDatedModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-dashed border-emerald-600/60 dark:border-emerald-500/60 bg-emerald-50/50 dark:bg-emerald-950/30 px-2.5 py-1 text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-slate-800 transition-colors"
+            title="إنشاء ورقة جديدة باسم تاريخ أو شهر وتجميعها تلقائياً في الصفحة الأولى والتقارير"
+          >
+            <Calendar className="w-3.5 h-3.5" aria-hidden="true" />
+            + صفحة جديدة بتاريخ/شهر
+          </button>
         </div>
 
         {/* Excel-style selection statistics */}
@@ -2058,6 +2176,142 @@ export const ExcelWorkspaceView: React.FC<ExcelWorkspaceViewProps> = ({
             </div>
             <div className="flex items-center justify-center overflow-hidden rounded-lg bg-slate-950 p-2">
               <img src={previewImageUrl} alt="معاينة مكبرة" className="max-h-[75vh] max-w-full object-contain" />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {addDatedModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4"
+          onClick={() => setAddDatedModalOpen(false)}
+        >
+          <div
+            className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2 text-slate-900 dark:text-white font-bold text-base">
+                <Calendar className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                <span>إنشاء ورقة جديدة بتاريخ أو شهر</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAddDatedModalOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                title="إغلاق"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              أدخل تاريخ اليوم أو الشهر (مثل <span className="font-mono bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded text-emerald-700 dark:text-emerald-300">2026-11</span> أو <span className="font-mono bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded text-emerald-700 dark:text-emerald-300">28-11-2026</span>)، وسيتم إنشاء ورقة خاصة به وتجميع كافة البيانات تلقائياً في الصفحة الأولى الشاملة وترحيلها لتقارير البرنامج.
+            </p>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                خيارات سريعة للاسم:
+              </label>
+              <div className="flex flex-wrap gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setNewDatedSheetName(getTodayDDMMYYYY())}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
+                >
+                  اليوم ({getTodayDDMMYYYY()})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const now = new Date();
+                    const mm = String(now.getMonth() + 1).padStart(2, '0');
+                    setNewDatedSheetName(`${now.getFullYear()}-${mm}`);
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
+                >
+                  الشهر الحالي ({new Date().toISOString().slice(0, 7)})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewDatedSheetName('2026-11')}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
+                >
+                  2026-11
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewDatedSheetName('2026-12')}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
+                >
+                  2026-12
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="new-dated-sheet-input"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+              >
+                اسم الورقة الجديدة:
+              </label>
+              <input
+                id="new-dated-sheet-input"
+                data-testid="dated-sheet-name-input"
+                type="text"
+                value={newDatedSheetName}
+                onChange={(e) => setNewDatedSheetName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleCreateDatedSheet();
+                  }
+                }}
+                placeholder="مثال: 2026-11 أو 28-11-2026 أو بلاغات شهر 11"
+                className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                autoFocus
+              />
+            </div>
+
+            <label className="flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 rounded-xl border border-emerald-200 dark:border-emerald-800/50 cursor-pointer">
+              <input
+                type="checkbox"
+                data-testid="auto-consolidate-checkbox"
+                checked={autoConsolidateAfterAdd}
+                onChange={(e) => setAutoConsolidateAfterAdd(e.target.checked)}
+                className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500"
+              />
+              <div className="space-y-0.5">
+                <span className="font-bold text-emerald-900 dark:text-emerald-300">
+                  تجميع كل الصفحات تلقائياً في الصفحة الأولى (الشاملة)
+                </span>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-normal">
+                  يجمع كل البلاغات من كل الشيتات في صفحة أولى مجمعة ويرحلها للتقارير واللوحة البيانية فوراً.
+                </p>
+              </div>
+            </label>
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setAddDatedModalOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-create-dated-sheet-btn"
+                onClick={handleCreateDatedSheet}
+                disabled={!newDatedSheetName.trim()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed shadow-sm transition-colors"
+              >
+                <Plus className="w-4 h-4" />
+                إنشاء وتجميع البيانات
+              </button>
             </div>
           </div>
         </div>

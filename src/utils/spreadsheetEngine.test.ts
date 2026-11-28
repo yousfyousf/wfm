@@ -6,6 +6,7 @@ import {
   cellKey,
   cellRefToCoords,
   colIndexToLetter,
+  consolidateAllSheetsIntoMaster,
   coordsToCellRef,
   createBlankExcelSheet,
   createReportsLinkedSheet,
@@ -211,4 +212,38 @@ test('parses monthly sheet names, builds one linked sheet per month, and syncs m
   assert.equal(novSync.validRecordsToUpsert[0].operationDate, '05-11-2026');
   assert.equal(novSync.validRecordsToUpsert[0].location, 'الشملي');
   assert.equal(novSync.validRecordsToUpsert[0].whatsappReceivedTime, '11:05');
+});
+
+test('consolidateAllSheetsIntoMaster aggregates all forward sheets into a single front master sheet', () => {
+  const sheet1 = createReportsLinkedSheet(
+    [INITIAL_SEED_REPORTS[0]],
+    [],
+    DEFAULT_LOCATIONS,
+    '2026-10',
+    's-10',
+    '10-2026'
+  );
+  const sheet2 = createReportsLinkedSheet(
+    [INITIAL_SEED_REPORTS[1]],
+    [],
+    DEFAULT_LOCATIONS,
+    '2026-11',
+    's-11',
+    '11-2026'
+  );
+
+  const res = consolidateAllSheetsIntoMaster(
+    [sheet1, sheet2],
+    INITIAL_SEED_REPORTS,
+    [],
+    DEFAULT_LOCATIONS,
+    'جميع البلاغات (شامل)'
+  );
+
+  assert.equal(res.allSheetsWithMaster.length, 3);
+  assert.equal(res.allSheetsWithMaster[0].name, 'جميع البلاغات (شامل)');
+  assert.equal(res.allSheetsWithMaster[0].isMasterConsolidation, true);
+  assert.equal(res.masterSheet.id, res.allSheetsWithMaster[0].id);
+  assert.ok(res.allRecords.length >= 2);
+  assert.ok(res.masterSheet.rowCount >= 3);
 });

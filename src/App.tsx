@@ -7,6 +7,7 @@ import {
   Download,
   Moon,
   Sun,
+  History,
   X,
 } from 'lucide-react';
 import {
@@ -50,6 +51,14 @@ import {
 } from './components/ExcelImportReviewModal';
 import { ExcelWorkspaceView } from './components/ExcelWorkspaceView';
 import { WhatsAppShareModal } from './components/WhatsAppShareModal';
+import { ActivityLogModal } from './components/ActivityLogModal';
+import {
+  createActivityEntry,
+  compareReportChanges,
+  loadActivityLogs,
+  saveActivityLogs,
+  type ActivityLogEntry,
+} from './utils/activityLog';
 import {
   buildMonthlySheetsFromReports,
   createReportsLinkedSheet,
@@ -72,6 +81,7 @@ const STORAGE_CUSTOM_COLS_KEY = 'balaghat_custom_columns_v1';
 const STORAGE_DARK_MODE_KEY = 'balaghat_dark_mode_v1';
 const STORAGE_SHEETS_KEY = 'balaghat_excel_sheets_v1';
 const STORAGE_WHATSAPP_PHONE_KEY = 'balaghat_whatsapp_phone_v1';
+const STORAGE_ACTIVITY_LOGS_KEY = 'balaghat_activity_logs_v1';
 
 type ActiveTab = 'workspace' | 'sheet' | 'python' | 'excel';
 type SyncState = 'ready' | 'syncing';
@@ -200,6 +210,19 @@ export default function App() {
   } | null>(null);
   const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>([]);
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
+
+  const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>(() =>
+    loadActivityLogs(STORAGE_ACTIVITY_LOGS_KEY)
+  );
+  const [activityLogOpen, setActivityLogOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    saveActivityLogs(activityLogs, STORAGE_ACTIVITY_LOGS_KEY);
+  }, [activityLogs]);
+
+  const logActivity = (entry: ActivityLogEntry) => {
+    setActivityLogs((prev) => [entry, ...prev].slice(0, 500));
+  };
 
   useEffect(() => {
     try {
@@ -419,18 +442,33 @@ export default function App() {
     const monthYear = extractMonthYear(draft.operationDate);
 
     if (editingId) {
+      const oldRec = reports.find((rec) => rec.id === editingId);
+      const updatedRec: ReportRecord = {
+        ...(oldRec || ({} as ReportRecord)),
+        ...draft,
+        id: editingId,
+        workOrder: draft.workOrder.trim(),
+        assignmentDelayMinutes: delayMins,
+        monthYear,
+      };
+      if (oldRec) {
+        const changes = compareReportChanges(oldRec, updatedRec);
+        if (changes.length > 0) {
+          logActivity(
+            createActivityEntry({
+              action: 'update',
+              reportId: editingId,
+              workOrder: updatedRec.workOrder || oldRec.workOrder,
+              contractor: updatedRec.contractor,
+              location: updatedRec.location,
+              changes,
+              summary: `تعديل البلاغ أمر عمل (${updatedRec.workOrder || oldRec.workOrder}) - تعديل ${changes.length} حقل`,
+            })
+          );
+        }
+      }
       setReports((prev) =>
-        prev.map((rec) =>
-          rec.id === editingId
-            ? {
-                ...rec,
-                ...draft,
-                workOrder: draft.workOrder.trim(),
-                assignmentDelayMinutes: delayMins,
-                monthYear,
-              }
-            : rec
-        )
+        prev.map((rec) => (rec.id === editingId ? updatedRec : rec))
       );
     } else {
       const newRecord: ReportRecord = {
@@ -456,6 +494,16 @@ export default function App() {
         createdAt: new Date().toISOString(),
       };
       setReports((prev) => [...prev, newRecord]);
+      logActivity(
+        createActivityEntry({
+          action: 'create',
+          reportId: newRecord.id,
+          workOrder: newRecord.workOrder,
+          contractor: newRecord.contractor,
+          location: newRecord.location,
+          summary: `إضافة بلاغ جديد أمر عمل (${newRecord.workOrder}) بالموقع (${newRecord.location}) للمقاول (${newRecord.contractor})`,
+        })
+      );
     }
 
     setSelectedMonth(monthYear);
@@ -495,6 +543,16 @@ export default function App() {
     if (editingId === rec.id) {
       handleReset();
     }
+    logActivity(
+      createActivityEntry({
+        action: 'delete',
+        reportId: rec.id,
+        workOrder: rec.workOrder,
+        contractor: rec.contractor,
+        location: rec.location,
+        summary: `حذف البلاغ أمر عمل (${rec.workOrder}) بالموقع (${rec.location})`,
+      })
+    );
     if (settings.autoSyncEnabled) {
       triggerSyncPulse();
     }
@@ -529,6 +587,31 @@ export default function App() {
     columnId: string,
     value: string
   ) => {
+    const targetRec = reports.find((r) => r.id === reportId);
+    const colDef = customColumns.find((c) => c.id === columnId);
+    const colName = colDef ? colDef.name : columnId;
+    const oldVal = targetRec?.customValues?.[columnId] || '';
+    if (oldVal !== value) {
+      logActivity(
+        createActivityEntry({
+          action: 'update',
+          reportId,
+          workOrder: targetRec?.workOrder || '—',
+          contractor: targetRec?.contractor,
+          location: targetRec?.location,
+          changes: [
+            {
+              field: `custom_${columnId}`,
+              label: colName,
+              oldValue: oldVal || '(فارغ)',
+              newValue: value || '(فارغ)',
+            },
+          ],
+          summary: `تحديث حقل مخصص (${colName}) في البلاغ (${targetRec?.workOrder || reportId})`,
+        })
+      );
+    }
+
     setReports((prev) =>
       prev.map((rec) =>
         rec.id === reportId
@@ -735,6 +818,12 @@ export default function App() {
         type: 'success',
         message: parts.join(' '),
       });
+      logActivity(
+        createActivityEntry({
+          action: 'import',
+          summary: `استيراد تلقائي لـ ${result.records.length} بلاغ من الملف "${file.name}" عبر ${result.sheetSummaries.length || 1} صفحة`,
+        })
+      );
     } catch {
       setImportFeedback({
         type: 'error',
@@ -810,6 +899,24 @@ export default function App() {
       type: 'success',
       message: parts.join(' · '),
     });
+
+    const summaryParts: string[] = [];
+    if (payload.recordsToAdd.length > 0) {
+      summaryParts.push(`إضافة ${payload.recordsToAdd.length} جديد`);
+    }
+    if (payload.recordsToUpdate.length > 0) {
+      summaryParts.push(`تحديث ${payload.recordsToUpdate.length} سجل`);
+    }
+    if (payload.skippedCount > 0) {
+      summaryParts.push(`تجاهل ${payload.skippedCount}`);
+    }
+    logActivity(
+      createActivityEntry({
+        action: 'import',
+        summary: `اعتماد استيراد مراجع من "${pendingImportReview.fileName}": ${summaryParts.join('، ') || 'اكتملت المراجعة'}`,
+      })
+    );
+
     setPendingImportReview(null);
   };
 
@@ -951,6 +1058,24 @@ export default function App() {
                       <Moon className="w-3.5 h-3.5 text-[#1E3A5F]" aria-hidden="true" />
                       الوضع الليلي
                     </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-testid="activity-log-btn"
+                  onClick={() => setActivityLogOpen(true)}
+                  className="relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                  title="سجل النشاطات والتعديلات السابقة للمساعدة في تتبع الأخطاء"
+                >
+                  <History className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  <span>سجل النشاطات</span>
+                  {activityLogs.length > 0 && (
+                    <span
+                      data-testid="activity-log-count-badge"
+                      className="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold font-mono-num rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700"
+                    >
+                      {activityLogs.length}
+                    </span>
                   )}
                 </button>
                 <button
@@ -1229,6 +1354,22 @@ export default function App() {
         onShareFileNatively={handleShareSelectedMonthExcel}
         onDownloadExcelOnly={handleDownloadSelectedMonthExcelOnly}
         onClose={() => setWhatsAppModalOpen(false)}
+      />
+
+      <ActivityLogModal
+        isOpen={activityLogOpen}
+        logs={activityLogs}
+        onClose={() => setActivityLogOpen(false)}
+        onClearLogs={() => setActivityLogs([])}
+        onFocusReport={(reportId) => {
+          const target = reports.find((r) => r.id === reportId);
+          if (target) {
+            setSelectedMonth(target.monthYear);
+            setSearchQuery(target.workOrder);
+            setActiveTab('workspace');
+            setActivityLogOpen(false);
+          }
+        }}
       />
       </div>
 

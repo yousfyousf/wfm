@@ -60,6 +60,7 @@ export interface SpreadsheetSheet {
   cells: Record<string, SpreadsheetCellData>;
   rowReportIds: Record<number, string>;
   freezeHeaderRow: boolean;
+  isMasterConsolidation?: boolean;
 }
 
 export interface CellCoord {
@@ -696,6 +697,85 @@ export function buildMonthlySheetsFromReports(
   });
 
   return [...monthlySheets, ...customFreeSheets];
+}
+
+export function consolidateAllSheetsIntoMaster(
+  sheets: SpreadsheetSheet[],
+  existingReports: ReportRecord[],
+  customColumns: CustomColumn[],
+  knownLocations: string[],
+  masterSheetName: string = 'جميع البلاغات (شامل)'
+): {
+  masterSheet: SpreadsheetSheet;
+  allRecords: ReportRecord[];
+  allSheetsWithMaster: SpreadsheetSheet[];
+  newCustomColumns: CustomColumn[];
+} {
+  let workingReports = [...existingReports];
+  let workingCols = [...customColumns];
+  const newCustomCols: CustomColumn[] = [];
+  const recordsById = new Map<string, ReportRecord>();
+  const recordsByWorkOrder = new Map<string, ReportRecord>();
+
+  for (const r of existingReports) {
+    recordsById.set(r.id, r);
+    if (r.workOrder) recordsByWorkOrder.set(r.workOrder.trim(), r);
+  }
+
+  // Filter out any previous master sheet to avoid recursion / duplicate loops
+  const otherSheets = sheets.filter(
+    (s) => s.name !== masterSheetName && s.id !== 'sheet-master-consolidated'
+  );
+
+  for (const sheet of otherSheets) {
+    const isLinked =
+      sheet.mode === 'reports_linked' ||
+      Boolean(sheet.linkedMonthYear) ||
+      Boolean(parseMonthYearFromSheetName(sheet.name));
+    if (!isLinked) continue;
+
+    const res = extractReportsFromSheet(sheet, workingReports, workingCols);
+    if (res.newCustomColumns.length > 0) {
+      workingCols = [...workingCols, ...res.newCustomColumns];
+      newCustomCols.push(...res.newCustomColumns);
+    }
+    for (const rec of res.validRecordsToUpsert) {
+      const match =
+        recordsById.get(rec.id) ||
+        (rec.workOrder ? recordsByWorkOrder.get(rec.workOrder.trim()) : undefined);
+      const targetId = match?.id || rec.id;
+      const merged = { ...rec, id: targetId };
+      recordsById.set(targetId, merged);
+      if (rec.workOrder) {
+        recordsByWorkOrder.set(rec.workOrder.trim(), merged);
+      }
+    }
+  }
+
+  const allRecords = Array.from(recordsById.values());
+  allRecords.sort((a, b) => {
+    const da = parseDateDDMMYYYY(a.operationDate)?.getTime() || 0;
+    const db = parseDateDDMMYYYY(b.operationDate)?.getTime() || 0;
+    return db - da;
+  });
+
+  const masterSheet: SpreadsheetSheet = {
+    ...createReportsLinkedSheet(
+      allRecords,
+      workingCols,
+      knownLocations,
+      masterSheetName,
+      'sheet-master-consolidated'
+    ),
+    isMasterConsolidation: true,
+  };
+
+  return {
+    masterSheet,
+    allRecords,
+    allSheetsWithMaster: [masterSheet, ...otherSheets],
+    newCustomColumns: newCustomCols,
+  };
 }
 
 export function createBlankExcelSheet(
