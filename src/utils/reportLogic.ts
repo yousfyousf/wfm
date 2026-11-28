@@ -1,0 +1,927 @@
+export const DEFAULT_CONTRACTORS = ['الخريف'];
+
+export const DEFAULT_REPORT_TYPES = [
+  'انقطاع مياه',
+  'تسرب عداد',
+  'تسرب شبكة المياه',
+  'تسرب من توصيلة منزلية',
+  'طفح صرف',
+  'الصرف الصحي',
+];
+
+export const DEFAULT_LOCATIONS = [
+  'حائل',
+  'الشملي',
+  'الشنان',
+  'الحائط',
+  'موقق',
+  'الودي',
+  'الغزالة',
+];
+
+export const DEFAULT_REPORT_ISSUES = [
+  '',
+  'لا يوجد تسريب',
+  'تسريب خزان العميل',
+  'منطقة مرتفعة',
+  'خارج الوردية',
+  'شكوى فاتورة مرتفعة',
+  'انسداد في العداد',
+];
+
+export const DEFAULT_ASSIGNMENT_ISSUES = [
+  '',
+  'تأخر في الإرسال من فرق حائل',
+  'تأخر السيستم في الإسناد',
+  'مشكلة السيستم في السحب',
+  'راجع من الجودة بسبب خطأ في السيستم',
+  'السيستم أسند البلاغ لفرق ميدانية حائل',
+];
+
+export const EXCEL_COLUMNS = [
+  'م',
+  'المقاول',
+  'نوع البلاغ',
+  'الموقع',
+  'أمر العمل \\ العملية',
+  'تاريخ العملية',
+  'وقت بدء العملية',
+  'وقت الاستلام بالواتساب',
+  'تاريخ الإسناد',
+  'وقت إسناد العملية',
+  'مشكلة البلاغ',
+  'التسجيل&للاسناد',
+  'مشكلة الإسناد',
+  'صورة قبل',
+  'صورة بعد',
+] as const;
+
+export interface CustomColumn {
+  id: string;
+  name: string;
+}
+
+export interface ReportRecord {
+  id: string;
+  contractor: string;
+  reportType: string;
+  location: string;
+  workOrder: string;
+  operationDate: string;
+  operationStartTime: string;
+  whatsappReceivedTime: string;
+  assignmentDate: string;
+  assignmentTime: string;
+  reportIssue: string;
+  assignmentDelayMinutes: number;
+  assignmentIssue: string;
+  beforeImageDataUrl: string;
+  beforeImageName: string;
+  afterImageDataUrl: string;
+  afterImageName: string;
+  monthYear: string;
+  createdAt: string;
+  customValues?: Record<string, string>;
+}
+
+export interface ReportDraft {
+  contractor: string;
+  reportType: string;
+  location: string;
+  workOrder: string;
+  operationDate: string;
+  operationStartTime: string;
+  whatsappReceivedTime: string;
+  assignmentDate: string;
+  assignmentTime: string;
+  reportIssue: string;
+  assignmentIssue: string;
+  beforeImageDataUrl: string;
+  beforeImageName: string;
+  afterImageDataUrl: string;
+  afterImageName: string;
+  customValues?: Record<string, string>;
+}
+
+export interface OneDriveSettings {
+  syncMode: 'local_folder' | 'graph_api';
+  autoSyncEnabled: boolean;
+  localOneDriveDir: string;
+  excelFilename: string;
+  graphClientId: string;
+  graphTenantId: string;
+  graphRemotePath: string;
+  graphConnectedAccount: string;
+  alertsEnabled: boolean;
+  dailyReminderEnabled: boolean;
+  maxDelayMinutesThreshold: number;
+  approachingMinutesWindow: number;
+}
+
+export const ARABIC_MONTH_NAMES = [
+  'يناير',
+  'فبراير',
+  'مارس',
+  'أبريل',
+  'مايو',
+  'يونيو',
+  'يوليو',
+  'أغسطس',
+  'سبتمبر',
+  'أكتوبر',
+  'نوفمبر',
+  'ديسمبر',
+] as const;
+
+export const ARABIC_WEEKDAYS_SHORT = [
+  'أحد',
+  'إثنين',
+  'ثلاثاء',
+  'أربعاء',
+  'خميس',
+  'جمعة',
+  'سبت',
+] as const;
+
+export function formatDateDDMMYYYY(
+  year: number,
+  monthZeroBased: number,
+  day: number
+): string {
+  const dt = new Date(year, monthZeroBased, day);
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const yyyy = String(dt.getFullYear());
+  return `${dd}-${mm}-${yyyy}`;
+}
+
+export interface CalendarGridCell {
+  dateStr: string;
+  day: number;
+  inCurrentMonth: boolean;
+}
+
+export function buildCalendarMonthGrid(
+  year: number,
+  monthZeroBased: number
+): CalendarGridCell[] {
+  const firstOfMonth = new Date(year, monthZeroBased, 1);
+  const startWeekday = firstOfMonth.getDay(); // 0 = Sunday
+  const daysInMonth = new Date(year, monthZeroBased + 1, 0).getDate();
+  const totalCells = Math.ceil((startWeekday + daysInMonth) / 7) * 7;
+
+  const cells: CalendarGridCell[] = [];
+  for (let i = 0; i < totalCells; i += 1) {
+    const dayOffset = i - startWeekday + 1;
+    const cellDate = new Date(year, monthZeroBased, dayOffset);
+    cells.push({
+      dateStr: formatDateDDMMYYYY(
+        cellDate.getFullYear(),
+        cellDate.getMonth(),
+        cellDate.getDate()
+      ),
+      day: cellDate.getDate(),
+      inCurrentMonth:
+        cellDate.getFullYear() === year &&
+        cellDate.getMonth() === monthZeroBased,
+    });
+  }
+  return cells;
+}
+
+export function getTodayDDMMYYYY(now: Date = new Date()): string {
+  const dd = String(now.getDate()).padStart(2, '0');
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const yyyy = String(now.getFullYear());
+  return `${dd}-${mm}-${yyyy}`;
+}
+
+export function getYesterdayDDMMYYYY(now: Date = new Date()): string {
+  const d = new Date(now.getTime());
+  d.setDate(d.getDate() - 1);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = String(d.getFullYear());
+  return `${dd}-${mm}-${yyyy}`;
+}
+
+export function parseDateDDMMYYYY(value: string): Date | null {
+  const cleaned = value.trim();
+  const match = /^(\d{2})-(\d{2})-(\d{4})$/.exec(cleaned);
+  if (!match) return null;
+  const day = Number(match[1]);
+  const month = Number(match[2]);
+  const year = Number(match[3]);
+  const dt = new Date(year, month - 1, day, 0, 0, 0, 0);
+  if (
+    dt.getFullYear() !== year ||
+    dt.getMonth() !== month - 1 ||
+    dt.getDate() !== day
+  ) {
+    return null;
+  }
+  return dt;
+}
+
+export function parseTimeHHMM(value: string): { hour: number; minute: number } | null {
+  const cleaned = value.trim();
+  const match = /^(\d{2}):(\d{2})$/.exec(cleaned);
+  if (!match) return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  return { hour, minute };
+}
+
+export function calculateAssignmentMinutes(
+  opDate: string,
+  opTime: string,
+  assignDate: string,
+  assignTime: string
+): number | null {
+  const d1 = parseDateDDMMYYYY(opDate);
+  const t1 = parseTimeHHMM(opTime);
+  const d2 = parseDateDDMMYYYY(assignDate);
+  const t2 = parseTimeHHMM(assignTime);
+  if (!d1 || !t1 || !d2 || !t2) return null;
+
+  const startMs = new Date(
+    d1.getFullYear(),
+    d1.getMonth(),
+    d1.getDate(),
+    t1.hour,
+    t1.minute,
+    0,
+    0
+  ).getTime();
+  const endMs = new Date(
+    d2.getFullYear(),
+    d2.getMonth(),
+    d2.getDate(),
+    t2.hour,
+    t2.minute,
+    0,
+    0
+  ).getTime();
+
+  return Math.round((endMs - startMs) / 60000);
+}
+
+export function extractMonthYear(dateStr: string): string {
+  const dt = parseDateDDMMYYYY(dateStr);
+  if (!dt) return '';
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const yyyy = String(dt.getFullYear());
+  return `${mm}-${yyyy}`;
+}
+
+export function sortMonthYearsDesc(months: string[]): string[] {
+  return [...months].sort((a, b) => {
+    const [ma, ya] = a.split('-').map(Number);
+    const [mb, yb] = b.split('-').map(Number);
+    if (ya !== yb) return yb - ya;
+    return mb - ma;
+  });
+}
+
+export function sortMonthYearsAsc(months: string[]): string[] {
+  return [...months].sort((a, b) => {
+    const [ma, ya] = a.split('-').map(Number);
+    const [mb, yb] = b.split('-').map(Number);
+    if (ya !== yb) return ya - yb;
+    return ma - mb;
+  });
+}
+
+export function normalizeArabicDigits(input: string): string {
+  return input
+    .replace(/[٠-٩]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0));
+}
+
+const SHEET_MONTH_ALIASES: Array<{ month: number; names: string[] }> = [
+  { month: 1, names: ['يناير', 'كانون الثاني', 'january', 'jan'] },
+  { month: 2, names: ['فبراير', 'شباط', 'february', 'feb'] },
+  { month: 3, names: ['مارس', 'اذار', 'آذار', 'march', 'mar'] },
+  { month: 4, names: ['ابريل', 'أبريل', 'نيسان', 'april', 'apr'] },
+  { month: 5, names: ['مايو', 'ايار', 'أيار', 'may'] },
+  { month: 6, names: ['يونيو', 'يونيه', 'حزيران', 'june', 'jun'] },
+  { month: 7, names: ['يوليو', 'يوليه', 'تموز', 'july', 'jul'] },
+  { month: 8, names: ['اغسطس', 'أغسطس', 'اب', 'آب', 'august', 'aug'] },
+  { month: 9, names: ['سبتمبر', 'ايلول', 'أيلول', 'september', 'sep', 'sept'] },
+  { month: 10, names: ['اكتوبر', 'أكتوبر', 'تشرين الاول', 'تشرين الأول', 'october', 'oct'] },
+  { month: 11, names: ['نوفمبر', 'تشرين الثاني', 'november', 'nov'] },
+  { month: 12, names: ['ديسمبر', 'كانون الاول', 'كانون الأول', 'december', 'dec'] },
+];
+
+export function parseMonthYearFromSheetName(
+  sheetName: string,
+  fallbackYear: number = new Date().getFullYear()
+): string {
+  const normalized = normalizeArabicDigits(sheetName || '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .trim();
+  if (!normalized) return '';
+
+  // 1) MM-YYYY, MM/YYYY, MM_YYYY, MM.YYYY
+  const mmyyyy = /(?:^|[^\d])(0?[1-9]|1[0-2])\s*[-/_. ]\s*((?:19|20)\d{2})(?:$|[^\d])/.exec(
+    normalized
+  );
+  if (mmyyyy) {
+    return `${String(Number(mmyyyy[1])).padStart(2, '0')}-${mmyyyy[2]}`;
+  }
+
+  // 2) YYYY-MM, YYYY/MM, YYYY_MM
+  const yyyymm = /(?:^|[^\d])((?:19|20)\d{2})\s*[-/_. ]\s*(0?[1-9]|1[0-2])(?:$|[^\d])/.exec(
+    normalized
+  );
+  if (yyyymm) {
+    return `${String(Number(yyyymm[2])).padStart(2, '0')}-${yyyymm[1]}`;
+  }
+
+  // Extract explicit 4-digit or 2-digit year if present anywhere
+  const explicitYear4 = /\b((?:19|20)\d{2})\b/.exec(normalized);
+  const resolvedYear = explicitYear4 ? Number(explicitYear4[1]) : fallbackYear;
+
+  // 3) Arabic or English month names
+  const lower = normalized.toLowerCase();
+  for (const entry of SHEET_MONTH_ALIASES) {
+    for (const alias of entry.names) {
+      const normAlias = alias.replace(/[أإآ]/g, 'ا').toLowerCase();
+      if (lower.includes(normAlias)) {
+        return `${String(entry.month).padStart(2, '0')}-${resolvedYear}`;
+      }
+    }
+  }
+
+  // 4) MM-YY or MM/YY (e.g. 11-26)
+  const mmyy = /(?:^|[^\d])(0?[1-9]|1[0-2])\s*[-/_.]\s*(\d{2})(?:$|[^\d])/.exec(
+    normalized
+  );
+  if (mmyy) {
+    return `${String(Number(mmyy[1])).padStart(2, '0')}-20${mmyy[2]}`;
+  }
+
+  // 5) "شهر 11" or standalone "11" / "01"
+  const shahrNum = /(?:شهر|تقرير|بلاغات)?\s*(0?[1-9]|1[0-2])\b/.exec(normalized);
+  if (shahrNum && /^\s*(?:شهر|تقرير|بلاغات|month)?\s*(0?[1-9]|1[0-2])(?:\s+(?:19|20)\d{2})?\s*$/i.test(normalized)) {
+    return `${String(Number(shahrNum[1])).padStart(2, '0')}-${resolvedYear}`;
+  }
+
+  return '';
+}
+
+export function formatArabicMonthLabel(monthYear: string): string {
+  const match = /^(\d{2})-(\d{4})$/.exec((monthYear || '').trim());
+  if (!match) return monthYear;
+  const idx = Number(match[1]) - 1;
+  const monthName = ARABIC_MONTH_NAMES[idx];
+  return monthName ? `${monthName} ${match[2]}` : monthYear;
+}
+
+export function validateReportDraft(draft: ReportDraft): string[] {
+  const errors: string[] = [];
+
+  if (!draft.contractor.trim()) {
+    errors.push('يرجى إدخال اسم المقاول.');
+  }
+  if (!draft.reportType.trim()) {
+    errors.push('يرجى اختيار أو كتابة نوع البلاغ.');
+  }
+  if (!draft.location.trim()) {
+    errors.push('يرجى إدخال الموقع.');
+  }
+
+  const wo = draft.workOrder.trim();
+  if (!wo) {
+    errors.push('يرجى إدخال رقم أمر العمل \\ العملية.');
+  } else if (!/^\d+$/.test(wo)) {
+    errors.push('رقم أمر العمل \\ العملية يجب أن يحتوي على أرقام فقط.');
+  } else if (wo.length !== 14) {
+    errors.push(`رقم أمر العمل \\ العملية يجب أن يتكون من 14 خانة (الحالي: ${wo.length}).`);
+  }
+
+  if (!parseDateDDMMYYYY(draft.operationDate)) {
+    errors.push('صيغة تاريخ العملية يجب أن تكون DD-MM-YYYY.');
+  }
+  if (!parseTimeHHMM(draft.operationStartTime)) {
+    errors.push('صيغة وقت بدء العملية يجب أن تكون 24 ساعة HH:MM.');
+  }
+  if (draft.whatsappReceivedTime.trim() && !parseTimeHHMM(draft.whatsappReceivedTime)) {
+    errors.push('صيغة وقت الاستلام بالواتساب يجب أن تكون 24 ساعة HH:MM.');
+  }
+  if (!parseDateDDMMYYYY(draft.assignmentDate)) {
+    errors.push('صيغة تاريخ الإسناد يجب أن تكون DD-MM-YYYY.');
+  }
+  if (!parseTimeHHMM(draft.assignmentTime)) {
+    errors.push('صيغة وقت إسناد العملية يجب أن تكون 24 ساعة HH:MM.');
+  }
+
+  return errors;
+}
+
+export function filterReports(
+  reports: ReportRecord[],
+  monthYear: string,
+  searchQuery: string
+): ReportRecord[] {
+  const q = searchQuery.trim();
+  return reports.filter((rec) => {
+    if (monthYear && rec.monthYear !== monthYear) return false;
+    if (!q) return true;
+    return rec.workOrder.includes(q) || rec.location.includes(q);
+  });
+}
+
+export function groupReportsByMonth(
+  reports: ReportRecord[]
+): Record<string, ReportRecord[]> {
+  const grouped: Record<string, ReportRecord[]> = {};
+  for (const r of reports) {
+    if (!grouped[r.monthYear]) grouped[r.monthYear] = [];
+    grouped[r.monthYear].push(r);
+  }
+  const sortedKeys = sortMonthYearsAsc(Object.keys(grouped));
+  const ordered: Record<string, ReportRecord[]> = {};
+  for (const k of sortedKeys) {
+    ordered[k] = grouped[k];
+  }
+  return ordered;
+}
+
+export type ExportGroupingMode =
+  | 'selected_month'
+  | 'all_by_month'
+  | 'by_week'
+  | 'by_year'
+  | 'all_single_sheet';
+
+export function getWeekKeyAndLabel(dateStr: string): {
+  sortKey: string;
+  sheetName: string;
+} {
+  const dt = parseDateDDMMYYYY(dateStr);
+  if (!dt) {
+    return { sortKey: '9999-99-99', sheetName: 'غير محدد' };
+  }
+  const weekStart = new Date(
+    dt.getFullYear(),
+    dt.getMonth(),
+    dt.getDate() - dt.getDay()
+  );
+  const weekEnd = new Date(
+    weekStart.getFullYear(),
+    weekStart.getMonth(),
+    weekStart.getDate() + 6
+  );
+  const sY = weekStart.getFullYear();
+  const sM = String(weekStart.getMonth() + 1).padStart(2, '0');
+  const sD = String(weekStart.getDate()).padStart(2, '0');
+  const eY = weekEnd.getFullYear();
+  const eM = String(weekEnd.getMonth() + 1).padStart(2, '0');
+  const eD = String(weekEnd.getDate()).padStart(2, '0');
+  return {
+    sortKey: `${sY}-${sM}-${sD}`,
+    sheetName: `أسبوع ${sD}-${sM} إلى ${eD}-${eM}-${eY}`.slice(0, 31),
+  };
+}
+
+export function groupReportsByExportMode(
+  reports: ReportRecord[],
+  mode: ExportGroupingMode,
+  selectedMonth?: string
+): Array<{ sheetName: string; rows: ReportRecord[] }> {
+  if (mode === 'selected_month') {
+    const rows = selectedMonth
+      ? reports.filter((r) => r.monthYear === selectedMonth)
+      : reports;
+    return [{ sheetName: (selectedMonth || 'البلاغات').slice(0, 31), rows }];
+  }
+
+  if (mode === 'all_by_month') {
+    const grouped = groupReportsByMonth(reports);
+    const entries = Object.entries(grouped).map(([sheetName, rows]) => ({
+      sheetName: sheetName.slice(0, 31),
+      rows,
+    }));
+    return entries.length > 0 ? entries : [{ sheetName: 'البلاغات', rows: [] }];
+  }
+
+  if (mode === 'by_week') {
+    const buckets = new Map<string, { sheetName: string; rows: ReportRecord[] }>();
+    for (const r of reports) {
+      const { sortKey, sheetName } = getWeekKeyAndLabel(r.operationDate);
+      if (!buckets.has(sortKey)) {
+        buckets.set(sortKey, { sheetName, rows: [] });
+      }
+      buckets.get(sortKey)!.rows.push(r);
+    }
+    const sorted = Array.from(buckets.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([, val]) => val);
+    return sorted.length > 0 ? sorted : [{ sheetName: 'أسبوع', rows: [] }];
+  }
+
+  if (mode === 'by_year') {
+    const buckets = new Map<string, ReportRecord[]>();
+    for (const r of reports) {
+      const dt = parseDateDDMMYYYY(r.operationDate);
+      const yr = dt
+        ? String(dt.getFullYear())
+        : r.monthYear.split('-')[1] || 'غير محدد';
+      if (!buckets.has(yr)) buckets.set(yr, []);
+      buckets.get(yr)!.push(r);
+    }
+    const sorted = Array.from(buckets.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([sheetName, rows]) => ({ sheetName: sheetName.slice(0, 31), rows }));
+    return sorted.length > 0 ? sorted : [{ sheetName: 'البلاغات', rows: [] }];
+  }
+
+  // all_single_sheet
+  const sortedRows = [...reports].sort((a, b) => {
+    const da = parseDateDDMMYYYY(a.operationDate)?.getTime() ?? 0;
+    const db = parseDateDDMMYYYY(b.operationDate)?.getTime() ?? 0;
+    return da - db;
+  });
+  return [{ sheetName: 'جميع البلاغات', rows: sortedRows }];
+}
+
+export type CompletionStatusLabel =
+  | 'مكتمل التوثيق (قبل وبعد)'
+  | 'توثيق جزئي (صورة واحدة)'
+  | 'مسند بدون صور';
+
+export function getReportCompletionStatus(
+  rec: ReportRecord
+): CompletionStatusLabel {
+  const hasBefore = Boolean(rec.beforeImageDataUrl);
+  const hasAfter = Boolean(rec.afterImageDataUrl);
+  if (hasBefore && hasAfter) return 'مكتمل التوثيق (قبل وبعد)';
+  if (hasBefore || hasAfter) return 'توثيق جزئي (صورة واحدة)';
+  return 'مسند بدون صور';
+}
+
+export interface MonthlyChartPayload {
+  data: Array<Record<string, string | number>>;
+  reportTypes: string[];
+}
+
+export function buildMonthlyReportTypeChartData(
+  reports: ReportRecord[]
+): MonthlyChartPayload {
+  const grouped = groupReportsByMonth(reports);
+  const typeSet = new Set<string>();
+  for (const r of reports) {
+    if (r.reportType.trim()) {
+      typeSet.add(r.reportType.trim());
+    }
+  }
+  const reportTypes = Array.from(typeSet);
+
+  const data = Object.entries(grouped).map(([monthYear, items]) => {
+    const row: Record<string, string | number> = {
+      monthYear,
+      total: items.length,
+    };
+    for (const t of reportTypes) {
+      row[t] = 0;
+    }
+    for (const item of items) {
+      const key = item.reportType.trim();
+      if (key) {
+        row[key] = Number(row[key] || 0) + 1;
+      }
+    }
+    return row;
+  });
+
+  return { data, reportTypes };
+}
+
+export interface SummaryBreakdownItem {
+  label: string;
+  count: number;
+  percentage: number;
+}
+
+export function buildSummaryBreakdown(
+  reports: ReportRecord[],
+  groupBy: 'status' | 'contractor',
+  monthFilter: string = ''
+): SummaryBreakdownItem[] {
+  const scoped = monthFilter
+    ? reports.filter((r) => r.monthYear === monthFilter)
+    : reports;
+
+  if (scoped.length === 0) return [];
+
+  const counts = new Map<string, number>();
+  for (const r of scoped) {
+    const key =
+      groupBy === 'status'
+        ? getReportCompletionStatus(r)
+        : r.contractor.trim() || 'غير محدد';
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+
+  return Array.from(counts.entries())
+    .map(([label, count]) => ({
+      label,
+      count,
+      percentage: Math.round((count / scoped.length) * 100),
+    }))
+    .sort((a, b) => b.count - a.count);
+}
+
+export function createCustomColumn(
+  rawName: string,
+  existing: CustomColumn[]
+): { column?: CustomColumn; error?: string } {
+  const name = rawName.trim();
+  if (!name) {
+    return { error: 'يرجى كتابة اسم العمود المخصص.' };
+  }
+  if (
+    existing.some((c) => c.name.trim().toLowerCase() === name.toLowerCase()) ||
+    EXCEL_COLUMNS.some((base) => base.toLowerCase() === name.toLowerCase())
+  ) {
+    return { error: 'يوجد عمود بنفس هذا الاسم بالفعل.' };
+  }
+  const id = `col-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  return { column: { id, name } };
+}
+
+export function renameCustomColumn(
+  columnId: string,
+  rawName: string,
+  existing: CustomColumn[]
+): { columns: CustomColumn[]; error?: string } {
+  const name = rawName.trim();
+  if (!name) {
+    return { columns: existing, error: 'لا يمكن ترك اسم العمود فارغاً.' };
+  }
+  if (
+    existing.some(
+      (c) => c.id !== columnId && c.name.trim().toLowerCase() === name.toLowerCase()
+    ) ||
+    EXCEL_COLUMNS.some((base) => base.toLowerCase() === name.toLowerCase())
+  ) {
+    return { columns: existing, error: 'يوجد عمود آخر بنفس هذا الاسم.' };
+  }
+  return {
+    columns: existing.map((c) => (c.id === columnId ? { ...c, name } : c)),
+  };
+}
+
+export function removeCustomColumn(
+  columnId: string,
+  existing: CustomColumn[]
+): CustomColumn[] {
+  return existing.filter((c) => c.id !== columnId);
+}
+
+export function combineDateTimeDDMMYYYY_HHMM(
+  dateStr: string,
+  timeStr: string
+): Date | null {
+  const d = parseDateDDMMYYYY(dateStr);
+  const t = parseTimeHHMM(timeStr);
+  if (!d || !t) return null;
+  return new Date(
+    d.getFullYear(),
+    d.getMonth(),
+    d.getDate(),
+    t.hour,
+    t.minute,
+    0,
+    0
+  );
+}
+
+export type ReportAlertSeverity = 'exceeded' | 'approaching';
+
+export interface ReportAlert {
+  id: string;
+  reportId: string;
+  workOrder: string;
+  location: string;
+  severity: ReportAlertSeverity;
+  kind: 'exceeded_delay' | 'approaching_time' | 'approaching_limit';
+  title: string;
+  message: string;
+}
+
+export function evaluateReportAlerts(
+  reports: ReportRecord[],
+  settings: Pick<
+    OneDriveSettings,
+    'alertsEnabled' | 'maxDelayMinutesThreshold' | 'approachingMinutesWindow'
+  >,
+  now: Date = new Date(),
+  monthYearFilter?: string
+): ReportAlert[] {
+  if (!settings.alertsEnabled) return [];
+
+  const maxDelay = Math.max(0, Number(settings.maxDelayMinutesThreshold) || 0);
+  const windowMins = Math.max(0, Number(settings.approachingMinutesWindow) || 0);
+  const scopedReports = monthYearFilter
+    ? reports.filter((r) => r.monthYear === monthYearFilter)
+    : reports;
+  const alerts: ReportAlert[] = [];
+
+  for (const rec of scopedReports) {
+    if (maxDelay > 0 && rec.assignmentDelayMinutes > maxDelay) {
+      const overBy = rec.assignmentDelayMinutes - maxDelay;
+      alerts.push({
+        id: `exceeded-${rec.id}`,
+        reportId: rec.id,
+        workOrder: rec.workOrder,
+        location: rec.location,
+        severity: 'exceeded',
+        kind: 'exceeded_delay',
+        title: 'تجاوز مدة تأخير الإسناد',
+        message: `البلاغ ${rec.workOrder} (${rec.location}) استغرق ${rec.assignmentDelayMinutes} دقيقة، متجاوزاً الحد المحدد (${maxDelay} دقيقة) بـ ${overBy} د.`,
+      });
+      continue;
+    }
+
+    const assignDt = combineDateTimeDDMMYYYY_HHMM(
+      rec.assignmentDate,
+      rec.assignmentTime
+    );
+    if (assignDt && windowMins > 0) {
+      const minsUntilAssign = Math.round(
+        (assignDt.getTime() - now.getTime()) / 60000
+      );
+      if (minsUntilAssign >= 0 && minsUntilAssign <= windowMins) {
+        alerts.push({
+          id: `approaching-time-${rec.id}`,
+          reportId: rec.id,
+          workOrder: rec.workOrder,
+          location: rec.location,
+          severity: 'approaching',
+          kind: 'approaching_time',
+          title: 'اقتراب وقت إسناد البلاغ',
+          message:
+            minsUntilAssign === 0
+              ? `حان الآن موعد إسناد البلاغ ${rec.workOrder} (${rec.location}).`
+              : `يقترب موعد إسناد البلاغ ${rec.workOrder} (${rec.location}) خلال ${minsUntilAssign} دقيقة (${rec.assignmentTime}).`,
+        });
+        continue;
+      }
+    }
+
+    if (
+      maxDelay > 0 &&
+      windowMins > 0 &&
+      rec.assignmentDelayMinutes >= Math.max(1, maxDelay - windowMins) &&
+      rec.assignmentDelayMinutes <= maxDelay
+    ) {
+      const remaining = maxDelay - rec.assignmentDelayMinutes;
+      alerts.push({
+        id: `approaching-limit-${rec.id}`,
+        reportId: rec.id,
+        workOrder: rec.workOrder,
+        location: rec.location,
+        severity: 'approaching',
+        kind: 'approaching_limit',
+        title: 'اقتراب من الحد الأقصى للإسناد',
+        message: `البلاغ ${rec.workOrder} (${rec.location}) سجل ${rec.assignmentDelayMinutes} دقيقة (متبقي ${remaining} د عن الحد ${maxDelay} د).`,
+      });
+    }
+  }
+
+  return alerts.sort((a, b) => {
+    if (a.severity === b.severity) return 0;
+    return a.severity === 'exceeded' ? -1 : 1;
+  });
+}
+
+export function evaluateDraftAlert(
+  draft: Pick<
+    ReportDraft,
+    'operationDate' | 'operationStartTime' | 'assignmentDate' | 'assignmentTime'
+  >,
+  settings: Pick<
+    OneDriveSettings,
+    'alertsEnabled' | 'maxDelayMinutesThreshold' | 'approachingMinutesWindow'
+  >,
+  now: Date = new Date()
+): { severity: ReportAlertSeverity; message: string } | null {
+  if (!settings.alertsEnabled) return null;
+
+  const delay = calculateAssignmentMinutes(
+    draft.operationDate,
+    draft.operationStartTime,
+    draft.assignmentDate,
+    draft.assignmentTime
+  );
+  const maxDelay = Math.max(0, Number(settings.maxDelayMinutesThreshold) || 0);
+  const windowMins = Math.max(0, Number(settings.approachingMinutesWindow) || 0);
+
+  if (delay !== null && maxDelay > 0 && delay > maxDelay) {
+    return {
+      severity: 'exceeded',
+      message: `تنبيه: مدة الإسناد المحسوبة (${delay} دقيقة) تتجاوز الحد المحدد في الإعدادات (${maxDelay} دقيقة).`,
+    };
+  }
+
+  const assignDt = combineDateTimeDDMMYYYY_HHMM(
+    draft.assignmentDate,
+    draft.assignmentTime
+  );
+  if (assignDt && windowMins > 0) {
+    const minsUntil = Math.round((assignDt.getTime() - now.getTime()) / 60000);
+    if (minsUntil >= 0 && minsUntil <= windowMins) {
+      return {
+        severity: 'approaching',
+        message:
+          minsUntil === 0
+            ? 'تنبيه: وقت إسناد هذا البلاغ يحين الآن.'
+            : `تنبيه: وقت إسناد هذا البلاغ يقترب خلال ${minsUntil} دقيقة.`,
+      };
+    }
+  }
+
+  if (
+    delay !== null &&
+    maxDelay > 0 &&
+    windowMins > 0 &&
+    delay >= Math.max(1, maxDelay - windowMins)
+  ) {
+    return {
+      severity: 'approaching',
+      message: `تنبيه: مدة الإسناد (${delay} دقيقة) قريبة من الحد الأقصى (${maxDelay} دقيقة).`,
+    };
+  }
+
+  return null;
+}
+
+export const INITIAL_SEED_REPORTS: ReportRecord[] = [
+  {
+    id: 'seed-1',
+    contractor: 'الخريف',
+    reportType: 'تسرب عداد',
+    location: 'حائل',
+    workOrder: '15027062015550',
+    operationDate: '28-11-2026',
+    operationStartTime: '08:10',
+    whatsappReceivedTime: '08:16',
+    assignmentDate: '28-11-2026',
+    assignmentTime: '08:42',
+    reportIssue: 'انسداد في العداد',
+    assignmentDelayMinutes: 32,
+    assignmentIssue: 'تأخر في الإرسال من فرق حائل',
+    beforeImageDataUrl: '',
+    beforeImageName: '',
+    afterImageDataUrl: '',
+    afterImageName: '',
+    monthYear: '11-2026',
+    createdAt: '2026-11-28T08:45:00',
+  },
+  {
+    id: 'seed-2',
+    contractor: 'الخريف',
+    reportType: 'انقطاع مياه',
+    location: 'الشملي',
+    workOrder: '15027062015612',
+    operationDate: '25-11-2026',
+    operationStartTime: '13:05',
+    whatsappReceivedTime: '',
+    assignmentDate: '25-11-2026',
+    assignmentTime: '13:23',
+    reportIssue: 'منطقة مرتفعة',
+    assignmentDelayMinutes: 18,
+    assignmentIssue: 'تأخر السيستم في الإسناد',
+    beforeImageDataUrl: '',
+    beforeImageName: '',
+    afterImageDataUrl: '',
+    afterImageName: '',
+    monthYear: '11-2026',
+    createdAt: '2026-11-25T13:25:00',
+  },
+  {
+    id: 'seed-3',
+    contractor: 'الخريف',
+    reportType: 'تسرب شبكة المياه',
+    location: 'الشنان',
+    workOrder: '15027062015809',
+    operationDate: '02-12-2026',
+    operationStartTime: '23:45',
+    whatsappReceivedTime: '23:52',
+    assignmentDate: '03-12-2026',
+    assignmentTime: '00:15',
+    reportIssue: 'لا يوجد تسريب',
+    assignmentDelayMinutes: 30,
+    assignmentIssue: 'السيستم أسند البلاغ لفرق ميدانية حائل',
+    beforeImageDataUrl: '',
+    beforeImageName: '',
+    afterImageDataUrl: '',
+    afterImageName: '',
+    monthYear: '12-2026',
+    createdAt: '2026-12-03T00:18:00',
+  },
+];

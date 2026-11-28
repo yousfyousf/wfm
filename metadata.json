@@ -1,0 +1,6 @@
+{
+  "name": "نظام متابعة البلاغات",
+  "description": "نظام إدارة ومتابعة البلاغات الميدانية وتصديرها ومزامنتها مع OneDrive مع كود بايثون PyQt6 المتكامل.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

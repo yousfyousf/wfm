@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+desktop-electron/node_modules/
+desktop-electron/dist/
+desktop-electron/release/
+mobile-android/node_modules/
+mobile-android/android/
+mobile-android/out/
+python_app/build/
+python_app/dist/
+__pycache__/

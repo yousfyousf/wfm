@@ -1,0 +1,11 @@
+{
+  "appId": "com.balaghat.tracker",
+  "appName": "نظام متابعة البلاغات",
+  "webDir": "../dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}

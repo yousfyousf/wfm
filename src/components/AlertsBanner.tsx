@@ -1,0 +1,187 @@
+import React from 'react';
+import { AlertTriangle, Bell, Clock, Settings, X } from 'lucide-react';
+import type { ReportAlert } from '../utils/reportLogic';
+
+interface AlertsBannerProps {
+  alerts: ReportAlert[];
+  dismissedCount: number;
+  selectedMonth: string;
+  maxDelayThreshold: number;
+  approachingWindow: number;
+  alertsEnabled: boolean;
+  onFocusReport: (reportId: string) => void;
+  onDismissAlert: (alertId: string) => void;
+  onRestoreDismissed: () => void;
+  onOpenSettings: () => void;
+}
+
+export const AlertsBanner: React.FC<AlertsBannerProps> = ({
+  alerts,
+  dismissedCount,
+  selectedMonth,
+  maxDelayThreshold,
+  approachingWindow,
+  alertsEnabled,
+  onFocusReport,
+  onDismissAlert,
+  onRestoreDismissed,
+  onOpenSettings,
+}) => {
+  if (!alertsEnabled) {
+    return (
+      <aside
+        aria-label="حالة التنبيهات"
+        data-testid="alerts-panel"
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3 text-xs text-slate-600 dark:text-slate-400"
+      >
+        <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200">
+          <Bell className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+          <span>التنبيهات متوقفة حالياً</span>
+        </div>
+        <p className="leading-relaxed">
+          تم إيقاف تنبيهات الإسناد من الإعدادات. يمكنك إعادة تفعيلها لمتابعة شهر{' '}
+          <strong className="font-mono-num">{selectedMonth}</strong>.
+        </p>
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+        >
+          <Settings className="w-3.5 h-3.5" aria-hidden="true" />
+          تفعيل التنبيهات
+        </button>
+      </aside>
+    );
+  }
+
+  return (
+    <aside
+      aria-labelledby="alerts-panel-heading"
+      data-testid="alerts-panel"
+      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3 transition-colors"
+    >
+      <div className="space-y-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Bell className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400 shrink-0" aria-hidden="true" />
+            <h2
+              id="alerts-panel-heading"
+              className="text-sm font-bold text-slate-900 dark:text-slate-100"
+            >
+              تنبيهات الإسناد
+            </h2>
+          </div>
+          <span className="font-mono-num text-[11px] font-bold text-[#1E3A5F] dark:text-sky-400">
+            شهر {selectedMonth}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+          <span>
+            الحد:{' '}
+            <strong className="font-mono-num text-slate-800 dark:text-slate-200">
+              {maxDelayThreshold} د
+            </strong>{' '}
+            · الاقتراب:{' '}
+            <strong className="font-mono-num text-slate-800 dark:text-slate-200">
+              {approachingWindow} د
+            </strong>{' '}
+            · النشطة:{' '}
+            <strong className="font-mono-num text-slate-900 dark:text-white">
+              {alerts.length}
+            </strong>
+          </span>
+
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
+          >
+            <Settings className="w-3 h-3" aria-hidden="true" />
+            الضبط
+          </button>
+        </div>
+
+        {dismissedCount > 0 && (
+          <button
+            type="button"
+            onClick={onRestoreDismissed}
+            className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+          >
+            إظهار التنبيهات المتجاهَلة ({dismissedCount})
+          </button>
+        )}
+      </div>
+
+      {alerts.length === 0 ? (
+        <div className="rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 px-3 py-3 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+          لا توجد تنبيهات نشطة لشهر{' '}
+          <strong className="font-mono-num text-slate-800 dark:text-slate-200">
+            {selectedMonth}
+          </strong>{' '}
+          — جميع البلاغات ضمن الحد المحدد ({maxDelayThreshold} دقيقة).
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-2.5 max-h-[600px] overflow-y-auto pl-0.5">
+          {alerts.map((alert) => {
+            const isExceeded = alert.severity === 'exceeded';
+            return (
+              <div
+                key={alert.id}
+                role="status"
+                className={`rounded-lg border p-3 text-xs space-y-2 ${
+                  isExceeded
+                    ? 'border-red-200 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/40 text-red-900 dark:text-red-200'
+                    : 'border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/40 text-amber-950 dark:text-amber-200'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-bold min-w-0">
+                    {isExceeded ? (
+                      <AlertTriangle
+                        className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Clock
+                        className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="truncate">{alert.title}</span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`تجاهل تنبيه ${alert.workOrder}`}
+                    onClick={() => onDismissAlert(alert.id)}
+                    className="p-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <p className="text-[11px] leading-relaxed opacity-90">
+                  {alert.message}
+                </p>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => onFocusReport(alert.reportId)}
+                    className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      isExceeded
+                        ? 'border-red-300 dark:border-red-800 bg-white dark:bg-slate-900 text-red-800 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950'
+                        : 'border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-900 text-amber-900 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950'
+                    }`}
+                  >
+                    عرض البلاغ
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </aside>
+  );
+};

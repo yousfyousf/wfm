@@ -1,0 +1,176 @@
+name: Build Windows EXE & Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-web:
+    name: Build & Test Web App
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Run unit tests
+        run: npx --yes tsx --test src/utils/*.test.ts
+
+      - name: TypeScript lint
+        run: npm run lint
+
+      - name: Build production web bundle
+        run: npm run build
+
+      - name: Upload web dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: dist/
+          retention-days: 7
+
+  build-exe:
+    name: Build Windows EXE (Electron + PyQt6)
+    needs: build-web
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built web bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: dist
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Copy web bundle to desktop-electron
+        shell: pwsh
+        run: |
+          if (Test-Path "desktop-electron/dist") { Remove-Item -Recurse -Force "desktop-electron/dist" }
+          Copy-Item -Recurse -Force "dist" "desktop-electron/dist"
+
+      - name: Build Electron Windows EXE (Installer + Portable)
+        working-directory: desktop-electron
+        run: |
+          npm install
+          npm run dist:win
+
+      - name: Upload Electron Windows EXE artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: BalaghatTracker-Windows-EXE
+          path: |
+            desktop-electron/release/*.exe
+          retention-days: 30
+
+      - name: Setup Python 3.11 for PyQt6 EXE
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build PyQt6 Desktop EXE (PyInstaller)
+        working-directory: python_app
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+          python -m PyInstaller --noconfirm --clean BalaghatTracker.spec
+
+      - name: Upload PyQt6 EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BalaghatTracker-PyQt6-EXE
+          path: |
+            python_app/dist/*.exe
+          retention-days: 30
+
+  build-apk:
+    name: Build Android APK (Capacitor)
+    needs: build-web
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built web bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: dist
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Capacitor & configure Android project
+        working-directory: mobile-android
+        run: |
+          npm install
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          node scripts/configure-android.mjs
+          npx cap sync android
+
+      - name: Compile Android APK
+        working-directory: mobile-android/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          mkdir -p ../out
+          cp app/build/outputs/apk/debug/app-debug.apk ../out/BalaghatTracker-Android.apk
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BalaghatTracker-Android-APK
+          path: mobile-android/out/BalaghatTracker-Android.apk
+          retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release (EXE + APK)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-exe, build-apk]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+
+      - name: Create GitHub Release with EXE and APK
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-artifacts/BalaghatTracker-Windows-EXE/*.exe
+            release-artifacts/BalaghatTracker-PyQt6-EXE/*.exe
+            release-artifacts/BalaghatTracker-Android-APK/*.apk

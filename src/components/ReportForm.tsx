@@ -1,0 +1,539 @@
+import React, { useRef } from 'react';
+import { ImagePlus, Trash2, Clock, AlertTriangle } from 'lucide-react';
+import {
+  DEFAULT_ASSIGNMENT_ISSUES,
+  DEFAULT_CONTRACTORS,
+  DEFAULT_REPORT_ISSUES,
+  DEFAULT_REPORT_TYPES,
+  calculateAssignmentMinutes,
+  evaluateDraftAlert,
+  type CustomColumn,
+  type OneDriveSettings,
+  type ReportDraft,
+} from '../utils/reportLogic';
+import { CalendarDatePicker } from './CalendarDatePicker';
+
+interface ReportFormProps {
+  draft: ReportDraft;
+  editingId: string | null;
+  knownLocations: string[];
+  customColumns: CustomColumn[];
+  alertSettings: Pick<
+    OneDriveSettings,
+    'alertsEnabled' | 'maxDelayMinutesThreshold' | 'approachingMinutesWindow'
+  >;
+  validationErrors: string[];
+  onChange: (patch: Partial<ReportDraft>, isManualAssignDate?: boolean) => void;
+  onSubmit: (e: React.FormEvent) => void;
+  onReset: () => void;
+}
+
+function fileToResizedDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxW = 360;
+        const maxH = 260;
+        let w = img.width;
+        let h = img.height;
+        const ratio = Math.min(maxW / w, maxH / h, 1);
+        w = Math.round(w * ratio);
+        h = Math.round(h * ratio);
+
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(reader.result));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
+      };
+      img.onerror = () => resolve(String(reader.result));
+      img.src = String(reader.result);
+    };
+    reader.onerror = () => reject(new Error('تعذر قراءة الصورة'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export const ReportForm: React.FC<ReportFormProps> = ({
+  draft,
+  editingId,
+  knownLocations,
+  customColumns,
+  alertSettings,
+  validationErrors,
+  onChange,
+  onSubmit,
+  onReset,
+}) => {
+  const beforeInputRef = useRef<HTMLInputElement>(null);
+  const afterInputRef = useRef<HTMLInputElement>(null);
+
+  const liveMinutes = calculateAssignmentMinutes(
+    draft.operationDate,
+    draft.operationStartTime,
+    draft.assignmentDate,
+    draft.assignmentTime
+  );
+  const liveDraftAlert = evaluateDraftAlert(draft, alertSettings);
+
+  const handleImagePick = async (
+    slot: 'before' | 'after',
+    file: File | undefined
+  ) => {
+    if (!file) return;
+    const dataUrl = await fileToResizedDataUrl(file);
+    if (slot === 'before') {
+      onChange({ beforeImageDataUrl: dataUrl, beforeImageName: file.name });
+    } else {
+      onChange({ afterImageDataUrl: dataUrl, afterImageName: file.name });
+    }
+  };
+
+  return (
+    <section
+      aria-labelledby="form-heading"
+      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 transition-colors"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-4 pb-4 mb-4 border-b border-slate-100 dark:border-slate-800">
+        <div>
+          <h2 id="form-heading" className="text-base font-bold text-slate-900 dark:text-slate-100">
+            {editingId ? 'تعديل بيانات البلاغ المحدد' : 'نموذج تسجيل بلاغ جديد'}
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            الحقول المعلّمة بعلامة (*) إلزامية · رقم أمر العمل يُحفظ كنص لتفادي الصيغة العلمية في Excel
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3.5 py-2">
+          <Clock className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
+          <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+            التسجيل &amp; للإسناد:
+          </span>
+          <span
+            data-testid="live-delay-minutes"
+            className="font-mono-num text-sm font-bold text-[#1E3A5F] dark:text-sky-400"
+          >
+            {liveMinutes !== null ? `${liveMinutes} دقيقة` : '-- دقيقة'}
+          </span>
+        </div>
+      </div>
+
+      {validationErrors.length > 0 && (
+        <div
+          role="alert"
+          className="mb-4 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/50 px-4 py-3 text-xs text-red-800 dark:text-red-200 space-y-1"
+        >
+          {validationErrors.map((err, i) => (
+            <div key={i}>• {err}</div>
+          ))}
+        </div>
+      )}
+
+      {liveDraftAlert && (
+        <div
+          role="status"
+          data-testid="live-draft-alert"
+          className={`mb-4 flex items-center gap-2 rounded-lg border px-4 py-2.5 text-xs font-semibold ${
+            liveDraftAlert.severity === 'exceeded'
+              ? 'border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/50 text-red-800 dark:text-red-200'
+              : 'border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200'
+          }`}
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{liveDraftAlert.message}</span>
+        </div>
+      )}
+
+      <form onSubmit={onSubmit} className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {/* المقاول */}
+          <div>
+            <label
+              htmlFor="field-contractor"
+              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+            >
+              المقاول *
+            </label>
+            <input
+              id="field-contractor"
+              list="contractors-list"
+              value={draft.contractor}
+              onChange={(e) => onChange({ contractor: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
+              placeholder="الخريف"
+            />
+            <datalist id="contractors-list">
+              {DEFAULT_CONTRACTORS.map((c) => (
+                <option key={c} value={c} />
+              ))}
+            </datalist>
+          </div>
+
+          {/* نوع البلاغ */}
+          <div>
+            <label
+              htmlFor="field-report-type"
+              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+            >
+              نوع البلاغ *
+            </label>
+            <input
+              id="field-report-type"
+              list="report-types-list"
+              value={draft.reportType}
+              onChange={(e) => onChange({ reportType: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
+              placeholder="اختر أو اكتب نوع البلاغ"
+            />
+            <datalist id="report-types-list">
+              {DEFAULT_REPORT_TYPES.map((t) => (
+                <option key={t} value={t} />
+              ))}
+            </datalist>
+          </div>
+
+          {/* الموقع */}
+          <div>
+            <label
+              htmlFor="field-location"
+              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+            >
+              الموقع * (إكمال تلقائي)
+            </label>
+            <input
+              id="field-location"
+              list="locations-list"
+              value={draft.location}
+              onChange={(e) => onChange({ location: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
+              placeholder="مثال: حائل، الشملي، الشنان..."
+            />
+            <datalist id="locations-list">
+              {knownLocations.map((loc) => (
+                <option key={loc} value={loc} />
+              ))}
+            </datalist>
+          </div>
+
+          {/* أمر العمل \ العملية */}
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label
+                htmlFor="field-work-order"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+              >
+                أمر العمل \ العملية * (14 خانة)
+              </label>
+              <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400">
+                {draft.workOrder.length}/14
+              </span>
+            </div>
+            <input
+              id="field-work-order"
+              dir="ltr"
+              inputMode="numeric"
+              maxLength={14}
+              value={draft.workOrder}
+              onChange={(e) =>
+                onChange({ workOrder: e.target.value.replace(/\D/g, '') })
+              }
+              className="w-full font-mono-num text-left rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
+              placeholder="15027062015550"
+            />
+          </div>
+
+          {/* تاريخ العملية */}
+          <div>
+            <label
+              htmlFor="field-op-date"
+              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+            >
+              تاريخ العملية * (DD-MM-YYYY)
+            </label>
+            <CalendarDatePicker
+              id="field-op-date"
+              label="تاريخ العملية"
+              value={draft.operationDate}
+              onChange={(nextDate) => onChange({ operationDate: nextDate })}
+              showTodayButton
+            />
+          </div>
+
+          {/* وقت بدء العملية */}
+          <div>
+            <label
+              htmlFor="field-op-time"
+              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+            >
+              وقت بدء العملية * (24 ساعة HH:MM)
+            </label>
+            <input
+              id="field-op-time"
+              dir="ltr"
+              maxLength={5}
+              value={draft.operationStartTime}
+              onChange={(e) => onChange({ operationStartTime: e.target.value })}
+              className="w-full font-mono-num text-center rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
+              placeholder="08:15"
+            />
+          </div>
+
+          {/* وقت الاستلام بالواتساب */}
+          <div>
+            <label
+              htmlFor="field-wa-time"
+              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+            >
+              وقت الاستلام بالواتساب (اختياري)
+            </label>
+            <input
+              id="field-wa-time"
+              dir="ltr"
+              maxLength={5}
+              value={draft.whatsappReceivedTime}
+              onChange={(e) => onChange({ whatsappReceivedTime: e.target.value })}
+              className="w-full font-mono-num text-center rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
+              placeholder="HH:MM"
+            />
+          </div>
+
+          {/* تاريخ الإسناد */}
+          <div>
+            <label
+              htmlFor="field-assign-date"
+              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+            >
+              تاريخ الإسناد * (DD-MM-YYYY)
+            </label>
+            <CalendarDatePicker
+              id="field-assign-date"
+              label="تاريخ الإسناد"
+              value={draft.assignmentDate}
+              onChange={(nextDate) => onChange({ assignmentDate: nextDate }, true)}
+            />
+          </div>
+
+          {/* وقت إسناد العملية */}
+          <div>
+            <label
+              htmlFor="field-assign-time"
+              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+            >
+              وقت إسناد العملية * (24 ساعة HH:MM)
+            </label>
+            <input
+              id="field-assign-time"
+              dir="ltr"
+              maxLength={5}
+              value={draft.assignmentTime}
+              onChange={(e) => onChange({ assignmentTime: e.target.value })}
+              className="w-full font-mono-num text-center rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
+              placeholder="08:47"
+            />
+          </div>
+
+          {/* مشكلة البلاغ */}
+          <div>
+            <label
+              htmlFor="field-report-issue"
+              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+            >
+              مشكلة البلاغ (قابل للكتابة)
+            </label>
+            <input
+              id="field-report-issue"
+              list="report-issues-list"
+              value={draft.reportIssue}
+              onChange={(e) => onChange({ reportIssue: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
+              placeholder="اختر أو اتركه فارغاً"
+            />
+            <datalist id="report-issues-list">
+              {DEFAULT_REPORT_ISSUES.filter(Boolean).map((item) => (
+                <option key={item} value={item} />
+              ))}
+            </datalist>
+          </div>
+
+          {/* مشكلة الإسناد */}
+          <div className="lg:col-span-2">
+            <label
+              htmlFor="field-assign-issue"
+              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+            >
+              مشكلة الإسناد (قابل للكتابة)
+            </label>
+            <input
+              id="field-assign-issue"
+              list="assign-issues-list"
+              value={draft.assignmentIssue}
+              onChange={(e) => onChange({ assignmentIssue: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
+              placeholder="اختر أو اكتب سبب تأخر الإسناد"
+            />
+            <datalist id="assign-issues-list">
+              {DEFAULT_ASSIGNMENT_ISSUES.filter(Boolean).map((item) => (
+                <option key={item} value={item} />
+              ))}
+            </datalist>
+          </div>
+
+          {customColumns.map((col) => (
+            <div key={col.id}>
+              <label
+                htmlFor={`field-custom-${col.id}`}
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+              >
+                {col.name}
+              </label>
+              <input
+                id={`field-custom-${col.id}`}
+                type="text"
+                value={draft.customValues?.[col.id] ?? ''}
+                onChange={(e) =>
+                  onChange({
+                    customValues: {
+                      ...(draft.customValues || {}),
+                      [col.id]: e.target.value,
+                    },
+                  })
+                }
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
+                placeholder={`أدخل ${col.name}`}
+              />
+            </div>
+          ))}
+        </div>
+
+        {/* Attachments & Actions */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800 items-stretch">
+          {/* صورة قبل */}
+          <div className="flex items-center gap-3 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 p-3">
+            <div className="w-16 h-12 rounded-md bg-slate-200 dark:bg-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+              {draft.beforeImageDataUrl ? (
+                <img
+                  src={draft.beforeImageDataUrl}
+                  alt="معاينة صورة قبل"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <span className="text-[10px] text-slate-500 dark:text-slate-400">لا توجد</span>
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <input
+                  ref={beforeInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) =>
+                    handleImagePick('before', e.target.files?.[0])
+                  }
+                />
+                <button
+                  type="button"
+                  onClick={() => beforeInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
+                  إرفاق صورة قبل
+                </button>
+                {draft.beforeImageDataUrl && (
+                  <button
+                    type="button"
+                    aria-label="إزالة صورة قبل"
+                    onClick={() =>
+                      onChange({ beforeImageDataUrl: '', beforeImageName: '' })
+                    }
+                    className="p-1.5 rounded-md text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-1">
+                {draft.beforeImageName || 'لم يتم اختيار صورة'}
+              </p>
+            </div>
+          </div>
+
+          {/* صورة بعد */}
+          <div className="flex items-center gap-3 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 p-3">
+            <div className="w-16 h-12 rounded-md bg-slate-200 dark:bg-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+              {draft.afterImageDataUrl ? (
+                <img
+                  src={draft.afterImageDataUrl}
+                  alt="معاينة صورة بعد"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <span className="text-[10px] text-slate-500 dark:text-slate-400">لا توجد</span>
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <input
+                  ref={afterInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) =>
+                    handleImagePick('after', e.target.files?.[0])
+                  }
+                />
+                <button
+                  type="button"
+                  onClick={() => afterInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
+                  إرفاق صورة بعد
+                </button>
+                {draft.afterImageDataUrl && (
+                  <button
+                    type="button"
+                    aria-label="إزالة صورة بعد"
+                    onClick={() =>
+                      onChange({ afterImageDataUrl: '', afterImageName: '' })
+                    }
+                    className="p-1.5 rounded-md text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-1">
+                {draft.afterImageName || 'لم يتم اختيار صورة'}
+              </p>
+            </div>
+          </div>
+
+          {/* أزرار الحفظ */}
+          <div className="flex items-center justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={onReset}
+              className="whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+            >
+              إفراغ الحقول
+            </button>
+            <button
+              type="submit"
+              className="whitespace-nowrap rounded-lg bg-[#1E3A5F] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#162D4A] transition-colors"
+            >
+              {editingId ? 'تحديث البلاغ والمزامنة' : 'حفظ البلاغ والمزامنة'}
+            </button>
+          </div>
+        </div>
+      </form>
+    </section>
+  );
+};

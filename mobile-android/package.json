@@ -1,0 +1,20 @@
+{
+  "name": "balaghat-tracker-android",
+  "version": "1.0.0",
+  "description": "نظام متابعة البلاغات — نسخة الأندرويد APK عبر Capacitor",
+  "scripts": {
+    "cap:add": "npx cap add android",
+    "cap:configure": "node scripts/configure-android.mjs",
+    "cap:sync": "npx cap sync android",
+    "apk:debug": "cd android && ./gradlew assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/core": "^6.2.0",
+    "@capacitor/filesystem": "^6.0.1",
+    "@capacitor/share": "^6.0.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.0"
+  }
+}
