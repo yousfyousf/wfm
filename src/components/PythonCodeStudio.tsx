@@ -1,5 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, Download, FileCode2 } from 'lucide-react';
+import { getAppDownloadLinks } from '../utils/runtimeEnv';
+
+const DOWNLOAD_LINKS = getAppDownloadLinks();
 
 interface PythonFileEntry {
   relativePath: string;
@@ -66,8 +69,10 @@ export const PythonCodeStudio: React.FC = () => {
         </div>
 
         <a
-          href="/api/python-zip"
-          download="balaghat_tracker_pyqt6.zip"
+          href={DOWNLOAD_LINKS.pythonZip}
+          {...(DOWNLOAD_LINKS.external
+            ? { target: '_blank', rel: 'noopener noreferrer' }
+            : { download: 'balaghat_tracker_pyqt6.zip' })}
           className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-[#1E3A5F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] transition-colors"
         >
           <Download className="w-4 h-4" aria-hidden="true" />

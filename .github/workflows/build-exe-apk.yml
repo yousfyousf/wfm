@@ -1,139 +1,212 @@
 name: Build Windows EXE & Android APK
 
+# Every push to main publishes the newest installers to the "latest-build"
+# GitHub Release; pushing a tag like v1.0.1 publishes a versioned release.
+# Files go to Releases (not Actions artifacts), so the account's artifact
+# storage quota can no longer break the build.
 on:
   push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore:
+      - "**.md"
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build-web:
-    name: Build & Test Web App
+  test-web:
+    name: Test & build web app
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: "22"
 
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Run unit tests
-        run: npx --yes tsx --test src/utils/*.test.ts
+        run: npx tsx --test src/utils/*.test.ts
 
-      - name: TypeScript lint
+      - name: TypeScript check
         run: npm run lint
 
       - name: Build production web bundle
         run: npm run build
 
-      - name: Upload web dist artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: web-dist
-          path: dist/
-          retention-days: 7
-
-  build-electron-exe:
-    name: Build Windows EXE (Electron)
-    needs: build-web
-    runs-on: windows-latest
+  prepare-release:
+    name: Prepare GitHub release
+    needs: test-web
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Download built web bundle
-        uses: actions/download-artifact@v4
-        with:
-          name: web-dist
-          path: dist
+      - name: Create or refresh the release
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(node -p "require('./desktop-electron/package.json').version")
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="$GITHUB_REF_NAME"
+            TITLE="الإصدار ${TAG#v}"
+          else
+            TAG="latest-build"
+            TITLE="أحدث نسخة ${VERSION} — بناء رقم ${GITHUB_RUN_NUMBER}"
+            # Replace the previous automatic build so only the newest files remain.
+            gh release delete "$TAG" --cleanup-tag --yes || true
+          fi
+
+          cat > notes.md <<'EOF'
+          ## التثبيت على ويندوز
+          1. نزّل الملف **BalaghatTracker-Setup-x64.exe** من قائمة الملفات (Assets) بالأسفل.
+          2. افتح الملف. إذا ظهرت رسالة **"Windows protected your PC"** اضغط **More info** ثم **Run anyway** (البرنامج غير موقّع رقمياً فقط).
+          3. اتبع خطوات المثبّت، وسيظهر اختصار **نظام متابعة البلاغات** على سطح المكتب وفي قائمة ابدأ.
+
+          ## الملفات
+          | الملف | الوصف |
+          |---|---|
+          | `BalaghatTracker-Setup-x64.exe` | ملف تثبيت ويندوز (التطبيق الكامل) — **الموصى به** |
+          | `BalaghatTracker-Portable-x64.exe` | نسخة تعمل مباشرة بدون تثبيت |
+          | `BalaghatTracker-PyQt6.exe` | نسخة بايثون PyQt6 لسطح المكتب |
+          | `BalaghatTracker-Android.apk` | نسخة أندرويد |
+
+          > الملفات تُرفع تلقائياً خلال دقائق من بدء البناء. إذا لم تجد ملفاً بعد، انتظر قليلاً ثم حدّث الصفحة.
+          EOF
+
+          # Retry: right after deleting the old release GitHub may still see its tag.
+          for attempt in 1 2 3 4 5; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              break
+            fi
+            if gh release create "$TAG" --target "$GITHUB_SHA" --title "$TITLE" --notes-file notes.md --latest; then
+              break
+            fi
+            if [ "$attempt" = 5 ]; then
+              echo "::error::Could not create release $TAG"
+              exit 1
+            fi
+            sleep 5
+          done
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  windows-electron:
+    name: Windows installer (Electron)
+    needs: prepare-release
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ needs.prepare-release.outputs.tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: "22"
 
-      - name: Copy web bundle to desktop-electron
-        shell: pwsh
-        run: |
-          if (Test-Path "desktop-electron/dist") { Remove-Item -Recurse -Force "desktop-electron/dist" }
-          Copy-Item -Recurse -Force "dist" "desktop-electron/dist"
+      - name: Install web app dependencies
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
-      - name: Build Electron Windows EXE (Installer + Portable)
+      - name: Build web bundle for desktop
+        run: npm run build:electron
+
+      - name: Install Electron build tools
         working-directory: desktop-electron
+        run: npm install --no-audit --no-fund
+
+      - name: Use the tag as app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: desktop-electron
+        shell: bash
+        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+
+      - name: Build Windows installer + portable EXE
+        working-directory: desktop-electron
+        shell: bash
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
-          npm install --legacy-peer-deps
-          npm run dist:win
+          npx electron-builder --win --x64 --publish never
+          ls -la release
 
-      - name: Upload Electron Windows EXE artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: BalaghatTracker-Windows-EXE
-          path: |
-            desktop-electron/release/*.exe
-          retention-days: 30
+      - name: Upload installer to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$TAG" \
+            desktop-electron/release/BalaghatTracker-Setup-x64.exe \
+            desktop-electron/release/BalaghatTracker-Portable-x64.exe \
+            --clobber
 
-  build-pyqt6-exe:
-    name: Build PyQt6 Desktop EXE (PyInstaller)
-    needs: build-web
+  windows-pyqt6:
+    name: Windows EXE (Python PyQt6)
+    needs: prepare-release
     runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ needs.prepare-release.outputs.tag }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Setup Python 3.11 for PyQt6 EXE
-        uses: actions/setup-python@v5
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
-      - name: Install Python dependencies & run unit tests
+      - name: Install dependencies & run unit tests
         working-directory: python_app
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
           python -m unittest discover -s tests -v
 
-      - name: Build PyQt6 Desktop EXE (PyInstaller)
+      - name: Build PyQt6 EXE (PyInstaller)
         working-directory: python_app
-        run: |
-          python -m PyInstaller --noconfirm --clean BalaghatTracker.spec
+        run: python -m PyInstaller --noconfirm --clean BalaghatTracker.spec
 
-      - name: Upload PyQt6 EXE artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: BalaghatTracker-PyQt6-EXE
-          path: |
-            python_app/dist/*.exe
-          retention-days: 30
+      - name: Upload EXE to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" python_app/dist/BalaghatTracker-PyQt6.exe --clobber
 
-  build-apk:
-    name: Build Android APK (Capacitor)
-    needs: build-web
+  android-apk:
+    name: Android APK (Capacitor)
+    needs: prepare-release
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      TAG: ${{ needs.prepare-release.outputs.tag }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Download built web bundle
-        uses: actions/download-artifact@v4
-        with:
-          name: web-dist
-          path: dist
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: "22"
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: "temurin"
           java-version: "17"
@@ -141,10 +214,15 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
+      - name: Build web bundle
+        run: |
+          npm install --legacy-peer-deps --no-audit --no-fund
+          npm run build
+
       - name: Install Capacitor & configure Android project
         working-directory: mobile-android
         run: |
-          npm install --legacy-peer-deps
+          npm install --no-audit --no-fund
           if [ ! -d "android" ]; then
             npx cap add android
           fi
@@ -155,32 +233,11 @@ jobs:
         working-directory: mobile-android/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon
           mkdir -p ../out
           cp app/build/outputs/apk/debug/app-debug.apk ../out/BalaghatTracker-Android.apk
 
-      - name: Upload Android APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: BalaghatTracker-Android-APK
-          path: mobile-android/out/BalaghatTracker-Android.apk
-          retention-days: 30
-
-  publish-release:
-    name: Publish GitHub Release (EXE + APK)
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-electron-exe, build-pyqt6-exe, build-apk]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download all release binaries
-        uses: actions/download-artifact@v4
-        with:
-          path: release-artifacts
-
-      - name: Create GitHub Release with EXE and APK
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            release-artifacts/BalaghatTracker-Windows-EXE/*.exe
-            release-artifacts/BalaghatTracker-PyQt6-EXE/*.exe
-            release-artifacts/BalaghatTracker-Android-APK/*.apk
+      - name: Upload APK to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" mobile-android/out/BalaghatTracker-Android.apk --clobber

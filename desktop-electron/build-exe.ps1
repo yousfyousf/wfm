@@ -1,19 +1,36 @@
+# Builds the Windows installer locally.
+# Run from PowerShell:  powershell -ExecutionPolicy Bypass -File .\build-exe.ps1
 $ErrorActionPreference = "Stop"
 
-Write-Host "1) Building web bundle (dist/)..." -ForegroundColor Cyan
-Set-Location "$PSScriptRoot\.."
-npm install
-npm run build
+function Invoke-Step([string]$Title, [scriptblock]$Command) {
+    Write-Host $Title -ForegroundColor Cyan
+    & $Command
+    if ($LASTEXITCODE -ne 0) {
+        throw "Step failed (exit code $LASTEXITCODE): $Title"
+    }
+}
 
-Write-Host "2) Copying dist/ into desktop-electron/dist/..." -ForegroundColor Cyan
-$electronDist = "$PSScriptRoot\dist"
-if (Test-Path $electronDist) { Remove-Item -Recurse -Force $electronDist }
-Copy-Item -Recurse -Force ".\dist" $electronDist
+if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
+    Write-Host "Node.js is not installed. Install the LTS version from https://nodejs.org then run this script again." -ForegroundColor Red
+    exit 1
+}
 
-Write-Host "3) Building Windows EXE..." -ForegroundColor Cyan
-Set-Location $PSScriptRoot
-$env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
-npm install
-npm run dist:win
+$root = Resolve-Path (Join-Path $PSScriptRoot "..")
+Push-Location $root
+try {
+    Invoke-Step "1) Installing web app packages..." { npm install --no-audit --no-fund }
+    Invoke-Step "2) Building web bundle into desktop-electron\dist ..." { npm run build:electron }
 
-Write-Host "Done! EXE files are in desktop-electron\release\" -ForegroundColor Green
+    Set-Location $PSScriptRoot
+    $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
+    Invoke-Step "3) Installing Electron build tools..." { npm install --no-audit --no-fund }
+    Invoke-Step "4) Building Windows installer + portable EXE..." { npm run dist:win }
+
+    Write-Host ""
+    Write-Host "Done! Files are in: $PSScriptRoot\release" -ForegroundColor Green
+    Write-Host "  BalaghatTracker-Setup-x64.exe    (installer)" -ForegroundColor Green
+    Write-Host "  BalaghatTracker-Portable-x64.exe (runs without installing)" -ForegroundColor Green
+}
+finally {
+    Pop-Location
+}

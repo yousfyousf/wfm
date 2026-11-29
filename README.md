@@ -7,37 +7,49 @@
 
 ---
 
-## الرفع إلى GitHub والبناء التلقائي (EXE + APK معاً)
+## التثبيت على ويندوز
 
-إذا كنت ترفع المشروع لأول مرة من جهازك إلى مستودع GitHub فارغ:
-```bash
-git init
-git add .
-git commit -m "Initial release"
-git branch -M main
-git remote add origin https://github.com/<USERNAME>/<REPO>.git
-git push -u origin main
-```
-> ملاحظة: تأكد من تفعيل صلاحية `workflow` في التوكن (Personal Access Token) عند الرفع من سطر الأوامر، لأن الملف `.github/workflows/build-exe-apk.yml` يتطلب هذه الصلاحية لقبول الرفع.
+1. افتح صفحة **[Releases](https://github.com/yousfyousf/wfm/releases/latest)** في المستودع (وأنت مسجّل دخول في GitHub لأن المستودع خاص).
+2. من قائمة **Assets** نزّل الملف **`BalaghatTracker-Setup-x64.exe`**.
+3. افتح الملف. إذا ظهرت رسالة **"Windows protected your PC"** اضغط **More info** ثم **Run anyway** — تظهر لأن البرنامج غير موقّع رقمياً فقط.
+4. اختر مكان التثبيت واضغط **Install**. سيظهر اختصار **نظام متابعة البلاغات** على سطح المكتب وفي قائمة ابدأ.
 
-بمجرد رفع هذا المستودع إلى GitHub:
-1. افتح تبويب **Actions** في مستودعك على GitHub.
-2. سيعمل مسار العمل **Build Windows EXE & Android APK** تلقائياً عند كل `push` على أي فرع أو عند تشغيله يدوياً (`Run workflow`).
-3. بعد انتهاء التشغيل ستجد في قسم **Artifacts** الملفات الجاهزة للتحميل:
-   - `BalaghatTracker-Windows-EXE` (ملف التثبيت + النسخة المحمولة `.exe` للتطبيق الكامل)
-   - `BalaghatTracker-PyQt6-EXE` (ملف `.exe` لنسخة بايثون PyQt6)
-   - `BalaghatTracker-Android-APK` (`BalaghatTracker-Android.apk` لتثبيته على أي هاتف أندرويد)
-4. عند عمل Tag مثل `v1.0.0`، يتم نشر كل ملفات `.exe` و`.apk` تلقائياً في **GitHub Releases**.
+| الملف | الاستخدام |
+|---|---|
+| `BalaghatTracker-Setup-x64.exe` | ملف التثبيت (الموصى به) — لا يحتاج صلاحيات مدير |
+| `BalaghatTracker-Portable-x64.exe` | يعمل مباشرة بدون تثبيت (مفيد لو التثبيت ممنوع على الجهاز) |
+| `BalaghatTracker-PyQt6.exe` | نسخة بايثون PyQt6 |
+| `BalaghatTracker-Android.apk` | نسخة أندرويد |
+
+- **بياناتك محفوظة** في مجلد المستخدم (`%APPDATA%\BalaghatTracker`) وتبقى كما هي عند تثبيت نسخة أحدث فوق القديمة أو عند إلغاء التثبيت.
+- **التحديث**: نزّل ملف التثبيت الجديد وثبّته فوق النسخة الحالية.
+- **إلغاء التثبيت**: من إعدادات ويندوز ← التطبيقات ← "نظام متابعة البلاغات".
+
+---
+
+## البناء التلقائي على GitHub
+
+مسار العمل **Build Windows EXE & Android APK** (`.github/workflows/build-exe-apk.yml`) يعمل تلقائياً:
+
+- **عند كل `push` على الفرع `main`**: يشغّل الاختبارات، ثم يبني كل النسخ ويرفعها إلى إصدار باسم **`latest-build`** في صفحة Releases (يُستبدل في كل مرة بأحدث نسخة).
+- **عند رفع Tag مثل `v1.0.1`**: يُنشئ إصداراً مستقلاً بهذا الرقم ويضبط رقم إصدار البرنامج عليه.
+- **يدوياً**: من تبويب **Actions** ← **Build Windows EXE & Android APK** ← **Run workflow**.
+
+> الملفات تُرفع إلى **Releases** وليس إلى **Artifacts**، لأن مساحة Artifacts في الحساب المجاني محدودة (500MB لكل الحساب) وامتلاؤها كان يوقف البناء بالكامل. التعديلات على ملفات `.md` فقط لا تشغّل البناء.
 
 ---
 
 ## البناء المحلي على جهازك
 
 ### 1. بناء نسخة الويندوز (`EXE`) — التطبيق الكامل
+يتطلب تثبيت [Node.js](https://nodejs.org) (نسخة LTS). من PowerShell:
 ```powershell
 cd desktop-electron
-.\build-exe.ps1
+powershell -ExecutionPolicy Bypass -File .\build-exe.ps1
 ```
+أو من مجلد المشروع الرئيسي: `npm run dist:win`.
+الملفات الناتجة تكون في `desktop-electron\release`.
+
 أو لنسخة بايثون `PyQt6`:
 ```bat
 cd python_app
