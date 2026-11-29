@@ -21,7 +21,7 @@ jobs:
           node-version: "22"
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Run unit tests
         run: npx --yes tsx --test src/utils/*.test.ts
@@ -69,7 +69,7 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run dist:win
 
       - name: Upload Electron Windows EXE artifacts
@@ -144,7 +144,7 @@ jobs:
       - name: Install Capacitor & configure Android project
         working-directory: mobile-android
         run: |
-          npm install
+          npm install --legacy-peer-deps
           if [ ! -d "android" ]; then
             npx cap add android
           fi
