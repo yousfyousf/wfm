@@ -4,15 +4,40 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
-export default defineConfig(() => {
+export default defineConfig(({mode}) => {
+  const rootDir = import.meta.dirname;
+  const buildTarget = (process.env.BUILD_TARGET || mode || 'web').toLowerCase();
+  const outDir =
+    buildTarget === 'electron'
+      ? path.resolve(rootDir, 'desktop-electron/dist')
+      : path.resolve(rootDir, 'dist');
+
   return {
     base: './',
+    build: {
+      outDir,
+      emptyOutDir: true,
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (id.includes('node_modules/recharts') || id.includes('node_modules/d3-')) {
+              return 'charts-vendor';
+            }
+            if (id.includes('node_modules/exceljs')) {
+              return 'excel-vendor';
+            }
+            if (id.includes('node_modules/lucide-react')) {
+              return 'icons-vendor';
+            }
+          },
+        },
+      },
+    },
     plugins: [
       react(),
       tailwindcss(),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
+      // Copies src/assets into target outDir so root-relative URLs like
+      // "/src/assets/images/..." still resolve in production builds.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -20,11 +45,17 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
           const srcAssets = path.resolve(__dirname, 'src/assets');
-          const distAssets = path.resolve(distDir, 'src/assets');
-          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
+          const distAssets = path.resolve(outDir, 'src/assets');
+          if (fs.existsSync(outDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          // Also sync to desktop-electron/dist when building for electron
+          if (buildTarget === 'electron') {
+            const rootDist = path.resolve(__dirname, 'dist');
+            if (fs.existsSync(outDir) && outDir !== rootDist) {
+              fs.cpSync(outDir, rootDist, {recursive: true, force: true});
+            }
           }
         },
       },

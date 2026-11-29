@@ -58,6 +58,8 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
           (l.location && l.location.toLowerCase().includes(q)) ||
           (l.contractor && l.contractor.toLowerCase().includes(q)) ||
           (l.reportType && l.reportType.toLowerCase().includes(q)) ||
+          (l.operatorName && l.operatorName.toLowerCase().includes(q)) ||
+          (l.operatorPhone && l.operatorPhone.toLowerCase().includes(q)) ||
           l.displayDate.includes(q)
       );
     }
@@ -372,6 +374,15 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                     {item.reportType && (
                       <span className="rounded bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-slate-600 dark:text-slate-400">
                         النوع: {item.reportType}
+                      </span>
+                    )}
+
+                    {item.operatorName && (
+                      <span
+                        data-testid="activity-operator-badge"
+                        className="rounded bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-900/60 px-2 py-0.5 text-[11px] font-semibold text-sky-800 dark:text-sky-300"
+                      >
+                        بواسطة: {item.operatorName} {item.operatorPhone ? `(${item.operatorPhone})` : ''}
                       </span>
                     )}
 

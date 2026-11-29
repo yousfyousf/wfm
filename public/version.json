@@ -1,0 +1,8 @@
+{
+  "version": "1.0.0",
+  "releaseTitle": "الإصدار 1.0.0 — نظام متابعة البلاغات الميدانية",
+  "releaseNotes": "دعم مثبت ويندوز NSIS والأندرويد APK، وقراءة كافة صفحات الأشهر المرقمة في إكسيل، وتوثيق اسم ورقم هاتف المستخدم في سجل النشاطات.",
+  "exeDownloadUrl": "/api/download-exe",
+  "apkDownloadUrl": "/api/download-apk",
+  "publishedDate": "2026-11-29"
+}

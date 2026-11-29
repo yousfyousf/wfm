@@ -7,6 +7,11 @@
     "dev": "tsx server.ts",
     "start": "node server.ts",
     "build": "vite build",
+    "build:web": "BUILD_TARGET=web vite build",
+    "build:electron": "BUILD_TARGET=electron vite build",
+    "build:android": "BUILD_TARGET=android vite build",
+    "dist:win": "electron-builder --win --x64 --ia32",
+    "apk:build": "cd mobile-android && npm run cap:sync && npm run apk:debug",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
@@ -37,5 +42,37 @@
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "@types/express": "^4.17.21"
+  },
+  "build": {
+    "appId": "com.balaghat.tracker",
+    "productName": "BalaghatTracker",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "desktop-electron/**/*"
+    ],
+    "win": {
+      "signAndEditExecutable": false,
+      "target": "nsis",
+      "artifactName": "${productName}-Setup-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "نظام متابعة البلاغات",
+      "menuCategory": "نظام متابعة البلاغات",
+      "perMachine": false,
+      "runAfterFinish": true
+    }
+  },
+  "capacitor": {
+    "appId": "com.balaghat.tracker",
+    "appName": "نظام متابعة البلاغات",
+    "webDir": "dist",
+    "bundledWebRuntime": false
   }
 }

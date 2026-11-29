@@ -26,22 +26,18 @@
     ],
     "win": {
       "signAndEditExecutable": false,
-      "target": [
-        {
-          "target": "portable",
-          "arch": ["x64"]
-        },
-        {
-          "target": "nsis",
-          "arch": ["x64"]
-        }
-      ],
-      "artifactName": "${productName}-${version}-${arch}-${target}.${ext}"
+      "target": "nsis",
+      "artifactName": "${productName}-Setup-${version}-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "perMachine": false
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "نظام متابعة البلاغات",
+      "menuCategory": "نظام متابعة البلاغات",
+      "perMachine": false,
+      "runAfterFinish": true
     }
   }
 }

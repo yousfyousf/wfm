@@ -81,6 +81,10 @@ export interface ReportRecord {
   afterImageName: string;
   monthYear: string;
   createdAt: string;
+  operatorName?: string;
+  operatorPhone?: string;
+  updatedByName?: string;
+  updatedByPhone?: string;
   customValues?: Record<string, string>;
 }
 

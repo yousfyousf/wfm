@@ -24,6 +24,8 @@ export interface ActivityLogEntry {
   title: string;
   summary: string;
   changes?: FieldChange[];
+  operatorName?: string;
+  operatorPhone?: string;
 }
 
 export const STORAGE_ACTIVITY_LOGS_KEY = 'taqareer_activity_logs_v1';
@@ -148,6 +150,8 @@ export function createActivityEntry(params: {
   monthYear?: string;
   summary?: string;
   changes?: FieldChange[];
+  operatorName?: string;
+  operatorPhone?: string;
   date?: Date;
 }): ActivityLogEntry {
   const dt = formatCurrentActivityDateTime(params.date || new Date());
@@ -198,6 +202,8 @@ export function createActivityEntry(params: {
     title,
     summary: params.summary || defaultSummary,
     changes: params.changes,
+    operatorName: params.operatorName?.trim() || undefined,
+    operatorPhone: params.operatorPhone?.trim() || undefined,
   };
 }
 
@@ -251,6 +257,11 @@ export function formatLogsForTextExport(logs: ActivityLogEntry[]): string {
     );
     lines.push(`العنوان: ${log.title}`);
     lines.push(`التفاصيل: ${log.summary}`);
+    if (log.operatorName) {
+      lines.push(
+        `المسؤول: ${log.operatorName}${log.operatorPhone ? ` (${log.operatorPhone})` : ''}`
+      );
+    }
     if (log.location || log.contractor || log.reportType) {
       lines.push(
         `البيانات: ${[log.contractor, log.reportType, log.location, log.monthYear]

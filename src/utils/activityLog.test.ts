@@ -16,10 +16,14 @@ test('createActivityEntry creates valid create, update, delete, and import entri
     location: 'حائل',
     reportType: 'تسرب عداد',
     monthYear: '11-2026',
+    operatorName: 'م. أحمد الشمري',
+    operatorPhone: '0501234567',
   });
 
   assert.equal(createEntry.action, 'create');
   assert.equal(createEntry.workOrder, '15027062015550');
+  assert.equal(createEntry.operatorName, 'م. أحمد الشمري');
+  assert.equal(createEntry.operatorPhone, '0501234567');
   assert.ok(createEntry.title.includes('إضافة بلاغ جديد'));
   assert.ok(createEntry.displayDate.length >= 8);
   assert.ok(createEntry.displayTime.length >= 6);

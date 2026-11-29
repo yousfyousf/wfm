@@ -1,0 +1,185 @@
+export interface OperatorProfile {
+  name: string;
+  phone: string;
+  hasCompletedOnboarding: boolean;
+  autoCheckUpdates: boolean;
+  hideSplashOnStartup: boolean;
+}
+
+export const CURRENT_APP_VERSION = '1.0.0';
+
+export const DEFAULT_OPERATOR_PROFILE: OperatorProfile = {
+  name: '',
+  phone: '',
+  hasCompletedOnboarding: false,
+  autoCheckUpdates: true,
+  hideSplashOnStartup: false,
+};
+
+export const STORAGE_OPERATOR_PROFILE_KEY = 'balaghat_operator_profile_v1';
+
+export function normalizePhoneNumber(raw: string): string {
+  if (!raw) return '';
+  // Convert Arabic-Indic numerals (٠-٩) to standard (0-9)
+  const arabicDigits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+  let cleaned = raw.trim();
+  for (let i = 0; i < 10; i++) {
+    cleaned = cleaned.replaceAll(arabicDigits[i], String(i));
+  }
+  return cleaned.replace(/[^\d+]/g, '');
+}
+
+export function validateOperatorProfile(profile: {
+  name: string;
+  phone: string;
+}): { isValid: boolean; error?: string } {
+  const name = (profile.name || '').trim();
+  if (!name) {
+    return { isValid: false, error: 'يرجى إدخال اسم المستخدم الكامل.' };
+  }
+  if (name.length < 2) {
+    return { isValid: false, error: 'اسم المستخدم يجب أن يتكون من حرفين على الأقل.' };
+  }
+
+  const phone = normalizePhoneNumber(profile.phone || '');
+  if (!phone) {
+    return { isValid: false, error: 'يرجى إدخال رقم الهاتف للتواصل والتوثيق.' };
+  }
+  const digitsOnly = phone.replace(/\D/g, '');
+  if (digitsOnly.length < 7 || digitsOnly.length > 15) {
+    return { isValid: false, error: 'رقم الهاتف غير صالح، يجب أن يحتوي على 7 إلى 15 رقماً.' };
+  }
+
+  return { isValid: true };
+}
+
+export function loadOperatorProfile(): OperatorProfile {
+  if (typeof window === 'undefined') return { ...DEFAULT_OPERATOR_PROFILE };
+  try {
+    const raw = localStorage.getItem(STORAGE_OPERATOR_PROFILE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        ...DEFAULT_OPERATOR_PROFILE,
+        ...parsed,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { ...DEFAULT_OPERATOR_PROFILE };
+}
+
+export function saveOperatorProfile(profile: OperatorProfile): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(STORAGE_OPERATOR_PROFILE_KEY, JSON.stringify(profile));
+  } catch {
+    // ignore
+  }
+}
+
+export interface AppUpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseTitle: string;
+  releaseNotes: string;
+  exeDownloadUrl: string;
+  apkDownloadUrl: string;
+  publishedDate: string;
+  checkedAt: string;
+}
+
+export function compareSemver(current: string, target: string): number {
+  const parse = (v: string) =>
+    v.replace(/^[^\d]*/, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const [c1 = 0, c2 = 0, c3 = 0] = parse(current);
+  const [t1 = 0, t2 = 0, t3 = 0] = parse(target);
+
+  if (t1 !== c1) return t1 - c1;
+  if (t2 !== c2) return t2 - c2;
+  return t3 - c3;
+}
+
+export async function checkAppUpdates(
+  currentVersion: string = CURRENT_APP_VERSION,
+  mockTargetVersion?: string
+): Promise<AppUpdateCheckResult> {
+  const now = new Date();
+  const checkedAt = now.toLocaleString('ar-SA');
+
+  // If mockTargetVersion is specified (for unit tests or simulation)
+  if (mockTargetVersion) {
+    const hasUpdate = compareSemver(currentVersion, mockTargetVersion) > 0;
+    return {
+      currentVersion,
+      latestVersion: mockTargetVersion,
+      hasUpdate,
+      releaseTitle: hasUpdate ? `تحديث جديد متاح ${mockTargetVersion}` : 'النسخة محدثة',
+      releaseNotes: hasUpdate
+        ? 'تحسينات في سرعة التثبيت، دعم ويندوز NSIS، ومزامنة إكسيل الفورية.'
+        : 'أنت تستخدم أحدث إصدار متوفر.',
+      exeDownloadUrl: '/api/download-exe',
+      apkDownloadUrl: '/api/download-apk',
+      publishedDate: now.toISOString().slice(0, 10),
+      checkedAt,
+    };
+  }
+
+  try {
+    // Check GitHub releases or local server API if available
+    const response = await fetch(
+      'https://api.github.com/repos/yousfyousf/wfm/releases/latest',
+      {
+        headers: { Accept: 'application/vnd.github.v3+json' },
+      }
+    );
+
+    if (response.ok) {
+      const data = await response.json();
+      const latestTag = (data.tag_name || data.name || '').replace(/^[^\d]*/, '');
+      const hasUpdate = latestTag ? compareSemver(currentVersion, latestTag) > 0 : false;
+      
+      let exeUrl = '/api/download-exe';
+      let apkUrl = '/api/download-apk';
+      if (Array.isArray(data.assets)) {
+        const exeAsset = data.assets.find((a: { name?: string }) =>
+          a.name?.toLowerCase().endsWith('.exe')
+        );
+        const apkAsset = data.assets.find((a: { name?: string }) =>
+          a.name?.toLowerCase().endsWith('.apk')
+        );
+        if (exeAsset?.browser_download_url) exeUrl = exeAsset.browser_download_url;
+        if (apkAsset?.browser_download_url) apkUrl = apkAsset.browser_download_url;
+      }
+
+      return {
+        currentVersion,
+        latestVersion: latestTag || currentVersion,
+        hasUpdate,
+        releaseTitle: data.name || `إصدار ${latestTag}`,
+        releaseNotes: data.body || 'تحسينات عامة في استقرار النظام.',
+        exeDownloadUrl: exeUrl,
+        apkDownloadUrl: apkUrl,
+        publishedDate: data.published_at ? data.published_at.slice(0, 10) : now.toISOString().slice(0, 10),
+        checkedAt,
+      };
+    }
+  } catch {
+    // Network or rate-limit fallback
+  }
+
+  // Graceful fallback when offline or GitHub API rate-limited
+  return {
+    currentVersion,
+    latestVersion: currentVersion,
+    hasUpdate: false,
+    releaseTitle: `إصدار ${currentVersion}`,
+    releaseNotes: 'أنت تستخدم أحدث إصدار معتمد ومستقر للنظام.',
+    exeDownloadUrl: '/api/download-exe',
+    apkDownloadUrl: '/api/download-apk',
+    publishedDate: now.toISOString().slice(0, 10),
+    checkedAt,
+  };
+}

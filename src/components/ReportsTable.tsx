@@ -9,6 +9,7 @@ import {
   MessageCircle,
   Share2,
   ListChecks,
+  Plus,
 } from 'lucide-react';
 import type {
   ExportGroupingMode,
@@ -45,6 +46,7 @@ interface ReportsTableProps {
   todayReportsCount?: number;
   delayedReportsCount?: number;
   highlightedReportId?: string | null;
+  onOpenCustomColumns?: () => void;
 }
 
 export const ReportsTable: React.FC<ReportsTableProps> = ({
@@ -72,6 +74,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   todayReportsCount = 0,
   delayedReportsCount = 0,
   highlightedReportId = null,
+  onOpenCustomColumns,
 }) => {
   const excelInputRef = useRef<HTMLInputElement>(null);
 
@@ -182,6 +185,18 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 pr-9 pl-3 py-1.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
             />
           </div>
+
+          {onOpenCustomColumns && (
+            <button
+              type="button"
+              data-testid="open-custom-columns-btn"
+              onClick={onOpenCustomColumns}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              إضافة عمود
+            </button>
+          )}
 
           <input
             ref={excelInputRef}
