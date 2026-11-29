@@ -148,6 +148,14 @@ class DatabaseManager:
         after_path = self.copy_attachment(record.after_image_path, "after")
 
         with self._connect() as conn:
+            dup = conn.execute(
+                "SELECT id FROM reports WHERE work_order = ?",
+                (work_order,),
+            ).fetchone()
+            if dup is not None:
+                raise ValueError(
+                    f"رقم CCB / أمر العمل ({work_order}) مسجل مسبقاً ولا يمكن إضافته أكثر من مرة."
+                )
             cursor = conn.execute(
                 """
                 INSERT INTO reports (
@@ -197,6 +205,14 @@ class DatabaseManager:
         after_path = self.copy_attachment(record.after_image_path, "after")
 
         with self._connect() as conn:
+            dup = conn.execute(
+                "SELECT id FROM reports WHERE work_order = ? AND id != ?",
+                (work_order, record.id),
+            ).fetchone()
+            if dup is not None:
+                raise ValueError(
+                    f"رقم CCB / أمر العمل ({work_order}) مسجل مسبقاً في بلاغ آخر ولا يمكن تكراره."
+                )
             conn.execute(
                 """
                 UPDATE reports SET
@@ -298,3 +314,45 @@ class DatabaseManager:
             if loc and loc not in seen:
                 seen.append(loc)
         return seen
+
+    def create_sqlite_backup(
+        self,
+        dest_dir: Path,
+        keep_count: int = 14,
+        date_str: Optional[str] = None,
+    ) -> Path:
+        """Create a consistent atomic SQLite backup using sqlite3.Connection.backup and rotate older files."""
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        stamp = date_str or datetime.now().strftime("%Y-%m-%d")
+        target_path = dest_dir / f"reports_backup_{stamp}.db"
+        tmp_path = dest_dir / f".reports_backup_{stamp}_{uuid.uuid4().hex[:6]}.tmp.db"
+
+        src_conn = sqlite3.connect(self.db_path)
+        dst_conn = sqlite3.connect(tmp_path)
+        try:
+            with dst_conn:
+                src_conn.backup(dst_conn)
+        finally:
+            dst_conn.close()
+            src_conn.close()
+
+        tmp_path.replace(target_path)
+
+        if keep_count > 0:
+            backups = sorted(dest_dir.glob("reports_backup_*.db"))
+            while len(backups) > keep_count:
+                oldest = backups.pop(0)
+                try:
+                    oldest.unlink()
+                except OSError:
+                    pass
+        return target_path
+
+    def export_sqlite_backup_bytes(self) -> bytes:
+        """Return an atomic SQLite snapshot as bytes for cloud upload."""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            snap_path = self.create_sqlite_backup(Path(tmp), keep_count=0)
+            return snap_path.read_bytes()
+

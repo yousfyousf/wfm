@@ -9,6 +9,10 @@ interface AlertsBannerProps {
   maxDelayThreshold: number;
   approachingWindow: number;
   alertsEnabled: boolean;
+  osPushEnabled?: boolean;
+  osPushPermission?: NotificationPermission | 'unsupported';
+  pendingPushCount?: number;
+  onEnableOsPush?: () => void;
   onFocusReport: (reportId: string) => void;
   onDismissAlert: (alertId: string) => void;
   onRestoreDismissed: () => void;
@@ -22,6 +26,10 @@ export const AlertsBanner: React.FC<AlertsBannerProps> = ({
   maxDelayThreshold,
   approachingWindow,
   alertsEnabled,
+  osPushEnabled = true,
+  osPushPermission = 'default',
+  pendingPushCount = 0,
+  onEnableOsPush,
   onFocusReport,
   onDismissAlert,
   onRestoreDismissed,
@@ -68,7 +76,7 @@ export const AlertsBanner: React.FC<AlertsBannerProps> = ({
               id="alerts-panel-heading"
               className="text-sm font-bold text-slate-900 dark:text-slate-100"
             >
-              تنبيهات الإسناد
+              تنبيهات البلاغ الجديد
             </h2>
           </div>
           <span className="font-mono-num text-[11px] font-bold text-[#1E3A5F] dark:text-sky-400">
@@ -111,15 +119,38 @@ export const AlertsBanner: React.FC<AlertsBannerProps> = ({
             إظهار التنبيهات المتجاهَلة ({dismissedCount})
           </button>
         )}
+
+        {osPushEnabled && osPushPermission !== 'granted' && osPushPermission !== 'unsupported' && onEnableOsPush && (
+          <div
+            data-testid="alerts-os-push-prompt"
+            className="rounded-lg border border-sky-200 dark:border-sky-900/60 bg-sky-50/80 dark:bg-sky-950/30 p-2.5 space-y-1.5 text-[11px]"
+          >
+            <div className="font-bold text-slate-800 dark:text-slate-200">
+              تفعيل إشعارات نظام التشغيل (Push)
+            </div>
+            <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+              {pendingPushCount > 0
+                ? `يوجد ${pendingPushCount} بلاغ تجاوز ${maxDelayThreshold} دقيقة. اسمح بالإشعارات ليظهر التنبيه على مستوى نظام التشغيل.`
+                : `فعّل الإذن ليصلك إشعار على مستوى نظام التشغيل فور تجاوز أي بلاغ سقف ${maxDelayThreshold} دقيقة.`}
+            </p>
+            <button
+              type="button"
+              data-testid="alerts-enable-os-push-btn"
+              onClick={onEnableOsPush}
+              className="w-full rounded-md bg-[#1E3A5F] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#162D4A] transition-colors"
+            >
+              تفعيل إشعارات النظام الآن
+            </button>
+          </div>
+        )}
       </div>
 
       {alerts.length === 0 ? (
-        <div className="rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 px-3 py-3 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-          لا توجد تنبيهات نشطة لشهر{' '}
-          <strong className="font-mono-num text-slate-800 dark:text-slate-200">
-            {selectedMonth}
-          </strong>{' '}
-          — جميع البلاغات ضمن الحد المحدد ({maxDelayThreshold} دقيقة).
+        <div
+          data-testid="alerts-empty-state"
+          className="rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 px-3 py-3 text-xs text-slate-600 dark:text-slate-400 leading-relaxed"
+        >
+          لا توجد تنبيهات نشطة حالياً — تظهر التنبيهات هنا فقط عند إضافة بلاغ جديد يتجاوز الحد ({maxDelayThreshold} دقيقة) ولا تظهر للبلاغات القديمة.
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-2.5 max-h-[600px] overflow-y-auto pl-0.5">
@@ -174,7 +205,7 @@ export const AlertsBanner: React.FC<AlertsBannerProps> = ({
                         : 'border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-900 text-amber-900 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950'
                     }`}
                   >
-                    عرض البلاغ
+                    فتح البلاغ مباشرة
                   </button>
                 </div>
               </div>

@@ -8,6 +8,7 @@ interface PrintPdfReportProps {
   customColumns: CustomColumn[];
   selectedMonth: string;
   maxDelayThreshold: number;
+  exportFormat?: 'detailed' | 'summary';
   onClose: () => void;
 }
 
@@ -17,8 +18,10 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
   customColumns,
   selectedMonth,
   maxDelayThreshold,
+  exportFormat = 'detailed',
   onClose,
 }) => {
+  const isSummary = exportFormat === 'summary';
   const exceededCount = reports.filter(
     (r) => maxDelayThreshold > 0 && r.assignmentDelayMinutes > maxDelayThreshold
   ).length;
@@ -37,6 +40,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
         <div>
           <h1 className="text-lg font-bold text-[#1E3A5F]">
             تقرير متابعة البلاغات الميدانية — شهر {selectedMonth}
+            {isSummary ? ' (المختصر)' : ''}
           </h1>
           <p className="text-xs text-slate-600 mt-0.5">
             الحد الأقصى المسموح للإسناد: {maxDelayThreshold} دقيقة · إجمالي البلاغات:{' '}
@@ -54,22 +58,26 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
           <tr className="bg-[#1E3A5F] text-white">
             <th className="border border-slate-300 px-1.5 py-2">م</th>
             <th className="border border-slate-300 px-1.5 py-2">المقاول</th>
-            <th className="border border-slate-300 px-1.5 py-2">نوع البلاغ</th>
+            {!isSummary && <th className="border border-slate-300 px-1.5 py-2">نوع البلاغ</th>}
             <th className="border border-slate-300 px-1.5 py-2">الموقع</th>
             <th className="border border-slate-300 px-1.5 py-2">أمر العمل</th>
             <th className="border border-slate-300 px-1.5 py-2">تاريخ العملية</th>
-            <th className="border border-slate-300 px-1.5 py-2">البدء</th>
-            <th className="border border-slate-300 px-1.5 py-2">الواتساب</th>
+            <th className="border border-slate-300 px-1.5 py-2">وقت بدء العملية</th>
+            <th className="border border-slate-300 px-1.5 py-2">وقت الاستلام بالواتس اب</th>
             <th className="border border-slate-300 px-1.5 py-2">تاريخ الإسناد</th>
-            <th className="border border-slate-300 px-1.5 py-2">وقت الإسناد</th>
-            <th className="border border-slate-300 px-1.5 py-2">مشكلة البلاغ</th>
-            <th className="border border-slate-300 px-1.5 py-2">التسجيل&amp;للاسناد</th>
-            <th className="border border-slate-300 px-1.5 py-2">مشكلة الإسناد</th>
-            {customColumns.map((col) => (
-              <th key={col.id} className="border border-slate-300 px-1.5 py-2">
-                {col.name}
-              </th>
-            ))}
+            <th className="border border-slate-300 px-1.5 py-2">وقت إسناد العملية</th>
+            {!isSummary && (
+              <>
+                <th className="border border-slate-300 px-1.5 py-2">مشكلة البلاغ</th>
+                <th className="border border-slate-300 px-1.5 py-2">التسجيل&amp;للاسناد</th>
+                <th className="border border-slate-300 px-1.5 py-2">مشكلة الإسناد</th>
+                {customColumns.map((col) => (
+                  <th key={col.id} className="border border-slate-300 px-1.5 py-2">
+                    {col.name}
+                  </th>
+                ))}
+              </>
+            )}
           </tr>
         </thead>
         <tbody>
@@ -85,9 +93,11 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                 <td className="border border-slate-300 px-1.5 py-1.5">
                   {rec.contractor}
                 </td>
-                <td className="border border-slate-300 px-1.5 py-1.5">
-                  {rec.reportType}
-                </td>
+                {!isSummary && (
+                  <td className="border border-slate-300 px-1.5 py-1.5">
+                    {rec.reportType}
+                  </td>
+                )}
                 <td className="border border-slate-300 px-1.5 py-1.5">
                   {rec.location}
                 </td>
@@ -112,27 +122,31 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                 <td className="border border-slate-300 px-1.5 py-1.5 font-mono-num">
                   {rec.assignmentTime}
                 </td>
-                <td className="border border-slate-300 px-1.5 py-1.5">
-                  {rec.reportIssue || '—'}
-                </td>
-                <td
-                  className={`border border-slate-300 px-1.5 py-1.5 font-mono-num font-bold ${
-                    isOver ? 'text-red-700 bg-red-50' : 'text-slate-900'
-                  }`}
-                >
-                  {rec.assignmentDelayMinutes} د{isOver ? ' (تجاوز)' : ''}
-                </td>
-                <td className="border border-slate-300 px-1.5 py-1.5">
-                  {rec.assignmentIssue || '—'}
-                </td>
-                {customColumns.map((col) => (
-                  <td
-                    key={col.id}
-                    className="border border-slate-300 px-1.5 py-1.5"
-                  >
-                    {rec.customValues?.[col.id] || '—'}
-                  </td>
-                ))}
+                {!isSummary && (
+                  <>
+                    <td className="border border-slate-300 px-1.5 py-1.5">
+                      {rec.reportIssue || '—'}
+                    </td>
+                    <td
+                      className={`border border-slate-300 px-1.5 py-1.5 font-mono-num font-bold ${
+                        isOver ? 'text-red-700 bg-red-50' : 'text-slate-900'
+                      }`}
+                    >
+                      {rec.assignmentDelayMinutes} د{isOver ? ' (تجاوز)' : ''}
+                    </td>
+                    <td className="border border-slate-300 px-1.5 py-1.5">
+                      {rec.assignmentIssue || '—'}
+                    </td>
+                    {customColumns.map((col) => (
+                      <td
+                        key={col.id}
+                        className="border border-slate-300 px-1.5 py-1.5"
+                      >
+                        {rec.customValues?.[col.id] || '—'}
+                      </td>
+                    ))}
+                  </>
+                )}
               </tr>
             );
           })}

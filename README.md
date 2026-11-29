@@ -7,11 +7,22 @@
 
 ---
 
-## البناء التلقائي على GitHub (EXE + APK معاً)
+## الرفع إلى GitHub والبناء التلقائي (EXE + APK معاً)
+
+إذا كنت ترفع المشروع لأول مرة من جهازك إلى مستودع GitHub فارغ:
+```bash
+git init
+git add .
+git commit -m "Initial release"
+git branch -M main
+git remote add origin https://github.com/<USERNAME>/<REPO>.git
+git push -u origin main
+```
+> ملاحظة: تأكد من تفعيل صلاحية `workflow` في التوكن (Personal Access Token) عند الرفع من سطر الأوامر، لأن الملف `.github/workflows/build-exe-apk.yml` يتطلب هذه الصلاحية لقبول الرفع.
 
 بمجرد رفع هذا المستودع إلى GitHub:
 1. افتح تبويب **Actions** في مستودعك على GitHub.
-2. سيعمل مسار العمل **Build Windows EXE & Android APK** تلقائياً عند كل `push` على `main`/`master` أو عند تشغيله يدوياً (`Run workflow`).
+2. سيعمل مسار العمل **Build Windows EXE & Android APK** تلقائياً عند كل `push` على أي فرع أو عند تشغيله يدوياً (`Run workflow`).
 3. بعد انتهاء التشغيل ستجد في قسم **Artifacts** الملفات الجاهزة للتحميل:
    - `BalaghatTracker-Windows-EXE` (ملف التثبيت + النسخة المحمولة `.exe` للتطبيق الكامل)
    - `BalaghatTracker-PyQt6-EXE` (ملف `.exe` لنسخة بايثون PyQt6)

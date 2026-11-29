@@ -15,6 +15,9 @@ import {
 
 interface WhatsAppShareModalProps {
   isOpen: boolean;
+  shareIntent: 'whatsapp' | 'excel_share';
+  shareExportFormat: 'detailed' | 'summary';
+  onShareExportFormatChange: (format: 'detailed' | 'summary') => void;
   selectedMonth: string;
   monthReportsCount: number;
   exceededCount: number;
@@ -35,6 +38,9 @@ interface WhatsAppShareModalProps {
 
 export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
   isOpen,
+  shareIntent,
+  shareExportFormat,
+  onShareExportFormatChange,
   selectedMonth,
   monthReportsCount,
   exceededCount,
@@ -73,6 +79,7 @@ export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
   if (!isOpen) return null;
 
   const displayNotice = actionStatus || initialNotice;
+  const isExcelIntent = shareIntent === 'excel_share';
 
   const handleElectronLaunch = async () => {
     setBusyAction(true);
@@ -121,6 +128,51 @@ export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
     }
   };
 
+  const handleFormatSelect = (fmt: 'detailed' | 'summary') => {
+    setActionStatus(null);
+    onShareExportFormatChange(fmt);
+  };
+
+  const sharePrimaryButton = (
+    <button
+      type="button"
+      disabled={busyAction}
+      data-testid="modal-native-share-btn"
+      onClick={handleNativeShareClick}
+      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#1E3A5F] dark:border-sky-500 bg-[#1E3A5F] dark:bg-sky-600 hover:bg-[#162D4A] dark:hover:bg-sky-700 disabled:opacity-60 px-4 py-2 text-xs font-semibold text-white transition-colors"
+    >
+      <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+      {canWebShareFiles
+        ? 'مشاركة الملف عبر تطبيقات الجهاز'
+        : isExcelIntent
+        ? 'مشاركة ملف الإكسيل المختار'
+        : 'مشاركة الإكسيل'}
+    </button>
+  );
+
+  const whatsAppLaunchButton = isElectron ? (
+    <button
+      type="button"
+      disabled={busyAction}
+      data-testid="whatsapp-launch-app-btn"
+      onClick={handleElectronLaunch}
+      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 px-4 py-2 text-xs font-semibold text-white transition-colors"
+    >
+      <MessageCircle className="w-4 h-4" aria-hidden="true" />
+      تصدير الإكسيل وفتح تطبيق الواتساب
+    </button>
+  ) : (
+    <a
+      href={protocolUrl}
+      data-testid="whatsapp-protocol-link"
+      onClick={handleBrowserWhatsAppLaunch}
+      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 hover:bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition-colors"
+    >
+      <MessageCircle className="w-4 h-4" aria-hidden="true" />
+      تصدير الإكسيل وفتح تطبيق الواتساب
+    </a>
+  );
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 dark:bg-black/75 p-4"
@@ -129,21 +181,29 @@ export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
       aria-labelledby="whatsapp-modal-title"
       data-testid="whatsapp-share-modal"
     >
-      <div className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 px-6 py-4">
+      <div className="w-full max-w-3xl max-h-[92vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 px-6 py-4 shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 flex items-center justify-center text-emerald-700 dark:text-emerald-400">
-              <MessageCircle className="w-5 h-5" aria-hidden="true" />
+              {isExcelIntent ? (
+                <Share2 className="w-5 h-5" aria-hidden="true" />
+              ) : (
+                <MessageCircle className="w-5 h-5" aria-hidden="true" />
+              )}
             </div>
             <div>
               <h2
                 id="whatsapp-modal-title"
                 className="text-base font-bold text-slate-900 dark:text-slate-100"
               >
-                تصدير ومشاركة تقرير الشهر للواتساب
+                {isExcelIntent
+                  ? 'مشاركة ملف الإكسيل للشهر المختار'
+                  : 'تصدير ومشاركة تقرير الشهر للواتساب'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                تصدير شهر {selectedMonth} بصيغة Excel وفتح تطبيق الواتساب أو مشاركة الملف
+                {isExcelIntent
+                  ? `اختر تصدير جميع الأعمدة أو الـ 9 أعمدة المحددة لشهر ${selectedMonth} ثم شارك أو نزّل الملف`
+                  : `اختر تصدير جميع الأعمدة أو الـ 9 أعمدة لشهر ${selectedMonth} ثم أرسل عبر الواتساب`}
               </p>
             </div>
           </div>
@@ -151,7 +211,7 @@ export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="إغلاق نافذة الواتساب"
+            aria-label="إغلاق نافذة المشاركة"
             data-testid="whatsapp-modal-close-btn"
             className="rounded-lg p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
           >
@@ -159,7 +219,76 @@ export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
           </button>
         </div>
 
-        <div className="p-6 space-y-4">
+        <div className="p-6 space-y-4 overflow-y-auto">
+          <div className="space-y-2">
+            <span className="block text-xs font-bold text-slate-800 dark:text-slate-200">
+              اختر الأعمدة المطلوب تصديرها ومشاركتها:
+            </span>
+            <div
+              role="radiogroup"
+              aria-label="تنسيق الأعمدة للمشاركة"
+              className="grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={shareExportFormat === 'detailed'}
+                data-testid="share-format-detailed"
+                onClick={() => handleFormatSelect('detailed')}
+                className={`text-right rounded-xl border p-3 transition-all ${
+                  shareExportFormat === 'detailed'
+                    ? 'border-[#1E3A5F] dark:border-sky-400 bg-sky-50/80 dark:bg-sky-950/50 ring-2 ring-[#1E3A5F]/15 dark:ring-sky-400/20'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    تصدير جميع الأعمدة (15 عمود)
+                  </span>
+                  <span
+                    className={`w-3.5 h-3.5 rounded-full border-2 shrink-0 ${
+                      shareExportFormat === 'detailed'
+                        ? 'border-[#1E3A5F] dark:border-sky-400 bg-[#1E3A5F] dark:bg-sky-400'
+                        : 'border-slate-300 dark:border-slate-600'
+                    }`}
+                  />
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  الجدول الكامل شاملاً نوع البلاغ والتأخير والمشكلات والصور
+                </p>
+              </button>
+
+              <button
+                type="button"
+                role="radio"
+                aria-checked={shareExportFormat === 'summary'}
+                data-testid="share-format-summary"
+                onClick={() => handleFormatSelect('summary')}
+                className={`text-right rounded-xl border p-3 transition-all ${
+                  shareExportFormat === 'summary'
+                    ? 'border-emerald-600 dark:border-emerald-400 bg-emerald-50/80 dark:bg-emerald-950/50 ring-2 ring-emerald-500/20'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    تصدير الـ 9 أعمدة المحددة فقط
+                  </span>
+                  <span
+                    className={`w-3.5 h-3.5 rounded-full border-2 shrink-0 ${
+                      shareExportFormat === 'summary'
+                        ? 'border-emerald-600 dark:border-emerald-400 bg-emerald-600 dark:bg-emerald-400'
+                        : 'border-slate-300 dark:border-slate-600'
+                    }`}
+                  />
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  م، المقاول، الموقع، أمر العمل، تاريخ وبدء العملية، الواتساب، تاريخ ووقت الإسناد
+                </p>
+              </button>
+            </div>
+          </div>
+
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-3.5 grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
             <div>
               <span className="text-slate-500 dark:text-slate-400 block">الشهر المختار</span>
@@ -180,6 +309,7 @@ export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
               <span className="text-slate-500 dark:text-slate-400 block">ملف التصدير</span>
               <strong
                 title={excelFilename}
+                data-testid="whatsapp-modal-filename"
                 className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 truncate max-w-full"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -243,48 +373,23 @@ export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
           </div>
 
           <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/30 px-3.5 py-2.5 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-            في تطبيق ويندوز أو الهاتف، سيتم تصدير ملف إكسيل شهر {selectedMonth} تلقائياً، ثم فتح
-            الواتساب أو قائمة المشاركة لإرسال الملف للجهة المطلوبة مباشرة.
+            في تطبيق ويندوز أو الهاتف، سيتم تصدير ملف إكسيل شهر {selectedMonth} بالتنسيق المختار تلقائياً، ثم فتح قائمة المشاركة أو الواتساب لإرسال الملف.
           </div>
         </div>
 
-        <div className="border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/90 px-6 py-4 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/90 px-6 py-4 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
           <div className="flex flex-wrap items-center gap-2">
-            {isElectron ? (
-              <button
-                type="button"
-                disabled={busyAction}
-                data-testid="whatsapp-launch-app-btn"
-                onClick={handleElectronLaunch}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 px-4 py-2 text-xs font-semibold text-white transition-colors"
-              >
-                <MessageCircle className="w-4 h-4" aria-hidden="true" />
-                تصدير الإكسيل وفتح تطبيق الواتساب
-              </button>
+            {isExcelIntent ? (
+              <>
+                {sharePrimaryButton}
+                {whatsAppLaunchButton}
+              </>
             ) : (
-              <a
-                href={protocolUrl}
-                data-testid="whatsapp-protocol-link"
-                onClick={handleBrowserWhatsAppLaunch}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 hover:bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition-colors"
-              >
-                <MessageCircle className="w-4 h-4" aria-hidden="true" />
-                تصدير الإكسيل وفتح تطبيق الواتساب
-              </a>
+              <>
+                {whatsAppLaunchButton}
+                {sharePrimaryButton}
+              </>
             )}
-
-            <button
-              type="button"
-              disabled={busyAction}
-              data-testid="modal-native-share-btn"
-              onClick={handleNativeShareClick}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#1E3A5F] dark:border-sky-500 bg-[#1E3A5F] dark:bg-sky-600 hover:bg-[#162D4A] dark:hover:bg-sky-700 disabled:opacity-60 px-3.5 py-2 text-xs font-semibold text-white transition-colors"
-            >
-              <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
-              {canWebShareFiles
-                ? 'مشاركة الملف عبر تطبيقات الجهاز'
-                : 'مشاركة الإكسيل'}
-            </button>
 
             <a
               href={webUrl}

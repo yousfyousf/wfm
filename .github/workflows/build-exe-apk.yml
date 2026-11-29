@@ -2,11 +2,6 @@ name: Build Windows EXE & Android APK
 
 on:
   push:
-    branches:
-      - main
-      - master
-    tags:
-      - "v*"
   workflow_dispatch:
 
 permissions:
@@ -23,7 +18,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Install dependencies
         run: npm install
@@ -44,8 +39,8 @@ jobs:
           path: dist/
           retention-days: 7
 
-  build-exe:
-    name: Build Windows EXE (Electron + PyQt6)
+  build-electron-exe:
+    name: Build Windows EXE (Electron)
     needs: build-web
     runs-on: windows-latest
     steps:
@@ -61,7 +56,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Copy web bundle to desktop-electron
         shell: pwsh
@@ -71,6 +66,8 @@ jobs:
 
       - name: Build Electron Windows EXE (Installer + Portable)
         working-directory: desktop-electron
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
           npm install
           npm run dist:win
@@ -83,16 +80,29 @@ jobs:
             desktop-electron/release/*.exe
           retention-days: 30
 
+  build-pyqt6-exe:
+    name: Build PyQt6 Desktop EXE (PyInstaller)
+    needs: build-web
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Setup Python 3.11 for PyQt6 EXE
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Build PyQt6 Desktop EXE (PyInstaller)
+      - name: Install Python dependencies & run unit tests
         working-directory: python_app
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
+          python -m unittest discover -s tests -v
+
+      - name: Build PyQt6 Desktop EXE (PyInstaller)
+        working-directory: python_app
+        run: |
           python -m PyInstaller --noconfirm --clean BalaghatTracker.spec
 
       - name: Upload PyQt6 EXE artifact
@@ -120,7 +130,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -159,7 +169,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release (EXE + APK)
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-exe, build-apk]
+    needs: [build-electron-exe, build-pyqt6-exe, build-apk]
     runs-on: ubuntu-latest
     steps:
       - name: Download all release binaries

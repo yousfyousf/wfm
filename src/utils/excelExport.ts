@@ -36,6 +36,18 @@ export interface ExcelExportOptions {
   exportFormat?: 'detailed' | 'summary';
 }
 
+export const SUMMARY_EXCEL_COLUMNS = [
+  'م',
+  'المقاول',
+  'الموقع',
+  'أمر العمل',
+  'تاريخ العملية',
+  'وقت بدء العملية',
+  'وقت الاستلام بالواتس اب',
+  'تاريخ الإسناد',
+  'وقت إسناد العملية',
+] as const;
+
 export async function exportReportsToExcelBlob(
   reports: ReportRecord[],
   customColumns: CustomColumn[] = [],
@@ -58,20 +70,8 @@ export async function exportReportsToExcelBlob(
     options.selectedMonth
   );
 
-  const SUMMARY_COLUMNS = [
-    'م',
-    'المقاول',
-    'الموقع',
-    'أمر العمل \\ العملية',
-    'تاريخ العملية',
-    'وقت بدا العمليه',
-    'وقت الاستلام بالواتس اب',
-    'تاريخ الاسناد',
-    'وقت اسناد العمليه',
-  ];
-
   const allHeaders = isSummary
-    ? SUMMARY_COLUMNS
+    ? [...SUMMARY_EXCEL_COLUMNS]
     : [...EXCEL_COLUMNS, ...customColumns.map((c) => c.name)];
   const lastColLetter = getExcelColumnLetter(allHeaders.length);
 
@@ -116,7 +116,7 @@ export async function exportReportsToExcelBlob(
         left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
         right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
       };
-      const summaryWidths = [6, 14, 16, 20, 15, 15, 19, 15, 16];
+      const summaryWidths = [6, 14, 16, 20, 15, 16, 21, 15, 17];
       ws.getColumn(colNum).width = isSummary
         ? (summaryWidths[colNum - 1] ?? 16)
         : (COLUMN_WIDTHS[colNum - 1] ?? 18);
@@ -190,7 +190,11 @@ export async function exportReportsToExcelBlob(
             fgColor: { argb: 'FFF8FAFC' },
           };
         }
-        if (colNum === 4 || colNum === 5 || colNum === 8) {
+        if (
+          isSummary
+            ? colNum === 4 || colNum === 5 || colNum === 8
+            : colNum === 5 || colNum === 6 || colNum === 9
+        ) {
           cell.numFmt = '@';
         }
       });
@@ -207,7 +211,7 @@ export async function exportReportsToExcelBlob(
         } as unknown as Parameters<typeof ws.addImage>[1]);
       }
 
-      if (rec.afterImageDataUrl) {
+      if (!isSummary && rec.afterImageDataUrl) {
         const imgId = workbook.addImage({
           base64: rec.afterImageDataUrl,
           extension: getImageExtension(rec.afterImageDataUrl),

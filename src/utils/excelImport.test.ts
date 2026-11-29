@@ -4,21 +4,14 @@ import { exportReportsToExcelBlob } from './excelExport';
 import { parseExcelWorkbookBuffer } from './excelImport';
 import { INITIAL_SEED_REPORTS, type CustomColumn } from './reportLogic';
 
-test('round-trips exported Excel workbook including custom columns and 14-digit work orders', async () => {
-  const customCols: CustomColumn[] = [{ id: 'c1', name: 'اسم الفني' }];
-  const sampleReports = INITIAL_SEED_REPORTS.map((r, i) => ({
-    ...r,
-    customValues: { c1: i === 0 ? 'سعد الشمري' : 'فهد العتيبي' },
-  }));
-
-  const blob = await exportReportsToExcelBlob(sampleReports, customCols);
+test('round-trips exported Excel workbook cleanly without auto-creating extra custom columns', async () => {
+  const blob = await exportReportsToExcelBlob(INITIAL_SEED_REPORTS, []);
   const buffer = await blob.arrayBuffer();
 
   const imported = await parseExcelWorkbookBuffer(buffer, []);
   assert.equal(imported.sheetCount, 2);
   assert.equal(imported.records.length, 3);
-  assert.equal(imported.newCustomColumns.length, 1);
-  assert.equal(imported.newCustomColumns[0].name, 'اسم الفني');
+  assert.equal(imported.newCustomColumns.length, 0);
 
   const first = imported.records[0];
   assert.equal(first.workOrder, '15027062015550');
@@ -26,8 +19,6 @@ test('round-trips exported Excel workbook including custom columns and 14-digit 
   assert.equal(first.location, 'حائل');
   assert.equal(first.assignmentDelayMinutes, 32);
   assert.equal(first.monthYear, '11-2026');
-  const techColId = imported.newCustomColumns[0].id;
-  assert.equal(first.customValues?.[techColId], 'سعد الشمري');
 });
 
 test('exports only the selected month when targetMonth is specified', async () => {
@@ -173,3 +164,160 @@ test('imports separate monthly sheets (Arabic names, banner rows, day-only dates
   assert.equal(res.records[2].location, 'حي النرجس');
   assert.equal(res.records[2].whatsappReceivedTime, '08:12');
 });
+
+test('exports summary format with exact 9 columns and zero embedded images', async () => {
+  const ExcelJS = (await import('exceljs')).default;
+  const JSZip = (await import('jszip')).default;
+  const { SUMMARY_EXCEL_COLUMNS } = await import('./excelExport');
+
+  const samplePng =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const reportsWithMedia = [
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      beforeImageDataUrl: samplePng,
+      afterImageDataUrl: samplePng,
+    },
+  ];
+
+  const blob = await exportReportsToExcelBlob(reportsWithMedia, [{ id: 'c1', name: 'عمود إضافي' }], {
+    mode: 'selected_month',
+    selectedMonth: '11-2026',
+    exportFormat: 'summary',
+  });
+
+  const buffer = await blob.arrayBuffer();
+  const zip = await JSZip.loadAsync(buffer);
+  const drawingFiles = Object.keys(zip.files).filter((f) => f.includes('xl/drawings/'));
+  assert.equal(drawingFiles.length, 0);
+
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buffer);
+  const ws = wb.worksheets[0];
+  const headerValues = (ws.getRow(1).values as unknown[]).slice(1);
+  assert.deepEqual(headerValues, [...SUMMARY_EXCEL_COLUMNS]);
+  assert.equal(headerValues.length, 9);
+
+  const rowValues = (ws.getRow(2).values as unknown[]).slice(1);
+  assert.equal(rowValues.length, 9);
+  assert.equal(rowValues[1], 'الخريف');
+  assert.equal(rowValues[2], 'حائل');
+  assert.equal(String(rowValues[3]), '15027062015550');
+  assert.equal(rowValues[6], '08:16');
+});
+
+test('smart header-label import maps CCB/CCW aliases, skips empty CCB rows, blocks duplicate CCB within file, and ignores unmapped extra columns', async () => {
+  const ExcelJS = (await import('exceljs')).default;
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('نوفمبر 2026');
+
+  // Reordered columns, extra unknown column, and CCB/CCW label variants
+  ws.addRow([
+    'عمود إضافي غير مطلوب',
+    'CCW',
+    'اسم المقاول *',
+    'الحي / الموقع',
+    'نوع البلاغ',
+    'تاريخ العملية (DD-MM-YYYY)',
+    'وقت البدء *',
+    'تاريخ الإسناد',
+    'وقت الإسناد',
+  ]);
+  // Valid row with CCW header
+  ws.addRow(['قيمة مهملة', '15027062019001', 'الخريف', 'حائل', 'تسرب عداد', '20-11-2026', '08:00', '20-11-2026', '08:20']);
+  // Empty CCB/CCW row (has contractor & location, but CCB cell is empty -> must be skipped completely)
+  ws.addRow(['قيمة', '', 'الخريف', 'الشملي', 'انقطاع مياه', '21-11-2026', '09:00', '21-11-2026', '09:15']);
+  // Duplicate CCB inside the same file -> must trigger duplicate issue
+  ws.addRow(['قيمة 2', '15027062019001', 'الخريف', 'حائل', 'تسرب عداد', '20-11-2026', '08:00', '20-11-2026', '08:20']);
+
+  const buf = await wb.xlsx.writeBuffer();
+  const res = await parseExcelWorkbookBuffer(new Uint8Array(buf), []);
+
+  assert.equal(res.newCustomColumns.length, 0); // Extra unknown column ignored
+  assert.equal(res.skippedRows, 1); // Empty CCB row skipped!
+  assert.equal(res.reviewRows.length, 2);
+  assert.equal(res.records.length, 1);
+  assert.equal(res.records[0].workOrder, '15027062019001');
+  assert.equal(res.records[0].assignmentDelayMinutes, 20);
+  assert.equal(res.reviewRows[1].duplicateSource, 'file');
+  assert.ok(res.reviewRows[1].issues.some((i) => i.field === 'duplicate'));
+});
+
+test('flags Excel rows exceeding 15 minutes without assignmentIssue when requireDelayReason is enabled', async () => {
+  const ExcelJS = (await import('exceljs')).default;
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('11-2026');
+  ws.addRow([
+    'م',
+    'المقاول',
+    'نوع البلاغ',
+    'الموقع',
+    'أمر العمل \\ العملية',
+    'تاريخ العملية',
+    'وقت بدء العملية',
+    'تاريخ الإسناد',
+    'وقت إسناد العملية',
+    'مشكلة الإسناد',
+  ]);
+  // Row 2: 25 min delay, empty assignmentIssue -> MUST flag assignmentIssue
+  ws.addRow([1, 'الخريف', 'تسرب عداد', 'حائل', '15027062018001', '20-11-2026', '08:00', '20-11-2026', '08:25', '']);
+  // Row 3: 25 min delay, HAS assignmentIssue -> clean!
+  ws.addRow([2, 'الخريف', 'انقطاع مياه', 'الشملي', '15027062018002', '20-11-2026', '09:00', '20-11-2026', '09:25', 'تأخر السيستم في الإسناد']);
+
+  const buf = await wb.xlsx.writeBuffer();
+  const res = await parseExcelWorkbookBuffer(new Uint8Array(buf), [], [], {
+    requireDelayReason: true,
+    maxDelayThreshold: 15,
+  });
+
+  assert.equal(res.hasIssues, true);
+  assert.equal(res.reviewRows.length, 2);
+  assert.ok(res.reviewRows[0].issues.some((i) => i.field === 'assignmentIssue'));
+  assert.equal(res.reviewRows[1].issues.length, 0);
+});
+
+test('appStorage builds, upserts, and merges uploaded Excel workbooks without losing original sheets', async () => {
+  const {
+    buildSavedWorkbookRecord,
+    upsertSavedWorkbook,
+    mergeUploadedSheetsIntoWorkspace,
+    encodeArrayBufferToBase64,
+  } = await import('./appStorage');
+  const { createBlankExcelSheet, importExcelFileToSheets } = await import('./spreadsheetEngine');
+
+  const ExcelJS = (await import('exceljs')).default;
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('بلاغات مرفوعة');
+  ws.addRow(['المقاول', 'أمر العمل', 'الموقع']);
+  ws.addRow(['الخريف', '15027062019901', 'حائل']);
+
+  const rawBuf = new Uint8Array(await wb.xlsx.writeBuffer());
+  const parsedSheets = await importExcelFileToSheets(rawBuf.buffer);
+  const rawBase64 = encodeArrayBufferToBase64(rawBuf);
+  assert.ok(rawBase64.length > 20);
+
+  const savedRec = buildSavedWorkbookRecord({
+    fileName: 'uploaded-nov.xlsx',
+    sheets: parsedSheets,
+    rawBase64,
+  });
+  assert.equal(savedRec.sheetCount, 1);
+  assert.equal(savedRec.totalRows, 1);
+  assert.deepEqual(savedRec.sheetNames, ['بلاغات مرفوعة']);
+
+  const list1 = upsertSavedWorkbook([], savedRec);
+  assert.equal(list1.length, 1);
+  // Upserting same filename replaces rather than duplicates
+  const updatedRec = { ...savedRec, id: 'wb-updated', totalRows: 2 };
+  const list2 = upsertSavedWorkbook(list1, updatedRec);
+  assert.equal(list2.length, 1);
+  assert.equal(list2[0].id, 'wb-updated');
+
+  const existingSheet = createBlankExcelSheet('صفحة قديمة');
+  const merged = mergeUploadedSheetsIntoWorkspace([existingSheet], parsedSheets);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].name, 'بلاغات مرفوعة');
+  assert.equal(merged[1].name, 'صفحة قديمة');
+});
+
+

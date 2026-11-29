@@ -116,6 +116,16 @@ export interface OneDriveSettings {
   dailyReminderEnabled: boolean;
   maxDelayMinutesThreshold: number;
   approachingMinutesWindow: number;
+  autoBackupEnabled?: boolean;
+  autoBackupMode?: 'local_folder' | 'cloud';
+  autoBackupLocalDir?: string;
+  autoBackupCloudPath?: string;
+  lastAutoBackupDate?: string;
+  lastAutoBackupStatus?: string;
+  browserDailyNotificationEnabled?: boolean;
+  browserDailyNotificationTime?: string;
+  lastBrowserDailyNotificationDate?: string;
+  osPushNotificationsEnabled?: boolean;
 }
 
 export const ARABIC_MONTH_NAMES = [
@@ -380,7 +390,35 @@ export function formatArabicMonthLabel(monthYear: string): string {
   return monthName ? `${monthName} ${match[2]}` : monthYear;
 }
 
-export function validateReportDraft(draft: ReportDraft): string[] {
+export function getDelayReasonRequirement(
+  draft: Pick<
+    ReportDraft,
+    | 'operationDate'
+    | 'operationStartTime'
+    | 'assignmentDate'
+    | 'assignmentTime'
+    | 'assignmentIssue'
+  >,
+  thresholdMinutes: number = 15
+): { required: boolean; delayMinutes: number | null; threshold: number } {
+  const effectiveThreshold = thresholdMinutes > 0 ? thresholdMinutes : 15;
+  const delayMinutes = calculateAssignmentMinutes(
+    draft.operationDate,
+    draft.operationStartTime,
+    draft.assignmentDate,
+    draft.assignmentTime
+  );
+  const required =
+    delayMinutes !== null &&
+    delayMinutes > effectiveThreshold &&
+    !draft.assignmentIssue.trim();
+  return { required, delayMinutes, threshold: effectiveThreshold };
+}
+
+export function validateReportDraft(
+  draft: ReportDraft,
+  options?: { requireDelayReason?: boolean; maxDelayThreshold?: number }
+): string[] {
   const errors: string[] = [];
 
   if (!draft.contractor.trim()) {
@@ -418,7 +456,31 @@ export function validateReportDraft(draft: ReportDraft): string[] {
     errors.push('صيغة وقت إسناد العملية يجب أن تكون 24 ساعة HH:MM.');
   }
 
+  if (options?.requireDelayReason) {
+    const req = getDelayReasonRequirement(
+      draft,
+      options.maxDelayThreshold ?? 15
+    );
+    if (req.required && req.delayMinutes !== null) {
+      errors.push(
+        `مدة التسجيل & للإسناد (${req.delayMinutes} دقيقة) تجاوزت ${req.threshold} دقيقة — يجب توضيح سبب التأخير (مشكلة الإسناد).`
+      );
+    }
+  }
+
   return errors;
+}
+
+export function findDuplicateWorkOrder(
+  workOrder: string,
+  existingReports: ReportRecord[],
+  excludeReportId?: string | null
+): ReportRecord | undefined {
+  const clean = normalizeArabicDigits(workOrder || '').trim();
+  if (!clean) return undefined;
+  return existingReports.find(
+    (rec) => rec.id !== excludeReportId && rec.workOrder.trim() === clean
+  );
 }
 
 export function filterReports(
@@ -635,6 +697,74 @@ export function buildSummaryBreakdown(
     .sort((a, b) => b.count - a.count);
 }
 
+export interface ContractorPerformanceItem {
+  contractor: string;
+  totalReports: number;
+  onTimeCount: number;
+  delayedCount: number;
+  onTimeRate: number;
+  avgDelayMinutes: number;
+  documentedCount: number;
+  documentationRate: number;
+}
+
+export function buildContractorPerformanceComparison(
+  reports: ReportRecord[],
+  maxDelayThreshold: number = 15,
+  monthFilter: string = ''
+): ContractorPerformanceItem[] {
+  const threshold = maxDelayThreshold > 0 ? maxDelayThreshold : 15;
+  const scoped = monthFilter
+    ? reports.filter((r) => r.monthYear === monthFilter)
+    : reports;
+
+  if (scoped.length === 0) return [];
+
+  const buckets = new Map<string, ReportRecord[]>();
+  for (const r of scoped) {
+    const key = r.contractor.trim() || 'غير محدد';
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key)!.push(r);
+  }
+
+  return Array.from(buckets.entries())
+    .map(([contractor, items]) => {
+      const totalReports = items.length;
+      let onTimeCount = 0;
+      let delayedCount = 0;
+      let delaySum = 0;
+      let documentedCount = 0;
+
+      for (const item of items) {
+        const delay = Number(item.assignmentDelayMinutes) || 0;
+        delaySum += delay;
+        if (delay > threshold) {
+          delayedCount += 1;
+        } else {
+          onTimeCount += 1;
+        }
+        if (item.beforeImageDataUrl && item.afterImageDataUrl) {
+          documentedCount += 1;
+        }
+      }
+
+      return {
+        contractor,
+        totalReports,
+        onTimeCount,
+        delayedCount,
+        onTimeRate: Math.round((onTimeCount / totalReports) * 100),
+        avgDelayMinutes: Math.round(delaySum / totalReports),
+        documentedCount,
+        documentationRate: Math.round((documentedCount / totalReports) * 100),
+      };
+    })
+    .sort((a, b) => {
+      if (b.totalReports !== a.totalReports) return b.totalReports - a.totalReports;
+      return b.onTimeRate - a.onTimeRate;
+    });
+}
+
 export function createCustomColumn(
   rawName: string,
   existing: CustomColumn[]
@@ -720,15 +850,20 @@ export function evaluateReportAlerts(
     'alertsEnabled' | 'maxDelayMinutesThreshold' | 'approachingMinutesWindow'
   >,
   now: Date = new Date(),
-  monthYearFilter?: string
+  monthYearFilter?: string,
+  onlyReportIds?: ReadonlySet<string>
 ): ReportAlert[] {
   if (!settings.alertsEnabled) return [];
+  if (onlyReportIds && onlyReportIds.size === 0) return [];
 
   const maxDelay = Math.max(0, Number(settings.maxDelayMinutesThreshold) || 0);
   const windowMins = Math.max(0, Number(settings.approachingMinutesWindow) || 0);
-  const scopedReports = monthYearFilter
+  const monthReports = monthYearFilter
     ? reports.filter((r) => r.monthYear === monthYearFilter)
     : reports;
+  const scopedReports = onlyReportIds
+    ? monthReports.filter((r) => onlyReportIds.has(r.id))
+    : monthReports;
   const alerts: ReportAlert[] = [];
 
   for (const rec of scopedReports) {

@@ -15,6 +15,7 @@ a = Analysis(
         'PIL',
         'msal',
         'requests',
+        'sqlite3',
     ],
     hookspath=[],
     hooksconfig={},

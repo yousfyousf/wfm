@@ -100,26 +100,37 @@ test('linked reports sheet syncs edits, new rows, and custom columns back into R
   recalced.cells[cellKey(4, 6)] = { raw: '10:00' };
   recalced.cells[cellKey(4, 8)] = { raw: '28-11-2026' };
   recalced.cells[cellKey(4, 9)] = { raw: '10:12' };
-  recalced.cells[cellKey(4, 15)] = { raw: 'خالد' };
 
   // Incomplete row at row index 5 (Excel row 6)
   recalced.cells[cellKey(5, 1)] = { raw: 'الخريف' };
   recalced.cells[cellKey(5, 4)] = { raw: '1234' };
 
+  // Empty CCB row at row index 6 (should be skipped cleanly)
+  recalced.cells[cellKey(6, 1)] = { raw: 'الخريف' };
+  recalced.cells[cellKey(6, 3)] = { raw: 'حائل' };
+
+  // Duplicate CCB row at row index 7 (should be blocked into incompleteRows)
+  recalced.cells[cellKey(7, 1)] = { raw: 'الخريف' };
+  recalced.cells[cellKey(7, 2)] = { raw: 'طفح صرف' };
+  recalced.cells[cellKey(7, 3)] = { raw: 'موقق' };
+  recalced.cells[cellKey(7, 4)] = { raw: '15027062018888' };
+  recalced.cells[cellKey(7, 5)] = { raw: '28-11-2026' };
+  recalced.cells[cellKey(7, 6)] = { raw: '10:00' };
+  recalced.cells[cellKey(7, 8)] = { raw: '28-11-2026' };
+  recalced.cells[cellKey(7, 9)] = { raw: '10:12' };
+
   const syncRes = extractReportsFromSheet(recalced, INITIAL_SEED_REPORTS, []);
-  assert.equal(syncRes.newCustomColumns.length, 1);
-  assert.equal(syncRes.newCustomColumns[0].name, 'اسم الفني');
+  assert.equal(syncRes.newCustomColumns.length, 0);
   assert.equal(syncRes.validRecordsToUpsert.length, 4);
-  assert.equal(syncRes.incompleteRows.length, 1);
+  assert.equal(syncRes.incompleteRows.length, 2);
   assert.equal(syncRes.incompleteRows[0].excelRowNumber, 6);
+  assert.equal(syncRes.incompleteRows[1].excelRowNumber, 8);
 
   const updatedSeed1 = syncRes.validRecordsToUpsert.find(
     (r) => r.id === 'seed-1'
   );
   assert.equal(updatedSeed1?.location, 'الودي');
   assert.equal(updatedSeed1?.assignmentDelayMinutes, 40);
-  const customId = syncRes.newCustomColumns[0].id;
-  assert.equal(updatedSeed1?.customValues?.[customId], 'سعد');
 
   const addedRec = syncRes.validRecordsToUpsert.find(
     (r) => r.workOrder === '15027062018888'

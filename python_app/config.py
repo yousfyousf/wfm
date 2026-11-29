@@ -70,6 +70,13 @@ class AppSettings:
     custom_report_types: list[str] = field(default_factory=list)
     custom_report_issues: list[str] = field(default_factory=list)
     custom_assignment_issues: list[str] = field(default_factory=list)
+    auto_backup_enabled: bool = True
+    auto_backup_mode: str = "local_folder"  # "local_folder" | "cloud"
+    auto_backup_local_dir: str = ""
+    auto_backup_cloud_path: str = "متابعة البلاغات/Backups"
+    auto_backup_keep_count: int = 14
+    last_auto_backup_date: str = ""
+    last_auto_backup_status: str = ""
 
     def resolved_local_excel_path(self) -> Optional[Path]:
         folder = self.local_onedrive_dir.strip()
@@ -80,6 +87,15 @@ class AppSettings:
         if not folder:
             return None
         return Path(folder) / self.excel_filename
+
+    def resolved_backup_dir(self) -> Path:
+        folder = self.auto_backup_local_dir.strip()
+        if folder:
+            target = Path(folder)
+        else:
+            target = get_app_data_dir() / "backups"
+        target.mkdir(parents=True, exist_ok=True)
+        return target
 
 
 class SettingsManager:

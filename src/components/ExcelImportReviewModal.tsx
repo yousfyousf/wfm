@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DEFAULT_ASSIGNMENT_ISSUES,
   calculateAssignmentMinutes,
   extractMonthYear,
   validateReportDraft,
@@ -36,6 +37,7 @@ interface ExcelImportReviewModalProps {
   fileName: string;
   reviewRows: ExcelImportRowReview[];
   newCustomColumns: CustomColumn[];
+  maxDelayThreshold?: number;
   onClose: () => void;
   onConfirm: (payload: ExcelImportResolutionPayload) => void;
 }
@@ -43,12 +45,17 @@ interface ExcelImportReviewModalProps {
 function buildInitialState(
   reviewRows: ExcelImportRowReview[]
 ): EditableReviewRowState[] {
-  return reviewRows.map((item) => ({
-    item,
-    // Keep exact raw values for problematic rows so nothing is silently altered
-    edited: item.issues.length === 0 ? { ...item.suggestedRecord } : { ...item.rawRecord },
-    action: item.issues.length === 0 ? 'import' : 'import',
-  }));
+  return reviewRows.map((item) => {
+    const isDuplicate =
+      Boolean(item.duplicateTargetId) || item.duplicateSource === 'file';
+    return {
+      item,
+      // Keep exact raw values for problematic rows so nothing is silently altered
+      edited:
+        item.issues.length === 0 ? { ...item.suggestedRecord } : { ...item.rawRecord },
+      action: isDuplicate ? 'skip' : 'import',
+    };
+  });
 }
 
 function recomputeDerived(rec: ReportRecord): ReportRecord {
@@ -71,9 +78,11 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
   fileName,
   reviewRows,
   newCustomColumns,
+  maxDelayThreshold = 15,
   onClose,
   onConfirm,
 }) => {
+  const effectiveThreshold = maxDelayThreshold > 0 ? maxDelayThreshold : 15;
   const [rowsState, setRowsState] = useState<EditableReviewRowState[]>(() =>
     buildInitialState(reviewRows)
   );
@@ -115,11 +124,12 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
     setRowsState((prev) =>
       prev.map((entry) => {
         if (entry.item.rowKey !== rowKey) return entry;
-        const isDup = Boolean(entry.item.duplicateTargetId);
+        const isExistingDup = Boolean(entry.item.duplicateTargetId);
+        const isFileDup = entry.item.duplicateSource === 'file';
         return {
           ...entry,
           edited: recomputeDerived({ ...entry.item.suggestedRecord }),
-          action: isDup ? 'overwrite' : 'import',
+          action: isExistingDup ? 'overwrite' : isFileDup ? 'skip' : 'import',
         };
       })
     );
@@ -130,11 +140,12 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
     setRowsState((prev) =>
       prev.map((entry) => {
         if (entry.item.issues.length === 0) return entry;
-        const isDup = Boolean(entry.item.duplicateTargetId);
+        const isExistingDup = Boolean(entry.item.duplicateTargetId);
+        const isFileDup = entry.item.duplicateSource === 'file';
         return {
           ...entry,
           edited: recomputeDerived({ ...entry.item.suggestedRecord }),
-          action: isDup ? 'overwrite' : 'import',
+          action: isExistingDup ? 'overwrite' : isFileDup ? 'skip' : 'import',
         };
       })
     );
@@ -160,20 +171,48 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
 
   const handleConfirm = () => {
     const invalidActive: number[] = [];
+    const seenWorkOrdersInBatch = new Set<string>();
+    const duplicateWorkOrdersInBatch: number[] = [];
+
     for (const entry of rowsState) {
       if (entry.action === 'skip') continue;
-      const errs = validateReportDraft({
-        ...entry.edited,
-        customValues: entry.edited.customValues || {},
-      });
+      const errs = validateReportDraft(
+        {
+          ...entry.edited,
+          customValues: entry.edited.customValues || {},
+        },
+        {
+          requireDelayReason: true,
+          maxDelayThreshold: effectiveThreshold,
+        }
+      );
       if (errs.length > 0) {
         invalidActive.push(entry.item.rowNumber);
+        continue;
+      }
+
+      const wo = entry.edited.workOrder.trim();
+      const unchangedDuplicate =
+        entry.action === 'import' &&
+        (Boolean(entry.item.duplicateTargetId) || entry.item.duplicateSource === 'file') &&
+        wo === entry.item.suggestedRecord.workOrder.trim();
+      if (unchangedDuplicate || seenWorkOrdersInBatch.has(wo)) {
+        duplicateWorkOrdersInBatch.push(entry.item.rowNumber);
+      } else {
+        seenWorkOrdersInBatch.add(wo);
       }
     }
 
     if (invalidActive.length > 0) {
       setSubmitError(
-        `الصفوف (${invalidActive.join('، ')}) ما زالت تحتوي على بيانات ناقصة أو غير صالحة. يمكنك الموافقة على التعديل المقترح أو تعديلها يدوياً أو اختيار "تجاهل هذا الصف".`
+        `الصفوف (${invalidActive.join('، ')}) ما زالت تحتوي على بيانات ناقصة أو غير صالحة. يمكنك الموافقة على التعديل المقترح أو تعديلها يدوياً أو اختيار "تجاهل الصف".`
+      );
+      return;
+    }
+
+    if (duplicateWorkOrdersInBatch.length > 0) {
+      setSubmitError(
+        `الصفوف (${duplicateWorkOrdersInBatch.join('، ')}) تحتوي على رقم CCB / أمر عمل مكرر ولا يمكن إضافته أكثر من مرة. اختر "تحديث الموجود" أو "تجاهل الصف" أو غيّر الرقم.`
       );
       return;
     }
@@ -293,12 +332,22 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
             const currentErrors =
               action === 'skip'
                 ? []
-                : validateReportDraft({
-                    ...edited,
-                    customValues: edited.customValues || {},
-                  });
+                : validateReportDraft(
+                    {
+                      ...edited,
+                      customValues: edited.customValues || {},
+                    },
+                    {
+                      requireDelayReason: true,
+                      maxDelayThreshold: effectiveThreshold,
+                    }
+                  );
             const isReady = action === 'skip' || currentErrors.length === 0;
-            const hasDuplicate = Boolean(item.duplicateTargetId);
+            const hasExistingDuplicate = Boolean(item.duplicateTargetId);
+            const hasIntraFileDuplicate = item.duplicateSource === 'file';
+            const isDuplicateUnchanged =
+              (hasExistingDuplicate || hasIntraFileDuplicate) &&
+              edited.workOrder.trim() === item.suggestedRecord.workOrder.trim();
 
             return (
               <div
@@ -336,41 +385,30 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => applySuggestionForRow(item.rowKey)}
-                      className="inline-flex items-center gap-1 rounded-md bg-[#1E3A5F] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#162D4A]"
-                    >
-                      <Check className="w-3 h-3" aria-hidden="true" />
-                      موافقة على التعديل المقترح
-                    </button>
+                    {!hasIntraFileDuplicate && (
+                      <button
+                        type="button"
+                        onClick={() => applySuggestionForRow(item.rowKey)}
+                        className="inline-flex items-center gap-1 rounded-md bg-[#1E3A5F] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#162D4A]"
+                      >
+                        <Check className="w-3 h-3" aria-hidden="true" />
+                        {hasExistingDuplicate ? 'تحديث الموجود بالمقترح' : 'موافقة على التعديل المقترح'}
+                      </button>
+                    )}
 
-                    {hasDuplicate ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => setRowAction(item.rowKey, 'overwrite')}
-                          className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold ${
-                            action === 'overwrite'
-                              ? 'border-emerald-700 bg-emerald-700 text-white'
-                              : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200'
-                          }`}
-                        >
-                          تحديث الموجود
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setRowAction(item.rowKey, 'import')}
-                          className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold ${
-                            action === 'import'
-                              ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white'
-                              : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200'
-                          }`}
-                        >
-                          إضافة كجديد
-                        </button>
-                      </>
-                    ) : (
+                    {hasExistingDuplicate ? (
+                      <button
+                        type="button"
+                        onClick={() => setRowAction(item.rowKey, 'overwrite')}
+                        className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold ${
+                          action === 'overwrite'
+                            ? 'border-emerald-700 bg-emerald-700 text-white'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        تحديث الموجود
+                      </button>
+                    ) : !isDuplicateUnchanged ? (
                       <button
                         type="button"
                         onClick={() => setRowAction(item.rowKey, 'import')}
@@ -382,7 +420,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                       >
                         اعتماد وإضافة
                       </button>
-                    )}
+                    ) : null}
 
                     <button
                       type="button"
@@ -554,8 +592,71 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                         className="w-full font-mono-num text-center rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
                       />
                     </div>
+                    <div className="col-span-2 sm:col-span-4">
+                      <label
+                        className={`block text-[11px] font-semibold mb-1 ${
+                          edited.assignmentDelayMinutes > effectiveThreshold &&
+                          !edited.assignmentIssue.trim()
+                            ? 'text-red-700 dark:text-red-400'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {edited.assignmentDelayMinutes > effectiveThreshold
+                          ? `لماذا تجاوز ${effectiveThreshold} دقيقة (${edited.assignmentDelayMinutes} د)؟ — سبب تأخر الإسناد *`
+                          : 'مشكلة الإسناد (سبب التأخير)'}
+                      </label>
+                      <input
+                        type="text"
+                        list="import-assign-issues-list"
+                        data-testid={`review-row-assign-issue-${item.rowNumber}`}
+                        value={edited.assignmentIssue}
+                        onChange={(e) =>
+                          updateRowField(item.rowKey, {
+                            assignmentIssue: e.target.value,
+                          })
+                        }
+                        placeholder={
+                          edited.assignmentDelayMinutes > effectiveThreshold
+                            ? `مطلوب: اكتب أو اختر سبب تأخير التسجيل&للاسناد...`
+                            : 'اختر أو اكتب سبب التأخير'
+                        }
+                        className={`w-full rounded-md border px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 ${
+                          edited.assignmentDelayMinutes > effectiveThreshold &&
+                          !edited.assignmentIssue.trim()
+                            ? 'border-amber-400 dark:border-amber-500 bg-amber-50/40 dark:bg-amber-950/20'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800'
+                        }`}
+                      />
+                      {edited.assignmentDelayMinutes > effectiveThreshold && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {DEFAULT_ASSIGNMENT_ISSUES.filter(Boolean).map((reasonOpt) => (
+                            <button
+                              key={reasonOpt}
+                              type="button"
+                              onClick={() =>
+                                updateRowField(item.rowKey, {
+                                  assignmentIssue: reasonOpt,
+                                })
+                              }
+                              className={`rounded border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                                edited.assignmentIssue.trim() === reasonOpt
+                                  ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white'
+                                  : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100'
+                              }`}
+                            >
+                              {reasonOpt}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
+                <datalist id="import-assign-issues-list">
+                  {DEFAULT_ASSIGNMENT_ISSUES.filter(Boolean).map((itemOpt) => (
+                    <option key={itemOpt} value={itemOpt} />
+                  ))}
+                </datalist>
 
                 {action !== 'skip' && currentErrors.length > 0 && (
                   <div className="text-[11px] text-red-700 dark:text-red-400 font-medium">

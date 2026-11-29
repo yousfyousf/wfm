@@ -22,6 +22,7 @@ export type ImportIssueField =
   | 'whatsappReceivedTime'
   | 'assignmentDate'
   | 'assignmentTime'
+  | 'assignmentIssue'
   | 'duplicate';
 
 export interface ExcelImportIssue {
@@ -41,6 +42,7 @@ export interface ExcelImportRowReview {
   suggestedRecord: ReportRecord;
   issues: ExcelImportIssue[];
   duplicateTargetId?: string;
+  duplicateSource?: 'existing' | 'file';
 }
 
 export interface ImportedSheetSummary {
@@ -98,6 +100,24 @@ const HEADER_ALIASES: Array<{ key: StandardFieldKey; patterns: string[] }> = [
   {
     key: 'workOrder',
     patterns: [
+      'ccb',
+      'ccw',
+      'رقم ccb',
+      'رقم ccw',
+      'رقم ال ccb',
+      'رقم ال ccw',
+      'كود ccb',
+      'كود ccw',
+      'ccb no',
+      'ccb number',
+      'ccw no',
+      'ccw number',
+      'امر العمل ccb',
+      'امر العمل ccw',
+      'العمليه ccb',
+      'العمليه ccw',
+      'ccb امر العمل',
+      'ccw امر العمل',
       'أمر العمل \\ العملية',
       'امر العمل \\ العملية',
       'أمر العمل / العملية',
@@ -108,6 +128,7 @@ const HEADER_ALIASES: Array<{ key: StandardFieldKey; patterns: string[] }> = [
       'رقم البلاغ',
       'العملية',
       'work order',
+      'wo',
     ],
   },
   {
@@ -125,6 +146,7 @@ const HEADER_ALIASES: Array<{ key: StandardFieldKey; patterns: string[] }> = [
     key: 'operationStartTime',
     patterns: [
       'وقت بدء العملية',
+      'وقت بدا العمليه',
       'وقت البدء',
       'وقت البداية',
       'بداية التشغيل',
@@ -137,6 +159,8 @@ const HEADER_ALIASES: Array<{ key: StandardFieldKey; patterns: string[] }> = [
     key: 'whatsappReceivedTime',
     patterns: [
       'وقت الاستلام بالواتساب',
+      'وقت الاستلام بالواتس اب',
+      'وقت الاستلام واتساب',
       'الواتساب',
       'وقت الواتساب',
       'وقت الواتس آب',
@@ -148,7 +172,7 @@ const HEADER_ALIASES: Array<{ key: StandardFieldKey; patterns: string[] }> = [
   { key: 'assignmentDate', patterns: ['تاريخ الإسناد', 'تاريخ الاسناد', 'assignment date'] },
   {
     key: 'assignmentTime',
-    patterns: ['وقت إسناد العملية', 'وقت الإسناد', 'وقت الاسناد', 'assignment time'],
+    patterns: ['وقت إسناد العملية', 'وقت اسناد العمليه', 'وقت الإسناد', 'وقت الاسناد', 'assignment time'],
   },
   { key: 'reportIssue', patterns: ['مشكلة البلاغ', 'المشكلة', 'report issue'] },
   {
@@ -173,11 +197,16 @@ const HEADER_ALIASES: Array<{ key: StandardFieldKey; patterns: string[] }> = [
 ];
 
 function normalizeHeaderText(raw: string): string {
-  return raw
-    .replace(/\s+/g, ' ')
+  return normalizeArabicDigits(raw || '')
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
     .replace(/[أإآ]/g, 'ا')
     .replace(/ة/g, 'ه')
     .replace(/ى/g, 'ي')
+    .replace(/[*:\\/|،,;؛\-_]+/g, ' ')
+    .replace(/\bال\s+/g, '')
+    .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
 }
@@ -185,6 +214,8 @@ function normalizeHeaderText(raw: string): string {
 function matchStandardHeader(headerText: string): StandardFieldKey | null {
   const norm = normalizeHeaderText(headerText);
   if (!norm) return null;
+
+  // 1) Exact match against normalized pattern
   for (const entry of HEADER_ALIASES) {
     for (const pattern of entry.patterns) {
       if (normalizeHeaderText(pattern) === norm) {
@@ -192,6 +223,79 @@ function matchStandardHeader(headerText: string): StandardFieldKey | null {
       }
     }
   }
+
+  // 2) Smart token & phrase matching using column header label (never column letters)
+  if (
+    /\bccb\b|\bccw\b/.test(norm) ||
+    norm.includes('امر العمل') ||
+    norm.includes('رقم العمل') ||
+    norm.includes('رقم العمليه') ||
+    norm.includes('رقم البلاغ') ||
+    norm.includes('work order')
+  ) {
+    return 'workOrder';
+  }
+  if (norm.includes('مقاول') || norm.includes('contractor')) {
+    return 'contractor';
+  }
+  if (norm.includes('نوع البلاغ') || norm.includes('نوع العمل') || norm.includes('report type')) {
+    return 'reportType';
+  }
+  if (
+    norm.includes('موقع') ||
+    norm.includes('منطقه') ||
+    norm.includes('الحي') ||
+    norm.includes('حي') ||
+    norm.includes('عنوان') ||
+    norm.includes('location')
+  ) {
+    return 'location';
+  }
+  if (norm.includes('واتساب') || norm.includes('واتس اب') || norm.includes('whatsapp')) {
+    return 'whatsappReceivedTime';
+  }
+  if (
+    norm.includes('تسجيل') &&
+    norm.includes('اسناد') &&
+    !norm.includes('تاريخ') &&
+    !norm.includes('مشكله')
+  ) {
+    return 'delayMinutes';
+  }
+  if (norm.includes('مشكله') && norm.includes('اسناد')) {
+    return 'assignmentIssue';
+  }
+  if (norm.includes('مشكله') || norm.includes('report issue')) {
+    return 'reportIssue';
+  }
+  if (norm.includes('تاريخ') && norm.includes('اسناد')) {
+    return 'assignmentDate';
+  }
+  if (
+    norm.includes('تاريخ') &&
+    (norm.includes('عمليه') || norm.includes('بلاغ') || norm.includes('تسجيل') || norm.includes('ميلاد'))
+  ) {
+    return 'operationDate';
+  }
+  if ((norm.includes('وقت') || norm.includes('ساعه')) && norm.includes('اسناد')) {
+    return 'assignmentTime';
+  }
+  if (
+    (norm.includes('وقت') || norm.includes('بداي')) &&
+    (norm.includes('بدء') || norm.includes('بدا') || norm.includes('عمليه') || norm.includes('تشغيل') || norm.includes('تسجيل'))
+  ) {
+    return 'operationStartTime';
+  }
+  if (norm.includes('صوره') && norm.includes('قبل')) {
+    return 'beforeImage';
+  }
+  if (norm.includes('صوره') && norm.includes('بعد')) {
+    return 'afterImage';
+  }
+  if (norm === 'تسلسل' || norm === 'مسلسل' || norm === 'رقم م') {
+    return 'seq';
+  }
+
   return null;
 }
 
@@ -340,10 +444,16 @@ function arrayBufferToBase64(buffer: ArrayBuffer | Uint8Array): string {
   return Buffer.from(bytes).toString('base64');
 }
 
+export interface ExcelImportOptions {
+  requireDelayReason?: boolean;
+  maxDelayThreshold?: number;
+}
+
 export async function parseExcelWorkbookBuffer(
   data: ArrayBuffer | Uint8Array,
   existingColumns: CustomColumn[] = [],
-  existingReports: ReportRecord[] = []
+  existingReports: ReportRecord[] = [],
+  options?: ExcelImportOptions
 ): Promise<ExcelImportResult> {
   const workbook = new ExcelJS.Workbook();
   const loadTarget =
@@ -366,16 +476,21 @@ export async function parseExcelWorkbookBuffer(
     }
   }
 
+  const seenInWorkbook = new Map<string, { sheetName: string; rowNumber: number }>();
+
   for (const ws of workbook.worksheets) {
     let headerRowNumber = 1;
     let bestScore = -1;
-    const maxScan = Math.min(12, ws.rowCount);
+    const maxScan = Math.min(25, ws.rowCount);
     for (let r = 1; r <= maxScan; r += 1) {
       const row = ws.getRow(r);
       let score = 0;
+      const seenKeys = new Set<StandardFieldKey>();
       row.eachCell((cell) => {
-        if (matchStandardHeader(formatCellAsText(cell.value))) {
-          score += 1;
+        const matched = matchStandardHeader(formatCellAsText(cell.value));
+        if (matched && !seenKeys.has(matched)) {
+          seenKeys.add(matched);
+          score += matched === 'workOrder' ? 2 : 1;
         }
       });
       if (score > bestScore) {
@@ -401,18 +516,12 @@ export async function parseExcelWorkbookBuffer(
           stdColIndex.set(std, colNumber);
         }
       } else {
+        // Match only explicitly existing custom columns; never auto-add extra columns
         const existingMatch = allCustomCols.find(
           (c) => normalizeHeaderText(c.name) === normalizeHeaderText(headerName)
         );
         if (existingMatch) {
           customColIndex.set(colNumber, existingMatch);
-        } else {
-          const created = createCustomColumn(headerName, allCustomCols);
-          if (created.column) {
-            allCustomCols.push(created.column);
-            newCustomColumns.push(created.column);
-            customColIndex.set(colNumber, created.column);
-          }
         }
       }
     });
@@ -491,7 +600,8 @@ export async function parseExcelWorkbookBuffer(
         !beforeImageDataUrl &&
         !afterImageDataUrl;
 
-      if (isCompletelyBlank) {
+      // Skip any blank row OR any row where the CCB / CCW (work order) cell is empty
+      if (isCompletelyBlank || !rawWorkOrderText.trim()) {
         skippedRows += 1;
         continue;
       }
@@ -636,13 +746,35 @@ export async function parseExcelWorkbookBuffer(
       const duplicateMatch = suggestedWorkOrder
         ? existingByWorkOrder.get(suggestedWorkOrder)
         : undefined;
+      const intraFileDup = suggestedWorkOrder
+        ? seenInWorkbook.get(suggestedWorkOrder)
+        : undefined;
+      let duplicateSource: 'existing' | 'file' | undefined;
+
       if (duplicateMatch) {
+        duplicateSource = 'existing';
         issues.push({
           field: 'duplicate',
-          label: 'تكرار بلاغ موجود',
+          label: 'تكرار CCB موجود مسبقاً',
           rawValue: suggestedWorkOrder,
-          reason: `البلاغ رقم ${suggestedWorkOrder} مسجل مسبقاً (${duplicateMatch.location} · ${duplicateMatch.operationDate})`,
-          suggestedValue: 'تحديث السجل الموجود أو تخطيه',
+          reason: `رقم CCB / أمر العمل ${suggestedWorkOrder} مسجل مسبقاً (${duplicateMatch.location} · ${duplicateMatch.operationDate}) ولا يمكن إضافته أكثر من مرة`,
+          suggestedValue: 'تحديث السجل الموجود أو تجاهل الصف',
+        });
+      } else if (intraFileDup) {
+        duplicateSource = 'file';
+        issues.push({
+          field: 'duplicate',
+          label: 'تكرار CCB داخل الملف',
+          rawValue: suggestedWorkOrder,
+          reason: `رقم CCB / أمر العمل ${suggestedWorkOrder} مكرر داخل الملف (ورد سابقاً في ${intraFileDup.sheetName} · صف ${intraFileDup.rowNumber}) ولا يمكن إضافته أكثر من مرة`,
+          suggestedValue: 'تجاهل الصف المكرر أو تغيير رقم CCB',
+        });
+      }
+
+      if (suggestedWorkOrder && !intraFileDup) {
+        seenInWorkbook.set(suggestedWorkOrder, {
+          sheetName: ws.name,
+          rowNumber: r,
         });
       }
 
@@ -659,6 +791,24 @@ export async function parseExcelWorkbookBuffer(
           : Number.isFinite(rawDelayNum)
           ? Math.round(rawDelayNum)
           : 0;
+
+      const effectiveThreshold =
+        options?.maxDelayThreshold && options.maxDelayThreshold > 0
+          ? options.maxDelayThreshold
+          : 15;
+      if (
+        options?.requireDelayReason &&
+        assignmentDelayMinutes > effectiveThreshold &&
+        !assignmentIssue.trim()
+      ) {
+        issues.push({
+          field: 'assignmentIssue',
+          label: `سبب تجاوز ${effectiveThreshold} دقيقة (التسجيل&للاسناد)`,
+          rawValue: '',
+          reason: `مدة التسجيل & للإسناد (${assignmentDelayMinutes} دقيقة) تجاوزت ${effectiveThreshold} دقيقة — لماذا تأخر الإسناد؟`,
+          suggestedValue: '',
+        });
+      }
 
       const monthYear =
         extractMonthYear(suggestedOpDate) ||
@@ -715,6 +865,7 @@ export async function parseExcelWorkbookBuffer(
         suggestedRecord,
         issues,
         duplicateTargetId: duplicateMatch?.id,
+        duplicateSource,
       });
     }
 

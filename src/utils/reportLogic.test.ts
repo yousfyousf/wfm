@@ -4,6 +4,7 @@ import {
   EXCEL_COLUMNS,
   INITIAL_SEED_REPORTS,
   buildCalendarMonthGrid,
+  buildContractorPerformanceComparison,
   buildMonthlyReportTypeChartData,
   buildSummaryBreakdown,
   calculateAssignmentMinutes,
@@ -12,6 +13,8 @@ import {
   evaluateReportAlerts,
   extractMonthYear,
   filterReports,
+  findDuplicateWorkOrder,
+  getDelayReasonRequirement,
   getReportCompletionStatus,
   groupReportsByExportMode,
   groupReportsByMonth,
@@ -61,6 +64,23 @@ test('validates 14-digit work order and optional whatsapp time', () => {
   const errs = validateReportDraft(shortOrder);
   assert.equal(errs.length, 1);
   assert.match(errs[0], /14 خانة/);
+});
+
+test('detects duplicate CCB / workOrder while allowing editing the same record', () => {
+  const dup = findDuplicateWorkOrder('15027062015550', INITIAL_SEED_REPORTS);
+  assert.equal(dup?.id, 'seed-1');
+  assert.equal(
+    findDuplicateWorkOrder('15027062015550', INITIAL_SEED_REPORTS, 'seed-1'),
+    undefined
+  );
+  assert.equal(
+    findDuplicateWorkOrder('١٥٠٢٧٠٦٢٠١٥٥٥٠', INITIAL_SEED_REPORTS)?.id,
+    'seed-1'
+  );
+  assert.equal(
+    findDuplicateWorkOrder('99999999999999', INITIAL_SEED_REPORTS),
+    undefined
+  );
 });
 
 test('filters by month and searches by work order or location', () => {
@@ -221,3 +241,150 @@ test('groups reports across all export modes (selected_month, all_by_month, by_w
   assert.equal(single.length, 1);
   assert.equal(single[0].rows.length, 3);
 });
+
+test('evaluateReportAlerts only triggers for newly added report IDs when onlyReportIds is specified', () => {
+  const oldRec = {
+    ...INITIAL_SEED_REPORTS[0],
+    id: 'old-1',
+    workOrder: 'WO-OLD-1',
+    assignmentDelayMinutes: 45,
+    monthYear: '11-2026',
+  };
+  const newRec = {
+    ...INITIAL_SEED_REPORTS[0],
+    id: 'new-1',
+    workOrder: 'WO-NEW-1',
+    assignmentDelayMinutes: 30,
+    monthYear: '11-2026',
+  };
+  const alertSettings = {
+    alertsEnabled: true,
+    maxDelayMinutesThreshold: 15,
+    approachingMinutesWindow: 15,
+  };
+
+  const emptyNewSet = evaluateReportAlerts(
+    [oldRec],
+    alertSettings,
+    new Date(),
+    '11-2026',
+    new Set()
+  );
+  assert.equal(emptyNewSet.length, 0);
+
+  const onlyNewAlerts = evaluateReportAlerts(
+    [oldRec, newRec],
+    alertSettings,
+    new Date(),
+    '11-2026',
+    new Set(['new-1'])
+  );
+  assert.equal(onlyNewAlerts.length, 1);
+  assert.equal(onlyNewAlerts[0].reportId, 'new-1');
+  assert.equal(onlyNewAlerts[0].workOrder, 'WO-NEW-1');
+});
+
+test('getDelayReasonRequirement & strict validation flag reports exceeding 15 minutes without assignmentIssue', () => {
+  const baseDraft: ReportDraft = {
+    contractor: 'الخريف',
+    reportType: 'تسرب عداد',
+    location: 'حائل',
+    workOrder: '15027062019999',
+    operationDate: '28-11-2026',
+    operationStartTime: '08:00',
+    whatsappReceivedTime: '',
+    assignmentDate: '28-11-2026',
+    assignmentTime: '08:15',
+    reportIssue: '',
+    assignmentIssue: '',
+    beforeImageDataUrl: '',
+    beforeImageName: '',
+    afterImageDataUrl: '',
+    afterImageName: '',
+  };
+
+  // Exactly 15 mins -> NOT required
+  const at15 = getDelayReasonRequirement(baseDraft, 15);
+  assert.equal(at15.required, false);
+  assert.equal(at15.delayMinutes, 15);
+
+  // 16 mins without reason -> REQUIRED
+  const over15Draft = { ...baseDraft, assignmentTime: '08:16' };
+  const over15 = getDelayReasonRequirement(over15Draft, 15);
+  assert.equal(over15.required, true);
+  assert.equal(over15.delayMinutes, 16);
+
+  const strictErrors = validateReportDraft(over15Draft, {
+    requireDelayReason: true,
+    maxDelayThreshold: 15,
+  });
+  assert.equal(strictErrors.length, 1);
+  assert.match(strictErrors[0], /15/);
+
+  // 16 mins WITH reason -> NOT required and passes strict validation
+  const explainedDraft = {
+    ...over15Draft,
+    assignmentIssue: 'تأخر السيستم في الإسناد',
+  };
+  assert.equal(getDelayReasonRequirement(explainedDraft, 15).required, false);
+  assert.deepEqual(
+    validateReportDraft(explainedDraft, {
+      requireDelayReason: true,
+      maxDelayThreshold: 15,
+    }),
+    []
+  );
+});
+
+test('buildContractorPerformanceComparison computes per-contractor counts, SLA rates, avg delay, and documentation rate', () => {
+  const sample = [
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'c-1',
+      contractor: 'الخريف',
+      assignmentDelayMinutes: 10,
+      beforeImageDataUrl: 'data:image/png;base64,a',
+      afterImageDataUrl: 'data:image/png;base64,b',
+      monthYear: '11-2026',
+    },
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'c-2',
+      contractor: 'الخريف',
+      assignmentDelayMinutes: 30,
+      beforeImageDataUrl: '',
+      afterImageDataUrl: '',
+      monthYear: '11-2026',
+    },
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'c-3',
+      contractor: 'شركة المياه الوطنية',
+      assignmentDelayMinutes: 12,
+      beforeImageDataUrl: 'data:image/png;base64,a',
+      afterImageDataUrl: 'data:image/png;base64,b',
+      monthYear: '11-2026',
+    },
+  ];
+
+  const perf = buildContractorPerformanceComparison(sample, 15, '11-2026');
+  assert.equal(perf.length, 2);
+
+  assert.equal(perf[0].contractor, 'الخريف');
+  assert.equal(perf[0].totalReports, 2);
+  assert.equal(perf[0].onTimeCount, 1);
+  assert.equal(perf[0].delayedCount, 1);
+  assert.equal(perf[0].onTimeRate, 50);
+  assert.equal(perf[0].avgDelayMinutes, 20);
+  assert.equal(perf[0].documentationRate, 50);
+
+  assert.equal(perf[1].contractor, 'شركة المياه الوطنية');
+  assert.equal(perf[1].totalReports, 1);
+  assert.equal(perf[1].onTimeCount, 1);
+  assert.equal(perf[1].delayedCount, 0);
+  assert.equal(perf[1].onTimeRate, 100);
+  assert.equal(perf[1].avgDelayMinutes, 12);
+  assert.equal(perf[1].documentationRate, 100);
+});
+
+

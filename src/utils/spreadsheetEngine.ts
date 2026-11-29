@@ -798,11 +798,16 @@ export function createBlankExcelSheet(
 }
 
 function normalizeColHeader(raw: string): string {
-  return raw
-    .replace(/\s+/g, ' ')
+  return normalizeArabicDigits(raw || '')
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
     .replace(/[أإآ]/g, 'ا')
     .replace(/ة/g, 'ه')
     .replace(/ى/g, 'ي')
+    .replace(/[*:\\/|،,;؛\-_]+/g, ' ')
+    .replace(/\bال\s+/g, '')
+    .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
 }
@@ -829,6 +834,18 @@ const LINKED_HEADER_MAP: Array<{ key: string; patterns: string[] }> = [
   {
     key: 'workOrder',
     patterns: [
+      'ccb',
+      'ccw',
+      'رقم ccb',
+      'رقم ccw',
+      'رقم ال ccb',
+      'رقم ال ccw',
+      'كود ccb',
+      'كود ccw',
+      'ccb no',
+      'ccb number',
+      'ccw no',
+      'ccw number',
       'أمر العمل \\ العملية',
       'امر العمل \\ العملية',
       'أمر العمل / العملية',
@@ -839,6 +856,7 @@ const LINKED_HEADER_MAP: Array<{ key: string; patterns: string[] }> = [
       'رقم البلاغ',
       'العملية',
       'work order',
+      'wo',
     ],
   },
   {
@@ -868,6 +886,8 @@ const LINKED_HEADER_MAP: Array<{ key: string; patterns: string[] }> = [
     key: 'whatsappReceivedTime',
     patterns: [
       'وقت الاستلام بالواتساب',
+      'وقت الاستلام بالواتس اب',
+      'وقت الاستلام واتساب',
       'الواتساب',
       'وقت الواتساب',
       'وقت الواتس آب',
@@ -908,6 +928,46 @@ export function matchLinkedHeaderKey(headerText: string): string | null {
     if (item.patterns.some((p) => normalizeColHeader(p) === norm)) {
       return item.key;
     }
+  }
+  if (
+    /\bccb\b|\bccw\b/.test(norm) ||
+    norm.includes('امر العمل') ||
+    norm.includes('رقم العمل') ||
+    norm.includes('رقم العمليه') ||
+    norm.includes('رقم البلاغ') ||
+    norm.includes('work order')
+  ) {
+    return 'workOrder';
+  }
+  if (norm.includes('مقاول') || norm.includes('contractor')) return 'contractor';
+  if (norm.includes('نوع البلاغ') || norm.includes('report type')) return 'reportType';
+  if (
+    norm.includes('موقع') ||
+    norm.includes('منطقه') ||
+    norm.includes('الحي') ||
+    norm.includes('حي') ||
+    norm.includes('location')
+  ) {
+    return 'location';
+  }
+  if (norm.includes('واتساب') || norm.includes('واتس اب') || norm.includes('whatsapp')) {
+    return 'whatsappReceivedTime';
+  }
+  if (norm.includes('تاريخ') && norm.includes('اسناد')) return 'assignmentDate';
+  if (
+    norm.includes('تاريخ') &&
+    (norm.includes('عمليه') || norm.includes('بلاغ') || norm.includes('تسجيل'))
+  ) {
+    return 'operationDate';
+  }
+  if ((norm.includes('وقت') || norm.includes('ساعه')) && norm.includes('اسناد')) {
+    return 'assignmentTime';
+  }
+  if (
+    (norm.includes('وقت') || norm.includes('بداي')) &&
+    (norm.includes('بدء') || norm.includes('بدا') || norm.includes('عمليه') || norm.includes('تشغيل'))
+  ) {
+    return 'operationStartTime';
   }
   return null;
 }
@@ -1046,14 +1106,8 @@ export function extractReportsFromSheet(
       );
       if (byName) {
         customColIndex.set(c, byName);
-      } else {
-        const created = createCustomColumn(headerText, workingCustomCols);
-        if (created.column) {
-          workingCustomCols.push(created.column);
-          newCustomColumns.push(created.column);
-          customColIndex.set(c, created.column);
-        }
       }
+      // Do NOT auto-create extra custom columns from unrecognized sheet headers
     }
   }
 
@@ -1072,11 +1126,14 @@ export function extractReportsFromSheet(
     return evaluateCellDisplay(sheet, r, col).display.trim();
   };
 
+  const seenWorkOrdersInSheet = new Set<string>();
+
   for (let r = headerRowIdx + 1; r < sheet.rowCount; r += 1) {
     const contractor = getCellText(r, 'contractor');
     const reportType = getCellText(r, 'reportType');
     const location = getCellText(r, 'location');
-    const workOrder = normalizeArabicDigits(getCellText(r, 'workOrder')).replace(
+    const rawWorkOrderText = getCellText(r, 'workOrder').trim();
+    const workOrder = normalizeArabicDigits(rawWorkOrderText).replace(
       /\D/g,
       ''
     );
@@ -1102,7 +1159,7 @@ export function extractReportsFromSheet(
       !contractor &&
       !reportType &&
       !location &&
-      !workOrder &&
+      !rawWorkOrderText &&
       !rawOpDate &&
       !rawOpStart &&
       !rawWaTime &&
@@ -1112,7 +1169,8 @@ export function extractReportsFromSheet(
       !assignmentIssue &&
       !hasCustom;
 
-    if (isBlankRow) continue;
+    // Skip blank rows or rows where CCB / workOrder cell is empty
+    if (isBlankRow || !rawWorkOrderText) continue;
 
     const operationDate = normalizeSheetCellDate(rawOpDate, sheetMonthYear);
     const operationStartTime = normalizeSheetCellTime(rawOpStart);
@@ -1150,6 +1208,16 @@ export function extractReportsFromSheet(
       });
       continue;
     }
+
+    if (seenWorkOrdersInSheet.has(workOrder)) {
+      incompleteRows.push({
+        excelRowNumber: r + 1,
+        workOrder,
+        errors: [`رقم CCB / أمر العمل (${workOrder}) مكرر في هذا الجدول ولا يمكن إضافته أكثر من مرة.`],
+      });
+      continue;
+    }
+    seenWorkOrdersInSheet.add(workOrder);
 
     const mappedId = sheet.rowReportIds[r];
     const existingMatch =

@@ -93,6 +93,69 @@ async function startServer() {
     }
   });
 
+  app.post('/api/auto-backup', (req, res) => {
+    try {
+      const body = req.body as {
+        backupDate?: string;
+        localDir?: string;
+        sqlFilename?: string;
+        sqlDump?: string;
+        jsonPayload?: string;
+      };
+      if (!body || typeof body.sqlDump !== 'string') {
+        res.status(400).json({ error: 'بيانات النسخ الاحتياطي غير صالحة.' });
+        return;
+      }
+
+      const defaultBackupDir = path.resolve(__dirname, 'backups');
+      const requestedDir = typeof body.localDir === 'string' ? body.localDir.trim() : '';
+      let targetDir = defaultBackupDir;
+      if (requestedDir && !/^[A-Za-z]:\\/.test(requestedDir)) {
+        const resolved = path.resolve(__dirname, requestedDir);
+        if (resolved.startsWith(__dirname)) {
+          targetDir = resolved;
+        }
+      } else if (requestedDir && process.platform === 'win32') {
+        targetDir = path.resolve(requestedDir);
+      }
+
+      fs.mkdirSync(targetDir, { recursive: true });
+      const safeName = path
+        .basename(body.sqlFilename || `balaghat_sqlite_backup_${body.backupDate || 'today'}.sql`)
+        .replace(/[^a-zA-Z0-9._-]/g, '_');
+      const sqlPath = path.join(targetDir, safeName);
+      fs.writeFileSync(sqlPath, body.sqlDump, 'utf-8');
+
+      if (typeof body.jsonPayload === 'string') {
+        const jsonPath = sqlPath.replace(/\.sql$/i, '.json');
+        fs.writeFileSync(jsonPath, body.jsonPayload, 'utf-8');
+      }
+
+      // Rotate keeping latest 14 backups
+      const sqlFiles = fs
+        .readdirSync(targetDir)
+        .filter((f) => f.startsWith('balaghat_sqlite_backup_') && f.endsWith('.sql'))
+        .sort();
+      while (sqlFiles.length > 14) {
+        const oldest = sqlFiles.shift();
+        if (oldest) {
+          try {
+            fs.unlinkSync(path.join(targetDir, oldest));
+            const oldJson = path.join(targetDir, oldest.replace(/\.sql$/i, '.json'));
+            if (fs.existsSync(oldJson)) fs.unlinkSync(oldJson);
+          } catch {
+            // ignore cleanup errors
+          }
+        }
+      }
+
+      res.json({ ok: true, savedPath: sqlPath, backupDate: body.backupDate || '' });
+    } catch (err) {
+      console.error('Auto-backup write failed:', err);
+      res.status(500).json({ error: 'تعذر حفظ النسخة الاحتياطية.' });
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

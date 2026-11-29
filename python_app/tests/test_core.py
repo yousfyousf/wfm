@@ -97,6 +97,94 @@ class CorePythonTests(unittest.TestCase):
         self.assertEqual(EXCEL_COLUMNS[14], "صورة بعد")
         self.assertEqual(extract_month_year("28-11-2026"), "11-2026")
 
+    def test_sqlite_backup_and_rotation(self) -> None:
+        import sqlite3
+        from calculations import SUMMARY_EXCEL_COLUMNS
+
+        self.assertEqual(len(SUMMARY_EXCEL_COLUMNS), 9)
+        self.assertEqual(
+            SUMMARY_EXCEL_COLUMNS,
+            [
+                "م",
+                "المقاول",
+                "الموقع",
+                "أمر العمل",
+                "تاريخ العملية",
+                "وقت بدء العملية",
+                "وقت الاستلام بالواتس اب",
+                "تاريخ الإسناد",
+                "وقت إسناد العملية",
+            ],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            db = DatabaseManager(
+                db_path=tmp_path / "reports.db",
+                attachments_dir=tmp_path / "att",
+            )
+            db.insert_report(
+                ReportRecord(
+                    id=None,
+                    contractor="الخريف",
+                    report_type="تسرب عداد",
+                    location="حائل",
+                    work_order="15027062015550",
+                    operation_date="28-11-2026",
+                    operation_start_time="08:15",
+                    whatsapp_received_time="08:20",
+                    assignment_date="28-11-2026",
+                    assignment_time="08:47",
+                    report_issue="",
+                    assignment_delay_minutes=0,
+                    assignment_issue="",
+                    before_image_path="",
+                    after_image_path="",
+                    month_year="",
+                )
+            )
+            backup_dir = tmp_path / "backups"
+            db.create_sqlite_backup(backup_dir, keep_count=2, date_str="2026-11-27")
+            db.create_sqlite_backup(backup_dir, keep_count=2, date_str="2026-11-28")
+            latest = db.create_sqlite_backup(backup_dir, keep_count=2, date_str="2026-11-29")
+
+            files = sorted(p.name for p in backup_dir.glob("reports_backup_*.db"))
+            self.assertEqual(files, ["reports_backup_2026-11-28.db", "reports_backup_2026-11-29.db"])
+
+            conn = sqlite3.connect(latest)
+            count = conn.execute("SELECT COUNT(*) FROM reports").fetchone()[0]
+            conn.close()
+            self.assertEqual(count, 1)
+
+    def test_duplicate_work_order_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = DatabaseManager(
+                db_path=Path(tmp) / "dup.db",
+                attachments_dir=Path(tmp) / "att",
+            )
+            base_rec = ReportRecord(
+                id=None,
+                contractor="الخريف",
+                report_type="تسرب عداد",
+                location="حائل",
+                work_order="15027062015550",
+                operation_date="28-11-2026",
+                operation_start_time="08:15",
+                whatsapp_received_time="",
+                assignment_date="28-11-2026",
+                assignment_time="08:30",
+                report_issue="",
+                assignment_delay_minutes=0,
+                assignment_issue="",
+                before_image_path="",
+                after_image_path="",
+                month_year="",
+            )
+            db.insert_report(base_rec)
+            with self.assertRaises(ValueError):
+                db.insert_report(base_rec)
+
 
 if __name__ == "__main__":
     unittest.main()
+

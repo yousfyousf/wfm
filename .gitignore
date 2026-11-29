@@ -15,3 +15,11 @@ mobile-android/out/
 python_app/build/
 python_app/dist/
 __pycache__/
+.playwright-cli/
+backups/
+*.db
+*.sqlite
+*.exe
+*.apk
+mobile-android/.gradle/
+

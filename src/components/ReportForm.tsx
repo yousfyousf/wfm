@@ -7,7 +7,6 @@ import {
   DEFAULT_REPORT_TYPES,
   calculateAssignmentMinutes,
   evaluateDraftAlert,
-  type CustomColumn,
   type OneDriveSettings,
   type ReportDraft,
 } from '../utils/reportLogic';
@@ -17,7 +16,6 @@ interface ReportFormProps {
   draft: ReportDraft;
   editingId: string | null;
   knownLocations: string[];
-  customColumns: CustomColumn[];
   alertSettings: Pick<
     OneDriveSettings,
     'alertsEnabled' | 'maxDelayMinutesThreshold' | 'approachingMinutesWindow'
@@ -65,7 +63,6 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   draft,
   editingId,
   knownLocations,
-  customColumns,
   alertSettings,
   validationErrors,
   onChange,
@@ -229,7 +226,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                 htmlFor="field-work-order"
                 className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
               >
-                أمر العمل \ العملية * (14 خانة)
+                أمر العمل \ العملية (CCB / CCW) *
               </label>
               <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400">
                 {draft.workOrder.length}/14
@@ -364,52 +361,78 @@ export const ReportForm: React.FC<ReportFormProps> = ({
 
           {/* مشكلة الإسناد */}
           <div className="lg:col-span-2">
-            <label
-              htmlFor="field-assign-issue"
-              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
-            >
-              مشكلة الإسناد (قابل للكتابة)
-            </label>
-            <input
-              id="field-assign-issue"
-              list="assign-issues-list"
-              value={draft.assignmentIssue}
-              onChange={(e) => onChange({ assignmentIssue: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
-              placeholder="اختر أو اكتب سبب تأخر الإسناد"
-            />
-            <datalist id="assign-issues-list">
-              {DEFAULT_ASSIGNMENT_ISSUES.filter(Boolean).map((item) => (
-                <option key={item} value={item} />
-              ))}
-            </datalist>
+            {(() => {
+              const effectiveThreshold =
+                alertSettings.maxDelayMinutesThreshold > 0
+                  ? alertSettings.maxDelayMinutesThreshold
+                  : 15;
+              const isOverThreshold =
+                liveMinutes !== null && liveMinutes > effectiveThreshold;
+              const missingReason =
+                isOverThreshold && !draft.assignmentIssue.trim();
+              return (
+                <>
+                  <label
+                    htmlFor="field-assign-issue"
+                    className={`block text-xs font-semibold mb-1.5 ${
+                      missingReason
+                        ? 'text-red-700 dark:text-red-400'
+                        : 'text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {isOverThreshold
+                      ? `لماذا تجاوز ${effectiveThreshold} دقيقة؟ (مشكلة الإسناد) *`
+                      : 'مشكلة الإسناد (قابل للكتابة)'}
+                  </label>
+                  <input
+                    id="field-assign-issue"
+                    list="assign-issues-list"
+                    value={draft.assignmentIssue}
+                    onChange={(e) => onChange({ assignmentIssue: e.target.value })}
+                    className={`w-full rounded-lg border px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 ${
+                      missingReason
+                        ? 'border-amber-400 dark:border-amber-500 bg-amber-50/40 dark:bg-amber-950/20 focus:border-amber-600 focus:ring-amber-500/20'
+                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20'
+                    }`}
+                    placeholder={
+                      isOverThreshold
+                        ? `مطلوب: اكتب أو اختر لماذا تجاوز ${effectiveThreshold} دقيقة...`
+                        : 'اختر أو اكتب سبب تأخر الإسناد'
+                    }
+                  />
+                  {isOverThreshold && (
+                    <div
+                      data-testid="form-delay-reason-chips"
+                      className="mt-1.5 flex flex-wrap items-center gap-1"
+                    >
+                      <span className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 ml-1">
+                        اختر السبب:
+                      </span>
+                      {DEFAULT_ASSIGNMENT_ISSUES.filter(Boolean).map((item) => (
+                        <button
+                          key={item}
+                          type="button"
+                          onClick={() => onChange({ assignmentIssue: item })}
+                          className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                            draft.assignmentIssue.trim() === item
+                              ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white dark:border-sky-400 dark:bg-sky-600'
+                              : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          {item}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <datalist id="assign-issues-list">
+                    {DEFAULT_ASSIGNMENT_ISSUES.filter(Boolean).map((item) => (
+                      <option key={item} value={item} />
+                    ))}
+                  </datalist>
+                </>
+              );
+            })()}
           </div>
-
-          {customColumns.map((col) => (
-            <div key={col.id}>
-              <label
-                htmlFor={`field-custom-${col.id}`}
-                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
-              >
-                {col.name}
-              </label>
-              <input
-                id={`field-custom-${col.id}`}
-                type="text"
-                value={draft.customValues?.[col.id] ?? ''}
-                onChange={(e) =>
-                  onChange({
-                    customValues: {
-                      ...(draft.customValues || {}),
-                      [col.id]: e.target.value,
-                    },
-                  })
-                }
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
-                placeholder={`أدخل ${col.name}`}
-              />
-            </div>
-          ))}
         </div>
 
         {/* Attachments & Actions */}

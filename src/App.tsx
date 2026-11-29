@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   RefreshCw,
   Settings,
@@ -18,11 +18,10 @@ import {
   evaluateReportAlerts,
   extractMonthYear,
   filterReports,
+  findDuplicateWorkOrder,
   formatArabicMonthLabel,
+  getDelayReasonRequirement,
   getTodayDDMMYYYY,
-  getYesterdayDDMMYYYY,
-  removeCustomColumn,
-  renameCustomColumn,
   sortMonthYearsDesc,
   validateReportDraft,
   type CustomColumn,
@@ -42,7 +41,6 @@ import { OneDriveSettingsModal } from './components/OneDriveSettingsModal';
 import { PythonCodeStudio } from './components/PythonCodeStudio';
 import { ExcelSpecView } from './components/ExcelSpecView';
 import { ReportsAnalyticsSection } from './components/ReportsAnalyticsSection';
-import { CustomColumnsModal } from './components/CustomColumnsModal';
 import { AlertsBanner } from './components/AlertsBanner';
 import { PrintPdfReport } from './components/PrintPdfReport';
 import {
@@ -52,6 +50,7 @@ import {
 import { ExcelWorkspaceView } from './components/ExcelWorkspaceView';
 import { WhatsAppShareModal } from './components/WhatsAppShareModal';
 import { ActivityLogModal } from './components/ActivityLogModal';
+import { DelayReasonPromptModal } from './components/DelayReasonPromptModal';
 import {
   createActivityEntry,
   compareReportChanges,
@@ -62,8 +61,18 @@ import {
 import {
   buildMonthlySheetsFromReports,
   createReportsLinkedSheet,
+  importExcelFileToSheets,
   type SpreadsheetSheet,
 } from './utils/spreadsheetEngine';
+import {
+  buildSavedWorkbookRecord,
+  encodeArrayBufferToBase64,
+  loadIdbValue,
+  mergeUploadedSheetsIntoWorkspace,
+  saveIdbValue,
+  upsertSavedWorkbook,
+  type SavedExcelWorkbook,
+} from './utils/appStorage';
 import {
   buildMonthExcelFilename,
   buildWhatsAppProtocolUrl,
@@ -74,6 +83,29 @@ import {
   supportsWebFileShare,
   triggerBlobDownload,
 } from './utils/whatsappShare';
+import {
+  buildAutoBackupFilename,
+  buildSQLiteBackupSql,
+  getTodayISO,
+  runAutoBackup,
+  shouldRunDailyAutoBackup,
+} from './utils/autoBackup';
+import {
+  buildDailyBrowserNotificationPayload,
+  buildExceededReportPushPayload,
+  dispatchBrowserDailySummaryNotification,
+  dispatchExceededReportPushNotification,
+  filterExceededReportsForPush,
+  getBrowserNotificationPermission,
+  isReportRegisteredOnDate,
+  parseDailySummaryDeepLink,
+  parseOpenReportDeepLink,
+  registerPushServiceWorker,
+  requestBrowserNotificationPermission,
+  shouldDispatchDailyBrowserNotification,
+  type DailySummaryFocusMode,
+  type ParsedOpenReportDeepLink,
+} from './utils/browserNotification';
 
 const STORAGE_REPORTS_KEY = 'balaghat_reports_v1';
 const STORAGE_SETTINGS_KEY = 'balaghat_onedrive_settings_v2';
@@ -82,6 +114,11 @@ const STORAGE_DARK_MODE_KEY = 'balaghat_dark_mode_v1';
 const STORAGE_SHEETS_KEY = 'balaghat_excel_sheets_v1';
 const STORAGE_WHATSAPP_PHONE_KEY = 'balaghat_whatsapp_phone_v1';
 const STORAGE_ACTIVITY_LOGS_KEY = 'balaghat_activity_logs_v1';
+const STORAGE_PUSHED_EXCEEDED_KEY = 'balaghat_pushed_exceeded_v1';
+const IDB_REPORTS_KEY = 'balaghat_idb_reports_v1';
+const IDB_SHEETS_KEY = 'balaghat_idb_sheets_v1';
+const IDB_ACTIVE_SHEET_KEY = 'balaghat_idb_active_sheet_v1';
+const IDB_SAVED_WORKBOOKS_KEY = 'balaghat_idb_saved_workbooks_v1';
 
 type ActiveTab = 'workspace' | 'sheet' | 'python' | 'excel';
 type SyncState = 'ready' | 'syncing';
@@ -121,6 +158,16 @@ const DEFAULT_ONEDRIVE_SETTINGS: OneDriveSettings = {
   dailyReminderEnabled: true,
   maxDelayMinutesThreshold: 15,
   approachingMinutesWindow: 5,
+  autoBackupEnabled: true,
+  autoBackupMode: 'local_folder',
+  autoBackupLocalDir: 'backups/',
+  autoBackupCloudPath: 'متابعة البلاغات/Backups',
+  lastAutoBackupDate: '',
+  lastAutoBackupStatus: '',
+  browserDailyNotificationEnabled: false,
+  browserDailyNotificationTime: '17:00',
+  lastBrowserDailyNotificationDate: '',
+  osPushNotificationsEnabled: true,
 };
 
 export default function App() {
@@ -161,33 +208,30 @@ export default function App() {
   const [assignDateManual, setAssignDateManual] = useState<boolean>(false);
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
 
-  const [selectedMonth, setSelectedMonth] = useState<string>(() =>
-    extractMonthYear(getTodayDDMMYYYY()) || '11-2026'
-  );
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [exportMode, setExportMode] = useState<ExportGroupingMode>('selected_month');
-  const [exportFormat, setExportFormat] = useState<'detailed' | 'summary'>('detailed');
-
-  useEffect(() => {
-    if (!settings.dailyReminderEnabled) return;
-    const yesterday = getYesterdayDDMMYYYY();
-    const yesterdayReports = reports.filter((r) => r.operationDate === yesterday);
-    const incompleteYesterday = yesterdayReports.filter(
-      (r) => !r.reportIssue.trim() || !r.assignmentIssue.trim()
-    );
-    if (incompleteYesterday.length > 0) {
-      setImportFeedback({
-        type: 'error',
-        message: `تذكير يومي: يوجد عدد ${incompleteYesterday.length} بلاغ من أمس (${yesterday}) لم يتم إدخال 'مشكلة البلاغ' أو 'مشكلة الإسناد' لها.`,
-      });
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const link = parseDailySummaryDeepLink(window.location.search);
+      if (link?.monthYear) return link.monthYear;
     }
-  }, []);
+    return extractMonthYear(getTodayDDMMYYYY()) || '11-2026';
+  });
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [quickFilterMode, setQuickFilterMode] = useState<DailySummaryFocusMode>(() => {
+    if (typeof window !== 'undefined') {
+      const link = parseDailySummaryDeepLink(window.location.search);
+      if (link) return link.focus;
+    }
+    return 'all';
+  });
+  const [exportMode, setExportMode] = useState<ExportGroupingMode>('selected_month');
+
   const [syncState, setSyncState] = useState<SyncState>('ready');
   const [lastSyncedAt, setLastSyncedAt] = useState<string>('الآن');
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
-  const [customColumnsOpen, setCustomColumnsOpen] = useState<boolean>(false);
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState<boolean>(false);
   const [whatsAppModalOpen, setWhatsAppModalOpen] = useState<boolean>(false);
+  const [shareModalIntent, setShareModalIntent] = useState<'whatsapp' | 'excel_share'>('whatsapp');
+  const [shareExportFormat, setShareExportFormat] = useState<'detailed' | 'summary'>('detailed');
   const [whatsAppPhone, setWhatsAppPhone] = useState<string>(() => {
     try {
       return localStorage.getItem(STORAGE_WHATSAPP_PHONE_KEY) || '';
@@ -197,12 +241,26 @@ export default function App() {
   });
   const [whatsAppMessage, setWhatsAppMessage] = useState<string>('');
   const [whatsAppNotice, setWhatsAppNotice] = useState<string | null>(null);
-  const [preparedMonthBlob, setPreparedMonthBlob] = useState<Blob | null>(null);
+  const [preparedMonthBlobState, setPreparedMonthBlobState] = useState<{
+    format: 'detailed' | 'summary';
+    blob: Blob;
+  } | null>(null);
+  const [newlyAddedReportIds, setNewlyAddedReportIds] = useState<string[]>([]);
+  const [savedWorkbooks, setSavedWorkbooks] = useState<SavedExcelWorkbook[]>([]);
+  const [storageHydrated, setStorageHydrated] = useState<boolean>(false);
+  const storageHydratedRef = useRef<boolean>(false);
+  const [pendingDelaySubmission, setPendingDelaySubmission] = useState<{
+    draftSnapshot: ReportDraft;
+    delayMinutes: number;
+    threshold: number;
+  } | null>(null);
   const [pendingImportReview, setPendingImportReview] = useState<{
     fileName: string;
     reviewRows: ExcelImportRowReview[];
     newCustomColumns: CustomColumn[];
     skippedBlankRows: number;
+    importedSheets: SpreadsheetSheet[];
+    rawBase64: string;
   } | null>(null);
   const [importFeedback, setImportFeedback] = useState<{
     type: 'success' | 'error';
@@ -210,11 +268,87 @@ export default function App() {
   } | null>(null);
   const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>([]);
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
+  const [highlightedReportId, setHighlightedReportId] = useState<string | null>(null);
+  const [openedReportNotice, setOpenedReportNotice] = useState<{
+    reportId: string;
+    workOrder: string;
+    location: string;
+    delayMinutes: number;
+    threshold: number;
+  } | null>(null);
+  const [osPushPermission, setOsPushPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() => getBrowserNotificationPermission());
+  const [pendingOsPushReports, setPendingOsPushReports] = useState<ReportRecord[]>([]);
+  const notifiedPushKeysRef = useRef<Set<string>>(
+    (() => {
+      try {
+        const raw = localStorage.getItem(STORAGE_PUSHED_EXCEEDED_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) return new Set<string>(parsed.map(String));
+        }
+      } catch {
+        // ignore
+      }
+      return new Set<string>();
+    })()
+  );
+  const pendingDeepLinkRef = useRef<ParsedOpenReportDeepLink | null>(
+    typeof window !== 'undefined'
+      ? parseOpenReportDeepLink(window.location.search)
+      : null
+  );
 
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>(() =>
     loadActivityLogs(STORAGE_ACTIVITY_LOGS_KEY)
   );
   const [activityLogOpen, setActivityLogOpen] = useState<boolean>(false);
+  const [backupBusy, setBackupBusy] = useState<boolean>(false);
+
+  const executeBackupWorkflow = async (
+    targetSettings: OneDriveSettings,
+    isManual: boolean
+  ) => {
+    setBackupBusy(true);
+    try {
+      const outcome = await runAutoBackup({
+        reports,
+        customColumns,
+        settings: targetSettings,
+        activityLogs,
+      });
+      const isolatedTarget = `\u2066${outcome.targetDescription}\u2069`;
+      const statusText = `تم الحفظ (${isolatedTarget})`;
+      setSettings((prev) => ({
+        ...prev,
+        ...targetSettings,
+        lastAutoBackupDate: outcome.backupDate,
+        lastAutoBackupStatus: statusText,
+      }));
+      if (isManual) {
+        setImportFeedback({
+          type: 'success',
+          message: `تم إنشاء نسخة احتياطية لقاعدة بيانات SQLite بنجاح: ${isolatedTarget}`,
+        });
+      }
+    } catch {
+      if (isManual) {
+        setImportFeedback({
+          type: 'error',
+          message: 'تعذر تنفيذ النسخ الاحتياطي التلقائي لقاعدة البيانات.',
+        });
+      }
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (shouldRunDailyAutoBackup(settings.autoBackupEnabled, settings.lastAutoBackupDate)) {
+      void executeBackupWorkflow(settings, false);
+    }
+  }, []);
 
   useEffect(() => {
     saveActivityLogs(activityLogs, STORAGE_ACTIVITY_LOGS_KEY);
@@ -248,13 +382,10 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, []);
 
-  const [customColumns, setCustomColumns] = useState<CustomColumn[]>(() => {
+  const [customColumns] = useState<CustomColumn[]>(() => {
+    // Clear any previously auto-added extra columns from storage
     try {
-      const raw = localStorage.getItem(STORAGE_CUSTOM_COLS_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
-      }
+      localStorage.removeItem(STORAGE_CUSTOM_COLS_KEY);
     } catch {
       // ignore
     }
@@ -279,12 +410,40 @@ export default function App() {
   const [autoSyncSheetToTable, setAutoSyncSheetToTable] = useState<boolean>(true);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_CUSTOM_COLS_KEY, JSON.stringify(customColumns));
-    } catch {
-      // ignore
-    }
-  }, [customColumns]);
+    let cancelled = false;
+    (async () => {
+      try {
+        const [idbReports, idbSheets, idbActiveSheetId, idbSavedWorkbooks] =
+          await Promise.all([
+            loadIdbValue<ReportRecord[]>(IDB_REPORTS_KEY),
+            loadIdbValue<SpreadsheetSheet[]>(IDB_SHEETS_KEY),
+            loadIdbValue<string>(IDB_ACTIVE_SHEET_KEY),
+            loadIdbValue<SavedExcelWorkbook[]>(IDB_SAVED_WORKBOOKS_KEY),
+          ]);
+        if (cancelled) return;
+        if (Array.isArray(idbReports) && idbReports.length > 0) {
+          setReports(idbReports);
+        }
+        if (Array.isArray(idbSheets) && idbSheets.length > 0) {
+          setSheets(idbSheets);
+        }
+        if (typeof idbActiveSheetId === 'string' && idbActiveSheetId.trim()) {
+          setActiveSheetId(idbActiveSheetId);
+        }
+        if (Array.isArray(idbSavedWorkbooks)) {
+          setSavedWorkbooks(idbSavedWorkbooks);
+        }
+      } finally {
+        if (!cancelled) {
+          storageHydratedRef.current = true;
+          setStorageHydrated(true);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -294,7 +453,22 @@ export default function App() {
     } catch {
       // ignore
     }
-  }, [sheets]);
+    if (storageHydratedRef.current && sheets.length > 0) {
+      void saveIdbValue(IDB_SHEETS_KEY, sheets);
+    }
+  }, [sheets, storageHydrated]);
+
+  useEffect(() => {
+    if (storageHydratedRef.current && activeSheetId) {
+      void saveIdbValue(IDB_ACTIVE_SHEET_KEY, activeSheetId);
+    }
+  }, [activeSheetId, storageHydrated]);
+
+  useEffect(() => {
+    if (storageHydratedRef.current) {
+      void saveIdbValue(IDB_SAVED_WORKBOOKS_KEY, savedWorkbooks);
+    }
+  }, [savedWorkbooks, storageHydrated]);
 
   useEffect(() => {
     try {
@@ -302,7 +476,10 @@ export default function App() {
     } catch {
       // ignore quota error
     }
-  }, [reports]);
+    if (storageHydratedRef.current) {
+      void saveIdbValue(IDB_REPORTS_KEY, reports);
+    }
+  }, [reports, storageHydrated]);
 
   useEffect(() => {
     try {
@@ -321,7 +498,7 @@ export default function App() {
   }, [reports]);
 
   useEffect(() => {
-    if (sheets.length === 0) {
+    if (storageHydrated && sheets.length === 0) {
       const initialSheets = buildMonthlySheetsFromReports(
         reports,
         customColumns,
@@ -344,7 +521,7 @@ export default function App() {
         setActiveSheetId(fallback.id);
       }
     }
-  }, [sheets.length, reports, customColumns, knownLocations, selectedMonth]);
+  }, [storageHydrated, sheets.length, reports, customColumns, knownLocations, selectedMonth]);
 
   const availableMonths = useMemo(() => {
     const set = new Set<string>([extractMonthYear(getTodayDDMMYYYY()) || '11-2026']);
@@ -354,24 +531,314 @@ export default function App() {
     return sortMonthYearsDesc(Array.from(set));
   }, [reports]);
 
-  const filteredReports = useMemo(
-    () => filterReports(reports, selectedMonth, searchQuery),
-    [reports, selectedMonth, searchQuery]
+  const dailyNotifPayload = useMemo(
+    () =>
+      buildDailyBrowserNotificationPayload(
+        reports,
+        settings.maxDelayMinutesThreshold || 15,
+        nowTick
+      ),
+    [reports, settings.maxDelayMinutesThreshold, nowTick]
   );
+
+  const openDailySummaryTarget = (
+    focus: 'today' | 'delayed',
+    targetMonthYear?: string
+  ) => {
+    setActiveTab('workspace');
+    if (targetMonthYear) {
+      setSelectedMonth(targetMonthYear);
+    }
+    setSearchQuery('');
+    setQuickFilterMode(focus);
+    window.setTimeout(() => {
+      document
+        .getElementById('reports-table')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
+
+  const openReportDirectly = (
+    reportId: string,
+    workOrder?: string,
+    monthYear?: string,
+    sourceList: ReportRecord[] = reports
+  ): boolean => {
+    const cleanId = (reportId || '').trim();
+    const cleanWo = (workOrder || '').trim();
+    const target =
+      (cleanId ? sourceList.find((r) => r.id === cleanId) : undefined) ||
+      (cleanWo ? sourceList.find((r) => r.workOrder.trim() === cleanWo) : undefined);
+
+    if (!target) {
+      if (monthYear) {
+        setActiveTab('workspace');
+        setSelectedMonth(monthYear);
+      }
+      return false;
+    }
+
+    setActiveTab('workspace');
+    setSelectedMonth(target.monthYear);
+    setQuickFilterMode('all');
+    setSearchQuery('');
+    setHighlightedReportId(target.id);
+    setOpenedReportNotice({
+      reportId: target.id,
+      workOrder: target.workOrder,
+      location: target.location,
+      delayMinutes: target.assignmentDelayMinutes,
+      threshold: settings.maxDelayMinutesThreshold || 15,
+    });
+    handleEditRecord(target);
+    return true;
+  };
+
+  const openReportDirectlyRef = useRef(openReportDirectly);
+  openReportDirectlyRef.current = openReportDirectly;
+
+  const triggerOsPushForReports = async (
+    candidateReports: ReportRecord[],
+    overrideSettings: OneDriveSettings = settings
+  ) => {
+    const pushEnabled = overrideSettings.osPushNotificationsEnabled ?? true;
+    if (!overrideSettings.alertsEnabled || !pushEnabled || candidateReports.length === 0) {
+      return;
+    }
+
+    const threshold = overrideSettings.maxDelayMinutesThreshold || 15;
+    const { pendingReports, nextNotifiedKeys } = filterExceededReportsForPush(
+      candidateReports,
+      threshold,
+      notifiedPushKeysRef.current
+    );
+    if (pendingReports.length === 0) return;
+
+    const currentPerm = getBrowserNotificationPermission();
+    setOsPushPermission(currentPerm);
+
+    const hasElectronBridge = Boolean(
+      typeof window !== 'undefined' &&
+        (window as Window & { electronPlatform?: { showNativeNotification?: unknown } })
+          .electronPlatform?.showNativeNotification
+    );
+
+    if (!hasElectronBridge && currentPerm !== 'granted') {
+      if (currentPerm === 'default') {
+        setPendingOsPushReports((prev) => {
+          const map = new Map(prev.map((r) => [r.id, r]));
+          for (const rec of pendingReports) map.set(rec.id, rec);
+          return Array.from(map.values());
+        });
+      }
+      return;
+    }
+
+    notifiedPushKeysRef.current = new Set(nextNotifiedKeys);
+    try {
+      localStorage.setItem(
+        STORAGE_PUSHED_EXCEEDED_KEY,
+        JSON.stringify(nextNotifiedKeys)
+      );
+    } catch {
+      // ignore storage errors
+    }
+
+    for (const rec of pendingReports) {
+      const payload = buildExceededReportPushPayload(rec, threshold);
+      await dispatchExceededReportPushNotification(payload, (clicked) => {
+        openReportDirectlyRef.current(
+          clicked.reportId,
+          clicked.workOrder,
+          clicked.monthYear
+        );
+      });
+    }
+  };
+
+  const handleEnableOsPushAndFlush = async () => {
+    const perm = await requestBrowserNotificationPermission();
+    setOsPushPermission(perm);
+    if (perm === 'granted' && pendingOsPushReports.length > 0) {
+      const queued = [...pendingOsPushReports];
+      setPendingOsPushReports([]);
+      await triggerOsPushForReports(queued, settings);
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    void registerPushServiceWorker();
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const msg = event.data as
+        | {
+            type?: string;
+            payload?: { reportId?: string; workOrder?: string; monthYear?: string };
+          }
+        | undefined;
+      if (msg?.type === 'OPEN_REPORT_FROM_NOTIFICATION' && msg.payload) {
+        openReportDirectlyRef.current(
+          msg.payload.reportId || '',
+          msg.payload.workOrder || '',
+          msg.payload.monthYear || ''
+        );
+      }
+    };
+
+    const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
+    sw?.addEventListener('message', handleSwMessage);
+
+    const electronWin = window as Window & {
+      electronPlatform?: {
+        onNotificationOpenReport?: (
+          cb: (data: { reportId?: string; workOrder?: string; monthYear?: string }) => void
+        ) => () => void;
+      };
+    };
+    const unsubscribeElectron = electronWin.electronPlatform?.onNotificationOpenReport?.(
+      (data) => {
+        openReportDirectlyRef.current(
+          data?.reportId || '',
+          data?.workOrder || '',
+          data?.monthYear || ''
+        );
+      }
+    );
+
+    const link = parseDailySummaryDeepLink(window.location.search);
+    if (link) {
+      setActiveTab('workspace');
+      if (link.monthYear) setSelectedMonth(link.monthYear);
+      setQuickFilterMode(link.focus);
+      window.setTimeout(() => {
+        document
+          .getElementById('reports-table')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 150);
+    }
+
+    return () => {
+      sw?.removeEventListener('message', handleSwMessage);
+      unsubscribeElectron?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    const pending = pendingDeepLinkRef.current;
+    if (!pending) return;
+    const found = openReportDirectlyRef.current(
+      pending.reportId,
+      pending.workOrder,
+      pending.monthYear,
+      reports
+    );
+    if (found || storageHydrated) {
+      pendingDeepLinkRef.current = null;
+    }
+  }, [reports, storageHydrated]);
+
+  useEffect(() => {
+    const canDispatch = shouldDispatchDailyBrowserNotification({
+      enabled: Boolean(settings.browserDailyNotificationEnabled),
+      scheduledTimeHHMM: settings.browserDailyNotificationTime || '17:00',
+      lastSentDateISO: settings.lastBrowserDailyNotificationDate || '',
+      now: nowTick,
+      permission: getBrowserNotificationPermission(),
+    });
+    if (!canDispatch) return;
+
+    const outcome = dispatchBrowserDailySummaryNotification(
+      dailyNotifPayload,
+      (payload) => openDailySummaryTarget(payload.focus, payload.stats.monthYear)
+    );
+    if (outcome.sent) {
+      setSettings((prev) => ({
+        ...prev,
+        lastBrowserDailyNotificationDate: dailyNotifPayload.stats.todayISO,
+      }));
+    }
+  }, [
+    settings.browserDailyNotificationEnabled,
+    settings.browserDailyNotificationTime,
+    settings.lastBrowserDailyNotificationDate,
+    nowTick,
+    dailyNotifPayload,
+  ]);
+
+  const filteredReports = useMemo(() => {
+    if (quickFilterMode === 'today') {
+      const q = searchQuery.trim().toLowerCase();
+      return reports.filter((r) => {
+        const isToday = isReportRegisteredOnDate(
+          r,
+          dailyNotifPayload.stats.todayDDMMYYYY,
+          dailyNotifPayload.stats.todayISO
+        );
+        if (!isToday) return false;
+        if (!q) return true;
+        return (
+          r.workOrder.toLowerCase().includes(q) ||
+          r.location.toLowerCase().includes(q) ||
+          r.reportType.toLowerCase().includes(q)
+        );
+      });
+    }
+    if (quickFilterMode === 'delayed') {
+      const threshold = settings.maxDelayMinutesThreshold || 15;
+      const q = searchQuery.trim().toLowerCase();
+      return reports.filter((r) => {
+        if (r.assignmentDelayMinutes <= threshold) return false;
+        if (!q) return true;
+        return (
+          r.workOrder.toLowerCase().includes(q) ||
+          r.location.toLowerCase().includes(q) ||
+          r.reportType.toLowerCase().includes(q)
+        );
+      });
+    }
+    return filterReports(reports, selectedMonth, searchQuery);
+  }, [
+    reports,
+    selectedMonth,
+    searchQuery,
+    quickFilterMode,
+    dailyNotifPayload.stats.todayDDMMYYYY,
+    dailyNotifPayload.stats.todayISO,
+    settings.maxDelayMinutesThreshold,
+  ]);
 
   const selectedMonthReports = useMemo(
     () => reports.filter((r) => r.monthYear === selectedMonth),
     [reports, selectedMonth]
   );
 
-  const selectedMonthExcelFilename = useMemo(
-    () => buildMonthExcelFilename(settings.excelFilename, selectedMonth),
-    [settings.excelFilename, selectedMonth]
+  const shareExcelFilename = useMemo(
+    () =>
+      buildMonthExcelFilename(
+        settings.excelFilename,
+        shareExportFormat === 'summary'
+          ? `${selectedMonth}_مختصر_9_اعمدة`
+          : selectedMonth
+      ),
+    [settings.excelFilename, selectedMonth, shareExportFormat]
+  );
+
+  const newlyAddedReportIdSet = useMemo(
+    () => new Set(newlyAddedReportIds),
+    [newlyAddedReportIds]
   );
 
   const allAlerts = useMemo(
-    () => evaluateReportAlerts(reports, settings, nowTick, selectedMonth),
-    [reports, settings, nowTick, selectedMonth]
+    () =>
+      evaluateReportAlerts(
+        reports,
+        settings,
+        nowTick,
+        selectedMonth,
+        newlyAddedReportIdSet
+      ),
+    [reports, settings, nowTick, selectedMonth, newlyAddedReportIdSet]
   );
 
   const visibleAlerts = useMemo(
@@ -424,30 +891,24 @@ export default function App() {
     setDraft(makeInitialDraft());
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const errs = validateReportDraft(draft);
-    if (errs.length > 0) {
-      setValidationErrors(errs);
-      return;
-    }
-
+  const commitReportSubmission = (resolvedDraft: ReportDraft) => {
     const delayMins =
       calculateAssignmentMinutes(
-        draft.operationDate,
-        draft.operationStartTime,
-        draft.assignmentDate,
-        draft.assignmentTime
+        resolvedDraft.operationDate,
+        resolvedDraft.operationStartTime,
+        resolvedDraft.assignmentDate,
+        resolvedDraft.assignmentTime
       ) ?? 0;
-    const monthYear = extractMonthYear(draft.operationDate);
+    const monthYear = extractMonthYear(resolvedDraft.operationDate);
 
     if (editingId) {
       const oldRec = reports.find((rec) => rec.id === editingId);
       const updatedRec: ReportRecord = {
         ...(oldRec || ({} as ReportRecord)),
-        ...draft,
+        ...resolvedDraft,
         id: editingId,
-        workOrder: draft.workOrder.trim(),
+        workOrder: resolvedDraft.workOrder.trim(),
+        assignmentIssue: resolvedDraft.assignmentIssue.trim(),
         assignmentDelayMinutes: delayMins,
         monthYear,
       };
@@ -470,30 +931,36 @@ export default function App() {
       setReports((prev) =>
         prev.map((rec) => (rec.id === editingId ? updatedRec : rec))
       );
+      setNewlyAddedReportIds([updatedRec.id]);
+      setDismissedAlertIds([]);
+      void triggerOsPushForReports([updatedRec]);
     } else {
       const newRecord: ReportRecord = {
         id: `rep-${Date.now()}`,
-        contractor: draft.contractor.trim(),
-        reportType: draft.reportType.trim(),
-        location: draft.location.trim(),
-        workOrder: draft.workOrder.trim(),
-        operationDate: draft.operationDate.trim(),
-        operationStartTime: draft.operationStartTime.trim(),
-        whatsappReceivedTime: draft.whatsappReceivedTime.trim(),
-        assignmentDate: draft.assignmentDate.trim(),
-        assignmentTime: draft.assignmentTime.trim(),
-        reportIssue: draft.reportIssue.trim(),
+        contractor: resolvedDraft.contractor.trim(),
+        reportType: resolvedDraft.reportType.trim(),
+        location: resolvedDraft.location.trim(),
+        workOrder: resolvedDraft.workOrder.trim(),
+        operationDate: resolvedDraft.operationDate.trim(),
+        operationStartTime: resolvedDraft.operationStartTime.trim(),
+        whatsappReceivedTime: resolvedDraft.whatsappReceivedTime.trim(),
+        assignmentDate: resolvedDraft.assignmentDate.trim(),
+        assignmentTime: resolvedDraft.assignmentTime.trim(),
+        reportIssue: resolvedDraft.reportIssue.trim(),
         assignmentDelayMinutes: delayMins,
-        assignmentIssue: draft.assignmentIssue.trim(),
-        beforeImageDataUrl: draft.beforeImageDataUrl,
-        beforeImageName: draft.beforeImageName,
-        afterImageDataUrl: draft.afterImageDataUrl,
-        afterImageName: draft.afterImageName,
-        customValues: draft.customValues || {},
+        assignmentIssue: resolvedDraft.assignmentIssue.trim(),
+        beforeImageDataUrl: resolvedDraft.beforeImageDataUrl,
+        beforeImageName: resolvedDraft.beforeImageName,
+        afterImageDataUrl: resolvedDraft.afterImageDataUrl,
+        afterImageName: resolvedDraft.afterImageName,
+        customValues: resolvedDraft.customValues || {},
         monthYear,
         createdAt: new Date().toISOString(),
       };
       setReports((prev) => [...prev, newRecord]);
+      setNewlyAddedReportIds([newRecord.id]);
+      setDismissedAlertIds([]);
+      void triggerOsPushForReports([newRecord]);
       logActivity(
         createActivityEntry({
           action: 'create',
@@ -511,6 +978,36 @@ export default function App() {
     if (settings.autoSyncEnabled) {
       triggerSyncPulse();
     }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const errs = validateReportDraft(draft);
+    const duplicateRec = findDuplicateWorkOrder(draft.workOrder, reports, editingId);
+    if (duplicateRec) {
+      errs.push(
+        `رقم CCB / أمر العمل (${draft.workOrder.trim()}) مسجل مسبقاً في بلاغ آخر (${duplicateRec.location} · ${duplicateRec.operationDate}) ولا يمكن إضافته أكثر من مرة.`
+      );
+    }
+    if (errs.length > 0) {
+      setValidationErrors(errs);
+      return;
+    }
+
+    const delayReq = getDelayReasonRequirement(
+      draft,
+      settings.maxDelayMinutesThreshold || 15
+    );
+    if (delayReq.required && delayReq.delayMinutes !== null) {
+      setPendingDelaySubmission({
+        draftSnapshot: draft,
+        delayMinutes: delayReq.delayMinutes,
+        threshold: delayReq.threshold,
+      });
+      return;
+    }
+
+    commitReportSubmission(draft);
   };
 
   const handleEditRecord = (rec: ReportRecord) => {
@@ -540,6 +1037,7 @@ export default function App() {
 
   const handleDeleteRecord = (rec: ReportRecord) => {
     setReports((prev) => prev.filter((item) => item.id !== rec.id));
+    setNewlyAddedReportIds((prev) => prev.filter((id) => id !== rec.id));
     if (editingId === rec.id) {
       handleReset();
     }
@@ -558,80 +1056,11 @@ export default function App() {
     }
   };
 
-  const handleAddCustomColumn = (name: string): string | undefined => {
-    const res = createCustomColumn(name, customColumns);
-    if (res.error || !res.column) return res.error;
-    setCustomColumns((prev) => [...prev, res.column!]);
-    return undefined;
-  };
-
-  const handleRenameCustomColumn = (
-    columnId: string,
-    newName: string
-  ): string | undefined => {
-    const res = renameCustomColumn(columnId, newName, customColumns);
-    if (res.error) return res.error;
-    setCustomColumns(res.columns);
-    return undefined;
-  };
-
-  const handleDeleteCustomColumn = (columnId: string) => {
-    setCustomColumns((prev) => removeCustomColumn(columnId, prev));
-    if (settings.autoSyncEnabled) {
-      triggerSyncPulse();
-    }
-  };
-
-  const handleUpdateCustomCell = (
-    reportId: string,
-    columnId: string,
-    value: string
-  ) => {
-    const targetRec = reports.find((r) => r.id === reportId);
-    const colDef = customColumns.find((c) => c.id === columnId);
-    const colName = colDef ? colDef.name : columnId;
-    const oldVal = targetRec?.customValues?.[columnId] || '';
-    if (oldVal !== value) {
-      logActivity(
-        createActivityEntry({
-          action: 'update',
-          reportId,
-          workOrder: targetRec?.workOrder || '—',
-          contractor: targetRec?.contractor,
-          location: targetRec?.location,
-          changes: [
-            {
-              field: `custom_${columnId}`,
-              label: colName,
-              oldValue: oldVal || '(فارغ)',
-              newValue: value || '(فارغ)',
-            },
-          ],
-          summary: `تحديث حقل مخصص (${colName}) في البلاغ (${targetRec?.workOrder || reportId})`,
-        })
-      );
-    }
-
-    setReports((prev) =>
-      prev.map((rec) =>
-        rec.id === reportId
-          ? {
-              ...rec,
-              customValues: {
-                ...(rec.customValues || {}),
-                [columnId]: value,
-              },
-            }
-          : rec
-      )
-    );
-  };
-
   const handleExportExcel = async () => {
-    const blob = await exportReportsToExcelBlob(reports, customColumns, {
+    const blob = await exportReportsToExcelBlob(reports, [], {
       mode: exportMode,
       selectedMonth,
-      exportFormat,
+      exportFormat: 'detailed',
     });
     const url = URL.createObjectURL(blob);
     const baseName = (settings.excelFilename || 'متابعة البلاغات.xlsx').replace(
@@ -657,44 +1086,107 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
-  const buildSelectedMonthExcelBlob = async (): Promise<Blob> => {
-    const blob = await exportReportsToExcelBlob(reports, customColumns, {
+  const handleExportSummaryMonth = async () => {
+    const blob = await exportReportsToExcelBlob(reports, [], {
       mode: 'selected_month',
       selectedMonth,
+      exportFormat: 'summary',
     });
-    setPreparedMonthBlob(blob);
+    const url = URL.createObjectURL(blob);
+    const baseName = (settings.excelFilename || 'متابعة البلاغات.xlsx').replace(
+      /\.xlsx$/i,
+      ''
+    );
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${baseName}_${selectedMonth}_مختصر_9_اعمدة.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const buildSelectedMonthExcelBlob = async (
+    format: 'detailed' | 'summary' = shareExportFormat
+  ): Promise<Blob> => {
+    const blob = await exportReportsToExcelBlob(reports, [], {
+      mode: 'selected_month',
+      selectedMonth,
+      exportFormat: format,
+    });
+    setPreparedMonthBlobState({ format, blob });
     return blob;
   };
 
-  const openWhatsAppShareModal = (notice: string | null = null) => {
+  const getActiveShareBlob = async (): Promise<Blob> => {
+    if (
+      preparedMonthBlobState &&
+      preparedMonthBlobState.format === shareExportFormat
+    ) {
+      return preparedMonthBlobState.blob;
+    }
+    return buildSelectedMonthExcelBlob(shareExportFormat);
+  };
+
+  const openShareModal = (
+    intent: 'whatsapp' | 'excel_share',
+    notice: string | null = null
+  ) => {
+    const targetFilename = buildMonthExcelFilename(
+      settings.excelFilename,
+      shareExportFormat === 'summary'
+        ? `${selectedMonth}_مختصر_9_اعمدة`
+        : selectedMonth
+    );
     const defaultSummary = buildWhatsAppSummaryMessage({
       selectedMonth,
       monthReports: selectedMonthReports,
       alertSettings: settings,
-      excelFilename: selectedMonthExcelFilename,
+      excelFilename: targetFilename,
     });
+    setShareModalIntent(intent);
     setWhatsAppMessage(defaultSummary);
     setWhatsAppNotice(notice);
-    setPreparedMonthBlob(null);
+    setPreparedMonthBlobState(null);
     setWhatsAppModalOpen(true);
-    void buildSelectedMonthExcelBlob();
+    void buildSelectedMonthExcelBlob(shareExportFormat);
+  };
+
+  const handleShareExportFormatChange = (nextFormat: 'detailed' | 'summary') => {
+    setShareExportFormat(nextFormat);
+    const nextFilename = buildMonthExcelFilename(
+      settings.excelFilename,
+      nextFormat === 'summary'
+        ? `${selectedMonth}_مختصر_9_اعمدة`
+        : selectedMonth
+    );
+    setWhatsAppMessage(
+      buildWhatsAppSummaryMessage({
+        selectedMonth,
+        monthReports: selectedMonthReports,
+        alertSettings: settings,
+        excelFilename: nextFilename,
+      })
+    );
+    setPreparedMonthBlobState(null);
+    void buildSelectedMonthExcelBlob(nextFormat);
   };
 
   const handleDownloadSelectedMonthExcelOnly = async () => {
-    const blob = preparedMonthBlob || (await buildSelectedMonthExcelBlob());
-    triggerBlobDownload(blob, selectedMonthExcelFilename);
+    const blob = await getActiveShareBlob();
+    triggerBlobDownload(blob, shareExcelFilename);
   };
 
   const handleElectronExportAndOpenWhatsApp = async () => {
-    const blob = preparedMonthBlob || (await buildSelectedMonthExcelBlob());
+    const blob = await getActiveShareBlob();
     const protocolUrl = buildWhatsAppProtocolUrl(whatsAppPhone, whatsAppMessage);
     const res = await exportExcelForElectronWhatsApp({
       blob,
-      filename: selectedMonthExcelFilename,
+      filename: shareExcelFilename,
       whatsappUrl: protocolUrl,
     });
     if (!res.shared) {
-      triggerBlobDownload(blob, selectedMonthExcelFilename);
+      triggerBlobDownload(blob, shareExcelFilename);
     }
     return {
       savedPath: res.method === 'electron_whatsapp' ? res.savedPath : undefined,
@@ -702,19 +1194,19 @@ export default function App() {
   };
 
   const handleShareSelectedMonthExcel = async () => {
-    const blob = preparedMonthBlob || (await buildSelectedMonthExcelBlob());
+    const blob = await getActiveShareBlob();
     const summaryText =
       whatsAppMessage.trim() ||
       buildWhatsAppSummaryMessage({
         selectedMonth,
         monthReports: selectedMonthReports,
         alertSettings: settings,
-        excelFilename: selectedMonthExcelFilename,
+        excelFilename: shareExcelFilename,
       });
 
     const outcome = await shareExcelBlobNatively({
       blob,
-      filename: selectedMonthExcelFilename,
+      filename: shareExcelFilename,
       title: `تقرير متابعة البلاغات — ${selectedMonth}`,
       text: summaryText,
     });
@@ -723,7 +1215,7 @@ export default function App() {
       setWhatsAppModalOpen(false);
       setImportFeedback({
         type: 'success',
-        message: `تمت مشاركة ملف إكسيل شهر ${selectedMonth} (${selectedMonthExcelFilename}) بنجاح.`,
+        message: `تمت مشاركة ملف إكسيل شهر ${selectedMonth} (${shareExcelFilename}) بنجاح.`,
       });
       return;
     }
@@ -732,22 +1224,42 @@ export default function App() {
       return;
     }
 
-    triggerBlobDownload(blob, selectedMonthExcelFilename);
-    openWhatsAppShareModal(
-      `تم تنزيل ملف "${selectedMonthExcelFilename}" إلى جهازك. المتصفح الحالي لا يدعم مشاركة الملفات مباشرة؛ يمكنك فتح الواتساب أدناه وإرفاق الملف.`
+    triggerBlobDownload(blob, shareExcelFilename);
+    setWhatsAppNotice(
+      `تم تنزيل ملف "${shareExcelFilename}" إلى جهازك. المتصفح الحالي لا يدعم مشاركة الملفات مباشرة؛ يمكنك فتح الواتساب أدناه وإرفاق الملف.`
     );
   };
 
   const handleImportExcel = async (file: File) => {
     try {
       const buffer = await file.arrayBuffer();
-      const result = await parseExcelWorkbookBuffer(
-        buffer,
-        customColumns,
-        reports
-      );
+      const maxDelayThreshold = settings.maxDelayMinutesThreshold || 15;
+      const [result, importedSheets] = await Promise.all([
+        parseExcelWorkbookBuffer(buffer, customColumns, reports, {
+          requireDelayReason: true,
+          maxDelayThreshold,
+        }),
+        importExcelFileToSheets(buffer),
+      ]);
+      const rawBase64 = encodeArrayBufferToBase64(buffer);
 
       if (result.reviewRows.length === 0) {
+        if (importedSheets.length > 0) {
+          const savedWb = buildSavedWorkbookRecord({
+            fileName: file.name,
+            sheets: importedSheets,
+            rawBase64,
+          });
+          setSavedWorkbooks((prev) => upsertSavedWorkbook(prev, savedWb));
+          const merged = mergeUploadedSheetsIntoWorkspace(sheets, importedSheets);
+          setSheets(merged);
+          if (merged[0]?.id) setActiveSheetId(merged[0].id);
+          setImportFeedback({
+            type: 'success',
+            message: `تم حفظ جدول الإكسيل "${file.name}" (${importedSheets.length} صفحة) داخل محرر الإكسيل والبرنامج بنجاح.`,
+          });
+          return;
+        }
         setImportFeedback({
           type: 'error',
           message: `لم يتم العثور على صفوف بيانات داخل الملف "${file.name}". تأكد من وجود أعمدة مثل (أمر العمل / الموقع / نوع البلاغ).`,
@@ -756,39 +1268,49 @@ export default function App() {
       }
 
       if (result.hasIssues) {
-        // Ask the user interactively how to handle every issue/duplicate
+        // Ask the user interactively how to handle every issue/duplicate/delay > 15m
         setPendingImportReview({
           fileName: file.name,
           reviewRows: result.reviewRows,
           newCustomColumns: result.newCustomColumns,
           skippedBlankRows: result.skippedRows,
+          importedSheets,
+          rawBase64,
         });
         return;
       }
 
-      const updatedCols =
-        result.newCustomColumns.length > 0
-          ? [...customColumns, ...result.newCustomColumns]
-          : customColumns;
-      if (result.newCustomColumns.length > 0) {
-        setCustomColumns(updatedCols);
-      }
-
       const nextReports = [...reports, ...result.records];
       setReports(nextReports);
+      void triggerOsPushForReports(result.records);
       const nextMonth = result.records.some((r) => r.monthYear === selectedMonth)
         ? selectedMonth
         : result.records[0].monthYear;
       setSelectedMonth(nextMonth);
-      setSheets((prevSheets) =>
-        buildMonthlySheetsFromReports(
-          nextReports,
-          updatedCols,
-          knownLocations,
-          nextMonth,
-          prevSheets
-        )
+
+      const savedWb = buildSavedWorkbookRecord({
+        fileName: file.name,
+        sheets: importedSheets,
+        rawBase64,
+      });
+      setSavedWorkbooks((prev) => upsertSavedWorkbook(prev, savedWb));
+
+      const monthlyBuilt = buildMonthlySheetsFromReports(
+        nextReports,
+        [],
+        knownLocations,
+        nextMonth,
+        sheets
       );
+      const mergedSheets = mergeUploadedSheetsIntoWorkspace(
+        monthlyBuilt,
+        importedSheets
+      );
+      setSheets(mergedSheets);
+      if (importedSheets.length > 0 && mergedSheets[0]?.id) {
+        setActiveSheetId(mergedSheets[0].id);
+      }
+
       setSearchQuery('');
       if (settings.autoSyncEnabled) {
         triggerSyncPulse();
@@ -805,13 +1327,13 @@ export default function App() {
       const parts = [
         `تم استيراد ${result.records.length} بلاغ من "${file.name}" عبر ${
           result.sheetSummaries.length || 1
-        } صفحة`,
+        } صفحة وحفظ جدول الإكسيل داخل البرنامج`,
       ];
       if (monthNamesSummary) {
         parts.push(`وتوزيعها على الأشهر: ${monthNamesSummary}`);
       }
-      if (result.newCustomColumns.length > 0) {
-        parts.push(`وإضافة ${result.newCustomColumns.length} عمود مخصص تلقائياً`);
+      if (result.skippedRows > 0) {
+        parts.push(`(تجاهل ${result.skippedRows} صف فارغ/بدون CCB)`);
       }
 
       setImportFeedback({
@@ -821,7 +1343,7 @@ export default function App() {
       logActivity(
         createActivityEntry({
           action: 'import',
-          summary: `استيراد تلقائي لـ ${result.records.length} بلاغ من الملف "${file.name}" عبر ${result.sheetSummaries.length || 1} صفحة`,
+          summary: `استيراد وحفظ جدول "${file.name}" (${result.records.length} بلاغ عبر ${result.sheetSummaries.length || 1} صفحة)`,
         })
       );
     } catch {
@@ -835,14 +1357,6 @@ export default function App() {
   const handleConfirmImportReview = (payload: ExcelImportResolutionPayload) => {
     if (!pendingImportReview) return;
 
-    const updatedCols =
-      payload.newCustomColumns.length > 0
-        ? [...customColumns, ...payload.newCustomColumns]
-        : customColumns;
-    if (payload.newCustomColumns.length > 0) {
-      setCustomColumns(updatedCols);
-    }
-
     const updateMap = new Map(
       payload.recordsToUpdate.map((u) => [u.targetId, u.record])
     );
@@ -850,32 +1364,59 @@ export default function App() {
       const replacement = updateMap.get(rec.id);
       return replacement ? { ...replacement, id: rec.id } : rec;
     });
-    const nextReports = [...updated, ...payload.recordsToAdd];
+    // Guarantee uniqueness: never append any record whose CCB already exists
+    const existingWoSet = new Set(updated.map((r) => r.workOrder.trim()));
+    const dedupedToAdd: ReportRecord[] = [];
+    for (const rec of payload.recordsToAdd) {
+      const wo = rec.workOrder.trim();
+      if (!wo || existingWoSet.has(wo)) continue;
+      existingWoSet.add(wo);
+      dedupedToAdd.push(rec);
+    }
+    const nextReports = [...updated, ...dedupedToAdd];
     setReports(nextReports);
+    void triggerOsPushForReports([
+      ...payload.recordsToUpdate.map((u) => ({ ...u.record, id: u.targetId })),
+      ...dedupedToAdd,
+    ]);
 
     const firstImported =
-      payload.recordsToAdd[0] || payload.recordsToUpdate[0]?.record;
+      dedupedToAdd[0] || payload.recordsToUpdate[0]?.record;
     const nextMonth =
       firstImported &&
       ![
-        ...payload.recordsToAdd,
+        ...dedupedToAdd,
         ...payload.recordsToUpdate.map((u) => u.record),
       ].some((r) => r.monthYear === selectedMonth)
         ? firstImported.monthYear
         : selectedMonth;
     setSelectedMonth(nextMonth);
-    setSheets((prevSheets) =>
-      buildMonthlySheetsFromReports(
-        nextReports,
-        updatedCols,
-        knownLocations,
-        nextMonth,
-        prevSheets
-      )
+
+    const savedWb = buildSavedWorkbookRecord({
+      fileName: pendingImportReview.fileName,
+      sheets: pendingImportReview.importedSheets,
+      rawBase64: pendingImportReview.rawBase64,
+    });
+    setSavedWorkbooks((prev) => upsertSavedWorkbook(prev, savedWb));
+
+    const monthlyBuilt = buildMonthlySheetsFromReports(
+      nextReports,
+      [],
+      knownLocations,
+      nextMonth,
+      sheets
     );
+    const mergedSheets = mergeUploadedSheetsIntoWorkspace(
+      monthlyBuilt,
+      pendingImportReview.importedSheets
+    );
+    setSheets(mergedSheets);
+    if (pendingImportReview.importedSheets.length > 0 && mergedSheets[0]?.id) {
+      setActiveSheetId(mergedSheets[0].id);
+    }
 
     if (
-      (payload.recordsToAdd.length > 0 || payload.recordsToUpdate.length > 0) &&
+      (dedupedToAdd.length > 0 || payload.recordsToUpdate.length > 0) &&
       settings.autoSyncEnabled
     ) {
       triggerSyncPulse();
@@ -883,16 +1424,13 @@ export default function App() {
 
     setSearchQuery('');
     const parts = [
-      `تم اعتماد الاستيراد من "${pendingImportReview.fileName}": إضافة ${payload.recordsToAdd.length} بلاغ`,
+      `تم اعتماد الاستيراد وحفظ جدول "${pendingImportReview.fileName}" داخل البرنامج: إضافة ${dedupedToAdd.length} بلاغ`,
     ];
     if (payload.recordsToUpdate.length > 0) {
       parts.push(`تحديث ${payload.recordsToUpdate.length} سجل`);
     }
     if (payload.skippedCount > 0) {
       parts.push(`تجاهل ${payload.skippedCount} صف بناءً على اختيارك`);
-    }
-    if (payload.newCustomColumns.length > 0) {
-      parts.push(`إضافة ${payload.newCustomColumns.length} عمود مخصص`);
     }
 
     setImportFeedback({
@@ -913,7 +1451,7 @@ export default function App() {
     logActivity(
       createActivityEntry({
         action: 'import',
-        summary: `اعتماد استيراد مراجع من "${pendingImportReview.fileName}": ${summaryParts.join('، ') || 'اكتملت المراجعة'}`,
+        summary: `اعتماد استيراد وحفظ جدول "${pendingImportReview.fileName}": ${summaryParts.join('، ') || 'اكتملت المراجعة'}`,
       })
     );
 
@@ -1119,13 +1657,56 @@ export default function App() {
               </div>
             )}
 
+            {openedReportNotice && (
+              <div
+                role="status"
+                data-testid="opened-report-direct-banner"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-xs font-semibold text-amber-950 dark:text-amber-200"
+              >
+                <span>
+                  تم فتح البلاغ مباشرة من التنبيه: أمر عمل{' '}
+                  <strong dir="ltr" className="font-mono-num">
+                    {openedReportNotice.workOrder}
+                  </strong>{' '}
+                  ({openedReportNotice.location}) — مدة التسجيل للإسناد:{' '}
+                  <strong className="font-mono-num">
+                    {openedReportNotice.delayMinutes} دقيقة
+                  </strong>{' '}
+                  {openedReportNotice.delayMinutes > openedReportNotice.threshold
+                    ? `(متجاوز سقف ${openedReportNotice.threshold} د)`
+                    : ''}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="scroll-to-opened-row-btn"
+                    onClick={() => {
+                      document
+                        .getElementById(`report-row-${openedReportNotice.reportId}`)
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }}
+                    className="rounded-md border border-amber-400 dark:border-amber-600 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50"
+                  >
+                    عرض الصف في الجدول
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="إغلاق شريط البلاغ المفتوح"
+                    onClick={() => setOpenedReportNotice(null)}
+                    className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
               <div className="xl:col-span-9 min-w-0 space-y-5">
                 <ReportForm
                   draft={draft}
                   editingId={editingId}
                   knownLocations={knownLocations}
-                  customColumns={customColumns}
                   alertSettings={settings}
                   validationErrors={validationErrors}
                   onChange={handleDraftChange}
@@ -1135,31 +1716,38 @@ export default function App() {
 
                 <ReportsTable
                   reports={filteredReports}
-                  customColumns={customColumns}
                   alertSettings={settings}
                   months={availableMonths}
                   selectedMonth={selectedMonth}
                   searchQuery={searchQuery}
                   exportMode={exportMode}
-                  exportFormat={exportFormat}
-                  onMonthChange={setSelectedMonth}
+                  onMonthChange={(m) => {
+                    setSelectedMonth(m);
+                    setQuickFilterMode('all');
+                  }}
                   onSearchChange={setSearchQuery}
                   onExportModeChange={setExportMode}
-                  onExportFormatChange={setExportFormat}
                   onEdit={handleEditRecord}
                   onDelete={handleDeleteRecord}
                   onExportExcel={handleExportExcel}
+                  onExportSummaryMonth={handleExportSummaryMonth}
                   onImportExcel={handleImportExcel}
                   onOpenPdfPreview={() => setPdfPreviewOpen(true)}
-                  onOpenColumnsModal={() => setCustomColumnsOpen(true)}
-                  onOpenWhatsAppShare={() => openWhatsAppShareModal(null)}
-                  onShareMonthExcel={() => void handleShareSelectedMonthExcel()}
-                  onUpdateCustomCell={handleUpdateCustomCell}
+                  onOpenWhatsAppShare={() => openShareModal('whatsapp', null)}
+                  onShareMonthExcel={() => openShareModal('excel_share', null)}
+                  savedWorkbooksCount={savedWorkbooks.length}
+                  onOpenSavedWorkbooks={() => setActiveTab('sheet')}
+                  quickFilterMode={quickFilterMode}
+                  onQuickFilterChange={setQuickFilterMode}
+                  todayReportsCount={dailyNotifPayload.stats.todayCount}
+                  delayedReportsCount={dailyNotifPayload.stats.totalDelayedCount}
+                  highlightedReportId={highlightedReportId}
                 />
 
                 <ReportsAnalyticsSection
                   reports={reports}
                   selectedMonth={selectedMonth}
+                  maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
                   isDarkMode={isDarkMode}
                 />
               </div>
@@ -1172,12 +1760,12 @@ export default function App() {
                   maxDelayThreshold={settings.maxDelayMinutesThreshold}
                   approachingWindow={settings.approachingMinutesWindow}
                   alertsEnabled={settings.alertsEnabled}
+                  osPushEnabled={settings.osPushNotificationsEnabled ?? true}
+                  osPushPermission={osPushPermission}
+                  pendingPushCount={pendingOsPushReports.length}
+                  onEnableOsPush={() => void handleEnableOsPushAndFlush()}
                   onFocusReport={(reportId) => {
-                    const target = reports.find((r) => r.id === reportId);
-                    if (target) {
-                      setSelectedMonth(target.monthYear);
-                      setSearchQuery(target.workOrder);
-                    }
+                    openReportDirectly(reportId);
                   }}
                   onDismissAlert={(alertId) =>
                     setDismissedAlertIds((prev) => [...prev, alertId])
@@ -1207,13 +1795,9 @@ export default function App() {
             onToggleAutoSyncToTable={setAutoSyncSheetToTable}
             onSyncRecordsToTable={({
               validRecords,
-              newCustomColumns,
               sheetId,
               updatedRowReportIds,
             }) => {
-              if (newCustomColumns.length > 0) {
-                setCustomColumns((prev) => [...prev, ...newCustomColumns]);
-              }
               if (validRecords.length > 0) {
                 setReports((prev) => {
                   const byId = new Map(prev.map((r) => [r.id, r]));
@@ -1233,6 +1817,7 @@ export default function App() {
                   }
                   return next;
                 });
+                void triggerOsPushForReports(validRecords);
                 if (settings.autoSyncEnabled) {
                   triggerSyncPulse();
                 }
@@ -1247,13 +1832,9 @@ export default function App() {
             }}
             onSyncMultipleSheetsToTable={({
               validRecords,
-              newCustomColumns,
               rowIdsBySheetId,
               targetMonthToSelect,
             }) => {
-              if (newCustomColumns.length > 0) {
-                setCustomColumns((prev) => [...prev, ...newCustomColumns]);
-              }
               if (validRecords.length > 0) {
                 setReports((prev) => {
                   const byId = new Map(prev.map((r) => [r.id, r]));
@@ -1273,6 +1854,7 @@ export default function App() {
                   }
                   return next;
                 });
+                void triggerOsPushForReports(validRecords);
                 if (settings.autoSyncEnabled) {
                   triggerSyncPulse();
                 }
@@ -1293,6 +1875,20 @@ export default function App() {
               setSearchQuery('');
               setActiveTab('workspace');
             }}
+            savedWorkbooks={savedWorkbooks}
+            onSaveUploadedWorkbook={(wb) =>
+              setSavedWorkbooks((prev) => upsertSavedWorkbook(prev, wb))
+            }
+            onOpenSavedWorkbook={(wb) => {
+              const merged = mergeUploadedSheetsIntoWorkspace(sheets, wb.sheets);
+              setSheets(merged);
+              if (merged[0]?.id) {
+                setActiveSheetId(merged[0].id);
+              }
+            }}
+            onDeleteSavedWorkbook={(workbookId) =>
+              setSavedWorkbooks((prev) => prev.filter((wb) => wb.id !== workbookId))
+            }
           />
         )}
 
@@ -1304,33 +1900,155 @@ export default function App() {
       <OneDriveSettingsModal
         isOpen={settingsOpen}
         settings={settings}
+        reports={reports}
+        backupBusy={backupBusy}
         onClose={() => setSettingsOpen(false)}
         onSave={(next) => {
           setSettings(next);
+          setOsPushPermission(getBrowserNotificationPermission());
           triggerSyncPulse();
         }}
-      />
-
-      <CustomColumnsModal
-        isOpen={customColumnsOpen}
-        columns={customColumns}
-        onClose={() => setCustomColumnsOpen(false)}
-        onAddColumn={handleAddCustomColumn}
-        onRenameColumn={handleRenameCustomColumn}
-        onDeleteColumn={handleDeleteCustomColumn}
+        onRunBackupNow={(draftSettings) => executeBackupWorkflow(draftSettings, true)}
+        onDownloadSqliteBackup={() => {
+          const sql = buildSQLiteBackupSql(
+            reports,
+            customColumns,
+            settings,
+            activityLogs
+          );
+          const blob = new Blob([sql], { type: 'application/sql;charset=utf-8' });
+          triggerBlobDownload(blob, buildAutoBackupFilename(getTodayISO(), 'sql'));
+        }}
+        onSendTestBrowserNotification={(_draftSettings, payload) => {
+          const outcome = dispatchBrowserDailySummaryNotification(
+            payload,
+            (clickedPayload) =>
+              openDailySummaryTarget(
+                clickedPayload.focus,
+                clickedPayload.stats.monthYear
+              )
+          );
+          if (outcome.sent) {
+            return {
+              sent: true,
+              message: `تم إرسال إشعار المتصفح بنجاح (المسجلة اليوم: ${payload.stats.todayCount} · المتأخرة: ${payload.stats.totalDelayedCount}).`,
+            };
+          }
+          if (outcome.reason === 'denied') {
+            return {
+              sent: false,
+              message: 'تم رفض إذن الإشعارات في المتصفح — يمكنك فتح الرابط المباشر أعلاه لعرض البلاغات.',
+            };
+          }
+          if (outcome.reason === 'unsupported') {
+            return {
+              sent: false,
+              message: 'المتصفح الحالي لا يدعم إشعارات الويب — استخدم الرابط المباشر أعلاه للوصول للبلاغات.',
+            };
+          }
+          return {
+            sent: false,
+            message: 'يرجى السماح بإشعارات المتصفح عند ظهور طلب الإذن ثم المحاولة مرة أخرى.',
+          };
+        }}
+        onOpenDailySummaryTarget={(focus, monthYear) =>
+          openDailySummaryTarget(focus, monthYear)
+        }
+        onSendTestExceededPushNotification={async (draftSettings) => {
+          const threshold = draftSettings.maxDelayMinutesThreshold || 15;
+          const targetReport =
+            [...reports]
+              .reverse()
+              .find((r) => (Number(r.assignmentDelayMinutes) || 0) > threshold) ||
+            reports[0];
+          if (!targetReport) {
+            return {
+              sent: false,
+              message: 'لا توجد بلاغات مسجلة لإرسال إشعار تجريبي لها.',
+            };
+          }
+          const payload = buildExceededReportPushPayload(
+            {
+              ...targetReport,
+              assignmentDelayMinutes: Math.max(
+                threshold + 5,
+                Number(targetReport.assignmentDelayMinutes) || 0
+              ),
+            },
+            threshold
+          );
+          const outcome = await dispatchExceededReportPushNotification(
+            payload,
+            (clicked) =>
+              openReportDirectlyRef.current(
+                clicked.reportId,
+                clicked.workOrder,
+                clicked.monthYear
+              )
+          );
+          setOsPushPermission(getBrowserNotificationPermission());
+          if (outcome.sent) {
+            return {
+              sent: true,
+              message: `تم إرسال إشعار نظام التشغيل للبلاغ ${targetReport.workOrder} — عند الضغط عليه سيُفتح البلاغ مباشرة.`,
+            };
+          }
+          if (outcome.reason === 'denied') {
+            return {
+              sent: false,
+              message: 'إذن إشعارات نظام التشغيل محظور في المتصفح؛ يمكنك فتح البلاغ مباشرة من الزر المجاور.',
+            };
+          }
+          if (outcome.reason === 'unsupported') {
+            return {
+              sent: false,
+              message: 'هذا المتصفح لا يدعم إشعارات النظام.',
+            };
+          }
+          return {
+            sent: false,
+            message: 'يرجى الموافقة على إذن الإشعارات عند ظهوره في المتصفح ثم المحاولة مرة أخرى.',
+          };
+        }}
+        onOpenReportDirectly={(reportId, workOrder, monthYear) => {
+          openReportDirectly(reportId, workOrder, monthYear);
+        }}
       />
 
       <ExcelImportReviewModal
         isOpen={Boolean(pendingImportReview)}
         fileName={pendingImportReview?.fileName || ''}
         reviewRows={pendingImportReview?.reviewRows || []}
-        newCustomColumns={pendingImportReview?.newCustomColumns || []}
+        newCustomColumns={[]}
+        maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
         onClose={() => setPendingImportReview(null)}
         onConfirm={handleConfirmImportReview}
       />
 
+      <DelayReasonPromptModal
+        isOpen={Boolean(pendingDelaySubmission)}
+        workOrder={pendingDelaySubmission?.draftSnapshot.workOrder || ''}
+        location={pendingDelaySubmission?.draftSnapshot.location || ''}
+        delayMinutes={pendingDelaySubmission?.delayMinutes || 0}
+        thresholdMinutes={pendingDelaySubmission?.threshold || 15}
+        initialReason={pendingDelaySubmission?.draftSnapshot.assignmentIssue || ''}
+        onConfirm={(reason) => {
+          if (!pendingDelaySubmission) return;
+          const resolvedDraft: ReportDraft = {
+            ...pendingDelaySubmission.draftSnapshot,
+            assignmentIssue: reason,
+          };
+          setPendingDelaySubmission(null);
+          commitReportSubmission(resolvedDraft);
+        }}
+        onClose={() => setPendingDelaySubmission(null)}
+      />
+
       <WhatsAppShareModal
         isOpen={whatsAppModalOpen}
+        shareIntent={shareModalIntent}
+        shareExportFormat={shareExportFormat}
+        onShareExportFormatChange={handleShareExportFormatChange}
         selectedMonth={selectedMonth}
         monthReportsCount={selectedMonthReports.length}
         exceededCount={
@@ -1342,12 +2060,12 @@ export default function App() {
             : 0
         }
         maxDelayThreshold={settings.maxDelayMinutesThreshold}
-        excelFilename={selectedMonthExcelFilename}
+        excelFilename={shareExcelFilename}
         recipientPhone={whatsAppPhone}
         messageText={whatsAppMessage}
         initialNotice={whatsAppNotice}
         isElectron={isElectronEnvironment()}
-        canWebShareFiles={supportsWebFileShare(selectedMonthExcelFilename)}
+        canWebShareFiles={supportsWebFileShare(shareExcelFilename)}
         onRecipientPhoneChange={setWhatsAppPhone}
         onMessageChange={setWhatsAppMessage}
         onExportAndOpenWhatsAppDesktop={handleElectronExportAndOpenWhatsApp}
@@ -1381,6 +2099,7 @@ export default function App() {
           exportMode === 'selected_month' ? selectedMonth : 'جميع السجلات'
         }
         maxDelayThreshold={settings.maxDelayMinutesThreshold}
+        exportFormat="detailed"
         onClose={() => setPdfPreviewOpen(false)}
       />
     </>

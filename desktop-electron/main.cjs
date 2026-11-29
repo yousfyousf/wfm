@@ -1,6 +1,8 @@
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Notification, dialog, ipcMain, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
+
+let mainWindowRef = null;
 
 function createMainWindow() {
   const mainWindow = new BrowserWindow({
@@ -15,6 +17,10 @@ function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
     },
+  });
+  mainWindowRef = mainWindow;
+  mainWindow.on('closed', () => {
+    if (mainWindowRef === mainWindow) mainWindowRef = null;
   });
 
   // Load built dist/index.html (either inside desktop-electron/dist or ../dist)
@@ -77,6 +83,89 @@ ipcMain.handle(
       }
 
       return { ok: true, savedPath: targetPath };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+);
+
+ipcMain.handle(
+  'save-auto-backup',
+  async (_event, { backupDate, localDir, sqlFilename, sqlDump, jsonPayload }) => {
+    try {
+      const targetDir =
+        typeof localDir === 'string' && localDir.trim()
+          ? path.resolve(localDir.trim())
+          : path.join(app.getPath('documents'), 'BalaghatTrackerBackups');
+      fs.mkdirSync(targetDir, { recursive: true });
+
+      const safeName = path
+        .basename(sqlFilename || `balaghat_sqlite_backup_${backupDate || 'today'}.sql`)
+        .replace(/[\\/:*?"<>|]/g, '_');
+      const sqlPath = path.join(targetDir, safeName);
+      fs.writeFileSync(sqlPath, String(sqlDump || ''), 'utf-8');
+
+      if (typeof jsonPayload === 'string' && jsonPayload.trim()) {
+        const jsonPath = sqlPath.replace(/\.sql$/i, '.json');
+        fs.writeFileSync(jsonPath, jsonPayload, 'utf-8');
+      }
+
+      const files = fs
+        .readdirSync(targetDir)
+        .filter((f) => f.startsWith('balaghat_sqlite_backup_') && f.endsWith('.sql'))
+        .sort();
+      while (files.length > 14) {
+        const oldest = files.shift();
+        if (oldest) {
+          try {
+            fs.unlinkSync(path.join(targetDir, oldest));
+            const oldJson = path.join(targetDir, oldest.replace(/\.sql$/i, '.json'));
+            if (fs.existsSync(oldJson)) fs.unlinkSync(oldJson);
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      return { ok: true, savedPath: sqlPath };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+);
+
+ipcMain.handle(
+  'show-native-notification',
+  async (_event, { title, body, reportId, workOrder, monthYear }) => {
+    try {
+      if (!Notification.isSupported()) {
+        return { ok: false, error: 'Notifications not supported' };
+      }
+      const notif = new Notification({
+        title: String(title || 'تنبيه البلاغات'),
+        body: String(body || ''),
+        urgency: 'critical',
+      });
+      notif.on('click', () => {
+        if (mainWindowRef) {
+          if (mainWindowRef.isMinimized()) mainWindowRef.restore();
+          mainWindowRef.show();
+          mainWindowRef.focus();
+          mainWindowRef.webContents.send('open-report-from-notification', {
+            reportId: String(reportId || ''),
+            workOrder: String(workOrder || ''),
+            monthYear: String(monthYear || ''),
+          });
+        }
+      });
+      notif.show();
+      return { ok: true };
     } catch (err) {
       return {
         ok: false,

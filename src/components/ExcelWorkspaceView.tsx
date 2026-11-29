@@ -63,6 +63,12 @@ import {
   type SpreadsheetColumnConfig,
   type SpreadsheetSheet,
 } from '../utils/spreadsheetEngine';
+import {
+  buildSavedWorkbookRecord,
+  decodeBase64ToExcelBlob,
+  encodeArrayBufferToBase64,
+  type SavedExcelWorkbook,
+} from '../utils/appStorage';
 
 interface ExcelWorkspaceViewProps {
   sheets: SpreadsheetSheet[];
@@ -91,6 +97,10 @@ interface ExcelWorkspaceViewProps {
     targetMonthToSelect?: string;
   }) => void;
   onOpenMonthReport?: (monthYear: string) => void;
+  savedWorkbooks?: SavedExcelWorkbook[];
+  onSaveUploadedWorkbook?: (workbook: SavedExcelWorkbook) => void;
+  onOpenSavedWorkbook?: (workbook: SavedExcelWorkbook) => void;
+  onDeleteSavedWorkbook?: (workbookId: string) => void;
 }
 
 const CELL_BG_PRESETS = [
@@ -125,6 +135,10 @@ export const ExcelWorkspaceView: React.FC<ExcelWorkspaceViewProps> = ({
   onSyncRecordsToTable,
   onSyncMultipleSheetsToTable,
   onOpenMonthReport,
+  savedWorkbooks = [],
+  onSaveUploadedWorkbook,
+  onOpenSavedWorkbook,
+  onDeleteSavedWorkbook,
 }) => {
   const activeSheet = useMemo(
     () => sheets.find((s) => s.id === activeSheetId) || sheets[0],
@@ -183,6 +197,7 @@ export const ExcelWorkspaceView: React.FC<ExcelWorkspaceViewProps> = ({
   const [addDatedModalOpen, setAddDatedModalOpen] = useState<boolean>(false);
   const [newDatedSheetName, setNewDatedSheetName] = useState<string>('');
   const [autoConsolidateAfterAdd, setAutoConsolidateAfterAdd] = useState<boolean>(true);
+  const [savedShelfOpen, setSavedShelfOpen] = useState<boolean>(true);
 
   const gridContainerRef = useRef<HTMLDivElement>(null);
   const cellEditorRef = useRef<HTMLInputElement>(null);
@@ -997,7 +1012,15 @@ export const ExcelWorkspaceView: React.FC<ExcelWorkspaceViewProps> = ({
       const buf = await file.arrayBuffer();
       const imported = await importExcelFileToSheets(buf);
       if (imported.length === 0) return;
-      onChangeSheets((prev) => [...prev, ...imported], imported[0].id);
+      const savedWb = buildSavedWorkbookRecord({
+        fileName: file.name,
+        sheets: imported,
+        rawBase64: encodeArrayBufferToBase64(buf),
+      });
+      if (onSaveUploadedWorkbook) {
+        onSaveUploadedWorkbook(savedWb);
+      }
+      onChangeSheets((prev) => [...imported, ...prev], imported[0].id);
       syncMultipleSheets(imported, file.name);
     } catch {
       setSyncNotice({
@@ -1005,6 +1028,31 @@ export const ExcelWorkspaceView: React.FC<ExcelWorkspaceViewProps> = ({
         title: `تعذر فتح الملف "${file.name}". تأكد من أن الملف بصيغة .xlsx صالحة.`,
       });
     }
+  };
+
+  const handleDownloadSavedWorkbook = (wb: SavedExcelWorkbook) => {
+    if (wb.rawBase64) {
+      const blob = decodeBase64ToExcelBlob(wb.rawBase64);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = wb.fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      return;
+    }
+    void exportWorkbookSheetsToExcelBlob(wb.sheets).then((blob) => {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = wb.fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    });
   };
 
   // Selection status summary (Count & Sum like Excel's bottom bar)
@@ -1169,8 +1217,87 @@ export const ExcelWorkspaceView: React.FC<ExcelWorkspaceViewProps> = ({
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
               تصدير كل الصفحات (.xlsx)
             </button>
+
+            {savedWorkbooks.length > 0 && (
+              <button
+                type="button"
+                data-testid="toggle-saved-workbooks-shelf-btn"
+                onClick={() => setSavedShelfOpen((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  savedShelfOpen
+                    ? 'border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200'
+                    : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                جداول الإكسيل المحفوظة ({savedWorkbooks.length})
+              </button>
+            )}
           </div>
         </div>
+
+        {savedWorkbooks.length > 0 && savedShelfOpen && (
+          <div
+            data-testid="saved-workbooks-shelf"
+            className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/25 px-3 py-2.5 space-y-2"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-emerald-950 dark:text-emerald-200">
+                جداول الإكسيل المرفوعة والمحفوظة داخل البرنامج ({savedWorkbooks.length})
+              </span>
+              <span className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
+                محفوظة تلقائياً وتبقى متاحة بعد إعادة التشغيل
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {savedWorkbooks.map((wb) => (
+                <div
+                  key={wb.id}
+                  data-testid="saved-workbook-card"
+                  className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs shadow-xs"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-800 dark:text-slate-100 truncate max-w-[200px]">
+                      {wb.fileName}
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono-num">
+                      {wb.sheetCount} ورقة · {wb.totalRows} صف
+                    </div>
+                  </div>
+                  {onOpenSavedWorkbook && (
+                    <button
+                      type="button"
+                      data-testid="open-saved-workbook-item-btn"
+                      onClick={() => onOpenSavedWorkbook(wb)}
+                      className="rounded bg-[#1E3A5F] hover:bg-[#162D4A] text-white px-2 py-1 text-[11px] font-semibold whitespace-nowrap"
+                    >
+                      عرض الجدول
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadSavedWorkbook(wb)}
+                    title="تنزيل نسخة الملف الأصلية"
+                    className="rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                  >
+                    تنزيل
+                  </button>
+                  {onDeleteSavedWorkbook && (
+                    <button
+                      type="button"
+                      aria-label={`حذف ${wb.fileName}`}
+                      onClick={() => onDeleteSavedWorkbook(wb.id)}
+                      className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Formatting, Grid & Field-Type Toolbar */}
         <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200 dark:border-slate-800">

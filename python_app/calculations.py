@@ -67,6 +67,18 @@ EXCEL_COLUMNS = [
     "صورة بعد",
 ]
 
+SUMMARY_EXCEL_COLUMNS = [
+    "م",
+    "المقاول",
+    "الموقع",
+    "أمر العمل",
+    "تاريخ العملية",
+    "وقت بدء العملية",
+    "وقت الاستلام بالواتس اب",
+    "تاريخ الإسناد",
+    "وقت إسناد العملية",
+]
+
 
 def parse_date_ddmmyyyy(value: str) -> datetime:
     """Parse DD-MM-YYYY string into a datetime (at 00:00)."""

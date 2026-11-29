@@ -1,16 +1,28 @@
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Optional
 from urllib.parse import quote
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
 
 from config import AppSettings, get_app_data_dir
-from database import ReportRecord
+from database import DatabaseManager, ReportRecord
 from excel_exporter import export_excel_atomic, export_excel_bytes
 
 GRAPH_SCOPES = ["Files.ReadWrite", "User.Read"]
+
+
+def should_run_daily_backup(
+    enabled: bool,
+    last_backup_date: str,
+    today_str: Optional[str] = None,
+) -> bool:
+    if not enabled:
+        return False
+    today = today_str or datetime.now().strftime("%Y-%m-%d")
+    return (last_backup_date or "").strip() != today
 
 
 class GraphOneDriveClient:
@@ -89,12 +101,13 @@ class GraphOneDriveClient:
             raise RuntimeError("انتهت صلاحية الجلسة. يرجى إعادة تسجيل الدخول بحساب مايكروسوفت.")
         return result["access_token"]
 
-    def upload_excel_bytes(
+    def upload_binary_bytes(
         self,
         client_id: str,
         tenant_id: str,
         remote_path: str,
         content: bytes,
+        content_type: str = "application/octet-stream",
     ) -> None:
         import requests  # type: ignore
 
@@ -103,7 +116,7 @@ class GraphOneDriveClient:
         encoded_path = quote(cleaned_path, safe="/")
         headers = {
             "Authorization": f"Bearer {token}",
-            "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "Content-Type": content_type,
         }
 
         if len(content) <= 4 * 1024 * 1024:
@@ -113,7 +126,6 @@ class GraphOneDriveClient:
                 raise RuntimeError(f"فشل الرفع ({resp.status_code}): {resp.text[:250]}")
             return
 
-        # Large file upload session (>4 MB when many images are attached)
         session_url = f"https://graph.microsoft.com/v1.0/me/drive/root:/{encoded_path}:/createUploadSession"
         session_resp = requests.post(
             session_url,
@@ -125,7 +137,7 @@ class GraphOneDriveClient:
             raise RuntimeError(f"تعذر إنشاء جلسة رفع ({session_resp.status_code}): {session_resp.text[:200]}")
 
         upload_url = session_resp.json()["uploadUrl"]
-        chunk_size = 320 * 1024 * 10  # ~3.2 MB (multiple of 320 KiB)
+        chunk_size = 320 * 1024 * 10
         total = len(content)
         offset = 0
         while offset < total:
@@ -139,6 +151,21 @@ class GraphOneDriveClient:
             if put_resp.status_code not in (200, 201, 202):
                 raise RuntimeError(f"فشل رفع جزء من الملف ({put_resp.status_code}): {put_resp.text[:200]}")
             offset = end
+
+    def upload_excel_bytes(
+        self,
+        client_id: str,
+        tenant_id: str,
+        remote_path: str,
+        content: bytes,
+    ) -> None:
+        self.upload_binary_bytes(
+            client_id=client_id,
+            tenant_id=tenant_id,
+            remote_path=remote_path,
+            content=content,
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
 
 
 class SyncWorker(QThread):
@@ -188,3 +215,56 @@ class SyncWorker(QThread):
             )
         except Exception as exc:
             self.failed.emit(str(exc), False)
+
+
+class AutoBackupWorker(QThread):
+    """Background worker thread to execute daily SQLite backup locally or to OneDrive cloud."""
+
+    finished_ok = pyqtSignal(str, str)  # (backup_date, destination_desc)
+    failed = pyqtSignal(str)
+
+    def __init__(
+        self,
+        db: DatabaseManager,
+        settings: AppSettings,
+        graph_client: GraphOneDriveClient,
+        parent: Optional[QObject] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.db = db
+        self.settings = settings
+        self.graph_client = graph_client
+
+    def run(self) -> None:
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        try:
+            if self.settings.auto_backup_mode == "cloud":
+                # Keep a local safety backup copy as well, then upload SQLite .db to OneDrive cloud
+                local_dir = self.settings.resolved_backup_dir()
+                backup_path = self.db.create_sqlite_backup(
+                    local_dir,
+                    keep_count=self.settings.auto_backup_keep_count,
+                    date_str=today_str,
+                )
+                db_bytes = backup_path.read_bytes()
+                cloud_folder = (self.settings.auto_backup_cloud_path or "متابعة البلاغات/Backups").strip("/")
+                remote_path = f"{cloud_folder}/reports_backup_{today_str}.db"
+                self.graph_client.upload_binary_bytes(
+                    self.settings.graph_client_id,
+                    self.settings.graph_tenant_id,
+                    remote_path,
+                    db_bytes,
+                    content_type="application/x-sqlite3",
+                )
+                self.finished_ok.emit(today_str, f"السحابة ({remote_path})")
+            else:
+                local_dir = self.settings.resolved_backup_dir()
+                backup_path = self.db.create_sqlite_backup(
+                    local_dir,
+                    keep_count=self.settings.auto_backup_keep_count,
+                    date_str=today_str,
+                )
+                self.finished_ok.emit(today_str, str(backup_path))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+

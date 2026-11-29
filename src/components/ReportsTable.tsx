@@ -4,21 +4,20 @@ import {
   Search,
   Trash2,
   FileSpreadsheet,
-  Columns3,
   Upload,
   FileText,
   MessageCircle,
   Share2,
+  ListChecks,
 } from 'lucide-react';
 import type {
-  CustomColumn,
   ExportGroupingMode,
   ReportRecord,
 } from '../utils/reportLogic';
+import type { DailySummaryFocusMode } from '../utils/browserNotification';
 
 interface ReportsTableProps {
   reports: ReportRecord[];
-  customColumns: CustomColumn[];
   alertSettings: {
     alertsEnabled: boolean;
     maxDelayMinutesThreshold: number;
@@ -28,49 +27,57 @@ interface ReportsTableProps {
   selectedMonth: string;
   searchQuery: string;
   exportMode: ExportGroupingMode;
-  exportFormat: 'detailed' | 'summary';
   onMonthChange: (month: string) => void;
   onSearchChange: (query: string) => void;
   onExportModeChange: (mode: ExportGroupingMode) => void;
-  onExportFormatChange: (format: 'detailed' | 'summary') => void;
   onEdit: (record: ReportRecord) => void;
   onDelete: (record: ReportRecord) => void;
   onExportExcel: () => void;
+  onExportSummaryMonth: () => void;
   onImportExcel: (file: File) => void;
   onOpenPdfPreview: () => void;
-  onOpenColumnsModal: () => void;
   onOpenWhatsAppShare: () => void;
   onShareMonthExcel: () => void;
-  onUpdateCustomCell: (reportId: string, columnId: string, value: string) => void;
+  savedWorkbooksCount?: number;
+  onOpenSavedWorkbooks?: () => void;
+  quickFilterMode?: DailySummaryFocusMode;
+  onQuickFilterChange?: (mode: DailySummaryFocusMode) => void;
+  todayReportsCount?: number;
+  delayedReportsCount?: number;
+  highlightedReportId?: string | null;
 }
 
 export const ReportsTable: React.FC<ReportsTableProps> = ({
   reports,
-  customColumns,
   alertSettings,
   months,
   selectedMonth,
   searchQuery,
   exportMode,
-  exportFormat,
   onMonthChange,
   onSearchChange,
   onExportModeChange,
-  onExportFormatChange,
   onEdit,
   onDelete,
   onExportExcel,
+  onExportSummaryMonth,
   onImportExcel,
   onOpenPdfPreview,
-  onOpenColumnsModal,
   onOpenWhatsAppShare,
   onShareMonthExcel,
-  onUpdateCustomCell,
+  savedWorkbooksCount = 0,
+  onOpenSavedWorkbooks,
+  quickFilterMode = 'all',
+  onQuickFilterChange,
+  todayReportsCount = 0,
+  delayedReportsCount = 0,
+  highlightedReportId = null,
 }) => {
   const excelInputRef = useRef<HTMLInputElement>(null);
 
   return (
     <section
+      id="reports-table"
       aria-labelledby="table-heading"
       className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 transition-colors"
     >
@@ -90,6 +97,52 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             </strong>{' '}
             بلاغ
           </span>
+
+          {onQuickFilterChange && (
+            <div
+              role="group"
+              aria-label="تصفية سريعة للبلاغات"
+              data-testid="reports-quick-filter-group"
+              className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 p-0.5 text-[11px] font-semibold"
+            >
+              <button
+                type="button"
+                data-testid="quick-filter-all"
+                onClick={() => onQuickFilterChange('all')}
+                className={`rounded-md px-2.5 py-1 transition-colors ${
+                  quickFilterMode === 'all'
+                    ? 'bg-[#1E3A5F] text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
+                }`}
+              >
+                الكل
+              </button>
+              <button
+                type="button"
+                data-testid="quick-filter-today"
+                onClick={() => onQuickFilterChange('today')}
+                className={`rounded-md px-2.5 py-1 transition-colors ${
+                  quickFilterMode === 'today'
+                    ? 'bg-sky-700 text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
+                }`}
+              >
+                مسجلة اليوم (<span className="font-mono-num">{todayReportsCount}</span>)
+              </button>
+              <button
+                type="button"
+                data-testid="quick-filter-delayed"
+                onClick={() => onQuickFilterChange('delayed')}
+                className={`rounded-md px-2.5 py-1 transition-colors ${
+                  quickFilterMode === 'delayed'
+                    ? 'bg-red-700 text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
+                }`}
+              >
+                المتأخرة (<span className="font-mono-num">{delayedReportsCount}</span>)
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -130,15 +183,6 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             />
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenColumnsModal}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#1E3A5F] dark:border-sky-500 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] dark:text-sky-400 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-          >
-            <Columns3 className="w-4 h-4" aria-hidden="true" />
-            + إضافة عمود
-          </button>
-
           <input
             ref={excelInputRef}
             data-testid="excel-import-input"
@@ -161,6 +205,22 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             <Upload className="w-4 h-4" aria-hidden="true" />
             استيراد Excel
           </button>
+
+          {savedWorkbooksCount > 0 && onOpenSavedWorkbooks && (
+            <button
+              type="button"
+              data-testid="open-saved-workbooks-btn"
+              onClick={onOpenSavedWorkbooks}
+              title="فتح جدول الإكسيل المرفوع والمحفوظ داخل البرنامج"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-600/40 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>الملفات المحفوظة</span>
+              <span className="font-mono-num rounded-full bg-emerald-700 text-white px-1.5 py-0.2 text-[10px]">
+                {savedWorkbooksCount}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -189,18 +249,6 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               <option value="all_single_sheet">الكل في شيت واحد</option>
             </select>
 
-            <select
-              aria-label="نوع تنسيق تصدير الإكسيل"
-              value={exportFormat}
-              onChange={(e) =>
-                onExportFormatChange(e.target.value as 'detailed' | 'summary')
-              }
-              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
-            >
-              <option value="detailed">التفصيلي الكامل</option>
-              <option value="summary">المختصر (9 أعمدة أساسية)</option>
-            </select>
-
             <button
               type="button"
               data-testid="export-excel-btn"
@@ -217,6 +265,17 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 : exportMode === 'by_year'
                 ? 'تصدير سنة بسنة (.xlsx)'
                 : 'تصدير الكل (.xlsx)'}
+            </button>
+
+            <button
+              type="button"
+              data-testid="export-summary-month-btn"
+              onClick={onExportSummaryMonth}
+              title="تصدير الأعمدة المختارة فقط (م، المقاول، الموقع، أمر العمل، تاريخ العملية، وقت بدء العملية، وقت الاستلام بالواتس اب، تاريخ الإسناد، وقت إسناد العملية) للشهر المختار"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-700 dark:border-sky-500 bg-sky-50 dark:bg-sky-950/60 px-3 py-1.5 text-xs font-semibold text-sky-900 dark:text-sky-200 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors"
+            >
+              <ListChecks className="w-4 h-4" aria-hidden="true" />
+              تصدير المختصر (9 أعمدة) · {selectedMonth}
             </button>
           </div>
 
@@ -272,14 +331,6 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 <th className="px-2 py-2.5 font-semibold whitespace-nowrap">مشكلة الإسناد</th>
                 <th className="px-1.5 py-2.5 font-semibold whitespace-nowrap">قبل</th>
                 <th className="px-1.5 py-2.5 font-semibold whitespace-nowrap">بعد</th>
-                {customColumns.map((col) => (
-                  <th
-                    key={col.id}
-                    className="px-2 py-2.5 font-semibold whitespace-nowrap bg-[#264773]"
-                  >
-                    {col.name}
-                  </th>
-                ))}
                 <th className="px-2 py-2.5 font-semibold whitespace-nowrap">إجراءات</th>
               </tr>
             </thead>
@@ -287,7 +338,13 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               {reports.map((rec, idx) => (
                 <tr
                   key={rec.id}
-                  className="hover:bg-slate-50 dark:hover:bg-slate-800/80 even:bg-slate-50/60 dark:even:bg-slate-800/40 transition-colors"
+                  id={`report-row-${rec.id}`}
+                  data-highlighted={highlightedReportId === rec.id ? 'true' : undefined}
+                  className={`transition-colors ${
+                    highlightedReportId === rec.id
+                      ? 'bg-amber-50/90 dark:bg-amber-950/40 ring-2 ring-inset ring-amber-500 dark:ring-amber-400'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/80 even:bg-slate-50/60 dark:even:bg-slate-800/40'
+                  }`}
                 >
                   <td className="px-2 py-2.5 font-mono-num text-slate-600 dark:text-slate-400">
                     {idx + 1}
@@ -395,20 +452,6 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                       <span className="text-slate-400 dark:text-slate-600">—</span>
                     )}
                   </td>
-                  {customColumns.map((col) => (
-                    <td key={col.id} className="px-1.5 py-1.5">
-                      <input
-                        type="text"
-                        aria-label={`${col.name} للبلاغ ${rec.workOrder}`}
-                        value={rec.customValues?.[col.id] ?? ''}
-                        onChange={(e) =>
-                          onUpdateCustomCell(rec.id, col.id, e.target.value)
-                        }
-                        placeholder="—"
-                        className="w-28 rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-600 focus:border-[#1E3A5F] dark:focus:border-sky-500 bg-transparent focus:bg-white dark:focus:bg-slate-900 px-2 py-1 text-center text-[11.5px] text-slate-800 dark:text-slate-200 focus:outline-none"
-                      />
-                    </td>
-                  ))}
                   <td className="px-2 py-2.5 whitespace-nowrap">
                     <div className="inline-flex items-center gap-1">
                       <button

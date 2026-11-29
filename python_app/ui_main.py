@@ -7,7 +7,7 @@ import sys
 from typing import Optional
 from urllib.parse import urlencode
 
-from PyQt6.QtCore import QRegularExpression, QSize, Qt, QUrl
+from PyQt6.QtCore import QRegularExpression, QSize, Qt, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices, QPixmap, QRegularExpressionValidator
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -41,7 +42,12 @@ from calculations import (
 from config import SettingsManager
 from database import DatabaseManager, ReportRecord
 from excel_exporter import export_excel_atomic
-from onedrive_sync import GraphOneDriveClient, SyncWorker
+from onedrive_sync import (
+    AutoBackupWorker,
+    GraphOneDriveClient,
+    SyncWorker,
+    should_run_daily_backup,
+)
 from ui_settings import SettingsDialog
 
 
@@ -62,6 +68,7 @@ class MainWindow(QMainWindow):
         self.before_image_path = ""
         self.after_image_path = ""
         self.sync_worker: Optional[SyncWorker] = None
+        self.backup_worker: Optional[AutoBackupWorker] = None
         self.pending_sync = False
 
         self._build_ui()
@@ -70,6 +77,7 @@ class MainWindow(QMainWindow):
         self._refresh_months_and_table()
         self._refresh_completer()
         self._update_sync_badge("ready", "متصل وجاهز للمزامنة")
+        QTimer.singleShot(500, self._check_daily_auto_backup)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -266,6 +274,15 @@ class MainWindow(QMainWindow):
         self.count_lbl = QLabel("0 بلاغ")
         self.count_lbl.setObjectName("CountText")
 
+        self.export_excel_btn = QPushButton("تصدير Excel الكامل")
+        self.export_excel_btn.setObjectName("SecondaryBtn")
+
+        self.export_summary_btn = QPushButton("تصدير المختصر (9 أعمدة)")
+        self.export_summary_btn.setObjectName("SecondaryBtn")
+        self.export_summary_btn.setToolTip(
+            "تصدير الأعمدة المختارة فقط حسب الشهر المختار (م، المقاول، الموقع، أمر العمل، تاريخ العملية، وقت بدء العملية، وقت الاستلام بالواتس اب، تاريخ الإسناد، وقت إسناد العملية)"
+        )
+
         self.whatsapp_export_btn = QPushButton("إرسال للواتساب")
         self.whatsapp_export_btn.setObjectName("SecondaryBtn")
 
@@ -276,6 +293,8 @@ class MainWindow(QMainWindow):
         toolbar.addSpacing(12)
         toolbar.addWidget(self.search_edit, 1)
         toolbar.addWidget(self.count_lbl)
+        toolbar.addWidget(self.export_excel_btn)
+        toolbar.addWidget(self.export_summary_btn)
         toolbar.addWidget(self.whatsapp_export_btn)
         table_layout.addLayout(toolbar)
 
@@ -328,6 +347,8 @@ class MainWindow(QMainWindow):
         self.search_edit.textChanged.connect(self._load_table)
         self.sync_now_btn.clicked.connect(self._trigger_sync)
         self.settings_btn.clicked.connect(self._open_settings)
+        self.export_excel_btn.clicked.connect(self._export_selected_month_excel)
+        self.export_summary_btn.clicked.connect(self._export_selected_month_summary_excel)
         self.whatsapp_export_btn.clicked.connect(self._export_selected_month_to_whatsapp)
 
     def _create_image_picker_widget(self, label: str):
@@ -668,6 +689,46 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "بيانات غير مكتملة", "\n".join(errors))
             return
 
+        max_delay = getattr(self.settings, "max_delay_minutes_threshold", 15) or 15
+        delay_mins = try_calculate_assignment_minutes(
+            self.op_date_edit.text(),
+            self.op_time_edit.text(),
+            self.assign_date_edit.text(),
+            self.assign_time_edit.text(),
+        )
+        if (
+            delay_mins is not None
+            and delay_mins > max_delay
+            and not self.assign_issue_cb.currentText().strip()
+        ):
+            reason_choices = [
+                item
+                for item in (DEFAULT_ASSIGNMENT_ISSUES + self.settings.custom_assignment_issues)
+                if item and item.strip()
+            ]
+            while True:
+                chosen_reason, accepted = QInputDialog.getItem(
+                    self,
+                    "سبب تأخر التسجيل & للإسناد",
+                    (
+                        f"البلاغ تجاوز {max_delay} دقيقة ({delay_mins} دقيقة من التسجيل للإسناد).\n"
+                        "لماذا تأخر التسجيل & للإسناد؟ اختر أو اكتب السبب:"
+                    ),
+                    reason_choices,
+                    0,
+                    True,
+                )
+                if not accepted:
+                    return
+                if chosen_reason.strip():
+                    self.assign_issue_cb.setCurrentText(chosen_reason.strip())
+                    break
+                QMessageBox.warning(
+                    self,
+                    "مطلوب سبب التأخير",
+                    f"يرجى كتابة أو اختيار سبب تجاوز الـ {max_delay} دقيقة قبل حفظ البلاغ.",
+                )
+
         record = ReportRecord(
             id=self.editing_report_id,
             contractor=self.contractor_cb.currentText().strip(),
@@ -687,10 +748,14 @@ class MainWindow(QMainWindow):
             month_year="",
         )
 
-        if self.editing_report_id is None:
-            self.db.insert_report(record)
-        else:
-            self.db.update_report(record)
+        try:
+            if self.editing_report_id is None:
+                self.db.insert_report(record)
+            else:
+                self.db.update_report(record)
+        except ValueError as exc:
+            QMessageBox.warning(self, "بيانات مكررة أو غير صالحة", str(exc))
+            return
 
         op_month = self.op_date_edit.text().strip()[3:]
         self._reset_form()
@@ -769,10 +834,58 @@ class MainWindow(QMainWindow):
         self._update_live_delay()
 
     def _open_settings(self) -> None:
-        dlg = SettingsDialog(self.settings, self.graph_client, self)
+        dlg = SettingsDialog(
+            self.settings,
+            self.graph_client,
+            self,
+            run_backup_callback=lambda s: self._start_auto_backup(s, notify=True),
+        )
         if dlg.exec():
             self.settings_mgr.save(self.settings)
             self._trigger_sync()
+
+    def _check_daily_auto_backup(self) -> None:
+        if should_run_daily_backup(
+            self.settings.auto_backup_enabled,
+            self.settings.last_auto_backup_date,
+        ):
+            self._start_auto_backup(self.settings, notify=False)
+
+    def _start_auto_backup(self, target_settings, notify: bool = False) -> None:
+        if self.backup_worker is not None and self.backup_worker.isRunning():
+            return
+        self.backup_worker = AutoBackupWorker(
+            self.db,
+            target_settings,
+            self.graph_client,
+            self,
+        )
+        self.backup_worker.finished_ok.connect(
+            lambda bdate, dest: self._on_backup_success(bdate, dest, notify)
+        )
+        self.backup_worker.failed.connect(
+            lambda err: self._on_backup_failed(err, notify)
+        )
+        self.backup_worker.start()
+
+    def _on_backup_success(self, backup_date: str, dest_desc: str, notify: bool) -> None:
+        self.settings.last_auto_backup_date = backup_date
+        self.settings.last_auto_backup_status = dest_desc
+        self.settings_mgr.save(self.settings)
+        if notify:
+            QMessageBox.information(
+                self,
+                "تم النسخ الاحتياطي",
+                f"تم حفظ نسخة احتياطية لقاعدة بيانات SQLite بنجاح في:\n{dest_desc}",
+            )
+
+    def _on_backup_failed(self, err_msg: str, notify: bool) -> None:
+        if notify:
+            QMessageBox.warning(
+                self,
+                "تعذر النسخ الاحتياطي",
+                f"حدث خطأ أثناء النسخ الاحتياطي التلقائي:\n{err_msg}",
+            )
 
     def _update_sync_badge(self, state: str, message: str) -> None:
         self.sync_status_lbl.setText(message)
@@ -811,16 +924,57 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, "تنبيه المزامنة مع OneDrive", err_msg)
         self.pending_sync = False
 
-    def _export_selected_month_to_whatsapp(self) -> None:
+    def _export_selected_month_excel(self) -> None:
+        self._export_month_with_format("detailed")
+
+    def _export_selected_month_summary_excel(self) -> None:
+        self._export_month_with_format("summary")
+
+    def _export_month_with_format(self, export_fmt: str) -> None:
         month_year = self.month_filter_cb.currentText().strip() or datetime.now().strftime("%m-%Y")
         month_records = self.db.list_reports(month_year=month_year)
         safe_month = month_year.replace("/", "-").replace("\\", "-")
+        suffix = "_مختصر_9_اعمدة" if export_fmt == "summary" else ""
+        default_path = str(Path.home() / "Downloads" / f"متابعة_البلاغات_{safe_month}{suffix}.xlsx")
+        chosen_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "تصدير ملف الإكسيل",
+            default_path,
+            "Excel Files (*.xlsx)",
+        )
+        if not chosen_path:
+            return
+        try:
+            export_excel_atomic({month_year: month_records}, Path(chosen_path), export_format=export_fmt)
+            QMessageBox.information(self, "تم التصدير", f"تم حفظ ملف الإكسيل بنجاح:\n{chosen_path}")
+        except Exception as exc:
+            QMessageBox.warning(self, "خطأ في التصدير", f"تعذر حفظ ملف الإكسيل:\n{exc}")
+
+    def _export_selected_month_to_whatsapp(self) -> None:
+        month_year = self.month_filter_cb.currentText().strip() or datetime.now().strftime("%m-%Y")
+        month_records = self.db.list_reports(month_year=month_year)
+
+        choice_box = QMessageBox(self)
+        choice_box.setWindowTitle("اختيار أعمدة المشاركة")
+        choice_box.setText("هل تريد تصدير ومشاركة جميع الأعمدة أم الـ 9 أعمدة المحددة؟")
+        detailed_btn = choice_box.addButton("تصدير جميع الأعمدة (15 عمود)", QMessageBox.ButtonRole.AcceptRole)
+        summary_btn = choice_box.addButton("تصدير الـ 9 أعمدة المحددة فقط", QMessageBox.ButtonRole.ActionRole)
+        cancel_btn = choice_box.addButton("إلغاء", QMessageBox.ButtonRole.RejectRole)
+        choice_box.exec()
+
+        clicked = choice_box.clickedButton()
+        if clicked == cancel_btn or clicked is None:
+            return
+        export_fmt = "summary" if clicked == summary_btn else "detailed"
+
+        safe_month = month_year.replace("/", "-").replace("\\", "-")
+        suffix = "_مختصر_9_اعمدة" if export_fmt == "summary" else ""
         downloads_dir = Path.home() / "Downloads"
         downloads_dir.mkdir(parents=True, exist_ok=True)
-        target_path = downloads_dir / f"متابعة_البلاغات_{safe_month}.xlsx"
+        target_path = downloads_dir / f"متابعة_البلاغات_{safe_month}{suffix}.xlsx"
 
         try:
-            export_excel_atomic({month_year: month_records}, target_path)
+            export_excel_atomic({month_year: month_records}, target_path, export_format=export_fmt)
         except Exception as exc:
             QMessageBox.warning(
                 self,
