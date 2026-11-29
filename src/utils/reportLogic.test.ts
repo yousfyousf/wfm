@@ -21,6 +21,7 @@ import {
   removeCustomColumn,
   renameCustomColumn,
   validateReportDraft,
+  normalizeWindowsPath,
   type CustomColumn,
   type ReportDraft,
 } from './reportLogic';
@@ -386,5 +387,21 @@ test('buildContractorPerformanceComparison computes per-contractor counts, SLA r
   assert.equal(perf[1].avgDelayMinutes, 12);
   assert.equal(perf[1].documentationRate, 100);
 });
+
+test('normalizes Windows and Unix OneDrive folder paths correctly', () => {
+  assert.equal(
+    normalizeWindowsPath('C:\\Users\\User\\OneDrive\\متابعة البلاغات/'),
+    'C:\\Users\\User\\OneDrive\\متابعة البلاغات'
+  );
+  assert.equal(
+    normalizeWindowsPath('C:/Users/User/OneDrive/متابعة البلاغات'),
+    'C:\\Users\\User\\OneDrive\\متابعة البلاغات'
+  );
+  assert.equal(
+    normalizeWindowsPath('/home/user/onedrive/reports'),
+    '/home/user/onedrive/reports'
+  );
+});
+
 
 

@@ -9,6 +9,7 @@ import {
   Download,
   ExternalLink,
   HardDrive,
+  Mail,
 } from 'lucide-react';
 import type { OneDriveSettings, ReportRecord } from '../utils/reportLogic';
 import {
@@ -36,6 +37,9 @@ interface OneDriveSettingsModalProps {
     draftSettings: OneDriveSettings
   ) => Promise<{ sent: boolean; message: string }> | { sent: boolean; message: string };
   onOpenReportDirectly?: (reportId: string, workOrder?: string, monthYear?: string) => void;
+  onSendTestEmailSummary?: (
+    draftSettings: OneDriveSettings
+  ) => Promise<{ sent: boolean; message: string }> | { sent: boolean; message: string };
 }
 
 export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
@@ -51,6 +55,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
   onOpenDailySummaryTarget,
   onSendTestExceededPushNotification,
   onOpenReportDirectly,
+  onSendTestEmailSummary,
 }) => {
   const [draft, setDraft] = useState<OneDriveSettings>(settings);
   const [notifPermission, setNotifPermission] = useState<
@@ -809,6 +814,77 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                 >
                   {notifStatusMsg}
                 </p>
+              )}
+            </div>
+          </div>
+
+          {/* إرسال ملخص البلاغات المتأخرة عبر البريد الإلكتروني */}
+          <div
+            data-testid="email-summary-settings-section"
+            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                <Mail className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
+                إرسال ملخص يومي للبلاغات المتأخرة عبر البريد الإلكتروني
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  data-testid="email-summary-enabled-checkbox"
+                  checked={draft.emailSummaryEnabled ?? false}
+                  onChange={(e) =>
+                    setDraft({ ...draft, emailSummaryEnabled: e.target.checked })
+                  }
+                  className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1E3A5F]"
+                />
+                تفعيل الملخص البريدي اليومي
+              </label>
+            </div>
+
+            <div>
+              <label
+                htmlFor="email-summary-recipient"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+              >
+                البريد الإلكتروني المستلم (Recipient Email)
+              </label>
+              <input
+                id="email-summary-recipient"
+                data-testid="email-summary-recipient-input"
+                type="email"
+                dir="ltr"
+                disabled={!(draft.emailSummaryEnabled ?? false)}
+                value={draft.emailSummaryRecipient || ''}
+                onChange={(e) =>
+                  setDraft({ ...draft, emailSummaryRecipient: e.target.value })
+                }
+                placeholder="admin@example.com"
+                className="w-full font-mono-num text-left rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-50"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
+              <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                آخر إرسال:{' '}
+                <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                  {settings.lastEmailSummaryDate || 'لم يتم بعد'}
+                </span>
+              </span>
+              {onSendTestEmailSummary && (
+                <button
+                  type="button"
+                  data-testid="test-email-summary-btn"
+                  disabled={!(draft.emailSummaryEnabled ?? false) || !draft.emailSummaryRecipient}
+                  onClick={async () => {
+                    const res = await onSendTestEmailSummary(draft);
+                    setNotifStatusMsg(res.message);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E3A5F] dark:border-sky-500 bg-white dark:bg-slate-900 px-3 py-1.5 text-[11px] font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                  إرسال بريد تجريبي الآن
+                </button>
               )}
             </div>
           </div>

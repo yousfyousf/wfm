@@ -126,6 +126,23 @@ export interface OneDriveSettings {
   browserDailyNotificationTime?: string;
   lastBrowserDailyNotificationDate?: string;
   osPushNotificationsEnabled?: boolean;
+  emailSummaryEnabled?: boolean;
+  emailSummaryRecipient?: string;
+  lastEmailSummaryDate?: string;
+}
+
+export function normalizeWindowsPath(dirPath: string): string {
+  if (!dirPath || typeof dirPath !== 'string') return '';
+  let cleaned = dirPath.trim();
+  if (/^[A-Za-z]:[\\\/]/.test(cleaned)) {
+    cleaned = cleaned.replace(/\//g, '\\').replace(/\\\\+/g, '\\');
+  } else {
+    cleaned = cleaned.replace(/\\/g, '/').replace(/\/+/g, '/');
+  }
+  if (cleaned.length > 3 && (cleaned.endsWith('\\') || cleaned.endsWith('/'))) {
+    cleaned = cleaned.slice(0, -1);
+  }
+  return cleaned;
 }
 
 export const ARABIC_MONTH_NAMES = [

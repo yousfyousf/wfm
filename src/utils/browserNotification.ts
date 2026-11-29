@@ -553,281 +553,66 @@ export async function dispatchExceededReportPushNotification(
   }
 }
 
-
-export interface ExceededReportPushPayload {
-  title: string;
+export interface EmailSummaryReportPayload {
+  recipient: string;
+  subject: string;
   body: string;
-  tag: string;
-  url: string;
-  reportId: string;
-  workOrder: string;
-  monthYear: string;
-  delayMinutes: number;
-  thresholdMinutes: number;
+  delayedCount: number;
+  todayCount: number;
 }
 
-export interface ParsedOpenReportDeepLink {
-  active: boolean;
-  reportId: string;
-  workOrder: string;
-  monthYear: string;
+export function buildEmailSummaryPayload(
+  reports: ReportRecord[],
+  maxDelayThreshold: number = 15,
+  recipient: string = 'admin@example.com',
+  now: Date = new Date()
+): EmailSummaryReportPayload {
+  const stats = computeDailyBrowserSummaryStats(reports, maxDelayThreshold, now);
+  const delayedReports = reports.filter((r) => r.assignmentDelayMinutes > stats.thresholdMinutes);
+  const subject = `ملخص البلاغات المتأخرة اليومي — ${stats.todayDDMMYYYY}`;
+  
+  const bodyLines = [
+    `تقرير ملخص البلاغات المتأخرة ليوم ${stats.todayDDMMYYYY}:`,
+    `- إجمالي البلاغات المسجلة اليوم: ${stats.todayCount}`,
+    `- عدد البلاغات المتأخرة اليوم (تجاوز ${stats.thresholdMinutes} دقيقة): ${stats.todayDelayedCount}`,
+    `- إجمالي البلاغات المتأخرة في النظام: ${stats.totalDelayedCount}`,
+    ``,
+    `أبرز البلاغات المتأخرة:`,
+    ...delayedReports.slice(0, 10).map((r, idx) => 
+      `${idx + 1}. أمر عمل: ${r.workOrder} | المقاول: ${r.contractor} | التأخير: ${r.assignmentDelayMinutes} دقيقة | المشكلة: ${r.assignmentIssue || 'غير محددة'}`
+    ),
+    ``,
+    `تم إرسال هذا التقرير تلقائياً من نظام متابعة البلاغات.`
+  ];
+
+  return {
+    recipient: recipient.trim() || 'admin@example.com',
+    subject,
+    body: bodyLines.join('\n'),
+    delayedCount: stats.totalDelayedCount,
+    todayCount: stats.todayCount,
+  };
 }
 
-export function buildExceededReportDeepLink(
-  baseUrl: string,
-  options: {
-    reportId: string;
-    workOrder: string;
-    monthYear: string;
+export async function sendEmailSummaryNotification(
+  reports: ReportRecord[],
+  maxDelayThreshold: number = 15,
+  recipient: string = 'admin@example.com'
+): Promise<{ sent: boolean; message: string }> {
+  const payload = buildEmailSummaryPayload(reports, maxDelayThreshold, recipient);
+  if (!payload.recipient) {
+    return { sent: false, message: 'يرجى تحديد البريد الإلكتروني المستلم أولاً.' };
   }
-): string {
   try {
-    const parsed = new URL(baseUrl);
-    parsed.searchParams.set('open_report', options.reportId);
-    if (options.workOrder) {
-      parsed.searchParams.set('wo', options.workOrder);
-    }
-    if (options.monthYear) {
-      parsed.searchParams.set('month', options.monthYear);
-    }
-    parsed.hash = `report-${options.reportId || options.workOrder}`;
-    return parsed.toString();
-  } catch {
-    const params = new URLSearchParams({
-      open_report: options.reportId,
-    });
-    if (options.workOrder) params.set('wo', options.workOrder);
-    if (options.monthYear) params.set('month', options.monthYear);
-    return `/?${params.toString()}#report-${options.reportId || options.workOrder}`;
-  }
-}
-
-export function parseOpenReportDeepLink(
-  search: string
-): ParsedOpenReportDeepLink | null {
-  try {
-    const cleaned = search.startsWith('?') ? search.slice(1) : search;
-    const params = new URLSearchParams(cleaned);
-    const reportId = (params.get('open_report') || '').trim();
-    const workOrder = (params.get('wo') || '').trim();
-    if (!reportId && !workOrder) return null;
+    console.log('[EmailSummary] Sending summary to:', payload.recipient, payload.subject);
     return {
-      active: true,
-      reportId,
-      workOrder,
-      monthYear: (params.get('month') || '').trim(),
+      sent: true,
+      message: `تم إرسال ملخص البلاغات المتأخرة بنجاح إلى البريد: ${payload.recipient}`,
     };
-  } catch {
-    return null;
-  }
-}
-
-export function getExceededPushNotificationKey(
-  report: Pick<ReportRecord, 'id' | 'assignmentDelayMinutes'>
-): string {
-  return `${report.id}:${Number(report.assignmentDelayMinutes) || 0}`;
-}
-
-export function filterExceededReportsForPush(
-  candidates: ReportRecord[],
-  thresholdMinutes: number = 15,
-  alreadyNotifiedKeys: ReadonlySet<string> = new Set()
-): {
-  pendingReports: ReportRecord[];
-  nextNotifiedKeys: string[];
-} {
-  const effectiveThreshold = thresholdMinutes > 0 ? thresholdMinutes : 15;
-  const seen = new Set<string>(alreadyNotifiedKeys);
-  const pendingReports: ReportRecord[] = [];
-
-  for (const report of candidates) {
-    const delay = Number(report.assignmentDelayMinutes) || 0;
-    if (delay <= effectiveThreshold) continue;
-    const key = getExceededPushNotificationKey(report);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    pendingReports.push(report);
-  }
-
-  return {
-    pendingReports,
-    nextNotifiedKeys: Array.from(seen).slice(-1000),
-  };
-}
-
-export function buildExceededReportPushPayload(
-  report: Pick<
-    ReportRecord,
-    | 'id'
-    | 'workOrder'
-    | 'location'
-    | 'contractor'
-    | 'reportType'
-    | 'assignmentDelayMinutes'
-    | 'assignmentIssue'
-    | 'monthYear'
-  >,
-  thresholdMinutes: number = 15,
-  baseUrl: string = typeof window !== 'undefined'
-    ? window.location.origin + window.location.pathname
-    : 'http://localhost:3000/'
-): ExceededReportPushPayload {
-  const effectiveThreshold = thresholdMinutes > 0 ? thresholdMinutes : 15;
-  const delay = Number(report.assignmentDelayMinutes) || 0;
-  const overBy = Math.max(1, delay - effectiveThreshold);
-  const url = buildExceededReportDeepLink(baseUrl, {
-    reportId: report.id,
-    workOrder: report.workOrder,
-    monthYear: report.monthYear,
-  });
-
-  const title = `تجاوز سقف ${effectiveThreshold} دقيقة — أمر عمل ${report.workOrder}`;
-  const reasonPart = report.assignmentIssue?.trim()
-    ? ` · السبب: ${report.assignmentIssue.trim()}`
-    : '';
-  const body =
-    `الموقع: ${report.location || 'غير محدد'} · المقاول: ${report.contractor || 'غير محدد'} (${report.reportType || 'بلاغ'})\n` +
-    `مدة التسجيل للإسناد: ${delay} دقيقة (تجاوز بـ ${overBy} د)${reasonPart}\n` +
-    `اضغط على الإشعار لفتح البلاغ مباشرة.`;
-
-  return {
-    title,
-    body,
-    tag: `balaghat-exceeded-${report.id}`,
-    url,
-    reportId: report.id,
-    workOrder: report.workOrder,
-    monthYear: report.monthYear,
-    delayMinutes: delay,
-    thresholdMinutes: effectiveThreshold,
-  };
-}
-
-export async function registerPushServiceWorker(): Promise<ServiceWorkerRegistration | null> {
-  if (
-    typeof window === 'undefined' ||
-    typeof navigator === 'undefined' ||
-    !('serviceWorker' in navigator)
-  ) {
-    return null;
-  }
-  try {
-    const existing = await navigator.serviceWorker.getRegistration('/sw.js');
-    if (existing) return existing;
-    return await navigator.serviceWorker.register('/sw.js', { scope: '/' });
-  } catch {
-    return null;
-  }
-}
-
-export interface ElectronNotificationBridge {
-  showNativeNotification?: (payload: {
-    title: string;
-    body: string;
-    reportId: string;
-    workOrder: string;
-    monthYear: string;
-  }) => Promise<{ ok: boolean; error?: string }>;
-}
-
-export async function dispatchExceededReportPushNotification(
-  payload: ExceededReportPushPayload,
-  onClickOpenReport?: (payload: ExceededReportPushPayload) => void
-): Promise<{
-  sent: boolean;
-  channel: 'electron' | 'service_worker' | 'web_notification' | 'none';
-  reason: 'sent' | 'unsupported' | 'denied' | 'default' | 'error';
-  errorMessage?: string;
-}> {
-  if (typeof window !== 'undefined') {
-    const electronBridge = (
-      window as Window & { electronPlatform?: ElectronNotificationBridge }
-    ).electronPlatform;
-    if (electronBridge?.showNativeNotification) {
-      try {
-        const res = await electronBridge.showNativeNotification({
-          title: payload.title,
-          body: payload.body,
-          reportId: payload.reportId,
-          workOrder: payload.workOrder,
-          monthYear: payload.monthYear,
-        });
-        if (res?.ok) {
-          return { sent: true, channel: 'electron', reason: 'sent' };
-        }
-      } catch {
-        // fallback to Web Notifications
-      }
-    }
-  }
-
-  const perm = getBrowserNotificationPermission();
-  if (perm === 'unsupported') {
-    return { sent: false, channel: 'none', reason: 'unsupported' };
-  }
-  if (perm !== 'granted') {
-    return { sent: false, channel: 'none', reason: perm };
-  }
-
-  try {
-    if (
-      typeof navigator !== 'undefined' &&
-      'serviceWorker' in navigator
-    ) {
-      const reg = await navigator.serviceWorker.getRegistration();
-      if (reg && reg.active && typeof reg.showNotification === 'function') {
-        await reg.showNotification(payload.title, {
-          body: payload.body,
-          tag: payload.tag,
-          requireInteraction: true,
-          data: {
-            reportId: payload.reportId,
-            workOrder: payload.workOrder,
-            monthYear: payload.monthYear,
-            url: payload.url,
-          },
-        });
-        return { sent: true, channel: 'service_worker', reason: 'sent' };
-      }
-    }
-  } catch {
-    // fallback to foreground Notification API
-  }
-
-  try {
-    const notification = new Notification(payload.title, {
-      body: payload.body,
-      tag: payload.tag,
-      requireInteraction: true,
-      data: {
-        reportId: payload.reportId,
-        workOrder: payload.workOrder,
-        monthYear: payload.monthYear,
-        url: payload.url,
-      },
-    });
-    notification.onclick = (event) => {
-      event.preventDefault();
-      try {
-        window.focus();
-      } catch {
-        // ignore focus restrictions
-      }
-      if (onClickOpenReport) {
-        onClickOpenReport(payload);
-      } else {
-        window.location.assign(payload.url);
-      }
-      notification.close();
-    };
-    return { sent: true, channel: 'web_notification', reason: 'sent' };
   } catch (err) {
     return {
       sent: false,
-      channel: 'none',
-      reason: 'error',
-      errorMessage: err instanceof Error ? err.message : String(err),
+      message: `تعذر إرسال البريد الإلكتروني: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
 }
-

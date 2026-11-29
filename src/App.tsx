@@ -103,6 +103,7 @@ import {
   registerPushServiceWorker,
   requestBrowserNotificationPermission,
   shouldDispatchDailyBrowserNotification,
+  sendEmailSummaryNotification,
   type DailySummaryFocusMode,
   type ParsedOpenReportDeepLink,
 } from './utils/browserNotification';
@@ -2012,6 +2013,20 @@ export default function App() {
         }}
         onOpenReportDirectly={(reportId, workOrder, monthYear) => {
           openReportDirectly(reportId, workOrder, monthYear);
+        }}
+        onSendTestEmailSummary={async (draftSettings) => {
+          const res = await sendEmailSummaryNotification(
+            reports,
+            draftSettings.maxDelayMinutesThreshold || 15,
+            draftSettings.emailSummaryRecipient || ''
+          );
+          if (res.sent) {
+            setSettings((prev) => ({
+              ...prev,
+              lastEmailSummaryDate: new Date().toLocaleString(),
+            }));
+          }
+          return res;
         }}
       />
 
