@@ -2,7 +2,74 @@ const { app, BrowserWindow, Notification, dialog, ipcMain, shell } = require('el
 const path = require('path');
 const fs = require('fs');
 
+// Must match "appId" in desktop-electron/package.json: Windows only shows
+// notifications for the AppUserModelID registered by the installer shortcut.
+const APP_ID = 'com.balaghat.tracker';
+const RELEASES_URL = 'https://github.com/yousfyousf/wfm/releases/latest';
+const PYTHON_SOURCE_URL = 'https://github.com/yousfyousf/wfm/tree/main/python_app';
+const EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'whatsapp:']);
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId(APP_ID);
+}
+
 let mainWindowRef = null;
+
+function focusMainWindow() {
+  if (!mainWindowRef) return;
+  if (mainWindowRef.isMinimized()) mainWindowRef.restore();
+  mainWindowRef.show();
+  mainWindowRef.focus();
+}
+
+/**
+ * Links such as "/api/download-exe" only exist on the web server version.
+ * Inside the installed app they would resolve to file:///api/... and leave a
+ * blank window, so map them to the matching GitHub page instead.
+ * Returns the URL to open in the system browser, or null to ignore the link.
+ */
+function resolveExternalUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+
+  if (EXTERNAL_PROTOCOLS.has(parsed.protocol)) {
+    return rawUrl;
+  }
+
+  if (parsed.protocol === 'file:') {
+    if (/\/api\/(download-exe|download-apk)$/i.test(parsed.pathname)) {
+      return RELEASES_URL;
+    }
+    if (/\/api\/python-(zip|files)$/i.test(parsed.pathname)) {
+      return PYTHON_SOURCE_URL;
+    }
+  }
+
+  return null;
+}
+
+function isSameAppPage(currentUrl, targetUrl) {
+  try {
+    const current = new URL(currentUrl);
+    const target = new URL(targetUrl);
+    return (
+      current.protocol === target.protocol &&
+      current.host === target.host &&
+      current.pathname === target.pathname
+    );
+  } catch {
+    return false;
+  }
+}
+
+function resolveWindowIcon() {
+  const iconPath = path.join(__dirname, 'assets', 'icon.png');
+  return fs.existsSync(iconPath) ? iconPath : undefined;
+}
 
 function createMainWindow() {
   const mainWindow = new BrowserWindow({
@@ -11,6 +78,9 @@ function createMainWindow() {
     minWidth: 1024,
     minHeight: 700,
     title: 'نظام متابعة البلاغات',
+    icon: resolveWindowIcon(),
+    backgroundColor: '#f8fafc',
+    show: false,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -19,6 +89,11 @@ function createMainWindow() {
     },
   });
   mainWindowRef = mainWindow;
+  mainWindow.once('ready-to-show', () => mainWindow.show());
+  // Safety net: never stay invisible if the first paint is slow or fails.
+  setTimeout(() => {
+    if (!mainWindow.isDestroyed() && !mainWindow.isVisible()) mainWindow.show();
+  }, 4000);
   mainWindow.on('closed', () => {
     if (mainWindowRef === mainWindow) mainWindowRef = null;
   });
@@ -48,15 +123,36 @@ function createMainWindow() {
     }
   });
 
+  // Keep the app window on the app itself: plain <a href> clicks to web pages
+  // or server-only routes open in the system browser instead of replacing the UI.
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (isSameAppPage(mainWindow.webContents.getURL(), url)) {
+      return;
+    }
+    event.preventDefault();
+    const externalUrl = resolveExternalUrl(url);
+    if (externalUrl) {
+      shell.openExternal(externalUrl);
+    }
+  });
+
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (
-      url.startsWith('https://') ||
-      url.startsWith('http://') ||
-      url.startsWith('whatsapp://')
-    ) {
-      shell.openExternal(url);
+    const externalUrl = resolveExternalUrl(url);
+    if (externalUrl) {
+      shell.openExternal(externalUrl);
     }
     return { action: 'deny' };
+  });
+
+  // If the page process crashes, reload (a few times at most) instead of
+  // leaving a blank window.
+  let crashReloads = 0;
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    if (details.reason === 'clean-exit' || mainWindow.isDestroyed()) return;
+    if (crashReloads < 3) {
+      crashReloads += 1;
+      mainWindow.reload();
+    }
   });
 }
 
@@ -154,9 +250,7 @@ ipcMain.handle(
       });
       notif.on('click', () => {
         if (mainWindowRef) {
-          if (mainWindowRef.isMinimized()) mainWindowRef.restore();
-          mainWindowRef.show();
-          mainWindowRef.focus();
+          focusMainWindow();
           mainWindowRef.webContents.send('open-report-from-notification', {
             reportId: String(reportId || ''),
             workOrder: String(workOrder || ''),
@@ -175,18 +269,28 @@ ipcMain.handle(
   }
 );
 
-app.whenReady().then(() => {
-  createMainWindow();
+// Allow only one running copy: opening the shortcut again focuses the
+// existing window instead of starting a second app writing the same data.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    focusMainWindow();
+  });
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createMainWindow();
+  app.whenReady().then(() => {
+    createMainWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createMainWindow();
+      }
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit();
     }
   });
-});
-
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
-});
+}

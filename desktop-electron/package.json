@@ -2,42 +2,58 @@
   "name": "balaghat-tracker-desktop",
   "version": "1.0.0",
   "description": "نظام متابعة البلاغات — نسخة سطح المكتب Windows EXE",
+  "author": "Youssef Ahmed",
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
-    "dist:win": "electron-builder --win --x64"
+    "dist:win": "electron-builder --win --x64 --publish never"
   },
   "dependencies": {},
   "devDependencies": {
     "electron": "^35.1.5",
-    "electron-builder": "^26.0.12"
+    "electron-builder": "^26.18.0"
   },
   "build": {
     "appId": "com.balaghat.tracker",
     "productName": "BalaghatTracker",
+    "copyright": "© Youssef Ahmed",
     "forceCodeSigning": false,
+    "publish": null,
     "directories": {
-      "output": "release"
+      "output": "release",
+      "buildResources": "assets"
     },
     "files": [
       "main.cjs",
       "preload.cjs",
+      "assets/icon.png",
       "dist/**/*"
     ],
     "win": {
-      "signAndEditExecutable": false,
-      "target": "nsis",
-      "artifactName": "${productName}-Setup-${version}-${arch}.${ext}"
+      "icon": "assets/icon.ico",
+      "signExecutable": false,
+      "target": [
+        "nsis",
+        "portable"
+      ]
     },
     "nsis": {
+      "artifactName": "${productName}-Setup-${arch}.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": "always",
       "createStartMenuShortcut": true,
       "shortcutName": "نظام متابعة البلاغات",
       "menuCategory": "نظام متابعة البلاغات",
+      "uninstallDisplayName": "نظام متابعة البلاغات",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
       "perMachine": false,
+      "deleteAppDataOnUninstall": false,
       "runAfterFinish": true
+    },
+    "portable": {
+      "artifactName": "${productName}-Portable-${arch}.${ext}"
     }
   }
 }
