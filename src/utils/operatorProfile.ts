@@ -6,7 +6,7 @@ export interface OperatorProfile {
   hideSplashOnStartup: boolean;
 }
 
-export const CURRENT_APP_VERSION = '1.0.0';
+export const CURRENT_APP_VERSION = '1.1.0';
 
 export const DEFAULT_OPERATOR_PROFILE: OperatorProfile = {
   name: '',
@@ -168,26 +168,38 @@ export async function checkAppUpdates(
   }
 
   try {
-    // 2) Fallback: Check GitHub releases API if available
-    const response = await fetch(
+    // 2) Fallback: Check GitHub releases API (supports both /latest and /releases list)
+    let releaseData: any = null;
+    const latestRes = await fetch(
       'https://api.github.com/repos/yousfyousf/wfm/releases/latest',
-      {
-        headers: { Accept: 'application/vnd.github.v3+json' },
-      }
+      { headers: { Accept: 'application/vnd.github.v3+json' } }
     );
+    if (latestRes.ok) {
+      releaseData = await latestRes.json();
+    } else {
+      const listRes = await fetch(
+        'https://api.github.com/repos/yousfyousf/wfm/releases',
+        { headers: { Accept: 'application/vnd.github.v3+json' } }
+      );
+      if (listRes.ok) {
+        const list = await listRes.json();
+        if (Array.isArray(list) && list.length > 0) {
+          releaseData = list[0];
+        }
+      }
+    }
 
-    if (response.ok) {
-      const data = await response.json();
-      const latestTag = (data.tag_name || data.name || '').replace(/^[^\d]*/, '');
+    if (releaseData) {
+      const latestTag = (releaseData.tag_name || releaseData.name || '').replace(/^[^\d]*/, '');
       const hasUpdate = latestTag ? compareSemver(currentVersion, latestTag) > 0 : false;
 
-      let exeUrl = '/api/download-exe';
-      let apkUrl = '/api/download-apk';
-      if (Array.isArray(data.assets)) {
-        const exeAsset = data.assets.find((a: { name?: string }) =>
+      let exeUrl = 'https://github.com/yousfyousf/wfm/releases/latest';
+      let apkUrl = 'https://github.com/yousfyousf/wfm/releases/latest';
+      if (Array.isArray(releaseData.assets)) {
+        const exeAsset = releaseData.assets.find((a: { name?: string }) =>
           a.name?.toLowerCase().endsWith('.exe')
         );
-        const apkAsset = data.assets.find((a: { name?: string }) =>
+        const apkAsset = releaseData.assets.find((a: { name?: string }) =>
           a.name?.toLowerCase().endsWith('.apk')
         );
         if (exeAsset?.browser_download_url) exeUrl = exeAsset.browser_download_url;
@@ -198,11 +210,11 @@ export async function checkAppUpdates(
         currentVersion,
         latestVersion: latestTag || currentVersion,
         hasUpdate,
-        releaseTitle: data.name || `إصدار ${latestTag}`,
-        releaseNotes: data.body || 'تحسينات عامة في استقرار النظام.',
+        releaseTitle: releaseData.name || `تحديث جديد متاح ${latestTag}`,
+        releaseNotes: releaseData.body || 'تحسينات عامة في استقرار النظام، وتحديث مزامنة إكسيل.',
         exeDownloadUrl: exeUrl,
         apkDownloadUrl: apkUrl,
-        publishedDate: data.published_at ? data.published_at.slice(0, 10) : now.toISOString().slice(0, 10),
+        publishedDate: releaseData.published_at ? releaseData.published_at.slice(0, 10) : now.toISOString().slice(0, 10),
         checkedAt,
       };
     }

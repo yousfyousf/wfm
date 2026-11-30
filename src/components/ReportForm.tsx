@@ -7,6 +7,7 @@ import {
   DEFAULT_REPORT_TYPES,
   calculateAssignmentMinutes,
   evaluateDraftAlert,
+  type CustomColumn,
   type OneDriveSettings,
   type ReportDraft,
 } from '../utils/reportLogic';
@@ -21,6 +22,8 @@ interface ReportFormProps {
     'alertsEnabled' | 'maxDelayMinutesThreshold' | 'approachingMinutesWindow'
   >;
   validationErrors: string[];
+  customColumns?: CustomColumn[];
+  columnTitles?: Record<string, string>;
   onChange: (patch: Partial<ReportDraft>, isManualAssignDate?: boolean) => void;
   onSubmit: (e: React.FormEvent) => void;
   onReset: () => void;
@@ -65,6 +68,8 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   knownLocations,
   alertSettings,
   validationErrors,
+  customColumns = [],
+  columnTitles = {},
   onChange,
   onSubmit,
   onReset,
@@ -95,6 +100,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
 
   return (
     <section
+      id="report-form"
       aria-labelledby="form-heading"
       className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 transition-colors"
     >
@@ -156,7 +162,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               htmlFor="field-contractor"
               className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
             >
-              المقاول *
+              {(columnTitles && columnTitles['المقاول']) || 'المقاول'} *
             </label>
             <input
               id="field-contractor"
@@ -179,7 +185,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               htmlFor="field-report-type"
               className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
             >
-              نوع البلاغ *
+              {(columnTitles && columnTitles['نوع البلاغ']) || 'نوع البلاغ'} *
             </label>
             <input
               id="field-report-type"
@@ -202,7 +208,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               htmlFor="field-location"
               className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
             >
-              الموقع * (إكمال تلقائي)
+              {(columnTitles && columnTitles['الموقع']) || 'الموقع'} * (إكمال تلقائي)
             </label>
             <input
               id="field-location"
@@ -226,7 +232,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                 htmlFor="field-work-order"
                 className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
               >
-                أمر العمل \ العملية (CCB / CCW) *
+                {(columnTitles && columnTitles['أمر العمل \\ العملية']) || 'أمر العمل \\ العملية'} *
               </label>
               <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400">
                 {draft.workOrder.length}/14
@@ -252,11 +258,11 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               htmlFor="field-op-date"
               className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
             >
-              تاريخ العملية * (DD-MM-YYYY)
+              {(columnTitles && columnTitles['تاريخ العملية']) || 'تاريخ العملية'} * (DD-MM-YYYY)
             </label>
             <CalendarDatePicker
               id="field-op-date"
-              label="تاريخ العملية"
+              label={(columnTitles && columnTitles['تاريخ العملية']) || 'تاريخ العملية'}
               value={draft.operationDate}
               onChange={(nextDate) => onChange({ operationDate: nextDate })}
               showTodayButton
@@ -269,7 +275,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               htmlFor="field-op-time"
               className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
             >
-              وقت بدء العملية * (24 ساعة HH:MM)
+              {(columnTitles && columnTitles['وقت بدء العملية']) || 'وقت بدء العملية'} * (24 ساعة HH:MM)
             </label>
             <input
               id="field-op-time"
@@ -288,7 +294,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               htmlFor="field-wa-time"
               className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
             >
-              وقت الاستلام بالواتساب (اختياري)
+              {(columnTitles && columnTitles['وقت الاستلام بالواتساب']) || 'وقت الاستلام بالواتساب'} (اختياري)
             </label>
             <input
               id="field-wa-time"
@@ -307,11 +313,11 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               htmlFor="field-assign-date"
               className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
             >
-              تاريخ الإسناد * (DD-MM-YYYY)
+              {(columnTitles && columnTitles['تاريخ الإسناد']) || 'تاريخ الإسناد'} * (DD-MM-YYYY)
             </label>
             <CalendarDatePicker
               id="field-assign-date"
-              label="تاريخ الإسناد"
+              label={(columnTitles && columnTitles['تاريخ الإسناد']) || 'تاريخ الإسناد'}
               value={draft.assignmentDate}
               onChange={(nextDate) => onChange({ assignmentDate: nextDate }, true)}
             />
@@ -323,7 +329,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               htmlFor="field-assign-time"
               className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
             >
-              وقت إسناد العملية * (24 ساعة HH:MM)
+              {(columnTitles && columnTitles['وقت إسناد العملية']) || 'وقت إسناد العملية'} * (24 ساعة HH:MM)
             </label>
             <input
               id="field-assign-time"
@@ -342,7 +348,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               htmlFor="field-report-issue"
               className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
             >
-              مشكلة البلاغ (قابل للكتابة)
+              {(columnTitles && columnTitles['مشكلة البلاغ']) || 'مشكلة البلاغ'} (قابل للكتابة)
             </label>
             <input
               id="field-report-issue"
@@ -370,6 +376,8 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                 liveMinutes !== null && liveMinutes > effectiveThreshold;
               const missingReason =
                 isOverThreshold && !draft.assignmentIssue.trim();
+              const assignIssueTitle =
+                (columnTitles && columnTitles['مشكلة الإسناد']) || 'مشكلة الإسناد';
               return (
                 <>
                   <label
@@ -381,8 +389,8 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                     }`}
                   >
                     {isOverThreshold
-                      ? `لماذا تجاوز ${effectiveThreshold} دقيقة؟ (مشكلة الإسناد) *`
-                      : 'مشكلة الإسناد (قابل للكتابة)'}
+                      ? `لماذا تجاوز ${effectiveThreshold} دقيقة؟ (${assignIssueTitle}) *`
+                      : `${assignIssueTitle} (قابل للكتابة)`}
                   </label>
                   <input
                     id="field-assign-issue"
@@ -435,6 +443,50 @@ export const ReportForm: React.FC<ReportFormProps> = ({
           </div>
         </div>
 
+        {/* Custom Columns Inputs */}
+        {customColumns && customColumns.length > 0 && (
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div className="text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
+              الحقول الإضافية المخصصة:
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {customColumns.map((col) => {
+                const title =
+                  (columnTitles && columnTitles[col.id]) ||
+                  (columnTitles && columnTitles[col.name]) ||
+                  col.name;
+                const val =
+                  draft.customValues?.[col.id] ??
+                  draft.customValues?.[col.name] ??
+                  '';
+                return (
+                  <div key={col.id}>
+                    <label
+                      htmlFor={`field-custom-${col.id}`}
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                    >
+                      {title}
+                    </label>
+                    <input
+                      id={`field-custom-${col.id}`}
+                      value={val}
+                      onChange={(e) => {
+                        const nextCustom = {
+                          ...(draft.customValues || {}),
+                          [col.id]: e.target.value,
+                        };
+                        onChange({ customValues: nextCustom });
+                      }}
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
+                      placeholder={`أدخل ${title}...`}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Attachments & Actions */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800 items-stretch">
           {/* صورة قبل */}
@@ -467,12 +519,12 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                   className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
                 >
                   <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
-                  إرفاق صورة قبل
+                  إرفاق {(columnTitles && columnTitles['صورة قبل']) || 'صورة قبل'}
                 </button>
                 {draft.beforeImageDataUrl && (
                   <button
                     type="button"
-                    aria-label="إزالة صورة قبل"
+                    aria-label={`إزالة ${(columnTitles && columnTitles['صورة قبل']) || 'صورة قبل'}`}
                     onClick={() =>
                       onChange({ beforeImageDataUrl: '', beforeImageName: '' })
                     }
@@ -494,7 +546,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               {draft.afterImageDataUrl ? (
                 <img
                   src={draft.afterImageDataUrl}
-                  alt="معاينة صورة بعد"
+                  alt={`معاينة ${(columnTitles && columnTitles['صورة بعد']) || 'صورة بعد'}`}
                   className="w-full h-full object-cover"
                 />
               ) : (
@@ -518,12 +570,12 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                   className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
                 >
                   <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
-                  إرفاق صورة بعد
+                  إرفاق {(columnTitles && columnTitles['صورة بعد']) || 'صورة بعد'}
                 </button>
                 {draft.afterImageDataUrl && (
                   <button
                     type="button"
-                    aria-label="إزالة صورة بعد"
+                    aria-label={`إزالة ${(columnTitles && columnTitles['صورة بعد']) || 'صورة بعد'}`}
                     onClick={() =>
                       onChange({ afterImageDataUrl: '', afterImageName: '' })
                     }

@@ -209,70 +209,94 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
           </div>
 
           {/* Action filters */}
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => setSelectedAction('all')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold transition-colors ${
-                selectedAction === 'all'
-                  ? 'bg-[#1E3A5F] text-white shadow-xs'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-              }`}
-            >
-              الكل ({counts.all})
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="flex items-center gap-2">
+              <label htmlFor="activity-action-select" className="text-xs font-semibold text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                تصفية العمليات:
+              </label>
+              <select
+                id="activity-action-select"
+                data-testid="activity-action-filter"
+                value={selectedAction}
+                onChange={(e) =>
+                  setSelectedAction(e.target.value as ActivityActionType | 'all')
+                }
+                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
+                aria-label="تصفية حسب نوع العملية"
+              >
+                <option value="all">كل العمليات ({counts.all})</option>
+                <option value="create">إضافة فقط ({counts.create})</option>
+                <option value="update">تعديل فقط ({counts.update})</option>
+                <option value="delete">حذف فقط ({counts.delete})</option>
+                <option value="import">استيراد فقط ({counts.import})</option>
+              </select>
+            </div>
 
-            <button
-              type="button"
-              onClick={() => setSelectedAction('create')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold transition-colors ${
-                selectedAction === 'create'
-                  ? 'bg-emerald-700 text-white shadow-xs'
-                  : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/60 hover:bg-emerald-100 dark:hover:bg-emerald-950/70'
-              }`}
-            >
-              <PlusCircle className="w-3.5 h-3.5" />
-              إضافة ({counts.create})
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSelectedAction('all')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  selectedAction === 'all'
+                    ? 'bg-[#1E3A5F] text-white shadow-xs'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                الكل ({counts.all})
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setSelectedAction('update')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold transition-colors ${
-                selectedAction === 'update'
-                  ? 'bg-sky-700 text-white shadow-xs'
-                  : 'bg-sky-50 dark:bg-sky-950/40 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-900/60 hover:bg-sky-100 dark:hover:bg-sky-950/70'
-              }`}
-            >
-              <Edit3 className="w-3.5 h-3.5" />
-              تعديل ({counts.update})
-            </button>
+              <button
+                type="button"
+                onClick={() => setSelectedAction('create')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  selectedAction === 'create'
+                    ? 'bg-emerald-700 text-white shadow-xs'
+                    : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/60 hover:bg-emerald-100 dark:hover:bg-emerald-950/70'
+                }`}
+              >
+                <PlusCircle className="w-3.5 h-3.5" />
+                إضافة ({counts.create})
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setSelectedAction('delete')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold transition-colors ${
-                selectedAction === 'delete'
-                  ? 'bg-rose-700 text-white shadow-xs'
-                  : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-100 dark:hover:bg-rose-950/70'
-              }`}
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              حذف ({counts.delete})
-            </button>
+              <button
+                type="button"
+                onClick={() => setSelectedAction('update')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  selectedAction === 'update'
+                    ? 'bg-sky-700 text-white shadow-xs'
+                    : 'bg-sky-50 dark:bg-sky-950/40 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-900/60 hover:bg-sky-100 dark:hover:bg-sky-950/70'
+                }`}
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                تعديل ({counts.update})
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setSelectedAction('import')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold transition-colors ${
-                selectedAction === 'import'
-                  ? 'bg-amber-700 text-white shadow-xs'
-                  : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60 hover:bg-amber-100 dark:hover:bg-amber-950/70'
-              }`}
-            >
-              <Upload className="w-3.5 h-3.5" />
-              استيراد ({counts.import})
-            </button>
+              <button
+                type="button"
+                onClick={() => setSelectedAction('delete')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  selectedAction === 'delete'
+                    ? 'bg-rose-700 text-white shadow-xs'
+                    : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-100 dark:hover:bg-rose-950/70'
+                }`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                حذف ({counts.delete})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSelectedAction('import')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  selectedAction === 'import'
+                    ? 'bg-amber-700 text-white shadow-xs'
+                    : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60 hover:bg-amber-100 dark:hover:bg-amber-950/70'
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                استيراد ({counts.import})
+              </button>
+            </div>
           </div>
         </div>
 

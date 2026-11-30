@@ -9,6 +9,7 @@ import {
   User,
   Sparkles,
   Bell,
+  Trash2,
 } from 'lucide-react';
 import {
   DEFAULT_LOCATIONS,
@@ -25,6 +26,7 @@ import {
   getTodayDDMMYYYY,
   sortMonthYearsDesc,
   validateReportDraft,
+  BASE_EXCEL_SPEC_COLUMNS,
   type CustomColumn,
   type ExportGroupingMode,
   type OneDriveSettings,
@@ -151,6 +153,10 @@ const IDB_ACTIVE_SHEET_KEY = 'balaghat_idb_active_sheet_v1';
 const IDB_SAVED_WORKBOOKS_KEY = 'balaghat_idb_saved_workbooks_v1';
 const IDB_ACTIVITY_LOGS_KEY = 'balaghat_idb_activity_logs_v1';
 const IDB_CUSTOM_COLS_KEY = 'balaghat_idb_custom_columns_v1';
+const STORAGE_CUSTOM_EXCEL_ORDER_KEY = 'balaghat_custom_excel_order_v1';
+const IDB_CUSTOM_EXCEL_ORDER_KEY = 'balaghat_idb_custom_excel_order_v1';
+const STORAGE_COLUMN_TITLES_KEY = 'balaghat_column_titles_v1';
+const IDB_COLUMN_TITLES_KEY = 'balaghat_idb_column_titles_v1';
 
 type ActiveTab = 'workspace' | 'sheet' | 'excel';
 
@@ -480,13 +486,120 @@ export default function App() {
     void saveIdbValue(IDB_CUSTOM_COLS_KEY, customColumns);
   }, [customColumns, storageHydrated]);
 
+  const [columnOrder, setColumnOrder] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_CUSTOM_EXCEL_ORDER_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [...BASE_EXCEL_SPEC_COLUMNS];
+  });
+
+  const [columnTitles, setColumnTitles] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_COLUMN_TITLES_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return {};
+  });
+
+  useEffect(() => {
+    if (!storageHydratedRef.current) return;
+    try {
+      localStorage.setItem(STORAGE_CUSTOM_EXCEL_ORDER_KEY, JSON.stringify(columnOrder));
+    } catch {
+      // ignore
+    }
+    void saveIdbValue(IDB_CUSTOM_EXCEL_ORDER_KEY, columnOrder);
+  }, [columnOrder, storageHydrated]);
+
+  useEffect(() => {
+    if (!storageHydratedRef.current) return;
+    try {
+      localStorage.setItem(STORAGE_COLUMN_TITLES_KEY, JSON.stringify(columnTitles));
+    } catch {
+      // ignore
+    }
+    void saveIdbValue(IDB_COLUMN_TITLES_KEY, columnTitles);
+  }, [columnTitles, storageHydrated]);
+
+  const handleRenameColumn = (columnKey: string, newTitle: string) => {
+    const trimmed = newTitle.trim();
+    if (!trimmed) return;
+    setColumnTitles((prev) => ({ ...prev, [columnKey]: trimmed }));
+    const custom = customColumns.find((c) => c.id === columnKey || c.name === columnKey);
+    if (custom) {
+      handleRenameCustomColumn(custom.id, trimmed);
+    } else {
+      const storedProfile = loadOperatorProfile();
+      const opName = (storedProfile.name || operatorProfile.name || '').trim();
+      const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
+      const entry = createActivityEntry({
+        action: 'update',
+        operatorName: opName || undefined,
+        operatorPhone: opPhone || undefined,
+        summary: `تعديل مسمى العمود (${columnKey} -> ${trimmed})`,
+      });
+      logActivity(entry);
+      enqueueAndSyncAction({
+        actionType: 'activity_log',
+        summary: entry.summary,
+        activityLog: entry,
+        metadata: { columnKey, newTitle: trimmed },
+      });
+    }
+  };
+
   const [customColumnsModalOpen, setCustomColumnsModalOpen] = useState(false);
+  const [deleteContractorModalOpen, setDeleteContractorModalOpen] = useState(false);
+  const [selectedContractorToDelete, setSelectedContractorToDelete] = useState('');
+
+  const handleDeleteByContractor = () => {
+    const contractor = selectedContractorToDelete.trim();
+    if (!contractor) return;
+    const matching = reports.filter((r) => r.contractor === contractor);
+    if (matching.length === 0) return;
+
+    const nextReports = reports.filter((r) => r.contractor !== contractor);
+    setReports(nextReports);
+
+    const storedProfile = loadOperatorProfile();
+    const opName = (storedProfile.name || operatorProfile.name || '').trim();
+    const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
+    const entry = createActivityEntry({
+      action: 'delete',
+      contractor,
+      summary: `حذف جميع بلاغات المقاول (${contractor}) - عدد البلاغات المحذوفة: ${matching.length}`,
+      operatorName: opName || undefined,
+      operatorPhone: opPhone || undefined,
+    });
+    logActivity(entry);
+    enqueueAndSyncAction({
+      actionType: 'report_delete',
+      summary: entry.summary,
+      metadata: { deletedContractor: contractor, deletedCount: matching.length },
+      activityLog: entry,
+    });
+
+    setDeleteContractorModalOpen(false);
+    setSelectedContractorToDelete('');
+  };
 
   const handleAddCustomColumn = (rawName: string): string | undefined => {
     const res = createCustomColumn(rawName, customColumns);
     if (res.error) return res.error;
     if (res.column) {
       setCustomColumns([...customColumns, res.column]);
+      setColumnOrder((prev) => [...prev, res.column.id]);
       const storedProfile = loadOperatorProfile();
       const opName = (storedProfile.name || operatorProfile.name || '').trim();
       const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
@@ -535,6 +648,13 @@ export default function App() {
   const handleDeleteCustomColumn = (columnId: string) => {
     const prevCol = customColumns.find((c) => c.id === columnId);
     setCustomColumns(removeCustomColumn(columnId, customColumns));
+    setColumnOrder((prev) => prev.filter((k) => k !== columnId && k !== prevCol?.name));
+    setColumnTitles((prev) => {
+      const next = { ...prev };
+      delete next[columnId];
+      if (prevCol) delete next[prevCol.name];
+      return next;
+    });
     const storedProfile = loadOperatorProfile();
     const opName = (storedProfile.name || operatorProfile.name || '').trim();
     const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
@@ -582,6 +702,8 @@ export default function App() {
           idbActivityLogs,
           idbCustomCols,
           idbSyncQueue,
+          idbOrder,
+          idbTitles,
         ] = await Promise.all([
           loadIdbValue<ReportRecord[]>(IDB_REPORTS_KEY),
           loadIdbValue<SpreadsheetSheet[]>(IDB_SHEETS_KEY),
@@ -590,6 +712,8 @@ export default function App() {
           loadIdbValue<ActivityLogEntry[]>(IDB_ACTIVITY_LOGS_KEY),
           loadIdbValue<CustomColumn[]>(IDB_CUSTOM_COLS_KEY),
           loadSyncQueueWithIdbFallback(),
+          loadIdbValue<string[]>(IDB_CUSTOM_EXCEL_ORDER_KEY),
+          loadIdbValue<Record<string, string>>(IDB_COLUMN_TITLES_KEY),
         ]);
         if (cancelled) return;
         if (Array.isArray(idbReports) && idbReports.length > 0) {
@@ -618,6 +742,12 @@ export default function App() {
         }
         if (Array.isArray(idbCustomCols) && idbCustomCols.length > 0) {
           setCustomColumns((prev) => mergePreservedCustomColumns(prev, idbCustomCols));
+        }
+        if (Array.isArray(idbOrder) && idbOrder.length > 0) {
+          setColumnOrder(idbOrder);
+        }
+        if (idbTitles && typeof idbTitles === 'object' && Object.keys(idbTitles).length > 0) {
+          setColumnTitles((prev) => ({ ...idbTitles, ...prev }));
         }
         if (Array.isArray(idbSyncQueue) && idbSyncQueue.length > 0) {
           setSyncQueue((prev) => {
@@ -1480,10 +1610,12 @@ export default function App() {
   };
 
   const handleExportExcel = async () => {
-    const blob = await exportReportsToExcelBlob(reports, [], {
+    const blob = await exportReportsToExcelBlob(reports, customColumns, {
       mode: exportMode,
       selectedMonth,
       exportFormat: 'detailed',
+      columnOrder,
+      columnTitles,
     });
     const url = URL.createObjectURL(blob);
     const baseName = (settings.excelFilename || 'متابعة البلاغات.xlsx').replace(
@@ -1510,10 +1642,12 @@ export default function App() {
   };
 
   const handleExportSummaryMonth = async () => {
-    const blob = await exportReportsToExcelBlob(reports, [], {
+    const blob = await exportReportsToExcelBlob(reports, customColumns, {
       mode: 'selected_month',
       selectedMonth,
       exportFormat: 'summary',
+      columnOrder,
+      columnTitles,
     });
     const url = URL.createObjectURL(blob);
     const baseName = (settings.excelFilename || 'متابعة البلاغات.xlsx').replace(
@@ -1532,10 +1666,12 @@ export default function App() {
   const buildSelectedMonthExcelBlob = async (
     format: 'detailed' | 'summary' = shareExportFormat
   ): Promise<Blob> => {
-    const blob = await exportReportsToExcelBlob(reports, [], {
+    const blob = await exportReportsToExcelBlob(reports, customColumns, {
       mode: 'selected_month',
       selectedMonth,
       exportFormat: format,
+      columnOrder,
+      columnTitles,
     });
     setPreparedMonthBlobState({ format, blob });
     return blob;
@@ -1827,6 +1963,42 @@ export default function App() {
     }
   };
 
+  const sanitizeReportRecord = (raw: any): ReportRecord | null => {
+    if (!raw || typeof raw !== 'object') return null;
+    const workOrder = String(raw.workOrder || '').trim();
+    const contractor = String(raw.contractor || '').trim();
+    const location = String(raw.location || '').trim();
+    const reportType = String(raw.reportType || '').trim();
+    const operationDate = String(raw.operationDate || '').trim();
+    if (!workOrder || !contractor || !location || !operationDate) {
+      return null;
+    }
+    return {
+      id: String(raw.id || `rep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
+      contractor,
+      reportType: reportType || 'بلاغ عام',
+      location,
+      workOrder,
+      operationDate,
+      operationStartTime: String(raw.operationStartTime || '08:00').trim(),
+      whatsappReceivedTime: String(raw.whatsappReceivedTime || '').trim(),
+      assignmentDate: String(raw.assignmentDate || '').trim(),
+      assignmentTime: String(raw.assignmentTime || '').trim(),
+      reportIssue: String(raw.reportIssue || '').trim(),
+      assignmentDelayMinutes: Number(raw.assignmentDelayMinutes || 0),
+      assignmentIssue: String(raw.assignmentIssue || '').trim(),
+      beforeImageDataUrl: typeof raw.beforeImageDataUrl === 'string' ? raw.beforeImageDataUrl : undefined,
+      beforeImageName: typeof raw.beforeImageName === 'string' ? raw.beforeImageName : undefined,
+      afterImageDataUrl: typeof raw.afterImageDataUrl === 'string' ? raw.afterImageDataUrl : undefined,
+      afterImageName: typeof raw.afterImageName === 'string' ? raw.afterImageName : undefined,
+      customValues: raw.customValues && typeof raw.customValues === 'object' ? raw.customValues : {},
+      monthYear: extractMonthYear(operationDate),
+      createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
+      operatorName: typeof raw.operatorName === 'string' ? raw.operatorName : undefined,
+      operatorPhone: typeof raw.operatorPhone === 'string' ? raw.operatorPhone : undefined,
+    };
+  };
+
   const handleConfirmImportReview = (payload: ExcelImportResolutionPayload) => {
     if (!pendingImportReview) return;
 
@@ -1834,8 +2006,16 @@ export default function App() {
     const opName = (storedProfile.name || operatorProfileRef.current.name || '').trim();
     const opPhone = (storedProfile.phone || operatorProfileRef.current.phone || '').trim();
 
+    const sanitizedToUpdate: Array<{ targetId: string; record: ReportRecord }> = [];
+    for (const u of payload.recordsToUpdate || []) {
+      const sanitized = sanitizeReportRecord(u.record);
+      if (sanitized && u.targetId) {
+        sanitizedToUpdate.push({ targetId: u.targetId, record: sanitized });
+      }
+    }
+
     const updateMap = new Map(
-      payload.recordsToUpdate.map((u) => [u.targetId, u.record])
+      sanitizedToUpdate.map((u) => [u.targetId, u.record])
     );
     const updated = reports.map((rec) => {
       const replacement = updateMap.get(rec.id);
@@ -1850,23 +2030,25 @@ export default function App() {
           }
         : rec;
     });
-    // Guarantee uniqueness: never append any record whose CCB already exists
+    // Guarantee uniqueness & strict sanitization: never append any record whose CCB already exists or fails validation
     const existingWoSet = new Set(updated.map((r) => r.workOrder.trim()));
     const dedupedToAdd: ReportRecord[] = [];
-    for (const rec of payload.recordsToAdd) {
-      const wo = rec.workOrder.trim();
+    for (const rec of payload.recordsToAdd || []) {
+      const sanitized = sanitizeReportRecord(rec);
+      if (!sanitized) continue;
+      const wo = sanitized.workOrder.trim();
       if (!wo || existingWoSet.has(wo)) continue;
       existingWoSet.add(wo);
       dedupedToAdd.push({
-        ...rec,
-        operatorName: opName || rec.operatorName || undefined,
-        operatorPhone: opPhone || rec.operatorPhone || undefined,
+        ...sanitized,
+        operatorName: opName || sanitized.operatorName || undefined,
+        operatorPhone: opPhone || sanitized.operatorPhone || undefined,
       });
     }
     const nextReports = [...updated, ...dedupedToAdd];
     setReports(nextReports);
     void triggerOsPushForReports([
-      ...payload.recordsToUpdate.map((u) => ({ ...u.record, id: u.targetId })),
+      ...sanitizedToUpdate.map((u) => ({ ...u.record, id: u.targetId })),
       ...dedupedToAdd,
     ]);
 
@@ -1971,16 +2153,24 @@ export default function App() {
         {/* Top Bar Contract: 3 zones separated by gap-8 */}
         <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-30 transition-colors">
         <div className="max-w-[1380px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
-          <a
-            href="#top"
-            onClick={(e) => {
-              e.preventDefault();
-              setActiveTab('workspace');
-            }}
-            className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0"
-          >
-            نظام متابعة البلاغات
-          </a>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <a
+              href="#top"
+              onClick={(e) => {
+                e.preventDefault();
+                setActiveTab('workspace');
+              }}
+              className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap"
+            >
+              نظام متابعة البلاغات
+            </a>
+            <span
+              data-testid="app-header-version-badge"
+              className="rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2 py-0.5 text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300"
+            >
+              v{CURRENT_APP_VERSION}
+            </span>
+          </div>
 
           <nav
             aria-label="التنقل الرئيسي"
@@ -2023,6 +2213,47 @@ export default function App() {
           </nav>
 
           <div className="flex items-center gap-3 shrink-0">
+            <div
+              role="status"
+              data-testid="top-connection-status-cell"
+              title={
+                typeof navigator !== 'undefined' && navigator.onLine === false
+                  ? 'غير متصل (الوضع المحلي)'
+                  : syncQueue.length > 0
+                  ? 'جاري مزامنة التغييرات في الخلفية...'
+                  : 'متصل وجاهز للمزامنة الفورية'
+              }
+              className="hidden sm:inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
+            >
+              <span className="relative flex h-2.5 w-2.5">
+                <span
+                  className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                    typeof navigator !== 'undefined' && navigator.onLine === false
+                      ? 'bg-red-400'
+                      : syncQueue.length > 0
+                      ? 'bg-amber-400'
+                      : 'bg-emerald-400'
+                  }`}
+                />
+                <span
+                  className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
+                    typeof navigator !== 'undefined' && navigator.onLine === false
+                      ? 'bg-red-600'
+                      : syncQueue.length > 0
+                      ? 'bg-amber-500'
+                      : 'bg-emerald-600'
+                  }`}
+                />
+              </span>
+              <span className="font-mono-num">
+                {typeof navigator !== 'undefined' && navigator.onLine === false
+                  ? 'غير متصل'
+                  : syncQueue.length > 0
+                  ? 'جاري المزامنة'
+                  : 'متصل'}
+              </span>
+            </div>
+
             <div className="relative" ref={notificationsContainerRef}>
               <motion.button
                 whileTap={{ scale: 0.94 }}
@@ -2333,6 +2564,7 @@ export default function App() {
                 delayedReportsCount={dailyNotifPayload.stats.totalDelayedCount}
                 highlightedReportId={highlightedReportId}
                 onOpenCustomColumns={() => setCustomColumnsModalOpen(true)}
+                onOpenDeleteContractor={() => setDeleteContractorModalOpen(true)}
               />
 
               <ReportsAnalyticsSection
@@ -2547,7 +2779,12 @@ export default function App() {
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
             >
-              <ExcelSpecView />
+              <ExcelSpecView
+                customColumns={customColumns}
+                onAddCustomColumn={handleAddCustomColumn}
+                onRenameCustomColumn={handleRenameCustomColumn}
+                onDeleteCustomColumn={handleDeleteCustomColumn}
+              />
             </motion.div>
           )}
         </AnimatePresence>
@@ -2773,6 +3010,80 @@ export default function App() {
         onRenameColumn={handleRenameCustomColumn}
         onDeleteColumn={handleDeleteCustomColumn}
       />
+
+      {deleteContractorModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm animate-fadeIn">
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.95, y: 10 }}
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <Trash2 className="w-5 h-5 text-red-600" />
+                حذف بلاغات حسب المقاول
+              </h3>
+              <button
+                type="button"
+                onClick={() => setDeleteContractorModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              اختر اسم المقاول لحذف جميع البلاغات المسجلة له نهائياً من البرنامج وتحديث المزامنة السحابية.
+            </p>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  المقاول المراد حذف بلاغاته
+                </label>
+                <select
+                  value={selectedContractorToDelete}
+                  onChange={(e) => setSelectedContractorToDelete(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
+                >
+                  <option value="">-- اختر المقاول --</option>
+                  {Array.from(new Set(reports.map((r) => r.contractor).filter(Boolean))).map((c) => (
+                    <option key={c} value={c}>
+                      {c} ({reports.filter((r) => r.contractor === c).length} بلاغ)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {selectedContractorToDelete && (
+                <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 p-3 text-xs text-red-800 dark:text-red-200 space-y-2">
+                  <p className="font-bold">تحذير مهم:</p>
+                  <p>
+                    سيتم حذف جميع بلاغات المقاول &laquo;{selectedContractorToDelete}&raquo; البالغ عددها{' '}
+                    {reports.filter((r) => r.contractor === selectedContractorToDelete).length} بلاغ. لا يمكن التراجع عن هذا الإجراء بعد تنفيذه.
+                  </p>
+                </div>
+              )}
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeleteContractorModalOpen(false)}
+                className="rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={!selectedContractorToDelete}
+                onClick={handleDeleteByContractor}
+                className="rounded-xl bg-red-600 hover:bg-red-700 text-white px-4 py-2 text-xs font-bold disabled:opacity-50 transition-colors shadow-sm"
+              >
+                تأكيد الحذف النهائي
+              </button>
+            </div>
+          </motion.div>
+        </div>
+      )}
       <UserRegistrationModal
         isOpen={userRegModalOpen}
         profile={operatorProfile}

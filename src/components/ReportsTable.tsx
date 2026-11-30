@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import {
   paginateReportsMostRecent,
+  resolveAllColumns,
+  type CustomColumn,
   type ExportGroupingMode,
   type ReportRecord,
 } from '../utils/reportLogic';
@@ -51,9 +53,14 @@ interface ReportsTableProps {
   delayedReportsCount?: number;
   highlightedReportId?: string | null;
   onOpenCustomColumns?: () => void;
+  onOpenDeleteContractor?: () => void;
   showAllMonths?: boolean;
   totalAllMonthsCount?: number;
   monthCounts?: Record<string, number>;
+  customColumns?: CustomColumn[];
+  columnOrder?: string[];
+  columnTitles?: Record<string, string>;
+  onNewReportClick?: () => void;
 }
 
 export const ReportsTable: React.FC<ReportsTableProps> = ({
@@ -82,12 +89,22 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   delayedReportsCount = 0,
   highlightedReportId = null,
   onOpenCustomColumns,
+  onOpenDeleteContractor,
   showAllMonths = false,
   totalAllMonthsCount,
   monthCounts = {},
+  customColumns = [],
+  columnOrder = [],
+  columnTitles = {},
+  onNewReportClick,
 }) => {
   const excelInputRef = useRef<HTMLInputElement>(null);
   const [visibleLimit, setVisibleLimit] = useState<number>(5);
+
+  const resolvedColumns = useMemo(
+    () => resolveAllColumns(columnOrder, columnTitles, customColumns),
+    [columnOrder, columnTitles, customColumns]
+  );
 
   useEffect(() => {
     setVisibleLimit(5);
@@ -227,6 +244,18 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
               إضافة عمود
+            </button>
+          )}
+
+          {onOpenDeleteContractor && (
+            <button
+              type="button"
+              data-testid="open-delete-contractor-btn"
+              onClick={onOpenDeleteContractor}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3 py-1.5 text-xs font-semibold text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+              حذف حسب المقاول
             </button>
           )}
 
@@ -390,36 +419,76 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
       )}
 
       {reports.length === 0 ? (
-        <div className="py-12 text-center border border-dashed border-slate-200 dark:border-slate-700 rounded-lg bg-slate-50/50 dark:bg-slate-800/40">
-          <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-            لا توجد بلاغات مطابقة {showAllMonths ? 'في كل الأشهر' : `لشهر ${selectedMonth}`}
-            {searchQuery.trim() ? ` أو لبحث "${searchQuery}"` : ''}
-          </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            يمكنك تسجيل بلاغ جديد من النموذج أعلاه، أو استيراد ملف Excel، أو تغيير الشهر المختار.
-          </p>
-        </div>
+        totalAllMonthsCount === 0 || (!searchQuery.trim() && reports.length === 0) ? (
+          <div
+            data-testid="reports-empty-welcome-state"
+            className="py-14 px-6 text-center border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-2xl bg-gradient-to-b from-white to-slate-50/50 dark:from-slate-900 dark:to-slate-950/40 shadow-xs space-y-4"
+          >
+            <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 ring-8 ring-emerald-50/50 dark:ring-emerald-950/30 mx-auto">
+              <FileSpreadsheet className="w-7 h-7" />
+            </div>
+            <div className="max-w-md mx-auto space-y-1.5">
+              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                ابدأ باستيراد ملف إكسيل أو تسجيل بلاغ جديد
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                لا توجد بلاغات مسجلة حتى الآن. يمكنك استيراد ملف إكسيل (.xlsx) يحتوي على البلاغات أو البدء بإضافة بلاغ جديد مباشرة من النموذج.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                data-testid="empty-state-import-btn"
+                onClick={() => excelInputRef.current?.click()}
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 text-xs font-bold shadow-sm transition-all"
+              >
+                <Upload className="w-4 h-4" />
+                استيراد ملف Excel
+              </button>
+              <button
+                type="button"
+                data-testid="empty-state-new-report-btn"
+                onClick={() => {
+                  if (onNewReportClick) {
+                    onNewReportClick();
+                  } else {
+                    document.getElementById('report-form')?.scrollIntoView({ behavior: 'smooth' });
+                  }
+                }}
+                className="inline-flex items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 px-4 py-2 text-xs font-bold shadow-xs transition-all"
+              >
+                <Plus className="w-4 h-4" />
+                تسجيل بلاغ جديد
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="py-12 text-center border border-dashed border-slate-200 dark:border-slate-700 rounded-lg bg-slate-50/50 dark:bg-slate-800/40">
+            <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+              لا توجد بلاغات مطابقة {showAllMonths ? 'في كل الأشهر' : `لشهر ${selectedMonth}`}
+              {searchQuery.trim() ? ` أو لبحث "${searchQuery}"` : ''}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              يمكنك تسجيل بلاغ جديد من النموذج أعلاه، أو استيراد ملف Excel، أو تغيير الشهر المختار.
+            </p>
+          </div>
+        )
       ) : (
         <div className="overflow-x-auto border border-slate-200 dark:border-slate-700 rounded-lg">
           <table className="w-full text-[11.5px] text-center border-collapse">
             <thead>
               <tr className="bg-[#1E3A5F] text-white">
-                <th className="px-2 py-2.5 font-semibold whitespace-nowrap">م</th>
-                <th className="px-2 py-2.5 font-semibold whitespace-nowrap">المقاول</th>
-                <th className="px-2 py-2.5 font-semibold whitespace-nowrap">نوع البلاغ</th>
-                <th className="px-2 py-2.5 font-semibold whitespace-nowrap">الموقع</th>
-                <th className="px-2 py-2.5 font-semibold whitespace-nowrap">أمر العمل \ العملية</th>
-                <th className="px-2 py-2.5 font-semibold whitespace-nowrap">تاريخ العملية</th>
-                <th className="px-1.5 py-2.5 font-semibold whitespace-nowrap">وقت البدء</th>
-                <th className="px-1.5 py-2.5 font-semibold whitespace-nowrap">الواتساب</th>
-                <th className="px-2 py-2.5 font-semibold whitespace-nowrap">تاريخ الإسناد</th>
-                <th className="px-1.5 py-2.5 font-semibold whitespace-nowrap">وقت الإسناد</th>
-                <th className="px-2 py-2.5 font-semibold whitespace-nowrap">مشكلة البلاغ</th>
-                <th className="px-2 py-2.5 font-semibold whitespace-nowrap">التسجيل&amp;للاسناد</th>
-                <th className="px-2 py-2.5 font-semibold whitespace-nowrap">مشكلة الإسناد</th>
-                <th className="px-1.5 py-2.5 font-semibold whitespace-nowrap">قبل</th>
-                <th className="px-1.5 py-2.5 font-semibold whitespace-nowrap">بعد</th>
-                <th className="px-2 py-2.5 font-semibold whitespace-nowrap">إجراءات</th>
+                {resolvedColumns.map((col) => (
+                  <th
+                    key={col.key}
+                    className="px-2 py-2.5 font-semibold whitespace-nowrap text-center"
+                  >
+                    {col.title}
+                  </th>
+                ))}
+                <th className="px-2 py-2.5 font-semibold whitespace-nowrap text-center">
+                  إجراءات
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -437,112 +506,205 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                       : 'hover:bg-slate-50 dark:hover:bg-slate-800/80 even:bg-slate-50/60 dark:even:bg-slate-800/40'
                   }`}
                 >
-                  <td className="px-2 py-2.5 font-mono-num text-slate-600 dark:text-slate-400">
-                    {idx + 1}
-                  </td>
-                  <td className="px-2 py-2.5 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                    {rec.contractor}
-                  </td>
-                  <td className="px-2 py-2.5 text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                    {rec.reportType}
-                  </td>
-                  <td className="px-2 py-2.5 text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                    {rec.location}
-                  </td>
-                  <td
-                    dir="ltr"
-                    className="px-2 py-2.5 font-mono-num font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap"
-                  >
-                    {rec.workOrder}
-                  </td>
-                  <td className="px-2 py-2.5 font-mono-num text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                    {rec.operationDate}
-                  </td>
-                  <td className="px-1.5 py-2.5 font-mono-num text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                    {rec.operationStartTime}
-                  </td>
-                  <td className="px-1.5 py-2.5 font-mono-num text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                    {rec.whatsappReceivedTime || '—'}
-                  </td>
-                  <td className="px-2 py-2.5 font-mono-num text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                    {rec.assignmentDate}
-                  </td>
-                  <td className="px-1.5 py-2.5 font-mono-num text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                    {rec.assignmentTime}
-                  </td>
-                  <td
-                    title={rec.reportIssue}
-                    className="px-2 py-2.5 text-slate-700 dark:text-slate-300 max-w-[115px] truncate"
-                  >
-                    {rec.reportIssue || '—'}
-                  </td>
-                  <td className="px-2 py-2.5 font-mono-num font-bold whitespace-nowrap">
-                    {(() => {
-                      const isExceeded =
-                        alertSettings.alertsEnabled &&
-                        alertSettings.maxDelayMinutesThreshold > 0 &&
-                        rec.assignmentDelayMinutes >
-                          alertSettings.maxDelayMinutesThreshold;
-                      const isNearLimit =
-                        !isExceeded &&
-                        alertSettings.alertsEnabled &&
-                        alertSettings.maxDelayMinutesThreshold > 0 &&
-                        alertSettings.approachingMinutesWindow > 0 &&
-                        rec.assignmentDelayMinutes >=
-                          Math.max(
-                            1,
-                            alertSettings.maxDelayMinutesThreshold -
-                              alertSettings.approachingMinutesWindow
+                  {resolvedColumns.map((col) => {
+                    switch (col.key) {
+                      case 'م':
+                        return (
+                          <td
+                            key={col.key}
+                            className="px-2 py-2.5 font-mono-num text-slate-600 dark:text-slate-400"
+                          >
+                            {idx + 1}
+                          </td>
+                        );
+                      case 'المقاول':
+                        return (
+                          <td
+                            key={col.key}
+                            className="px-2 py-2.5 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap"
+                          >
+                            {rec.contractor}
+                          </td>
+                        );
+                      case 'نوع البلاغ':
+                        return (
+                          <td
+                            key={col.key}
+                            className="px-2 py-2.5 text-slate-800 dark:text-slate-200 whitespace-nowrap"
+                          >
+                            {rec.reportType}
+                          </td>
+                        );
+                      case 'الموقع':
+                        return (
+                          <td
+                            key={col.key}
+                            className="px-2 py-2.5 text-slate-800 dark:text-slate-200 whitespace-nowrap"
+                          >
+                            {rec.location}
+                          </td>
+                        );
+                      case 'أمر العمل \\ العملية':
+                        return (
+                          <td
+                            key={col.key}
+                            dir="ltr"
+                            className="px-2 py-2.5 font-mono-num font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap"
+                          >
+                            {rec.workOrder}
+                          </td>
+                        );
+                      case 'تاريخ العملية':
+                        return (
+                          <td
+                            key={col.key}
+                            className="px-2 py-2.5 font-mono-num text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                          >
+                            {rec.operationDate}
+                          </td>
+                        );
+                      case 'وقت بدء العملية':
+                        return (
+                          <td
+                            key={col.key}
+                            className="px-1.5 py-2.5 font-mono-num text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                          >
+                            {rec.operationStartTime}
+                          </td>
+                        );
+                      case 'وقت الاستلام بالواتساب':
+                        return (
+                          <td
+                            key={col.key}
+                            className="px-1.5 py-2.5 font-mono-num text-slate-500 dark:text-slate-400 whitespace-nowrap"
+                          >
+                            {rec.whatsappReceivedTime || '—'}
+                          </td>
+                        );
+                      case 'تاريخ الإسناد':
+                        return (
+                          <td
+                            key={col.key}
+                            className="px-2 py-2.5 font-mono-num text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                          >
+                            {rec.assignmentDate}
+                          </td>
+                        );
+                      case 'وقت إسناد العملية':
+                        return (
+                          <td
+                            key={col.key}
+                            className="px-1.5 py-2.5 font-mono-num text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                          >
+                            {rec.assignmentTime}
+                          </td>
+                        );
+                      case 'مشكلة البلاغ':
+                        return (
+                          <td
+                            key={col.key}
+                            title={rec.reportIssue}
+                            className="px-2 py-2.5 text-slate-700 dark:text-slate-300 max-w-[115px] truncate"
+                          >
+                            {rec.reportIssue || '—'}
+                          </td>
+                        );
+                      case 'التسجيل&للاسناد': {
+                        const isExceeded =
+                          alertSettings.alertsEnabled &&
+                          alertSettings.maxDelayMinutesThreshold > 0 &&
+                          rec.assignmentDelayMinutes >
+                            alertSettings.maxDelayMinutesThreshold;
+                        const isNearLimit =
+                          !isExceeded &&
+                          alertSettings.alertsEnabled &&
+                          alertSettings.maxDelayMinutesThreshold > 0 &&
+                          alertSettings.approachingMinutesWindow > 0 &&
+                          rec.assignmentDelayMinutes >=
+                            Math.max(
+                              1,
+                              alertSettings.maxDelayMinutesThreshold -
+                                alertSettings.approachingMinutesWindow
+                            );
+                        if (isExceeded) {
+                          return (
+                            <td key={col.key} className="px-2 py-2.5 font-mono-num font-bold whitespace-nowrap">
+                              <span className="text-red-700 dark:text-red-400">
+                                {rec.assignmentDelayMinutes} د · تجاوز
+                              </span>
+                            </td>
                           );
-                      if (isExceeded) {
+                        }
+                        if (isNearLimit) {
+                          return (
+                            <td key={col.key} className="px-2 py-2.5 font-mono-num font-bold whitespace-nowrap">
+                              <span className="text-amber-700 dark:text-amber-400">
+                                {rec.assignmentDelayMinutes} د · قريب
+                              </span>
+                            </td>
+                          );
+                        }
                         return (
-                          <span className="text-red-700 dark:text-red-400">
-                            {rec.assignmentDelayMinutes} د · تجاوز
-                          </span>
+                          <td key={col.key} className="px-2 py-2.5 font-mono-num font-bold whitespace-nowrap">
+                            <span className="text-[#1E3A5F] dark:text-sky-400">
+                              {rec.assignmentDelayMinutes} د
+                            </span>
+                          </td>
                         );
                       }
-                      if (isNearLimit) {
+                      case 'مشكلة الإسناد':
                         return (
-                          <span className="text-amber-700 dark:text-amber-400">
-                            {rec.assignmentDelayMinutes} د · قريب
-                          </span>
+                          <td
+                            key={col.key}
+                            title={rec.assignmentIssue}
+                            className="px-2 py-2.5 text-slate-700 dark:text-slate-300 max-w-[135px] truncate"
+                          >
+                            {rec.assignmentIssue || '—'}
+                          </td>
                         );
-                      }
-                      return (
-                        <span className="text-[#1E3A5F] dark:text-sky-400">
-                          {rec.assignmentDelayMinutes} د
-                        </span>
-                      );
-                    })()}
-                  </td>
-                  <td
-                    title={rec.assignmentIssue}
-                    className="px-2 py-2.5 text-slate-700 dark:text-slate-300 max-w-[135px] truncate"
-                  >
-                    {rec.assignmentIssue || '—'}
-                  </td>
-                  <td className="px-1.5 py-2.5">
-                    {rec.beforeImageDataUrl ? (
-                      <img
-                        src={rec.beforeImageDataUrl}
-                        alt={`صورة قبل للبلاغ ${rec.workOrder}`}
-                        className="w-9 h-7 object-cover rounded border border-slate-200 dark:border-slate-700 mx-auto"
-                      />
-                    ) : (
-                      <span className="text-slate-400 dark:text-slate-600">—</span>
-                    )}
-                  </td>
-                  <td className="px-1.5 py-2.5">
-                    {rec.afterImageDataUrl ? (
-                      <img
-                        src={rec.afterImageDataUrl}
-                        alt={`صورة بعد للبلاغ ${rec.workOrder}`}
-                        className="w-9 h-7 object-cover rounded border border-slate-200 dark:border-slate-700 mx-auto"
-                      />
-                    ) : (
-                      <span className="text-slate-400 dark:text-slate-600">—</span>
-                    )}
-                  </td>
+                      case 'صورة قبل':
+                        return (
+                          <td key={col.key} className="px-1.5 py-2.5">
+                            {rec.beforeImageDataUrl ? (
+                              <img
+                                src={rec.beforeImageDataUrl}
+                                alt={`صورة قبل للبلاغ ${rec.workOrder}`}
+                                className="w-9 h-7 object-cover rounded border border-slate-200 dark:border-slate-700 mx-auto"
+                              />
+                            ) : (
+                              <span className="text-slate-400 dark:text-slate-500 text-[10px]">
+                                لا يوجد صوره
+                              </span>
+                            )}
+                          </td>
+                        );
+                      case 'صورة بعد':
+                        return (
+                          <td key={col.key} className="px-1.5 py-2.5">
+                            {rec.afterImageDataUrl ? (
+                              <img
+                                src={rec.afterImageDataUrl}
+                                alt={`صورة بعد للبلاغ ${rec.workOrder}`}
+                                className="w-9 h-7 object-cover rounded border border-slate-200 dark:border-slate-700 mx-auto"
+                              />
+                            ) : (
+                              <span className="text-slate-400 dark:text-slate-500 text-[10px]">
+                                لا يوجد صوره
+                              </span>
+                            )}
+                          </td>
+                        );
+                      default:
+                        return (
+                          <td
+                            key={col.key}
+                            className="px-2 py-2.5 text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                          >
+                            {rec.customValues?.[col.key] || '—'}
+                          </td>
+                        );
+                    }
+                  })}
                   <td className="px-2 py-2.5 whitespace-nowrap">
                     <div className="inline-flex items-center gap-1">
                       <button

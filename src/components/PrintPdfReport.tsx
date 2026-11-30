@@ -1,11 +1,17 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Printer, X } from 'lucide-react';
-import type { CustomColumn, ReportRecord } from '../utils/reportLogic';
+import {
+  resolveAllColumns,
+  type CustomColumn,
+  type ReportRecord,
+} from '../utils/reportLogic';
 
 interface PrintPdfReportProps {
   isOpen: boolean;
   reports: ReportRecord[];
   customColumns: CustomColumn[];
+  columnOrder?: string[];
+  columnTitles?: Record<string, string>;
   selectedMonth: string;
   maxDelayThreshold: number;
   exportFormat?: 'detailed' | 'summary';
@@ -16,6 +22,8 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
   isOpen,
   reports,
   customColumns,
+  columnOrder = [],
+  columnTitles = {},
   selectedMonth,
   maxDelayThreshold,
   exportFormat = 'detailed',
@@ -33,6 +41,20 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
             reports.length
         )
       : 0;
+
+  const visibleColumns = useMemo(() => {
+    const all = resolveAllColumns(columnOrder, columnTitles, customColumns);
+    if (!isSummary) return all;
+    const summaryExcluded = new Set([
+      'نوع البلاغ',
+      'مشكلة البلاغ',
+      'التسجيل&للاسناد',
+      'مشكلة الإسناد',
+      'صورة قبل',
+      'صورة بعد',
+    ]);
+    return all.filter((col) => !col.isCustom && !summaryExcluded.has(col.key));
+  }, [columnOrder, columnTitles, customColumns, isSummary]);
 
   const ReportSheet = (
     <div dir="rtl" className="bg-white text-slate-900 space-y-4">
@@ -56,28 +78,11 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
       <table className="w-full text-[10.5px] text-center border-collapse border border-slate-300">
         <thead>
           <tr className="bg-[#1E3A5F] text-white">
-            <th className="border border-slate-300 px-1.5 py-2">م</th>
-            <th className="border border-slate-300 px-1.5 py-2">المقاول</th>
-            {!isSummary && <th className="border border-slate-300 px-1.5 py-2">نوع البلاغ</th>}
-            <th className="border border-slate-300 px-1.5 py-2">الموقع</th>
-            <th className="border border-slate-300 px-1.5 py-2">أمر العمل</th>
-            <th className="border border-slate-300 px-1.5 py-2">تاريخ العملية</th>
-            <th className="border border-slate-300 px-1.5 py-2">وقت بدء العملية</th>
-            <th className="border border-slate-300 px-1.5 py-2">وقت الاستلام بالواتس اب</th>
-            <th className="border border-slate-300 px-1.5 py-2">تاريخ الإسناد</th>
-            <th className="border border-slate-300 px-1.5 py-2">وقت إسناد العملية</th>
-            {!isSummary && (
-              <>
-                <th className="border border-slate-300 px-1.5 py-2">مشكلة البلاغ</th>
-                <th className="border border-slate-300 px-1.5 py-2">التسجيل&amp;للاسناد</th>
-                <th className="border border-slate-300 px-1.5 py-2">مشكلة الإسناد</th>
-                {customColumns.map((col) => (
-                  <th key={col.id} className="border border-slate-300 px-1.5 py-2">
-                    {col.name}
-                  </th>
-                ))}
-              </>
-            )}
+            {visibleColumns.map((col) => (
+              <th key={col.key} className="border border-slate-300 px-1.5 py-2">
+                {col.title}
+              </th>
+            ))}
           </tr>
         </thead>
         <tbody>
@@ -87,66 +92,160 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
               rec.assignmentDelayMinutes > maxDelayThreshold;
             return (
               <tr key={rec.id} className="even:bg-slate-50">
-                <td className="border border-slate-300 px-1.5 py-1.5 font-mono-num">
-                  {idx + 1}
-                </td>
-                <td className="border border-slate-300 px-1.5 py-1.5">
-                  {rec.contractor}
-                </td>
-                {!isSummary && (
-                  <td className="border border-slate-300 px-1.5 py-1.5">
-                    {rec.reportType}
-                  </td>
-                )}
-                <td className="border border-slate-300 px-1.5 py-1.5">
-                  {rec.location}
-                </td>
-                <td
-                  dir="ltr"
-                  className="border border-slate-300 px-1.5 py-1.5 font-mono-num font-semibold"
-                >
-                  {rec.workOrder}
-                </td>
-                <td className="border border-slate-300 px-1.5 py-1.5 font-mono-num">
-                  {rec.operationDate}
-                </td>
-                <td className="border border-slate-300 px-1.5 py-1.5 font-mono-num">
-                  {rec.operationStartTime}
-                </td>
-                <td className="border border-slate-300 px-1.5 py-1.5 font-mono-num">
-                  {rec.whatsappReceivedTime || '—'}
-                </td>
-                <td className="border border-slate-300 px-1.5 py-1.5 font-mono-num">
-                  {rec.assignmentDate}
-                </td>
-                <td className="border border-slate-300 px-1.5 py-1.5 font-mono-num">
-                  {rec.assignmentTime}
-                </td>
-                {!isSummary && (
-                  <>
-                    <td className="border border-slate-300 px-1.5 py-1.5">
-                      {rec.reportIssue || '—'}
-                    </td>
-                    <td
-                      className={`border border-slate-300 px-1.5 py-1.5 font-mono-num font-bold ${
-                        isOver ? 'text-red-700 bg-red-50' : 'text-slate-900'
-                      }`}
-                    >
-                      {rec.assignmentDelayMinutes} د{isOver ? ' (تجاوز)' : ''}
-                    </td>
-                    <td className="border border-slate-300 px-1.5 py-1.5">
-                      {rec.assignmentIssue || '—'}
-                    </td>
-                    {customColumns.map((col) => (
+                {visibleColumns.map((col) => {
+                  if (col.key === 'م') {
+                    return (
                       <td
-                        key={col.id}
-                        className="border border-slate-300 px-1.5 py-1.5"
+                        key={col.key}
+                        className="border border-slate-300 px-1.5 py-1.5 font-mono-num"
                       >
-                        {rec.customValues?.[col.id] || '—'}
+                        {idx + 1}
                       </td>
-                    ))}
-                  </>
-                )}
+                    );
+                  }
+                  if (col.key === 'المقاول') {
+                    return (
+                      <td key={col.key} className="border border-slate-300 px-1.5 py-1.5">
+                        {rec.contractor}
+                      </td>
+                    );
+                  }
+                  if (col.key === 'نوع البلاغ') {
+                    return (
+                      <td key={col.key} className="border border-slate-300 px-1.5 py-1.5">
+                        {rec.reportType}
+                      </td>
+                    );
+                  }
+                  if (col.key === 'الموقع') {
+                    return (
+                      <td key={col.key} className="border border-slate-300 px-1.5 py-1.5">
+                        {rec.location}
+                      </td>
+                    );
+                  }
+                  if (col.key === 'أمر العمل \\ العملية') {
+                    return (
+                      <td
+                        key={col.key}
+                        dir="ltr"
+                        className="border border-slate-300 px-1.5 py-1.5 font-mono-num font-semibold"
+                      >
+                        {rec.workOrder}
+                      </td>
+                    );
+                  }
+                  if (col.key === 'تاريخ العملية') {
+                    return (
+                      <td
+                        key={col.key}
+                        className="border border-slate-300 px-1.5 py-1.5 font-mono-num"
+                      >
+                        {rec.operationDate}
+                      </td>
+                    );
+                  }
+                  if (col.key === 'وقت بدء العملية') {
+                    return (
+                      <td
+                        key={col.key}
+                        className="border border-slate-300 px-1.5 py-1.5 font-mono-num"
+                      >
+                        {rec.operationStartTime}
+                      </td>
+                    );
+                  }
+                  if (col.key === 'وقت الاستلام بالواتساب') {
+                    return (
+                      <td
+                        key={col.key}
+                        className="border border-slate-300 px-1.5 py-1.5 font-mono-num"
+                      >
+                        {rec.whatsappReceivedTime || '—'}
+                      </td>
+                    );
+                  }
+                  if (col.key === 'تاريخ الإسناد') {
+                    return (
+                      <td
+                        key={col.key}
+                        className="border border-slate-300 px-1.5 py-1.5 font-mono-num"
+                      >
+                        {rec.assignmentDate}
+                      </td>
+                    );
+                  }
+                  if (col.key === 'وقت إسناد العملية') {
+                    return (
+                      <td
+                        key={col.key}
+                        className="border border-slate-300 px-1.5 py-1.5 font-mono-num"
+                      >
+                        {rec.assignmentTime}
+                      </td>
+                    );
+                  }
+                  if (col.key === 'مشكلة البلاغ') {
+                    return (
+                      <td key={col.key} className="border border-slate-300 px-1.5 py-1.5">
+                        {rec.reportIssue || '—'}
+                      </td>
+                    );
+                  }
+                  if (col.key === 'التسجيل&للاسناد') {
+                    return (
+                      <td
+                        key={col.key}
+                        className={`border border-slate-300 px-1.5 py-1.5 font-mono-num font-bold ${
+                          isOver ? 'text-red-700 bg-red-50' : 'text-slate-900'
+                        }`}
+                      >
+                        {rec.assignmentDelayMinutes} د{isOver ? ' (تجاوز)' : ''}
+                      </td>
+                    );
+                  }
+                  if (col.key === 'مشكلة الإسناد') {
+                    return (
+                      <td key={col.key} className="border border-slate-300 px-1.5 py-1.5">
+                        {rec.assignmentIssue || '—'}
+                      </td>
+                    );
+                  }
+                  if (col.key === 'صورة قبل') {
+                    return (
+                      <td
+                        key={col.key}
+                        className="border border-slate-300 px-1.5 py-1.5 text-[10px]"
+                      >
+                        {rec.beforeImageDataUrl ? 'مرفقة' : 'لا يوجد صوره'}
+                      </td>
+                    );
+                  }
+                  if (col.key === 'صورة بعد') {
+                    return (
+                      <td
+                        key={col.key}
+                        className="border border-slate-300 px-1.5 py-1.5 text-[10px]"
+                      >
+                        {rec.afterImageDataUrl ? 'مرفقة' : 'لا يوجد صوره'}
+                      </td>
+                    );
+                  }
+                  if (col.isCustom) {
+                    return (
+                      <td key={col.key} className="border border-slate-300 px-1.5 py-1.5">
+                        {rec.customValues?.[col.customId || col.key] ||
+                          rec.customValues?.[col.title] ||
+                          '—'}
+                      </td>
+                    );
+                  }
+                  return (
+                    <td key={col.key} className="border border-slate-300 px-1.5 py-1.5">
+                      —
+                    </td>
+                  );
+                })}
               </tr>
             );
           })}

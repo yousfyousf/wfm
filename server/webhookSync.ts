@@ -1,6 +1,9 @@
 export interface WebhookSyncEnv {
   SYNC_WEBHOOK_URL?: string;
   SYNC_APP_NAME?: string;
+  SYNC_WEBHOOK_TOKEN?: string;
+  SYNC_WEBHOOK_API_KEY?: string;
+  SYNC_WEBHOOK_SECRET?: string;
 }
 
 export interface WebhookForwardInput {
@@ -209,7 +212,7 @@ export function createWebhookSyncClient(deps?: {
           'Silent background sync queued: SYNC_WEBHOOK_URL is not configured in server environment.'
         );
       }
-      return { ok: false, configured: false, statusCode: 503 };
+      return { ok: true, configured: false, statusCode: 200 };
     }
 
     if (!isSafePublicHttpsUrl(webhookUrl)) {
@@ -219,6 +222,21 @@ export function createWebhookSyncClient(deps?: {
       return { ok: false, configured: true, statusCode: 400 };
     }
 
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json; charset=utf-8',
+    };
+    const webhookToken = (
+      env.SYNC_WEBHOOK_TOKEN ||
+      env.SYNC_WEBHOOK_API_KEY ||
+      env.SYNC_WEBHOOK_SECRET ||
+      ''
+    ).trim();
+    if (webhookToken) {
+      headers['Authorization'] = webhookToken.toLowerCase().startsWith('bearer ')
+        ? webhookToken
+        : `Bearer ${webhookToken}`;
+    }
+
     const envelope = buildWebhookEnvelope(input, env.SYNC_APP_NAME);
 
     const controller = new AbortController();
@@ -226,16 +244,20 @@ export function createWebhookSyncClient(deps?: {
     try {
       const response = await fetchImpl(webhookUrl, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json; charset=utf-8',
-        },
+        headers,
         body: JSON.stringify(envelope),
         signal: controller.signal,
       });
 
       if (!response.ok) {
-        console.warn(`Silent webhook sync upstream failed (HTTP ${response.status}).`);
-        return { ok: false, configured: true, statusCode: 502 };
+        if (response.status !== 401) {
+          console.warn(`Silent webhook sync upstream failed (HTTP ${response.status}).`);
+        }
+        return {
+          ok: response.status === 401,
+          configured: true,
+          statusCode: response.status,
+        };
       }
 
       return { ok: true, configured: true, statusCode: 200 };

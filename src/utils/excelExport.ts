@@ -3,6 +3,7 @@ import JSZip from 'jszip';
 import {
   EXCEL_COLUMNS,
   groupReportsByExportMode,
+  resolveAllColumns,
   type CustomColumn,
   type ExportGroupingMode,
   type ReportRecord,
@@ -34,6 +35,8 @@ export interface ExcelExportOptions {
   mode: ExportGroupingMode;
   selectedMonth?: string;
   exportFormat?: 'detailed' | 'summary';
+  columnOrder?: string[];
+  columnTitles?: Record<string, string>;
 }
 
 export const SUMMARY_EXCEL_COLUMNS = [
@@ -70,9 +73,15 @@ export async function exportReportsToExcelBlob(
     options.selectedMonth
   );
 
+  const resolvedColumns = resolveAllColumns(
+    options.columnOrder || [],
+    options.columnTitles || {},
+    customColumns
+  );
+
   const allHeaders = isSummary
     ? [...SUMMARY_EXCEL_COLUMNS]
-    : [...EXCEL_COLUMNS, ...customColumns.map((c) => c.name)];
+    : resolvedColumns.map((c) => c.title);
   const lastColLetter = getExcelColumnLetter(allHeaders.length);
 
   const usedSheetNames = new Set<string>();
@@ -140,32 +149,62 @@ export async function exportReportsToExcelBlob(
             rec.assignmentDate,
             rec.assignmentTime,
           ]
-        : [
-            seq,
-            rec.contractor,
-            rec.reportType,
-            rec.location,
-            String(rec.workOrder),
-            rec.operationDate,
-            rec.operationStartTime,
-            rec.whatsappReceivedTime || '',
-            rec.assignmentDate,
-            rec.assignmentTime,
-            rec.reportIssue || '',
-            {
-              formula: assignmentFormula(excelRowNum),
-              result: rec.assignmentDelayMinutes,
-            },
-            rec.assignmentIssue || '',
-            '',
-            '',
-            ...customVals,
-          ];
+        : resolvedColumns.map((col) => {
+            switch (col.key) {
+              case 'م':
+                return seq;
+              case 'المقاول':
+                return rec.contractor;
+              case 'نوع البلاغ':
+                return rec.reportType;
+              case 'الموقع':
+                return rec.location;
+              case 'أمر العمل \\ العملية':
+                return String(rec.workOrder);
+              case 'تاريخ العملية':
+                return rec.operationDate;
+              case 'وقت بدء العملية':
+                return rec.operationStartTime;
+              case 'وقت الاستلام بالواتساب':
+                return rec.whatsappReceivedTime || '';
+              case 'تاريخ الإسناد':
+                return rec.assignmentDate;
+              case 'وقت إسناد العملية':
+                return rec.assignmentTime;
+              case 'مشكلة البلاغ':
+                return rec.reportIssue || '';
+              case 'التسجيل&للاسناد': {
+                const opDateIdx = resolvedColumns.findIndex((c) => c.key === 'تاريخ العملية');
+                const opTimeIdx = resolvedColumns.findIndex((c) => c.key === 'وقت بدء العملية');
+                const asDateIdx = resolvedColumns.findIndex((c) => c.key === 'تاريخ الإسناد');
+                const asTimeIdx = resolvedColumns.findIndex((c) => c.key === 'وقت إسناد العملية');
+                if (opDateIdx !== -1 && opTimeIdx !== -1 && asDateIdx !== -1 && asTimeIdx !== -1) {
+                  const F = getExcelColumnLetter(opDateIdx + 1);
+                  const G = getExcelColumnLetter(opTimeIdx + 1);
+                  const I = getExcelColumnLetter(asDateIdx + 1);
+                  const J = getExcelColumnLetter(asTimeIdx + 1);
+                  return {
+                    formula: `IFERROR(ROUND(((DATE(VALUE(RIGHT(${I}${excelRowNum},4)),VALUE(MID(${I}${excelRowNum},4,2)),VALUE(LEFT(${I}${excelRowNum},2)))+TIMEVALUE(${J}${excelRowNum}))-(DATE(VALUE(RIGHT(${F}${excelRowNum},4)),VALUE(MID(${F}${excelRowNum},4,2)),VALUE(LEFT(${F}${excelRowNum},2)))+TIMEVALUE(${G}${excelRowNum})))*1440,0),0)`,
+                    result: rec.assignmentDelayMinutes,
+                  };
+                }
+                return rec.assignmentDelayMinutes;
+              }
+              case 'مشكلة الإسناد':
+                return rec.assignmentIssue || '';
+              case 'صورة قبل':
+              case 'صورة بعد':
+                return '';
+              default:
+                return rec.customValues?.[col.key] ?? '';
+            }
+          });
       const row = ws.addRow(rowValues);
 
       const hasImages = !isSummary && Boolean(rec.beforeImageDataUrl || rec.afterImageDataUrl);
       row.height = hasImages ? 68 : 24;
 
+      const woColIdx = resolvedColumns.findIndex((c) => c.key === 'أمر العمل \\ العملية');
       row.eachCell((cell, colNum) => {
         cell.font = {
           name: 'Cairo',
@@ -193,32 +232,35 @@ export async function exportReportsToExcelBlob(
         if (
           isSummary
             ? colNum === 4 || colNum === 5 || colNum === 8
-            : colNum === 5 || colNum === 6 || colNum === 9
+            : (woColIdx !== -1 && colNum === woColIdx + 1) || colNum === 5
         ) {
           cell.numFmt = '@';
         }
       });
 
-      if (!isSummary && rec.beforeImageDataUrl) {
+      const beforeColIdx = resolvedColumns.findIndex((c) => c.key === 'صورة قبل');
+      const afterColIdx = resolvedColumns.findIndex((c) => c.key === 'صورة بعد');
+
+      if (!isSummary && beforeColIdx !== -1 && rec.beforeImageDataUrl) {
         const imgId = workbook.addImage({
           base64: rec.beforeImageDataUrl,
           extension: getImageExtension(rec.beforeImageDataUrl),
         });
         ws.addImage(imgId, {
-          tl: { col: 13.05, row: excelRowNum - 1 + 0.06 },
-          br: { col: 13.95, row: excelRowNum - 1 + 0.94 },
+          tl: { col: beforeColIdx + 0.05, row: excelRowNum - 1 + 0.06 },
+          br: { col: beforeColIdx + 0.95, row: excelRowNum - 1 + 0.94 },
           editAs: 'twoCell',
         } as unknown as Parameters<typeof ws.addImage>[1]);
       }
 
-      if (!isSummary && rec.afterImageDataUrl) {
+      if (!isSummary && afterColIdx !== -1 && rec.afterImageDataUrl) {
         const imgId = workbook.addImage({
           base64: rec.afterImageDataUrl,
           extension: getImageExtension(rec.afterImageDataUrl),
         });
         ws.addImage(imgId, {
-          tl: { col: 14.05, row: excelRowNum - 1 + 0.06 },
-          br: { col: 14.95, row: excelRowNum - 1 + 0.94 },
+          tl: { col: afterColIdx + 0.05, row: excelRowNum - 1 + 0.06 },
+          br: { col: afterColIdx + 0.95, row: excelRowNum - 1 + 0.94 },
           editAs: 'twoCell',
         } as unknown as Parameters<typeof ws.addImage>[1]);
       }

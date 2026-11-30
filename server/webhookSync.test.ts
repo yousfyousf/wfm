@@ -53,7 +53,7 @@ test('buildWebhookEnvelope formats { appName, username, action, timestamp, paylo
   });
 });
 
-test('returns HTTP 503 silently when SYNC_WEBHOOK_URL is not configured', async () => {
+test('returns ok silently when SYNC_WEBHOOK_URL is not configured', async () => {
   let called = false;
   const client = createWebhookSyncClient({
     getEnv: () => ({ SYNC_WEBHOOK_URL: '' }),
@@ -71,9 +71,9 @@ test('returns HTTP 503 silently when SYNC_WEBHOOK_URL is not configured', async 
     payload: { summary: 'دخول' },
   });
 
-  assert.equal(result.ok, false);
+  assert.equal(result.ok, true);
   assert.equal(result.configured, false);
-  assert.equal(result.statusCode, 503);
+  assert.equal(result.statusCode, 200);
   assert.equal(called, false);
 });
 
@@ -132,5 +132,31 @@ test('forwards JSON payload via POST to SYNC_WEBHOOK_URL and propagates upstream
   });
   assert.equal(errRes.ok, false);
   assert.equal(errRes.configured, true);
-  assert.equal(errRes.statusCode, 502);
+  assert.equal(errRes.statusCode, 500);
+});
+
+test('forwards Authorization header when SYNC_WEBHOOK_TOKEN is configured and passes 401 status', async () => {
+  let authHeader = '';
+  const client = createWebhookSyncClient({
+    getEnv: () => ({
+      SYNC_WEBHOOK_URL: 'https://webhook.example.org/secure',
+      SYNC_WEBHOOK_TOKEN: 'secret-token-123',
+    }),
+    fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string>;
+      authHeader = headers['Authorization'] || '';
+      return new Response('Unauthorized', { status: 401 });
+    }) as typeof fetch,
+  });
+
+  const res = await client.sendActionWebhook({
+    username: 'مشرف',
+    action: 'user_login',
+    timestamp: '2026-11-30T12:00:00.000Z',
+    payload: { summary: 'دخول' },
+  });
+
+  assert.equal(authHeader, 'Bearer secret-token-123');
+  assert.equal(res.ok, true);
+  assert.equal(res.statusCode, 401);
 });

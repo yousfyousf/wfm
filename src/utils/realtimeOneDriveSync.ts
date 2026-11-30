@@ -151,6 +151,7 @@ export const SYNC_APP_NAME = 'BalaghatTracker';
 export interface WebhookSyncBody {
   appName: string;
   username: string;
+  phone?: string;
   action: RealtimeSyncActionType;
   timestamp: string;
   payload: {
@@ -173,6 +174,7 @@ export function buildWebhookSyncBody(event: RealtimeSyncEvent): WebhookSyncBody 
   return {
     appName: SYNC_APP_NAME,
     username: event.username,
+    ...(event.userPhone ? { phone: event.userPhone } : {}),
     action: event.actionType,
     timestamp: event.timestamp,
     payload: {

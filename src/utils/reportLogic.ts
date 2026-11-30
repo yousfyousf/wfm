@@ -61,6 +61,88 @@ export interface CustomColumn {
   name: string;
 }
 
+export const BASE_EXCEL_SPEC_COLUMNS = EXCEL_COLUMNS;
+
+export interface ColumnMeta {
+  key: string;
+  title: string;
+  isCustom: boolean;
+  customId?: string;
+}
+
+export function getColumnTitle(
+  colKey: string,
+  columnTitles: Record<string, string> = {},
+  customColumns: CustomColumn[] = []
+): string {
+  if (columnTitles && columnTitles[colKey]) {
+    return columnTitles[colKey];
+  }
+  const custom = customColumns.find((c) => c.id === colKey || c.name === colKey);
+  if (custom) return custom.name;
+  return colKey;
+}
+
+export function resolveAllColumns(
+  columnOrder: string[] = [],
+  columnTitles: Record<string, string> = {},
+  customColumns: CustomColumn[] = []
+): ColumnMeta[] {
+  const baseKeys: string[] = [...EXCEL_COLUMNS];
+  const result: ColumnMeta[] = [];
+  const handledKeys = new Set<string>();
+
+  for (const item of columnOrder) {
+    if (!item) continue;
+    if (baseKeys.includes(item)) {
+      if (!handledKeys.has(item)) {
+        handledKeys.add(item);
+        result.push({
+          key: item,
+          title: (columnTitles && columnTitles[item]) || item,
+          isCustom: false,
+        });
+      }
+    } else {
+      const custom = customColumns.find((c) => c.id === item || c.name === item);
+      if (custom && !handledKeys.has(custom.id)) {
+        handledKeys.add(custom.id);
+        result.push({
+          key: custom.id,
+          title: (columnTitles && columnTitles[custom.id]) || custom.name,
+          isCustom: true,
+          customId: custom.id,
+        });
+      }
+    }
+  }
+
+  for (const b of baseKeys) {
+    if (!handledKeys.has(b)) {
+      handledKeys.add(b);
+      result.push({
+        key: b,
+        title: (columnTitles && columnTitles[b]) || b,
+        isCustom: false,
+      });
+    }
+  }
+
+  for (const c of customColumns) {
+    if (!handledKeys.has(c.id)) {
+      handledKeys.add(c.id);
+      result.push({
+        key: c.id,
+        title: (columnTitles && columnTitles[c.id]) || c.name,
+        isCustom: true,
+        customId: c.id,
+      });
+    }
+  }
+
+  return result;
+}
+
 export interface ReportRecord {
   id: string;
   contractor: string;

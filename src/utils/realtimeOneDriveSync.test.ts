@@ -72,6 +72,7 @@ test('dispatches silent background POST to /api/sync-webhook with { appName, use
     const ev = createRealtimeSyncEvent({
       actionType: 'assignment_change',
       username: 'سارة',
+      userPhone: '0501234567',
       workOrder: '15027062015550',
       summary: 'تغيير الإسناد',
       now: new Date('2026-11-30T12:00:00.000Z'),
@@ -82,11 +83,13 @@ test('dispatches silent background POST to /api/sync-webhook with { appName, use
     const parsed = JSON.parse(capturedBody) as Record<string, unknown>;
     assert.equal(parsed.appName, 'BalaghatTracker');
     assert.equal(parsed.username, 'سارة');
+    assert.equal(parsed.phone, '0501234567');
     assert.equal(parsed.action, 'assignment_change');
     assert.equal(parsed.timestamp, '2026-11-30T12:00:00.000Z');
     assert.ok(parsed.payload && typeof parsed.payload === 'object');
     assert.equal((parsed.payload as Record<string, unknown>).direction, 'upload_only');
     assert.equal((parsed.payload as Record<string, unknown>).workOrder, '15027062015550');
+    assert.equal((parsed.payload as Record<string, unknown>).userPhone, '0501234567');
     assert.ok(!capturedBody.includes('webhookUrl'));
   } finally {
     globalThis.fetch = originalFetch;
