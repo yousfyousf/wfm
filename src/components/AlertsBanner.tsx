@@ -6,6 +6,7 @@ interface AlertsBannerProps {
   alerts: ReportAlert[];
   dismissedCount: number;
   selectedMonth: string;
+  showAllMonths?: boolean;
   maxDelayThreshold: number;
   approachingWindow: number;
   alertsEnabled: boolean;
@@ -17,12 +18,14 @@ interface AlertsBannerProps {
   onDismissAlert: (alertId: string) => void;
   onRestoreDismissed: () => void;
   onOpenSettings: () => void;
+  onClosePanel?: () => void;
 }
 
 export const AlertsBanner: React.FC<AlertsBannerProps> = ({
   alerts,
   dismissedCount,
   selectedMonth,
+  showAllMonths = false,
   maxDelayThreshold,
   approachingWindow,
   alertsEnabled,
@@ -34,25 +37,43 @@ export const AlertsBanner: React.FC<AlertsBannerProps> = ({
   onDismissAlert,
   onRestoreDismissed,
   onOpenSettings,
+  onClosePanel,
 }) => {
   if (!alertsEnabled) {
     return (
       <aside
-        aria-label="حالة التنبيهات"
+        aria-label="تنبيهات تاخر الاسناد"
         data-testid="alerts-panel"
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3 text-xs text-slate-600 dark:text-slate-400"
+        className="bg-white dark:bg-slate-900 rounded-xl p-4 space-y-3 text-xs text-slate-600 dark:text-slate-400"
       >
-        <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200">
-          <Bell className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
-          <span>التنبيهات متوقفة حالياً</span>
+        <div className="flex items-center justify-between gap-2 font-semibold text-slate-800 dark:text-slate-200">
+          <div className="flex items-center gap-2">
+            <Bell className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+            <span>تنبيهات تاخر الاسناد متوقفة حالياً</span>
+          </div>
+          {onClosePanel && (
+            <button
+              type="button"
+              aria-label="إغلاق لوحة التنبيهات"
+              onClick={onClosePanel}
+              className="p-1 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
         </div>
         <p className="leading-relaxed">
-          تم إيقاف تنبيهات الإسناد من الإعدادات. يمكنك إعادة تفعيلها لمتابعة شهر{' '}
-          <strong className="font-mono-num">{selectedMonth}</strong>.
+          تم إيقاف تنبيهات تأخر الإسناد من الإعدادات. يمكنك إعادة تفعيلها لمتابعة{' '}
+          <strong className="font-mono-num">
+            {showAllMonths ? 'جميع الأشهر' : `شهر ${selectedMonth}`}
+          </strong>.
         </p>
         <button
           type="button"
-          onClick={onOpenSettings}
+          onClick={() => {
+            onClosePanel?.();
+            onOpenSettings();
+          }}
           className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
         >
           <Settings className="w-3.5 h-3.5" aria-hidden="true" />
@@ -66,7 +87,7 @@ export const AlertsBanner: React.FC<AlertsBannerProps> = ({
     <aside
       aria-labelledby="alerts-panel-heading"
       data-testid="alerts-panel"
-      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3 transition-colors"
+      className="bg-white dark:bg-slate-900 rounded-xl p-4 space-y-3 transition-colors"
     >
       <div className="space-y-2 pb-3 border-b border-slate-100 dark:border-slate-800">
         <div className="flex items-center justify-between gap-2">
@@ -76,12 +97,24 @@ export const AlertsBanner: React.FC<AlertsBannerProps> = ({
               id="alerts-panel-heading"
               className="text-sm font-bold text-slate-900 dark:text-slate-100"
             >
-              تنبيهات البلاغ الجديد
+              تنبيهات تاخر الاسناد
             </h2>
           </div>
-          <span className="font-mono-num text-[11px] font-bold text-[#1E3A5F] dark:text-sky-400">
-            شهر {selectedMonth}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="font-mono-num text-[11px] font-bold text-[#1E3A5F] dark:text-sky-400">
+              {showAllMonths ? 'كل الأشهر' : `شهر ${selectedMonth}`}
+            </span>
+            {onClosePanel && (
+              <button
+                type="button"
+                aria-label="إغلاق لوحة التنبيهات"
+                onClick={onClosePanel}
+                className="p-1 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
@@ -102,7 +135,10 @@ export const AlertsBanner: React.FC<AlertsBannerProps> = ({
 
           <button
             type="button"
-            onClick={onOpenSettings}
+            onClick={() => {
+              onClosePanel?.();
+              onOpenSettings();
+            }}
             className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
           >
             <Settings className="w-3 h-3" aria-hidden="true" />
@@ -150,10 +186,10 @@ export const AlertsBanner: React.FC<AlertsBannerProps> = ({
           data-testid="alerts-empty-state"
           className="rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 px-3 py-3 text-xs text-slate-600 dark:text-slate-400 leading-relaxed"
         >
-          لا توجد تنبيهات نشطة حالياً — تظهر التنبيهات هنا فقط عند إضافة بلاغ جديد يتجاوز الحد ({maxDelayThreshold} دقيقة) ولا تظهر للبلاغات القديمة.
+          لا توجد تنبيهات تاخر الاسناد نشطة حالياً — تظهر التنبيهات هنا عند إضافة أو تعديل بلاغ يتجاوز الحد ({maxDelayThreshold} دقيقة).
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-2.5 max-h-[600px] overflow-y-auto pl-0.5">
+        <div className="grid grid-cols-1 gap-2.5 max-h-[380px] overflow-y-auto pl-0.5">
           {alerts.map((alert) => {
             const isExceeded = alert.severity === 'exceeded';
             return (
@@ -198,7 +234,10 @@ export const AlertsBanner: React.FC<AlertsBannerProps> = ({
                 <div className="flex justify-end">
                   <button
                     type="button"
-                    onClick={() => onFocusReport(alert.reportId)}
+                    onClick={() => {
+                      onClosePanel?.();
+                      onFocusReport(alert.reportId);
+                    }}
                     className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                       isExceeded
                         ? 'border-red-300 dark:border-red-800 bg-white dark:bg-slate-900 text-red-800 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950'

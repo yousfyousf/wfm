@@ -320,4 +320,45 @@ test('appStorage builds, upserts, and merges uploaded Excel workbooks without lo
   assert.equal(merged[1].name, 'صفحة قديمة');
 });
 
+test('imports numbered monthly sheets including headerless follow-up sheets cleanly', async () => {
+  const ExcelJS = (await import('exceljs')).default;
+  const { importExcelFileToSheets } = await import('./spreadsheetEngine');
+  const wb = new ExcelJS.Workbook();
+
+  const sheet1 = wb.addWorksheet('1');
+  sheet1.addRow([
+    'م',
+    'المقاول',
+    'نوع البلاغ',
+    'الموقع',
+    'أمر العمل \\ العملية',
+    'تاريخ العملية',
+    'وقت بدء العملية',
+    'تاريخ الإسناد',
+    'وقت إسناد العملية',
+  ]);
+  sheet1.addRow([1, 'الخريف', 'تسرب عداد', 'حائل', '15027062020001', '10-01-2026', '08:00', '10-01-2026', '08:10']);
+
+  // Sheet 2 without header row (headerless follow-up sheet)
+  const sheet2 = wb.addWorksheet('صفحة 2');
+  sheet2.addRow([1, 'الخريف', 'انقطاع مياه', 'الشملي', '15027062020002', '12-02-2026', '09:00', '12-02-2026', '09:12']);
+
+  // Sheet 3 with Arabic month label
+  const sheet3 = wb.addWorksheet('بلاغات شهر 3');
+  sheet3.addRow([1, 'الخريف', 'تسرب شبكة المياه', 'الشنان', '15027062020003', '15-03-2026', '10:00', '15-03-2026', '10:08']);
+
+  const buf = new Uint8Array(await wb.xlsx.writeBuffer());
+  const parsed = await parseExcelWorkbookBuffer(buf, []);
+  assert.equal(parsed.sheetCount, 3);
+  assert.equal(parsed.records.length, 3);
+  assert.equal(parsed.records[0].monthYear, '01-2026');
+  assert.equal(parsed.records[1].monthYear, '02-2026');
+  assert.equal(parsed.records[2].monthYear, '03-2026');
+
+  const editorSheets = await importExcelFileToSheets(buf.buffer);
+  assert.equal(editorSheets.length, 3);
+  assert.equal(editorSheets[1].headerRowIndex, -1);
+});
+
+
 

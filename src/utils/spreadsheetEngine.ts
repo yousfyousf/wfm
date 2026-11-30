@@ -1073,6 +1073,7 @@ export function extractReportsFromSheet(
   existingCustomColumns: CustomColumn[]
 ): SyncSheetResult {
   const headerRowIdx = sheet.headerRowIndex ?? 0;
+  const hasExplicitHeaderRow = headerRowIdx >= 0;
   const sheetMonthYear =
     sheet.linkedMonthYear || parseMonthYearFromSheetName(sheet.name);
   const stdColIndex = new Map<string, number>();
@@ -1081,8 +1082,12 @@ export function extractReportsFromSheet(
   const newCustomColumns: CustomColumn[] = [];
 
   for (let c = 0; c < sheet.colCount; c += 1) {
-    const headerText = evaluateCellDisplay(sheet, headerRowIdx, c).display.trim();
-    const linked = sheet.columns[c]?.linkedField || matchLinkedHeaderKey(headerText);
+    const headerText = hasExplicitHeaderRow
+      ? evaluateCellDisplay(sheet, headerRowIdx, c).display.trim()
+      : '';
+    const linked =
+      sheet.columns[c]?.linkedField ||
+      (headerText ? matchLinkedHeaderKey(headerText) : undefined);
 
     if (linked && !linked.startsWith('custom:')) {
       if (!stdColIndex.has(linked)) {
@@ -1127,8 +1132,9 @@ export function extractReportsFromSheet(
   };
 
   const seenWorkOrdersInSheet = new Set<string>();
+  const dataStartIdx = hasExplicitHeaderRow ? headerRowIdx + 1 : 0;
 
-  for (let r = headerRowIdx + 1; r < sheet.rowCount; r += 1) {
+  for (let r = dataStartIdx; r < sheet.rowCount; r += 1) {
     const contractor = getCellText(r, 'contractor');
     const reportType = getCellText(r, 'reportType');
     const location = getCellText(r, 'location');
@@ -1486,6 +1492,8 @@ export async function importExcelFileToSheets(
   );
 
   const sheets: SpreadsheetSheet[] = [];
+  let lastLinkedColumnsTemplate: Record<number, SpreadsheetColumnConfig> | null = null;
+
   workbook.worksheets.forEach((ws, wsIdx) => {
     const rowCount = Math.max(ws.rowCount + 8, 25);
     const colCount = Math.max(ws.columnCount + 2, 14);
@@ -1531,10 +1539,10 @@ export async function importExcelFileToSheets(
       return String(val);
     };
 
-    // Scan up to 12 rows to detect headerRowIndex (0-based)
+    // Scan up to 30 rows to detect headerRowIndex (0-based)
     let headerRowIndex = 0;
     let bestScore = 0;
-    const scanMax = Math.min(12, ws.rowCount);
+    const scanMax = Math.min(30, ws.rowCount);
     for (let r = 1; r <= scanMax; r += 1) {
       const row = ws.getRow(r);
       let score = 0;
@@ -1549,15 +1557,27 @@ export async function importExcelFileToSheets(
       }
     }
 
-    const isReportsSheet = bestScore >= 2;
+    const hasOwnHeaders = bestScore >= 2;
+    const inheritedColumns = !hasOwnHeaders && ws.rowCount > 0 ? lastLinkedColumnsTemplate : null;
+    const isReportsSheet = hasOwnHeaders || Boolean(inheritedColumns);
     const sheetMonthYear = parseMonthYearFromSheetName(ws.name) || undefined;
+
+    if (inheritedColumns) {
+      for (const [colIdxStr, colCfg] of Object.entries(inheritedColumns)) {
+        const idx = Number(colIdxStr);
+        columns[idx] = {
+          ...(columns[idx] || { width: colCfg.width, fieldType: colCfg.fieldType }),
+          linkedField: colCfg.linkedField,
+        };
+      }
+    }
 
     for (let r = 1; r <= ws.rowCount; r += 1) {
       const row = ws.getRow(r);
       row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
         const raw = extractRawCellText(cell.value);
 
-        if (r - 1 === headerRowIndex && isReportsSheet) {
+        if (r - 1 === headerRowIndex && hasOwnHeaders) {
           const linked = matchLinkedHeaderKey(raw);
           if (linked) {
             columns[colNumber - 1] = {
@@ -1570,7 +1590,7 @@ export async function importExcelFileToSheets(
         cells[cellKey(r - 1, colNumber - 1)] = {
           raw,
           style: {
-            bold: Boolean(cell.font?.bold || r - 1 === headerRowIndex),
+            bold: Boolean(cell.font?.bold || (hasOwnHeaders && r - 1 === headerRowIndex)),
             italic: Boolean(cell.font?.italic),
             align:
               cell.alignment?.horizontal === 'left' ||
@@ -1583,12 +1603,16 @@ export async function importExcelFileToSheets(
       });
     }
 
+    if (hasOwnHeaders) {
+      lastLinkedColumnsTemplate = JSON.parse(JSON.stringify(columns));
+    }
+
     sheets.push({
       id: `imp-sheet-${Date.now()}-${wsIdx}`,
       name: ws.name || `ورقة ${wsIdx + 1}`,
       mode: isReportsSheet ? 'reports_linked' : 'free',
       linkedMonthYear: sheetMonthYear,
-      headerRowIndex: isReportsSheet ? headerRowIndex : 0,
+      headerRowIndex: hasOwnHeaders ? headerRowIndex : inheritedColumns ? -1 : 0,
       rowCount,
       colCount,
       columns,

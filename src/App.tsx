@@ -1,18 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
-  RefreshCw,
   Settings,
-  CheckCircle2,
-  Loader2,
-  Download,
   Moon,
   Sun,
   History,
   X,
+  User,
+  Sparkles,
+  Bell,
 } from 'lucide-react';
 import {
   DEFAULT_LOCATIONS,
-  INITIAL_SEED_REPORTS,
   calculateAssignmentMinutes,
   createCustomColumn,
   renameCustomColumn,
@@ -40,7 +39,6 @@ import {
 import { ReportForm } from './components/ReportForm';
 import { ReportsTable } from './components/ReportsTable';
 import { OneDriveSettingsModal } from './components/OneDriveSettingsModal';
-import { PythonCodeStudio } from './components/PythonCodeStudio';
 import { ExcelSpecView } from './components/ExcelSpecView';
 import { ReportsAnalyticsSection } from './components/ReportsAnalyticsSection';
 import { AlertsBanner } from './components/AlertsBanner';
@@ -60,6 +58,7 @@ import {
   loadActivityLogs,
   saveActivityLogs,
   type ActivityLogEntry,
+  type FieldChange,
 } from './utils/activityLog';
 import {
   buildMonthlySheetsFromReports,
@@ -71,6 +70,9 @@ import {
   buildSavedWorkbookRecord,
   encodeArrayBufferToBase64,
   loadIdbValue,
+  mergePreservedActivityLogs,
+  mergePreservedCustomColumns,
+  mergePreservedReports,
   mergeUploadedSheetsIntoWorkspace,
   saveIdbValue,
   upsertSavedWorkbook,
@@ -110,14 +112,30 @@ import {
   type DailySummaryFocusMode,
   type ParsedOpenReportDeepLink,
 } from './utils/browserNotification';
-import { getAppDownloadLinks } from './utils/runtimeEnv';
-
-// Installed EXE/APK builds have no Express server: point the download buttons
-// to GitHub (opened in the system browser) instead of /api/... routes.
-const APP_DOWNLOAD_LINKS = getAppDownloadLinks();
-const DOWNLOAD_LINK_TARGET_PROPS = APP_DOWNLOAD_LINKS.external
-  ? { target: '_blank', rel: 'noopener noreferrer' }
-  : {};
+import { SplashScreen } from './components/SplashScreen';
+import { UserRegistrationModal } from './components/UserRegistrationModal';
+import { WelcomeSplashScreenModal } from './components/WelcomeSplashScreenModal';
+import { AppUpdateModal } from './components/AppUpdateModal';
+import {
+  CURRENT_APP_VERSION,
+  checkAppUpdates,
+  loadOperatorProfile,
+  saveOperatorProfile,
+  type AppUpdateCheckResult,
+  type OperatorProfile,
+} from './utils/operatorProfile';
+import {
+  createRealtimeSyncEvent,
+  dequeueSyncEvent,
+  dispatchRealtimeSyncEvent,
+  enqueueSyncEvent,
+  loadSyncQueue,
+  loadSyncQueueWithIdbFallback,
+  markSyncEventFailed,
+  saveSyncQueue,
+  type RealtimeSyncActionType,
+  type RealtimeSyncEvent,
+} from './utils/realtimeOneDriveSync';
 
 const STORAGE_REPORTS_KEY = 'balaghat_reports_v1';
 const STORAGE_SETTINGS_KEY = 'balaghat_onedrive_settings_v2';
@@ -131,9 +149,10 @@ const IDB_REPORTS_KEY = 'balaghat_idb_reports_v1';
 const IDB_SHEETS_KEY = 'balaghat_idb_sheets_v1';
 const IDB_ACTIVE_SHEET_KEY = 'balaghat_idb_active_sheet_v1';
 const IDB_SAVED_WORKBOOKS_KEY = 'balaghat_idb_saved_workbooks_v1';
+const IDB_ACTIVITY_LOGS_KEY = 'balaghat_idb_activity_logs_v1';
+const IDB_CUSTOM_COLS_KEY = 'balaghat_idb_custom_columns_v1';
 
-type ActiveTab = 'workspace' | 'sheet' | 'python' | 'excel';
-type SyncState = 'ready' | 'syncing';
+type ActiveTab = 'workspace' | 'sheet' | 'excel';
 
 function makeInitialDraft(): ReportDraft {
   const today = getTodayDDMMYYYY();
@@ -158,14 +177,7 @@ function makeInitialDraft(): ReportDraft {
 }
 
 const DEFAULT_ONEDRIVE_SETTINGS: OneDriveSettings = {
-  syncMode: 'local_folder',
-  autoSyncEnabled: true,
-  localOneDriveDir: 'C:\\Users\\User\\OneDrive\\متابعة البلاغات',
   excelFilename: 'متابعة البلاغات.xlsx',
-  graphClientId: '',
-  graphTenantId: 'common',
-  graphRemotePath: 'متابعة البلاغات/متابعة البلاغات.xlsx',
-  graphConnectedAccount: '',
   alertsEnabled: true,
   dailyReminderEnabled: true,
   maxDelayMinutesThreshold: 15,
@@ -173,7 +185,6 @@ const DEFAULT_ONEDRIVE_SETTINGS: OneDriveSettings = {
   autoBackupEnabled: true,
   autoBackupMode: 'local_folder',
   autoBackupLocalDir: 'backups/',
-  autoBackupCloudPath: 'متابعة البلاغات/Backups',
   lastAutoBackupDate: '',
   lastAutoBackupStatus: '',
   browserDailyNotificationEnabled: false,
@@ -202,7 +213,7 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
-    return INITIAL_SEED_REPORTS;
+    return [];
   });
 
   const [settings, setSettings] = useState<OneDriveSettings>(() => {
@@ -227,6 +238,13 @@ export default function App() {
     }
     return extractMonthYear(getTodayDDMMYYYY()) || '11-2026';
   });
+  const [showAllMonths, setShowAllMonths] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      const link = parseDailySummaryDeepLink(window.location.search);
+      if (link?.monthYear) return false;
+    }
+    return true;
+  });
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [quickFilterMode, setQuickFilterMode] = useState<DailySummaryFocusMode>(() => {
     if (typeof window !== 'undefined') {
@@ -237,8 +255,27 @@ export default function App() {
   });
   const [exportMode, setExportMode] = useState<ExportGroupingMode>('selected_month');
 
-  const [syncState, setSyncState] = useState<SyncState>('ready');
-  const [lastSyncedAt, setLastSyncedAt] = useState<string>('الآن');
+  const [operatorProfile, setOperatorProfile] = useState<OperatorProfile>(() =>
+    loadOperatorProfile()
+  );
+  const [userRegModalOpen, setUserRegModalOpen] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('autostart') === '1') return false;
+    }
+    const op = loadOperatorProfile();
+    return !op.hasCompletedOnboarding || !op.name.trim() || !op.phone.trim();
+  });
+  const [splashWelcomeGuideOpen, setSplashWelcomeGuideOpen] = useState<boolean>(false);
+  const [updateCheckResult, setUpdateCheckResult] = useState<AppUpdateCheckResult | null>(
+    null
+  );
+  const [updateChecking, setUpdateChecking] = useState<boolean>(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState<boolean>(false);
+
+  const [syncQueue, setSyncQueue] = useState<RealtimeSyncEvent[]>(() => loadSyncQueue());
+  const [notificationsOpen, setNotificationsOpen] = useState<boolean>(false);
+  const notificationsContainerRef = useRef<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState<boolean>(false);
   const [whatsAppModalOpen, setWhatsAppModalOpen] = useState<boolean>(false);
@@ -313,7 +350,10 @@ export default function App() {
   );
 
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>(() =>
-    loadActivityLogs(STORAGE_ACTIVITY_LOGS_KEY)
+    mergePreservedActivityLogs(
+      loadActivityLogs(STORAGE_ACTIVITY_LOGS_KEY),
+      loadActivityLogs('taqareer_activity_logs_v1')
+    )
   );
   const [activityLogOpen, setActivityLogOpen] = useState<boolean>(false);
   const [backupBusy, setBackupBusy] = useState<boolean>(false);
@@ -356,15 +396,38 @@ export default function App() {
     }
   };
 
+  const runVersionUpdateCheck = async (openModalIfUpdate: boolean) => {
+    setUpdateChecking(true);
+    try {
+      const result = await checkAppUpdates(CURRENT_APP_VERSION);
+      setUpdateCheckResult(result);
+      if (result.hasUpdate && openModalIfUpdate) {
+        setSettingsOpen(false);
+        setUpdateModalOpen(true);
+      }
+    } finally {
+      setUpdateChecking(false);
+    }
+  };
+
   useEffect(() => {
-    if (shouldRunDailyAutoBackup(settings.autoBackupEnabled, settings.lastAutoBackupDate)) {
-      void executeBackupWorkflow(settings, false);
+    if (operatorProfile.autoCheckUpdates !== false) {
+      void runVersionUpdateCheck(true);
     }
   }, []);
 
   useEffect(() => {
+    if (!storageHydrated || reports.length === 0) return;
+    if (shouldRunDailyAutoBackup(settings.autoBackupEnabled, settings.lastAutoBackupDate)) {
+      void executeBackupWorkflow(settings, false);
+    }
+  }, [storageHydrated]);
+
+  useEffect(() => {
+    if (!storageHydratedRef.current) return;
     saveActivityLogs(activityLogs, STORAGE_ACTIVITY_LOGS_KEY);
-  }, [activityLogs]);
+    void saveIdbValue(IDB_ACTIVITY_LOGS_KEY, activityLogs);
+  }, [activityLogs, storageHydrated]);
 
   const logActivity = (entry: ActivityLogEntry) => {
     setActivityLogs((prev) => [entry, ...prev].slice(0, 500));
@@ -408,12 +471,14 @@ export default function App() {
   });
 
   useEffect(() => {
+    if (!storageHydratedRef.current) return;
     try {
       localStorage.setItem(STORAGE_CUSTOM_COLS_KEY, JSON.stringify(customColumns));
     } catch {
       // ignore
     }
-  }, [customColumns]);
+    void saveIdbValue(IDB_CUSTOM_COLS_KEY, customColumns);
+  }, [customColumns, storageHydrated]);
 
   const [customColumnsModalOpen, setCustomColumnsModalOpen] = useState(false);
 
@@ -422,19 +487,70 @@ export default function App() {
     if (res.error) return res.error;
     if (res.column) {
       setCustomColumns([...customColumns, res.column]);
+      const storedProfile = loadOperatorProfile();
+      const opName = (storedProfile.name || operatorProfile.name || '').trim();
+      const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
+      const entry = createActivityEntry({
+        action: 'update',
+        operatorName: opName || undefined,
+        operatorPhone: opPhone || undefined,
+        summary: `إضافة عمود مخصص جديد (${res.column.name})`,
+      });
+      logActivity(entry);
+      enqueueAndSyncAction({
+        actionType: 'activity_log',
+        summary: entry.summary,
+        activityLog: entry,
+        metadata: { columnId: res.column.id, columnName: res.column.name },
+      });
     }
     return undefined;
   };
 
   const handleRenameCustomColumn = (columnId: string, rawName: string): string | undefined => {
+    const prevCol = customColumns.find((c) => c.id === columnId);
     const res = renameCustomColumn(columnId, rawName, customColumns);
     if (res.error) return res.error;
     setCustomColumns(res.columns);
+    const nextCol = res.columns.find((c) => c.id === columnId);
+    const storedProfile = loadOperatorProfile();
+    const opName = (storedProfile.name || operatorProfile.name || '').trim();
+    const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
+    const entry = createActivityEntry({
+      action: 'update',
+      operatorName: opName || undefined,
+      operatorPhone: opPhone || undefined,
+      summary: `تعديل اسم العمود المخصص (${prevCol?.name || columnId} -> ${nextCol?.name || rawName})`,
+    });
+    logActivity(entry);
+    enqueueAndSyncAction({
+      actionType: 'activity_log',
+      summary: entry.summary,
+      activityLog: entry,
+      metadata: { columnId, oldName: prevCol?.name, newName: nextCol?.name },
+    });
     return undefined;
   };
 
   const handleDeleteCustomColumn = (columnId: string) => {
+    const prevCol = customColumns.find((c) => c.id === columnId);
     setCustomColumns(removeCustomColumn(columnId, customColumns));
+    const storedProfile = loadOperatorProfile();
+    const opName = (storedProfile.name || operatorProfile.name || '').trim();
+    const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
+    const entry = createActivityEntry({
+      action: 'delete',
+      operatorName: opName || undefined,
+      operatorPhone: opPhone || undefined,
+      summary: `حذف العمود المخصص (${prevCol?.name || columnId})`,
+    });
+    logActivity(entry);
+    enqueueAndSyncAction({
+      actionType: 'activity_log',
+      summary: entry.summary,
+      activityLog: entry,
+      metadata: { columnId, columnName: prevCol?.name },
+    });
   };
 
   const [sheets, setSheets] = useState<SpreadsheetSheet[]>(() => {
@@ -458,25 +574,61 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
-        const [idbReports, idbSheets, idbActiveSheetId, idbSavedWorkbooks] =
-          await Promise.all([
-            loadIdbValue<ReportRecord[]>(IDB_REPORTS_KEY),
-            loadIdbValue<SpreadsheetSheet[]>(IDB_SHEETS_KEY),
-            loadIdbValue<string>(IDB_ACTIVE_SHEET_KEY),
-            loadIdbValue<SavedExcelWorkbook[]>(IDB_SAVED_WORKBOOKS_KEY),
-          ]);
+        const [
+          idbReports,
+          idbSheets,
+          idbActiveSheetId,
+          idbSavedWorkbooks,
+          idbActivityLogs,
+          idbCustomCols,
+          idbSyncQueue,
+        ] = await Promise.all([
+          loadIdbValue<ReportRecord[]>(IDB_REPORTS_KEY),
+          loadIdbValue<SpreadsheetSheet[]>(IDB_SHEETS_KEY),
+          loadIdbValue<string>(IDB_ACTIVE_SHEET_KEY),
+          loadIdbValue<SavedExcelWorkbook[]>(IDB_SAVED_WORKBOOKS_KEY),
+          loadIdbValue<ActivityLogEntry[]>(IDB_ACTIVITY_LOGS_KEY),
+          loadIdbValue<CustomColumn[]>(IDB_CUSTOM_COLS_KEY),
+          loadSyncQueueWithIdbFallback(),
+        ]);
         if (cancelled) return;
         if (Array.isArray(idbReports) && idbReports.length > 0) {
-          setReports(idbReports);
+          setReports((prev) => mergePreservedReports(prev, idbReports));
         }
         if (Array.isArray(idbSheets) && idbSheets.length > 0) {
-          setSheets(idbSheets);
+          setSheets((prev) => (prev.length > 0 ? prev : idbSheets));
         }
         if (typeof idbActiveSheetId === 'string' && idbActiveSheetId.trim()) {
           setActiveSheetId(idbActiveSheetId);
         }
-        if (Array.isArray(idbSavedWorkbooks)) {
-          setSavedWorkbooks(idbSavedWorkbooks);
+        if (Array.isArray(idbSavedWorkbooks) && idbSavedWorkbooks.length > 0) {
+          setSavedWorkbooks((prev) => {
+            if (prev.length === 0) return idbSavedWorkbooks;
+            let next = [...prev];
+            for (const wb of idbSavedWorkbooks) {
+              if (!next.some((item) => item.id === wb.id)) {
+                next = upsertSavedWorkbook(next, wb);
+              }
+            }
+            return next;
+          });
+        }
+        if (Array.isArray(idbActivityLogs) && idbActivityLogs.length > 0) {
+          setActivityLogs((prev) => mergePreservedActivityLogs(prev, idbActivityLogs));
+        }
+        if (Array.isArray(idbCustomCols) && idbCustomCols.length > 0) {
+          setCustomColumns((prev) => mergePreservedCustomColumns(prev, idbCustomCols));
+        }
+        if (Array.isArray(idbSyncQueue) && idbSyncQueue.length > 0) {
+          setSyncQueue((prev) => {
+            const byId = new Map(prev.map((item) => [item.id, item]));
+            for (const item of idbSyncQueue) {
+              if (!byId.has(item.id)) byId.set(item.id, item);
+            }
+            const merged = Array.from(byId.values());
+            syncQueueRef.current = merged;
+            return merged;
+          });
         }
       } finally {
         if (!cancelled) {
@@ -491,6 +643,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!storageHydratedRef.current) return;
     try {
       if (sheets.length > 0) {
         localStorage.setItem(STORAGE_SHEETS_KEY, JSON.stringify(sheets));
@@ -498,7 +651,7 @@ export default function App() {
     } catch {
       // ignore
     }
-    if (storageHydratedRef.current && sheets.length > 0) {
+    if (sheets.length > 0) {
       void saveIdbValue(IDB_SHEETS_KEY, sheets);
     }
   }, [sheets, storageHydrated]);
@@ -516,14 +669,13 @@ export default function App() {
   }, [savedWorkbooks, storageHydrated]);
 
   useEffect(() => {
+    if (!storageHydratedRef.current) return;
     try {
       localStorage.setItem(STORAGE_REPORTS_KEY, JSON.stringify(reports));
     } catch {
       // ignore quota error
     }
-    if (storageHydratedRef.current) {
-      void saveIdbValue(IDB_REPORTS_KEY, reports);
-    }
+    void saveIdbValue(IDB_REPORTS_KEY, reports);
   }, [reports, storageHydrated]);
 
   useEffect(() => {
@@ -574,6 +726,16 @@ export default function App() {
       if (r.monthYear) set.add(r.monthYear);
     }
     return sortMonthYearsDesc(Array.from(set));
+  }, [reports]);
+
+  const monthCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const r of reports) {
+      if (r.monthYear) {
+        counts[r.monthYear] = (counts[r.monthYear] ?? 0) + 1;
+      }
+    }
+    return counts;
   }, [reports]);
 
   const dailyNotifPayload = useMemo(
@@ -825,7 +987,9 @@ export default function App() {
         return (
           r.workOrder.toLowerCase().includes(q) ||
           r.location.toLowerCase().includes(q) ||
-          r.reportType.toLowerCase().includes(q)
+          r.contractor.toLowerCase().includes(q) ||
+          r.reportType.toLowerCase().includes(q) ||
+          r.operationDate.toLowerCase().includes(q)
         );
       });
     }
@@ -838,14 +1002,17 @@ export default function App() {
         return (
           r.workOrder.toLowerCase().includes(q) ||
           r.location.toLowerCase().includes(q) ||
-          r.reportType.toLowerCase().includes(q)
+          r.contractor.toLowerCase().includes(q) ||
+          r.reportType.toLowerCase().includes(q) ||
+          r.operationDate.toLowerCase().includes(q)
         );
       });
     }
-    return filterReports(reports, selectedMonth, searchQuery);
+    return filterReports(reports, showAllMonths ? 'ALL' : selectedMonth, searchQuery);
   }, [
     reports,
     selectedMonth,
+    showAllMonths,
     searchQuery,
     quickFilterMode,
     dailyNotifPayload.stats.todayDDMMYYYY,
@@ -880,10 +1047,9 @@ export default function App() {
         reports,
         settings,
         nowTick,
-        selectedMonth,
-        newlyAddedReportIdSet
+        showAllMonths ? '' : selectedMonth
       ),
-    [reports, settings, nowTick, selectedMonth, newlyAddedReportIdSet]
+    [reports, settings, nowTick, showAllMonths, selectedMonth]
   );
 
   const visibleAlerts = useMemo(
@@ -893,18 +1059,177 @@ export default function App() {
 
   const dismissedAlertsCount = allAlerts.length - visibleAlerts.length;
 
-  const triggerSyncPulse = () => {
-    setSyncState('syncing');
-    setTimeout(() => {
-      setSyncState('ready');
-      const now = new Date();
-      setLastSyncedAt(
-        `${String(now.getHours()).padStart(2, '0')}:${String(
-          now.getMinutes()
-        ).padStart(2, '0')}`
-      );
-    }, 450);
+  useEffect(() => {
+    if (!notificationsOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        notificationsContainerRef.current &&
+        !notificationsContainerRef.current.contains(event.target as Node)
+      ) {
+        setNotificationsOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setNotificationsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [notificationsOpen]);
+
+  const syncQueueRef = useRef<RealtimeSyncEvent[]>(syncQueue);
+  syncQueueRef.current = syncQueue;
+  const operatorProfileRef = useRef<OperatorProfile>(operatorProfile);
+  operatorProfileRef.current = operatorProfile;
+  const flushPromiseRef = useRef<Promise<void> | null>(null);
+  const initialLoginSyncedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    saveSyncQueue(syncQueue);
+  }, [syncQueue]);
+
+  const flushSyncQueue = async (overrideQueue?: RealtimeSyncEvent[]) => {
+    if (flushPromiseRef.current) {
+      return flushPromiseRef.current;
+    }
+
+    const initialQueue = overrideQueue || syncQueueRef.current;
+    if (!initialQueue || initialQueue.length === 0) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+    let shouldChainNextFlush = false;
+    const runner = (async () => {
+      let allSucceeded = true;
+
+      for (const event of initialQueue) {
+        const outcome = await dispatchRealtimeSyncEvent(event);
+        if (outcome.ok) {
+          const workingQueue = dequeueSyncEvent(syncQueueRef.current, event.id);
+          syncQueueRef.current = workingQueue;
+          setSyncQueue(workingQueue);
+          saveSyncQueue(workingQueue);
+        } else {
+          allSucceeded = false;
+          const workingQueue = markSyncEventFailed(
+            syncQueueRef.current,
+            event.id,
+            'retry_pending'
+          );
+          syncQueueRef.current = workingQueue;
+          setSyncQueue(workingQueue);
+          saveSyncQueue(workingQueue);
+          break;
+        }
+      }
+
+      if (allSucceeded && syncQueueRef.current.length > 0) {
+        shouldChainNextFlush = true;
+      }
+    })();
+
+    const wrappedPromise = runner.finally(() => {
+      if (flushPromiseRef.current === wrappedPromise) {
+        flushPromiseRef.current = null;
+      }
+      if (
+        shouldChainNextFlush &&
+        syncQueueRef.current.length > 0 &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false)
+      ) {
+        void flushSyncQueue();
+      }
+    });
+    flushPromiseRef.current = wrappedPromise;
+    return wrappedPromise;
   };
+
+  const enqueueAndSyncAction = (params: {
+    actionType: RealtimeSyncActionType;
+    summary: string;
+    reportId?: string;
+    workOrder?: string;
+    report?: ReportRecord;
+    changes?: FieldChange[];
+    activityLog?: ActivityLogEntry;
+    metadata?: Record<string, unknown>;
+    overrideUsername?: string;
+    overridePhone?: string;
+  }) => {
+    const storedProfile = loadOperatorProfile();
+    const opName = (
+      params.overrideUsername ||
+      storedProfile.name ||
+      operatorProfileRef.current.name ||
+      'مستخدم_عام'
+    ).trim();
+    const opPhone = (
+      params.overridePhone ||
+      storedProfile.phone ||
+      operatorProfileRef.current.phone ||
+      ''
+    ).trim();
+
+    const event = createRealtimeSyncEvent({
+      actionType: params.actionType,
+      username: opName,
+      userPhone: opPhone || undefined,
+      summary: params.summary,
+      reportId: params.reportId,
+      workOrder: params.workOrder,
+      report: params.report,
+      changes: params.changes,
+      activityLog: params.activityLog,
+      metadata: params.metadata,
+    });
+
+    const nextQueue = enqueueSyncEvent(syncQueueRef.current, event);
+    syncQueueRef.current = nextQueue;
+    setSyncQueue(nextQueue);
+    saveSyncQueue(nextQueue);
+    void flushSyncQueue(nextQueue);
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const handleOnline = () => {
+      void flushSyncQueue();
+    };
+    window.addEventListener('online', handleOnline);
+
+    if (syncQueueRef.current.length > 0) {
+      void flushSyncQueue(syncQueueRef.current);
+    }
+
+    const existingName = loadOperatorProfile().name.trim();
+    if (!initialLoginSyncedRef.current && existingName) {
+      initialLoginSyncedRef.current = true;
+      enqueueAndSyncAction({
+        actionType: 'user_login',
+        summary: `تسجيل دخول المستخدم (${existingName}) وبدء جلسة العمل`,
+        overrideUsername: existingName,
+      });
+    }
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (syncQueue.length === 0) return;
+    const retryTimer = window.setInterval(() => {
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        void flushSyncQueue();
+      }
+    }, 15000);
+    return () => window.clearInterval(retryTimer);
+  }, [syncQueue.length]);
 
   const handleDraftChange = (
     patch: Partial<ReportDraft>,
@@ -945,6 +1270,9 @@ export default function App() {
         resolvedDraft.assignmentTime
       ) ?? 0;
     const monthYear = extractMonthYear(resolvedDraft.operationDate);
+    const storedProfile = loadOperatorProfile();
+    const opName = (storedProfile.name || operatorProfile.name || '').trim();
+    const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
 
     if (editingId) {
       const oldRec = reports.find((rec) => rec.id === editingId);
@@ -956,21 +1284,49 @@ export default function App() {
         assignmentIssue: resolvedDraft.assignmentIssue.trim(),
         assignmentDelayMinutes: delayMins,
         monthYear,
+        operatorName: oldRec?.operatorName || opName || undefined,
+        operatorPhone: oldRec?.operatorPhone || opPhone || undefined,
+        updatedByName: opName || undefined,
+        updatedByPhone: opPhone || undefined,
       };
       if (oldRec) {
-        const changes = compareReportChanges(oldRec, updatedRec);
+        const changes = compareReportChanges(oldRec, updatedRec, customColumns);
         if (changes.length > 0) {
-          logActivity(
-            createActivityEntry({
-              action: 'update',
-              reportId: editingId,
-              workOrder: updatedRec.workOrder || oldRec.workOrder,
-              contractor: updatedRec.contractor,
-              location: updatedRec.location,
-              changes,
-              summary: `تعديل البلاغ أمر عمل (${updatedRec.workOrder || oldRec.workOrder}) - تعديل ${changes.length} حقل`,
-            })
+          const entry = createActivityEntry({
+            action: 'update',
+            reportId: editingId,
+            workOrder: updatedRec.workOrder || oldRec.workOrder,
+            contractor: updatedRec.contractor,
+            location: updatedRec.location,
+            reportType: updatedRec.reportType,
+            monthYear,
+            changes,
+            operatorName: opName || undefined,
+            operatorPhone: opPhone || undefined,
+            summary: `تعديل البلاغ أمر عمل (${updatedRec.workOrder || oldRec.workOrder}) - تعديل ${changes.length} حقل`,
+          });
+          logActivity(entry);
+          const hasAssignmentChange = changes.some((c) =>
+            ['assignmentDate', 'assignmentTime', 'assignmentIssue', 'assignmentDelayMinutes'].includes(
+              c.field
+            )
           );
+          const hasStatusImageChange = changes.some((c) =>
+            ['beforeImageDataUrl', 'afterImageDataUrl'].includes(c.field)
+          );
+          enqueueAndSyncAction({
+            actionType: hasAssignmentChange
+              ? 'assignment_change'
+              : hasStatusImageChange
+              ? 'status_change'
+              : 'report_update',
+            summary: entry.summary,
+            reportId: updatedRec.id,
+            workOrder: updatedRec.workOrder,
+            report: updatedRec,
+            changes,
+            activityLog: entry,
+          });
         }
       }
       setReports((prev) =>
@@ -1001,28 +1357,38 @@ export default function App() {
         customValues: resolvedDraft.customValues || {},
         monthYear,
         createdAt: new Date().toISOString(),
+        operatorName: opName || undefined,
+        operatorPhone: opPhone || undefined,
       };
       setReports((prev) => [...prev, newRecord]);
       setNewlyAddedReportIds([newRecord.id]);
       setDismissedAlertIds([]);
       void triggerOsPushForReports([newRecord]);
-      logActivity(
-        createActivityEntry({
-          action: 'create',
-          reportId: newRecord.id,
-          workOrder: newRecord.workOrder,
-          contractor: newRecord.contractor,
-          location: newRecord.location,
-          summary: `إضافة بلاغ جديد أمر عمل (${newRecord.workOrder}) بالموقع (${newRecord.location}) للمقاول (${newRecord.contractor})`,
-        })
-      );
+      const entry = createActivityEntry({
+        action: 'create',
+        reportId: newRecord.id,
+        workOrder: newRecord.workOrder,
+        contractor: newRecord.contractor,
+        location: newRecord.location,
+        reportType: newRecord.reportType,
+        monthYear,
+        operatorName: opName || undefined,
+        operatorPhone: opPhone || undefined,
+        summary: `إضافة بلاغ جديد أمر عمل (${newRecord.workOrder}) بالموقع (${newRecord.location}) للمقاول (${newRecord.contractor})`,
+      });
+      logActivity(entry);
+      enqueueAndSyncAction({
+        actionType: 'report_create',
+        summary: entry.summary,
+        reportId: newRecord.id,
+        workOrder: newRecord.workOrder,
+        report: newRecord,
+        activityLog: entry,
+      });
     }
 
     setSelectedMonth(monthYear);
     handleReset();
-    if (settings.autoSyncEnabled) {
-      triggerSyncPulse();
-    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -1081,24 +1447,36 @@ export default function App() {
   };
 
   const handleDeleteRecord = (rec: ReportRecord) => {
+    const storedProfile = loadOperatorProfile();
+    const opName = (storedProfile.name || operatorProfile.name || '').trim();
+    const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
+
     setReports((prev) => prev.filter((item) => item.id !== rec.id));
     setNewlyAddedReportIds((prev) => prev.filter((id) => id !== rec.id));
     if (editingId === rec.id) {
       handleReset();
     }
-    logActivity(
-      createActivityEntry({
-        action: 'delete',
-        reportId: rec.id,
-        workOrder: rec.workOrder,
-        contractor: rec.contractor,
-        location: rec.location,
-        summary: `حذف البلاغ أمر عمل (${rec.workOrder}) بالموقع (${rec.location})`,
-      })
-    );
-    if (settings.autoSyncEnabled) {
-      triggerSyncPulse();
-    }
+    const deleteEntry = createActivityEntry({
+      action: 'delete',
+      reportId: rec.id,
+      workOrder: rec.workOrder,
+      contractor: rec.contractor,
+      location: rec.location,
+      reportType: rec.reportType,
+      monthYear: rec.monthYear,
+      operatorName: opName || undefined,
+      operatorPhone: opPhone || undefined,
+      summary: `حذف البلاغ أمر عمل (${rec.workOrder}) بالموقع (${rec.location})`,
+    });
+    logActivity(deleteEntry);
+    enqueueAndSyncAction({
+      actionType: 'report_delete',
+      summary: deleteEntry.summary,
+      reportId: rec.id,
+      workOrder: rec.workOrder,
+      report: rec,
+      activityLog: deleteEntry,
+    });
   };
 
   const handleExportExcel = async () => {
@@ -1290,15 +1668,39 @@ export default function App() {
 
       if (result.reviewRows.length === 0) {
         if (importedSheets.length > 0) {
+          const storedProfile = loadOperatorProfile();
+          const opName = (storedProfile.name || operatorProfileRef.current.name || '').trim();
+          const opPhone = (storedProfile.phone || operatorProfileRef.current.phone || '').trim();
           const savedWb = buildSavedWorkbookRecord({
             fileName: file.name,
             sheets: importedSheets,
             rawBase64,
+            importedByUsername: opName || undefined,
           });
           setSavedWorkbooks((prev) => upsertSavedWorkbook(prev, savedWb));
           const merged = mergeUploadedSheetsIntoWorkspace(sheets, importedSheets);
           setSheets(merged);
           if (merged[0]?.id) setActiveSheetId(merged[0].id);
+          const workbookImportEntry = createActivityEntry({
+            action: 'import',
+            operatorName: opName || undefined,
+            operatorPhone: opPhone || undefined,
+            summary: `استيراد وحفظ جدول "${file.name}" (${importedSheets.length} صفحة) للمستخدم (${opName || 'مستخدم_عام'})`,
+          });
+          logActivity(workbookImportEntry);
+          enqueueAndSyncAction({
+            actionType: 'excel_import',
+            summary: workbookImportEntry.summary,
+            activityLog: workbookImportEntry,
+            overrideUsername: opName || undefined,
+            overridePhone: opPhone || undefined,
+            metadata: {
+              fileName: file.name,
+              sheetCount: importedSheets.length,
+              importedCount: 0,
+              importedBy: opName || undefined,
+            },
+          });
           setImportFeedback({
             type: 'success',
             message: `تم حفظ جدول الإكسيل "${file.name}" (${importedSheets.length} صفحة) داخل محرر الإكسيل والبرنامج بنجاح.`,
@@ -1325,24 +1727,40 @@ export default function App() {
         return;
       }
 
-      const nextReports = [...reports, ...result.records];
+      const storedProfile = loadOperatorProfile();
+      const opName = (storedProfile.name || operatorProfileRef.current.name || '').trim();
+      const opPhone = (storedProfile.phone || operatorProfileRef.current.phone || '').trim();
+      const stampedRecords = result.records.map((rec) => ({
+        ...rec,
+        operatorName: opName || rec.operatorName || undefined,
+        operatorPhone: opPhone || rec.operatorPhone || undefined,
+      }));
+
+      const nextReports = [...reports, ...stampedRecords];
       setReports(nextReports);
-      void triggerOsPushForReports(result.records);
-      const nextMonth = result.records.some((r) => r.monthYear === selectedMonth)
+      void triggerOsPushForReports(stampedRecords);
+      const nextMonth = stampedRecords.some((r) => r.monthYear === selectedMonth)
         ? selectedMonth
-        : result.records[0].monthYear;
+        : stampedRecords[0].monthYear;
       setSelectedMonth(nextMonth);
+      const importedMonthSet = new Set(
+        stampedRecords.map((r) => r.monthYear).filter(Boolean)
+      );
+      if (importedMonthSet.size > 1) {
+        setShowAllMonths(true);
+      }
 
       const savedWb = buildSavedWorkbookRecord({
         fileName: file.name,
         sheets: importedSheets,
         rawBase64,
+        importedByUsername: opName || undefined,
       });
       setSavedWorkbooks((prev) => upsertSavedWorkbook(prev, savedWb));
 
       const monthlyBuilt = buildMonthlySheetsFromReports(
         nextReports,
-        [],
+        customColumns,
         knownLocations,
         nextMonth,
         sheets
@@ -1357,9 +1775,6 @@ export default function App() {
       }
 
       setSearchQuery('');
-      if (settings.autoSyncEnabled) {
-        triggerSyncPulse();
-      }
 
       const monthNamesSummary = result.sheetSummaries
         .map((s) =>
@@ -1370,7 +1785,7 @@ export default function App() {
         .join(' · ');
 
       const parts = [
-        `تم استيراد ${result.records.length} بلاغ من "${file.name}" عبر ${
+        `تم استيراد ${stampedRecords.length} بلاغ من "${file.name}" عبر ${
           result.sheetSummaries.length || 1
         } صفحة وحفظ جدول الإكسيل داخل البرنامج`,
       ];
@@ -1385,12 +1800,25 @@ export default function App() {
         type: 'success',
         message: parts.join(' '),
       });
-      logActivity(
-        createActivityEntry({
-          action: 'import',
-          summary: `استيراد وحفظ جدول "${file.name}" (${result.records.length} بلاغ عبر ${result.sheetSummaries.length || 1} صفحة)`,
-        })
-      );
+      const importEntry = createActivityEntry({
+        action: 'import',
+        operatorName: opName || undefined,
+        operatorPhone: opPhone || undefined,
+        summary: `استيراد وحفظ جدول "${file.name}" (${stampedRecords.length} بلاغ عبر ${result.sheetSummaries.length || 1} صفحة)`,
+      });
+      logActivity(importEntry);
+      enqueueAndSyncAction({
+        actionType: 'excel_import',
+        summary: importEntry.summary,
+        activityLog: importEntry,
+        overrideUsername: opName || undefined,
+        overridePhone: opPhone || undefined,
+        metadata: {
+          fileName: file.name,
+          importedCount: stampedRecords.length,
+          importedBy: opName || undefined,
+        },
+      });
     } catch {
       setImportFeedback({
         type: 'error',
@@ -1402,12 +1830,25 @@ export default function App() {
   const handleConfirmImportReview = (payload: ExcelImportResolutionPayload) => {
     if (!pendingImportReview) return;
 
+    const storedProfile = loadOperatorProfile();
+    const opName = (storedProfile.name || operatorProfileRef.current.name || '').trim();
+    const opPhone = (storedProfile.phone || operatorProfileRef.current.phone || '').trim();
+
     const updateMap = new Map(
       payload.recordsToUpdate.map((u) => [u.targetId, u.record])
     );
     const updated = reports.map((rec) => {
       const replacement = updateMap.get(rec.id);
-      return replacement ? { ...replacement, id: rec.id } : rec;
+      return replacement
+        ? {
+            ...replacement,
+            id: rec.id,
+            operatorName: rec.operatorName || opName || undefined,
+            operatorPhone: rec.operatorPhone || opPhone || undefined,
+            updatedByName: opName || undefined,
+            updatedByPhone: opPhone || undefined,
+          }
+        : rec;
     });
     // Guarantee uniqueness: never append any record whose CCB already exists
     const existingWoSet = new Set(updated.map((r) => r.workOrder.trim()));
@@ -1416,7 +1857,11 @@ export default function App() {
       const wo = rec.workOrder.trim();
       if (!wo || existingWoSet.has(wo)) continue;
       existingWoSet.add(wo);
-      dedupedToAdd.push(rec);
+      dedupedToAdd.push({
+        ...rec,
+        operatorName: opName || rec.operatorName || undefined,
+        operatorPhone: opPhone || rec.operatorPhone || undefined,
+      });
     }
     const nextReports = [...updated, ...dedupedToAdd];
     setReports(nextReports);
@@ -1436,17 +1881,26 @@ export default function App() {
         ? firstImported.monthYear
         : selectedMonth;
     setSelectedMonth(nextMonth);
+    const importedMonthSet = new Set(
+      [...dedupedToAdd, ...payload.recordsToUpdate.map((u) => u.record)]
+        .map((r) => r.monthYear)
+        .filter(Boolean)
+    );
+    if (importedMonthSet.size > 1) {
+      setShowAllMonths(true);
+    }
 
     const savedWb = buildSavedWorkbookRecord({
       fileName: pendingImportReview.fileName,
       sheets: pendingImportReview.importedSheets,
       rawBase64: pendingImportReview.rawBase64,
+      importedByUsername: opName || undefined,
     });
     setSavedWorkbooks((prev) => upsertSavedWorkbook(prev, savedWb));
 
     const monthlyBuilt = buildMonthlySheetsFromReports(
       nextReports,
-      [],
+      customColumns,
       knownLocations,
       nextMonth,
       sheets
@@ -1458,13 +1912,6 @@ export default function App() {
     setSheets(mergedSheets);
     if (pendingImportReview.importedSheets.length > 0 && mergedSheets[0]?.id) {
       setActiveSheetId(mergedSheets[0].id);
-    }
-
-    if (
-      (dedupedToAdd.length > 0 || payload.recordsToUpdate.length > 0) &&
-      settings.autoSyncEnabled
-    ) {
-      triggerSyncPulse();
     }
 
     setSearchQuery('');
@@ -1493,18 +1940,33 @@ export default function App() {
     if (payload.skippedCount > 0) {
       summaryParts.push(`تجاهل ${payload.skippedCount}`);
     }
-    logActivity(
-      createActivityEntry({
-        action: 'import',
-        summary: `اعتماد استيراد وحفظ جدول "${pendingImportReview.fileName}": ${summaryParts.join('، ') || 'اكتملت المراجعة'}`,
-      })
-    );
+    const reviewImportEntry = createActivityEntry({
+      action: 'import',
+      operatorName: opName || undefined,
+      operatorPhone: opPhone || undefined,
+      summary: `اعتماد استيراد وحفظ جدول "${pendingImportReview.fileName}": ${summaryParts.join('، ') || 'اكتملت المراجعة'}`,
+    });
+    logActivity(reviewImportEntry);
+    enqueueAndSyncAction({
+      actionType: 'excel_import',
+      summary: reviewImportEntry.summary,
+      activityLog: reviewImportEntry,
+      overrideUsername: opName || undefined,
+      overridePhone: opPhone || undefined,
+      metadata: {
+        fileName: pendingImportReview.fileName,
+        addedCount: dedupedToAdd.length,
+        updatedCount: payload.recordsToUpdate.length,
+        importedBy: opName || undefined,
+      },
+    });
 
     setPendingImportReview(null);
   };
 
   return (
-    <>
+    <MotionConfig reducedMotion="user">
+      <SplashScreen visible={!storageHydrated} />
       <div className="no-print min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors">
         {/* Top Bar Contract: 3 zones separated by gap-8 */}
         <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-30 transition-colors">
@@ -1549,17 +2011,6 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('python')}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-                activeTab === 'python'
-                  ? 'border-[#1E3A5F] dark:border-sky-400 text-slate-900 dark:text-white font-semibold'
-                  : 'border-transparent hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              كود بايثون (PyQt6)
-            </button>
-            <button
-              type="button"
               onClick={() => setActiveTab('excel')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
                 activeTab === 'excel'
@@ -1571,396 +2022,535 @@ export default function App() {
             </button>
           </nav>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <a
-              href={APP_DOWNLOAD_LINKS.exe}
-              {...DOWNLOAD_LINK_TARGET_PROPS}
-              data-testid="download-exe-btn"
-              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-[#1E3A5F] px-3 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] transition-colors"
-            >
-              <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              تحميل EXE
-            </a>
-            <a
-              href={APP_DOWNLOAD_LINKS.apk}
-              {...DOWNLOAD_LINK_TARGET_PROPS}
-              data-testid="download-apk-btn"
-              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors"
-            >
-              <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              تحميل APK
-            </a>
-            <a
-              href={APP_DOWNLOAD_LINKS.pythonZip}
-              {...(APP_DOWNLOAD_LINKS.external
-                ? DOWNLOAD_LINK_TARGET_PROPS
-                : { download: 'balaghat_tracker_pyqt6.zip' })}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-            >
-              <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              مشروع ZIP
-            </a>
+          <div className="flex items-center gap-3 shrink-0">
+            <div className="relative" ref={notificationsContainerRef}>
+              <motion.button
+                whileTap={{ scale: 0.94 }}
+                type="button"
+                data-testid="header-notifications-bell"
+                aria-label="تنبيهات تاخر الاسناد"
+                aria-expanded={notificationsOpen}
+                aria-haspopup="dialog"
+                onClick={() => setNotificationsOpen((prev) => !prev)}
+                className={`relative inline-flex items-center justify-center w-10 h-10 rounded-xl border transition-colors ${
+                  notificationsOpen
+                    ? 'border-[#1E3A5F] dark:border-sky-400 bg-sky-50 dark:bg-sky-950/60 text-[#1E3A5F] dark:text-sky-300'
+                    : visibleAlerts.length > 0
+                    ? 'border-red-200 dark:border-red-900/70 bg-red-50/70 dark:bg-red-950/30 text-red-700 dark:text-red-300 hover:bg-red-100/80 dark:hover:bg-red-950/50'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+                title="تنبيهات تاخر الاسناد"
+              >
+                <Bell className="w-4.5 h-4.5" aria-hidden="true" />
+                {visibleAlerts.length > 0 && (
+                  <motion.span
+                    key={visibleAlerts.length}
+                    initial={{ scale: 0.7 }}
+                    animate={{ scale: 1 }}
+                    data-testid="header-notifications-badge"
+                    className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 inline-flex items-center justify-center rounded-full bg-red-600 text-white text-[10px] font-bold font-mono-num shadow-xs ring-2 ring-white dark:ring-slate-900"
+                  >
+                    {visibleAlerts.length}
+                  </motion.span>
+                )}
+              </motion.button>
+
+              <AnimatePresence>
+                {notificationsOpen && (
+                  <motion.div
+                    key="notifications-popover"
+                    initial={{ opacity: 0, y: 8, scale: 0.97 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 6, scale: 0.97 }}
+                    transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                    data-testid="notifications-dropdown-panel"
+                    className="absolute left-0 mt-2.5 w-[min(92vw,390px)] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl z-50 overflow-hidden"
+                  >
+                    <AlertsBanner
+                      alerts={visibleAlerts}
+                      dismissedCount={dismissedAlertsCount}
+                      selectedMonth={selectedMonth}
+                      showAllMonths={showAllMonths}
+                      maxDelayThreshold={settings.maxDelayMinutesThreshold}
+                      approachingWindow={settings.approachingMinutesWindow}
+                      alertsEnabled={settings.alertsEnabled}
+                      osPushEnabled={settings.osPushNotificationsEnabled ?? true}
+                      osPushPermission={osPushPermission}
+                      pendingPushCount={pendingOsPushReports.length}
+                      onEnableOsPush={() => void handleEnableOsPushAndFlush()}
+                      onFocusReport={(reportId) => {
+                        setNotificationsOpen(false);
+                        openReportDirectly(reportId);
+                      }}
+                      onDismissAlert={(alertId) =>
+                        setDismissedAlertIds((prev) => [...prev, alertId])
+                      }
+                      onRestoreDismissed={() => setDismissedAlertIds([])}
+                      onOpenSettings={() => setSettingsOpen(true)}
+                      onClosePanel={() => setNotificationsOpen(false)}
+                    />
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
           </div>
         </div>
       </header>
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 py-6 space-y-5">
-        {activeTab === 'workspace' && (
-          <>
-            {/* Workspace OneDrive & Theme Toolbar */}
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 transition-colors">
-              <div className="flex flex-wrap items-center gap-3 text-xs">
-                <span
-                  data-testid="sync-status-indicator"
-                  className={`inline-flex items-center gap-1.5 font-semibold ${
-                    syncState === 'syncing'
-                      ? 'text-amber-700 dark:text-amber-400'
-                      : 'text-emerald-700 dark:text-emerald-400'
-                  }`}
-                >
-                  {syncState === 'syncing' ? (
-                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-                  )}
-                  {syncState === 'syncing' ? 'جاري الرفع...' : 'متصل ومحدّث'}
-                </span>
-                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
-                  ·
-                </span>
-                <span className="text-slate-600 dark:text-slate-300">
-                  الوضع:{' '}
-                  <strong className="text-slate-800 dark:text-slate-100">
-                    {settings.syncMode === 'graph_api'
-                      ? 'Microsoft Graph API'
-                      : 'مجلد OneDrive المحلي'}
-                  </strong>
-                </span>
-                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
-                  ·
-                </span>
-                <span className="text-slate-500 dark:text-slate-400">
-                  آخر تحديث: <span className="font-mono-num">{lastSyncedAt}</span>
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  data-testid="theme-toggle-btn"
-                  onClick={() => setIsDarkMode((prev) => !prev)}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-                >
-                  {isDarkMode ? (
-                    <>
-                      <Sun className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
-                      الوضع النهاري
-                    </>
-                  ) : (
-                    <>
-                      <Moon className="w-3.5 h-3.5 text-[#1E3A5F]" aria-hidden="true" />
-                      الوضع الليلي
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  data-testid="activity-log-btn"
-                  onClick={() => setActivityLogOpen(true)}
-                  className="relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-                  title="سجل النشاطات والتعديلات السابقة للمساعدة في تتبع الأخطاء"
-                >
-                  <History className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                  <span>سجل النشاطات</span>
-                  {activityLogs.length > 0 && (
-                    <span
-                      data-testid="activity-log-count-badge"
-                      className="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold font-mono-num rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700"
-                    >
-                      {activityLogs.length}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={triggerSyncPulse}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                  مزامنة فورية
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSettingsOpen(true)}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-                >
-                  <Settings className="w-3.5 h-3.5" aria-hidden="true" />
-                  إعدادات OneDrive والتنبيهات
-                </button>
-              </div>
-            </div>
-
-            {importFeedback && (
-              <div
-                role="status"
-                data-testid="excel-import-feedback"
-                className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-semibold ${
-                  importFeedback.type === 'success'
-                    ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200'
-                    : 'border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/50 text-red-800 dark:text-red-200'
-                }`}
-              >
-                <span>{importFeedback.message}</span>
-                <button
-                  type="button"
-                  aria-label="إغلاق إشعار الاستيراد"
-                  onClick={() => setImportFeedback(null)}
-                  className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-
-            {openedReportNotice && (
-              <div
-                role="status"
-                data-testid="opened-report-direct-banner"
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-xs font-semibold text-amber-950 dark:text-amber-200"
-              >
-                <span>
-                  تم فتح البلاغ مباشرة من التنبيه: أمر عمل{' '}
-                  <strong dir="ltr" className="font-mono-num">
-                    {openedReportNotice.workOrder}
-                  </strong>{' '}
-                  ({openedReportNotice.location}) — مدة التسجيل للإسناد:{' '}
-                  <strong className="font-mono-num">
-                    {openedReportNotice.delayMinutes} دقيقة
-                  </strong>{' '}
-                  {openedReportNotice.delayMinutes > openedReportNotice.threshold
-                    ? `(متجاوز سقف ${openedReportNotice.threshold} د)`
-                    : ''}
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
+        <AnimatePresence mode="wait">
+          {activeTab === 'workspace' && (
+            <motion.div
+              key="tab-workspace"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              className="space-y-5"
+            >
+              {/* Workspace Operator & Theme Toolbar */}
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 transition-colors">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <motion.button
+                    whileTap={{ scale: 0.97 }}
                     type="button"
-                    data-testid="scroll-to-opened-row-btn"
-                    onClick={() => {
-                      document
-                        .getElementById(`report-row-${openedReportNotice.reportId}`)
-                        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                    }}
-                    className="rounded-md border border-amber-400 dark:border-amber-600 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50"
+                    data-testid="toolbar-operator-btn"
+                    onClick={() => setUserRegModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/50 px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors"
+                    title="تعديل بيانات المسؤول المسجلة في سجل النشاطات"
                   >
-                    عرض الصف في الجدول
-                  </button>
-                  <button
+                    <User className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{operatorProfile.name || 'تسجيل المسؤول'}</span>
+                  </motion.button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <motion.button
+                    whileTap={{ scale: 0.97 }}
                     type="button"
-                    aria-label="إغلاق شريط البلاغ المفتوح"
-                    onClick={() => setOpenedReportNotice(null)}
-                    className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10"
+                    data-testid="theme-toggle-btn"
+                    onClick={() => setIsDarkMode((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
                   >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+                    {isDarkMode ? (
+                      <>
+                        <Sun className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                        الوضع النهاري
+                      </>
+                    ) : (
+                      <>
+                        <Moon className="w-3.5 h-3.5 text-[#1E3A5F]" aria-hidden="true" />
+                        الوضع الليلي
+                      </>
+                    )}
+                  </motion.button>
+                  <motion.button
+                    whileTap={{ scale: 0.97 }}
+                    type="button"
+                    data-testid="activity-log-btn"
+                    onClick={() => setActivityLogOpen(true)}
+                    className="relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                    title="سجل النشاطات والتعديلات السابقة للمساعدة في تتبع الأخطاء"
+                  >
+                    <History className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                    <span>سجل النشاطات</span>
+                    {activityLogs.length > 0 && (
+                      <span
+                        data-testid="activity-log-count-badge"
+                        className="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold font-mono-num rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700"
+                      >
+                        {activityLogs.length}
+                      </span>
+                    )}
+                  </motion.button>
+                  <motion.button
+                    whileTap={{ scale: 0.97 }}
+                    type="button"
+                    data-testid="open-settings-btn"
+                    onClick={() => setSettingsOpen(true)}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                  >
+                    <Settings className="w-3.5 h-3.5" aria-hidden="true" />
+                    إعدادات التنبيهات والنسخ
+                  </motion.button>
                 </div>
               </div>
-            )}
 
-            <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-              <div className="xl:col-span-9 min-w-0 space-y-5">
-                <ReportForm
-                  draft={draft}
-                  editingId={editingId}
-                  knownLocations={knownLocations}
-                  alertSettings={settings}
-                  validationErrors={validationErrors}
-                  onChange={handleDraftChange}
-                  onSubmit={handleSubmit}
-                  onReset={handleReset}
-                />
+              <AnimatePresence>
+                {updateCheckResult?.hasUpdate && !updateModalOpen && (
+                  <motion.div
+                    key="update-banner"
+                    initial={{ opacity: 0, y: -8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.2 }}
+                    role="status"
+                    data-testid="app-update-banner"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/90 dark:bg-emerald-950/50 px-4 py-3 text-xs font-semibold text-emerald-950 dark:text-emerald-100"
+                  >
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                      <span>
+                        يتوفر تحديث جديد للبرنامج (
+                        <span className="font-mono-num">v{updateCheckResult.latestVersion}</span>
+                        ): {updateCheckResult.releaseTitle}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="open-update-modal-banner-btn"
+                      onClick={() => setUpdateModalOpen(true)}
+                      className="rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-800 transition-colors"
+                    >
+                      عرض تفاصيل التحديث والتحميل
+                    </button>
+                  </motion.div>
+                )}
 
-                <ReportsTable
-                  reports={filteredReports}
-                  alertSettings={settings}
-                  months={availableMonths}
-                  selectedMonth={selectedMonth}
-                  searchQuery={searchQuery}
-                  exportMode={exportMode}
-                  onMonthChange={(m) => {
+                {importFeedback && (
+                  <motion.div
+                    key="import-feedback-banner"
+                    initial={{ opacity: 0, y: -8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.2 }}
+                    role="status"
+                    data-testid="excel-import-feedback"
+                    className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-semibold ${
+                      importFeedback.type === 'success'
+                        ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200'
+                        : 'border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/50 text-red-800 dark:text-red-200'
+                    }`}
+                  >
+                    <span>{importFeedback.message}</span>
+                    <button
+                      type="button"
+                      aria-label="إغلاق إشعار الاستيراد"
+                      onClick={() => setImportFeedback(null)}
+                      className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </motion.div>
+                )}
+
+                {openedReportNotice && (
+                  <motion.div
+                    key="opened-report-banner"
+                    initial={{ opacity: 0, y: -8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.2 }}
+                    role="status"
+                    data-testid="opened-report-direct-banner"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-xs font-semibold text-amber-950 dark:text-amber-200"
+                  >
+                    <span>
+                      تم فتح البلاغ مباشرة من التنبيه: أمر عمل{' '}
+                      <strong dir="ltr" className="font-mono-num">
+                        {openedReportNotice.workOrder}
+                      </strong>{' '}
+                      ({openedReportNotice.location}) — مدة التسجيل للإسناد:{' '}
+                      <strong className="font-mono-num">
+                        {openedReportNotice.delayMinutes} دقيقة
+                      </strong>{' '}
+                      {openedReportNotice.delayMinutes > openedReportNotice.threshold
+                        ? `(متجاوز سقف ${openedReportNotice.threshold} د)`
+                        : ''}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="scroll-to-opened-row-btn"
+                        onClick={() => {
+                          document
+                            .getElementById(`report-row-${openedReportNotice.reportId}`)
+                            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }}
+                        className="rounded-md border border-amber-400 dark:border-amber-600 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50"
+                      >
+                        عرض الصف في الجدول
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="إغلاق شريط البلاغ المفتوح"
+                        onClick={() => setOpenedReportNotice(null)}
+                        className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+            <div className="min-w-0 space-y-5">
+              <ReportForm
+                draft={draft}
+                editingId={editingId}
+                knownLocations={knownLocations}
+                alertSettings={settings}
+                validationErrors={validationErrors}
+                onChange={handleDraftChange}
+                onSubmit={handleSubmit}
+                onReset={handleReset}
+              />
+
+              <ReportsTable
+                reports={filteredReports}
+                alertSettings={settings}
+                months={availableMonths}
+                selectedMonth={selectedMonth}
+                showAllMonths={showAllMonths}
+                totalAllMonthsCount={reports.length}
+                monthCounts={monthCounts}
+                searchQuery={searchQuery}
+                exportMode={exportMode}
+                onMonthChange={(m) => {
+                  if (m === 'ALL') {
+                    setShowAllMonths(true);
+                  } else {
+                    setShowAllMonths(false);
                     setSelectedMonth(m);
-                    setQuickFilterMode('all');
-                  }}
-                  onSearchChange={setSearchQuery}
-                  onExportModeChange={setExportMode}
-                  onEdit={handleEditRecord}
-                  onDelete={handleDeleteRecord}
-                  onExportExcel={handleExportExcel}
-                  onExportSummaryMonth={handleExportSummaryMonth}
-                  onImportExcel={handleImportExcel}
-                  onOpenPdfPreview={() => setPdfPreviewOpen(true)}
-                  onOpenWhatsAppShare={() => openShareModal('whatsapp', null)}
-                  onShareMonthExcel={() => openShareModal('excel_share', null)}
-                  savedWorkbooksCount={savedWorkbooks.length}
-                  onOpenSavedWorkbooks={() => setActiveTab('sheet')}
-                  quickFilterMode={quickFilterMode}
-                  onQuickFilterChange={setQuickFilterMode}
-                  todayReportsCount={dailyNotifPayload.stats.todayCount}
-                  delayedReportsCount={dailyNotifPayload.stats.totalDelayedCount}
-                  highlightedReportId={highlightedReportId}
-                  onOpenCustomColumns={() => setCustomColumnsModalOpen(true)}
-                />
-
-                <ReportsAnalyticsSection
-                  reports={reports}
-                  selectedMonth={selectedMonth}
-                  maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
-                  isDarkMode={isDarkMode}
-                />
-              </div>
-
-              <div className="xl:col-span-3 xl:sticky xl:top-20">
-                <AlertsBanner
-                  alerts={visibleAlerts}
-                  dismissedCount={dismissedAlertsCount}
-                  selectedMonth={selectedMonth}
-                  maxDelayThreshold={settings.maxDelayMinutesThreshold}
-                  approachingWindow={settings.approachingMinutesWindow}
-                  alertsEnabled={settings.alertsEnabled}
-                  osPushEnabled={settings.osPushNotificationsEnabled ?? true}
-                  osPushPermission={osPushPermission}
-                  pendingPushCount={pendingOsPushReports.length}
-                  onEnableOsPush={() => void handleEnableOsPushAndFlush()}
-                  onFocusReport={(reportId) => {
-                    openReportDirectly(reportId);
-                  }}
-                  onDismissAlert={(alertId) =>
-                    setDismissedAlertIds((prev) => [...prev, alertId])
                   }
-                  onRestoreDismissed={() => setDismissedAlertIds([])}
-                  onOpenSettings={() => setSettingsOpen(true)}
-                />
-              </div>
+                  setQuickFilterMode('all');
+                }}
+                onSearchChange={setSearchQuery}
+                onExportModeChange={setExportMode}
+                onEdit={handleEditRecord}
+                onDelete={handleDeleteRecord}
+                onExportExcel={handleExportExcel}
+                onExportSummaryMonth={handleExportSummaryMonth}
+                onImportExcel={handleImportExcel}
+                onOpenPdfPreview={() => setPdfPreviewOpen(true)}
+                onOpenWhatsAppShare={() => openShareModal('whatsapp', null)}
+                onShareMonthExcel={() => openShareModal('excel_share', null)}
+                savedWorkbooksCount={savedWorkbooks.length}
+                onOpenSavedWorkbooks={() => setActiveTab('sheet')}
+                quickFilterMode={quickFilterMode}
+                onQuickFilterChange={setQuickFilterMode}
+                todayReportsCount={dailyNotifPayload.stats.todayCount}
+                delayedReportsCount={dailyNotifPayload.stats.totalDelayedCount}
+                highlightedReportId={highlightedReportId}
+                onOpenCustomColumns={() => setCustomColumnsModalOpen(true)}
+              />
+
+              <ReportsAnalyticsSection
+                reports={reports}
+                selectedMonth={selectedMonth}
+                maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
+                isDarkMode={isDarkMode}
+              />
             </div>
-          </>
-        )}
+            </motion.div>
+          )}
 
-        {activeTab === 'sheet' && (
-          <ExcelWorkspaceView
-            sheets={sheets}
-            activeSheetId={activeSheetId}
-            reports={reports}
-            customColumns={customColumns}
-            knownLocations={knownLocations}
-            selectedMonth={selectedMonth}
-            autoSyncToTable={autoSyncSheetToTable}
-            onChangeSheets={(updater, nextActiveId) => {
-              setSheets((prev) => updater(prev));
-              if (nextActiveId) setActiveSheetId(nextActiveId);
-            }}
-            onSelectActiveSheet={setActiveSheetId}
-            onToggleAutoSyncToTable={setAutoSyncSheetToTable}
-            onSyncRecordsToTable={({
-              validRecords,
-              sheetId,
-              updatedRowReportIds,
-            }) => {
-              if (validRecords.length > 0) {
-                setReports((prev) => {
-                  const byId = new Map(prev.map((r) => [r.id, r]));
-                  const byWo = new Map(prev.map((r) => [r.workOrder.trim(), r]));
-                  const next = [...prev];
-                  for (const rec of validRecords) {
-                    const target =
-                      byId.get(rec.id) || byWo.get(rec.workOrder.trim());
-                    if (target) {
-                      const idx = next.findIndex((x) => x.id === target.id);
-                      if (idx !== -1) {
-                        next[idx] = { ...rec, id: target.id };
+          {activeTab === 'sheet' && (
+            <motion.div
+              key="tab-sheet"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <ExcelWorkspaceView
+                sheets={sheets}
+                activeSheetId={activeSheetId}
+                reports={reports}
+                customColumns={customColumns}
+                knownLocations={knownLocations}
+                selectedMonth={selectedMonth}
+                autoSyncToTable={autoSyncSheetToTable}
+                onChangeSheets={(updater, nextActiveId) => {
+                  setSheets((prev) => updater(prev));
+                  if (nextActiveId) setActiveSheetId(nextActiveId);
+                }}
+                onSelectActiveSheet={setActiveSheetId}
+                onToggleAutoSyncToTable={setAutoSyncSheetToTable}
+                onSyncRecordsToTable={({
+                  validRecords,
+                  sheetId,
+                  updatedRowReportIds,
+                }) => {
+                  if (validRecords.length > 0) {
+                    const storedProfile = loadOperatorProfile();
+                    const opName = (storedProfile.name || operatorProfile.name || '').trim();
+                    const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
+                    setReports((prev) => {
+                      const byId = new Map(prev.map((r) => [r.id, r]));
+                      const byWo = new Map(prev.map((r) => [r.workOrder.trim(), r]));
+                      const next = [...prev];
+                      for (const rec of validRecords) {
+                        const target =
+                          byId.get(rec.id) || byWo.get(rec.workOrder.trim());
+                        if (target) {
+                          const idx = next.findIndex((x) => x.id === target.id);
+                          if (idx !== -1) {
+                            next[idx] = {
+                              ...rec,
+                              id: target.id,
+                              operatorName: target.operatorName || opName || undefined,
+                              operatorPhone: target.operatorPhone || opPhone || undefined,
+                              updatedByName: opName || undefined,
+                              updatedByPhone: opPhone || undefined,
+                            };
+                          }
+                        } else {
+                          next.push({
+                            ...rec,
+                            operatorName: rec.operatorName || opName || undefined,
+                            operatorPhone: rec.operatorPhone || opPhone || undefined,
+                          });
+                        }
                       }
-                    } else {
-                      next.push(rec);
-                    }
+                      return next;
+                    });
+                    void triggerOsPushForReports(validRecords);
+                    enqueueAndSyncAction({
+                      actionType: 'sheet_sync',
+                      summary: `مزامنة جدول الإكسيل إلى لوحة البلاغات (${validRecords.length} سجل)`,
+                      overrideUsername: opName || undefined,
+                      overridePhone: opPhone || undefined,
+                      metadata: {
+                        sheetId,
+                        syncedCount: validRecords.length,
+                        username: opName || undefined,
+                      },
+                    });
                   }
-                  return next;
-                });
-                void triggerOsPushForReports(validRecords);
-                if (settings.autoSyncEnabled) {
-                  triggerSyncPulse();
-                }
-              }
-              setSheets((prev) =>
-                prev.map((s) =>
-                  s.id === sheetId
-                    ? { ...s, rowReportIds: updatedRowReportIds }
-                    : s
-                )
-              );
-            }}
-            onSyncMultipleSheetsToTable={({
-              validRecords,
-              rowIdsBySheetId,
-              targetMonthToSelect,
-            }) => {
-              if (validRecords.length > 0) {
-                setReports((prev) => {
-                  const byId = new Map(prev.map((r) => [r.id, r]));
-                  const byWo = new Map(prev.map((r) => [r.workOrder.trim(), r]));
-                  const next = [...prev];
-                  for (const rec of validRecords) {
-                    const target =
-                      byId.get(rec.id) || byWo.get(rec.workOrder.trim());
-                    if (target) {
-                      const idx = next.findIndex((x) => x.id === target.id);
-                      if (idx !== -1) {
-                        next[idx] = { ...rec, id: target.id };
+                  setSheets((prev) =>
+                    prev.map((s) =>
+                      s.id === sheetId
+                        ? { ...s, rowReportIds: updatedRowReportIds }
+                        : s
+                    )
+                  );
+                }}
+                onSyncMultipleSheetsToTable={({
+                  validRecords,
+                  rowIdsBySheetId,
+                  targetMonthToSelect,
+                }) => {
+                  if (validRecords.length > 0) {
+                    const storedProfile = loadOperatorProfile();
+                    const opName = (storedProfile.name || operatorProfileRef.current.name || '').trim();
+                    const opPhone = (storedProfile.phone || operatorProfileRef.current.phone || '').trim();
+                    setReports((prev) => {
+                      const byId = new Map(prev.map((r) => [r.id, r]));
+                      const byWo = new Map(prev.map((r) => [r.workOrder.trim(), r]));
+                      const next = [...prev];
+                      for (const rec of validRecords) {
+                        const target =
+                          byId.get(rec.id) || byWo.get(rec.workOrder.trim());
+                        if (target) {
+                          const idx = next.findIndex((x) => x.id === target.id);
+                          if (idx !== -1) {
+                            next[idx] = {
+                              ...rec,
+                              id: target.id,
+                              operatorName: target.operatorName || opName || undefined,
+                              operatorPhone: target.operatorPhone || opPhone || undefined,
+                              updatedByName: opName || undefined,
+                              updatedByPhone: opPhone || undefined,
+                            };
+                          }
+                        } else {
+                          next.push({
+                            ...rec,
+                            operatorName: opName || rec.operatorName || undefined,
+                            operatorPhone: opPhone || rec.operatorPhone || undefined,
+                          });
+                        }
                       }
-                    } else {
-                      next.push(rec);
-                    }
+                      return next;
+                    });
+                    void triggerOsPushForReports(validRecords);
+                    enqueueAndSyncAction({
+                      actionType: 'sheet_sync',
+                      summary: `مزامنة صفحات إكسيل متعددة إلى لوحة البلاغات (${validRecords.length} سجل)`,
+                      overrideUsername: opName || undefined,
+                      overridePhone: opPhone || undefined,
+                      metadata: {
+                        syncedCount: validRecords.length,
+                        targetMonthToSelect,
+                        username: opName || undefined,
+                      },
+                    });
                   }
-                  return next;
-                });
-                void triggerOsPushForReports(validRecords);
-                if (settings.autoSyncEnabled) {
-                  triggerSyncPulse();
+                  if (targetMonthToSelect) {
+                    setSelectedMonth(targetMonthToSelect);
+                  }
+                  setSheets((prev) =>
+                    prev.map((s) =>
+                      rowIdsBySheetId[s.id]
+                        ? { ...s, rowReportIds: rowIdsBySheetId[s.id] }
+                        : s
+                    )
+                  );
+                }}
+                onOpenMonthReport={(monthYear) => {
+                  setShowAllMonths(false);
+                  setSelectedMonth(monthYear);
+                  setSearchQuery('');
+                  setActiveTab('workspace');
+                }}
+                savedWorkbooks={savedWorkbooks}
+                onSaveUploadedWorkbook={(wb) => {
+                  const storedProfile = loadOperatorProfile();
+                  const opName = (storedProfile.name || operatorProfileRef.current.name || '').trim();
+                  const opPhone = (storedProfile.phone || operatorProfileRef.current.phone || '').trim();
+                  const scopedWb: SavedExcelWorkbook = {
+                    ...wb,
+                    importedByUsername: wb.importedByUsername || opName || undefined,
+                  };
+                  setSavedWorkbooks((prev) => upsertSavedWorkbook(prev, scopedWb));
+                  const importEntry = createActivityEntry({
+                    action: 'import',
+                    operatorName: opName || undefined,
+                    operatorPhone: opPhone || undefined,
+                    summary: `استيراد ملف إكسيل "${wb.fileName}" (${wb.sheetCount} صفحة) للمستخدم (${opName || 'مستخدم_عام'})`,
+                  });
+                  logActivity(importEntry);
+                  enqueueAndSyncAction({
+                    actionType: 'excel_import',
+                    summary: importEntry.summary,
+                    activityLog: importEntry,
+                    overrideUsername: opName || undefined,
+                    overridePhone: opPhone || undefined,
+                    metadata: {
+                      fileName: wb.fileName,
+                      sheetCount: wb.sheetCount,
+                      totalRows: wb.totalRows,
+                      importedBy: opName || undefined,
+                    },
+                  });
+                }}
+                onOpenSavedWorkbook={(wb) => {
+                  const merged = mergeUploadedSheetsIntoWorkspace(sheets, wb.sheets);
+                  setSheets(merged);
+                  if (merged[0]?.id) {
+                    setActiveSheetId(merged[0].id);
+                  }
+                }}
+                onDeleteSavedWorkbook={(workbookId) =>
+                  setSavedWorkbooks((prev) => prev.filter((wb) => wb.id !== workbookId))
                 }
-              }
-              if (targetMonthToSelect) {
-                setSelectedMonth(targetMonthToSelect);
-              }
-              setSheets((prev) =>
-                prev.map((s) =>
-                  rowIdsBySheetId[s.id]
-                    ? { ...s, rowReportIds: rowIdsBySheetId[s.id] }
-                    : s
-                )
-              );
-            }}
-            onOpenMonthReport={(monthYear) => {
-              setSelectedMonth(monthYear);
-              setSearchQuery('');
-              setActiveTab('workspace');
-            }}
-            savedWorkbooks={savedWorkbooks}
-            onSaveUploadedWorkbook={(wb) =>
-              setSavedWorkbooks((prev) => upsertSavedWorkbook(prev, wb))
-            }
-            onOpenSavedWorkbook={(wb) => {
-              const merged = mergeUploadedSheetsIntoWorkspace(sheets, wb.sheets);
-              setSheets(merged);
-              if (merged[0]?.id) {
-                setActiveSheetId(merged[0].id);
-              }
-            }}
-            onDeleteSavedWorkbook={(workbookId) =>
-              setSavedWorkbooks((prev) => prev.filter((wb) => wb.id !== workbookId))
-            }
-          />
-        )}
+              />
+            </motion.div>
+          )}
 
-        {activeTab === 'python' && <PythonCodeStudio />}
-
-        {activeTab === 'excel' && <ExcelSpecView />}
+          {activeTab === 'excel' && (
+            <motion.div
+              key="tab-excel"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <ExcelSpecView />
+            </motion.div>
+          )}
+        </AnimatePresence>
       </main>
 
       <OneDriveSettingsModal
@@ -1968,11 +2558,16 @@ export default function App() {
         settings={settings}
         reports={reports}
         backupBusy={backupBusy}
+        operatorProfile={operatorProfile}
+        onOpenUserRegistration={() => setUserRegModalOpen(true)}
+        onOpenSplashScreen={() => setSplashWelcomeGuideOpen(true)}
+        updateCheckResult={updateCheckResult}
+        updateChecking={updateChecking}
+        onCheckUpdatesNow={() => runVersionUpdateCheck(true)}
         onClose={() => setSettingsOpen(false)}
         onSave={(next) => {
           setSettings(next);
           setOsPushPermission(getBrowserNotificationPermission());
-          triggerSyncPulse();
         }}
         onRunBackupNow={(draftSettings) => executeBackupWorkflow(draftSettings, true)}
         onDownloadSqliteBackup={() => {
@@ -2178,11 +2773,86 @@ export default function App() {
         onRenameColumn={handleRenameCustomColumn}
         onDeleteColumn={handleDeleteCustomColumn}
       />
+      <UserRegistrationModal
+        isOpen={userRegModalOpen}
+        profile={operatorProfile}
+        isFirstTime={
+          !operatorProfile.hasCompletedOnboarding ||
+          !operatorProfile.name.trim() ||
+          !operatorProfile.phone.trim()
+        }
+        onSave={(nextProfile) => {
+          setOperatorProfile(nextProfile);
+          operatorProfileRef.current = nextProfile;
+          saveOperatorProfile(nextProfile);
+          const cleanName = nextProfile.name.trim();
+          if (cleanName) {
+            initialLoginSyncedRef.current = true;
+            const loginEntry = createActivityEntry({
+              action: 'update',
+              operatorName: cleanName,
+              operatorPhone: nextProfile.phone.trim() || undefined,
+              summary: `تسجيل دخول / تحديث بيانات المستخدم (${cleanName})`,
+            });
+            logActivity(loginEntry);
+            enqueueAndSyncAction({
+              actionType: 'user_login',
+              summary: loginEntry.summary,
+              activityLog: loginEntry,
+              overrideUsername: cleanName,
+              overridePhone: nextProfile.phone.trim(),
+            });
+          }
+        }}
+        onClose={() => setUserRegModalOpen(false)}
+      />
+
+      <WelcomeSplashScreenModal
+        isOpen={splashWelcomeGuideOpen}
+        profile={operatorProfile}
+        isFirstTime={false}
+        onSave={(nextProfile) => {
+          setOperatorProfile(nextProfile);
+          operatorProfileRef.current = nextProfile;
+          saveOperatorProfile(nextProfile);
+          const cleanName = nextProfile.name.trim();
+          if (cleanName) {
+            initialLoginSyncedRef.current = true;
+            const loginEntry = createActivityEntry({
+              action: 'update',
+              operatorName: cleanName,
+              operatorPhone: nextProfile.phone.trim() || undefined,
+              summary: `تسجيل دخول المستخدم (${cleanName})`,
+            });
+            logActivity(loginEntry);
+            enqueueAndSyncAction({
+              actionType: 'user_login',
+              summary: loginEntry.summary,
+              activityLog: loginEntry,
+              overrideUsername: cleanName,
+              overridePhone: nextProfile.phone.trim(),
+            });
+          }
+        }}
+        onClose={() => setSplashWelcomeGuideOpen(false)}
+      />
+
+      <AppUpdateModal
+        isOpen={updateModalOpen}
+        updateInfo={updateCheckResult}
+        onClose={() => setUpdateModalOpen(false)}
+      />
       </div>
 
       <PrintPdfReport
         isOpen={pdfPreviewOpen}
-        reports={exportMode === 'selected_month' ? filteredReports : reports}
+        reports={
+          exportMode === 'selected_month'
+            ? showAllMonths
+              ? reports.filter((r) => r.monthYear === selectedMonth)
+              : filteredReports
+            : reports
+        }
         customColumns={customColumns}
         selectedMonth={
           exportMode === 'selected_month' ? selectedMonth : 'جميع السجلات'
@@ -2191,6 +2861,6 @@ export default function App() {
         exportFormat="detailed"
         onClose={() => setPdfPreviewOpen(false)}
       />
-    </>
+    </MotionConfig>
   );
 }

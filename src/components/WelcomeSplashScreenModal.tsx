@@ -6,7 +6,7 @@ import {
   ShieldCheck,
   Clock,
   FileSpreadsheet,
-  Cloud,
+  Database,
   CheckCircle2,
   Sparkles,
 } from 'lucide-react';
@@ -212,13 +212,13 @@ export const WelcomeSplashScreenModal: React.FC<WelcomeSplashScreenModalProps> =
               </div>
 
               <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-start gap-2.5">
-                <Cloud className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400 shrink-0 mt-0.5" />
+                <Database className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400 shrink-0 mt-0.5" />
                 <div className="text-xs">
                   <span className="font-bold text-slate-800 dark:text-slate-200 block">
-                    مزامنة OneDrive التلقائية
+                    النسخ الاحتياطي التلقائي للبيانات
                   </span>
                   <span className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    مزامنة مستمرة مع مجلدات ويندوز والنسخ الاحتياطي التلقائي لقاعدة بيانات SQLite.
+                    حفظ محلي مستمر للسجلات مع نسخ احتياطي يومي لقاعدة بيانات SQLite.
                   </span>
                 </div>
               </div>

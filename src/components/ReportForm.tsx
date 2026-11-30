@@ -552,7 +552,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               type="submit"
               className="whitespace-nowrap rounded-lg bg-[#1E3A5F] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#162D4A] transition-colors"
             >
-              {editingId ? 'تحديث البلاغ والمزامنة' : 'حفظ البلاغ والمزامنة'}
+              {editingId ? 'تحديث البلاغ' : 'حفظ البلاغ'}
             </button>
           </div>
         </div>

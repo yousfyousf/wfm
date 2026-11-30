@@ -18,6 +18,7 @@ import {
   getReportCompletionStatus,
   groupReportsByExportMode,
   groupReportsByMonth,
+  paginateReportsMostRecent,
   removeCustomColumn,
   renameCustomColumn,
   validateReportDraft,
@@ -84,7 +85,10 @@ test('detects duplicate CCB / workOrder while allowing editing the same record',
   );
 });
 
-test('filters by month and searches by work order or location', () => {
+test('filters by month or ALL months and searches by work order, location, or contractor', () => {
+  const allMonths = filterReports(INITIAL_SEED_REPORTS, 'ALL', '');
+  assert.equal(allMonths.length, 3);
+
   const nov = filterReports(INITIAL_SEED_REPORTS, '11-2026', '');
   assert.equal(nov.length, 2);
 
@@ -94,6 +98,10 @@ test('filters by month and searches by work order or location', () => {
 
   const byLoc = filterReports(INITIAL_SEED_REPORTS, '11-2026', 'الشملي');
   assert.equal(byLoc.length, 1);
+
+  const acrossMonths = filterReports(INITIAL_SEED_REPORTS, 'ALL', 'الشنان');
+  assert.equal(acrossMonths.length, 1);
+  assert.equal(acrossMonths[0].monthYear, '12-2026');
 });
 
 test('groups reports chronologically by month-year and matches 15 Excel columns', () => {
@@ -127,7 +135,7 @@ test('builds monthly chart counts per report type and breakdown by status or con
   ];
   assert.equal(getReportCompletionStatus(enriched[0]), 'مكتمل التوثيق (قبل وبعد)');
   assert.equal(getReportCompletionStatus(enriched[1]), 'توثيق جزئي (صورة واحدة)');
-  assert.equal(getReportCompletionStatus(enriched[2]), 'مسند بدون صور');
+  assert.equal(getReportCompletionStatus(enriched[2]), 'لا يوجد صوره');
 
   const byContractor = buildSummaryBreakdown(enriched, 'contractor');
   assert.equal(byContractor[0].label, 'الخريف');
@@ -401,6 +409,27 @@ test('normalizes Windows and Unix OneDrive folder paths correctly', () => {
     normalizeWindowsPath('/home/user/onedrive/reports'),
     '/home/user/onedrive/reports'
   );
+});
+
+test('paginateReportsMostRecent returns last 5 added reports ordered from most recent and tracks remaining count', () => {
+  const many = Array.from({ length: 8 }, (_, idx) => ({
+    ...INITIAL_SEED_REPORTS[0],
+    id: `rep-${idx + 1}`,
+    workOrder: `1502706201550${idx + 1}`,
+  }));
+
+  const page1 = paginateReportsMostRecent(many, 5);
+  assert.equal(page1.visibleReports.length, 5);
+  assert.equal(page1.totalCount, 8);
+  assert.equal(page1.remainingCount, 3);
+  assert.equal(page1.hasMore, true);
+  assert.equal(page1.visibleReports[0].id, 'rep-8');
+  assert.equal(page1.visibleReports[4].id, 'rep-4');
+
+  const page2 = paginateReportsMostRecent(many, 10);
+  assert.equal(page2.visibleReports.length, 8);
+  assert.equal(page2.remainingCount, 0);
+  assert.equal(page2.hasMore, false);
 });
 
 

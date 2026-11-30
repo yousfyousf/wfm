@@ -124,6 +124,11 @@ const HEADER_ALIASES: Array<{ key: StandardFieldKey; patterns: string[] }> = [
       'أمر العمل',
       'امر العمل',
       'رقم أمر العمل',
+      'رقم الامر',
+      'امر الشغل',
+      'رقم الطلب',
+      'المرجع',
+      'رقم الشكوى',
       'رقم العملية',
       'رقم البلاغ',
       'العملية',
@@ -137,6 +142,8 @@ const HEADER_ALIASES: Array<{ key: StandardFieldKey; patterns: string[] }> = [
       'تاريخ العملية',
       'تاريخ البلاغ',
       'التاريخ',
+      'تاريخ',
+      'اليوم',
       'تاريخ التسجيل',
       'التاريخ الميلادي',
       'operation date',
@@ -385,6 +392,11 @@ function tryParseExcelDate(
     const candidate = `${dmySlash[1].padStart(2, '0')}-${dmySlash[2].padStart(2, '0')}-${dmySlash[3]}`;
     if (parseDateDDMMYYYY(candidate)) return { parsed: candidate, rawText: str };
   }
+  const dmyShortYear = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2})$/.exec(str);
+  if (dmyShortYear) {
+    const candidate = `${dmyShortYear[1].padStart(2, '0')}-${dmyShortYear[2].padStart(2, '0')}-20${dmyShortYear[3]}`;
+    if (parseDateDDMMYYYY(candidate)) return { parsed: candidate, rawText: str };
+  }
   if (sheetMonthYear) {
     const [, sYear] = sheetMonthYear.split('-');
     const dmOnly = /^(\d{1,2})[-/.](\d{1,2})$/.exec(str);
@@ -477,11 +489,15 @@ export async function parseExcelWorkbookBuffer(
   }
 
   const seenInWorkbook = new Map<string, { sheetName: string; rowNumber: number }>();
+  let lastValidHeaderTemplate: {
+    stdColIndex: Map<StandardFieldKey, number>;
+    customColIndex: Map<number, CustomColumn>;
+  } | null = null;
 
   for (const ws of workbook.worksheets) {
     let headerRowNumber = 1;
     let bestScore = -1;
-    const maxScan = Math.min(25, ws.rowCount);
+    const maxScan = Math.min(40, ws.rowCount);
     for (let r = 1; r <= maxScan; r += 1) {
       const row = ws.getRow(r);
       let score = 0;
@@ -499,32 +515,52 @@ export async function parseExcelWorkbookBuffer(
       }
     }
 
+    let stdColIndex = new Map<StandardFieldKey, number>();
+    let customColIndex = new Map<number, CustomColumn>();
+    let dataStartRow = headerRowNumber + 1;
+
     if (bestScore <= 0) {
-      continue;
-    }
-
-    const headerRow = ws.getRow(headerRowNumber);
-    const stdColIndex = new Map<StandardFieldKey, number>();
-    const customColIndex = new Map<number, CustomColumn>();
-
-    headerRow.eachCell((cell, colNumber) => {
-      const headerName = formatCellAsText(cell.value);
-      if (!headerName) return;
-      const std = matchStandardHeader(headerName);
-      if (std) {
-        if (!stdColIndex.has(std)) {
-          stdColIndex.set(std, colNumber);
-        }
+      if (lastValidHeaderTemplate && ws.rowCount >= 1) {
+        // Sheet has no repeated header row: inherit column layout from previous sheet and read from row 1
+        stdColIndex = new Map(lastValidHeaderTemplate.stdColIndex);
+        customColIndex = new Map(lastValidHeaderTemplate.customColIndex);
+        dataStartRow = 1;
       } else {
-        // Match only explicitly existing custom columns; never auto-add extra columns
-        const existingMatch = allCustomCols.find(
-          (c) => normalizeHeaderText(c.name) === normalizeHeaderText(headerName)
-        );
-        if (existingMatch) {
-          customColIndex.set(colNumber, existingMatch);
-        }
+        continue;
       }
-    });
+    } else {
+      const headerRow = ws.getRow(headerRowNumber);
+      headerRow.eachCell((cell, colNumber) => {
+        const headerName = formatCellAsText(cell.value);
+        if (!headerName) return;
+        const std = matchStandardHeader(headerName);
+        if (std) {
+          if (!stdColIndex.has(std)) {
+            stdColIndex.set(std, colNumber);
+          }
+        } else {
+          // Match only explicitly existing custom columns; never auto-add extra columns
+          const existingMatch = allCustomCols.find(
+            (c) => normalizeHeaderText(c.name) === normalizeHeaderText(headerName)
+          );
+          if (existingMatch) {
+            customColIndex.set(colNumber, existingMatch);
+          }
+        }
+      });
+
+      if (!stdColIndex.has('workOrder') && lastValidHeaderTemplate?.stdColIndex.has('workOrder')) {
+        const inheritedWoCol = lastValidHeaderTemplate.stdColIndex.get('workOrder');
+        if (inheritedWoCol) stdColIndex.set('workOrder', inheritedWoCol);
+      }
+
+      if (stdColIndex.size >= 2) {
+        lastValidHeaderTemplate = {
+          stdColIndex: new Map(stdColIndex),
+          customColIndex: new Map(customColIndex),
+        };
+      }
+    }
 
     const beforeColIdx = stdColIndex.get('beforeImage');
     const afterColIdx = stdColIndex.get('afterImage');
@@ -546,7 +582,7 @@ export async function parseExcelWorkbookBuffer(
       : fallbackToday;
     let rowsInThisSheet = 0;
 
-    for (let r = headerRowNumber + 1; r <= ws.rowCount; r += 1) {
+    for (let r = dataStartRow; r <= ws.rowCount; r += 1) {
       const row = ws.getRow(r);
       const getVal = (key: StandardFieldKey): ExcelJS.CellValue => {
         const c = stdColIndex.get(key);

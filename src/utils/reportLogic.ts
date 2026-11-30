@@ -108,22 +108,14 @@ export interface ReportDraft {
 }
 
 export interface OneDriveSettings {
-  syncMode: 'local_folder' | 'graph_api';
-  autoSyncEnabled: boolean;
-  localOneDriveDir: string;
   excelFilename: string;
-  graphClientId: string;
-  graphTenantId: string;
-  graphRemotePath: string;
-  graphConnectedAccount: string;
   alertsEnabled: boolean;
   dailyReminderEnabled: boolean;
   maxDelayMinutesThreshold: number;
   approachingMinutesWindow: number;
   autoBackupEnabled?: boolean;
-  autoBackupMode?: 'local_folder' | 'cloud';
+  autoBackupMode?: 'local_folder';
   autoBackupLocalDir?: string;
-  autoBackupCloudPath?: string;
   lastAutoBackupDate?: string;
   lastAutoBackupStatus?: string;
   browserDailyNotificationEnabled?: boolean;
@@ -394,10 +386,14 @@ export function parseMonthYearFromSheetName(
     return `${String(Number(mmyy[1])).padStart(2, '0')}-20${mmyy[2]}`;
   }
 
-  // 5) "شهر 11" or standalone "11" / "01"
-  const shahrNum = /(?:شهر|تقرير|بلاغات)?\s*(0?[1-9]|1[0-2])\b/.exec(normalized);
-  if (shahrNum && /^\s*(?:شهر|تقرير|بلاغات|month)?\s*(0?[1-9]|1[0-2])(?:\s+(?:19|20)\d{2})?\s*$/i.test(normalized)) {
-    return `${String(Number(shahrNum[1])).padStart(2, '0')}-${resolvedYear}`;
+  // 5) "شهر 11", "بلاغات شهر 5", "صفحة 1", "ورقة 2", "شيت 3", or standalone "11" / "01"
+  const shahrNum =
+    /(?:^|\s)(?:(?:بلاغات|تقرير|بيان|سجل|كشف)\s+)?(?:شهر|صفح[ةه]|ورق[ةه]|شيت|ملف|month|sheet|page)?\s*(0?[1-9]|1[0-2])(?:\s*[-/_ ]\s*((?:19|20)\d{2}))?\s*$/i.exec(
+      normalized
+    );
+  if (shahrNum) {
+    const yearFromMatch = shahrNum[2] ? Number(shahrNum[2]) : resolvedYear;
+    return `${String(Number(shahrNum[1])).padStart(2, '0')}-${yearFromMatch}`;
   }
 
   return '';
@@ -509,11 +505,18 @@ export function filterReports(
   monthYear: string,
   searchQuery: string
 ): ReportRecord[] {
-  const q = searchQuery.trim();
+  const q = searchQuery.trim().toLowerCase();
+  const isAllMonths = !monthYear || monthYear === 'ALL';
   return reports.filter((rec) => {
-    if (monthYear && rec.monthYear !== monthYear) return false;
+    if (!isAllMonths && rec.monthYear !== monthYear) return false;
     if (!q) return true;
-    return rec.workOrder.includes(q) || rec.location.includes(q);
+    return (
+      rec.workOrder.toLowerCase().includes(q) ||
+      rec.location.toLowerCase().includes(q) ||
+      rec.contractor.toLowerCase().includes(q) ||
+      rec.reportType.toLowerCase().includes(q) ||
+      rec.operationDate.toLowerCase().includes(q)
+    );
   });
 }
 
@@ -634,7 +637,7 @@ export function groupReportsByExportMode(
 export type CompletionStatusLabel =
   | 'مكتمل التوثيق (قبل وبعد)'
   | 'توثيق جزئي (صورة واحدة)'
-  | 'مسند بدون صور';
+  | 'لا يوجد صوره';
 
 export function getReportCompletionStatus(
   rec: ReportRecord
@@ -643,7 +646,31 @@ export function getReportCompletionStatus(
   const hasAfter = Boolean(rec.afterImageDataUrl);
   if (hasBefore && hasAfter) return 'مكتمل التوثيق (قبل وبعد)';
   if (hasBefore || hasAfter) return 'توثيق جزئي (صورة واحدة)';
-  return 'مسند بدون صور';
+  return 'لا يوجد صوره';
+}
+
+export interface PaginatedReportsResult {
+  visibleReports: ReportRecord[];
+  totalCount: number;
+  remainingCount: number;
+  hasMore: boolean;
+}
+
+export function paginateReportsMostRecent(
+  reports: ReportRecord[],
+  limit: number = 5
+): PaginatedReportsResult {
+  const safeLimit = Math.max(1, Math.floor(limit || 5));
+  const ordered = [...reports].reverse();
+  const visibleReports = ordered.slice(0, safeLimit);
+  const totalCount = ordered.length;
+  const remainingCount = Math.max(0, totalCount - visibleReports.length);
+  return {
+    visibleReports,
+    totalCount,
+    remainingCount,
+    hasMore: remainingCount > 0,
+  };
 }
 
 export interface MonthlyChartPayload {

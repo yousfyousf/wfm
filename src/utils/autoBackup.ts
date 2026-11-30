@@ -132,7 +132,7 @@ export function buildSQLiteBackupSql(
   value TEXT NOT NULL
 );`);
     lines.push(
-      `INSERT OR REPLACE INTO app_metadata (key, value) VALUES ('onedrive_settings', ${escapeSqlText(JSON.stringify(settings))});`
+      `INSERT OR REPLACE INTO app_metadata (key, value) VALUES ('app_settings', ${escapeSqlText(JSON.stringify(settings))});`
     );
   }
 
@@ -143,7 +143,7 @@ export function buildSQLiteBackupSql(
 export interface AutoBackupSnapshot {
   backupDate: string;
   createdAt: string;
-  mode: 'local_folder' | 'cloud';
+  mode: 'local_folder';
   destinationLabel: string;
   reportCount: number;
   sqlFilename: string;
@@ -160,11 +160,8 @@ export function buildAutoBackupSnapshot(params: {
 }): AutoBackupSnapshot {
   const now = params.now || new Date();
   const backupDate = getTodayISO(now);
-  const mode = params.settings.autoBackupMode || 'local_folder';
-  const destinationLabel =
-    mode === 'cloud'
-      ? params.settings.autoBackupCloudPath || 'متابعة البلاغات/Backups'
-      : params.settings.autoBackupLocalDir || 'backups/';
+  const mode = 'local_folder' as const;
+  const destinationLabel = params.settings.autoBackupLocalDir || 'backups/';
 
   const sqlDump = buildSQLiteBackupSql(
     params.reports,
@@ -257,7 +254,7 @@ export interface AutoBackupExecutionResult {
 interface ElectronBackupBridge {
   saveAutoBackup?: (payload: {
     backupDate: string;
-    mode: 'local_folder' | 'cloud';
+    mode: 'local_folder';
     localDir: string;
     sqlFilename: string;
     sqlDump: string;
@@ -290,10 +287,7 @@ export async function runAutoBackup(params: {
       const res = await win.electronPlatform.saveAutoBackup({
         backupDate: snapshot.backupDate,
         mode: snapshot.mode,
-        localDir:
-          snapshot.mode === 'cloud'
-            ? params.settings.localOneDriveDir || params.settings.autoBackupLocalDir || ''
-            : params.settings.autoBackupLocalDir || '',
+        localDir: params.settings.autoBackupLocalDir || '',
         sqlFilename: snapshot.sqlFilename,
         sqlDump: snapshot.sqlDump,
         jsonPayload: snapshot.jsonPayload,
@@ -321,7 +315,6 @@ export async function runAutoBackup(params: {
           backupDate: snapshot.backupDate,
           mode: snapshot.mode,
           localDir: params.settings.autoBackupLocalDir || '',
-          cloudPath: params.settings.autoBackupCloudPath || '',
           sqlFilename: snapshot.sqlFilename,
           sqlDump: snapshot.sqlDump,
           jsonPayload: snapshot.jsonPayload,
@@ -345,9 +338,6 @@ export async function runAutoBackup(params: {
     ok: true,
     backupDate: snapshot.backupDate,
     savedVia: 'browser_idb',
-    targetDescription:
-      snapshot.mode === 'cloud'
-        ? `الذاكرة المحلية + السحابة (${snapshot.destinationLabel})`
-        : `الذاكرة المحلية (${snapshot.sqlFilename})`,
+    targetDescription: `الذاكرة المحلية (${snapshot.sqlFilename})`,
   };
 }

@@ -128,7 +128,47 @@ export async function checkAppUpdates(
   }
 
   try {
-    // Check GitHub releases or local server API if available
+    // 1) Check server-hosted version.json at root path first
+    const localVersionRes = await fetch('./version.json', { cache: 'no-store' });
+    if (localVersionRes.ok) {
+      const localData = (await localVersionRes.json()) as {
+        version?: string;
+        releaseTitle?: string;
+        releaseNotes?: string;
+        exeDownloadUrl?: string;
+        apkDownloadUrl?: string;
+        publishedDate?: string;
+      };
+      const serverVersion = (localData.version || '').replace(/^[^\d]*/, '');
+      if (serverVersion) {
+        const hasUpdate = compareSemver(currentVersion, serverVersion) > 0;
+        return {
+          currentVersion,
+          latestVersion: serverVersion,
+          hasUpdate,
+          releaseTitle:
+            localData.releaseTitle ||
+            (hasUpdate
+              ? `تحديث جديد متاح ${serverVersion}`
+              : `الإصدار ${serverVersion} محدث`),
+          releaseNotes:
+            localData.releaseNotes ||
+            (hasUpdate
+              ? 'تحسينات جديدة وإصلاحات متوفرة للتحميل.'
+              : 'أنت تستخدم أحدث إصدار متوفر حالياً.'),
+          exeDownloadUrl: localData.exeDownloadUrl || '/api/download-exe',
+          apkDownloadUrl: localData.apkDownloadUrl || '/api/download-apk',
+          publishedDate: localData.publishedDate || now.toISOString().slice(0, 10),
+          checkedAt,
+        };
+      }
+    }
+  } catch {
+    // ignore local version.json fetch errors and try GitHub releases
+  }
+
+  try {
+    // 2) Fallback: Check GitHub releases API if available
     const response = await fetch(
       'https://api.github.com/repos/yousfyousf/wfm/releases/latest',
       {
@@ -140,7 +180,7 @@ export async function checkAppUpdates(
       const data = await response.json();
       const latestTag = (data.tag_name || data.name || '').replace(/^[^\d]*/, '');
       const hasUpdate = latestTag ? compareSemver(currentVersion, latestTag) > 0 : false;
-      
+
       let exeUrl = '/api/download-exe';
       let apkUrl = '/api/download-apk';
       if (Array.isArray(data.assets)) {

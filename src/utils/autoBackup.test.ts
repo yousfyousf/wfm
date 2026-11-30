@@ -39,22 +39,14 @@ test('buildSQLiteBackupSql escapes values and includes schema and report rows', 
 
 test('buildAutoBackupSnapshot creates properly named SQL and JSON payloads', () => {
   const settings: OneDriveSettings = {
-    syncMode: 'local_folder',
-    autoSyncEnabled: true,
-    localOneDriveDir: 'C:\\OneDrive',
     excelFilename: 'متابعة البلاغات.xlsx',
-    graphClientId: '',
-    graphTenantId: 'common',
-    graphRemotePath: 'متابعة البلاغات/متابعة البلاغات.xlsx',
-    graphConnectedAccount: '',
     alertsEnabled: true,
     dailyReminderEnabled: true,
     maxDelayMinutesThreshold: 15,
     approachingMinutesWindow: 5,
     autoBackupEnabled: true,
-    autoBackupMode: 'cloud',
+    autoBackupMode: 'local_folder',
     autoBackupLocalDir: 'C:\\Backups',
-    autoBackupCloudPath: 'متابعة البلاغات/Backups',
     lastAutoBackupDate: '',
   };
 
@@ -69,6 +61,6 @@ test('buildAutoBackupSnapshot creates properly named SQL and JSON payloads', () 
   assert.equal(snap.backupDate, '2026-11-29');
   assert.equal(snap.sqlFilename, 'balaghat_sqlite_backup_2026-11-29.sql');
   assert.equal(snap.reportCount, 3);
-  assert.equal(snap.mode, 'cloud');
+  assert.equal(snap.mode, 'local_folder');
   assert.equal(buildAutoBackupFilename('2026-11-29', 'db'), 'balaghat_sqlite_backup_2026-11-29.db');
 });

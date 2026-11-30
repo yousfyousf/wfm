@@ -1,4 +1,5 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   Pencil,
   Search,
@@ -10,10 +11,13 @@ import {
   Share2,
   ListChecks,
   Plus,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
-import type {
-  ExportGroupingMode,
-  ReportRecord,
+import {
+  paginateReportsMostRecent,
+  type ExportGroupingMode,
+  type ReportRecord,
 } from '../utils/reportLogic';
 import type { DailySummaryFocusMode } from '../utils/browserNotification';
 
@@ -47,6 +51,9 @@ interface ReportsTableProps {
   delayedReportsCount?: number;
   highlightedReportId?: string | null;
   onOpenCustomColumns?: () => void;
+  showAllMonths?: boolean;
+  totalAllMonthsCount?: number;
+  monthCounts?: Record<string, number>;
 }
 
 export const ReportsTable: React.FC<ReportsTableProps> = ({
@@ -75,8 +82,26 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   delayedReportsCount = 0,
   highlightedReportId = null,
   onOpenCustomColumns,
+  showAllMonths = false,
+  totalAllMonthsCount,
+  monthCounts = {},
 }) => {
   const excelInputRef = useRef<HTMLInputElement>(null);
+  const [visibleLimit, setVisibleLimit] = useState<number>(5);
+
+  useEffect(() => {
+    setVisibleLimit(5);
+  }, [selectedMonth, showAllMonths, searchQuery, quickFilterMode]);
+
+  const {
+    visibleReports,
+    totalCount,
+    remainingCount,
+    hasMore,
+  } = useMemo(
+    () => paginateReportsMostRecent(reports, visibleLimit),
+    [reports, visibleLimit]
+  );
 
   return (
     <section
@@ -90,13 +115,17 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             جدول معاينة البلاغات المسجلة
           </h2>
           <span className="text-xs text-slate-500 dark:text-slate-400">
-            الشهر المختار:{' '}
+            النطاق المعروض:{' '}
             <strong className="font-mono-num text-slate-800 dark:text-slate-200">
-              {selectedMonth}
+              {showAllMonths ? 'جميع الأشهر' : selectedMonth}
             </strong>{' '}
-            · العدد:{' '}
+            · المعروض:{' '}
             <strong className="font-mono-num text-slate-800 dark:text-slate-200">
-              {reports.length}
+              {visibleReports.length}
+            </strong>{' '}
+            من{' '}
+            <strong className="font-mono-num text-slate-800 dark:text-slate-200">
+              {totalCount}
             </strong>{' '}
             بلاغ
           </span>
@@ -158,13 +187,16 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             </label>
             <select
               id="month-filter"
-              value={selectedMonth}
+              value={showAllMonths ? 'ALL' : selectedMonth}
               onChange={(e) => onMonthChange(e.target.value)}
               className="font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-sm text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
             >
+              <option value="ALL">
+                جميع الأشهر ({totalAllMonthsCount ?? reports.length})
+              </option>
               {months.map((m) => (
                 <option key={m} value={m}>
-                  {m}
+                  {m} {monthCounts[m] !== undefined ? `(${monthCounts[m]})` : ''}
                 </option>
               ))}
             </select>
@@ -316,10 +348,51 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
         </div>
       </div>
 
+      {months.length > 0 && (
+        <div
+          data-testid="months-quick-tabs"
+          className="flex flex-wrap items-center gap-1.5 mb-3 pb-3 border-b border-slate-100 dark:border-slate-800/80"
+        >
+          <button
+            type="button"
+            data-testid="month-tab-all"
+            onClick={() => onMonthChange('ALL')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all ${
+              showAllMonths
+                ? 'bg-[#1E3A5F] text-white shadow-xs'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+            }`}
+          >
+            <span>كل الأشهر</span>
+            <span className="font-mono-num opacity-85">
+              ({totalAllMonthsCount ?? reports.length})
+            </span>
+          </button>
+          {months.map((m) => (
+            <button
+              key={m}
+              type="button"
+              data-testid={`month-tab-${m}`}
+              onClick={() => onMonthChange(m)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold font-mono-num transition-all ${
+                !showAllMonths && selectedMonth === m
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+              }`}
+            >
+              <span>{m}</span>
+              {monthCounts[m] !== undefined && (
+                <span className="opacity-85">({monthCounts[m]})</span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
+
       {reports.length === 0 ? (
         <div className="py-12 text-center border border-dashed border-slate-200 dark:border-slate-700 rounded-lg bg-slate-50/50 dark:bg-slate-800/40">
           <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-            لا توجد بلاغات مطابقة لشهر {selectedMonth}
+            لا توجد بلاغات مطابقة {showAllMonths ? 'في كل الأشهر' : `لشهر ${selectedMonth}`}
             {searchQuery.trim() ? ` أو لبحث "${searchQuery}"` : ''}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -350,10 +423,13 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-              {reports.map((rec, idx) => (
-                <tr
+              {visibleReports.map((rec, idx) => (
+                <motion.tr
                   key={rec.id}
                   id={`report-row-${rec.id}`}
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.16, delay: Math.min(idx * 0.015, 0.2) }}
                   data-highlighted={highlightedReportId === rec.id ? 'true' : undefined}
                   className={`transition-colors ${
                     highlightedReportId === rec.id
@@ -489,10 +565,53 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                       </button>
                     </div>
                   </td>
-                </tr>
+                </motion.tr>
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {totalCount > 5 && (
+        <div
+          data-testid="reports-pagination-bar"
+          className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3"
+        >
+          <span className="text-xs text-slate-600 dark:text-slate-400">
+            يتم عرض أحدث{' '}
+            <strong className="font-mono-num text-slate-900 dark:text-slate-100">
+              {visibleReports.length}
+            </strong>{' '}
+            بلاغاً (من الأحدث إلى الأقدم) من أصل{' '}
+            <strong className="font-mono-num text-slate-900 dark:text-slate-100">
+              {totalCount}
+            </strong>
+          </span>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {visibleLimit > 5 && (
+              <button
+                type="button"
+                data-testid="table-collapse-btn"
+                onClick={() => setVisibleLimit(5)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+              >
+                <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                عرض أحدث 5 فقط
+              </button>
+            )}
+            {hasMore && (
+              <button
+                type="button"
+                data-testid="table-show-more-btn"
+                onClick={() => setVisibleLimit((prev) => prev + 5)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#162D4A] transition-colors shadow-xs"
+              >
+                <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                عرض المزيد (متبقي {remainingCount})
+              </button>
+            )}
+          </div>
         </div>
       )}
     </section>

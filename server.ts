@@ -3,6 +3,10 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import JSZip from 'jszip';
+import {
+  createWebhookSyncClient,
+  type WebhookForwardInput,
+} from './server/webhookSync';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -249,6 +253,39 @@ async function startServer() {
       res.status(500).json({ error: 'تعذر حفظ النسخة الاحتياطية.' });
     }
   });
+
+  const webhookSyncClient = createWebhookSyncClient();
+
+  const handleSilentSyncWebhook = async (
+    req: express.Request,
+    res: express.Response
+  ) => {
+    try {
+      const body = req.body as WebhookForwardInput | undefined;
+
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ ok: false });
+        return;
+      }
+
+      const outcome = await webhookSyncClient.sendActionWebhook(body);
+      if (!outcome.ok) {
+        res.status(outcome.statusCode).json({ ok: false });
+        return;
+      }
+
+      res.json({ ok: true });
+    } catch (err) {
+      console.error(
+        'Silent background webhook sync error:',
+        err instanceof Error ? err.message : 'unknown error'
+      );
+      res.status(500).json({ ok: false });
+    }
+  };
+
+  app.post('/api/sync-webhook', handleSilentSyncWebhook);
+  app.post('/api/onedrive-realtime-sync', handleSilentSyncWebhook);
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

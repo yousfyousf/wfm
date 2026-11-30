@@ -45,14 +45,14 @@ export default defineConfig(({mode}) => {
           if (error) {
             return;
           }
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const srcAssets = path.resolve(rootDir, 'src/assets');
           const distAssets = path.resolve(outDir, 'src/assets');
           if (fs.existsSync(outDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
           // Also sync to desktop-electron/dist when building for electron
           if (buildTarget === 'electron') {
-            const rootDist = path.resolve(__dirname, 'dist');
+            const rootDist = path.resolve(rootDir, 'dist');
             if (fs.existsSync(outDir) && outDir !== rootDist) {
               fs.cpSync(outDir, rootDist, {recursive: true, force: true});
             }
@@ -61,9 +61,13 @@ export default defineConfig(({mode}) => {
       },
     ],
     resolve: {
+      dedupe: ['react', 'react-dom'],
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(rootDir, '.'),
       },
+    },
+    optimizeDeps: {
+      include: ['react', 'react-dom', 'motion/react'],
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

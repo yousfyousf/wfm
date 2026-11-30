@@ -68,13 +68,13 @@ const CHART_PALETTE_DARK = [
 const STATUS_BAR_COLOR: Record<string, string> = {
   'مكتمل التوثيق (قبل وبعد)': 'bg-emerald-600 dark:bg-emerald-500',
   'توثيق جزئي (صورة واحدة)': 'bg-amber-600 dark:bg-amber-500',
-  'مسند بدون صور': 'bg-slate-600 dark:bg-slate-500',
+  'لا يوجد صوره': 'bg-slate-600 dark:bg-slate-500',
 };
 
 const STATUS_PIE_COLOR: Record<string, string> = {
   'مكتمل التوثيق (قبل وبعد)': '#10B981',
   'توثيق جزئي (صورة واحدة)': '#F59E0B',
-  'مسند بدون صور': '#64748B',
+  'لا يوجد صوره': '#64748B',
 };
 
 export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = ({

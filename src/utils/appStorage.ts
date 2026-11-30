@@ -1,4 +1,6 @@
 import type { SpreadsheetSheet } from './spreadsheetEngine';
+import type { CustomColumn, ReportRecord } from './reportLogic';
+import type { ActivityLogEntry } from './activityLog';
 
 export interface SavedExcelWorkbook {
   id: string;
@@ -9,6 +11,7 @@ export interface SavedExcelWorkbook {
   sheetNames: string[];
   sheets: SpreadsheetSheet[];
   rawBase64?: string;
+  importedByUsername?: string;
 }
 
 const DB_NAME = 'balaghat_tracker_idb_v1';
@@ -113,6 +116,7 @@ export function buildSavedWorkbookRecord(params: {
   sheets: SpreadsheetSheet[];
   rawBase64?: string;
   uploadedAt?: string;
+  importedByUsername?: string;
 }): SavedExcelWorkbook {
   const totalRows = params.sheets.reduce((acc, s) => {
     const headerIdx = s.headerRowIndex ?? 0;
@@ -136,7 +140,68 @@ export function buildSavedWorkbookRecord(params: {
     sheetNames: params.sheets.map((s) => s.name),
     sheets: params.sheets,
     rawBase64: params.rawBase64,
+    ...(params.importedByUsername?.trim()
+      ? { importedByUsername: params.importedByUsername.trim() }
+      : {}),
   };
+}
+
+export function mergePreservedReports(
+  primary: ReportRecord[],
+  secondary: ReportRecord[]
+): ReportRecord[] {
+  const merged: ReportRecord[] = [];
+  const seenIds = new Set<string>();
+  const seenWorkOrders = new Set<string>();
+
+  const appendIfNew = (rec: ReportRecord) => {
+    if (!rec || typeof rec !== 'object' || !rec.id) return;
+    const wo = String(rec.workOrder || '').trim();
+    if (seenIds.has(rec.id)) return;
+    if (wo && seenWorkOrders.has(wo)) return;
+    seenIds.add(rec.id);
+    if (wo) seenWorkOrders.add(wo);
+    merged.push(rec);
+  };
+
+  for (const rec of primary) appendIfNew(rec);
+  for (const rec of secondary) appendIfNew(rec);
+  return merged;
+}
+
+export function mergePreservedActivityLogs(
+  primary: ActivityLogEntry[],
+  secondary: ActivityLogEntry[],
+  maxLimit = 500
+): ActivityLogEntry[] {
+  const byId = new Map<string, ActivityLogEntry>();
+  for (const entry of [...secondary, ...primary]) {
+    if (entry && typeof entry === 'object' && entry.id) {
+      byId.set(entry.id, entry);
+    }
+  }
+  return Array.from(byId.values())
+    .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
+    .slice(0, maxLimit);
+}
+
+export function mergePreservedCustomColumns(
+  primary: CustomColumn[],
+  secondary: CustomColumn[]
+): CustomColumn[] {
+  const merged: CustomColumn[] = [];
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+
+  for (const col of [...primary, ...secondary]) {
+    if (!col || !col.id || !col.name) continue;
+    const normName = col.name.trim().toLowerCase();
+    if (seenIds.has(col.id) || seenNames.has(normName)) continue;
+    seenIds.add(col.id);
+    seenNames.add(normName);
+    merged.push(col);
+  }
+  return merged;
 }
 
 export function upsertSavedWorkbook(

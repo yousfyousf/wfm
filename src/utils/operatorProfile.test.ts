@@ -56,3 +56,44 @@ test('checkAppUpdates returns update availability and download URLs', async () =
   assert.equal(resultUpToDate.hasUpdate, false);
   assert.equal(resultUpToDate.latestVersion, '1.0.0');
 });
+
+test('checkAppUpdates reads ./version.json first and detects server update without hitting GitHub when valid', async () => {
+  const originalFetch = globalThis.fetch;
+  let requestedUrls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    requestedUrls.push(url);
+    if (url.includes('version.json')) {
+      return new Response(
+        JSON.stringify({
+          version: '1.2.5',
+          releaseTitle: 'إصدار تجريبي 1.2.5',
+          releaseNotes: 'تحديث رئيسي',
+          exeDownloadUrl: '/api/download-exe?v=1.2.5',
+          apkDownloadUrl: '/api/download-apk?v=1.2.5',
+          publishedDate: '2026-11-30',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected fallback fetch to ${url}`);
+  }) as typeof fetch;
+
+  try {
+    const newer = await checkAppUpdates('1.0.0');
+    assert.equal(newer.hasUpdate, true);
+    assert.equal(newer.latestVersion, '1.2.5');
+    assert.equal(newer.exeDownloadUrl, '/api/download-exe?v=1.2.5');
+    assert.equal(newer.apkDownloadUrl, '/api/download-apk?v=1.2.5');
+    assert.deepEqual(requestedUrls, ['./version.json']);
+
+    requestedUrls = [];
+    const equal = await checkAppUpdates('1.2.5');
+    assert.equal(equal.hasUpdate, false);
+    assert.equal(equal.latestVersion, '1.2.5');
+    assert.deepEqual(requestedUrls, ['./version.json']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+

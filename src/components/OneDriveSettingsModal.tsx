@@ -1,8 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
-  FolderSync,
-  Cloud,
   Bell,
   BellRing,
   Database,
@@ -10,6 +8,12 @@ import {
   ExternalLink,
   HardDrive,
   Mail,
+  UserCheck,
+  RefreshCw,
+  Monitor,
+  Smartphone,
+  Sparkles,
+  FileSpreadsheet,
 } from 'lucide-react';
 import type { OneDriveSettings, ReportRecord } from '../utils/reportLogic';
 import {
@@ -18,6 +22,12 @@ import {
   requestBrowserNotificationPermission,
   type DailyBrowserNotificationPayload,
 } from '../utils/browserNotification';
+import {
+  CURRENT_APP_VERSION,
+  type AppUpdateCheckResult,
+  type OperatorProfile,
+} from '../utils/operatorProfile';
+import { getAppDownloadLinks } from '../utils/runtimeEnv';
 
 interface OneDriveSettingsModalProps {
   isOpen: boolean;
@@ -40,6 +50,12 @@ interface OneDriveSettingsModalProps {
   onSendTestEmailSummary?: (
     draftSettings: OneDriveSettings
   ) => Promise<{ sent: boolean; message: string }> | { sent: boolean; message: string };
+  operatorProfile?: OperatorProfile;
+  onOpenUserRegistration?: () => void;
+  onOpenSplashScreen?: () => void;
+  updateCheckResult?: AppUpdateCheckResult | null;
+  updateChecking?: boolean;
+  onCheckUpdatesNow?: () => Promise<void> | void;
 }
 
 export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
@@ -56,7 +72,14 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
   onSendTestExceededPushNotification,
   onOpenReportDirectly,
   onSendTestEmailSummary,
+  operatorProfile,
+  onOpenUserRegistration,
+  onOpenSplashScreen,
+  updateCheckResult,
+  updateChecking = false,
+  onCheckUpdatesNow,
 }) => {
+  const appDownloadLinks = getAppDownloadLinks();
   const [draft, setDraft] = useState<OneDriveSettings>(settings);
   const [notifPermission, setNotifPermission] = useState<
     NotificationPermission | 'unsupported'
@@ -159,7 +182,6 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
   };
 
   const backupEnabled = draft.autoBackupEnabled ?? true;
-  const backupMode = draft.autoBackupMode || 'local_folder';
   const dailyNotifEnabled = draft.browserDailyNotificationEnabled ?? false;
   const dailyNotifTime = draft.browserDailyNotificationTime || '17:00';
   const osPushEnabled = draft.osPushNotificationsEnabled ?? true;
@@ -180,7 +202,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
             id="onedrive-modal-title"
             className="text-base font-bold text-slate-900 dark:text-slate-100"
           >
-            إعدادات المزامنة والنسخ الاحتياطي التلقائي والتنبيهات
+            إعدادات التنبيهات والنسخ الاحتياطي التلقائي
           </h2>
           <button
             type="button"
@@ -193,152 +215,29 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
-          <label className="flex items-center gap-2.5 text-sm font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={draft.autoSyncEnabled}
-              onChange={(e) =>
-                setDraft({ ...draft, autoSyncEnabled: e.target.checked })
-              }
-              className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1E3A5F]"
-            />
-            تحديث ومزامنة ملف الإكسيل تلقائياً بعد كل إضافة أو تعديل أو حذف
-          </label>
-
-          {/* اختيار الطريقة */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <button
-              type="button"
-              onClick={() => setDraft({ ...draft, syncMode: 'local_folder' })}
-              className={`text-right rounded-lg border p-3.5 transition-colors ${
-                draft.syncMode === 'local_folder'
-                  ? 'border-[#1E3A5F] dark:border-sky-500 bg-slate-50 dark:bg-slate-800'
-                  : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50/50 dark:hover:bg-slate-800/50'
-              }`}
-            >
-              <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-slate-100">
-                <FolderSync className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
-                مجلد OneDrive المحلي (الأسرع)
-              </div>
-              <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                يكتشف البرنامج مجلد OneDrive على الويندوز ويحدّث ملف الإكسيل داخله لحظياً مع معالجة PermissionError.
-              </p>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setDraft({ ...draft, syncMode: 'graph_api' })}
-              className={`text-right rounded-lg border p-3.5 transition-colors ${
-                draft.syncMode === 'graph_api'
-                  ? 'border-[#1E3A5F] dark:border-sky-500 bg-slate-50 dark:bg-slate-800'
-                  : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50/50 dark:hover:bg-slate-800/50'
-              }`}
-            >
-              <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-slate-100">
-                <Cloud className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
-                Microsoft Graph API (MSAL)
-              </div>
-              <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                رفع واستبدال مباشر عبر السحابة باستخدام msal وrequests وحفظ التوكن محلياً.
-              </p>
-            </button>
+          {/* اسم ملف Excel عند التصدير */}
+          <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+              <FileSpreadsheet className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
+              تسمية ملف التصدير (Excel)
+            </div>
+            <div>
+              <label
+                htmlFor="excel-filename"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+              >
+                اسم ملف الإكسيل الافتراضي عند التنزيل أو المشاركة
+              </label>
+              <input
+                id="excel-filename"
+                value={draft.excelFilename}
+                onChange={(e) =>
+                  setDraft({ ...draft, excelFilename: e.target.value })
+                }
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+              />
+            </div>
           </div>
-
-          {draft.syncMode === 'local_folder' ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-3.5">
-              <div>
-                <label
-                  htmlFor="local-onedrive-dir"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  مسار مجلد OneDrive على الويندوز
-                </label>
-                <input
-                  id="local-onedrive-dir"
-                  dir="ltr"
-                  value={draft.localOneDriveDir}
-                  onChange={(e) =>
-                    setDraft({ ...draft, localOneDriveDir: e.target.value })
-                  }
-                  className="w-full font-mono-num text-left rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
-                  placeholder="C:\Users\User\OneDrive\متابعة البلاغات"
-                />
-              </div>
-              <div>
-                <label
-                  htmlFor="excel-filename"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  اسم ملف الإكسيل
-                </label>
-                <input
-                  id="excel-filename"
-                  value={draft.excelFilename}
-                  onChange={(e) =>
-                    setDraft({ ...draft, excelFilename: e.target.value })
-                  }
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
-                />
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div>
-                  <label
-                    htmlFor="graph-client-id"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                  >
-                    Azure Client ID
-                  </label>
-                  <input
-                    id="graph-client-id"
-                    dir="ltr"
-                    value={draft.graphClientId}
-                    onChange={(e) =>
-                      setDraft({ ...draft, graphClientId: e.target.value })
-                    }
-                    className="w-full font-mono-num text-left rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
-                    placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="graph-tenant-id"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                  >
-                    Tenant ID
-                  </label>
-                  <input
-                    id="graph-tenant-id"
-                    dir="ltr"
-                    value={draft.graphTenantId}
-                    onChange={(e) =>
-                      setDraft({ ...draft, graphTenantId: e.target.value })
-                    }
-                    className="w-full font-mono-num text-left rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
-                    placeholder="common"
-                  />
-                </div>
-              </div>
-              <div>
-                <label
-                  htmlFor="graph-remote-path"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  المسار السحابي في OneDrive
-                </label>
-                <input
-                  id="graph-remote-path"
-                  value={draft.graphRemotePath}
-                  onChange={(e) =>
-                    setDraft({ ...draft, graphRemotePath: e.target.value })
-                  }
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
-                />
-              </div>
-            </div>
-          )}
 
           {/* النسخ الاحتياطي التلقائي لقاعدة بيانات SQLite */}
           <div
@@ -364,90 +263,35 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
               </label>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                data-testid="auto-backup-mode-local"
-                disabled={!backupEnabled}
-                onClick={() =>
-                  setDraft({ ...draft, autoBackupMode: 'local_folder' })
-                }
-                className={`text-right rounded-lg border p-2.5 transition-colors disabled:opacity-50 ${
-                  backupMode === 'local_folder'
-                    ? 'border-[#1E3A5F] dark:border-sky-500 bg-white dark:bg-slate-900'
-                    : 'border-slate-200 dark:border-slate-700 hover:bg-white/60 dark:hover:bg-slate-900/40'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
-                  <HardDrive className="w-3.5 h-3.5 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
-                  مجلد محلي على الجهاز
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  حفظ نسخة يومية تلقائياً في المجلد المحلي مع تدوير آخر 14 نسخة
-                </p>
-              </button>
-
-              <button
-                type="button"
-                data-testid="auto-backup-mode-cloud"
-                disabled={!backupEnabled}
-                onClick={() => setDraft({ ...draft, autoBackupMode: 'cloud' })}
-                className={`text-right rounded-lg border p-2.5 transition-colors disabled:opacity-50 ${
-                  backupMode === 'cloud'
-                    ? 'border-[#1E3A5F] dark:border-sky-500 bg-white dark:bg-slate-900'
-                    : 'border-slate-200 dark:border-slate-700 hover:bg-white/60 dark:hover:bg-slate-900/40'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
-                  <Cloud className="w-3.5 h-3.5 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
-                  على السحابة (OneDrive Cloud)
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  رفع نسخة قاعدة البيانات يومياً إلى مجلد النسخ الاحتياطي السحابي
-                </p>
-              </button>
+            <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
+                <HardDrive className="w-3.5 h-3.5 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
+                حفظ محلي على الجهاز + الذاكرة المحلية للمتصفح
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                حفظ نسخة يومية تلقائياً في المجلد المحلي مع تدوير آخر 14 نسخة
+              </p>
             </div>
 
-            {backupMode === 'local_folder' ? (
-              <div>
-                <label
-                  htmlFor="auto-backup-local-dir"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  مجلد حفظ النسخ الاحتياطية المحلي
-                </label>
-                <input
-                  id="auto-backup-local-dir"
-                  dir="ltr"
-                  disabled={!backupEnabled}
-                  value={draft.autoBackupLocalDir || ''}
-                  onChange={(e) =>
-                    setDraft({ ...draft, autoBackupLocalDir: e.target.value })
-                  }
-                  placeholder="backups/ (أو C:\Users\User\Documents\BalaghatBackups)"
-                  className="w-full font-mono-num text-left rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-50"
-                />
-              </div>
-            ) : (
-              <div>
-                <label
-                  htmlFor="auto-backup-cloud-path"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  المسار السحابي للنسخ الاحتياطية في OneDrive
-                </label>
-                <input
-                  id="auto-backup-cloud-path"
-                  disabled={!backupEnabled}
-                  value={draft.autoBackupCloudPath || ''}
-                  onChange={(e) =>
-                    setDraft({ ...draft, autoBackupCloudPath: e.target.value })
-                  }
-                  placeholder="متابعة البلاغات/Backups"
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-50"
-                />
-              </div>
-            )}
+            <div>
+              <label
+                htmlFor="auto-backup-local-dir"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+              >
+                مجلد حفظ النسخ الاحتياطية المحلي
+              </label>
+              <input
+                id="auto-backup-local-dir"
+                dir="ltr"
+                disabled={!backupEnabled}
+                value={draft.autoBackupLocalDir || ''}
+                onChange={(e) =>
+                  setDraft({ ...draft, autoBackupLocalDir: e.target.value })
+                }
+                placeholder="backups/ (أو C:\Users\User\Documents\BalaghatBackups)"
+                className="w-full font-mono-num text-left rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-50"
+              />
+            </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
               <div className="text-[11px] text-slate-600 dark:text-slate-400">
@@ -886,6 +730,142 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                   إرسال بريد تجريبي الآن
                 </button>
               )}
+            </div>
+          </div>
+
+          {/* بيانات المستخدم والتوثيق + التحقق من التحديثات */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div
+              data-testid="settings-operator-card"
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-2.5"
+            >
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                <UserCheck className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
+                هوية المستخدم في سجل النشاطات
+              </div>
+              <div className="text-xs text-slate-700 dark:text-slate-300 space-y-1">
+                <div>
+                  الاسم:{' '}
+                  <strong className="text-slate-900 dark:text-white">
+                    {operatorProfile?.name || 'غير مسجل بعد'}
+                  </strong>
+                </div>
+                <div>
+                  الهاتف:{' '}
+                  <strong dir="ltr" className="font-mono-num text-slate-900 dark:text-white">
+                    {operatorProfile?.phone || '—'}
+                  </strong>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                {onOpenUserRegistration && (
+                  <button
+                    type="button"
+                    data-testid="settings-edit-operator-btn"
+                    onClick={() => {
+                      onClose();
+                      onOpenUserRegistration();
+                    }}
+                    className="rounded-lg border border-[#1E3A5F] dark:border-sky-500 bg-white dark:bg-slate-900 px-3 py-1.5 text-[11px] font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    تعديل الاسم ورقم الهاتف
+                  </button>
+                )}
+                {onOpenSplashScreen && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenSplashScreen();
+                    }}
+                    className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    عرض دليل الترحيب
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div
+              data-testid="settings-app-updates-card"
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                  <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  تحديثات التطبيق (EXE / APK)
+                </div>
+                <span className="font-mono-num text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  v{CURRENT_APP_VERSION}
+                </span>
+              </div>
+
+              {updateCheckResult ? (
+                <div
+                  className={`rounded-md px-2.5 py-2 text-[11px] border ${
+                    updateCheckResult.hasUpdate
+                      ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200'
+                      : 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200'
+                  }`}
+                >
+                  <div className="font-bold">{updateCheckResult.releaseTitle}</div>
+                  <div className="opacity-85 mt-0.5">{updateCheckResult.releaseNotes}</div>
+                  <div className="text-[10px] font-mono-num opacity-75 mt-1">
+                    آخر فحص: {updateCheckResult.checkedAt}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  تحقق من توفر إصدار أحدث من ملف التثبيت لويندوز أو أندرويد مباشرة عبر version.json.
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                {onCheckUpdatesNow && (
+                  <button
+                    type="button"
+                    data-testid="check-updates-now-btn"
+                    disabled={updateChecking}
+                    onClick={() => void onCheckUpdatesNow()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#162D4A] disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${updateChecking ? 'animate-spin' : ''}`} />
+                    {updateChecking ? 'جاري الفحص...' : 'التحقق من التحديثات الآن'}
+                  </button>
+                )}
+                {updateCheckResult?.hasUpdate && (
+                  <>
+                    <a
+                      href={
+                        appDownloadLinks.external
+                          ? appDownloadLinks.exe
+                          : updateCheckResult.exeDownloadUrl
+                      }
+                      {...(appDownloadLinks.external
+                        ? { target: '_blank', rel: 'noopener noreferrer' }
+                        : {})}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-900"
+                    >
+                      <Monitor className="w-3 h-3" />
+                      EXE
+                    </a>
+                    <a
+                      href={
+                        appDownloadLinks.external
+                          ? appDownloadLinks.apk
+                          : updateCheckResult.apkDownloadUrl
+                      }
+                      {...(appDownloadLinks.external
+                        ? { target: '_blank', rel: 'noopener noreferrer' }
+                        : {})}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                    >
+                      <Smartphone className="w-3 h-3" />
+                      APK
+                    </a>
+                  </>
+                )}
+              </div>
             </div>
           </div>
 
