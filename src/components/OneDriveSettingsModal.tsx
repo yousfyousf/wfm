@@ -33,6 +33,11 @@ import {
   type OperatorProfile,
 } from '../utils/operatorProfile';
 import { getAppDownloadLinks } from '../utils/runtimeEnv';
+import {
+  testDriveSyncConnection,
+  type DriveSyncTestResult,
+} from '../utils/realtimeOneDriveSync';
+
 
 interface OneDriveSettingsModalProps {
   isOpen: boolean;
@@ -94,6 +99,8 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
   const [emailSending, setEmailSending] = useState<boolean>(false);
   const [emailStatus, setEmailStatus] = useState<EmailSummarySendOutcome | null>(null);
   const [emailCopied, setEmailCopied] = useState<boolean>(false);
+  const [driveTestBusy, setDriveTestBusy] = useState<boolean>(false);
+  const [driveTestResult, setDriveTestResult] = useState<DriveSyncTestResult | null>(null);
 
   const wasOpenRef = React.useRef<boolean>(false);
 
@@ -103,8 +110,10 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
       setNotifPermission(getBrowserNotificationPermission());
       setEmailStatus(null);
       setEmailCopied(false);
+      setDriveTestResult(null);
       setNotifStatusMsg('');
       setExceededPushStatusMsg('');
+
     } else if (isOpen && wasOpenRef.current) {
       setDraft((prev) => ({
         ...prev,
@@ -350,6 +359,108 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
               </div>
             </div>
           </div>
+
+          {/* اختبار إرسال بيانات لـ Drive */}
+          <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                <HardDrive className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
+                فحص واختبار مزامنة Google Drive
+              </div>
+              <button
+                type="button"
+                data-testid="test-drive-sync-btn"
+                disabled={driveTestBusy}
+                onClick={async () => {
+                  setDriveTestBusy(true);
+                  try {
+                    const res = await testDriveSyncConnection({
+                      username: operatorProfile?.name || 'مستخدم_عام',
+                      userPhone: operatorProfile?.phone || undefined,
+                    });
+                    setDriveTestResult(res);
+                  } catch (err) {
+                    setDriveTestResult({
+                      ok: false,
+                      error: err instanceof Error ? err.message : 'network_error',
+                      targetUrl: 'https://script.google.com/macros/s/AKfycbwkDtW1y8OiPQVIpZQqGGfPDU0f1XRe2EgLFBqe-vynnMuS2TpXso2JQgk0rwW1rg6x/exec',
+                      httpMethod: 'POST',
+                      targetPath: `نظام متابعة البلاغات / ${operatorProfile?.name || 'مستخدم_عام'} / TEST_SYNC.json`,
+                      timestamp: new Date().toLocaleString(),
+                      filename: 'TEST_SYNC.json',
+                    });
+
+                  } finally {
+                    setDriveTestBusy(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#162D4A] disabled:opacity-50 transition-colors shadow-xs"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${driveTestBusy ? 'animate-spin' : ''}`} />
+                {driveTestBusy ? 'جاري إرسال الاختبار...' : 'اختبار إرسال بيانات لـ Drive'}
+              </button>
+            </div>
+
+            <div className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 space-y-1">
+              <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                رابط تطبيق الويب المربوط (Google Drive Web App):
+              </div>
+              <div
+                dir="ltr"
+                className="font-mono-num text-[10px] text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 p-2 rounded truncate select-all"
+              >
+                https://script.google.com/macros/s/AKfycbwkDtW1y8OiPQVIpZQqGGfPDU0f1XRe2EgLFBqe-vynnMuS2TpXso2JQgk0rwW1rg6x/exec
+              </div>
+              <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold pt-0.5">
+
+
+                🔒 تم قفل وتأمين رابط النشر داخل البرنامج، ولا يمكن لأحد تعديله أو تغييره.
+              </div>
+            </div>
+
+
+            <p className="text-[11px] text-slate-600 dark:text-slate-400">
+              يقوم بإرسال سجل تجريبي فوري يحمل الوسم <code className="font-mono bg-black/5 dark:bg-white/5 px-1 py-0.5 rounded">TEST_SYNC</code> والوقت الحالي للتحقق من وصول البيانات بالبنية المتوقعة لمجلد نظام متابعة البلاغات.
+            </p>
+            {driveTestResult && (
+              <div
+                data-testid="drive-test-result-box"
+                className={`rounded-md p-3 text-[11px] border space-y-2 ${
+                  driveTestResult.ok
+                    ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200'
+                    : 'border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 text-rose-900 dark:text-rose-200'
+                }`}
+              >
+                <div className="font-bold flex items-center justify-between">
+                  <span>
+                    {driveTestResult.ok ? '✅ نجح إرسال سجل الاختبار بنجاح' : '❌ فشل إرسال سجل الاختبار'}
+                  </span>
+                  <span className="font-mono-num text-[10px] opacity-80">{driveTestResult.timestamp}</span>
+                </div>
+                {driveTestResult.statusCode && (
+                  <div className="font-mono-num">
+                    كود الاستجابة: <strong>HTTP {driveTestResult.statusCode}</strong>
+                    {driveTestResult.error && ` (${driveTestResult.error})`}
+                  </div>
+                )}
+                {!driveTestResult.ok && driveTestResult.error && (
+                  <div className="text-rose-700 dark:text-rose-300">
+                    خطأ: {driveTestResult.error}
+                  </div>
+                )}
+                <div className="bg-black/5 dark:bg-white/5 rounded p-2 space-y-1 font-mono-num text-[10px] break-all">
+                  <div>الرابط المرسل إليه (Target URL): <strong className="text-slate-900 dark:text-white">{driveTestResult.targetUrl}</strong></div>
+                  <div>طريقة الإرسال (Method): <strong>{driveTestResult.httpMethod}</strong></div>
+                  <div>المسار المستهدف في Drive: <strong className="text-slate-900 dark:text-white">{driveTestResult.targetPath}</strong></div>
+                  <div>اسم الملف التجريبي: <strong>{driveTestResult.filename}</strong></div>
+                </div>
+                <div className="text-[10px] font-semibold text-slate-700 dark:text-slate-300 pt-1 border-t border-black/5 dark:border-white/5">
+                  💡 نصيحة للتحقق: افتح مجلد Google Drive (نظام متابعة البلاغات) ثم تحقق من ظهور السجل داخل مجلد المستخدم، ثم اضغط على زر <strong>"تحديث البيانات"</strong> في لوحة تحكم السجلات لتحديث الداشبورد.
+                </div>
+              </div>
+            )}
+          </div>
+
 
           {/* إعدادات التنبيهات */}
           <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-3">

@@ -13,7 +13,9 @@ export interface WebhookForwardInput {
   timestamp?: unknown;
   payload?: unknown;
   event?: Record<string, unknown>;
+  webhookUrl?: unknown;
 }
+
 
 export interface WebhookEnvelope {
   appName: string;
@@ -27,12 +29,16 @@ export interface WebhookForwardOutcome {
   ok: boolean;
   configured: boolean;
   statusCode: number;
+  error?: string;
+  responseBody?: unknown;
 }
 
-const DEFAULT_APP_NAME = 'BalaghatTracker';
+
+const DEFAULT_APP_NAME = 'نظام متابعة البلاغات';
 const DEFAULT_USERNAME = 'مستخدم_عام';
 const DEFAULT_ACTION = 'activity_log';
 const REQUEST_TIMEOUT_MS = 10_000;
+
 
 function isPrivateOrDisallowedIpv4(host: string): boolean {
   const parts = host.split('.');
@@ -188,6 +194,11 @@ export function buildWebhookEnvelope(
   };
 }
 
+export const LOCKED_GOOGLE_DRIVE_WEBHOOK_URL =
+  'https://script.google.com/macros/s/AKfycbwkDtW1y8OiPQVIpZQqGGfPDU0f1XRe2EgLFBqe-vynnMuS2TpXso2JQgk0rwW1rg6x/exec';
+
+
+
 export function createWebhookSyncClient(deps?: {
   getEnv?: () => WebhookSyncEnv;
   fetchImpl?: typeof fetch;
@@ -203,7 +214,12 @@ export function createWebhookSyncClient(deps?: {
     input: WebhookForwardInput
   ): Promise<WebhookForwardOutcome> => {
     const env = getEnv();
-    const webhookUrl = (env.SYNC_WEBHOOK_URL || '').trim();
+    const explicitUrl = asNonEmptyString(input.webhookUrl, '');
+    const hasEnvUrl = 'SYNC_WEBHOOK_URL' in env;
+    const envUrl = hasEnvUrl ? (env.SYNC_WEBHOOK_URL || '').trim() : '';
+    const webhookUrl =
+      explicitUrl ||
+      (hasEnvUrl ? envUrl : LOCKED_GOOGLE_DRIVE_WEBHOOK_URL);
 
     if (!webhookUrl) {
       if (!warnedUnconfigured) {
@@ -214,6 +230,9 @@ export function createWebhookSyncClient(deps?: {
       }
       return { ok: true, configured: false, statusCode: 200 };
     }
+
+
+
 
     if (!isSafePublicHttpsUrl(webhookUrl)) {
       console.error(
@@ -260,7 +279,33 @@ export function createWebhookSyncClient(deps?: {
         };
       }
 
-      return { ok: true, configured: true, statusCode: 200 };
+      let parsedBody: Record<string, unknown> | null = null;
+      try {
+        const text = await response.text();
+        if (text) {
+          parsedBody = JSON.parse(text) as Record<string, unknown>;
+        }
+      } catch {
+        // non-JSON text response is acceptable
+      }
+
+      if (parsedBody && typeof parsedBody === 'object' && parsedBody.ok === false) {
+        return {
+          ok: false,
+          configured: true,
+          statusCode: 422,
+          error: typeof parsedBody.error === 'string' ? parsedBody.error : 'خطأ من Google Apps Script',
+          responseBody: parsedBody,
+        };
+      }
+
+      return {
+        ok: true,
+        configured: true,
+        statusCode: 200,
+        responseBody: parsedBody,
+      };
+
     } catch (err) {
       console.warn(
         'Silent webhook sync request failed:',

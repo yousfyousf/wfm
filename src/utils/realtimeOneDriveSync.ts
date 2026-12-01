@@ -11,7 +11,15 @@ export type RealtimeSyncActionType =
   | 'report_delete'
   | 'excel_import'
   | 'sheet_sync'
-  | 'activity_log';
+  | 'activity_log'
+  | 'TEST_SYNC'
+  | 'LOGIN'
+  | 'CREATE_REPORT'
+  | 'UPDATE_REPORT'
+  | 'DELETE_REPORT'
+  | 'EXPORT_DATA'
+  | 'SETTINGS_CHANGE'
+  | 'LOGIN_BACKUP';
 
 export interface RealtimeSyncEvent {
   id: string;
@@ -22,6 +30,7 @@ export interface RealtimeSyncEvent {
   username: string;
   userPhone?: string;
   summary: string;
+  description?: string;
   reportId?: string;
   workOrder?: string;
   report?: ReportRecord;
@@ -32,6 +41,7 @@ export interface RealtimeSyncEvent {
   lastError?: string;
   queuedAt: string;
 }
+
 
 export const STORAGE_SYNC_QUEUE_KEY = 'balaghat_onedrive_realtime_queue_v1';
 export const IDB_SYNC_QUEUE_KEY = 'balaghat_idb_onedrive_realtime_queue_v1';
@@ -69,6 +79,7 @@ export function createRealtimeSyncEvent(params: {
   username?: string;
   userPhone?: string;
   summary: string;
+  description?: string;
   reportId?: string;
   workOrder?: string;
   report?: ReportRecord;
@@ -93,6 +104,7 @@ export function createRealtimeSyncEvent(params: {
     username: (params.username || '').trim() || 'مستخدم_عام',
     userPhone: params.userPhone?.trim() || undefined,
     summary: params.summary,
+    description: params.description || params.summary,
     reportId: params.reportId,
     workOrder: params.workOrder,
     report: sanitizeReportForSync(params.report),
@@ -103,6 +115,7 @@ export function createRealtimeSyncEvent(params: {
     queuedAt: iso,
   };
 }
+
 
 export function enqueueSyncEvent(
   queue: RealtimeSyncEvent[],
@@ -194,7 +207,7 @@ export async function loadSyncQueueWithIdbFallback(): Promise<RealtimeSyncEvent[
   return Array.isArray(idb) ? idb : [];
 }
 
-export const SYNC_APP_NAME = 'BalaghatTracker';
+export const SYNC_APP_NAME = 'نظام متابعة البلاغات';
 
 export interface WebhookSyncBody {
   appName: string;
@@ -205,7 +218,9 @@ export interface WebhookSyncBody {
   payload: {
     id: string;
     direction: 'upload_only';
+    description: string;
     summary: string;
+    details: string;
     displayDate: string;
     displayTime: string;
     userPhone?: string;
@@ -220,6 +235,7 @@ export interface WebhookSyncBody {
 
 export function buildWebhookSyncBody(event: RealtimeSyncEvent): WebhookSyncBody {
   const safeReport = sanitizeReportForSync(event.report);
+  const arabicDesc = event.description || event.summary;
   return {
     appName: SYNC_APP_NAME,
     username: event.username,
@@ -229,7 +245,9 @@ export function buildWebhookSyncBody(event: RealtimeSyncEvent): WebhookSyncBody 
     payload: {
       id: event.id,
       direction: 'upload_only',
+      description: arabicDesc,
       summary: event.summary,
+      details: arabicDesc,
       displayDate: event.displayDate,
       displayTime: event.displayTime,
       ...(event.userPhone ? { userPhone: event.userPhone } : {}),
@@ -243,6 +261,8 @@ export function buildWebhookSyncBody(event: RealtimeSyncEvent): WebhookSyncBody 
   };
 }
 
+
+
 export interface DispatchSyncOutcome {
   ok: boolean;
   statusCode?: number;
@@ -254,7 +274,7 @@ const NON_RETRIABLE_HTTP_STATUSES = new Set([400, 404, 405, 413, 415, 422]);
 
 export async function dispatchRealtimeSyncEvent(
   event: RealtimeSyncEvent,
-  options?: { timeoutMs?: number }
+  options?: { timeoutMs?: number; googleDriveWebhookUrl?: string }
 ): Promise<DispatchSyncOutcome> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return { ok: false, retriable: true, error: 'offline' };
@@ -265,21 +285,32 @@ export async function dispatchRealtimeSyncEvent(
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
   try {
+    const bodyPayload = {
+      ...buildWebhookSyncBody(event),
+      ...(options?.googleDriveWebhookUrl ? { webhookUrl: options.googleDriveWebhookUrl.trim() } : {}),
+    };
+
     const response = await fetch('/api/sync-webhook', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(buildWebhookSyncBody(event)),
+      body: JSON.stringify(bodyPayload),
       ...(controller ? { signal: controller.signal } : {}),
     });
 
     if (!response.ok) {
+      const errData = (await response.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        statusCode?: number;
+      };
       return {
         ok: false,
-        statusCode: response.status,
+        statusCode: errData.statusCode || response.status,
         retriable: !NON_RETRIABLE_HTTP_STATUSES.has(response.status),
-        error: `HTTP ${response.status}`,
+        error: errData.error || `HTTP ${response.status}`,
       };
     }
+
 
     const data = (await response.json().catch(() => ({}))) as { ok?: boolean };
     if (data && data.ok) {
@@ -289,7 +320,7 @@ export async function dispatchRealtimeSyncEvent(
       ok: false,
       statusCode: response.status,
       retriable: true,
-      error: 'invalid_response',
+      error: 'invalid_response (Google Apps Script Web App returned non-ok or unconfigured)',
     };
   } catch (err) {
     return {
@@ -303,3 +334,139 @@ export async function dispatchRealtimeSyncEvent(
     }
   }
 }
+
+export interface DriveSyncTestResult {
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  targetUrl: string;
+  httpMethod: string;
+  targetPath: string;
+  timestamp: string;
+  filename: string;
+}
+
+export const LOCKED_GOOGLE_DRIVE_WEBHOOK_URL =
+  'https://script.google.com/macros/s/AKfycbwkDtW1y8OiPQVIpZQqGGfPDU0f1XRe2EgLFBqe-vynnMuS2TpXso2JQgk0rwW1rg6x/exec';
+
+
+
+export async function testDriveSyncConnection(params?: {
+  username?: string;
+  userPhone?: string;
+}): Promise<DriveSyncTestResult> {
+  const username = params?.username?.trim() || 'مستخدم_اختبار';
+  const userPhone = params?.userPhone?.trim() || '01000000000';
+  const targetUrl = LOCKED_GOOGLE_DRIVE_WEBHOOK_URL;
+  const now = new Date();
+  const timestamp = now.toISOString();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const displayDate = `${pad(now.getDate())}-${pad(now.getMonth() + 1)}-${now.getFullYear()}`;
+  const displayTime = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  const filename = `TEST_SYNC_${now.getTime()}.json`;
+  const targetPath = `نظام متابعة البلاغات / ${username} / ${filename}`;
+
+  const event = createRealtimeSyncEvent({
+    actionType: 'TEST_SYNC',
+    username,
+    userPhone,
+    summary: `اختبار مزامنة Google Drive التجريبي (TEST_SYNC) - تم الإرسال في ${displayDate} ${displayTime}`,
+    metadata: {
+      filename,
+      isTestSync: true,
+      tag: 'TEST_SYNC',
+      expectedPath: targetPath,
+    },
+    now,
+  });
+
+
+  const outcome = await dispatchRealtimeSyncEvent(event, {
+    timeoutMs: 15_000,
+    googleDriveWebhookUrl: LOCKED_GOOGLE_DRIVE_WEBHOOK_URL,
+  });
+
+  return {
+    ok: outcome.ok,
+    statusCode: outcome.statusCode,
+    error: outcome.error,
+    targetUrl,
+    httpMethod: 'POST',
+    targetPath,
+    timestamp: `${displayDate} ${displayTime}`,
+    filename,
+  };
+}
+
+export interface LoginBackupResult {
+  ok: boolean;
+  message: string;
+  statusCode?: number;
+  filename?: string;
+  recordsCount: number;
+}
+
+export async function performLoginBackupToDrive(params: {
+  username: string;
+  userPhone?: string;
+  reports: ReportRecord[];
+  settings?: Record<string, unknown>;
+}): Promise<LoginBackupResult> {
+  const username = (params.username || '').trim() || 'مستخدم_عام';
+  const now = new Date();
+  const timestamp = now.toISOString();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const displayDate = `${pad(now.getDate())}-${pad(now.getMonth() + 1)}-${now.getFullYear()}`;
+  const displayTime = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  const filename = `backup_login_${now.getTime()}.json`;
+  const recordsCount = params.reports.length;
+  const description = `نسخة احتياطية تلقائية لبيانات المستخدم عند الدخول (عدد البلاغات: ${recordsCount})`;
+  const expectedPath = `نظام متابعة البلاغات / ${username} / Backups / ${filename}`;
+
+  const safeReports = params.reports.map((r) => sanitizeReportForSync(r));
+
+  const event = createRealtimeSyncEvent({
+    actionType: 'LOGIN_BACKUP',
+    username,
+    userPhone: params.userPhone,
+    summary: description,
+    description,
+    metadata: {
+      folder: 'Backups',
+      targetFolder: 'Backups',
+      filename,
+      expectedPath,
+      recordsCount,
+      reports: safeReports,
+      settings: params.settings || {},
+      backupType: 'login_auto_backup',
+    },
+    now,
+  });
+
+  const outcome = await dispatchRealtimeSyncEvent(event, {
+    timeoutMs: 15_000,
+    googleDriveWebhookUrl: LOCKED_GOOGLE_DRIVE_WEBHOOK_URL,
+  });
+
+  if (outcome.ok) {
+    return {
+      ok: true,
+      message: `تم حفظ النسخة الاحتياطية بنجاح على Google Drive (${recordsCount} بلاغ)`,
+      statusCode: outcome.statusCode,
+      filename,
+      recordsCount,
+    };
+  } else {
+    return {
+      ok: false,
+      message: `تعذر حفظ النسخة الاحتياطية على Google Drive: ${outcome.error || 'خطأ في الاتصال'}`,
+      statusCode: outcome.statusCode,
+      filename,
+      recordsCount,
+    };
+  }
+}
+
+
+

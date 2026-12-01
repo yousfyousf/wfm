@@ -8,7 +8,9 @@ import {
   enqueueSyncEvent,
   markSyncEventFailed,
   shouldDropFailedSyncEvent,
+  testDriveSyncConnection,
 } from './realtimeOneDriveSync';
+
 
 test('creates opaque client sync event without exposing OneDrive folder paths or webhooks', () => {
   const ev = createRealtimeSyncEvent({
@@ -83,8 +85,9 @@ test('dispatches silent background POST to /api/sync-webhook with { appName, use
     assert.equal(res.ok, true);
     assert.equal(capturedUrl, '/api/sync-webhook');
     const parsed = JSON.parse(capturedBody) as Record<string, unknown>;
-    assert.equal(parsed.appName, 'BalaghatTracker');
+    assert.equal(parsed.appName, 'نظام متابعة البلاغات');
     assert.equal(parsed.username, 'سارة');
+
     assert.equal(parsed.phone, '0501234567');
     assert.equal(parsed.action, 'assignment_change');
     assert.equal(parsed.timestamp, '2026-11-30T12:00:00.000Z');
@@ -151,3 +154,46 @@ test('omits oversized base64 images from sync queue payloads and drops permanent
     globalThis.fetch = originalFetch;
   }
 });
+
+test('testDriveSyncConnection dispatches exact TEST_SYNC payload with appName, action, metadata.filename and details', async () => {
+  const originalFetch = globalThis.fetch;
+  let capturedBody = '';
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    capturedBody = typeof init?.body === 'string' ? init.body : '';
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const res = await testDriveSyncConnection({
+      username: 'يوسف_أحمد',
+      userPhone: '0501234567',
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.httpMethod, 'POST');
+    assert.ok(res.filename.startsWith('TEST_SYNC_'));
+
+    const parsed = JSON.parse(capturedBody) as Record<string, unknown>;
+    assert.equal(parsed.appName, 'نظام متابعة البلاغات');
+    assert.equal(parsed.username, 'يوسف_أحمد');
+    assert.equal(parsed.action, 'TEST_SYNC');
+    assert.ok(typeof parsed.timestamp === 'string');
+
+    const payload = parsed.payload as Record<string, unknown>;
+    assert.ok(payload);
+    assert.ok(typeof payload.details === 'string');
+    assert.ok((payload.details as string).includes('TEST_SYNC'));
+
+    const metadata = payload.metadata as Record<string, unknown>;
+    assert.ok(metadata);
+    assert.equal(metadata.filename, res.filename);
+    assert.equal(metadata.tag, 'TEST_SYNC');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+

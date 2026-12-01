@@ -274,12 +274,21 @@ async function startServer() {
       }
 
       const outcome = await webhookSyncClient.sendActionWebhook(body);
-      if (!outcome.ok) {
-        res.status(outcome.statusCode).json({ ok: false });
+      if (!outcome.ok || (outcome.statusCode && outcome.statusCode >= 400)) {
+        const errorMsg =
+          outcome.statusCode === 401
+            ? 'خطأ 401 (صلاحية الوصول غير كافية): يرجى فتح Google Apps Script > Deploy > Manage deployments والتأكد من ضبط (Who has access) على (Anyone / أي شخص) وليس (Only myself).'
+            : `HTTP ${outcome.statusCode}`;
+        res.status(outcome.statusCode || 500).json({
+          ok: false,
+          statusCode: outcome.statusCode,
+          error: errorMsg,
+        });
         return;
       }
 
-      res.json({ ok: true });
+      res.json({ ok: true, statusCode: 200 });
+
     } catch (err) {
       console.error(
         'Silent background webhook sync error:',

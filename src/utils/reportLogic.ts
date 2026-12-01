@@ -207,7 +207,9 @@ export interface OneDriveSettings {
   emailSummaryEnabled?: boolean;
   emailSummaryRecipient?: string;
   lastEmailSummaryDate?: string;
+  googleDriveWebhookUrl?: string;
 }
+
 
 export function normalizeWindowsPath(dirPath: string): string {
   if (!dirPath || typeof dirPath !== 'string') return '';
