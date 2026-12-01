@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -12,37 +12,60 @@ import {
   LineChart,
   Pie,
   PieChart,
+  PolarAngleAxis,
+  PolarGrid,
+  PolarRadiusAxis,
+  Radar,
+  RadarChart,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
+import { Download } from 'lucide-react';
 import {
   buildContractorPerformanceComparison,
+  buildMonthlyOnTimeVsDelayedChartData,
   buildMonthlyReportTypeChartData,
   buildSummaryBreakdown,
   formatArabicMonthLabel,
   type ReportRecord,
 } from '../utils/reportLogic';
+import {
+  downloadDataUrl,
+  renderChartElementToDataUrl,
+  type ChartImageFormat,
+} from '../utils/chartExport';
+import type { PendingSaveFileRequest } from './SaveFileAsModal';
 
 interface ReportsAnalyticsSectionProps {
   reports: ReportRecord[];
   selectedMonth: string;
   maxDelayThreshold?: number;
   isDarkMode?: boolean;
+  onRequestSaveFile?: (request: PendingSaveFileRequest) => void;
 }
 
-type MonthlyChartShape = 'grouped_bar' | 'stacked_bar' | 'line' | 'area' | 'pie';
+type MonthlyChartShape =
+  | 'grouped_bar'
+  | 'stacked_bar'
+  | 'composed'
+  | 'line'
+  | 'area'
+  | 'pie'
+  | 'radar';
 type BreakdownViewMode = 'bars' | 'donut';
 type ContractorMetricMode = 'sla' | 'avg_delay' | 'rates';
 
 const CHART_SHAPE_OPTIONS: Array<{ id: MonthlyChartShape; label: string }> = [
   { id: 'grouped_bar', label: 'أعمدة متجاورة' },
   { id: 'stacked_bar', label: 'أعمدة مكدسة' },
+  { id: 'composed', label: 'مركب' },
   { id: 'line', label: 'خطي' },
   { id: 'area', label: 'مساحي' },
   { id: 'pie', label: 'دائري' },
+  { id: 'radar', label: 'راداري' },
 ];
 
 const CHART_PALETTE_LIGHT = [
@@ -82,6 +105,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
   selectedMonth,
   maxDelayThreshold = 15,
   isDarkMode = false,
+  onRequestSaveFile,
 }) => {
   const effectiveThreshold = maxDelayThreshold > 0 ? maxDelayThreshold : 15;
   const [groupBy, setGroupBy] = useState<'status' | 'contractor'>('status');
@@ -90,6 +114,14 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
   const [breakdownView, setBreakdownView] = useState<BreakdownViewMode>('bars');
   const [contractorMetric, setContractorMetric] =
     useState<ContractorMetricMode>('sla');
+  const [comparisonYear, setComparisonYear] = useState<string>(() =>
+    String(new Date().getFullYear())
+  );
+  const [exportingKey, setExportingKey] = useState<string | null>(null);
+
+  const mainChartRef = useRef<HTMLDivElement | null>(null);
+  const contractorChartRef = useRef<HTMLDivElement | null>(null);
+  const yearlyComparisonChartRef = useRef<HTMLDivElement | null>(null);
 
   const scopedMonth = scope === 'month' ? selectedMonth : '';
   const scopedReports = useMemo(
@@ -131,6 +163,87 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
     [reports, effectiveThreshold, scopedMonth]
   );
 
+  const availableYears = useMemo(() => {
+    const set = new Set<string>([String(new Date().getFullYear())]);
+    for (const r of reports) {
+      const yr = r.monthYear?.split('-')[1];
+      if (yr && /^\d{4}$/.test(yr)) set.add(yr);
+    }
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [reports]);
+
+  const activeComparisonYear = availableYears.includes(comparisonYear)
+    ? comparisonYear
+    : availableYears[0] || String(new Date().getFullYear());
+
+  const yearlyComparisonData = useMemo(
+    () =>
+      buildMonthlyOnTimeVsDelayedChartData(
+        reports,
+        effectiveThreshold,
+        activeComparisonYear
+      ),
+    [reports, effectiveThreshold, activeComparisonYear]
+  );
+
+  const yearlyTotals = useMemo(
+    () =>
+      yearlyComparisonData.reduce(
+        (acc, item) => ({
+          onTime: acc.onTime + item.onTimeCount,
+          delayed: acc.delayed + item.delayedCount,
+          total: acc.total + item.total,
+        }),
+        { onTime: 0, delayed: 0, total: 0 }
+      ),
+    [yearlyComparisonData]
+  );
+
+  const handleExportChart = async (
+    key: string,
+    ref: React.RefObject<HTMLDivElement | null>,
+    defaultFilename: string,
+    title: string,
+    defaultExt: ChartImageFormat = 'png'
+  ) => {
+    const el = ref.current;
+    if (!el) return;
+
+    const performDownload = async (
+      finalFilename: string,
+      chosenExt: ChartImageFormat
+    ) => {
+      setExportingKey(key);
+      try {
+        const dataUrl = await renderChartElementToDataUrl(
+          el,
+          chosenExt,
+          isDarkMode
+        );
+        downloadDataUrl(dataUrl, finalFilename);
+      } finally {
+        setExportingKey(null);
+      }
+    };
+
+    if (onRequestSaveFile) {
+      onRequestSaveFile({
+        title,
+        defaultFilename,
+        extension: defaultExt,
+        allowImageFormatToggle: true,
+        onConfirm: async (finalFilename, chosenExt) => {
+          const fmt: ChartImageFormat =
+            chosenExt === 'jpeg' || chosenExt === 'jpg' ? 'jpeg' : 'png';
+          await performDownload(finalFilename, fmt);
+        },
+      });
+      return;
+    }
+
+    await performDownload(`${defaultFilename}.${defaultExt}`, defaultExt);
+  };
+
   const palette = isDarkMode ? CHART_PALETTE_DARK : CHART_PALETTE_LIGHT;
   const gridStroke = isDarkMode ? '#334155' : '#E2E8F0';
   const tickColor = isDarkMode ? '#CBD5E1' : '#334155';
@@ -149,11 +262,14 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
   return (
     <section
       aria-labelledby="analytics-heading"
-      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5 transition-colors"
+      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-6 transition-colors"
     >
       <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
         <div>
-          <h2 id="analytics-heading" className="text-base font-bold text-slate-900 dark:text-slate-100">
+          <h2
+            id="analytics-heading"
+            className="text-base font-bold text-slate-900 dark:text-slate-100"
+          >
             التحليل الإحصائي للبلاغات شهرياً
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -232,30 +348,57 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
             <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200">
               {chartShape === 'pie'
                 ? 'نسب توزيع أنواع البلاغات'
+                : chartShape === 'radar'
+                ? 'مخطط رادار لتوزيع أنواع البلاغات'
                 : 'عدد البلاغات لكل نوع بلاغ شهرياً'}
             </h3>
 
-            <div
-              role="group"
-              aria-label="شكل الرسم البياني"
-              data-testid="chart-shape-selector"
-              className="inline-flex flex-wrap items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-lg gap-0.5"
-            >
-              {CHART_SHAPE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  data-testid={`chart-shape-${opt.id}`}
-                  onClick={() => setChartShape(opt.id)}
-                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                    chartShape === opt.id
-                      ? 'bg-white dark:bg-slate-700 text-[#1E3A5F] dark:text-sky-300 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="group"
+                aria-label="شكل الرسم البياني"
+                data-testid="chart-shape-selector"
+                className="inline-flex flex-wrap items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-lg gap-0.5"
+              >
+                {CHART_SHAPE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`chart-shape-${opt.id}`}
+                    onClick={() => setChartShape(opt.id)}
+                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      chartShape === opt.id
+                        ? 'bg-white dark:bg-slate-700 text-[#1E3A5F] dark:text-sky-300 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                data-testid="export-main-chart-btn"
+                disabled={
+                  exportingKey === 'main' ||
+                  (chartShape === 'radar' || chartShape === 'pie'
+                    ? reportTypePieData.length === 0
+                    : monthlyData.length === 0)
+                }
+                onClick={() =>
+                  void handleExportChart(
+                    'main',
+                    mainChartRef,
+                    `توزيع_البلاغات_${scopedMonth || 'الكل'}`,
+                    'تصدير الرسم البياني لتوزيع البلاغات'
+                  )
+                }
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-45 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                {exportingKey === 'main' ? 'جاري التصدير...' : 'تصدير الرسم البياني'}
+              </button>
             </div>
           </div>
 
@@ -265,6 +408,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
             </div>
           ) : (
             <div
+              ref={mainChartRef}
               dir="ltr"
               data-testid="monthly-report-chart"
               data-chart-shape={chartShape}
@@ -294,7 +438,12 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     <Legend
                       iconSize={10}
                       formatter={(value) => (
-                        <span style={{ paddingInlineStart: '6px', paddingInlineEnd: '10px' }}>
+                        <span
+                          style={{
+                            paddingInlineStart: '6px',
+                            paddingInlineEnd: '10px',
+                          }}
+                        >
                           {value}
                         </span>
                       )}
@@ -312,12 +461,74 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                         name={typeName}
                         stackId={chartShape === 'stacked_bar' ? 'total' : undefined}
                         fill={palette[index % palette.length]}
-                        radius={chartShape === 'stacked_bar' ? [0, 0, 0, 0] : [4, 4, 0, 0]}
+                        radius={
+                          chartShape === 'stacked_bar' ? [0, 0, 0, 0] : [4, 4, 0, 0]
+                        }
                         maxBarSize={44}
                         isAnimationActive={false}
                       />
                     ))}
                   </BarChart>
+                ) : chartShape === 'composed' ? (
+                  <ComposedChart
+                    data={monthlyData}
+                    margin={{ top: 12, right: 16, left: 0, bottom: 8 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+                    <XAxis
+                      dataKey="monthYear"
+                      tickFormatter={(v) => formatArabicMonthLabel(String(v))}
+                      tick={{ fill: tickColor, fontSize: 12 }}
+                      axisLine={{ stroke: axisLineStroke }}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      allowDecimals={false}
+                      tick={{ fill: tickColor, fontSize: 12 }}
+                      axisLine={{ stroke: axisLineStroke }}
+                      tickLine={false}
+                    />
+                    <Tooltip contentStyle={tooltipContentStyle} />
+                    <Legend
+                      iconSize={10}
+                      formatter={(value) => (
+                        <span
+                          style={{
+                            paddingInlineStart: '6px',
+                            paddingInlineEnd: '10px',
+                          }}
+                        >
+                          {value}
+                        </span>
+                      )}
+                      wrapperStyle={{
+                        direction: 'rtl',
+                        fontSize: '12px',
+                        paddingTop: '8px',
+                        color: tickColor,
+                      }}
+                    />
+                    {reportTypes.map((typeName, index) => (
+                      <Bar
+                        key={typeName}
+                        dataKey={typeName}
+                        name={typeName}
+                        fill={palette[index % palette.length]}
+                        radius={[4, 4, 0, 0]}
+                        maxBarSize={38}
+                        isAnimationActive={false}
+                      />
+                    ))}
+                    <Line
+                      type="monotone"
+                      dataKey="total"
+                      name="إجمالي الشهر"
+                      stroke="#DC2626"
+                      strokeWidth={2.5}
+                      dot={{ r: 4 }}
+                      isAnimationActive={false}
+                    />
+                  </ComposedChart>
                 ) : chartShape === 'line' ? (
                   <LineChart
                     data={monthlyData}
@@ -341,7 +552,12 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     <Legend
                       iconSize={10}
                       formatter={(value) => (
-                        <span style={{ paddingInlineStart: '6px', paddingInlineEnd: '10px' }}>
+                        <span
+                          style={{
+                            paddingInlineStart: '6px',
+                            paddingInlineEnd: '10px',
+                          }}
+                        >
                           {value}
                         </span>
                       )}
@@ -389,7 +605,12 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     <Legend
                       iconSize={10}
                       formatter={(value) => (
-                        <span style={{ paddingInlineStart: '6px', paddingInlineEnd: '10px' }}>
+                        <span
+                          style={{
+                            paddingInlineStart: '6px',
+                            paddingInlineEnd: '10px',
+                          }}
+                        >
                           {value}
                         </span>
                       )}
@@ -418,13 +639,44 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                       );
                     })}
                   </AreaChart>
+                ) : chartShape === 'radar' ? (
+                  <RadarChart
+                    cx="50%"
+                    cy="50%"
+                    outerRadius="72%"
+                    data={reportTypePieData}
+                  >
+                    <PolarGrid stroke={gridStroke} />
+                    <PolarAngleAxis
+                      dataKey="name"
+                      tick={{ fill: tickColor, fontSize: 11 }}
+                    />
+                    <PolarRadiusAxis
+                      allowDecimals={false}
+                      tick={{ fill: tickColor, fontSize: 10 }}
+                    />
+                    <Tooltip contentStyle={tooltipContentStyle} />
+                    <Radar
+                      name="عدد البلاغات"
+                      dataKey="value"
+                      stroke={palette[0]}
+                      fill={palette[0]}
+                      fillOpacity={0.35}
+                      isAnimationActive={false}
+                    />
+                  </RadarChart>
                 ) : (
                   <PieChart>
                     <Tooltip contentStyle={tooltipContentStyle} />
                     <Legend
                       iconSize={10}
                       formatter={(value) => (
-                        <span style={{ paddingInlineStart: '6px', paddingInlineEnd: '10px' }}>
+                        <span
+                          style={{
+                            paddingInlineStart: '6px',
+                            paddingInlineEnd: '10px',
+                          }}
+                        >
                           {value}
                         </span>
                       )}
@@ -522,7 +774,12 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                   <Legend
                     iconSize={10}
                     formatter={(value) => (
-                      <span style={{ paddingInlineStart: '6px', paddingInlineEnd: '10px' }}>
+                      <span
+                        style={{
+                          paddingInlineStart: '6px',
+                          paddingInlineEnd: '10px',
+                        }}
+                      >
                         {value}
                       </span>
                     )}
@@ -548,7 +805,8 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                         key={item.label}
                         fill={
                           groupBy === 'status'
-                            ? STATUS_PIE_COLOR[item.label] || palette[idx % palette.length]
+                            ? STATUS_PIE_COLOR[item.label] ||
+                              palette[idx % palette.length]
                             : palette[idx % palette.length]
                         }
                       />
@@ -573,8 +831,10 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                         {item.label}
                       </span>
                       <span className="font-mono-num text-slate-600 dark:text-slate-400 shrink-0">
-                        <strong className="text-slate-900 dark:text-slate-100">{item.count}</strong> ·{' '}
-                        {item.percentage}%
+                        <strong className="text-slate-900 dark:text-slate-100">
+                          {item.count}
+                        </strong>{' '}
+                        · {item.percentage}%
                       </span>
                     </div>
                     <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
@@ -588,6 +848,124 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
               })}
             </div>
           )}
+        </div>
+      </div>
+
+      {/* Yearly Completed On-Time vs Delayed Monthly Comparison */}
+      <div
+        data-testid="monthly-ontime-delayed-section"
+        className="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              مقارنة البلاغات المنجزة والمتأخرة شهرياً (سنة{' '}
+              <span className="font-mono-num">{activeComparisonYear}</span>)
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              إجمالي السنة: <strong className="font-mono-num text-slate-800 dark:text-slate-200">{yearlyTotals.total}</strong> بلاغ · ضمن الحد:{' '}
+              <strong className="font-mono-num text-emerald-700 dark:text-emerald-400">{yearlyTotals.onTime}</strong> · متأخرة:{' '}
+              <strong className="font-mono-num text-red-700 dark:text-red-400">{yearlyTotals.delayed}</strong>
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="اختيار سنة المقارنة"
+              data-testid="yearly-comparison-year-select"
+              value={activeComparisonYear}
+              onChange={(e) => setComparisonYear(e.target.value)}
+              className="font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:border-[#1E3A5F] focus:outline-none"
+            >
+              {availableYears.map((yr) => (
+                <option key={yr} value={yr}>
+                  سنة {yr}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              data-testid="export-monthly-ontime-delayed-chart-btn"
+              disabled={exportingKey === 'yearly'}
+              onClick={() =>
+                void handleExportChart(
+                  'yearly',
+                  yearlyComparisonChartRef,
+                  `مقارنة_المنجز_والمتأخر_${activeComparisonYear}`,
+                  'تصدير مخطط المنجزة والمتأخرة شهرياً'
+                )
+              }
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-[11px] font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-45 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              {exportingKey === 'yearly' ? 'جاري التصدير...' : 'تصدير الرسم البياني'}
+            </button>
+          </div>
+        </div>
+
+        <div
+          ref={yearlyComparisonChartRef}
+          dir="ltr"
+          data-testid="monthly-ontime-delayed-chart"
+          className="w-full h-[270px] border border-slate-100 dark:border-slate-800 rounded-lg bg-slate-50/40 dark:bg-slate-800/40 p-3"
+        >
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart
+              data={yearlyComparisonData}
+              margin={{ top: 12, right: 16, left: 0, bottom: 8 }}
+            >
+              <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+              <XAxis
+                dataKey="monthLabel"
+                tick={{ fill: tickColor, fontSize: 11 }}
+                axisLine={{ stroke: axisLineStroke }}
+                tickLine={false}
+              />
+              <YAxis
+                allowDecimals={false}
+                tick={{ fill: tickColor, fontSize: 12 }}
+                axisLine={{ stroke: axisLineStroke }}
+                tickLine={false}
+              />
+              <Tooltip contentStyle={tooltipContentStyle} />
+              <Legend
+                iconSize={10}
+                formatter={(value) => (
+                  <span
+                    style={{
+                      paddingInlineStart: '6px',
+                      paddingInlineEnd: '10px',
+                    }}
+                  >
+                    {value}
+                  </span>
+                )}
+                wrapperStyle={{
+                  direction: 'rtl',
+                  fontSize: '12px',
+                  paddingTop: '8px',
+                  color: tickColor,
+                }}
+              />
+              <Bar
+                dataKey="onTimeCount"
+                name={`المنجزة ضمن الحد (≤ ${effectiveThreshold} د)`}
+                fill="#10B981"
+                radius={[4, 4, 0, 0]}
+                maxBarSize={28}
+                isAnimationActive={false}
+              />
+              <Bar
+                dataKey="delayedCount"
+                name={`المتأخرة (> ${effectiveThreshold} د)`}
+                fill="#EF4444"
+                radius={[4, 4, 0, 0]}
+                maxBarSize={28}
+                isAnimationActive={false}
+              />
+            </BarChart>
+          </ResponsiveContainer>
         </div>
       </div>
 
@@ -606,47 +984,67 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
             </p>
           </div>
 
-          <div
-            role="group"
-            aria-label="مؤشر مقارنة المقاولين"
-            data-testid="contractor-metric-selector"
-            className="inline-flex flex-wrap items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-lg gap-0.5"
-          >
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label="مؤشر مقارنة المقاولين"
+              data-testid="contractor-metric-selector"
+              className="inline-flex flex-wrap items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-lg gap-0.5"
+            >
+              <button
+                type="button"
+                data-testid="contractor-metric-sla"
+                onClick={() => setContractorMetric('sla')}
+                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  contractorMetric === 'sla'
+                    ? 'bg-white dark:bg-slate-700 text-[#1E3A5F] dark:text-sky-300 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                الالتزام والتأخير
+              </button>
+              <button
+                type="button"
+                data-testid="contractor-metric-avg-delay"
+                onClick={() => setContractorMetric('avg_delay')}
+                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  contractorMetric === 'avg_delay'
+                    ? 'bg-white dark:bg-slate-700 text-[#1E3A5F] dark:text-sky-300 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                متوسط زمن الإسناد (د)
+              </button>
+              <button
+                type="button"
+                data-testid="contractor-metric-rates"
+                onClick={() => setContractorMetric('rates')}
+                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  contractorMetric === 'rates'
+                    ? 'bg-white dark:bg-slate-700 text-[#1E3A5F] dark:text-sky-300 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                نسب الالتزام والتوثيق (%)
+              </button>
+            </div>
+
             <button
               type="button"
-              data-testid="contractor-metric-sla"
-              onClick={() => setContractorMetric('sla')}
-              className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                contractorMetric === 'sla'
-                  ? 'bg-white dark:bg-slate-700 text-[#1E3A5F] dark:text-sky-300 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
+              data-testid="export-contractor-chart-btn"
+              disabled={exportingKey === 'contractor' || contractorPerformance.length === 0}
+              onClick={() =>
+                void handleExportChart(
+                  'contractor',
+                  contractorChartRef,
+                  `مقارنة_أداء_المقاولين_${scopedMonth || 'الكل'}`,
+                  'تصدير الرسم البياني لأداء المقاولين'
+                )
+              }
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-45 transition-colors"
             >
-              الالتزام والتأخير
-            </button>
-            <button
-              type="button"
-              data-testid="contractor-metric-avg-delay"
-              onClick={() => setContractorMetric('avg_delay')}
-              className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                contractorMetric === 'avg_delay'
-                  ? 'bg-white dark:bg-slate-700 text-[#1E3A5F] dark:text-sky-300 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              متوسط زمن الإسناد (د)
-            </button>
-            <button
-              type="button"
-              data-testid="contractor-metric-rates"
-              onClick={() => setContractorMetric('rates')}
-              className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                contractorMetric === 'rates'
-                  ? 'bg-white dark:bg-slate-700 text-[#1E3A5F] dark:text-sky-300 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              نسب الالتزام والتوثيق (%)
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              {exportingKey === 'contractor' ? 'جاري التصدير...' : 'تصدير الرسم البياني'}
             </button>
           </div>
         </div>
@@ -658,6 +1056,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
             <div
+              ref={contractorChartRef}
               dir="ltr"
               data-testid="contractor-performance-chart"
               data-metric={contractorMetric}
@@ -696,7 +1095,12 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     <Legend
                       iconSize={10}
                       formatter={(value) => (
-                        <span style={{ paddingInlineStart: '6px', paddingInlineEnd: '10px' }}>
+                        <span
+                          style={{
+                            paddingInlineStart: '6px',
+                            paddingInlineEnd: '10px',
+                          }}
+                        >
                           {value}
                         </span>
                       )}
@@ -759,7 +1163,12 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     <Legend
                       iconSize={10}
                       formatter={(value) => (
-                        <span style={{ paddingInlineStart: '6px', paddingInlineEnd: '10px' }}>
+                        <span
+                          style={{
+                            paddingInlineStart: '6px',
+                            paddingInlineEnd: '10px',
+                          }}
+                        >
                           {value}
                         </span>
                       )}
@@ -825,7 +1234,12 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     <Legend
                       iconSize={10}
                       formatter={(value) => (
-                        <span style={{ paddingInlineStart: '6px', paddingInlineEnd: '10px' }}>
+                        <span
+                          style={{
+                            paddingInlineStart: '6px',
+                            paddingInlineEnd: '10px',
+                          }}
+                        >
                           {value}
                         </span>
                       )}
@@ -917,4 +1331,3 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
     </section>
   );
 };
-

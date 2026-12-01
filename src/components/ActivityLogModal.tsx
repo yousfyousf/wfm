@@ -22,6 +22,7 @@ import {
   type ActivityActionType,
   type ActivityLogEntry,
 } from '../utils/activityLog';
+import type { PendingSaveFileRequest } from './SaveFileAsModal';
 
 interface ActivityLogModalProps {
   isOpen: boolean;
@@ -29,6 +30,7 @@ interface ActivityLogModalProps {
   onClose: () => void;
   onClearLogs: () => void;
   onFocusReport?: (workOrder: string) => void;
+  onRequestSaveFile?: (request: PendingSaveFileRequest) => void;
 }
 
 export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
@@ -37,6 +39,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
   onClose,
   onClearLogs,
   onFocusReport,
+  onRequestSaveFile,
 }) => {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedAction, setSelectedAction] = useState<ActivityActionType | 'all'>('all');
@@ -92,17 +95,34 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
 
   const handleDownloadTextFile = () => {
     const text = formatLogsForTextExport(filteredLogs);
-    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `سجل_النشاطات_${new Date().toISOString().slice(0, 10)}.txt`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    setExportNotice('تم تنزيل ملف السجل النصي بنجاح.');
-    setTimeout(() => setExportNotice(null), 3000);
+    const defaultFilename = `سجل_النشاطات_${new Date().toISOString().slice(0, 10)}.txt`;
+    const downloadBlob = (filename: string) => {
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setExportNotice(`تم تنزيل ملف "${filename}" بنجاح.`);
+      setTimeout(() => setExportNotice(null), 3000);
+    };
+
+    if (onRequestSaveFile) {
+      onRequestSaveFile({
+        title: 'حفظ سجل النشاطات (.txt)',
+        defaultFilename,
+        extension: 'txt',
+        onConfirm: (finalFilename) => {
+          downloadBlob(finalFilename);
+        },
+      });
+      return;
+    }
+
+    downloadBlob(defaultFilename);
   };
 
   const copyWorkOrder = (wo: string, id: string) => {

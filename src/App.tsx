@@ -54,6 +54,11 @@ import { WhatsAppShareModal } from './components/WhatsAppShareModal';
 import { ActivityLogModal } from './components/ActivityLogModal';
 import { DelayReasonPromptModal } from './components/DelayReasonPromptModal';
 import { CustomColumnsModal } from './components/CustomColumnsModal';
+import { ComprehensiveAnalyticsView } from './components/ComprehensiveAnalyticsView';
+import {
+  SaveFileAsModal,
+  type PendingSaveFileRequest,
+} from './components/SaveFileAsModal';
 import {
   createActivityEntry,
   compareReportChanges,
@@ -157,8 +162,9 @@ const STORAGE_CUSTOM_EXCEL_ORDER_KEY = 'balaghat_custom_excel_order_v1';
 const IDB_CUSTOM_EXCEL_ORDER_KEY = 'balaghat_idb_custom_excel_order_v1';
 const STORAGE_COLUMN_TITLES_KEY = 'balaghat_column_titles_v1';
 const IDB_COLUMN_TITLES_KEY = 'balaghat_idb_column_titles_v1';
+const STORAGE_READ_ALERTS_KEY = 'balaghat_read_alert_ids_v1';
 
-type ActiveTab = 'workspace' | 'sheet' | 'excel';
+type ActiveTab = 'workspace' | 'analytics' | 'sheet' | 'excel';
 
 function makeInitialDraft(): ReportDraft {
   const today = getTodayDDMMYYYY();
@@ -201,6 +207,11 @@ const DEFAULT_ONEDRIVE_SETTINGS: OneDriveSettings = {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('workspace');
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [pendingSaveFileRequest, setPendingSaveFileRequest] =
+    useState<PendingSaveFileRequest | null>(null);
   const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
     try {
       return localStorage.getItem(STORAGE_DARK_MODE_KEY) === 'true';
@@ -321,7 +332,26 @@ export default function App() {
     type: 'success' | 'error';
     message: string;
   } | null>(null);
-  const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>([]);
+  const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_READ_ALERTS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_READ_ALERTS_KEY, JSON.stringify(dismissedAlertIds));
+    } catch {
+      // ignore
+    }
+  }, [dismissedAlertIds]);
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
   const [highlightedReportId, setHighlightedReportId] = useState<string | null>(null);
   const [openedReportNotice, setOpenedReportNotice] = useState<{
@@ -463,6 +493,22 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => {
+      setIsOnline(true);
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
   const [customColumns, setCustomColumns] = useState<CustomColumn[]>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_CUSTOM_COLS_KEY);
@@ -532,14 +578,17 @@ export default function App() {
     void saveIdbValue(IDB_COLUMN_TITLES_KEY, columnTitles);
   }, [columnTitles, storageHydrated]);
 
-  const handleRenameColumn = (columnKey: string, newTitle: string) => {
+  const handleRenameColumn = (columnKey: string, newTitle: string): string | undefined => {
     const trimmed = newTitle.trim();
-    if (!trimmed) return;
-    setColumnTitles((prev) => ({ ...prev, [columnKey]: trimmed }));
+    if (!trimmed) return 'اسم العمود مطلوب';
     const custom = customColumns.find((c) => c.id === columnKey || c.name === columnKey);
     if (custom) {
-      handleRenameCustomColumn(custom.id, trimmed);
+      const err = handleRenameCustomColumn(custom.id, trimmed);
+      if (err) return err;
+      setColumnTitles((prev) => ({ ...prev, [columnKey]: trimmed }));
+      return undefined;
     } else {
+      setColumnTitles((prev) => ({ ...prev, [columnKey]: trimmed }));
       const storedProfile = loadOperatorProfile();
       const opName = (storedProfile.name || operatorProfile.name || '').trim();
       const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
@@ -556,6 +605,7 @@ export default function App() {
         activityLog: entry,
         metadata: { columnKey, newTitle: trimmed },
       });
+      return undefined;
     }
   };
 
@@ -598,8 +648,9 @@ export default function App() {
     const res = createCustomColumn(rawName, customColumns);
     if (res.error) return res.error;
     if (res.column) {
-      setCustomColumns([...customColumns, res.column]);
-      setColumnOrder((prev) => [...prev, res.column.id]);
+      const addedCol = res.column;
+      setCustomColumns([...customColumns, addedCol]);
+      setColumnOrder((prev) => [...prev, addedCol.id]);
       const storedProfile = loadOperatorProfile();
       const opName = (storedProfile.name || operatorProfile.name || '').trim();
       const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
@@ -607,14 +658,14 @@ export default function App() {
         action: 'update',
         operatorName: opName || undefined,
         operatorPhone: opPhone || undefined,
-        summary: `إضافة عمود مخصص جديد (${res.column.name})`,
+        summary: `إضافة عمود مخصص جديد (${addedCol.name})`,
       });
       logActivity(entry);
       enqueueAndSyncAction({
         actionType: 'activity_log',
         summary: entry.summary,
         activityLog: entry,
-        metadata: { columnId: res.column.id, columnName: res.column.name },
+        metadata: { columnId: addedCol.id, columnName: addedCol.name },
       });
     }
     return undefined;
@@ -1171,15 +1222,23 @@ export default function App() {
     [newlyAddedReportIds]
   );
 
+  const alertsTargetMonth = useMemo(() => {
+    if (!showAllMonths) return selectedMonth;
+    const monthsWithReports = sortMonthYearsDesc(
+      Array.from(new Set(reports.map((r) => r.monthYear).filter(Boolean)))
+    );
+    return monthsWithReports[0] || availableMonths[0] || selectedMonth;
+  }, [showAllMonths, selectedMonth, reports, availableMonths]);
+
   const allAlerts = useMemo(
     () =>
       evaluateReportAlerts(
         reports,
         settings,
         nowTick,
-        showAllMonths ? '' : selectedMonth
+        alertsTargetMonth
       ),
-    [reports, settings, nowTick, showAllMonths, selectedMonth]
+    [reports, settings, nowTick, alertsTargetMonth]
   );
 
   const visibleAlerts = useMemo(
@@ -1610,14 +1669,6 @@ export default function App() {
   };
 
   const handleExportExcel = async () => {
-    const blob = await exportReportsToExcelBlob(reports, customColumns, {
-      mode: exportMode,
-      selectedMonth,
-      exportFormat: 'detailed',
-      columnOrder,
-      columnTitles,
-    });
-    const url = URL.createObjectURL(blob);
     const baseName = (settings.excelFilename || 'متابعة البلاغات.xlsx').replace(
       /\.xlsx$/i,
       ''
@@ -1632,35 +1683,61 @@ export default function App() {
         : exportMode === 'by_year'
         ? 'سنة_بسنة'
         : 'الكل';
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${baseName}_${suffix}.xlsx`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    const defaultFilename = `${baseName}_${suffix}.xlsx`;
+
+    setPendingSaveFileRequest({
+      title: 'حفظ ملف تصدير البلاغات (.xlsx)',
+      defaultFilename,
+      extension: 'xlsx',
+      onConfirm: async (finalFilename) => {
+        const blob = await exportReportsToExcelBlob(reports, customColumns, {
+          mode: exportMode,
+          selectedMonth,
+          exportFormat: 'detailed',
+          columnOrder,
+          columnTitles,
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = finalFilename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      },
+    });
   };
 
   const handleExportSummaryMonth = async () => {
-    const blob = await exportReportsToExcelBlob(reports, customColumns, {
-      mode: 'selected_month',
-      selectedMonth,
-      exportFormat: 'summary',
-      columnOrder,
-      columnTitles,
-    });
-    const url = URL.createObjectURL(blob);
     const baseName = (settings.excelFilename || 'متابعة البلاغات.xlsx').replace(
       /\.xlsx$/i,
       ''
     );
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${baseName}_${selectedMonth}_مختصر_9_اعمدة.xlsx`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    const defaultFilename = `${baseName}_${selectedMonth}_مختصر_9_اعمدة.xlsx`;
+
+    setPendingSaveFileRequest({
+      title: 'حفظ ملف التقرير المختصر (.xlsx)',
+      defaultFilename,
+      extension: 'xlsx',
+      onConfirm: async (finalFilename) => {
+        const blob = await exportReportsToExcelBlob(reports, customColumns, {
+          mode: 'selected_month',
+          selectedMonth,
+          exportFormat: 'summary',
+          columnOrder,
+          columnTitles,
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = finalFilename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      },
+    });
   };
 
   const buildSelectedMonthExcelBlob = async (
@@ -1732,8 +1809,15 @@ export default function App() {
   };
 
   const handleDownloadSelectedMonthExcelOnly = async () => {
-    const blob = await getActiveShareBlob();
-    triggerBlobDownload(blob, shareExcelFilename);
+    setPendingSaveFileRequest({
+      title: 'حفظ ملف الشهر (.xlsx)',
+      defaultFilename: shareExcelFilename,
+      extension: 'xlsx',
+      onConfirm: async (finalFilename) => {
+        const blob = await getActiveShareBlob();
+        triggerBlobDownload(blob, finalFilename);
+      },
+    });
   };
 
   const handleElectronExportAndOpenWhatsApp = async () => {
@@ -2174,50 +2258,49 @@ export default function App() {
 
           <nav
             aria-label="التنقل الرئيسي"
-            className="flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300"
+            className="flex items-center gap-5 text-sm font-medium text-slate-600 dark:text-slate-300 overflow-x-auto"
           >
-            <button
-              type="button"
-              onClick={() => setActiveTab('workspace')}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-                activeTab === 'workspace'
-                  ? 'border-[#1E3A5F] dark:border-sky-400 text-slate-900 dark:text-white font-semibold'
-                  : 'border-transparent hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              لوحة البلاغات
-            </button>
-            <button
-              type="button"
-              data-testid="nav-excel-editor-btn"
-              onClick={() => setActiveTab('sheet')}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-                activeTab === 'sheet'
-                  ? 'border-[#1E3A5F] dark:border-sky-400 text-slate-900 dark:text-white font-semibold'
-                  : 'border-transparent hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              محرر إكسيل
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('excel')}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-                activeTab === 'excel'
-                  ? 'border-[#1E3A5F] dark:border-sky-400 text-slate-900 dark:text-white font-semibold'
-                  : 'border-transparent hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              تنسيق Excel
-            </button>
+            {(
+              [
+                { id: 'workspace', label: 'لوحة البلاغات', testId: 'nav-workspace-btn' },
+                { id: 'analytics', label: 'التحليلات الشاملة', testId: 'nav-comprehensive-analytics-btn' },
+                { id: 'sheet', label: 'محرر إكسيل', testId: 'nav-excel-editor-btn' },
+                { id: 'excel', label: 'تنسيق Excel', testId: 'nav-excel-spec-btn' },
+              ] as const
+            ).map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-testid={tab.testId}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`relative whitespace-nowrap shrink-0 py-2 transition-colors ${
+                    isActive
+                      ? 'text-slate-900 dark:text-white font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  {isActive && (
+                    <motion.span
+                      layoutId="active-nav-tab-indicator"
+                      transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                      className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#1E3A5F] dark:bg-sky-400"
+                    />
+                  )}
+                </button>
+              );
+            })}
           </nav>
 
           <div className="flex items-center gap-3 shrink-0">
             <div
               role="status"
               data-testid="top-connection-status-cell"
+              data-online={String(isOnline)}
               title={
-                typeof navigator !== 'undefined' && navigator.onLine === false
+                !isOnline
                   ? 'غير متصل (الوضع المحلي)'
                   : syncQueue.length > 0
                   ? 'جاري مزامنة التغييرات في الخلفية...'
@@ -2228,7 +2311,7 @@ export default function App() {
               <span className="relative flex h-2.5 w-2.5">
                 <span
                   className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
-                    typeof navigator !== 'undefined' && navigator.onLine === false
+                    !isOnline
                       ? 'bg-red-400'
                       : syncQueue.length > 0
                       ? 'bg-amber-400'
@@ -2237,7 +2320,7 @@ export default function App() {
                 />
                 <span
                   className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
-                    typeof navigator !== 'undefined' && navigator.onLine === false
+                    !isOnline
                       ? 'bg-red-600'
                       : syncQueue.length > 0
                       ? 'bg-amber-500'
@@ -2246,7 +2329,7 @@ export default function App() {
                 />
               </span>
               <span className="font-mono-num">
-                {typeof navigator !== 'undefined' && navigator.onLine === false
+                {!isOnline
                   ? 'غير متصل'
                   : syncQueue.length > 0
                   ? 'جاري المزامنة'
@@ -2300,8 +2383,8 @@ export default function App() {
                     <AlertsBanner
                       alerts={visibleAlerts}
                       dismissedCount={dismissedAlertsCount}
-                      selectedMonth={selectedMonth}
-                      showAllMonths={showAllMonths}
+                      selectedMonth={alertsTargetMonth}
+                      isLatestMonthScope={showAllMonths}
                       maxDelayThreshold={settings.maxDelayMinutesThreshold}
                       approachingWindow={settings.approachingMinutesWindow}
                       alertsEnabled={settings.alertsEnabled}
@@ -2314,9 +2397,23 @@ export default function App() {
                         openReportDirectly(reportId);
                       }}
                       onDismissAlert={(alertId) =>
-                        setDismissedAlertIds((prev) => [...prev, alertId])
+                        setDismissedAlertIds((prev) =>
+                          prev.includes(alertId) ? prev : [...prev, alertId]
+                        )
                       }
-                      onRestoreDismissed={() => setDismissedAlertIds([])}
+                      onMarkAllRead={() =>
+                        setDismissedAlertIds((prev) => {
+                          const set = new Set(prev);
+                          for (const a of allAlerts) set.add(a.id);
+                          return Array.from(set);
+                        })
+                      }
+                      onRestoreDismissed={() => {
+                        const currentMonthIds = new Set(allAlerts.map((a) => a.id));
+                        setDismissedAlertIds((prev) =>
+                          prev.filter((id) => !currentMonthIds.has(id))
+                        );
+                      }}
                       onOpenSettings={() => setSettingsOpen(true)}
                       onClosePanel={() => setNotificationsOpen(false)}
                     />
@@ -2522,6 +2619,8 @@ export default function App() {
                 knownLocations={knownLocations}
                 alertSettings={settings}
                 validationErrors={validationErrors}
+                customColumns={customColumns}
+                columnTitles={columnTitles}
                 onChange={handleDraftChange}
                 onSubmit={handleSubmit}
                 onReset={handleReset}
@@ -2537,6 +2636,13 @@ export default function App() {
                 monthCounts={monthCounts}
                 searchQuery={searchQuery}
                 exportMode={exportMode}
+                customColumns={customColumns}
+                columnOrder={columnOrder}
+                columnTitles={columnTitles}
+                onNewReportClick={() => {
+                  document.getElementById('report-form')?.scrollIntoView({ behavior: 'smooth' });
+                  document.getElementById('field-location')?.focus();
+                }}
                 onMonthChange={(m) => {
                   if (m === 'ALL') {
                     setShowAllMonths(true);
@@ -2565,6 +2671,8 @@ export default function App() {
                 highlightedReportId={highlightedReportId}
                 onOpenCustomColumns={() => setCustomColumnsModalOpen(true)}
                 onOpenDeleteContractor={() => setDeleteContractorModalOpen(true)}
+                isOnline={isOnline}
+                pendingSyncCount={syncQueue.length}
               />
 
               <ReportsAnalyticsSection
@@ -2572,8 +2680,27 @@ export default function App() {
                 selectedMonth={selectedMonth}
                 maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
                 isDarkMode={isDarkMode}
+                onRequestSaveFile={setPendingSaveFileRequest}
               />
             </div>
+            </motion.div>
+          )}
+
+          {activeTab === 'analytics' && (
+            <motion.div
+              key="tab-analytics"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <ComprehensiveAnalyticsView
+                reports={reports}
+                selectedMonth={selectedMonth}
+                maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
+                isDarkMode={isDarkMode}
+                onRequestSaveFile={setPendingSaveFileRequest}
+              />
             </motion.div>
           )}
 
@@ -2593,6 +2720,7 @@ export default function App() {
                 knownLocations={knownLocations}
                 selectedMonth={selectedMonth}
                 autoSyncToTable={autoSyncSheetToTable}
+                onRequestSaveFile={setPendingSaveFileRequest}
                 onChangeSheets={(updater, nextActiveId) => {
                   setSheets((prev) => updater(prev));
                   if (nextActiveId) setActiveSheetId(nextActiveId);
@@ -2781,6 +2909,10 @@ export default function App() {
             >
               <ExcelSpecView
                 customColumns={customColumns}
+                columnOrder={columnOrder}
+                onChangeColumnOrder={setColumnOrder}
+                columnTitles={columnTitles}
+                onRenameColumn={handleRenameColumn}
                 onAddCustomColumn={handleAddCustomColumn}
                 onRenameCustomColumn={handleRenameCustomColumn}
                 onDeleteCustomColumn={handleDeleteCustomColumn}
@@ -2808,14 +2940,22 @@ export default function App() {
         }}
         onRunBackupNow={(draftSettings) => executeBackupWorkflow(draftSettings, true)}
         onDownloadSqliteBackup={() => {
-          const sql = buildSQLiteBackupSql(
-            reports,
-            customColumns,
-            settings,
-            activityLogs
-          );
-          const blob = new Blob([sql], { type: 'application/sql;charset=utf-8' });
-          triggerBlobDownload(blob, buildAutoBackupFilename(getTodayISO(), 'sql'));
+          const defaultFilename = buildAutoBackupFilename(getTodayISO(), 'sql');
+          setPendingSaveFileRequest({
+            title: 'حفظ نسخة قاعدة بيانات SQLite (.sql)',
+            defaultFilename,
+            extension: 'sql',
+            onConfirm: (finalFilename) => {
+              const sql = buildSQLiteBackupSql(
+                reports,
+                customColumns,
+                settings,
+                activityLogs
+              );
+              const blob = new Blob([sql], { type: 'application/sql;charset=utf-8' });
+              triggerBlobDownload(blob, finalFilename);
+            },
+          });
         }}
         onSendTestBrowserNotification={(_draftSettings, payload) => {
           const outcome = dispatchBrowserDailySummaryNotification(
@@ -2991,6 +3131,7 @@ export default function App() {
         logs={activityLogs}
         onClose={() => setActivityLogOpen(false)}
         onClearLogs={() => setActivityLogs([])}
+        onRequestSaveFile={setPendingSaveFileRequest}
         onFocusReport={(reportId) => {
           const target = reports.find((r) => r.id === reportId);
           if (target) {
@@ -3165,12 +3306,19 @@ export default function App() {
             : reports
         }
         customColumns={customColumns}
+        columnOrder={columnOrder}
+        columnTitles={columnTitles}
         selectedMonth={
           exportMode === 'selected_month' ? selectedMonth : 'جميع السجلات'
         }
         maxDelayThreshold={settings.maxDelayMinutesThreshold}
         exportFormat="detailed"
         onClose={() => setPdfPreviewOpen(false)}
+      />
+
+      <SaveFileAsModal
+        request={pendingSaveFileRequest}
+        onClose={() => setPendingSaveFileRequest(null)}
       />
     </MotionConfig>
   );

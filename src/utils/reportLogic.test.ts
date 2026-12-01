@@ -23,6 +23,10 @@ import {
   renameCustomColumn,
   validateReportDraft,
   normalizeWindowsPath,
+  getColumnTitle,
+  resolveAllColumns,
+  buildMonthlyOnTimeVsDelayedChartData,
+  getActiveAlertsMonth,
   type CustomColumn,
   type ReportDraft,
 } from './reportLogic';
@@ -431,6 +435,56 @@ test('paginateReportsMostRecent returns last 5 added reports ordered from most r
   assert.equal(page2.remainingCount, 0);
   assert.equal(page2.hasMore, false);
 });
+
+test('resolveAllColumns & getColumnTitle respect custom order, renamed titles, and custom columns', () => {
+  const customCols: CustomColumn[] = [{ id: 'col-custom-1', name: 'اسم المشرف' }];
+  const order = ['col-custom-1', 'أمر العمل \\ العملية', 'الموقع'];
+  const titles = {
+    'الموقع': 'المنطقة',
+    'col-custom-1': 'المشرف الميداني',
+  };
+
+  assert.equal(getColumnTitle('الموقع', titles, customCols), 'المنطقة');
+  assert.equal(getColumnTitle('col-custom-1', titles, customCols), 'المشرف الميداني');
+
+  const resolved = resolveAllColumns(order, titles, customCols);
+  assert.equal(resolved[0].key, 'col-custom-1');
+  assert.equal(resolved[0].title, 'المشرف الميداني');
+  assert.equal(resolved[0].isCustom, true);
+  assert.equal(resolved[1].key, 'أمر العمل \\ العملية');
+  assert.equal(resolved[2].title, 'المنطقة');
+  assert.equal(resolved.length, EXCEL_COLUMNS.length + customCols.length);
+});
+
+test('buildMonthlyOnTimeVsDelayedChartData compares 12 months of completed on-time vs delayed reports for a given year', () => {
+  const sample = [
+    { ...INITIAL_SEED_REPORTS[0], id: 'm1', monthYear: '11-2026', assignmentDelayMinutes: 10 },
+    { ...INITIAL_SEED_REPORTS[0], id: 'm2', monthYear: '11-2026', assignmentDelayMinutes: 25 },
+    { ...INITIAL_SEED_REPORTS[0], id: 'm3', monthYear: '12-2026', assignmentDelayMinutes: 15 },
+    { ...INITIAL_SEED_REPORTS[0], id: 'm4', monthYear: '01-2025', assignmentDelayMinutes: 40 },
+  ];
+
+  const data2026 = buildMonthlyOnTimeVsDelayedChartData(sample, 15, '2026');
+  assert.equal(data2026.length, 12);
+  const nov = data2026.find((d) => d.monthYear === '11-2026');
+  const dec = data2026.find((d) => d.monthYear === '12-2026');
+  const jan = data2026.find((d) => d.monthYear === '01-2026');
+
+  assert.equal(nov?.onTimeCount, 1);
+  assert.equal(nov?.delayedCount, 1);
+  assert.equal(nov?.total, 2);
+  assert.equal(dec?.onTimeCount, 1);
+  assert.equal(dec?.delayedCount, 0);
+  assert.equal(jan?.total, 0);
+});
+
+test('getActiveAlertsMonth scopes to selectedMonth or latest month with reports when showAllMonths is true', () => {
+  assert.equal(getActiveAlertsMonth(INITIAL_SEED_REPORTS, '11-2026', false), '11-2026');
+  assert.equal(getActiveAlertsMonth(INITIAL_SEED_REPORTS, '11-2026', true), '12-2026');
+  assert.equal(getActiveAlertsMonth([], '11-2026', true), '11-2026');
+});
+
+
 
 
 

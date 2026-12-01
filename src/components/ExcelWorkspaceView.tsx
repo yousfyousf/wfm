@@ -69,6 +69,7 @@ import {
   encodeArrayBufferToBase64,
   type SavedExcelWorkbook,
 } from '../utils/appStorage';
+import type { PendingSaveFileRequest } from './SaveFileAsModal';
 
 interface ExcelWorkspaceViewProps {
   sheets: SpreadsheetSheet[];
@@ -101,6 +102,7 @@ interface ExcelWorkspaceViewProps {
   onSaveUploadedWorkbook?: (workbook: SavedExcelWorkbook) => void;
   onOpenSavedWorkbook?: (workbook: SavedExcelWorkbook) => void;
   onDeleteSavedWorkbook?: (workbookId: string) => void;
+  onRequestSaveFile?: (request: PendingSaveFileRequest) => void;
 }
 
 const CELL_BG_PRESETS = [
@@ -139,6 +141,7 @@ export const ExcelWorkspaceView: React.FC<ExcelWorkspaceViewProps> = ({
   onSaveUploadedWorkbook,
   onOpenSavedWorkbook,
   onDeleteSavedWorkbook,
+  onRequestSaveFile,
 }) => {
   const activeSheet = useMemo(
     () => sheets.find((s) => s.id === activeSheetId) || sheets[0],
@@ -996,15 +999,32 @@ export const ExcelWorkspaceView: React.FC<ExcelWorkspaceViewProps> = ({
   };
 
   const handleExportAllSheets = async () => {
-    const blob = await exportWorkbookSheetsToExcelBlob(sheets);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `دفتر_إكسيل_البلاغات_${sheets.length}_ورقات.xlsx`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    const defaultFilename = `دفتر_إكسيل_البلاغات_${sheets.length}_ورقات.xlsx`;
+    const downloadSheets = async (filename: string) => {
+      const blob = await exportWorkbookSheetsToExcelBlob(sheets);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    };
+
+    if (onRequestSaveFile) {
+      onRequestSaveFile({
+        title: 'حفظ دفتر أوراق إكسيل (.xlsx)',
+        defaultFilename,
+        extension: 'xlsx',
+        onConfirm: async (finalFilename) => {
+          await downloadSheets(finalFilename);
+        },
+      });
+      return;
+    }
+
+    await downloadSheets(defaultFilename);
   };
 
   const handleImportWorkbookIntoSheets = async (file: File) => {
@@ -1031,28 +1051,33 @@ export const ExcelWorkspaceView: React.FC<ExcelWorkspaceViewProps> = ({
   };
 
   const handleDownloadSavedWorkbook = (wb: SavedExcelWorkbook) => {
-    if (wb.rawBase64) {
-      const blob = decodeBase64ToExcelBlob(wb.rawBase64);
+    const downloadWb = async (filename: string) => {
+      const blob = wb.rawBase64
+        ? decodeBase64ToExcelBlob(wb.rawBase64)
+        : await exportWorkbookSheetsToExcelBlob(wb.sheets);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = wb.fileName;
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
+    };
+
+    if (onRequestSaveFile) {
+      onRequestSaveFile({
+        title: 'حفظ ملف الإكسيل المحفوظ',
+        defaultFilename: wb.fileName,
+        extension: 'xlsx',
+        onConfirm: async (finalFilename) => {
+          await downloadWb(finalFilename);
+        },
+      });
       return;
     }
-    void exportWorkbookSheetsToExcelBlob(wb.sheets).then((blob) => {
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = wb.fileName;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    });
+
+    void downloadWb(wb.fileName);
   };
 
   // Selection status summary (Count & Sum like Excel's bottom bar)

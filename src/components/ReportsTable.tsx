@@ -13,6 +13,8 @@ import {
   Plus,
   ChevronDown,
   ChevronUp,
+  WifiOff,
+  RefreshCw,
 } from 'lucide-react';
 import {
   paginateReportsMostRecent,
@@ -61,6 +63,8 @@ interface ReportsTableProps {
   columnOrder?: string[];
   columnTitles?: Record<string, string>;
   onNewReportClick?: () => void;
+  isOnline?: boolean;
+  pendingSyncCount?: number;
 }
 
 export const ReportsTable: React.FC<ReportsTableProps> = ({
@@ -97,6 +101,8 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   columnOrder = [],
   columnTitles = {},
   onNewReportClick,
+  isOnline = true,
+  pendingSyncCount = 0,
 }) => {
   const excelInputRef = useRef<HTMLInputElement>(null);
   const [visibleLimit, setVisibleLimit] = useState<number>(5);
@@ -415,6 +421,42 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               )}
             </button>
           ))}
+        </div>
+      )}
+
+      {!isOnline && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="offline-sync-progress-banner"
+          className="mb-4 rounded-xl border border-red-200 dark:border-red-900/70 bg-red-50/90 dark:bg-red-950/40 p-3.5 space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 font-bold text-red-800 dark:text-red-200">
+              <WifiOff className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" aria-hidden="true" />
+              <span>وضع عدم الاتصال — Syncing... في انتظار عودة الشبكة</span>
+            </div>
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-red-700 dark:text-red-300">
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              <span>
+                {pendingSyncCount > 0
+                  ? `${pendingSyncCount} تغييرات محفوظة محلياً وستُزامن تلقائياً عند الاتصال`
+                  : 'جميع التغييرات محفوظة محلياً وستُزامن تلقائياً فور عودة الاتصال'}
+              </span>
+            </div>
+          </div>
+          <div className="w-full h-2 rounded-full bg-red-100 dark:bg-red-900/50 overflow-hidden relative">
+            <motion.div
+              className="h-full w-1/3 rounded-full bg-gradient-to-r from-red-500 via-amber-500 to-red-600"
+              initial={{ x: '-100%' }}
+              animate={{ x: '320%' }}
+              transition={{
+                repeat: Infinity,
+                duration: 1.6,
+                ease: 'easeInOut',
+              }}
+            />
+          </div>
         </div>
       )}
 

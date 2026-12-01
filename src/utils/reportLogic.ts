@@ -1190,3 +1190,75 @@ export const INITIAL_SEED_REPORTS: ReportRecord[] = [
     createdAt: '2026-12-03T00:18:00',
   },
 ];
+
+export interface MonthlyOnTimeVsDelayedItem {
+  monthYear: string;
+  monthLabel: string;
+  onTimeCount: number;
+  delayedCount: number;
+  total: number;
+}
+
+const ARABIC_MONTHS_SHORT = [
+  'يناير',
+  'فبراير',
+  'مارس',
+  'أبريل',
+  'مايو',
+  'يونيو',
+  'يوليو',
+  'أغسطس',
+  'سبتمبر',
+  'أكتوبر',
+  'نوفمبر',
+  'ديسمبر',
+];
+
+export function buildMonthlyOnTimeVsDelayedChartData(
+  reports: ReportRecord[],
+  maxDelayThreshold: number = 15,
+  targetYear: string = String(new Date().getFullYear())
+): MonthlyOnTimeVsDelayedItem[] {
+  const threshold = maxDelayThreshold > 0 ? maxDelayThreshold : 15;
+  const cleanYear = targetYear.trim() || String(new Date().getFullYear());
+
+  return Array.from({ length: 12 }, (_, idx) => {
+    const mm = String(idx + 1).padStart(2, '0');
+    const monthYear = `${mm}-${cleanYear}`;
+    const matching = reports.filter((r) => r.monthYear === monthYear);
+    let onTimeCount = 0;
+    let delayedCount = 0;
+    for (const r of matching) {
+      const delay = Number(r.assignmentDelayMinutes) || 0;
+      if (delay > threshold) {
+        delayedCount += 1;
+      } else {
+        onTimeCount += 1;
+      }
+    }
+    return {
+      monthYear,
+      monthLabel: ARABIC_MONTHS_SHORT[idx],
+      onTimeCount,
+      delayedCount,
+      total: onTimeCount + delayedCount,
+    };
+  });
+}
+
+export function getActiveAlertsMonth(
+  reports: ReportRecord[],
+  selectedMonth: string,
+  showAllMonths: boolean
+): string {
+  if (!showAllMonths && selectedMonth) {
+    return selectedMonth;
+  }
+  const monthSet = new Set<string>();
+  for (const r of reports) {
+    if (r.monthYear) monthSet.add(r.monthYear);
+  }
+  const sorted = sortMonthYearsDesc(Array.from(monthSet));
+  return sorted[0] || selectedMonth;
+}
+
