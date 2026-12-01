@@ -6,7 +6,7 @@ export interface OperatorProfile {
   hideSplashOnStartup: boolean;
 }
 
-export const CURRENT_APP_VERSION = '1.1.0';
+export const CURRENT_APP_VERSION = '1.2.0';
 
 export const DEFAULT_OPERATOR_PROFILE: OperatorProfile = {
   name: '',
@@ -79,6 +79,14 @@ export function saveOperatorProfile(profile: OperatorProfile): void {
   }
 }
 
+const LOCKED_UPDATE_REPO = 'yousfyousf/wfm';
+
+export function extractSemverFromText(text?: string): string {
+  if (!text) return '';
+  const match = String(text).match(/(\d+\.\d+\.\d+)/);
+  return match ? match[1] : '';
+}
+
 export interface AppUpdateCheckResult {
   currentVersion: string;
   latestVersion: string;
@@ -89,6 +97,14 @@ export interface AppUpdateCheckResult {
   apkDownloadUrl: string;
   publishedDate: string;
   checkedAt: string;
+  source?:
+    | 'github'
+    | 'server_version'
+    | 'github_private_or_not_found'
+    | 'offline'
+    | 'mock';
+  commitSha?: string;
+  noticeMessage?: string;
 }
 
 export function compareSemver(current: string, target: string): number {
@@ -102,9 +118,19 @@ export function compareSemver(current: string, target: string): number {
   return t3 - c3;
 }
 
+interface LocalVersionJson {
+  version?: string;
+  releaseTitle?: string;
+  releaseNotes?: string;
+  exeDownloadUrl?: string;
+  apkDownloadUrl?: string;
+  publishedDate?: string;
+}
+
 export async function checkAppUpdates(
   currentVersion: string = CURRENT_APP_VERSION,
-  mockTargetVersion?: string
+  mockTargetVersion?: string,
+  options?: { forceGithub?: boolean }
 ): Promise<AppUpdateCheckResult> {
   const now = new Date();
   const checkedAt = now.toLocaleString('ar-SA');
@@ -124,82 +150,187 @@ export async function checkAppUpdates(
       apkDownloadUrl: '/api/download-apk',
       publishedDate: now.toISOString().slice(0, 10),
       checkedAt,
+      source: 'mock',
     };
   }
 
+  let localVersionMeta: LocalVersionJson | null = null;
   try {
-    // 1) Check server-hosted version.json at root path first
+    // 1) Check server-hosted ./version.json first
     const localVersionRes = await fetch('./version.json', { cache: 'no-store' });
     if (localVersionRes.ok) {
-      const localData = (await localVersionRes.json()) as {
-        version?: string;
-        releaseTitle?: string;
-        releaseNotes?: string;
-        exeDownloadUrl?: string;
-        apkDownloadUrl?: string;
-        publishedDate?: string;
-      };
-      const serverVersion = (localData.version || '').replace(/^[^\d]*/, '');
-      if (serverVersion) {
-        const hasUpdate = compareSemver(currentVersion, serverVersion) > 0;
+      const localData = (await localVersionRes.json()) as LocalVersionJson;
+      localVersionMeta = localData;
+      const serverVersion = extractSemverFromText(localData.version);
+      if (
+        serverVersion &&
+        !options?.forceGithub &&
+        compareSemver(currentVersion, serverVersion) > 0
+      ) {
         return {
           currentVersion,
           latestVersion: serverVersion,
-          hasUpdate,
+          hasUpdate: true,
           releaseTitle:
-            localData.releaseTitle ||
-            (hasUpdate
-              ? `تحديث جديد متاح ${serverVersion}`
-              : `الإصدار ${serverVersion} محدث`),
+            localData.releaseTitle || `تحديث جديد متاح ${serverVersion}`,
           releaseNotes:
-            localData.releaseNotes ||
-            (hasUpdate
-              ? 'تحسينات جديدة وإصلاحات متوفرة للتحميل.'
-              : 'أنت تستخدم أحدث إصدار متوفر حالياً.'),
+            localData.releaseNotes || 'تحسينات جديدة وإصلاحات متوفرة للتحميل.',
           exeDownloadUrl: localData.exeDownloadUrl || '/api/download-exe',
           apkDownloadUrl: localData.apkDownloadUrl || '/api/download-apk',
           publishedDate: localData.publishedDate || now.toISOString().slice(0, 10),
           checkedAt,
+          source: 'server_version',
         };
       }
     }
   } catch {
-    // ignore local version.json fetch errors and try GitHub releases
+    // ignore local version.json fetch errors and check server update proxy
   }
 
+  // 2) Check updates via server proxy (/api/github-updates) using locked server repository
+  const isFileProtocol =
+    typeof window !== 'undefined' && window.location?.protocol === 'file:';
+  if (!isFileProtocol) {
+    try {
+      const proxyRes = await fetch(
+        `/api/github-updates?currentVersion=${encodeURIComponent(currentVersion)}`,
+        { cache: 'no-store' }
+      );
+      if (proxyRes.ok) {
+        const gh = (await proxyRes.json()) as {
+          ok?: boolean;
+          status?: string;
+          latestVersion?: string;
+          hasUpdate?: boolean;
+          releaseTag?: string;
+          releaseTitle?: string;
+          releaseNotes?: string;
+          exeDownloadUrl?: string;
+          apkDownloadUrl?: string;
+          publishedDate?: string;
+          commitSha?: string;
+        };
+
+        if (gh && gh.status === 'ok') {
+          const latestVersion = gh.latestVersion || currentVersion;
+          const newerSemver = compareSemver(currentVersion, latestVersion) > 0;
+          const hasUpdate = Boolean(gh.hasUpdate) || newerSemver;
+
+          return {
+            currentVersion,
+            latestVersion,
+            hasUpdate,
+            releaseTitle:
+              gh.releaseTitle ||
+              (hasUpdate ? `تحديث جديد متاح ${latestVersion}` : `أنت تستخدم أحدث إصدار (${latestVersion})`),
+            releaseNotes:
+              gh.releaseNotes || 'تم فحص التحديثات بنجاح.',
+            exeDownloadUrl: gh.exeDownloadUrl || '/api/download-exe',
+            apkDownloadUrl: gh.apkDownloadUrl || '/api/download-apk',
+            publishedDate: gh.publishedDate || now.toISOString().slice(0, 10),
+            checkedAt,
+            source: 'github',
+            commitSha: gh.commitSha,
+          };
+        }
+
+        if (gh && gh.status === 'private_or_not_found') {
+          return {
+            currentVersion,
+            latestVersion: currentVersion,
+            hasUpdate: false,
+            releaseTitle:
+              gh.releaseTitle || 'تعذر الوصول إلى خدمة التحديثات التلقائية',
+            releaseNotes:
+              gh.releaseNotes ||
+              'خدمة التحقق التلقائي غير متاحة حالياً أو لا توجد إصدارات منشورة جديدة.',
+            exeDownloadUrl: '/api/download-exe',
+            apkDownloadUrl: '/api/download-apk',
+            publishedDate: gh.publishedDate || now.toISOString().slice(0, 10),
+            checkedAt,
+            source: 'github_private_or_not_found',
+            noticeMessage: gh.releaseNotes,
+          };
+        }
+      }
+    } catch {
+      // fall through to standalone release check (e.g. Electron / Capacitor)
+    }
+  }
+
+  // 3) Standalone release-only check (for Electron / Capacitor where Express server isn't running)
   try {
-    // 2) Fallback: Check GitHub releases API (supports both /latest and /releases list)
-    let releaseData: any = null;
+    let releaseData: Record<string, unknown> | null = null;
+    let sawNotFound = false;
+
     const latestRes = await fetch(
-      'https://api.github.com/repos/yousfyousf/wfm/releases/latest',
+      `https://api.github.com/repos/${LOCKED_UPDATE_REPO}/releases/latest`,
       { headers: { Accept: 'application/vnd.github.v3+json' } }
     );
     if (latestRes.ok) {
-      releaseData = await latestRes.json();
+      releaseData = (await latestRes.json()) as Record<string, unknown>;
     } else {
+      if (latestRes.status === 404) sawNotFound = true;
       const listRes = await fetch(
-        'https://api.github.com/repos/yousfyousf/wfm/releases',
+        `https://api.github.com/repos/${LOCKED_UPDATE_REPO}/releases?per_page=5`,
         { headers: { Accept: 'application/vnd.github.v3+json' } }
       );
       if (listRes.ok) {
-        const list = await listRes.json();
+        const list = (await listRes.json()) as unknown;
         if (Array.isArray(list) && list.length > 0) {
-          releaseData = list[0];
+          releaseData = list[0] as Record<string, unknown>;
+          sawNotFound = false;
         }
+      } else if (listRes.status === 404) {
+        sawNotFound = true;
       }
     }
 
     if (releaseData) {
-      const latestTag = (releaseData.tag_name || releaseData.name || '').replace(/^[^\d]*/, '');
-      const hasUpdate = latestTag ? compareSemver(currentVersion, latestTag) > 0 : false;
+      const tagStr =
+        typeof releaseData?.tag_name === 'string' ? releaseData.tag_name : '';
+      const relName =
+        typeof releaseData?.name === 'string' ? releaseData.name : '';
+      const relBody =
+        typeof releaseData?.body === 'string' ? releaseData.body : '';
+      const relPublishedAt =
+        typeof releaseData?.published_at === 'string'
+          ? releaseData.published_at
+          : '';
 
-      let exeUrl = 'https://github.com/yousfyousf/wfm/releases/latest';
-      let apkUrl = 'https://github.com/yousfyousf/wfm/releases/latest';
-      if (Array.isArray(releaseData.assets)) {
-        const exeAsset = releaseData.assets.find((a: { name?: string }) =>
-          a.name?.toLowerCase().endsWith('.exe')
-        );
-        const apkAsset = releaseData.assets.find((a: { name?: string }) =>
+      const candidates = [
+        extractSemverFromText(tagStr),
+        extractSemverFromText(relName),
+      ].filter(Boolean);
+
+      let latestVersion = currentVersion;
+      for (const c of candidates) {
+        if (compareSemver(latestVersion, c) > 0) {
+          latestVersion = c;
+        }
+      }
+
+      const newerSemver = compareSemver(currentVersion, latestVersion) > 0;
+      const relDate = (relPublishedAt || now.toISOString()).slice(0, 10);
+      const newerBuild =
+        tagStr === 'latest-build' &&
+        Boolean(localVersionMeta?.publishedDate) &&
+        relDate > String(localVersionMeta?.publishedDate);
+
+      let exeUrl = '/api/download-exe';
+      let apkUrl = '/api/download-apk';
+      if (Array.isArray(releaseData?.assets)) {
+        const assets = releaseData.assets as Array<{
+          name?: string;
+          browser_download_url?: string;
+        }>;
+        const exeAsset =
+          assets.find(
+            (a) =>
+              a.name?.toLowerCase().includes('setup') &&
+              a.name?.toLowerCase().endsWith('.exe')
+          ) || assets.find((a) => a.name?.toLowerCase().endsWith('.exe'));
+        const apkAsset = assets.find((a) =>
           a.name?.toLowerCase().endsWith('.apk')
         );
         if (exeAsset?.browser_download_url) exeUrl = exeAsset.browser_download_url;
@@ -208,30 +339,53 @@ export async function checkAppUpdates(
 
       return {
         currentVersion,
-        latestVersion: latestTag || currentVersion,
-        hasUpdate,
-        releaseTitle: releaseData.name || `تحديث جديد متاح ${latestTag}`,
-        releaseNotes: releaseData.body || 'تحسينات عامة في استقرار النظام، وتحديث مزامنة إكسيل.',
+        latestVersion,
+        hasUpdate: newerSemver || newerBuild,
+        releaseTitle:
+          relName ||
+          (newerSemver ? `تحديث جديد متاح ${latestVersion}` : `الإصدار ${latestVersion}`),
+        releaseNotes:
+          relBody ||
+          'تحسينات عامة في استقرار النظام، وتحديث مزامنة إكسيل.',
         exeDownloadUrl: exeUrl,
         apkDownloadUrl: apkUrl,
-        publishedDate: releaseData.published_at ? releaseData.published_at.slice(0, 10) : now.toISOString().slice(0, 10),
+        publishedDate: relDate,
         checkedAt,
+        source: 'github',
+      };
+    }
+
+    if (sawNotFound) {
+      return {
+        currentVersion,
+        latestVersion: currentVersion,
+        hasUpdate: false,
+        releaseTitle: 'تعذر الوصول إلى التحديثات التلقائية',
+        releaseNotes:
+          'لا توجد إصدارات منشورة متاحة للتحميل المباشر حالياً.',
+        exeDownloadUrl: '/api/download-exe',
+        apkDownloadUrl: '/api/download-apk',
+        publishedDate: now.toISOString().slice(0, 10),
+        checkedAt,
+        source: 'github_private_or_not_found',
       };
     }
   } catch {
     // Network or rate-limit fallback
   }
 
-  // Graceful fallback when offline or GitHub API rate-limited
+  // 4) Graceful fallback to local version metadata or offline defaults
   return {
     currentVersion,
-    latestVersion: currentVersion,
+    latestVersion: extractSemverFromText(localVersionMeta?.version) || currentVersion,
     hasUpdate: false,
-    releaseTitle: `إصدار ${currentVersion}`,
-    releaseNotes: 'أنت تستخدم أحدث إصدار معتمد ومستقر للنظام.',
-    exeDownloadUrl: '/api/download-exe',
-    apkDownloadUrl: '/api/download-apk',
-    publishedDate: now.toISOString().slice(0, 10),
+    releaseTitle: localVersionMeta?.releaseTitle || `إصدار ${currentVersion}`,
+    releaseNotes:
+      localVersionMeta?.releaseNotes || 'أنت تستخدم أحدث إصدار معتمد ومستقر للنظام.',
+    exeDownloadUrl: localVersionMeta?.exeDownloadUrl || '/api/download-exe',
+    apkDownloadUrl: localVersionMeta?.apkDownloadUrl || '/api/download-apk',
+    publishedDate: localVersionMeta?.publishedDate || now.toISOString().slice(0, 10),
     checkedAt,
+    source: 'offline',
   };
 }

@@ -435,10 +435,15 @@ export default function App() {
     }
   };
 
-  const runVersionUpdateCheck = async (openModalIfUpdate: boolean) => {
+  const runVersionUpdateCheck = async (
+    openModalIfUpdate: boolean,
+    forceGithub: boolean = false
+  ) => {
     setUpdateChecking(true);
     try {
-      const result = await checkAppUpdates(CURRENT_APP_VERSION);
+      const result = await checkAppUpdates(CURRENT_APP_VERSION, undefined, {
+        forceGithub,
+      });
       setUpdateCheckResult(result);
       if (result.hasUpdate && openModalIfUpdate) {
         setSettingsOpen(false);
@@ -2968,7 +2973,7 @@ export default function App() {
         onOpenSplashScreen={() => setSplashWelcomeGuideOpen(true)}
         updateCheckResult={updateCheckResult}
         updateChecking={updateChecking}
-        onCheckUpdatesNow={() => runVersionUpdateCheck(true)}
+        onCheckUpdatesNow={() => runVersionUpdateCheck(false, true)}
         onClose={() => setSettingsOpen(false)}
         onSave={(next) => {
           setSettings(next);

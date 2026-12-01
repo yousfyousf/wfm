@@ -7,6 +7,11 @@ import {
   createWebhookSyncClient,
   type WebhookForwardInput,
 } from './server/webhookSync';
+import { createGitHubUpdatesClient } from './server/githubUpdates';
+import {
+  createEmailSummarySender,
+  type SendEmailSummaryInput,
+} from './server/emailSummary';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -286,6 +291,58 @@ async function startServer() {
 
   app.post('/api/sync-webhook', handleSilentSyncWebhook);
   app.post('/api/onedrive-realtime-sync', handleSilentSyncWebhook);
+
+  const githubUpdatesClient = createGitHubUpdatesClient();
+  app.get('/api/github-updates', async (req, res) => {
+    try {
+      const currentVersion =
+        typeof req.query.currentVersion === 'string'
+          ? req.query.currentVersion
+          : undefined;
+      const result = await githubUpdatesClient.checkLatestFromGitHub({
+        currentVersion,
+      });
+      res.json(result);
+    } catch (err) {
+      console.error(
+        'GitHub update check failed:',
+        err instanceof Error ? err.message : 'unknown error'
+      );
+      res.status(500).json({ ok: false, status: 'network_error' });
+    }
+  });
+
+  const emailSummarySender = createEmailSummarySender();
+  app.post('/api/send-email-summary', async (req, res) => {
+    try {
+      const body = req.body as SendEmailSummaryInput | undefined;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({
+          ok: false,
+          configured: true,
+          message: 'بيانات البريد الإلكتروني غير صالحة.',
+        });
+        return;
+      }
+      const outcome = await emailSummarySender.sendSummaryEmail(body);
+      res.status(outcome.statusCode).json({
+        ok: outcome.ok,
+        configured: outcome.configured,
+        provider: outcome.provider,
+        message: outcome.message,
+      });
+    } catch (err) {
+      console.error(
+        'Email summary send error:',
+        err instanceof Error ? err.message : 'unknown error'
+      );
+      res.status(500).json({
+        ok: false,
+        configured: true,
+        message: 'حدث خطأ غير متوقع أثناء إرسال البريد الإلكتروني.',
+      });
+    }
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import {
   buildDailyBrowserNotificationPayload,
   buildDailySummaryDeepLink,
+  buildEmailSummaryMailtoUrl,
+  buildEmailSummaryPayload,
   buildExceededReportDeepLink,
   buildExceededReportPushPayload,
   computeDailyBrowserSummaryStats,
   filterExceededReportsForPush,
   parseDailySummaryDeepLink,
   parseOpenReportDeepLink,
+  sendEmailSummaryNotification,
   shouldDispatchDailyBrowserNotification,
 } from './browserNotification';
 import { INITIAL_SEED_REPORTS, type ReportRecord } from './reportLogic';
@@ -224,5 +227,61 @@ test('filters exceeded reports for OS push without duplicating already-notified 
   );
   assert.equal(editedPass.pendingReports.length, 1);
   assert.equal(editedPass.pendingReports[0].id, 'rep-over-1');
+});
+
+test('sendEmailSummaryNotification calls /api/send-email-summary and builds mailto fallback when unconfigured', async () => {
+  const payload = buildEmailSummaryPayload(INITIAL_SEED_REPORTS, 15, 'youssef@example.com');
+  const mailto = buildEmailSummaryMailtoUrl(payload);
+  assert.ok(mailto.startsWith('mailto:youssef%40example.com?subject='));
+
+  const invalid = await sendEmailSummaryNotification(INITIAL_SEED_REPORTS, 15, 'bad-email');
+  assert.equal(invalid.sent, false);
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        ok: false,
+        configured: false,
+        message: 'خدمة إرسال البريد التلقائي غير مضبوطة على الخادم.',
+      }),
+      { status: 503, headers: { 'Content-Type': 'application/json' } }
+    )) as typeof fetch;
+
+  try {
+    const unconfigured = await sendEmailSummaryNotification(
+      INITIAL_SEED_REPORTS,
+      15,
+      'youssef@example.com'
+    );
+    assert.equal(unconfigured.sent, false);
+    assert.equal(unconfigured.configured, false);
+    assert.ok(unconfigured.mailtoUrl?.startsWith('mailto:youssef%40example.com'));
+    assert.ok((unconfigured.reportText || '').length > 10);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        ok: true,
+        configured: true,
+        message: 'تم الإرسال بنجاح',
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )) as typeof fetch;
+
+  try {
+    const sentRes = await sendEmailSummaryNotification(
+      INITIAL_SEED_REPORTS,
+      15,
+      'youssef@example.com'
+    );
+    assert.equal(sentRes.sent, true);
+    assert.equal(sentRes.configured, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 

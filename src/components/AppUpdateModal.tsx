@@ -16,15 +16,25 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
   onClose,
 }) => {
   const links = getAppDownloadLinks();
-  const exeUrl = links.external
+  const isHttpUrl = (val?: string) => Boolean(val && /^https?:\/\//i.test(val));
+  const exeUrl = isHttpUrl(updateInfo?.exeDownloadUrl)
+    ? updateInfo!.exeDownloadUrl
+    : links.external
     ? links.exe
     : updateInfo?.exeDownloadUrl || links.exe;
-  const apkUrl = links.external
+  const apkUrl = isHttpUrl(updateInfo?.apkDownloadUrl)
+    ? updateInfo!.apkDownloadUrl
+    : links.external
     ? links.apk
     : updateInfo?.apkDownloadUrl || links.apk;
-  const linkProps = links.external
-    ? { target: '_blank', rel: 'noopener noreferrer' }
-    : {};
+  const exeLinkProps =
+    links.external || isHttpUrl(exeUrl)
+      ? { target: '_blank', rel: 'noopener noreferrer' }
+      : {};
+  const apkLinkProps =
+    links.external || isHttpUrl(apkUrl)
+      ? { target: '_blank', rel: 'noopener noreferrer' }
+      : {};
 
   return (
     <AnimatePresence>
@@ -83,13 +93,14 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num pt-1">
                   تاريخ النشر: {updateInfo.publishedDate}
+                  {updateInfo.commitSha ? ` · ${updateInfo.commitSha}` : ''}
                 </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <a
                   href={exeUrl}
-                  {...linkProps}
+                  {...exeLinkProps}
                   data-testid="update-modal-download-exe"
                   className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#1E3A5F] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#162D4A] transition-colors shadow-xs"
                 >
@@ -100,7 +111,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
 
                 <a
                   href={apkUrl}
-                  {...linkProps}
+                  {...apkLinkProps}
                   data-testid="update-modal-download-apk"
                   className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-800 transition-colors shadow-xs"
                 >
@@ -110,7 +121,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                 </a>
               </div>
 
-              <div className="flex justify-end pt-1">
+              <div className="flex items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
                   onClick={onClose}

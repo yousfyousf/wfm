@@ -1,0 +1,310 @@
+export interface GitHubUpdatesEnv {
+  GITHUB_TOKEN?: string;
+  GH_TOKEN?: string;
+  GITHUB_REPO?: string;
+}
+
+export interface GitHubUpdateResponse {
+  ok: boolean;
+  status: 'ok' | 'private_or_not_found' | 'rate_limited' | 'network_error';
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseTag?: string;
+  releaseTitle: string;
+  releaseNotes: string;
+  exeDownloadUrl: string;
+  apkDownloadUrl: string;
+  publishedDate: string;
+  publishedAt?: string;
+  commitSha?: string;
+}
+
+const DEFAULT_GITHUB_REPO = 'yousfyousf/wfm';
+const REQUEST_TIMEOUT_MS = 10_000;
+
+export function normalizeGitHubRepoSlug(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return DEFAULT_GITHUB_REPO;
+
+  const withoutUrl = trimmed
+    .replace(/^https?:\/\/github\.com\//i, '')
+    .replace(/\.git$/i, '')
+    .replace(/^\/+|\/+$/g, '');
+
+  const parts = withoutUrl.split('/').filter(Boolean);
+  if (parts.length >= 2) {
+    const owner = parts[0].replace(/[^a-zA-Z0-9_.-]/g, '');
+    const repo = parts[1].replace(/[^a-zA-Z0-9_.-]/g, '');
+    if (owner && repo) {
+      return `${owner}/${repo}`;
+    }
+  }
+  return DEFAULT_GITHUB_REPO;
+}
+
+export function extractSemverFromText(text?: string): string {
+  if (!text) return '';
+  const match = String(text).match(/(\d+\.\d+\.\d+)/);
+  return match ? match[1] : '';
+}
+
+export function compareSemverStrings(current: string, target: string): number {
+  const parse = (v: string) =>
+    v
+      .replace(/^[^\d]*/, '')
+      .split('.')
+      .map((x) => parseInt(x, 10) || 0);
+  const [c1 = 0, c2 = 0, c3 = 0] = parse(current);
+  const [t1 = 0, t2 = 0, t3 = 0] = parse(target);
+  if (t1 !== c1) return t1 - c1;
+  if (t2 !== c2) return t2 - c2;
+  return t3 - c3;
+}
+
+export function createGitHubUpdatesClient(deps?: {
+  getEnv?: () => GitHubUpdatesEnv;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}) {
+  const getEnv = deps?.getEnv ?? (() => process.env as GitHubUpdatesEnv);
+  const fetchImpl = deps?.fetchImpl ?? fetch;
+  const timeoutMs = deps?.timeoutMs ?? REQUEST_TIMEOUT_MS;
+
+  const fetchJsonWithTimeout = async (
+    url: string,
+    headers: Record<string, string>
+  ): Promise<{ ok: boolean; status: number; data: unknown }> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetchImpl(url, {
+        headers,
+        signal: controller.signal,
+      });
+      const data = await res.json().catch(() => null);
+      return { ok: res.ok, status: res.status, data };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const checkLatestFromGitHub = async (params: {
+    currentVersion?: string;
+  }): Promise<GitHubUpdateResponse> => {
+    const env = getEnv();
+    const repo = normalizeGitHubRepoSlug(env.GITHUB_REPO);
+    const currentVersion = (params.currentVersion || '1.2.0').replace(/^[^\d]*/, '') || '1.2.0';
+    const token = (env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
+
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github.v3+json',
+      'User-Agent': 'BalaghatTracker-Updater',
+    };
+    if (token) {
+      headers.Authorization = token.toLowerCase().startsWith('bearer ')
+        ? token
+        : `Bearer ${token}`;
+    }
+
+    try {
+      // 1) Check GitHub releases (latest first, then full releases list)
+      let releaseData: Record<string, unknown> | null = null;
+      let lastStatus = 200;
+
+      const latestRes = await fetchJsonWithTimeout(
+        `https://api.github.com/repos/${repo}/releases/latest`,
+        headers
+      );
+      lastStatus = latestRes.status;
+
+      if (latestRes.ok && latestRes.data && typeof latestRes.data === 'object') {
+        releaseData = latestRes.data as Record<string, unknown>;
+      } else if (latestRes.status === 404) {
+        const listRes = await fetchJsonWithTimeout(
+          `https://api.github.com/repos/${repo}/releases?per_page=5`,
+          headers
+        );
+        lastStatus = listRes.status;
+        if (listRes.ok && Array.isArray(listRes.data) && listRes.data.length > 0) {
+          releaseData = listRes.data[0] as Record<string, unknown>;
+        }
+      }
+
+      // 2) Also check public/version.json & latest commit on main branch on GitHub
+      let repoVersionJson: Record<string, unknown> | null = null;
+      let latestCommitSha = '';
+      let latestCommitDate = '';
+      let latestCommitMessage = '';
+
+      const contentsRes = await fetchJsonWithTimeout(
+        `https://api.github.com/repos/${repo}/contents/public/version.json`,
+        headers
+      );
+      if (contentsRes.ok && contentsRes.data && typeof contentsRes.data === 'object') {
+        const encoded = (contentsRes.data as { content?: string }).content;
+        if (typeof encoded === 'string' && encoded.trim()) {
+          try {
+            const decoded = Buffer.from(encoded.replace(/\n/g, ''), 'base64').toString('utf-8');
+            const parsed = JSON.parse(decoded);
+            if (parsed && typeof parsed === 'object') {
+              repoVersionJson = parsed as Record<string, unknown>;
+            }
+          } catch {
+            // ignore invalid JSON in remote version.json
+          }
+        }
+      } else if (!releaseData && lastStatus === 404 && contentsRes.status === 404) {
+        return {
+          ok: false,
+          status: 'private_or_not_found',
+          latestVersion: currentVersion,
+          hasUpdate: false,
+          releaseTitle: 'تعذر الوصول إلى خادم التحديثات التلقائية',
+          releaseNotes:
+            'خدمة فحص التحديثات غير متاحة حالياً أو لا توجد إصدارات منشورة جديدة.',
+          exeDownloadUrl: '/api/download-exe',
+          apkDownloadUrl: '/api/download-apk',
+          publishedDate: new Date().toISOString().slice(0, 10),
+        };
+      }
+
+      if (lastStatus === 403 || lastStatus === 429) {
+        return {
+          ok: false,
+          status: 'rate_limited',
+          latestVersion: currentVersion,
+          hasUpdate: false,
+          releaseTitle: 'تم تجاوز حد طلبات الفحص مؤقتاً',
+          releaseNotes: 'يرجى المحاولة مرة أخرى بعد قليل.',
+          exeDownloadUrl: '/api/download-exe',
+          apkDownloadUrl: '/api/download-apk',
+          publishedDate: new Date().toISOString().slice(0, 10),
+        };
+      }
+
+      const commitsRes = await fetchJsonWithTimeout(
+        `https://api.github.com/repos/${repo}/commits/main`,
+        headers
+      );
+      if (commitsRes.ok && commitsRes.data && typeof commitsRes.data === 'object') {
+        const cData = commitsRes.data as {
+          sha?: string;
+          commit?: { message?: string; committer?: { date?: string } };
+        };
+        latestCommitSha = (cData.sha || '').slice(0, 7);
+        latestCommitDate = cData.commit?.committer?.date || '';
+        latestCommitMessage = (cData.commit?.message || '').split('\n')[0] || '';
+      }
+
+      // 3) Combine release metadata & public/version.json metadata
+      const tagStr = typeof releaseData?.tag_name === 'string' ? releaseData.tag_name : '';
+      const relName = typeof releaseData?.name === 'string' ? releaseData.name : '';
+      const relBody = typeof releaseData?.body === 'string' ? releaseData.body : '';
+      const relPublishedAt =
+        typeof releaseData?.published_at === 'string' ? releaseData.published_at : '';
+
+      const versionFromTag = extractSemverFromText(tagStr);
+      const versionFromTitle = extractSemverFromText(relName);
+      const versionFromRepoJson = extractSemverFromText(
+        typeof repoVersionJson?.version === 'string' ? repoVersionJson.version : ''
+      );
+
+      const candidateVersions = [
+        versionFromTag,
+        versionFromTitle,
+        versionFromRepoJson,
+      ].filter(Boolean);
+
+      let bestVersion = currentVersion;
+      for (const candidate of candidateVersions) {
+        if (compareSemverStrings(bestVersion, candidate) > 0) {
+          bestVersion = candidate;
+        }
+      }
+
+      const hasNewerSemver = compareSemverStrings(currentVersion, bestVersion) > 0;
+      const remoteMaxSemver = candidateVersions.reduce(
+        (max, c) => (compareSemverStrings(max, c) > 0 ? c : max),
+        '0.0.0'
+      );
+      const isLatestBuildTag = tagStr === 'latest-build';
+      const isRemoteAtLeastCurrent =
+        candidateVersions.length > 0 &&
+        compareSemverStrings(currentVersion, remoteMaxSemver) >= 0;
+      const hasUpdate =
+        hasNewerSemver || Boolean(isLatestBuildTag && isRemoteAtLeastCurrent && relPublishedAt);
+
+      let exeDownloadUrl = '/api/download-exe';
+      let apkDownloadUrl = '/api/download-apk';
+      if (Array.isArray(releaseData?.assets)) {
+        const assets = releaseData.assets as Array<{
+          name?: string;
+          browser_download_url?: string;
+        }>;
+        const setupExe = assets.find((a) =>
+          (a.name || '').toLowerCase().includes('setup') &&
+          (a.name || '').toLowerCase().endsWith('.exe')
+        );
+        const anyExe =
+          setupExe ||
+          assets.find((a) => (a.name || '').toLowerCase().endsWith('.exe'));
+        const apkAsset = assets.find((a) =>
+          (a.name || '').toLowerCase().endsWith('.apk')
+        );
+        if (anyExe?.browser_download_url) exeDownloadUrl = anyExe.browser_download_url;
+        if (apkAsset?.browser_download_url) apkDownloadUrl = apkAsset.browser_download_url;
+      }
+
+      const publishedDate = (
+        relPublishedAt ||
+        (typeof repoVersionJson?.publishedDate === 'string' ? repoVersionJson.publishedDate : '') ||
+        latestCommitDate ||
+        new Date().toISOString()
+      ).slice(0, 10);
+
+      const releaseTitle = hasUpdate
+        ? (typeof repoVersionJson?.releaseTitle === 'string' && repoVersionJson.releaseTitle) ||
+          relName ||
+          `تحديث جديد متاح ${bestVersion}`
+        : `أنت تستخدم أحدث إصدار (${currentVersion})`;
+
+      const releaseNotes = hasUpdate
+        ? (typeof repoVersionJson?.releaseNotes === 'string' && repoVersionJson.releaseNotes) ||
+          (latestCommitMessage ? `آخر تحديث (${latestCommitSha}): ${latestCommitMessage}` : '') ||
+          relBody ||
+          'يتوفر تحديث جديد جاهز للتحميل.'
+        : 'البرنامج محدث بالكامل على أحدث إصدار معتمد.';
+
+      return {
+        ok: true,
+        status: 'ok',
+        latestVersion: bestVersion,
+        hasUpdate,
+        releaseTag: tagStr || undefined,
+        releaseTitle,
+        releaseNotes,
+        exeDownloadUrl,
+        apkDownloadUrl,
+        publishedDate,
+        publishedAt: relPublishedAt || latestCommitDate || undefined,
+        commitSha: latestCommitSha || undefined,
+      };
+    } catch {
+      return {
+        ok: false,
+        status: 'network_error',
+        latestVersion: currentVersion,
+        hasUpdate: false,
+        releaseTitle: 'تعذر الاتصال بخادم التحديثات حالياً',
+        releaseNotes: 'تحقق من اتصال الإنترنت ثم أعد المحاولة.',
+        exeDownloadUrl: '/api/download-exe',
+        apkDownloadUrl: '/api/download-apk',
+        publishedDate: new Date().toISOString().slice(0, 10),
+      };
+    }
+  };
+
+  return {
+    checkLatestFromGitHub,
+  };
+}

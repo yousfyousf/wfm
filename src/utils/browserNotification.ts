@@ -561,16 +561,34 @@ export interface EmailSummaryReportPayload {
   todayCount: number;
 }
 
+export interface EmailSummarySendOutcome {
+  sent: boolean;
+  configured?: boolean;
+  message: string;
+  mailtoUrl?: string;
+  subject?: string;
+  reportText?: string;
+}
+
+export function buildEmailSummaryMailtoUrl(payload: EmailSummaryReportPayload): string {
+  const recipient = encodeURIComponent(payload.recipient.trim());
+  const subject = encodeURIComponent(payload.subject);
+  const body = encodeURIComponent(payload.body);
+  return `mailto:${recipient}?subject=${subject}&body=${body}`;
+}
+
 export function buildEmailSummaryPayload(
   reports: ReportRecord[],
   maxDelayThreshold: number = 15,
-  recipient: string = 'admin@example.com',
+  recipient: string = '',
   now: Date = new Date()
 ): EmailSummaryReportPayload {
   const stats = computeDailyBrowserSummaryStats(reports, maxDelayThreshold, now);
-  const delayedReports = reports.filter((r) => r.assignmentDelayMinutes > stats.thresholdMinutes);
+  const delayedReports = reports.filter(
+    (r) => r.assignmentDelayMinutes > stats.thresholdMinutes
+  );
   const subject = `ملخص البلاغات المتأخرة اليومي — ${stats.todayDDMMYYYY}`;
-  
+
   const bodyLines = [
     `تقرير ملخص البلاغات المتأخرة ليوم ${stats.todayDDMMYYYY}:`,
     `- إجمالي البلاغات المسجلة اليوم: ${stats.todayCount}`,
@@ -578,15 +596,20 @@ export function buildEmailSummaryPayload(
     `- إجمالي البلاغات المتأخرة في النظام: ${stats.totalDelayedCount}`,
     ``,
     `أبرز البلاغات المتأخرة:`,
-    ...delayedReports.slice(0, 10).map((r, idx) => 
-      `${idx + 1}. أمر عمل: ${r.workOrder} | المقاول: ${r.contractor} | التأخير: ${r.assignmentDelayMinutes} دقيقة | المشكلة: ${r.assignmentIssue || 'غير محددة'}`
-    ),
+    ...(delayedReports.length > 0
+      ? delayedReports
+          .slice(0, 10)
+          .map(
+            (r, idx) =>
+              `${idx + 1}. أمر عمل: ${r.workOrder} | المقاول: ${r.contractor} | التأخير: ${r.assignmentDelayMinutes} دقيقة | المشكلة: ${r.assignmentIssue || 'غير محددة'}`
+          )
+      : ['لا توجد بلاغات متأخرة حالياً.']),
     ``,
-    `تم إرسال هذا التقرير تلقائياً من نظام متابعة البلاغات.`
+    `تم إنشاء هذا التقرير من نظام متابعة البلاغات.`,
   ];
 
   return {
-    recipient: recipient.trim() || 'admin@example.com',
+    recipient: recipient.trim(),
     subject,
     body: bodyLines.join('\n'),
     delayedCount: stats.totalDelayedCount,
@@ -597,22 +620,90 @@ export function buildEmailSummaryPayload(
 export async function sendEmailSummaryNotification(
   reports: ReportRecord[],
   maxDelayThreshold: number = 15,
-  recipient: string = 'admin@example.com'
-): Promise<{ sent: boolean; message: string }> {
+  recipient: string = ''
+): Promise<EmailSummarySendOutcome> {
   const payload = buildEmailSummaryPayload(reports, maxDelayThreshold, recipient);
-  if (!payload.recipient) {
-    return { sent: false, message: 'يرجى تحديد البريد الإلكتروني المستلم أولاً.' };
-  }
-  try {
-    console.log('[EmailSummary] Sending summary to:', payload.recipient, payload.subject);
+  if (!payload.recipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.recipient)) {
     return {
-      sent: true,
-      message: `تم إرسال ملخص البلاغات المتأخرة بنجاح إلى البريد: ${payload.recipient}`,
+      sent: false,
+      message: 'يرجى إدخال بريد إلكتروني صحيح للمستلم أولاً.',
+    };
+  }
+
+  const mailtoUrl = buildEmailSummaryMailtoUrl(payload);
+  const isFileProtocol =
+    typeof window !== 'undefined' && window.location?.protocol === 'file:';
+
+  if (isFileProtocol) {
+    return {
+      sent: false,
+      configured: false,
+      message:
+        'الإرسال التلقائي يتطلب خادماً مضبوطاً؛ اضغط "فتح في تطبيق البريد" للإرسال من جهازك مباشرة.',
+      mailtoUrl,
+      subject: payload.subject,
+      reportText: payload.body,
+    };
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 12_000) : null;
+
+  try {
+    const response = await fetch('/api/send-email-summary', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipient: payload.recipient,
+        subject: payload.subject,
+        body: payload.body,
+      }),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+
+    const data = (await response.json().catch(() => ({}))) as {
+      ok?: boolean;
+      configured?: boolean;
+      message?: string;
+    };
+
+    if (response.ok && data.ok) {
+      return {
+        sent: true,
+        configured: true,
+        message:
+          data.message ||
+          `تم إرسال ملخص البلاغات المتأخرة بنجاح إلى البريد: ${payload.recipient}`,
+        mailtoUrl,
+        subject: payload.subject,
+        reportText: payload.body,
+      };
+    }
+
+    return {
+      sent: false,
+      configured: data.configured ?? response.status !== 503,
+      message:
+        data.message ||
+        'تعذر الإرسال التلقائي من الخادم؛ يمكنك الإرسال فوراً عبر تطبيق البريد أو نسخ الملخص.',
+      mailtoUrl,
+      subject: payload.subject,
+      reportText: payload.body,
     };
   } catch (err) {
     return {
       sent: false,
-      message: `تعذر إرسال البريد الإلكتروني: ${err instanceof Error ? err.message : String(err)}`,
+      configured: false,
+      message: `تعذر الوصول لخدمة البريد (${
+        err instanceof Error ? err.message : 'network error'
+      }). يمكنك الإرسال فوراً عبر تطبيق البريد على جهازك.`,
+      mailtoUrl,
+      subject: payload.subject,
+      reportText: payload.body,
     };
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
   }
 }

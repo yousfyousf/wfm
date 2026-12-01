@@ -57,13 +57,13 @@ test('checkAppUpdates returns update availability and download URLs', async () =
   assert.equal(resultUpToDate.latestVersion, '1.0.0');
 });
 
-test('checkAppUpdates reads ./version.json first and detects server update without hitting GitHub when valid', async () => {
+test('checkAppUpdates reads ./version.json when newer and falls through to GitHub when ./version.json matches current version', async () => {
   const originalFetch = globalThis.fetch;
   let requestedUrls: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
     requestedUrls.push(url);
-    if (url.includes('version.json')) {
+    if (url.includes('./version.json')) {
       return new Response(
         JSON.stringify({
           version: '1.2.5',
@@ -76,6 +76,25 @@ test('checkAppUpdates reads ./version.json first and detects server update witho
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
+    if (url.includes('/api/github-updates')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          status: 'ok',
+          repo: 'yousfyousf/wfm',
+          latestVersion: '1.3.0',
+          hasUpdate: true,
+          releaseTag: 'v1.3.0',
+          releaseTitle: 'الإصدار 1.3.0 من GitHub',
+          releaseNotes: 'تحسينات جديدة',
+          releaseUrl: 'https://github.com/yousfyousf/wfm/releases/tag/v1.3.0',
+          exeDownloadUrl: 'https://github.com/yousfyousf/wfm/releases/download/v1.3.0/app.exe',
+          apkDownloadUrl: 'https://github.com/yousfyousf/wfm/releases/download/v1.3.0/app.apk',
+          publishedDate: '2026-12-01',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
     throw new Error(`Unexpected fallback fetch to ${url}`);
   }) as typeof fetch;
 
@@ -83,15 +102,50 @@ test('checkAppUpdates reads ./version.json first and detects server update witho
     const newer = await checkAppUpdates('1.0.0');
     assert.equal(newer.hasUpdate, true);
     assert.equal(newer.latestVersion, '1.2.5');
-    assert.equal(newer.exeDownloadUrl, '/api/download-exe?v=1.2.5');
-    assert.equal(newer.apkDownloadUrl, '/api/download-apk?v=1.2.5');
+    assert.equal(newer.source, 'server_version');
     assert.deepEqual(requestedUrls, ['./version.json']);
 
     requestedUrls = [];
-    const equal = await checkAppUpdates('1.2.5');
-    assert.equal(equal.hasUpdate, false);
-    assert.equal(equal.latestVersion, '1.2.5');
-    assert.deepEqual(requestedUrls, ['./version.json']);
+    const fromGithub = await checkAppUpdates('1.2.5');
+    assert.equal(fromGithub.hasUpdate, true);
+    assert.equal(fromGithub.latestVersion, '1.3.0');
+    assert.equal(fromGithub.source, 'github');
+    assert.ok(requestedUrls.some((u) => u.includes('/api/github-updates')));
+    assert.ok(requestedUrls.every((u) => !u.includes('repo=')));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('checkAppUpdates surfaces github_private_or_not_found without exposing repository or GitHub page links', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('./version.json')) {
+      return new Response(JSON.stringify({ version: '1.2.0' }), { status: 200 });
+    }
+    if (url.includes('/api/github-updates')) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          status: 'private_or_not_found',
+          latestVersion: '1.2.0',
+          hasUpdate: false,
+          releaseTitle: 'تعذر الوصول إلى خادم التحديثات التلقائية',
+          releaseNotes: 'خدمة فحص التحديثات غير متاحة حالياً.',
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await checkAppUpdates('1.2.0', undefined, { forceGithub: true });
+    assert.equal(res.hasUpdate, false);
+    assert.equal(res.source, 'github_private_or_not_found');
+    assert.equal(res.exeDownloadUrl, '/api/download-exe');
+    assert.equal(res.apkDownloadUrl, '/api/download-apk');
   } finally {
     globalThis.fetch = originalFetch;
   }

@@ -4,11 +4,97 @@
 @layer base {
   html {
     font-family: "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif;
+    scroll-behavior: smooth;
   }
 
   .font-mono-num {
     font-family: "IBM Plex Mono", "IBM Plex Sans Arabic", ui-monospace, SFMono-Regular, Menlo, monospace;
     font-variant-numeric: tabular-nums;
+  }
+
+  /* أشرطة تمرير حديثة ومتوافقة مع ألوان القالب (عمودي وأفقي) */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(30, 58, 95, 0.42) rgba(148, 163, 184, 0.14);
+  }
+
+  html.dark * {
+    scrollbar-color: rgba(56, 189, 248, 0.45) rgba(15, 23, 42, 0.45);
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: rgba(148, 163, 184, 0.12);
+    border-radius: 9999px;
+    transition: background-color 0.25s ease;
+  }
+
+  html.dark ::-webkit-scrollbar-track {
+    background: rgba(15, 23, 42, 0.55);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: linear-gradient(135deg, rgba(30, 58, 95, 0.52), rgba(14, 116, 144, 0.58));
+    border-radius: 9999px;
+    border: 2.5px solid transparent;
+    background-clip: content-box;
+    transition:
+      background 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+      border-width 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: linear-gradient(135deg, #1E3A5F, #0284C7);
+    border-width: 1.5px;
+    background-clip: content-box;
+  }
+
+  ::-webkit-scrollbar-thumb:active {
+    background: linear-gradient(135deg, #162D4A, #059669);
+    border-width: 1px;
+    background-clip: content-box;
+  }
+
+  html.dark ::-webkit-scrollbar-thumb {
+    background: linear-gradient(135deg, rgba(56, 189, 248, 0.48), rgba(16, 185, 129, 0.48));
+    border: 2.5px solid transparent;
+    background-clip: content-box;
+  }
+
+  html.dark ::-webkit-scrollbar-thumb:hover {
+    background: linear-gradient(135deg, #38BDF8, #10B981);
+    border-width: 1.5px;
+    background-clip: content-box;
+  }
+
+  html.dark ::-webkit-scrollbar-thumb:active {
+    background: linear-gradient(135deg, #0EA5E9, #059669);
+    border-width: 1px;
+    background-clip: content-box;
+  }
+
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  .overflow-x-auto,
+  .overflow-y-auto,
+  .overflow-auto {
+    scroll-behavior: smooth;
+    overscroll-behavior: contain;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html,
+    .overflow-x-auto,
+    .overflow-y-auto,
+    .overflow-auto {
+      scroll-behavior: auto;
+    }
   }
 }
 
