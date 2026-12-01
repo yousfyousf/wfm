@@ -36,6 +36,33 @@ export interface RealtimeSyncEvent {
 export const STORAGE_SYNC_QUEUE_KEY = 'balaghat_onedrive_realtime_queue_v1';
 export const IDB_SYNC_QUEUE_KEY = 'balaghat_idb_onedrive_realtime_queue_v1';
 export const MAX_SYNC_QUEUE_LENGTH = 500;
+export const MAX_SYNC_RETRIES = 4;
+export const SYNC_REQUEST_TIMEOUT_MS = 12_000;
+const MAX_SYNC_IMAGE_DATA_URL_LENGTH = 32_768;
+
+let idbQueueWriteChain: Promise<unknown> = Promise.resolve();
+
+function sanitizeReportForSync(report?: ReportRecord): ReportRecord | undefined {
+  if (!report) return undefined;
+  const beforeTooLarge =
+    typeof report.beforeImageDataUrl === 'string' &&
+    report.beforeImageDataUrl.length > MAX_SYNC_IMAGE_DATA_URL_LENGTH;
+  const afterTooLarge =
+    typeof report.afterImageDataUrl === 'string' &&
+    report.afterImageDataUrl.length > MAX_SYNC_IMAGE_DATA_URL_LENGTH;
+  if (!beforeTooLarge && !afterTooLarge) {
+    return report;
+  }
+  return {
+    ...report,
+    beforeImageDataUrl: beforeTooLarge
+      ? '[omitted_large_image]'
+      : report.beforeImageDataUrl,
+    afterImageDataUrl: afterTooLarge
+      ? '[omitted_large_image]'
+      : report.afterImageDataUrl,
+  };
+}
 
 export function createRealtimeSyncEvent(params: {
   actionType: RealtimeSyncActionType;
@@ -68,7 +95,7 @@ export function createRealtimeSyncEvent(params: {
     summary: params.summary,
     reportId: params.reportId,
     workOrder: params.workOrder,
-    report: params.report,
+    report: sanitizeReportForSync(params.report),
     changes: params.changes,
     activityLog: params.activityLog,
     metadata: params.metadata,
@@ -108,6 +135,16 @@ export function markSyncEventFailed(
   );
 }
 
+export function shouldDropFailedSyncEvent(
+  event: RealtimeSyncEvent,
+  outcome: { ok: boolean; retriable?: boolean },
+  maxRetries: number = MAX_SYNC_RETRIES
+): boolean {
+  if (outcome.ok) return false;
+  if (outcome.retriable === false) return true;
+  return (event.retryCount || 0) + 1 >= maxRetries;
+}
+
 export function loadSyncQueue(
   storageKey: string = STORAGE_SYNC_QUEUE_KEY
 ): RealtimeSyncEvent[] {
@@ -134,16 +171,27 @@ export function saveSyncQueue(
       // ignore storage quota errors
     }
   }
-  void saveIdbValue(IDB_SYNC_QUEUE_KEY, bounded);
+  idbQueueWriteChain = idbQueueWriteChain
+    .catch(() => false)
+    .then(() => saveIdbValue(IDB_SYNC_QUEUE_KEY, bounded));
 }
 
 export async function loadSyncQueueWithIdbFallback(): Promise<RealtimeSyncEvent[]> {
-  const local = loadSyncQueue();
-  const idb = await loadIdbValue<RealtimeSyncEvent[]>(IDB_SYNC_QUEUE_KEY);
-  if (Array.isArray(idb) && idb.length > local.length) {
-    return idb;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(STORAGE_SYNC_QUEUE_KEY);
+      if (raw !== null) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed as RealtimeSyncEvent[];
+        }
+      }
+    } catch {
+      // fall through to IDB fallback
+    }
   }
-  return local;
+  const idb = await loadIdbValue<RealtimeSyncEvent[]>(IDB_SYNC_QUEUE_KEY);
+  return Array.isArray(idb) ? idb : [];
 }
 
 export const SYNC_APP_NAME = 'BalaghatTracker';
@@ -171,6 +219,7 @@ export interface WebhookSyncBody {
 }
 
 export function buildWebhookSyncBody(event: RealtimeSyncEvent): WebhookSyncBody {
+  const safeReport = sanitizeReportForSync(event.report);
   return {
     appName: SYNC_APP_NAME,
     username: event.username,
@@ -186,7 +235,7 @@ export function buildWebhookSyncBody(event: RealtimeSyncEvent): WebhookSyncBody 
       ...(event.userPhone ? { userPhone: event.userPhone } : {}),
       ...(event.reportId ? { reportId: event.reportId } : {}),
       ...(event.workOrder ? { workOrder: event.workOrder } : {}),
-      ...(event.report ? { report: event.report } : {}),
+      ...(safeReport ? { report: safeReport } : {}),
       ...(event.changes ? { changes: event.changes } : {}),
       ...(event.activityLog ? { activityLog: event.activityLog } : {}),
       ...(event.metadata ? { metadata: event.metadata } : {}),
@@ -194,27 +243,63 @@ export function buildWebhookSyncBody(event: RealtimeSyncEvent): WebhookSyncBody 
   };
 }
 
+export interface DispatchSyncOutcome {
+  ok: boolean;
+  statusCode?: number;
+  retriable?: boolean;
+  error?: string;
+}
+
+const NON_RETRIABLE_HTTP_STATUSES = new Set([400, 404, 405, 413, 415, 422]);
+
 export async function dispatchRealtimeSyncEvent(
-  event: RealtimeSyncEvent
-): Promise<{ ok: boolean }> {
+  event: RealtimeSyncEvent,
+  options?: { timeoutMs?: number }
+): Promise<DispatchSyncOutcome> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return { ok: false };
+    return { ok: false, retriable: true, error: 'offline' };
   }
+
+  const timeoutMs = options?.timeoutMs ?? SYNC_REQUEST_TIMEOUT_MS;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
   try {
     const response = await fetch('/api/sync-webhook', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(buildWebhookSyncBody(event)),
+      ...(controller ? { signal: controller.signal } : {}),
     });
 
     if (!response.ok) {
-      return { ok: false };
+      return {
+        ok: false,
+        statusCode: response.status,
+        retriable: !NON_RETRIABLE_HTTP_STATUSES.has(response.status),
+        error: `HTTP ${response.status}`,
+      };
     }
 
     const data = (await response.json().catch(() => ({}))) as { ok?: boolean };
-    return { ok: Boolean(data && data.ok) };
-  } catch {
-    return { ok: false };
+    if (data && data.ok) {
+      return { ok: true, statusCode: response.status };
+    }
+    return {
+      ok: false,
+      statusCode: response.status,
+      retriable: true,
+      error: 'invalid_response',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      retriable: true,
+      error: err instanceof Error ? err.message : 'network_error',
+    };
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
   }
 }

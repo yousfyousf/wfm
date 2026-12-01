@@ -140,6 +140,7 @@ import {
   loadSyncQueueWithIdbFallback,
   markSyncEventFailed,
   saveSyncQueue,
+  shouldDropFailedSyncEvent,
   type RealtimeSyncActionType,
   type RealtimeSyncEvent,
 } from './utils/realtimeOneDriveSync';
@@ -291,6 +292,8 @@ export default function App() {
   const [updateModalOpen, setUpdateModalOpen] = useState<boolean>(false);
 
   const [syncQueue, setSyncQueue] = useState<RealtimeSyncEvent[]>(() => loadSyncQueue());
+  const [isSyncFlushing, setIsSyncFlushing] = useState<boolean>(false);
+  const [syncIssueMessage, setSyncIssueMessage] = useState<string | null>(null);
   const [notificationsOpen, setNotificationsOpen] = useState<boolean>(false);
   const notificationsContainerRef = useRef<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
@@ -801,6 +804,7 @@ export default function App() {
           setColumnTitles((prev) => ({ ...idbTitles, ...prev }));
         }
         if (Array.isArray(idbSyncQueue) && idbSyncQueue.length > 0) {
+          let hydratedQueue: RealtimeSyncEvent[] = [];
           setSyncQueue((prev) => {
             const byId = new Map(prev.map((item) => [item.id, item]));
             for (const item of idbSyncQueue) {
@@ -808,8 +812,15 @@ export default function App() {
             }
             const merged = Array.from(byId.values());
             syncQueueRef.current = merged;
+            hydratedQueue = merged;
             return merged;
           });
+          if (
+            hydratedQueue.length > 0 &&
+            (typeof navigator === 'undefined' || navigator.onLine !== false)
+          ) {
+            void flushSyncQueue(hydratedQueue);
+          }
         }
       } finally {
         if (!cancelled) {
@@ -1292,6 +1303,7 @@ export default function App() {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
     let shouldChainNextFlush = false;
+    setIsSyncFlushing(true);
     const runner = (async () => {
       let allSucceeded = true;
 
@@ -1302,16 +1314,26 @@ export default function App() {
           syncQueueRef.current = workingQueue;
           setSyncQueue(workingQueue);
           saveSyncQueue(workingQueue);
+          setSyncIssueMessage(null);
+        } else if (shouldDropFailedSyncEvent(event, outcome)) {
+          const workingQueue = dequeueSyncEvent(syncQueueRef.current, event.id);
+          syncQueueRef.current = workingQueue;
+          setSyncQueue(workingQueue);
+          saveSyncQueue(workingQueue);
+          setSyncIssueMessage(
+            'تعذرت المزامنة عن بُعد مع الخادم وتم الاحتفاظ بالبيانات محلياً.'
+          );
         } else {
           allSucceeded = false;
           const workingQueue = markSyncEventFailed(
             syncQueueRef.current,
             event.id,
-            'retry_pending'
+            outcome.error || 'retry_pending'
           );
           syncQueueRef.current = workingQueue;
           setSyncQueue(workingQueue);
           saveSyncQueue(workingQueue);
+          setSyncIssueMessage('بانتظار استقرار الاتصال لإعادة المزامنة...');
           break;
         }
       }
@@ -1325,6 +1347,7 @@ export default function App() {
       if (flushPromiseRef.current === wrappedPromise) {
         flushPromiseRef.current = null;
       }
+      setIsSyncFlushing(false);
       if (
         shouldChainNextFlush &&
         syncQueueRef.current.length > 0 &&
@@ -1387,6 +1410,7 @@ export default function App() {
     if (typeof window === 'undefined') return;
 
     const handleOnline = () => {
+      setSyncIssueMessage(null);
       void flushSyncQueue();
     };
     window.addEventListener('online', handleOnline);
@@ -2295,25 +2319,35 @@ export default function App() {
           </nav>
 
           <div className="flex items-center gap-3 shrink-0">
-            <div
+            <button
+              type="button"
               role="status"
               data-testid="top-connection-status-cell"
               data-online={String(isOnline)}
+              onClick={() => {
+                if (typeof navigator !== 'undefined' && navigator.onLine) {
+                  setIsOnline(true);
+                  setSyncIssueMessage(null);
+                  void flushSyncQueue(syncQueueRef.current);
+                }
+              }}
               title={
                 !isOnline
                   ? 'غير متصل (الوضع المحلي)'
-                  : syncQueue.length > 0
+                  : isSyncFlushing
                   ? 'جاري مزامنة التغييرات في الخلفية...'
-                  : 'متصل وجاهز للمزامنة الفورية'
+                  : syncQueue.length > 0
+                  ? `${syncIssueMessage || 'توجد تغييرات في انتظار المزامنة'} · اضغط لإعادة المحاولة`
+                  : syncIssueMessage || 'متصل وجاهز للمزامنة الفورية'
               }
-              className="hidden sm:inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
+              className="hidden sm:inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700/80 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
             >
               <span className="relative flex h-2.5 w-2.5">
                 <span
                   className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
                     !isOnline
                       ? 'bg-red-400'
-                      : syncQueue.length > 0
+                      : isSyncFlushing || syncQueue.length > 0
                       ? 'bg-amber-400'
                       : 'bg-emerald-400'
                   }`}
@@ -2322,7 +2356,7 @@ export default function App() {
                   className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
                     !isOnline
                       ? 'bg-red-600'
-                      : syncQueue.length > 0
+                      : isSyncFlushing || syncQueue.length > 0
                       ? 'bg-amber-500'
                       : 'bg-emerald-600'
                   }`}
@@ -2331,11 +2365,13 @@ export default function App() {
               <span className="font-mono-num">
                 {!isOnline
                   ? 'غير متصل'
-                  : syncQueue.length > 0
+                  : isSyncFlushing
                   ? 'جاري المزامنة'
+                  : syncQueue.length > 0
+                  ? `إعادة المزامنة (${syncQueue.length})`
                   : 'متصل'}
               </span>
-            </div>
+            </button>
 
             <div className="relative" ref={notificationsContainerRef}>
               <motion.button
