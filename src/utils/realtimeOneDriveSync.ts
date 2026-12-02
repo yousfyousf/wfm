@@ -1,6 +1,6 @@
 import type { ActivityLogEntry, FieldChange } from './activityLog';
 import { loadIdbValue, saveIdbValue } from './appStorage';
-import type { ReportRecord } from './reportLogic';
+import type { CustomColumn, ReportRecord } from './reportLogic';
 
 export type RealtimeSyncActionType =
   | 'user_login'
@@ -476,6 +476,8 @@ export async function performLoginBackupToDrive(params: {
   username: string;
   userPhone?: string;
   reports: ReportRecord[];
+  customColumns?: CustomColumn[];
+  activityLogs?: ActivityLogEntry[];
   settings?: Record<string, unknown>;
 }): Promise<LoginBackupResult> {
   const username = (params.username || '').trim() || 'مستخدم_عام';
@@ -486,10 +488,12 @@ export async function performLoginBackupToDrive(params: {
   const displayTime = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
   const filename = `backup_login_${now.getTime()}.json`;
   const recordsCount = params.reports.length;
-  const description = `نسخة احتياطية تلقائية لبيانات المستخدم عند الدخول (عدد البلاغات: ${recordsCount})`;
+  const description = `نسخة احتياطية شاملة لملف الإكسيل وسجل الدخول وآخر التعديلات عند تسجيل الدخول (عدد البلاغات: ${recordsCount}) - ${username}`;
   const expectedPath = `نظام متابعة البلاغات / ${username} / Backups / ${filename}`;
 
   const safeReports = params.reports.map((r) => sanitizeReportForSync(r));
+  const recentLogs = (params.activityLogs || []).slice(0, 100);
+  const customCols = params.customColumns || [];
 
   const event = createRealtimeSyncEvent({
     actionType: 'LOGIN_BACKUP',
@@ -504,8 +508,17 @@ export async function performLoginBackupToDrive(params: {
       expectedPath,
       recordsCount,
       reports: safeReports,
+      customColumns: customCols,
+      activityLogs: recentLogs,
+      loginRecord: {
+        username,
+        userPhone: params.userPhone || '',
+        loginTimestamp: timestamp,
+        displayDate,
+        displayTime,
+      },
       settings: params.settings || {},
-      backupType: 'login_auto_backup',
+      backupType: 'comprehensive_login_backup',
     },
     now,
   });

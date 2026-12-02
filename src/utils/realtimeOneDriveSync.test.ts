@@ -283,8 +283,11 @@ test('performLoginBackupToDrive sends LOGIN_BACKUP with Backups folder, reports 
     assert.equal(metadata.folder, 'Backups');
     assert.equal(metadata.targetFolder, 'Backups');
     assert.equal(metadata.recordsCount, 1);
-    assert.equal(metadata.backupType, 'login_auto_backup');
+    assert.equal(metadata.backupType, 'comprehensive_login_backup');
     assert.ok(Array.isArray(metadata.reports) && metadata.reports.length === 1);
+    assert.ok(Array.isArray(metadata.customColumns));
+    assert.ok(Array.isArray(metadata.activityLogs));
+    assert.ok(metadata.loginRecord);
     assert.deepEqual(metadata.settings, { maxDelayMinutesThreshold: 15, alertsEnabled: true });
 
     // Verify failure propagation

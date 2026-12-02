@@ -1741,6 +1741,8 @@ export default function App() {
         username: cleanName,
         userPhone: userPhone?.trim() || undefined,
         reports: currentReports,
+        customColumns: customColumnsRef.current,
+        activityLogs: activityLogs.slice(0, 100),
         settings: {
           ...currentSettings,
           customColumnsCount: customColumnsRef.current.length,
