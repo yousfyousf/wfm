@@ -4,7 +4,7 @@ import {
   type ReportRecord,
 } from './reportLogic';
 
-export type DailySummaryFocusMode = 'all' | 'today' | 'delayed';
+export type DailySummaryFocusMode = 'all' | 'today' | 'delayed' | 'date_custom';
 
 export interface DailyBrowserSummaryStats {
   todayISO: string;

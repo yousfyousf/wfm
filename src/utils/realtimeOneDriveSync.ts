@@ -304,99 +304,60 @@ export async function dispatchRealtimeSyncEvent(
   event: RealtimeSyncEvent,
   options?: { timeoutMs?: number; googleDriveWebhookUrl?: string }
 ): Promise<DispatchSyncOutcome> {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return { ok: false, retriable: true, error: 'offline' };
-  }
+  const webhookBody = buildWebhookSyncBody(event);
+  const targetWebhookUrl = options?.googleDriveWebhookUrl || LOCKED_GOOGLE_DRIVE_WEBHOOK_URL;
+  const timeoutMs = options?.timeoutMs || SYNC_REQUEST_TIMEOUT_MS;
 
-  const timeoutMs = options?.timeoutMs ?? SYNC_REQUEST_TIMEOUT_MS;
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const isPackaged = isPackagedStaticOrigin();
+  const endpoint = isPackaged
+    ? (options?.googleDriveWebhookUrl || LOCKED_GOOGLE_DRIVE_WEBHOOK_URL)
+    : '/api/sync-webhook';
+
+  const payloadToSend = isPackaged
+    ? webhookBody
+    : {
+        ...webhookBody,
+        ...(options?.googleDriveWebhookUrl ? { webhookUrl: options.googleDriveWebhookUrl } : {}),
+      };
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const envelope = buildWebhookSyncBody(event);
-    const directMode = isPackagedStaticOrigin();
-
-    if (directMode) {
-      const targetUrl =
-        options?.googleDriveWebhookUrl?.trim() || LOCKED_GOOGLE_DRIVE_WEBHOOK_URL;
-      const response = await fetch(targetUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(envelope),
-        ...(controller ? { signal: controller.signal } : {}),
-      });
-
-      if (!response.ok) {
-        return {
-          ok: false,
-          statusCode: response.status,
-          retriable: !NON_RETRIABLE_HTTP_STATUSES.has(response.status),
-          error: `HTTP ${response.status}`,
-        };
-      }
-
-      const data = (await response.json().catch(() => ({}))) as {
-        ok?: boolean;
-        error?: string;
-      };
-      if (data && data.ok === false) {
-        return {
-          ok: false,
-          statusCode: 422,
-          retriable: false,
-          error: typeof data.error === 'string' ? data.error : 'خطأ من Google Apps Script',
-        };
-      }
-      return { ok: true, statusCode: response.status };
-    }
-
-    const bodyPayload = {
-      ...envelope,
-      ...(options?.googleDriveWebhookUrl ? { webhookUrl: options.googleDriveWebhookUrl.trim() } : {}),
-    };
-
-    const response = await fetch('/api/sync-webhook', {
+    const res = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(bodyPayload),
-      ...(controller ? { signal: controller.signal } : {}),
+      headers: isPackaged
+        ? { 'Content-Type': 'text/plain;charset=utf-8' }
+        : { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payloadToSend),
+      signal: controller.signal,
     });
 
-    if (!response.ok) {
-      const errData = (await response.json().catch(() => ({}))) as {
-        ok?: boolean;
-        error?: string;
-        statusCode?: number;
-      };
-      return {
-        ok: false,
-        statusCode: errData.statusCode || response.status,
-        retriable: !NON_RETRIABLE_HTTP_STATUSES.has(response.status),
-        error: errData.error || `HTTP ${response.status}`,
-      };
+    clearTimeout(timeoutId);
+
+    let responseData: any = {};
+    const text = await res.text();
+    if (text) {
+      try {
+        responseData = JSON.parse(text);
+      } catch {
+        // ignore parse error
+      }
     }
 
-
-    const data = (await response.json().catch(() => ({}))) as { ok?: boolean };
-    if (data && data.ok) {
-      return { ok: true, statusCode: response.status };
+    if (res.ok && (responseData.ok !== false)) {
+      return { ok: true, statusCode: res.status };
+    } else {
+      const statusCode = res.status || responseData.statusCode || 500;
+      const errorMsg = responseData.error || `HTTP ${statusCode}`;
+      const retriable = !NON_RETRIABLE_HTTP_STATUSES.has(statusCode);
+      return { ok: false, statusCode, retriable, error: errorMsg };
     }
-    return {
-      ok: false,
-      statusCode: response.status,
-      retriable: true,
-      error: 'invalid_response (Google Apps Script Web App returned non-ok or unconfigured)',
-    };
   } catch (err) {
-    return {
-      ok: false,
-      retriable: true,
-      error: err instanceof Error ? err.message : 'network_error',
-    };
-  } finally {
-    if (timer !== null) {
-      clearTimeout(timer);
-    }
+    clearTimeout(timeoutId);
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    const errorMsg = isAbort ? 'انتهت مهلة الاتصال بالخادم' : (err instanceof Error ? err.message : 'خطأ في الاتصال');
+    return { ok: false, statusCode: 503, retriable: true, error: errorMsg };
   }
 }
 

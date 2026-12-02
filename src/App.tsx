@@ -1248,7 +1248,7 @@ export default function App() {
   );
 
   const openDailySummaryTarget = (
-    focus: 'today' | 'delayed',
+    focus: 'today' | 'delayed' | 'date_custom',
     targetMonthYear?: string
   ) => {
     setActiveTab('workspace');

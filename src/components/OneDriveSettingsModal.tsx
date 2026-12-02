@@ -53,7 +53,7 @@ interface OneDriveSettingsModalProps {
     draftSettings: OneDriveSettings,
     payload: DailyBrowserNotificationPayload
   ) => Promise<{ sent: boolean; message: string }> | { sent: boolean; message: string };
-  onOpenDailySummaryTarget?: (focus: 'today' | 'delayed', monthYear: string) => void;
+  onOpenDailySummaryTarget?: (focus: 'today' | 'delayed' | 'date_custom', monthYear: string) => void;
   onSendTestExceededPushNotification?: (
     draftSettings: OneDriveSettings
   ) => Promise<{ sent: boolean; message: string }> | { sent: boolean; message: string };
