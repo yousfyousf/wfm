@@ -221,6 +221,8 @@ const DEFAULT_ONEDRIVE_SETTINGS: OneDriveSettings = {
   browserDailyNotificationTime: '17:00',
   lastBrowserDailyNotificationDate: '',
   osPushNotificationsEnabled: true,
+  githubRepo: 'yousfyousf/wfm',
+  githubToken: '',
 };
 
 export default function App() {
@@ -468,9 +470,11 @@ export default function App() {
     try {
       const result = await checkAppUpdates(CURRENT_APP_VERSION, undefined, {
         forceGithub,
+        repo: settings.githubRepo,
+        token: settings.githubToken,
       });
       setUpdateCheckResult(result);
-      if (result.hasUpdate && openModalIfUpdate) {
+      if (openModalIfUpdate) {
         setSettingsOpen(false);
         setUpdateModalOpen(true);
       }
@@ -492,51 +496,30 @@ export default function App() {
       const latestGithubRelease = await checkAppUpdates(
         CURRENT_APP_VERSION,
         undefined,
-        { forceGithub: true }
+        {
+          forceGithub: true,
+          repo: settings.githubRepo,
+          token: settings.githubToken,
+        }
       );
       setUpdateCheckResult(latestGithubRelease);
 
-      if (
-        latestGithubRelease.source === 'offline' ||
-        latestGithubRelease.source === 'github_private_or_not_found'
-      ) {
-        setInAppUpdateError(
-          latestGithubRelease.noticeMessage ||
-            latestGithubRelease.releaseNotes ||
-            'تعذر الوصول إلى مستودع GitHub حالياً.'
-        );
-        setInAppUpdating(false);
-        return;
-      }
-
-      // 2) التحقق مما إذا كان هناك إصدار أحدث متاح على GitHub
-      const hasNewerVersion =
-        latestGithubRelease.hasUpdate ||
-        compareSemver(CURRENT_APP_VERSION, latestGithubRelease.latestVersion) > 0;
-
-      if (!hasNewerVersion) {
-        const upToDateMsg = `أنت تستخدم أحدث إصدار من GitHub بالفعل (v${CURRENT_APP_VERSION}).`;
-        setInAppUpdateProgress({
-          percent: 100,
-          message: upToDateMsg,
-        });
-        setDriveBackupToast({
-          type: 'info',
-          message: upToDateMsg,
-        });
-        setInAppUpdating(false);
-        return;
-      }
-
-      // 3) تحميل الملفات وتطبيق التحديث تلقائياً مع تحديث الحالة وإعادة التحميل
+      // 2) تحميل الملفات وتطبيق التحديث تلقائياً مع تحديث الحالة وإعادة التحميل
       setInAppUpdateProgress({
-        percent: 20,
-        message: `تم العثور على إصدار أحدث (v${latestGithubRelease.latestVersion}): جاري تحميل الملفات...`,
+        percent: 25,
+        message: `تم بدء تحديث البرنامج (v${latestGithubRelease.latestVersion}): جاري تحميل الملفات من GitHub...`,
       });
 
-      const outcome = await performInAppUpdate(latestGithubRelease, (progress) => {
-        setInAppUpdateProgress(progress);
-      });
+      const outcome = await performInAppUpdate(
+        latestGithubRelease,
+        (progress) => {
+          setInAppUpdateProgress(progress);
+        },
+        {
+          repo: settings.githubRepo,
+          token: settings.githubToken,
+        }
+      );
 
       if (!outcome.ok) {
         setInAppUpdateError(outcome.message);
@@ -3465,7 +3448,7 @@ export default function App() {
         onOpenSplashScreen={() => setSplashWelcomeGuideOpen(true)}
         updateCheckResult={updateCheckResult}
         updateChecking={updateChecking}
-        onCheckUpdatesNow={() => runVersionUpdateCheck(false, true)}
+        onCheckUpdatesNow={() => runVersionUpdateCheck(true, true)}
         onInstallUpdateNow={handleInstallInAppUpdate}
         inAppUpdating={inAppUpdating}
         inAppUpdateProgress={inAppUpdateProgress}

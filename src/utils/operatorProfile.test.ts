@@ -208,4 +208,39 @@ test('performInAppUpdate downloads update files from GitHub endpoint and trigger
   }
 });
 
+test('checkAppUpdates and performInAppUpdate pass repo and token cleanly', async () => {
+  const originalFetch = globalThis.fetch;
+  const capturedUrls: string[] = [];
+  const capturedHeaders: Array<Record<string, string>> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    capturedUrls.push(String(input));
+    capturedHeaders.push((init?.headers as Record<string, string>) || {});
+    return new Response(JSON.stringify({ ok: true, status: 'ok', latestVersion: '1.5.0', hasUpdate: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const res = await checkAppUpdates('1.2.5', undefined, {
+      forceGithub: true,
+      repo: 'org/repo',
+      token: 'ghp_secret_999',
+    });
+    assert.equal(res.hasUpdate, true);
+    assert.equal(res.latestVersion, '1.5.0');
+    assert.ok(capturedUrls.some((u) => u.includes('repo=org%2Frepo') && u.includes('token=ghp_secret_999')));
+    assert.ok(capturedHeaders.some((h) => h['x-github-token'] === 'ghp_secret_999'));
+
+    await performInAppUpdate(res, undefined, {
+      repo: 'org/repo',
+      token: 'ghp_secret_999',
+    });
+    assert.ok(capturedUrls.some((u) => u.includes('/api/github-download-files') && u.includes('repo=org%2Frepo')));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 

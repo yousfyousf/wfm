@@ -176,7 +176,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                   <span>
                     {isUpdating
                       ? 'جاري التحديث داخل البرنامج...'
-                      : 'تحديث الآن داخل البرنامج'}
+                      : 'تثبيت التحديث الجديد داخل البرنامج'}
                   </span>
                 </button>
 

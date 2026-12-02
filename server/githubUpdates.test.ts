@@ -178,3 +178,31 @@ test('downloadLatestGithubFiles fetches release metadata and repository update f
   );
 });
 
+test('supports custom repo and token in checkLatestFromGitHub and downloadLatestGithubFiles', async () => {
+  let capturedUrl = '';
+  let capturedAuth = '';
+  const client = createGitHubUpdatesClient({
+    getEnv: () => ({}),
+    fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      capturedUrl = String(input);
+      const headers = init?.headers as Record<string, string>;
+      capturedAuth = headers?.Authorization || '';
+      return new Response(JSON.stringify({ tag_name: 'v1.5.0', name: 'إصدار جديد' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch,
+  });
+
+  const res = await client.checkLatestFromGitHub({
+    currentVersion: '1.2.5',
+    repo: 'custom-org/custom-repo',
+    token: 'custom_token_abc',
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.latestVersion, '1.5.0');
+  assert.ok(capturedUrl.includes('custom-org/custom-repo'));
+  assert.equal(capturedAuth, 'Bearer custom_token_abc');
+});
+

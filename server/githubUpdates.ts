@@ -108,11 +108,13 @@ export function createGitHubUpdatesClient(deps?: {
 
   const checkLatestFromGitHub = async (params: {
     currentVersion?: string;
+    repo?: string;
+    token?: string;
   }): Promise<GitHubUpdateResponse> => {
     const env = getEnv();
-    const repo = normalizeGitHubRepoSlug(env.GITHUB_REPO);
+    const repo = normalizeGitHubRepoSlug(params.repo || env.GITHUB_REPO);
     const currentVersion = (params.currentVersion || '1.2.5').replace(/^[^\d]*/, '') || '1.2.5';
-    const token = (env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
+    const token = (params.token || env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
 
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github.v3+json',
@@ -324,10 +326,12 @@ export function createGitHubUpdatesClient(deps?: {
 
   const downloadLatestGithubFiles = async (params?: {
     targetVersion?: string;
+    repo?: string;
+    token?: string;
   }): Promise<GitHubDownloadFilesResponse> => {
     const env = getEnv();
-    const repo = normalizeGitHubRepoSlug(env.GITHUB_REPO);
-    const token = (env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
+    const repo = normalizeGitHubRepoSlug(params?.repo || env.GITHUB_REPO);
+    const token = (params?.token || env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github.v3+json',
       'User-Agent': 'BalaghatTracker-Updater',
@@ -340,6 +344,8 @@ export function createGitHubUpdatesClient(deps?: {
 
     const latestMeta = await checkLatestFromGitHub({
       currentVersion: params?.targetVersion,
+      repo: params?.repo,
+      token: params?.token,
     });
 
     const filesToFetch = ['public/version.json', 'package.json', 'index.html'];

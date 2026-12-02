@@ -967,17 +967,50 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
 
             <div
               data-testid="settings-app-updates-card"
-              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-2.5"
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-3"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
                   <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                  تحديثات التطبيق (EXE / APK)
+                  تحديثات التطبيق من مستودع GitHub
                 </div>
                 <span className="font-mono-num text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                   v{CURRENT_APP_VERSION}
                 </span>
               </div>
+
+              {/* مدخلات مستودع ورمز GitHub */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    اسم مستودع GitHub:
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={draft.githubRepo ?? 'yousfyousf/wfm'}
+                    placeholder="yousfyousf/wfm"
+                    onChange={(e) => setDraft((prev) => ({ ...prev, githubRepo: e.target.value }))}
+                    className="w-full rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    رمز الوصول (GitHub Token) — للمستودع الخاص:
+                  </label>
+                  <input
+                    type="password"
+                    dir="ltr"
+                    value={draft.githubToken ?? ''}
+                    placeholder="ghp_xxxxxxxxxxxxxxxxxxxx"
+                    onChange={(e) => setDraft((prev) => ({ ...prev, githubToken: e.target.value }))}
+                    className="w-full rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  />
+                </div>
+              </div>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                💡 إذا كان مستودع GitHub خاصاً (Private)، أدخل رمز وصول (Personal Access Token) حتى يتمكن البرنامج من قراءة التحديثات وتنزيلها تلقائياً.
+              </p>
 
               {updateCheckResult ? (
                 <div
@@ -1030,22 +1063,22 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     {updateChecking ? 'جاري الفحص...' : 'التحقق من التحديثات الآن'}
                   </button>
                 )}
+                {onInstallUpdateNow && (
+                  <button
+                    type="button"
+                    data-testid="settings-in-app-update-btn"
+                    disabled={inAppUpdating}
+                    onClick={() => {
+                      void onInstallUpdateNow();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${inAppUpdating ? 'animate-spin' : ''}`} />
+                    {inAppUpdating ? 'جاري التحديث...' : 'تثبيت التحديث الجديد داخل البرنامج'}
+                  </button>
+                )}
                 {updateCheckResult?.hasUpdate && (
                   <>
-                    {onInstallUpdateNow && (
-                      <button
-                        type="button"
-                        data-testid="settings-in-app-update-btn"
-                        disabled={inAppUpdating}
-                        onClick={() => {
-                          void onInstallUpdateNow();
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${inAppUpdating ? 'animate-spin' : ''}`} />
-                        {inAppUpdating ? 'جاري التحديث...' : 'تحديث الآن داخل البرنامج'}
-                      </button>
-                    )}
                     <a
                       href={
                         /^https?:\/\//i.test(updateCheckResult.exeDownloadUrl)

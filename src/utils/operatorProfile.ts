@@ -131,7 +131,7 @@ interface LocalVersionJson {
 export async function checkAppUpdates(
   currentVersion: string = CURRENT_APP_VERSION,
   mockTargetVersion?: string,
-  options?: { forceGithub?: boolean }
+  options?: { forceGithub?: boolean; repo?: string; token?: string }
 ): Promise<AppUpdateCheckResult> {
   const now = new Date();
   const checkedAt = now.toLocaleString('ar-SA');
@@ -193,9 +193,15 @@ export async function checkAppUpdates(
     typeof window !== 'undefined' && window.location?.protocol === 'file:';
   if (!isFileProtocol) {
     try {
+      const qParams = new URLSearchParams({ currentVersion });
+      if (options?.repo) qParams.set('repo', options.repo.trim());
+      if (options?.token) qParams.set('token', options.token.trim());
+      const reqHeaders: Record<string, string> = {};
+      if (options?.token) reqHeaders['x-github-token'] = options.token.trim();
+
       const proxyRes = await fetch(
-        `/api/github-updates?currentVersion=${encodeURIComponent(currentVersion)}`,
-        { cache: 'no-store' }
+        `/api/github-updates?${qParams.toString()}`,
+        { headers: reqHeaders, cache: 'no-store' }
       );
       if (proxyRes.ok) {
         const gh = (await proxyRes.json()) as {
@@ -263,18 +269,25 @@ export async function checkAppUpdates(
   try {
     let releaseData: Record<string, unknown> | null = null;
     let sawNotFound = false;
+    const repoTarget = options?.repo?.trim() || LOCKED_UPDATE_REPO;
+    const directHeaders: Record<string, string> = { Accept: 'application/vnd.github.v3+json' };
+    if (options?.token?.trim()) {
+      directHeaders.Authorization = options.token.trim().toLowerCase().startsWith('bearer ')
+        ? options.token.trim()
+        : `Bearer ${options.token.trim()}`;
+    }
 
     const latestRes = await fetch(
-      `https://api.github.com/repos/${LOCKED_UPDATE_REPO}/releases/latest`,
-      { headers: { Accept: 'application/vnd.github.v3+json' } }
+      `https://api.github.com/repos/${repoTarget}/releases/latest`,
+      { headers: directHeaders }
     );
     if (latestRes.ok) {
       releaseData = (await latestRes.json()) as Record<string, unknown>;
     } else {
       if (latestRes.status === 404) sawNotFound = true;
       const listRes = await fetch(
-        `https://api.github.com/repos/${LOCKED_UPDATE_REPO}/releases?per_page=5`,
-        { headers: { Accept: 'application/vnd.github.v3+json' } }
+        `https://api.github.com/repos/${repoTarget}/releases?per_page=5`,
+        { headers: directHeaders }
       );
       if (listRes.ok) {
         const list = (await listRes.json()) as unknown;
@@ -410,7 +423,8 @@ export interface InAppUpdateOutcome {
 
 export async function performInAppUpdate(
   updateInfo: AppUpdateCheckResult | null,
-  onProgress?: (progress: InAppUpdateProgress) => void
+  onProgress?: (progress: InAppUpdateProgress) => void,
+  options?: { repo?: string; token?: string }
 ): Promise<InAppUpdateOutcome> {
   const report = (percent: number, message: string) => {
     onProgress?.({ percent, message });
@@ -476,9 +490,15 @@ export async function performInAppUpdate(
 
     if (!isStaticOrigin) {
       try {
+        const dlParams = new URLSearchParams({ targetVersion: targetVer });
+        if (options?.repo) dlParams.set('repo', options.repo.trim());
+        if (options?.token) dlParams.set('token', options.token.trim());
+        const dlHeaders: Record<string, string> = {};
+        if (options?.token) dlHeaders['x-github-token'] = options.token.trim();
+
         const dlRes = await fetch(
-          `/api/github-download-files?targetVersion=${encodeURIComponent(targetVer)}`,
-          { cache: 'no-store' }
+          `/api/github-download-files?${dlParams.toString()}`,
+          { headers: dlHeaders, cache: 'no-store' }
         );
         if (dlRes.ok) {
           const dlJson = (await dlRes.json()) as {
@@ -494,12 +514,19 @@ export async function performInAppUpdate(
       }
     } else {
       try {
+        const repoTarget = options?.repo?.trim() || LOCKED_UPDATE_REPO;
+        const ghHeaders: Record<string, string> = { Accept: 'application/vnd.github.v3+json' };
+        if (options?.token?.trim()) {
+          ghHeaders.Authorization = options.token.trim().toLowerCase().startsWith('bearer ')
+            ? options.token.trim()
+            : `Bearer ${options.token.trim()}`;
+        }
         const ghFiles = await Promise.all([
-          fetch(`https://api.github.com/repos/${LOCKED_UPDATE_REPO}/contents/public/version.json`, {
-            headers: { Accept: 'application/vnd.github.v3+json' },
+          fetch(`https://api.github.com/repos/${repoTarget}/contents/public/version.json`, {
+            headers: ghHeaders,
           }),
-          fetch(`https://api.github.com/repos/${LOCKED_UPDATE_REPO}/contents/package.json`, {
-            headers: { Accept: 'application/vnd.github.v3+json' },
+          fetch(`https://api.github.com/repos/${repoTarget}/contents/package.json`, {
+            headers: ghHeaders,
           }),
         ]);
         downloadedFilesCount = ghFiles.filter((r) => r.ok).length;

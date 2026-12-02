@@ -230,6 +230,8 @@ export interface OneDriveSettings {
   emailSummaryRecipient?: string;
   lastEmailSummaryDate?: string;
   googleDriveWebhookUrl?: string;
+  githubRepo?: string;
+  githubToken?: string;
 }
 
 

@@ -308,8 +308,20 @@ async function startServer() {
         typeof req.query.currentVersion === 'string'
           ? req.query.currentVersion
           : undefined;
+      const repo =
+        typeof req.query.repo === 'string' && req.query.repo.trim()
+          ? req.query.repo.trim()
+          : undefined;
+      const token =
+        typeof req.headers['x-github-token'] === 'string' && req.headers['x-github-token'].trim()
+          ? req.headers['x-github-token'].trim()
+          : typeof req.query.token === 'string' && req.query.token.trim()
+          ? req.query.token.trim()
+          : undefined;
       const result = await githubUpdatesClient.checkLatestFromGitHub({
         currentVersion,
+        repo,
+        token,
       });
       res.json(result);
     } catch (err) {
@@ -327,8 +339,20 @@ async function startServer() {
         typeof req.query.targetVersion === 'string'
           ? req.query.targetVersion
           : undefined;
+      const repo =
+        typeof req.query.repo === 'string' && req.query.repo.trim()
+          ? req.query.repo.trim()
+          : undefined;
+      const token =
+        typeof req.headers['x-github-token'] === 'string' && req.headers['x-github-token'].trim()
+          ? req.headers['x-github-token'].trim()
+          : typeof req.query.token === 'string' && req.query.token.trim()
+          ? req.query.token.trim()
+          : undefined;
       const result = await githubUpdatesClient.downloadLatestGithubFiles({
         targetVersion,
+        repo,
+        token,
       });
       res.json(result);
     } catch (err) {
