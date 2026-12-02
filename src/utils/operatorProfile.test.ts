@@ -43,6 +43,9 @@ test('compareSemver accurately detects newer, equal, and older versions', () => 
   assert.equal(compareSemver('1.0.0', '1.0.0'), 0);
   assert.ok(compareSemver('1.1.0', '1.0.9') < 0);
   assert.ok(compareSemver('v1.0.0', 'v1.0.5') > 0);
+  assert.ok(compareSemver('1.2.0', '1.2.1') > 0);
+  assert.ok(compareSemver('1.2.1', '1.2.1.2') > 0);
+  assert.equal(compareSemver('1.2.1.2', '1.2.1.2'), 0);
 });
 
 test('checkAppUpdates returns update availability and download URLs', async () => {

@@ -6,7 +6,7 @@ export interface OperatorProfile {
   hideSplashOnStartup: boolean;
 }
 
-export const CURRENT_APP_VERSION = '1.2.0';
+export const CURRENT_APP_VERSION = '1.2.1';
 
 export const DEFAULT_OPERATOR_PROFILE: OperatorProfile = {
   name: '',
@@ -83,7 +83,7 @@ const LOCKED_UPDATE_REPO = 'yousfyousf/wfm';
 
 export function extractSemverFromText(text?: string): string {
   if (!text) return '';
-  const match = String(text).match(/(\d+\.\d+\.\d+)/);
+  const match = String(text).match(/(\d+\.\d+\.\d+(?:\.\d+)?)/);
   return match ? match[1] : '';
 }
 
@@ -110,12 +110,13 @@ export interface AppUpdateCheckResult {
 export function compareSemver(current: string, target: string): number {
   const parse = (v: string) =>
     v.replace(/^[^\d]*/, '').split('.').map((x) => parseInt(x, 10) || 0);
-  const [c1 = 0, c2 = 0, c3 = 0] = parse(current);
-  const [t1 = 0, t2 = 0, t3 = 0] = parse(target);
+  const [c1 = 0, c2 = 0, c3 = 0, c4 = 0] = parse(current);
+  const [t1 = 0, t2 = 0, t3 = 0, t4 = 0] = parse(target);
 
   if (t1 !== c1) return t1 - c1;
   if (t2 !== c2) return t2 - c2;
-  return t3 - c3;
+  if (t3 !== c3) return t3 - c3;
+  return t4 - c4;
 }
 
 interface LocalVersionJson {

@@ -10,6 +10,9 @@ import {
   Sparkles,
   Bell,
   Trash2,
+  CheckCircle2,
+  AlertTriangle,
+  CloudUpload,
 } from 'lucide-react';
 import {
   DEFAULT_LOCATIONS,
@@ -139,6 +142,7 @@ import {
   loadSyncQueue,
   loadSyncQueueWithIdbFallback,
   markSyncEventFailed,
+  performLoginBackupToDrive,
   saveSyncQueue,
   shouldDropFailedSyncEvent,
   type RealtimeSyncActionType,
@@ -333,6 +337,10 @@ export default function App() {
   } | null>(null);
   const [importFeedback, setImportFeedback] = useState<{
     type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [driveBackupToast, setDriveBackupToast] = useState<{
+    type: 'success' | 'error' | 'info';
     message: string;
   } | null>(null);
   const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>(() => {
@@ -608,8 +616,9 @@ export default function App() {
       });
       logActivity(entry);
       enqueueAndSyncAction({
-        actionType: 'activity_log',
+        actionType: 'SETTINGS_CHANGE',
         summary: entry.summary,
+        description: `قام المستخدم (${opName || 'مستخدم_عام'}) بتغيير مسمى العمود "${columnKey}" إلى "${trimmed}"`,
         activityLog: entry,
         metadata: { columnKey, newTitle: trimmed },
       });
@@ -642,8 +651,9 @@ export default function App() {
     });
     logActivity(entry);
     enqueueAndSyncAction({
-      actionType: 'report_delete',
+      actionType: 'DELETE_REPORT',
       summary: entry.summary,
+      description: `قام المستخدم (${opName || 'مستخدم_عام'}) بحذف جميع بلاغات المقاول (${contractor}) وعددها ${matching.length} بلاغ`,
       metadata: { deletedContractor: contractor, deletedCount: matching.length },
       activityLog: entry,
     });
@@ -670,8 +680,9 @@ export default function App() {
       });
       logActivity(entry);
       enqueueAndSyncAction({
-        actionType: 'activity_log',
+        actionType: 'SETTINGS_CHANGE',
         summary: entry.summary,
+        description: `قام المستخدم (${opName || 'مستخدم_عام'}) بإضافة عمود مخصص جديد (${addedCol.name})`,
         activityLog: entry,
         metadata: { columnId: addedCol.id, columnName: addedCol.name },
       });
@@ -696,8 +707,9 @@ export default function App() {
     });
     logActivity(entry);
     enqueueAndSyncAction({
-      actionType: 'activity_log',
+      actionType: 'SETTINGS_CHANGE',
       summary: entry.summary,
+      description: `قام المستخدم (${opName || 'مستخدم_عام'}) بتعديل اسم العمود المخصص من "${prevCol?.name || columnId}" إلى "${nextCol?.name || rawName}"`,
       activityLog: entry,
       metadata: { columnId, oldName: prevCol?.name, newName: nextCol?.name },
     });
@@ -725,8 +737,9 @@ export default function App() {
     });
     logActivity(entry);
     enqueueAndSyncAction({
-      actionType: 'activity_log',
+      actionType: 'SETTINGS_CHANGE',
       summary: entry.summary,
+      description: `قام المستخدم (${opName || 'مستخدم_عام'}) بحذف العمود المخصص (${prevCol?.name || columnId})`,
       activityLog: entry,
       metadata: { columnId, columnName: prevCol?.name },
     });
@@ -1291,8 +1304,17 @@ export default function App() {
   syncQueueRef.current = syncQueue;
   const operatorProfileRef = useRef<OperatorProfile>(operatorProfile);
   operatorProfileRef.current = operatorProfile;
+  const reportsRef = useRef<ReportRecord[]>(reports);
+  reportsRef.current = reports;
+  const settingsRef = useRef<OneDriveSettings>(settings);
+  settingsRef.current = settings;
+  const customColumnsRef = useRef<CustomColumn[]>(customColumns);
+  customColumnsRef.current = customColumns;
+  const columnOrderRef = useRef<string[]>(columnOrder);
+  columnOrderRef.current = columnOrder;
   const flushPromiseRef = useRef<Promise<void> | null>(null);
   const initialLoginSyncedRef = useRef<boolean>(false);
+  const initialLoginBackupSentRef = useRef<boolean>(false);
 
   useEffect(() => {
     saveSyncQueue(syncQueue);
@@ -1368,6 +1390,7 @@ export default function App() {
   const enqueueAndSyncAction = (params: {
     actionType: RealtimeSyncActionType;
     summary: string;
+    description?: string;
     reportId?: string;
     workOrder?: string;
     report?: ReportRecord;
@@ -1396,6 +1419,7 @@ export default function App() {
       username: opName,
       userPhone: opPhone || undefined,
       summary: params.summary,
+      description: params.description || params.summary,
       reportId: params.reportId,
       workOrder: params.workOrder,
       report: params.report,
@@ -1411,6 +1435,46 @@ export default function App() {
     void flushSyncQueue(nextQueue);
   };
 
+  const triggerLoginBackup = async (username: string, userPhone?: string) => {
+    const cleanName = username.trim();
+    if (!cleanName) return;
+    setDriveBackupToast({
+      type: 'info',
+      message: 'جاري إرسال نسخة احتياطية من بيانات التطبيق إلى Google Drive...',
+    });
+    const currentReports = reportsRef.current;
+    const currentSettings = settingsRef.current;
+    const backupResult = await performLoginBackupToDrive({
+      username: cleanName,
+      userPhone: userPhone?.trim() || undefined,
+      reports: currentReports,
+      settings: {
+        ...currentSettings,
+        customColumnsCount: customColumnsRef.current.length,
+        columnOrder: columnOrderRef.current,
+      },
+    });
+    const backupEntry = createActivityEntry({
+      action: 'update',
+      operatorName: cleanName,
+      operatorPhone: userPhone?.trim() || undefined,
+      summary: backupResult.message,
+    });
+    logActivity(backupEntry);
+    setDriveBackupToast({
+      type: backupResult.ok ? 'success' : 'error',
+      message: backupResult.message,
+    });
+  };
+
+  useEffect(() => {
+    if (!driveBackupToast) return;
+    const timer = window.setTimeout(() => {
+      setDriveBackupToast(null);
+    }, 6500);
+    return () => window.clearTimeout(timer);
+  }, [driveBackupToast]);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
@@ -1424,13 +1488,16 @@ export default function App() {
       void flushSyncQueue(syncQueueRef.current);
     }
 
-    const existingName = loadOperatorProfile().name.trim();
+    const storedOp = loadOperatorProfile();
+    const existingName = storedOp.name.trim();
     if (!initialLoginSyncedRef.current && existingName) {
       initialLoginSyncedRef.current = true;
       enqueueAndSyncAction({
-        actionType: 'user_login',
+        actionType: 'LOGIN',
         summary: `تسجيل دخول المستخدم (${existingName}) وبدء جلسة العمل`,
+        description: `فتح المستخدم (${existingName}) التطبيق وبدأ جلسة عمل جديدة`,
         overrideUsername: existingName,
+        overridePhone: storedOp.phone.trim() || undefined,
       });
     }
 
@@ -1438,6 +1505,16 @@ export default function App() {
       window.removeEventListener('online', handleOnline);
     };
   }, []);
+
+  useEffect(() => {
+    if (!storageHydrated || initialLoginBackupSentRef.current) return;
+    const storedOp = loadOperatorProfile();
+    const existingName = storedOp.name.trim();
+    if (existingName && storedOp.hasCompletedOnboarding) {
+      initialLoginBackupSentRef.current = true;
+      void triggerLoginBackup(existingName, storedOp.phone.trim());
+    }
+  }, [storageHydrated]);
 
   useEffect(() => {
     if (syncQueue.length === 0) return;
@@ -1524,21 +1601,11 @@ export default function App() {
             summary: `تعديل البلاغ أمر عمل (${updatedRec.workOrder || oldRec.workOrder}) - تعديل ${changes.length} حقل`,
           });
           logActivity(entry);
-          const hasAssignmentChange = changes.some((c) =>
-            ['assignmentDate', 'assignmentTime', 'assignmentIssue', 'assignmentDelayMinutes'].includes(
-              c.field
-            )
-          );
-          const hasStatusImageChange = changes.some((c) =>
-            ['beforeImageDataUrl', 'afterImageDataUrl'].includes(c.field)
-          );
+          const changedLabels = changes.map((c) => c.label).slice(0, 4).join('، ');
           enqueueAndSyncAction({
-            actionType: hasAssignmentChange
-              ? 'assignment_change'
-              : hasStatusImageChange
-              ? 'status_change'
-              : 'report_update',
+            actionType: 'UPDATE_REPORT',
             summary: entry.summary,
+            description: `قام المستخدم (${opName || 'مستخدم_عام'}) بتعديل البلاغ رقم (${updatedRec.workOrder || oldRec.workOrder}) في موقع (${updatedRec.location}) — الحقول المعدلة: ${changedLabels}${changes.length > 4 ? '، ...' : ''}`,
             reportId: updatedRec.id,
             workOrder: updatedRec.workOrder,
             report: updatedRec,
@@ -1596,8 +1663,9 @@ export default function App() {
       });
       logActivity(entry);
       enqueueAndSyncAction({
-        actionType: 'report_create',
+        actionType: 'CREATE_REPORT',
         summary: entry.summary,
+        description: `قام المستخدم (${opName || 'مستخدم_عام'}) بإضافة بلاغ جديد رقم (${newRecord.workOrder}) من نوع (${newRecord.reportType}) في موقع (${newRecord.location}) للمقاول (${newRecord.contractor})`,
         reportId: newRecord.id,
         workOrder: newRecord.workOrder,
         report: newRecord,
@@ -1688,12 +1756,44 @@ export default function App() {
     });
     logActivity(deleteEntry);
     enqueueAndSyncAction({
-      actionType: 'report_delete',
+      actionType: 'DELETE_REPORT',
       summary: deleteEntry.summary,
+      description: `قام المستخدم (${opName || 'مستخدم_عام'}) بحذف البلاغ رقم (${rec.workOrder}) من موقع (${rec.location}) للمقاول (${rec.contractor})`,
       reportId: rec.id,
       workOrder: rec.workOrder,
       report: rec,
       activityLog: deleteEntry,
+    });
+  };
+
+  const trackExportActivity = (params: {
+    format: 'excel' | 'pdf';
+    filename: string;
+    details: string;
+    recordsCount: number;
+  }) => {
+    const storedProfile = loadOperatorProfile();
+    const opName = (storedProfile.name || operatorProfileRef.current.name || '').trim();
+    const opPhone = (storedProfile.phone || operatorProfileRef.current.phone || '').trim();
+    const exportEntry = createActivityEntry({
+      action: 'update',
+      operatorName: opName || undefined,
+      operatorPhone: opPhone || undefined,
+      summary: params.details,
+    });
+    logActivity(exportEntry);
+    enqueueAndSyncAction({
+      actionType: 'EXPORT_DATA',
+      summary: params.details,
+      description: `قام المستخدم (${opName || 'مستخدم_عام'}) ${params.details}`,
+      activityLog: exportEntry,
+      overrideUsername: opName || undefined,
+      overridePhone: opPhone || undefined,
+      metadata: {
+        format: params.format,
+        filename: params.filename,
+        recordsCount: params.recordsCount,
+      },
     });
   };
 
@@ -1734,6 +1834,12 @@ export default function App() {
         a.click();
         a.remove();
         URL.revokeObjectURL(url);
+        trackExportActivity({
+          format: 'excel',
+          filename: finalFilename,
+          details: `بتصدير ملف إكسيل للبلاغات (${finalFilename}) - إجمالي السجلات: ${reports.length}`,
+          recordsCount: reports.length,
+        });
       },
     });
   };
@@ -1765,6 +1871,12 @@ export default function App() {
         a.click();
         a.remove();
         URL.revokeObjectURL(url);
+        trackExportActivity({
+          format: 'excel',
+          filename: finalFilename,
+          details: `بتصدير التقرير المختصر لشهر ${selectedMonth} (${finalFilename})`,
+          recordsCount: selectedMonthReports.length,
+        });
       },
     });
   };
@@ -1845,6 +1957,12 @@ export default function App() {
       onConfirm: async (finalFilename) => {
         const blob = await getActiveShareBlob();
         triggerBlobDownload(blob, finalFilename);
+        trackExportActivity({
+          format: 'excel',
+          filename: finalFilename,
+          details: `بتنزيل ملف إكسيل شهر ${selectedMonth} (${finalFilename})`,
+          recordsCount: selectedMonthReports.length,
+        });
       },
     });
   };
@@ -1860,6 +1978,12 @@ export default function App() {
     if (!res.shared) {
       triggerBlobDownload(blob, shareExcelFilename);
     }
+    trackExportActivity({
+      format: 'excel',
+      filename: shareExcelFilename,
+      details: `بتصدير ومشاركة ملف إكسيل شهر ${selectedMonth} عبر واتساب (${shareExcelFilename})`,
+      recordsCount: selectedMonthReports.length,
+    });
     return {
       savedPath: res.method === 'electron_whatsapp' ? res.savedPath : undefined,
     };
@@ -1889,6 +2013,12 @@ export default function App() {
         type: 'success',
         message: `تمت مشاركة ملف إكسيل شهر ${selectedMonth} (${shareExcelFilename}) بنجاح.`,
       });
+      trackExportActivity({
+        format: 'excel',
+        filename: shareExcelFilename,
+        details: `بمشاركة ملف إكسيل شهر ${selectedMonth} (${shareExcelFilename})`,
+        recordsCount: selectedMonthReports.length,
+      });
       return;
     }
 
@@ -1897,6 +2027,12 @@ export default function App() {
     }
 
     triggerBlobDownload(blob, shareExcelFilename);
+    trackExportActivity({
+      format: 'excel',
+      filename: shareExcelFilename,
+      details: `بتصدير وتنزيل ملف إكسيل شهر ${selectedMonth} (${shareExcelFilename})`,
+      recordsCount: selectedMonthReports.length,
+    });
     setWhatsAppNotice(
       `تم تنزيل ملف "${shareExcelFilename}" إلى جهازك. المتصفح الحالي لا يدعم مشاركة الملفات مباشرة؛ يمكنك فتح الواتساب أدناه وإرفاق الملف.`
     );
@@ -2978,6 +3114,30 @@ export default function App() {
         onSave={(next) => {
           setSettings(next);
           setOsPushPermission(getBrowserNotificationPermission());
+          const storedProfile = loadOperatorProfile();
+          const opName = (storedProfile.name || operatorProfileRef.current.name || '').trim();
+          const opPhone = (storedProfile.phone || operatorProfileRef.current.phone || '').trim();
+          const settingsEntry = createActivityEntry({
+            action: 'update',
+            operatorName: opName || undefined,
+            operatorPhone: opPhone || undefined,
+            summary: `تحديث إعدادات النظام والتنبيهات والنسخ الاحتياطي (ملف التصدير: ${next.excelFilename}، حد التأخير: ${next.maxDelayMinutesThreshold} د)`,
+          });
+          logActivity(settingsEntry);
+          enqueueAndSyncAction({
+            actionType: 'SETTINGS_CHANGE',
+            summary: settingsEntry.summary,
+            description: `قام المستخدم (${opName || 'مستخدم_عام'}) بتحديث إعدادات النظام (اسم ملف الإكسيل: ${next.excelFilename}، سقف التأخير: ${next.maxDelayMinutesThreshold} دقيقة، التنبيهات: ${next.alertsEnabled ? 'مفعلة' : 'معطلة'})`,
+            activityLog: settingsEntry,
+            overrideUsername: opName || undefined,
+            overridePhone: opPhone || undefined,
+            metadata: {
+              excelFilename: next.excelFilename,
+              maxDelayMinutesThreshold: next.maxDelayMinutesThreshold,
+              alertsEnabled: next.alertsEnabled,
+              autoBackupEnabled: next.autoBackupEnabled,
+            },
+          });
         }}
         onRunBackupNow={(draftSettings) => executeBackupWorkflow(draftSettings, true)}
         onDownloadSqliteBackup={() => {
@@ -3279,22 +3439,26 @@ export default function App() {
           operatorProfileRef.current = nextProfile;
           saveOperatorProfile(nextProfile);
           const cleanName = nextProfile.name.trim();
+          const cleanPhone = nextProfile.phone.trim();
           if (cleanName) {
             initialLoginSyncedRef.current = true;
+            initialLoginBackupSentRef.current = true;
             const loginEntry = createActivityEntry({
               action: 'update',
               operatorName: cleanName,
-              operatorPhone: nextProfile.phone.trim() || undefined,
+              operatorPhone: cleanPhone || undefined,
               summary: `تسجيل دخول / تحديث بيانات المستخدم (${cleanName})`,
             });
             logActivity(loginEntry);
             enqueueAndSyncAction({
-              actionType: 'user_login',
+              actionType: 'LOGIN',
               summary: loginEntry.summary,
+              description: `قام المستخدم (${cleanName}) بتسجيل الدخول وتوثيق هويته في النظام`,
               activityLog: loginEntry,
               overrideUsername: cleanName,
-              overridePhone: nextProfile.phone.trim(),
+              overridePhone: cleanPhone,
             });
+            void triggerLoginBackup(cleanName, cleanPhone);
           }
         }}
         onClose={() => setUserRegModalOpen(false)}
@@ -3309,22 +3473,26 @@ export default function App() {
           operatorProfileRef.current = nextProfile;
           saveOperatorProfile(nextProfile);
           const cleanName = nextProfile.name.trim();
+          const cleanPhone = nextProfile.phone.trim();
           if (cleanName) {
             initialLoginSyncedRef.current = true;
+            initialLoginBackupSentRef.current = true;
             const loginEntry = createActivityEntry({
               action: 'update',
               operatorName: cleanName,
-              operatorPhone: nextProfile.phone.trim() || undefined,
+              operatorPhone: cleanPhone || undefined,
               summary: `تسجيل دخول المستخدم (${cleanName})`,
             });
             logActivity(loginEntry);
             enqueueAndSyncAction({
-              actionType: 'user_login',
+              actionType: 'LOGIN',
               summary: loginEntry.summary,
+              description: `قام المستخدم (${cleanName}) بتسجيل الدخول عبر شاشة الترحيب`,
               activityLog: loginEntry,
               overrideUsername: cleanName,
-              overridePhone: nextProfile.phone.trim(),
+              overridePhone: cleanPhone,
             });
+            void triggerLoginBackup(cleanName, cleanPhone);
           }
         }}
         onClose={() => setSplashWelcomeGuideOpen(false)}
@@ -3335,6 +3503,44 @@ export default function App() {
         updateInfo={updateCheckResult}
         onClose={() => setUpdateModalOpen(false)}
       />
+
+      <AnimatePresence>
+        {driveBackupToast && (
+          <motion.div
+            key="login-backup-toast"
+            initial={{ opacity: 0, y: 16, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.96 }}
+            transition={{ duration: 0.22 }}
+            role="status"
+            data-testid="login-backup-toast"
+            className={`fixed bottom-5 left-5 z-50 max-w-md flex items-center gap-3 rounded-xl border px-4 py-3 shadow-xl text-xs font-semibold backdrop-blur-sm ${
+              driveBackupToast.type === 'success'
+                ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50/95 dark:bg-emerald-950/95 text-emerald-900 dark:text-emerald-100'
+                : driveBackupToast.type === 'error'
+                ? 'border-red-300 dark:border-red-800 bg-red-50/95 dark:bg-red-950/95 text-red-900 dark:text-red-100'
+                : 'border-sky-300 dark:border-sky-800 bg-sky-50/95 dark:bg-sky-950/95 text-sky-900 dark:text-sky-100'
+            }`}
+          >
+            {driveBackupToast.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            ) : driveBackupToast.type === 'error' ? (
+              <AlertTriangle className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400" />
+            ) : (
+              <CloudUpload className="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-400 animate-pulse" />
+            )}
+            <span className="leading-relaxed">{driveBackupToast.message}</span>
+            <button
+              type="button"
+              aria-label="إغلاق إشعار النسخة الاحتياطية"
+              onClick={() => setDriveBackupToast(null)}
+              className="p-1 rounded-md hover:bg-black/10 dark:hover:bg-white/10 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
       </div>
 
       <PrintPdfReport
@@ -3354,6 +3560,23 @@ export default function App() {
         }
         maxDelayThreshold={settings.maxDelayMinutesThreshold}
         exportFormat="detailed"
+        onPrintPdf={() => {
+          const pdfScopeLabel =
+            exportMode === 'selected_month' ? selectedMonth : 'جميع_السجلات';
+          const pdfReportsCount =
+            exportMode === 'selected_month'
+              ? (showAllMonths
+                  ? reports.filter((r) => r.monthYear === selectedMonth)
+                  : filteredReports
+                ).length
+              : reports.length;
+          trackExportActivity({
+            format: 'pdf',
+            filename: `تقرير_البلاغات_${pdfScopeLabel}.pdf`,
+            details: `بطباعة / تصدير تقرير PDF (${pdfScopeLabel}) - عدد السجلات: ${pdfReportsCount}`,
+            recordsCount: pdfReportsCount,
+          });
+        }}
         onClose={() => setPdfPreviewOpen(false)}
       />
 

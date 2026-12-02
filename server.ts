@@ -278,7 +278,7 @@ async function startServer() {
         const errorMsg =
           outcome.statusCode === 401
             ? 'خطأ 401 (صلاحية الوصول غير كافية): يرجى فتح Google Apps Script > Deploy > Manage deployments والتأكد من ضبط (Who has access) على (Anyone / أي شخص) وليس (Only myself).'
-            : `HTTP ${outcome.statusCode}`;
+            : outcome.error || `HTTP ${outcome.statusCode || 500}`;
         res.status(outcome.statusCode || 500).json({
           ok: false,
           statusCode: outcome.statusCode,

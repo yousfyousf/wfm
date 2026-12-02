@@ -15,6 +15,7 @@ interface PrintPdfReportProps {
   selectedMonth: string;
   maxDelayThreshold: number;
   exportFormat?: 'detailed' | 'summary';
+  onPrintPdf?: () => void;
   onClose: () => void;
 }
 
@@ -27,6 +28,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
   selectedMonth,
   maxDelayThreshold,
   exportFormat = 'detailed',
+  onPrintPdf,
   onClose,
 }) => {
   const isSummary = exportFormat === 'summary';
@@ -282,7 +284,10 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
               <div className="flex items-center gap-2.5">
                 <button
                   type="button"
-                  onClick={() => window.print()}
+                  onClick={() => {
+                    onPrintPdf?.();
+                    window.print();
+                  }}
                   className="inline-flex items-center gap-2 rounded-lg bg-[#1E3A5F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#162D4A]"
                 >
                   <Printer className="w-4 h-4" aria-hidden="true" />

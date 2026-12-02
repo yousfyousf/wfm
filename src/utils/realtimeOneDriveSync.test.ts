@@ -6,7 +6,9 @@ import {
   dequeueSyncEvent,
   dispatchRealtimeSyncEvent,
   enqueueSyncEvent,
+  LOCKED_GOOGLE_DRIVE_WEBHOOK_URL,
   markSyncEventFailed,
+  performLoginBackupToDrive,
   shouldDropFailedSyncEvent,
   testDriveSyncConnection,
 } from './realtimeOneDriveSync';
@@ -192,6 +194,114 @@ test('testDriveSyncConnection dispatches exact TEST_SYNC payload with appName, a
     assert.ok(metadata);
     assert.equal(metadata.filename, res.filename);
     assert.equal(metadata.tag, 'TEST_SYNC');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('includes Arabic description and details in webhook sync payload for LOGIN, CREATE_REPORT, EXPORT_DATA, SETTINGS_CHANGE', () => {
+  const actions = [
+    { actionType: 'LOGIN' as const, desc: 'قام المستخدم (أحمد) بتسجيل الدخول للنظام' },
+    { actionType: 'CREATE_REPORT' as const, desc: 'أضاف بلاغ رقم 1234 في موقع الدمام' },
+    { actionType: 'UPDATE_REPORT' as const, desc: 'عدّل بيانات البلاغ رقم 1234' },
+    { actionType: 'DELETE_REPORT' as const, desc: 'حذف البلاغ رقم 1234' },
+    { actionType: 'EXPORT_DATA' as const, desc: 'صدّر ملف إكسيل للبلاغات' },
+    { actionType: 'SETTINGS_CHANGE' as const, desc: 'حدّث إعدادات سقف التأخير' },
+  ];
+
+  for (const item of actions) {
+    const ev = createRealtimeSyncEvent({
+      actionType: item.actionType,
+      username: 'أحمد',
+      summary: item.desc,
+      description: item.desc,
+    });
+    const body = buildWebhookSyncBody(ev);
+    assert.equal(body.appName, 'نظام متابعة البلاغات');
+    assert.equal(body.action, item.actionType);
+    assert.equal(body.payload.description, item.desc);
+    assert.equal(body.payload.details, item.desc);
+  }
+});
+
+test('performLoginBackupToDrive sends LOGIN_BACKUP with Backups folder, reports count, settings, and surfaces errors clearly', async () => {
+  const originalFetch = globalThis.fetch;
+  let capturedBody = '';
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    capturedBody = typeof init?.body === 'string' ? init.body : '';
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const sampleReport = {
+      id: 'rep-backup-1',
+      contractor: 'الخريف',
+      reportType: 'تسرب عداد',
+      location: 'الخبر',
+      workOrder: '998877',
+      operationDate: '02-12-2026',
+      operationStartTime: '09:00',
+      whatsappReceivedTime: '',
+      assignmentDate: '02-12-2026',
+      assignmentTime: '09:05',
+      reportIssue: '',
+      assignmentDelayMinutes: 5,
+      assignmentIssue: '',
+      beforeImageDataUrl: '',
+      beforeImageName: '',
+      afterImageDataUrl: '',
+      afterImageName: '',
+      customValues: {},
+      monthYear: '12-2026',
+      createdAt: '2026-12-02T09:00:00.000Z',
+    };
+
+    const res = await performLoginBackupToDrive({
+      username: 'م. سالم',
+      userPhone: '0551234567',
+      reports: [sampleReport],
+      settings: { maxDelayMinutesThreshold: 15, alertsEnabled: true },
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.recordsCount, 1);
+    assert.ok(res.filename?.startsWith('backup_login_'));
+    assert.ok(res.message.includes('تم حفظ النسخة الاحتياطية بنجاح'));
+
+    const parsed = JSON.parse(capturedBody) as Record<string, unknown>;
+    assert.equal(parsed.appName, 'نظام متابعة البلاغات');
+    assert.equal(parsed.username, 'م. سالم');
+    assert.equal(parsed.action, 'LOGIN_BACKUP');
+    assert.equal(parsed.webhookUrl, LOCKED_GOOGLE_DRIVE_WEBHOOK_URL);
+
+    const payload = parsed.payload as Record<string, unknown>;
+    const metadata = payload.metadata as Record<string, unknown>;
+    assert.equal(metadata.folder, 'Backups');
+    assert.equal(metadata.targetFolder, 'Backups');
+    assert.equal(metadata.recordsCount, 1);
+    assert.equal(metadata.backupType, 'login_auto_backup');
+    assert.ok(Array.isArray(metadata.reports) && metadata.reports.length === 1);
+    assert.deepEqual(metadata.settings, { maxDelayMinutesThreshold: 15, alertsEnabled: true });
+
+    // Verify failure propagation
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ ok: false, error: 'ReferenceError: sanitizeName is not defined' }), {
+        status: 422,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+
+    const failRes = await performLoginBackupToDrive({
+      username: 'م. سالم',
+      reports: [],
+      settings: {},
+    });
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.statusCode, 422);
+    assert.ok(failRes.message.includes('sanitizeName'));
   } finally {
     globalThis.fetch = originalFetch;
   }
