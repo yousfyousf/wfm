@@ -117,6 +117,7 @@ test('createGitHubUpdatesClient sends GITHUB_TOKEN and detects newer release and
   });
   assert.equal(olderRes.ok, true);
   assert.equal(olderRes.hasUpdate, false);
+  assert.equal(olderRes.latestVersion, '1.1.0');
 });
 
 test('downloadLatestGithubFiles fetches release metadata and repository update files cleanly', async () => {

@@ -17,6 +17,7 @@ export interface GitHubUpdateResponse {
   publishedDate: string;
   publishedAt?: string;
   commitSha?: string;
+  dateComparison?: 'remote_newer' | 'same' | 'local_newer';
 }
 
 export interface GitHubDownloadedFile {
@@ -108,6 +109,7 @@ export function createGitHubUpdatesClient(deps?: {
 
   const checkLatestFromGitHub = async (params: {
     currentVersion?: string;
+    localPublishedDate?: string;
     repo?: string;
     token?: string;
   }): Promise<GitHubUpdateResponse> => {
@@ -173,7 +175,35 @@ export function createGitHubUpdatesClient(deps?: {
             // ignore invalid JSON in remote version.json
           }
         }
-      } else if (!releaseData && lastStatus === 404 && contentsRes.status === 404) {
+      }
+
+      // Check package.json on GitHub if public/version.json was not found
+      if (!repoVersionJson || !repoVersionJson.version) {
+        const pkgRes = await fetchJsonWithTimeout(
+          `https://api.github.com/repos/${repo}/contents/package.json`,
+          headers
+        );
+        if (pkgRes.ok && pkgRes.data && typeof pkgRes.data === 'object') {
+          const encoded = (pkgRes.data as { content?: string }).content;
+          if (typeof encoded === 'string' && encoded.trim()) {
+            try {
+              const decoded = Buffer.from(encoded.replace(/\n/g, ''), 'base64').toString('utf-8');
+              const parsed = JSON.parse(decoded);
+              if (parsed && typeof parsed === 'object' && parsed.version) {
+                repoVersionJson = {
+                  ...repoVersionJson,
+                  ...parsed,
+                  version: parsed.version,
+                };
+              }
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+
+      if (!releaseData && lastStatus === 404 && contentsRes.status === 404 && !repoVersionJson?.version) {
         return {
           ok: false,
           status: 'private_or_not_found',
@@ -216,7 +246,7 @@ export function createGitHubUpdatesClient(deps?: {
         latestCommitMessage = (cData.commit?.message || '').split('\n')[0] || '';
       }
 
-      // 3) Combine release metadata & public/version.json metadata
+      // 3) Combine release metadata & remote version metadata from GitHub
       const tagStr = typeof releaseData?.tag_name === 'string' ? releaseData.tag_name : '';
       const relName = typeof releaseData?.name === 'string' ? releaseData.name : '';
       const relBody = typeof releaseData?.body === 'string' ? releaseData.body : '';
@@ -235,24 +265,42 @@ export function createGitHubUpdatesClient(deps?: {
         versionFromRepoJson,
       ].filter(Boolean);
 
-      let bestVersion = currentVersion;
-      for (const candidate of candidateVersions) {
-        if (compareSemverStrings(bestVersion, candidate) > 0) {
-          bestVersion = candidate;
-        }
-      }
+      const remoteHighestVersion =
+        candidateVersions.length > 0
+          ? candidateVersions.reduce(
+              (max, c) => (compareSemverStrings(max, c) > 0 ? c : max),
+              candidateVersions[0]
+            )
+          : '';
 
-      const hasNewerSemver = compareSemverStrings(currentVersion, bestVersion) > 0;
-      const remoteMaxSemver = candidateVersions.reduce(
-        (max, c) => (compareSemverStrings(max, c) > 0 ? c : max),
-        '0.0.0'
-      );
+      const publishedDate = (
+        relPublishedAt ||
+        (typeof repoVersionJson?.publishedDate === 'string' ? repoVersionJson.publishedDate : '') ||
+        latestCommitDate ||
+        new Date().toISOString()
+      ).slice(0, 10);
+
+      const localDateStr = (params.localPublishedDate || '').trim().slice(0, 10);
+      const hasNewerDate = Boolean(localDateStr && publishedDate && publishedDate > localDateStr);
+      const dateComparison: 'remote_newer' | 'same' | 'local_newer' | undefined =
+        localDateStr && publishedDate
+          ? publishedDate > localDateStr
+            ? 'remote_newer'
+            : publishedDate < localDateStr
+            ? 'local_newer'
+            : 'same'
+          : undefined;
+
+      const hasNewerSemver =
+        Boolean(remoteHighestVersion && compareSemverStrings(currentVersion, remoteHighestVersion) > 0);
+      const isSameSemver =
+        Boolean(remoteHighestVersion && compareSemverStrings(currentVersion, remoteHighestVersion) === 0);
+
       const isLatestBuildTag = tagStr === 'latest-build';
-      const isRemoteAtLeastCurrent =
-        candidateVersions.length > 0 &&
-        compareSemverStrings(currentVersion, remoteMaxSemver) >= 0;
       const hasUpdate =
-        hasNewerSemver || Boolean(isLatestBuildTag && isRemoteAtLeastCurrent && relPublishedAt);
+        hasNewerSemver || Boolean(isLatestBuildTag && isSameSemver && hasNewerDate);
+
+      const reportedLatestVersion = remoteHighestVersion || currentVersion;
 
       let exeDownloadUrl = '/api/download-exe';
       let apkDownloadUrl = '/api/download-apk';
@@ -275,30 +323,34 @@ export function createGitHubUpdatesClient(deps?: {
         if (apkAsset?.browser_download_url) apkDownloadUrl = apkAsset.browser_download_url;
       }
 
-      const publishedDate = (
-        relPublishedAt ||
-        (typeof repoVersionJson?.publishedDate === 'string' ? repoVersionJson.publishedDate : '') ||
-        latestCommitDate ||
-        new Date().toISOString()
-      ).slice(0, 10);
+      let releaseTitle = '';
+      let releaseNotes = '';
 
-      const releaseTitle = hasUpdate
-        ? (typeof repoVersionJson?.releaseTitle === 'string' && repoVersionJson.releaseTitle) ||
+      if (hasUpdate) {
+        releaseTitle =
+          (typeof repoVersionJson?.releaseTitle === 'string' && repoVersionJson.releaseTitle) ||
           relName ||
-          `تحديث جديد متاح ${bestVersion}`
-        : `أنت تستخدم أحدث إصدار (${currentVersion})`;
-
-      const releaseNotes = hasUpdate
-        ? (typeof repoVersionJson?.releaseNotes === 'string' && repoVersionJson.releaseNotes) ||
+          `تحديث جديد متاح على GitHub (v${reportedLatestVersion})`;
+        releaseNotes =
+          (typeof repoVersionJson?.releaseNotes === 'string' && repoVersionJson.releaseNotes) ||
           (latestCommitMessage ? `آخر تحديث (${latestCommitSha}): ${latestCommitMessage}` : '') ||
           relBody ||
-          'يتوفر تحديث جديد جاهز للتحميل.'
-        : 'البرنامج محدث بالكامل على أحدث إصدار معتمد.';
+          'يتوفر تحديث جديد جاهز للتحميل والتثبيت داخل البرنامج.';
+      } else if (remoteHighestVersion && compareSemverStrings(currentVersion, remoteHighestVersion) < 0) {
+        releaseTitle = `نسختك الحالية (v${currentVersion}) أحدث من مستودع GitHub (v${remoteHighestVersion})`;
+        releaseNotes = `الإصدار المتاح على GitHub حالياً هو v${remoteHighestVersion} بتاريخ ${publishedDate}. نسختك الحالية (v${currentVersion}) لم تُرفع على GitHub بعد ولا يوجد تحديث أحدث.`;
+      } else if (remoteHighestVersion && isSameSemver) {
+        releaseTitle = `البرنامج محدث ومطابق لمستودع GitHub (v${currentVersion})`;
+        releaseNotes = `الإصدار وتاريخ النشر (${publishedDate}) متطابقان مع مستودع GitHub ولا يوجد إصدار أحدث.`;
+      } else {
+        releaseTitle = `أنت تستخدم الإصدار (v${currentVersion})`;
+        releaseNotes = 'لم يتم العثور على إصدارات أحدث منشورة على GitHub.';
+      }
 
       return {
         ok: true,
         status: 'ok',
-        latestVersion: bestVersion,
+        latestVersion: reportedLatestVersion,
         hasUpdate,
         releaseTag: tagStr || undefined,
         releaseTitle,
@@ -308,6 +360,7 @@ export function createGitHubUpdatesClient(deps?: {
         publishedDate,
         publishedAt: relPublishedAt || latestCommitDate || undefined,
         commitSha: latestCommitSha || undefined,
+        dateComparison,
       };
     } catch {
       return {

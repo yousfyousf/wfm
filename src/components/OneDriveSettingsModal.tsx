@@ -979,38 +979,37 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                 </span>
               </div>
 
-              {/* مدخلات مستودع ورمز GitHub */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    اسم مستودع GitHub:
-                  </label>
-                  <input
-                    type="text"
-                    dir="ltr"
-                    value={draft.githubRepo ?? 'yousfyousf/wfm'}
-                    placeholder="yousfyousf/wfm"
-                    onChange={(e) => setDraft((prev) => ({ ...prev, githubRepo: e.target.value }))}
-                    className="w-full rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                  />
+              {/* GitHub repo and token are securely managed via server env and settings */}
+              {false && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      اسم مستودع GitHub:
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={draft.githubRepo ?? 'yousfyousf/wfm'}
+                      placeholder="yousfyousf/wfm"
+                      onChange={(e) => setDraft((prev) => ({ ...prev, githubRepo: e.target.value }))}
+                      className="w-full rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      رمز الوصول (GitHub Token) — للمستودع الخاص:
+                    </label>
+                    <input
+                      type="password"
+                      dir="ltr"
+                      value={draft.githubToken ?? ''}
+                      placeholder="ghp_xxxxxxxxxxxxxxxxxxxx"
+                      onChange={(e) => setDraft((prev) => ({ ...prev, githubToken: e.target.value }))}
+                      className="w-full rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    رمز الوصول (GitHub Token) — للمستودع الخاص:
-                  </label>
-                  <input
-                    type="password"
-                    dir="ltr"
-                    value={draft.githubToken ?? ''}
-                    placeholder="ghp_xxxxxxxxxxxxxxxxxxxx"
-                    onChange={(e) => setDraft((prev) => ({ ...prev, githubToken: e.target.value }))}
-                    className="w-full rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                  />
-                </div>
-              </div>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                💡 إذا كان مستودع GitHub خاصاً (Private)، أدخل رمز وصول (Personal Access Token) حتى يتمكن البرنامج من قراءة التحديثات وتنزيلها تلقائياً.
-              </p>
+              )}
 
               {updateCheckResult ? (
                 <div
@@ -1031,9 +1030,26 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     )}
                   </div>
                   <div className="flex items-center justify-between gap-2 font-mono-num text-[11px] bg-black/5 dark:bg-white/5 rounded px-2 py-1">
-                    <span>الإصدار الحالي: <strong>v{updateCheckResult.currentVersion}</strong></span>
+                    <div>
+                      <span>النسخة الحالية: <strong>v{updateCheckResult.currentVersion}</strong></span>
+                      {updateCheckResult.localPublishedDate && (
+                        <span className="block text-[9px] opacity-75">
+                          تاريخ: {updateCheckResult.localPublishedDate}
+                        </span>
+                      )}
+                    </div>
                     <span>←</span>
-                    <span>إصدار GitHub الأحدث: <strong className="text-emerald-700 dark:text-emerald-400">v{updateCheckResult.latestVersion}</strong></span>
+                    <div className="text-left">
+                      <span>
+                        على مستودع GitHub:{' '}
+                        <strong className={updateCheckResult.hasUpdate ? 'text-amber-700 dark:text-amber-400 font-bold' : 'text-slate-700 dark:text-slate-300 font-bold'}>
+                          v{updateCheckResult.latestVersion}
+                        </strong>
+                      </span>
+                      <span className="block text-[9px] opacity-75">
+                        تاريخ GitHub: {updateCheckResult.publishedDate || '—'}
+                      </span>
+                    </div>
                   </div>
                   <div className="opacity-85 mt-0.5 whitespace-pre-line">
                     {updateCheckResult.releaseNotes}
@@ -1063,7 +1079,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     {updateChecking ? 'جاري الفحص...' : 'التحقق من التحديثات الآن'}
                   </button>
                 )}
-                {onInstallUpdateNow && (
+                {onInstallUpdateNow && updateCheckResult?.hasUpdate && (
                   <button
                     type="button"
                     data-testid="settings-in-app-update-btn"
@@ -1074,7 +1090,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${inAppUpdating ? 'animate-spin' : ''}`} />
-                    {inAppUpdating ? 'جاري التحديث...' : 'تثبيت التحديث الجديد داخل البرنامج'}
+                    {inAppUpdating ? 'جاري التحديث...' : `تثبيت التحديث الجديد (v${updateCheckResult.latestVersion}) داخل البرنامج`}
                   </button>
                 )}
                 {updateCheckResult?.hasUpdate && (

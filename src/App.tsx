@@ -474,9 +474,11 @@ export default function App() {
         token: settings.githubToken,
       });
       setUpdateCheckResult(result);
-      if (openModalIfUpdate) {
+      if (openModalIfUpdate && result.hasUpdate) {
         setSettingsOpen(false);
         setUpdateModalOpen(true);
+      } else if (openModalIfUpdate && !result.hasUpdate && !result.noticeMessage && !forceGithub) {
+        // Silent when already up-to-date on startup
       }
     } finally {
       setUpdateChecking(false);
@@ -518,6 +520,12 @@ export default function App() {
         {
           repo: settings.githubRepo,
           token: settings.githubToken,
+          onNotifyVersion: (info) => {
+            setDriveBackupToast({
+              type: 'info',
+              message: `يتوفر تحديث جديد (${info.formattedNewVersion}) للبرنامج — جاري التثبيت...`,
+            });
+          },
         }
       );
 

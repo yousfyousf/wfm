@@ -243,4 +243,166 @@ test('checkAppUpdates and performInAppUpdate pass repo and token cleanly', async
   }
 });
 
+test('performInAppUpdate applies smart versioning: avoids redundant download when already on latest version', async () => {
+  const originalFetch = globalThis.fetch;
+  let downloadEndpointCalled = false;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/api/github-download-files')) {
+      downloadEndpointCalled = true;
+      return new Response(JSON.stringify({ ok: true, downloadedFiles: [] }), { status: 200 });
+    }
+    if (url.includes('/api/github-updates')) {
+      return new Response(JSON.stringify({ ok: true, latestVersion: '1.2.6', hasUpdate: false }), { status: 200 });
+    }
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const outcome = await performInAppUpdate({
+      currentVersion: '1.2.6',
+      latestVersion: '1.2.6',
+      hasUpdate: false,
+      releaseTitle: 'إصدار 1.2.6',
+      releaseNotes: 'نسخة حديثة',
+      exeDownloadUrl: '/api/download-exe',
+      apkDownloadUrl: '/api/download-apk',
+      publishedDate: '2026-12-02',
+      checkedAt: '2026-12-02',
+      source: 'github',
+    });
+
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.mode, 'already_latest');
+    assert.equal(outcome.downloadedFilesCount, 0);
+    assert.equal(outcome.updatedVersion, '1.2.6');
+    assert.equal(downloadEndpointCalled, false);
+    assert.ok(outcome.message.includes('أحدث إصدار بالفعل'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('performInAppUpdate verifies against remote version.json and notifies user of specific version before proceeding', async () => {
+  const originalFetch = globalThis.fetch;
+  let notifiedPayload: any = null;
+  const progressMessages: string[] = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/api/github-updates')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          latestVersion: '1.2.7',
+          releaseTitle: 'إصدار 1.2.7 الجديد',
+          releaseNotes: 'تحسينات على مزامنة الدرايف والأداء',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/api/github-download-files')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          latestVersion: '1.2.7',
+          downloadedFiles: [{ path: 'public/version.json', size: 120 }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const outcome = await performInAppUpdate(
+      {
+        currentVersion: '1.2.6',
+        latestVersion: '1.2.7',
+        hasUpdate: true,
+        releaseTitle: 'إصدار 1.2.7 الجديد',
+        releaseNotes: 'تحديث رئيسي',
+        exeDownloadUrl: '/api/download-exe',
+        apkDownloadUrl: '/api/download-apk',
+        publishedDate: '2026-12-02',
+        checkedAt: '2026-12-02',
+        source: 'github',
+      },
+      (p) => progressMessages.push(p.message),
+      {
+        onNotifyVersion: (payload) => {
+          notifiedPayload = payload;
+        },
+      }
+    );
+
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.mode, 'web_reload');
+    assert.equal(outcome.updatedVersion, '1.2.7');
+    assert.ok(outcome.message.includes('v1.2.7'));
+    assert.ok(outcome.message.includes('v1.2.6'));
+
+    // Check that user was explicitly notified of specific version v1.2.7
+    assert.ok(notifiedPayload);
+    assert.equal(notifiedPayload.formattedNewVersion, 'v1.2.7');
+    assert.equal(notifiedPayload.formattedCurrentVersion, 'v1.2.6');
+
+    // Check that progress reported the specific target version before download completed
+    assert.ok(progressMessages.some((m) => m.includes('v1.2.7')));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('performInAppUpdate honors confirmBeforeProceed hook and aborts if user declines', async () => {
+  const originalFetch = globalThis.fetch;
+  let downloadAttempted = false;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/api/github-download-files')) {
+      downloadAttempted = true;
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    if (url.includes('/api/github-updates')) {
+      return new Response(JSON.stringify({ ok: true, latestVersion: '1.3.0' }), { status: 200 });
+    }
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const outcome = await performInAppUpdate(
+      {
+        currentVersion: '1.2.6',
+        latestVersion: '1.3.0',
+        hasUpdate: true,
+        releaseTitle: 'إصدار 1.3.0',
+        releaseNotes: 'مزايا جديدة',
+        exeDownloadUrl: '/api/download-exe',
+        apkDownloadUrl: '/api/download-apk',
+        publishedDate: '2026-12-02',
+        checkedAt: '2026-12-02',
+        source: 'github',
+      },
+      undefined,
+      {
+        confirmBeforeProceed: async (targetVersion) => {
+          assert.equal(targetVersion, 'v1.3.0');
+          return false; // User chooses to postpone
+        },
+      }
+    );
+
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.mode, 'already_latest');
+    assert.equal(downloadAttempted, false);
+    assert.ok(outcome.message.includes('إلغاء'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+
 

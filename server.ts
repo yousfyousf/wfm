@@ -6,12 +6,12 @@ import JSZip from 'jszip';
 import {
   createWebhookSyncClient,
   type WebhookForwardInput,
-} from './server/webhookSync';
-import { createGitHubUpdatesClient } from './server/githubUpdates';
+} from './server/webhookSync.js';
+import { createGitHubUpdatesClient } from './server/githubUpdates.js';
 import {
   createEmailSummarySender,
   type SendEmailSummaryInput,
-} from './server/emailSummary';
+} from './server/emailSummary.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -308,6 +308,10 @@ async function startServer() {
         typeof req.query.currentVersion === 'string'
           ? req.query.currentVersion
           : undefined;
+      const localPublishedDate =
+        typeof req.query.localPublishedDate === 'string'
+          ? req.query.localPublishedDate
+          : undefined;
       const repo =
         typeof req.query.repo === 'string' && req.query.repo.trim()
           ? req.query.repo.trim()
@@ -320,6 +324,7 @@ async function startServer() {
           : undefined;
       const result = await githubUpdatesClient.checkLatestFromGitHub({
         currentVersion,
+        localPublishedDate,
         repo,
         token,
       });

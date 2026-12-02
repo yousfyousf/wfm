@@ -6,7 +6,28 @@ export interface OperatorProfile {
   hideSplashOnStartup: boolean;
 }
 
-export const CURRENT_APP_VERSION = '1.2.5';
+import {
+  CURRENT_APP_VERSION,
+  LOCKED_UPDATE_REPO,
+  compareVersions,
+  extractSemver,
+  formatVersion,
+  fetchRemoteVersionJson,
+  verifyVersionAgainstRemote,
+  notifyUserOfUpdateVersion,
+  type VersionManifest,
+  type VersionNotificationPayload,
+} from './versionTracker';
+
+export {
+  CURRENT_APP_VERSION,
+  LOCKED_UPDATE_REPO,
+  formatVersion,
+  fetchRemoteVersionJson,
+  verifyVersionAgainstRemote,
+  notifyUserOfUpdateVersion,
+};
+export type { VersionManifest, VersionNotificationPayload };
 
 export const DEFAULT_OPERATOR_PROFILE: OperatorProfile = {
   name: '',
@@ -79,12 +100,8 @@ export function saveOperatorProfile(profile: OperatorProfile): void {
   }
 }
 
-const LOCKED_UPDATE_REPO = 'yousfyousf/wfm';
-
 export function extractSemverFromText(text?: string): string {
-  if (!text) return '';
-  const match = String(text).match(/(\d+\.\d+\.\d+(?:\.\d+)?)/);
-  return match ? match[1] : '';
+  return extractSemver(text);
 }
 
 export interface AppUpdateCheckResult {
@@ -96,6 +113,8 @@ export interface AppUpdateCheckResult {
   exeDownloadUrl: string;
   apkDownloadUrl: string;
   publishedDate: string;
+  localPublishedDate?: string;
+  dateComparison?: 'remote_newer' | 'same' | 'local_newer';
   checkedAt: string;
   source?:
     | 'github'
@@ -108,15 +127,7 @@ export interface AppUpdateCheckResult {
 }
 
 export function compareSemver(current: string, target: string): number {
-  const parse = (v: string) =>
-    v.replace(/^[^\d]*/, '').split('.').map((x) => parseInt(x, 10) || 0);
-  const [c1 = 0, c2 = 0, c3 = 0, c4 = 0] = parse(current);
-  const [t1 = 0, t2 = 0, t3 = 0, t4 = 0] = parse(target);
-
-  if (t1 !== c1) return t1 - c1;
-  if (t2 !== c2) return t2 - c2;
-  if (t3 !== c3) return t3 - c3;
-  return t4 - c4;
+  return compareVersions(current, target);
 }
 
 interface LocalVersionJson {
@@ -194,6 +205,9 @@ export async function checkAppUpdates(
   if (!isFileProtocol) {
     try {
       const qParams = new URLSearchParams({ currentVersion });
+      if (localVersionMeta?.publishedDate) {
+        qParams.set('localPublishedDate', localVersionMeta.publishedDate);
+      }
       if (options?.repo) qParams.set('repo', options.repo.trim());
       if (options?.token) qParams.set('token', options.token.trim());
       const reqHeaders: Record<string, string> = {};
@@ -216,12 +230,15 @@ export async function checkAppUpdates(
           apkDownloadUrl?: string;
           publishedDate?: string;
           commitSha?: string;
+          dateComparison?: 'remote_newer' | 'same' | 'local_newer';
         };
 
         if (gh && gh.status === 'ok') {
           const latestVersion = gh.latestVersion || currentVersion;
-          const newerSemver = compareSemver(currentVersion, latestVersion) > 0;
-          const hasUpdate = Boolean(gh.hasUpdate) || newerSemver;
+          const cmp = compareSemver(currentVersion, latestVersion);
+          const newerSemver = cmp > 0;
+          const isOlderRemote = cmp < 0;
+          const hasUpdate = isOlderRemote ? false : Boolean(gh.hasUpdate) || newerSemver;
 
           return {
             currentVersion,
@@ -235,6 +252,8 @@ export async function checkAppUpdates(
             exeDownloadUrl: gh.exeDownloadUrl || '/api/download-exe',
             apkDownloadUrl: gh.apkDownloadUrl || '/api/download-apk',
             publishedDate: gh.publishedDate || now.toISOString().slice(0, 10),
+            localPublishedDate: localVersionMeta?.publishedDate,
+            dateComparison: gh.dateComparison,
             checkedAt,
             source: 'github',
             commitSha: gh.commitSha,
@@ -421,16 +440,94 @@ export interface InAppUpdateOutcome {
   message: string;
 }
 
+export interface PerformInAppUpdateOptions {
+  repo?: string;
+  token?: string;
+  onNotifyVersion?: (payload: VersionNotificationPayload) => void | Promise<void>;
+  confirmBeforeProceed?: (formattedTargetVersion: string) => boolean | Promise<boolean>;
+}
+
 export async function performInAppUpdate(
   updateInfo: AppUpdateCheckResult | null,
   onProgress?: (progress: InAppUpdateProgress) => void,
-  options?: { repo?: string; token?: string }
+  options?: PerformInAppUpdateOptions
 ): Promise<InAppUpdateOutcome> {
   const report = (percent: number, message: string) => {
     onProgress?.({ percent, message });
   };
 
   try {
+    const currentVer =
+      extractSemver(updateInfo?.currentVersion) ||
+      extractSemver(CURRENT_APP_VERSION) ||
+      CURRENT_APP_VERSION;
+    let targetVer =
+      extractSemver(updateInfo?.latestVersion) || currentVer;
+
+    const isStaticOrigin =
+      typeof window !== 'undefined' &&
+      (window.location?.protocol === 'file:' ||
+        window.location?.protocol === 'capacitor:' ||
+        window.location?.protocol === 'ionic:');
+
+    report(10, 'جاري التحقق من رقم الإصدار داخل المستودع (version.json)...');
+
+    // 1) التحقق الصريح من ملف version.json في المستودع البعيد على GitHub قبل التحميل
+    const verification = await verifyVersionAgainstRemote({
+      currentVersion: currentVer,
+      repo: options?.repo,
+      token: options?.token,
+    });
+
+    if (verification.remoteManifest?.version) {
+      targetVer = extractSemver(verification.remoteManifest.version) || targetVer;
+    } else if (verification.remoteVersion && verification.status !== 'fetch_failed') {
+      targetVer = extractSemver(verification.remoteVersion) || targetVer;
+    }
+
+    const formattedTarget = formatVersion(targetVer);
+    const formattedCurrent = formatVersion(currentVer);
+
+    // تجنب تحميل نفس الإصدار الذي يمتلكه المستخدم حالياً
+    if (compareSemver(currentVer, targetVer) <= 0) {
+      report(100, `البرنامج محدث بالفعل بالإصدار (${formattedCurrent}) — لا يوجد إصدار أحدث.`);
+      return {
+        ok: true,
+        mode: 'already_latest',
+        updatedVersion: currentVer,
+        downloadedFilesCount: 0,
+        message: `أنت تمتلك أحدث إصدار بالفعل (${formattedCurrent}) — لم يتم بدء التحميل لأن المستودع لا يحتوي على إصدار أحدث من نسختك الحالية.`,
+      };
+    }
+
+    // 2) آلية التحقق من إشعار المستخدم برقم الإصدار المحدد (مثل v1.2.7) قبل بدء التحميل
+    const notificationPayload = notifyUserOfUpdateVersion({
+      newVersion: targetVer,
+      currentVersion: currentVer,
+      releaseTitle: verification.remoteManifest?.releaseTitle || updateInfo?.releaseTitle,
+      releaseNotes: verification.remoteManifest?.releaseNotes || updateInfo?.releaseNotes,
+    });
+
+    report(20, `تم التحقق: يتوفر إصدار جديد (${formattedTarget}) وسيتم تثبيته بدلاً من (${formattedCurrent})...`);
+
+    if (typeof options?.onNotifyVersion === 'function') {
+      await options.onNotifyVersion(notificationPayload);
+    }
+
+    if (typeof options?.confirmBeforeProceed === 'function') {
+      const shouldProceed = await options.confirmBeforeProceed(formattedTarget);
+      if (!shouldProceed) {
+        report(100, `تم إيقاف التحديث (${formattedTarget}) بناءً على رغبة المستخدم.`);
+        return {
+          ok: true,
+          mode: 'already_latest',
+          updatedVersion: currentVer,
+          downloadedFilesCount: 0,
+          message: `تم إلغاء تثبيت التحديث (${formattedTarget}) بناءً على رغبة المستخدم.`,
+        };
+      }
+    }
+
     const win =
       typeof window !== 'undefined'
         ? (window as unknown as {
@@ -446,14 +543,12 @@ export async function performInAppUpdate(
           })
         : undefined;
 
-    const targetVer = updateInfo?.latestVersion || CURRENT_APP_VERSION;
-
     if (win?.electronPlatform?.isElectron && win.electronPlatform.installInAppUpdate) {
       const unsubscribe = win.electronPlatform.onInAppUpdateProgress?.((p) => {
         report(p.percent, p.message);
       });
       try {
-        report(10, `جاري تحميل التحديث (v${targetVer}) وتجهيزه داخل البرنامج...`);
+        report(25, `جاري تحميل التحديث للإصدار الجديد (v${targetVer}) وتجهيزه داخل البرنامج...`);
         const res = await win.electronPlatform.installInAppUpdate({
           downloadUrl: updateInfo?.exeDownloadUrl,
         });
@@ -471,22 +566,17 @@ export async function performInAppUpdate(
           downloadedFilesCount: 1,
           message:
             res.mode === 'reloaded'
-              ? `تم تحديث واجهة البرنامج إلى الإصدار v${targetVer} بنجاح.`
-              : `تم تنزيل التحديث (v${targetVer}) وجاري إعادة تشغيل البرنامج بالنسخة الجديدة...`,
+              ? `تم تحديث واجهة البرنامج بنجاح إلى الإصدار الجديد (v${targetVer}).`
+              : `تم تنزيل الإصدار الجديد (v${targetVer}) بنجاح وجاري إعادة تشغيل البرنامج لتثبيته...`,
         };
       } finally {
         unsubscribe?.();
       }
     }
 
-    report(25, `جاري تحميل ملفات الإصدار v${targetVer} من مستودع GitHub...`);
+    report(25, `جاري تحميل ملفات الإصدار الجديد v${targetVer} من مستودع GitHub...`);
 
     let downloadedFilesCount = 0;
-    const isStaticOrigin =
-      typeof window !== 'undefined' &&
-      (window.location?.protocol === 'file:' ||
-        window.location?.protocol === 'capacitor:' ||
-        window.location?.protocol === 'ionic:');
 
     if (!isStaticOrigin) {
       try {
@@ -535,7 +625,7 @@ export async function performInAppUpdate(
       }
     }
 
-    report(50, 'جاري تحديث حزمة التطبيق والخدمة الخلفية...');
+    report(50, `جاري تحديث حزمة التطبيق والخدمة الخلفية للإصدار v${targetVer}...`);
 
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       try {
@@ -564,7 +654,7 @@ export async function performInAppUpdate(
       // offline or bundled static mode: proceed with reload
     }
 
-    report(95, 'اكتمل تحميل التحديث! جاري إعادة تحميل الصفحة الآن...');
+    report(95, `اكتمل تحميل الإصدار v${targetVer}! جاري إعادة تشغيل البرنامج بالنسخة الجديدة...`);
 
     try {
       sessionStorage.setItem(SESSION_UPDATED_TOAST_KEY, targetVer);
@@ -584,7 +674,7 @@ export async function performInAppUpdate(
       mode: 'web_reload',
       updatedVersion: targetVer,
       downloadedFilesCount,
-      message: `تم تحميل ملفات التحديث وتحديث البرنامج إلى الإصدار v${targetVer} بنجاح.`,
+      message: `تم تحميل ملفات التحديث وتثبيت الإصدار الجديد (${formattedTarget}) بنجاح بدلاً من (${formattedCurrent}).`,
     };
   } catch (err) {
     return {

@@ -24,6 +24,8 @@ const __dirname = path.dirname(__filename);
 const root = __dirname; // scripts/
 const indexPath = path.resolve(root, '..', 'package.json');
 const operatorProfilePath = path.resolve(root, '..', 'src', 'utils', 'operatorProfile.ts');
+const versionTrackerPath = path.resolve(root, '..', 'src', 'utils', 'versionTracker.ts');
+const publicVersionPath = path.resolve(root, '..', 'public', 'version.json');
 const electronMainPath = path.resolve(root, '..', 'desktop-electron', 'main.cjs');
 
 function parseVersion(v) {
@@ -85,16 +87,26 @@ function main() {
   writeJson(indexPath, pkg);
   console.log(`[bump-version] package.json -> ${nextVersion}`);
 
-  // 2) operatorProfile.ts (CURRENT_APP_VERSION = 'X.Y.Z'), replaced by the current version
-  let opSrc = fs.existsSync(operatorProfilePath) ? fs.readFileSync(operatorProfilePath, 'utf8') : '';
-  const pkgVersion = pkg.version || '1.1.0';
+  // 2) operatorProfile.ts & versionTracker.ts (CURRENT_APP_VERSION = 'X.Y.Z')
   const opRe = /CURRENT_APP_VERSION\s*=\s*['"][^'"]+['"]/g;
-  if (opRe.test(opSrc)) {
-    opSrc = opSrc.replace(opRe, `CURRENT_APP_VERSION = '${nextVersion}'`);
-    fs.writeFileSync(operatorProfilePath, opSrc, 'utf8');
-    console.log(`[bump-version] UPDATED  ${operatorProfilePath}`);
-  } else {
-    console.warn(`[bump-version] SKIP (CURRENT_APP_VERSION not found): ${operatorProfilePath}`);
+  for (const targetFile of [versionTrackerPath, operatorProfilePath]) {
+    if (fs.existsSync(targetFile)) {
+      const content = fs.readFileSync(targetFile, 'utf8');
+      if (opRe.test(content)) {
+        opRe.lastIndex = 0;
+        fs.writeFileSync(targetFile, content.replace(opRe, `CURRENT_APP_VERSION = '${nextVersion}'`), 'utf8');
+        console.log(`[bump-version] UPDATED  ${targetFile}`);
+      }
+    }
+  }
+
+  // 2b) public/version.json
+  if (fs.existsSync(publicVersionPath)) {
+    const pv = readJson(publicVersionPath);
+    pv.version = nextVersion;
+    pv.publishedDate = new Date().toISOString().slice(0, 10);
+    writeJson(publicVersionPath, pv);
+    console.log(`[bump-version] public/version.json -> ${nextVersion}`);
   }
 
   // 3) desktop-electron (if it exposes a version)
