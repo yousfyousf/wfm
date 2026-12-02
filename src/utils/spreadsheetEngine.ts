@@ -1,8 +1,6 @@
 import ExcelJS from 'exceljs';
 import {
-  DEFAULT_ASSIGNMENT_ISSUES,
   DEFAULT_CONTRACTORS,
-  DEFAULT_REPORT_ISSUES,
   DEFAULT_REPORT_TYPES,
   EXCEL_COLUMNS,
   calculateAssignmentMinutes,
@@ -568,8 +566,7 @@ export function createReportsLinkedSheet(
     9: { width: 110, fieldType: 'time', linkedField: 'assignmentTime' },
     10: {
       width: 165,
-      fieldType: 'select',
-      options: DEFAULT_REPORT_ISSUES.filter(Boolean),
+      fieldType: 'text',
       linkedField: 'reportIssue',
     },
     11: {
@@ -579,8 +576,7 @@ export function createReportsLinkedSheet(
     },
     12: {
       width: 210,
-      fieldType: 'select',
-      options: DEFAULT_ASSIGNMENT_ISSUES.filter(Boolean),
+      fieldType: 'text',
       linkedField: 'assignmentIssue',
     },
     13: { width: 95, fieldType: 'text', linkedField: 'beforeImage' },
@@ -588,9 +584,12 @@ export function createReportsLinkedSheet(
   };
 
   customColumns.forEach((col, i) => {
+    const t = col.type;
+    const fieldType =
+      t === 'date' || t === 'time' || t === 'number' ? t : 'text';
     columns[15 + i] = {
       width: 145,
-      fieldType: 'text',
+      fieldType,
       linkedField: `custom:${col.id}`,
     };
   });
@@ -624,7 +623,13 @@ export function createReportsLinkedSheet(
       rec.assignmentIssue || '',
       rec.beforeImageDataUrl ? '[صورة قبل متوفرة]' : '',
       rec.afterImageDataUrl ? '[صورة بعد متوفرة]' : '',
-      ...customColumns.map((col) => rec.customValues?.[col.id] ?? ''),
+      ...customColumns.map((col) => {
+        const val = rec.customValues?.[col.id] ?? '';
+        if (col.type === 'image' || val.startsWith('data:image/')) {
+          return val ? '[صورة متوفرة]' : '';
+        }
+        return val;
+      }),
     ];
     rowVals.forEach((val, c) => {
       cells[cellKey(r, c)] = {
@@ -776,6 +781,30 @@ export function consolidateAllSheetsIntoMaster(
     allSheetsWithMaster: [masterSheet, ...otherSheets],
     newCustomColumns: newCustomCols,
   };
+}
+
+export function sanitizeLegacyIssueColumnsInSheets(
+  sheets: SpreadsheetSheet[]
+): SpreadsheetSheet[] {
+  return sheets.map((sheet) => {
+    let changed = false;
+    const nextColumns: Record<number, SpreadsheetColumnConfig> = { ...sheet.columns };
+    for (const [colKey, cfg] of Object.entries(sheet.columns || {})) {
+      if (
+        (cfg.linkedField === 'reportIssue' || cfg.linkedField === 'assignmentIssue') &&
+        (cfg.fieldType === 'select' || (cfg.options && cfg.options.length > 0))
+      ) {
+        const idx = Number(colKey);
+        nextColumns[idx] = {
+          width: cfg.width,
+          fieldType: 'text',
+          linkedField: cfg.linkedField,
+        };
+        changed = true;
+      }
+    }
+    return changed ? { ...sheet, columns: nextColumns } : sheet;
+  });
 }
 
 export function createBlankExcelSheet(
@@ -1070,7 +1099,8 @@ function normalizeSheetCellTime(raw: string): string {
 export function extractReportsFromSheet(
   sheet: SpreadsheetSheet,
   existingReports: ReportRecord[],
-  existingCustomColumns: CustomColumn[]
+  existingCustomColumns: CustomColumn[],
+  options?: { requireDelayReason?: boolean; maxDelayThreshold?: number }
 ): SyncSheetResult {
   const headerRowIdx = sheet.headerRowIndex ?? 0;
   const hasExplicitHeaderRow = headerRowIdx >= 0;
@@ -1155,8 +1185,10 @@ export function extractReportsFromSheet(
     let hasCustom = false;
     for (const [colIdx, cc] of customColIndex.entries()) {
       const val = evaluateCellDisplay(sheet, r, colIdx).display.trim();
-      if (val) {
+      if (val && !(cc.type === 'image' && val === '[صورة متوفرة]')) {
         customValues[cc.id] = val;
+        hasCustom = true;
+      } else if (val === '[صورة متوفرة]') {
         hasCustom = true;
       }
     }
@@ -1205,7 +1237,7 @@ export function extractReportsFromSheet(
       customValues,
     };
 
-    const errs = validateReportDraft(draft);
+    const errs = validateReportDraft(draft, options);
     if (errs.length > 0) {
       incompleteRows.push({
         excelRowNumber: r + 1,

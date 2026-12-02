@@ -103,6 +103,7 @@ interface ExcelWorkspaceViewProps {
   onOpenSavedWorkbook?: (workbook: SavedExcelWorkbook) => void;
   onDeleteSavedWorkbook?: (workbookId: string) => void;
   onRequestSaveFile?: (request: PendingSaveFileRequest) => void;
+  maxDelayThreshold?: number;
 }
 
 const CELL_BG_PRESETS = [
@@ -142,7 +143,12 @@ export const ExcelWorkspaceView: React.FC<ExcelWorkspaceViewProps> = ({
   onOpenSavedWorkbook,
   onDeleteSavedWorkbook,
   onRequestSaveFile,
+  maxDelayThreshold = 15,
 }) => {
+  const effectiveDelayThreshold = Math.min(
+    15,
+    maxDelayThreshold > 0 ? maxDelayThreshold : 15
+  );
   const activeSheet = useMemo(
     () => sheets.find((s) => s.id === activeSheetId) || sheets[0],
     [sheets, activeSheetId]
@@ -294,7 +300,10 @@ export const ExcelWorkspaceView: React.FC<ExcelWorkspaceViewProps> = ({
     );
 
     if (autoSyncToTable && nextSheet.mode === 'reports_linked') {
-      const syncRes = extractReportsFromSheet(nextSheet, reports, customColumns);
+      const syncRes = extractReportsFromSheet(nextSheet, reports, customColumns, {
+        requireDelayReason: true,
+        maxDelayThreshold: effectiveDelayThreshold,
+      });
       if (
         syncRes.validRecordsToUpsert.length > 0 ||
         syncRes.newCustomColumns.length > 0
@@ -814,7 +823,10 @@ export const ExcelWorkspaceView: React.FC<ExcelWorkspaceViewProps> = ({
         sheet.linkedMonthYear || parseMonthYearFromSheetName(sheet.name);
       if (sheet.mode !== 'reports_linked' && !sheetMonth) continue;
 
-      const res = extractReportsFromSheet(sheet, workingReports, workingCols);
+      const res = extractReportsFromSheet(sheet, workingReports, workingCols, {
+        requireDelayReason: true,
+        maxDelayThreshold: effectiveDelayThreshold,
+      });
       if (res.newCustomColumns.length > 0) {
         workingCols = [...workingCols, ...res.newCustomColumns];
         allNewCols.push(...res.newCustomColumns);
@@ -909,7 +921,10 @@ export const ExcelWorkspaceView: React.FC<ExcelWorkspaceViewProps> = ({
       return;
     }
 
-    const result = extractReportsFromSheet(activeSheet, reports, customColumns);
+    const result = extractReportsFromSheet(activeSheet, reports, customColumns, {
+      requireDelayReason: true,
+      maxDelayThreshold: effectiveDelayThreshold,
+    });
 
     if (
       result.validRecordsToUpsert.length === 0 &&

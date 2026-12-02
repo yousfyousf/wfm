@@ -128,11 +128,15 @@ export function compareReportChanges(
     const v1 = String(oldRec.customValues?.[col.id] ?? '').trim();
     const v2 = String(newRec.customValues?.[col.id] ?? '').trim();
     if (v1 !== v2) {
+      const isImg =
+        col.type === 'image' ||
+        v1.startsWith('data:image/') ||
+        v2.startsWith('data:image/');
       changes.push({
         field: `custom_${col.id}`,
         label: col.name,
-        oldValue: v1 || '—',
-        newValue: v2 || '—',
+        oldValue: isImg ? (v1 ? 'صورة متوفرة' : 'لا توجد') : v1 || '—',
+        newValue: isImg ? (v2 ? 'صورة متوفرة' : 'لا توجد') : v2 || '—',
       });
     }
   }

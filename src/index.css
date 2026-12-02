@@ -4,7 +4,7 @@
 @layer base {
   html {
     font-family: "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif;
-    scroll-behavior: smooth;
+    scroll-behavior: auto;
   }
 
   .font-mono-num {
@@ -30,7 +30,6 @@
   ::-webkit-scrollbar-track {
     background: rgba(148, 163, 184, 0.12);
     border-radius: 9999px;
-    transition: background-color 0.25s ease;
   }
 
   html.dark ::-webkit-scrollbar-track {
@@ -40,11 +39,8 @@
   ::-webkit-scrollbar-thumb {
     background: linear-gradient(135deg, rgba(30, 58, 95, 0.52), rgba(14, 116, 144, 0.58));
     border-radius: 9999px;
-    border: 2.5px solid transparent;
+    border: 2px solid transparent;
     background-clip: content-box;
-    transition:
-      background 0.25s cubic-bezier(0.22, 1, 0.36, 1),
-      border-width 0.2s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   ::-webkit-scrollbar-thumb:hover {
@@ -61,7 +57,7 @@
 
   html.dark ::-webkit-scrollbar-thumb {
     background: linear-gradient(135deg, rgba(56, 189, 248, 0.48), rgba(16, 185, 129, 0.48));
-    border: 2.5px solid transparent;
+    border: 2px solid transparent;
     background-clip: content-box;
   }
 
@@ -79,22 +75,6 @@
 
   ::-webkit-scrollbar-corner {
     background: transparent;
-  }
-
-  .overflow-x-auto,
-  .overflow-y-auto,
-  .overflow-auto {
-    scroll-behavior: smooth;
-    overscroll-behavior: contain;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    html,
-    .overflow-x-auto,
-    .overflow-y-auto,
-    .overflow-auto {
-      scroll-behavior: auto;
-    }
   }
 }
 

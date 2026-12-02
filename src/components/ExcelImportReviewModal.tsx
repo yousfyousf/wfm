@@ -8,7 +8,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  DEFAULT_ASSIGNMENT_ISSUES,
   calculateAssignmentMinutes,
   extractMonthYear,
   validateReportDraft,
@@ -38,6 +37,7 @@ interface ExcelImportReviewModalProps {
   reviewRows: ExcelImportRowReview[];
   newCustomColumns: CustomColumn[];
   maxDelayThreshold?: number;
+  knownAssignmentIssues?: string[];
   onClose: () => void;
   onConfirm: (payload: ExcelImportResolutionPayload) => void;
 }
@@ -79,6 +79,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
   reviewRows,
   newCustomColumns,
   maxDelayThreshold = 15,
+  knownAssignmentIssues = [],
   onClose,
   onConfirm,
 }) => {
@@ -605,58 +606,72 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                           ? `لماذا تجاوز ${effectiveThreshold} دقيقة (${edited.assignmentDelayMinutes} د)؟ — سبب تأخر الإسناد *`
                           : 'مشكلة الإسناد (سبب التأخير)'}
                       </label>
-                      <input
-                        type="text"
-                        list="import-assign-issues-list"
-                        data-testid={`review-row-assign-issue-${item.rowNumber}`}
-                        value={edited.assignmentIssue}
-                        onChange={(e) =>
-                          updateRowField(item.rowKey, {
-                            assignmentIssue: e.target.value,
-                          })
-                        }
-                        placeholder={
-                          edited.assignmentDelayMinutes > effectiveThreshold
-                            ? `مطلوب: اكتب أو اختر سبب تأخير التسجيل&للاسناد...`
-                            : 'اختر أو اكتب سبب التأخير'
-                        }
-                        className={`w-full rounded-md border px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 ${
-                          edited.assignmentDelayMinutes > effectiveThreshold &&
-                          !edited.assignmentIssue.trim()
-                            ? 'border-amber-400 dark:border-amber-500 bg-amber-50/40 dark:bg-amber-950/20'
-                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800'
-                        }`}
-                      />
-                      {edited.assignmentDelayMinutes > effectiveThreshold && (
-                        <div className="mt-1 flex flex-wrap gap-1">
-                          {DEFAULT_ASSIGNMENT_ISSUES.filter(Boolean).map((reasonOpt) => (
-                            <button
-                              key={reasonOpt}
-                              type="button"
-                              onClick={() =>
+                      {(() => {
+                        const availableReasonSuggestions = Array.from(
+                          new Set([
+                            ...knownAssignmentIssues.map((x) => x.trim()).filter(Boolean),
+                            ...rowsState
+                              .map((r) => (r.edited.assignmentIssue || '').trim())
+                              .filter(Boolean),
+                          ])
+                        );
+                        const matchingTypedSuggestions = edited.assignmentIssue.trim()
+                          ? availableReasonSuggestions.filter(
+                              (opt) =>
+                                opt !== edited.assignmentIssue.trim() &&
+                                opt
+                                  .toLowerCase()
+                                  .includes(edited.assignmentIssue.trim().toLowerCase())
+                            )
+                          : [];
+                        return (
+                          <>
+                            <input
+                              type="text"
+                              autoComplete="off"
+                              data-testid={`review-row-assign-issue-${item.rowNumber}`}
+                              value={edited.assignmentIssue}
+                              onChange={(e) =>
                                 updateRowField(item.rowKey, {
-                                  assignmentIssue: reasonOpt,
+                                  assignmentIssue: e.target.value,
                                 })
                               }
-                              className={`rounded border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
-                                edited.assignmentIssue.trim() === reasonOpt
-                                  ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white'
-                                  : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100'
+                              placeholder={
+                                edited.assignmentDelayMinutes > effectiveThreshold
+                                  ? `مطلوب: اكتب سبب تأخير التسجيل&للاسناد...`
+                                  : 'اكتب سبب التأخير'
+                              }
+                              className={`w-full rounded-md border px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 ${
+                                edited.assignmentDelayMinutes > effectiveThreshold &&
+                                !edited.assignmentIssue.trim()
+                                  ? 'border-amber-400 dark:border-amber-500 bg-amber-50/40 dark:bg-amber-950/20'
+                                  : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800'
                               }`}
-                            >
-                              {reasonOpt}
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                            />
+                            {matchingTypedSuggestions.length > 0 && (
+                              <div className="mt-1 flex flex-wrap gap-1">
+                                {matchingTypedSuggestions.map((reasonOpt) => (
+                                  <button
+                                    key={reasonOpt}
+                                    type="button"
+                                    onClick={() =>
+                                      updateRowField(item.rowKey, {
+                                        assignmentIssue: reasonOpt,
+                                      })
+                                    }
+                                    className="rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 transition-colors"
+                                  >
+                                    {reasonOpt}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
                   </div>
                 )}
-                <datalist id="import-assign-issues-list">
-                  {DEFAULT_ASSIGNMENT_ISSUES.filter(Boolean).map((itemOpt) => (
-                    <option key={itemOpt} value={itemOpt} />
-                  ))}
-                </datalist>
 
                 {action !== 'skip' && currentErrors.length > 0 && (
                   <div className="text-[11px] text-red-700 dark:text-red-400 font-medium">

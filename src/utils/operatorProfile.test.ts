@@ -4,6 +4,7 @@ import {
   checkAppUpdates,
   compareSemver,
   normalizePhoneNumber,
+  performInAppUpdate,
   validateOperatorProfile,
 } from './operatorProfile';
 
@@ -153,4 +154,58 @@ test('checkAppUpdates surfaces github_private_or_not_found without exposing repo
     globalThis.fetch = originalFetch;
   }
 });
+
+test('performInAppUpdate downloads update files from GitHub endpoint and triggers reload cleanly', async () => {
+  const originalFetch = globalThis.fetch;
+  const requestedUrls: string[] = [];
+  const progressSteps: number[] = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    requestedUrls.push(url);
+    if (url.includes('/api/github-download-files')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          latestVersion: '1.4.0',
+          downloadedFiles: [
+            { path: 'public/version.json', size: 120 },
+            { path: 'package.json', size: 350 },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const outcome = await performInAppUpdate(
+      {
+        currentVersion: '1.2.3',
+        latestVersion: '1.4.0',
+        hasUpdate: true,
+        releaseTitle: 'إصدار 1.4.0',
+        releaseNotes: 'مزايا جديدة',
+        exeDownloadUrl: '/api/download-exe',
+        apkDownloadUrl: '/api/download-apk',
+        publishedDate: '2026-12-02',
+        checkedAt: '2026-12-02',
+        source: 'github',
+      },
+      (p) => progressSteps.push(p.percent)
+    );
+
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.mode, 'web_reload');
+    assert.equal(outcome.updatedVersion, '1.4.0');
+    assert.equal(outcome.downloadedFilesCount, 2);
+    assert.ok(requestedUrls.some((u) => u.includes('/api/github-download-files')));
+    assert.ok(progressSteps.includes(25));
+    assert.ok(progressSteps.includes(95));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 

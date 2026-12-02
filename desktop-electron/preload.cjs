@@ -14,4 +14,11 @@ contextBridge.exposeInMainWorld('electronPlatform', {
     ipcRenderer.on('open-report-from-notification', listener);
     return () => ipcRenderer.removeListener('open-report-from-notification', listener);
   },
+  installInAppUpdate: (payload) =>
+    ipcRenderer.invoke('install-in-app-update', payload),
+  onInAppUpdateProgress: (callback) => {
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on('in-app-update-progress', listener);
+    return () => ipcRenderer.removeListener('in-app-update-progress', listener);
+  },
 });

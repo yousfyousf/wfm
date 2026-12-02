@@ -62,6 +62,7 @@ interface ReportsTableProps {
   customColumns?: CustomColumn[];
   columnOrder?: string[];
   columnTitles?: Record<string, string>;
+  hiddenColumns?: string[];
   onNewReportClick?: () => void;
   isOnline?: boolean;
   pendingSyncCount?: number;
@@ -100,6 +101,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   customColumns = [],
   columnOrder = [],
   columnTitles = {},
+  hiddenColumns = [],
   onNewReportClick,
   isOnline = true,
   pendingSyncCount = 0,
@@ -108,8 +110,8 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   const [visibleLimit, setVisibleLimit] = useState<number>(5);
 
   const resolvedColumns = useMemo(
-    () => resolveAllColumns(columnOrder, columnTitles, customColumns),
-    [columnOrder, columnTitles, customColumns]
+    () => resolveAllColumns(columnOrder, columnTitles, customColumns, hiddenColumns),
+    [columnOrder, columnTitles, customColumns, hiddenColumns]
   );
 
   useEffect(() => {
@@ -736,15 +738,43 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                             )}
                           </td>
                         );
-                      default:
+                      default: {
+                        const customVal =
+                          rec.customValues?.[col.customId || col.key] ??
+                          rec.customValues?.[col.title] ??
+                          '';
+                        if (col.customType === 'image') {
+                          return (
+                            <td key={col.key} className="px-1.5 py-2.5">
+                              {customVal && customVal.startsWith('data:image/') ? (
+                                <img
+                                  src={customVal}
+                                  alt={`${col.title} للبلاغ ${rec.workOrder}`}
+                                  className="w-9 h-7 object-cover rounded border border-slate-200 dark:border-slate-700 mx-auto"
+                                />
+                              ) : (
+                                <span className="text-slate-400 dark:text-slate-500 text-[10px]">
+                                  لا يوجد صوره
+                                </span>
+                              )}
+                            </td>
+                          );
+                        }
+                        const isMonoType =
+                          col.customType === 'date' ||
+                          col.customType === 'number' ||
+                          col.customType === 'time';
                         return (
                           <td
                             key={col.key}
-                            className="px-2 py-2.5 text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                            className={`px-2 py-2.5 text-slate-700 dark:text-slate-300 whitespace-nowrap ${
+                              isMonoType ? 'font-mono-num' : ''
+                            }`}
                           >
-                            {rec.customValues?.[col.key] || '—'}
+                            {customVal || '—'}
                           </td>
                         );
+                      }
                     }
                   })}
                   <td className="px-2 py-2.5 whitespace-nowrap">

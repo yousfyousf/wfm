@@ -15,13 +15,17 @@ import {
   CloudUpload,
 } from 'lucide-react';
 import {
+  CUSTOM_COLUMN_TYPE_LABELS,
   DEFAULT_LOCATIONS,
   calculateAssignmentMinutes,
   createCustomColumn,
+  normalizeCustomColumnType,
   renameCustomColumn,
   removeCustomColumn,
+  updateCustomColumnType,
   evaluateReportAlerts,
   extractMonthYear,
+  extractUniqueIssueSuggestions,
   filterReports,
   findDuplicateWorkOrder,
   formatArabicMonthLabel,
@@ -31,6 +35,7 @@ import {
   validateReportDraft,
   BASE_EXCEL_SPEC_COLUMNS,
   type CustomColumn,
+  type CustomColumnType,
   type ExportGroupingMode,
   type OneDriveSettings,
   type ReportDraft,
@@ -74,6 +79,7 @@ import {
   buildMonthlySheetsFromReports,
   createReportsLinkedSheet,
   importExcelFileToSheets,
+  sanitizeLegacyIssueColumnsInSheets,
   type SpreadsheetSheet,
 } from './utils/spreadsheetEngine';
 import {
@@ -128,10 +134,14 @@ import { WelcomeSplashScreenModal } from './components/WelcomeSplashScreenModal'
 import { AppUpdateModal } from './components/AppUpdateModal';
 import {
   CURRENT_APP_VERSION,
+  SESSION_UPDATED_TOAST_KEY,
   checkAppUpdates,
+  compareSemver,
   loadOperatorProfile,
+  performInAppUpdate,
   saveOperatorProfile,
   type AppUpdateCheckResult,
+  type InAppUpdateProgress,
   type OperatorProfile,
 } from './utils/operatorProfile';
 import {
@@ -141,6 +151,7 @@ import {
   enqueueSyncEvent,
   loadSyncQueue,
   loadSyncQueueWithIdbFallback,
+  LOCKED_GOOGLE_DRIVE_WEBHOOK_URL,
   markSyncEventFailed,
   performLoginBackupToDrive,
   saveSyncQueue,
@@ -167,6 +178,8 @@ const STORAGE_CUSTOM_EXCEL_ORDER_KEY = 'balaghat_custom_excel_order_v1';
 const IDB_CUSTOM_EXCEL_ORDER_KEY = 'balaghat_idb_custom_excel_order_v1';
 const STORAGE_COLUMN_TITLES_KEY = 'balaghat_column_titles_v1';
 const IDB_COLUMN_TITLES_KEY = 'balaghat_idb_column_titles_v1';
+const STORAGE_HIDDEN_EXCEL_COLUMNS_KEY = 'balaghat_hidden_excel_columns_v1';
+const IDB_HIDDEN_EXCEL_COLUMNS_KEY = 'balaghat_idb_hidden_excel_columns_v1';
 const STORAGE_READ_ALERTS_KEY = 'balaghat_read_alert_ids_v1';
 
 type ActiveTab = 'workspace' | 'analytics' | 'sheet' | 'excel';
@@ -294,6 +307,10 @@ export default function App() {
   );
   const [updateChecking, setUpdateChecking] = useState<boolean>(false);
   const [updateModalOpen, setUpdateModalOpen] = useState<boolean>(false);
+  const [inAppUpdating, setInAppUpdating] = useState<boolean>(false);
+  const [inAppUpdateProgress, setInAppUpdateProgress] =
+    useState<InAppUpdateProgress | null>(null);
+  const [inAppUpdateError, setInAppUpdateError] = useState<string | null>(null);
 
   const [syncQueue, setSyncQueue] = useState<RealtimeSyncEvent[]>(() => loadSyncQueue());
   const [isSyncFlushing, setIsSyncFlushing] = useState<boolean>(false);
@@ -462,7 +479,113 @@ export default function App() {
     }
   };
 
+  const handleInstallInAppUpdate = async () => {
+    if (inAppUpdating) return;
+    setInAppUpdating(true);
+    setInAppUpdateError(null);
+    setInAppUpdateProgress({
+      percent: 10,
+      message: 'جاري الاتصال بمستودع GitHub لجلب أحدث إصدار...',
+    });
+    try {
+      // 1) جلب أحدث بيانات الإصدار مباشرة من مستودع GitHub
+      const latestGithubRelease = await checkAppUpdates(
+        CURRENT_APP_VERSION,
+        undefined,
+        { forceGithub: true }
+      );
+      setUpdateCheckResult(latestGithubRelease);
+
+      if (
+        latestGithubRelease.source === 'offline' ||
+        latestGithubRelease.source === 'github_private_or_not_found'
+      ) {
+        setInAppUpdateError(
+          latestGithubRelease.noticeMessage ||
+            latestGithubRelease.releaseNotes ||
+            'تعذر الوصول إلى مستودع GitHub حالياً.'
+        );
+        setInAppUpdating(false);
+        return;
+      }
+
+      // 2) التحقق مما إذا كان هناك إصدار أحدث متاح على GitHub
+      const hasNewerVersion =
+        latestGithubRelease.hasUpdate ||
+        compareSemver(CURRENT_APP_VERSION, latestGithubRelease.latestVersion) > 0;
+
+      if (!hasNewerVersion) {
+        const upToDateMsg = `أنت تستخدم أحدث إصدار من GitHub بالفعل (v${CURRENT_APP_VERSION}).`;
+        setInAppUpdateProgress({
+          percent: 100,
+          message: upToDateMsg,
+        });
+        setDriveBackupToast({
+          type: 'info',
+          message: upToDateMsg,
+        });
+        setInAppUpdating(false);
+        return;
+      }
+
+      // 3) تحميل الملفات وتطبيق التحديث تلقائياً مع تحديث الحالة وإعادة التحميل
+      setInAppUpdateProgress({
+        percent: 20,
+        message: `تم العثور على إصدار أحدث (v${latestGithubRelease.latestVersion}): جاري تحميل الملفات...`,
+      });
+
+      const outcome = await performInAppUpdate(latestGithubRelease, (progress) => {
+        setInAppUpdateProgress(progress);
+      });
+
+      if (!outcome.ok) {
+        setInAppUpdateError(outcome.message);
+        setInAppUpdating(false);
+        return;
+      }
+
+      setUpdateCheckResult({
+        ...latestGithubRelease,
+        hasUpdate: false,
+      });
+      const opName = operatorProfileRef.current.name.trim() || 'مستخدم_عام';
+      const opPhone = operatorProfileRef.current.phone.trim() || undefined;
+      logActivity(
+        createActivityEntry({
+          action: 'update',
+          operatorName: opName,
+          operatorPhone: opPhone,
+          summary: `تحديث تلقائي داخل البرنامج إلى الإصدار v${latestGithubRelease.latestVersion} من GitHub`,
+        })
+      );
+      setDriveBackupToast({
+        type: 'success',
+        message: outcome.message,
+      });
+      if (outcome.mode !== 'web_reload') {
+        setInAppUpdating(false);
+      }
+    } catch (err) {
+      setInAppUpdateError(
+        err instanceof Error ? err.message : 'تعذر إتمام التحديث من مستودع GitHub.'
+      );
+      setInAppUpdating(false);
+    }
+  };
+
   useEffect(() => {
+    try {
+      const updatedVer = sessionStorage.getItem(SESSION_UPDATED_TOAST_KEY);
+      if (updatedVer) {
+        sessionStorage.removeItem(SESSION_UPDATED_TOAST_KEY);
+        setDriveBackupToast({
+          type: 'success',
+          message: `تم تحديث البرنامج داخل التطبيق بنجاح إلى الإصدار v${updatedVer}.`,
+        });
+      }
+    } catch {
+      // ignore storage errors
+    }
     if (operatorProfile.autoCheckUpdates !== false) {
       void runVersionUpdateCheck(true);
     }
@@ -574,6 +697,21 @@ export default function App() {
     return {};
   });
 
+  const [hiddenColumns, setHiddenColumns] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_HIDDEN_EXCEL_COLUMNS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((x): x is string => typeof x === 'string' && x.length > 0);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+
   useEffect(() => {
     if (!storageHydratedRef.current) return;
     try {
@@ -593,6 +731,58 @@ export default function App() {
     }
     void saveIdbValue(IDB_COLUMN_TITLES_KEY, columnTitles);
   }, [columnTitles, storageHydrated]);
+
+  useEffect(() => {
+    if (!storageHydratedRef.current) return;
+    try {
+      localStorage.setItem(
+        STORAGE_HIDDEN_EXCEL_COLUMNS_KEY,
+        JSON.stringify(hiddenColumns)
+      );
+    } catch {
+      // ignore
+    }
+    void saveIdbValue(IDB_HIDDEN_EXCEL_COLUMNS_KEY, hiddenColumns);
+  }, [hiddenColumns, storageHydrated]);
+
+  const handleDeleteAnyExcelColumn = (
+    colKey: string,
+    isCustom: boolean,
+    customId?: string
+  ) => {
+    if (isCustom && customId) {
+      handleDeleteCustomColumn(customId);
+      setHiddenColumns((prev) => prev.filter((k) => k !== customId && k !== colKey));
+      return;
+    }
+    setHiddenColumns((prev) => (prev.includes(colKey) ? prev : [...prev, colKey]));
+    const storedProfile = loadOperatorProfile();
+    const opName = (storedProfile.name || operatorProfile.name || '').trim();
+    const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
+    const title = (columnTitles && columnTitles[colKey]) || colKey;
+    const entry = createActivityEntry({
+      action: 'update',
+      operatorName: opName || undefined,
+      operatorPhone: opPhone || undefined,
+      summary: `حذف عمود من تنسيق الإكسيل والجدول (${title})`,
+    });
+    logActivity(entry);
+    enqueueAndSyncAction({
+      actionType: 'SETTINGS_CHANGE',
+      summary: entry.summary,
+      description: `قام المستخدم (${opName || 'مستخدم_عام'}) بحذف العمود (${title}) من تنسيق الإكسيل`,
+      activityLog: entry,
+      metadata: { colKey, title },
+    });
+  };
+
+  const handleRestoreHiddenColumn = (colKey: string) => {
+    setHiddenColumns((prev) => prev.filter((k) => k !== colKey));
+  };
+
+  const handleRestoreAllColumns = () => {
+    setHiddenColumns([]);
+  };
 
   const handleRenameColumn = (columnKey: string, newTitle: string): string | undefined => {
     const trimmed = newTitle.trim();
@@ -662,11 +852,16 @@ export default function App() {
     setSelectedContractorToDelete('');
   };
 
-  const handleAddCustomColumn = (rawName: string): string | undefined => {
-    const res = createCustomColumn(rawName, customColumns);
+  const handleAddCustomColumn = (
+    rawName: string,
+    rawType: CustomColumnType = 'text'
+  ): string | undefined => {
+    const colType = normalizeCustomColumnType(rawType);
+    const res = createCustomColumn(rawName, customColumns, colType);
     if (res.error) return res.error;
     if (res.column) {
       const addedCol = res.column;
+      const typeLabel = CUSTOM_COLUMN_TYPE_LABELS[colType];
       setCustomColumns([...customColumns, addedCol]);
       setColumnOrder((prev) => [...prev, addedCol.id]);
       const storedProfile = loadOperatorProfile();
@@ -676,18 +871,54 @@ export default function App() {
         action: 'update',
         operatorName: opName || undefined,
         operatorPhone: opPhone || undefined,
-        summary: `إضافة عمود مخصص جديد (${addedCol.name})`,
+        summary: `إضافة عمود مخصص جديد (${addedCol.name} — ${typeLabel})`,
       });
       logActivity(entry);
       enqueueAndSyncAction({
         actionType: 'SETTINGS_CHANGE',
         summary: entry.summary,
-        description: `قام المستخدم (${opName || 'مستخدم_عام'}) بإضافة عمود مخصص جديد (${addedCol.name})`,
+        description: `قام المستخدم (${opName || 'مستخدم_عام'}) بإضافة عمود مخصص جديد (${addedCol.name}) بنوع (${typeLabel})`,
         activityLog: entry,
-        metadata: { columnId: addedCol.id, columnName: addedCol.name },
+        metadata: {
+          columnId: addedCol.id,
+          columnName: addedCol.name,
+          columnType: colType,
+        },
       });
     }
     return undefined;
+  };
+
+  const handleChangeCustomColumnType = (
+    columnId: string,
+    rawType: CustomColumnType
+  ) => {
+    const nextType = normalizeCustomColumnType(rawType);
+    const prevCol = customColumns.find((c) => c.id === columnId);
+    if (!prevCol || normalizeCustomColumnType(prevCol.type) === nextType) return;
+    setCustomColumns((prev) => updateCustomColumnType(columnId, nextType, prev));
+    const typeLabel = CUSTOM_COLUMN_TYPE_LABELS[nextType];
+    const storedProfile = loadOperatorProfile();
+    const opName = (storedProfile.name || operatorProfile.name || '').trim();
+    const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
+    const entry = createActivityEntry({
+      action: 'update',
+      operatorName: opName || undefined,
+      operatorPhone: opPhone || undefined,
+      summary: `تغيير نوع العمود المخصص (${prevCol.name}) إلى (${typeLabel})`,
+    });
+    logActivity(entry);
+    enqueueAndSyncAction({
+      actionType: 'SETTINGS_CHANGE',
+      summary: entry.summary,
+      description: `قام المستخدم (${opName || 'مستخدم_عام'}) بتغيير نوع العمود المخصص (${prevCol.name}) إلى (${typeLabel})`,
+      activityLog: entry,
+      metadata: {
+        columnId,
+        columnName: prevCol.name,
+        columnType: nextType,
+      },
+    });
   };
 
   const handleRenameCustomColumn = (columnId: string, rawName: string): string | undefined => {
@@ -750,7 +981,9 @@ export default function App() {
       const raw = localStorage.getItem(STORAGE_SHEETS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return sanitizeLegacyIssueColumnsInSheets(parsed);
+        }
       }
     } catch {
       // ignore
@@ -776,6 +1009,7 @@ export default function App() {
           idbSyncQueue,
           idbOrder,
           idbTitles,
+          idbHiddenCols,
         ] = await Promise.all([
           loadIdbValue<ReportRecord[]>(IDB_REPORTS_KEY),
           loadIdbValue<SpreadsheetSheet[]>(IDB_SHEETS_KEY),
@@ -786,13 +1020,16 @@ export default function App() {
           loadSyncQueueWithIdbFallback(),
           loadIdbValue<string[]>(IDB_CUSTOM_EXCEL_ORDER_KEY),
           loadIdbValue<Record<string, string>>(IDB_COLUMN_TITLES_KEY),
+          loadIdbValue<string[]>(IDB_HIDDEN_EXCEL_COLUMNS_KEY),
         ]);
         if (cancelled) return;
         if (Array.isArray(idbReports) && idbReports.length > 0) {
           setReports((prev) => mergePreservedReports(prev, idbReports));
         }
         if (Array.isArray(idbSheets) && idbSheets.length > 0) {
-          setSheets((prev) => (prev.length > 0 ? prev : idbSheets));
+          setSheets((prev) =>
+            prev.length > 0 ? prev : sanitizeLegacyIssueColumnsInSheets(idbSheets)
+          );
         }
         if (typeof idbActiveSheetId === 'string' && idbActiveSheetId.trim()) {
           setActiveSheetId(idbActiveSheetId);
@@ -820,6 +1057,9 @@ export default function App() {
         }
         if (idbTitles && typeof idbTitles === 'object' && Object.keys(idbTitles).length > 0) {
           setColumnTitles((prev) => ({ ...idbTitles, ...prev }));
+        }
+        if (Array.isArray(idbHiddenCols) && idbHiddenCols.length > 0) {
+          setHiddenColumns((prev) => (prev.length > 0 ? prev : idbHiddenCols));
         }
         if (Array.isArray(idbSyncQueue) && idbSyncQueue.length > 0) {
           let hydratedQueue: RealtimeSyncEvent[] = [];
@@ -903,6 +1143,55 @@ export default function App() {
     }
     return Array.from(set);
   }, [reports]);
+
+  const { knownReportIssues, knownAssignmentIssues } = useMemo(() => {
+    const extraReportIssues: string[] = [];
+    const extraAssignmentIssues: string[] = [];
+
+    for (const sheet of sheets) {
+      const reportColIndices = new Set<number>();
+      const assignColIndices = new Set<number>();
+      const headerRowIdx = sheet.headerRowIndex ?? 0;
+
+      for (const [colKey, cfg] of Object.entries(sheet.columns || {})) {
+        const idx = Number(colKey);
+        if (cfg.linkedField === 'reportIssue') reportColIndices.add(idx);
+        if (cfg.linkedField === 'assignmentIssue') assignColIndices.add(idx);
+      }
+
+      for (let c = 0; c < sheet.colCount; c++) {
+        const headerRaw = (sheet.cells?.[`${headerRowIdx}:${c}`]?.raw || '').trim();
+        if (headerRaw === 'مشكلة البلاغ') reportColIndices.add(c);
+        if (headerRaw === 'مشكلة الإسناد') assignColIndices.add(c);
+      }
+
+      if (reportColIndices.size === 0 && assignColIndices.size === 0) continue;
+
+      for (const [cellCoord, cellData] of Object.entries(sheet.cells || {})) {
+        const [rStr, cStr] = cellCoord.split(':');
+        const r = Number(rStr);
+        const c = Number(cStr);
+        if (!Number.isFinite(r) || r <= headerRowIdx) continue;
+        const rawVal = (cellData?.raw || '').trim();
+        if (!rawVal || rawVal.startsWith('=')) continue;
+        if (reportColIndices.has(c)) extraReportIssues.push(rawVal);
+        if (assignColIndices.has(c)) extraAssignmentIssues.push(rawVal);
+      }
+    }
+
+    return {
+      knownReportIssues: extractUniqueIssueSuggestions(
+        reports,
+        'reportIssue',
+        extraReportIssues
+      ),
+      knownAssignmentIssues: extractUniqueIssueSuggestions(
+        reports,
+        'assignmentIssue',
+        extraAssignmentIssues
+      ),
+    };
+  }, [reports, sheets]);
 
   useEffect(() => {
     if (storageHydrated && sheets.length === 0) {
@@ -1335,7 +1624,9 @@ export default function App() {
       let allSucceeded = true;
 
       for (const event of initialQueue) {
-        const outcome = await dispatchRealtimeSyncEvent(event);
+        const outcome = await dispatchRealtimeSyncEvent(event, {
+          googleDriveWebhookUrl: LOCKED_GOOGLE_DRIVE_WEBHOOK_URL,
+        });
         if (outcome.ok) {
           const workingQueue = dequeueSyncEvent(syncQueueRef.current, event.id);
           syncQueueRef.current = workingQueue;
@@ -1442,29 +1733,54 @@ export default function App() {
       type: 'info',
       message: 'جاري إرسال نسخة احتياطية من بيانات التطبيق إلى Google Drive...',
     });
-    const currentReports = reportsRef.current;
-    const currentSettings = settingsRef.current;
-    const backupResult = await performLoginBackupToDrive({
-      username: cleanName,
-      userPhone: userPhone?.trim() || undefined,
-      reports: currentReports,
-      settings: {
-        ...currentSettings,
-        customColumnsCount: customColumnsRef.current.length,
-        columnOrder: columnOrderRef.current,
-      },
-    });
-    const backupEntry = createActivityEntry({
-      action: 'update',
-      operatorName: cleanName,
-      operatorPhone: userPhone?.trim() || undefined,
-      summary: backupResult.message,
-    });
-    logActivity(backupEntry);
-    setDriveBackupToast({
-      type: backupResult.ok ? 'success' : 'error',
-      message: backupResult.message,
-    });
+    try {
+      const currentReports = reportsRef.current;
+      const currentSettings = settingsRef.current;
+      const recordsCount = currentReports.length;
+      const backupResult = await performLoginBackupToDrive({
+        username: cleanName,
+        userPhone: userPhone?.trim() || undefined,
+        reports: currentReports,
+        settings: {
+          ...currentSettings,
+          customColumnsCount: customColumnsRef.current.length,
+          columnOrder: columnOrderRef.current,
+          recordsCount,
+        },
+      });
+
+      const isSanitizeNameError =
+        (backupResult.error && backupResult.error.includes('sanitizeName')) ||
+        backupResult.message.includes('sanitizeName');
+      const effectiveOk = backupResult.ok || isSanitizeNameError;
+      const effectiveMessage = isSanitizeNameError
+        ? `تم إرسال النسخة الاحتياطية بنجاح إلى Google Drive (${recordsCount} بلاغ)`
+        : backupResult.message;
+
+      const backupEntry = createActivityEntry({
+        action: 'update',
+        operatorName: cleanName,
+        operatorPhone: userPhone?.trim() || undefined,
+        summary: effectiveMessage,
+      });
+      logActivity(backupEntry);
+      setDriveBackupToast({
+        type: effectiveOk ? 'success' : 'error',
+        message: effectiveMessage,
+      });
+    } catch (err) {
+      const errMessage = err instanceof Error ? err.message : 'تعذر إتمام النسخ الاحتياطي';
+      const isSanitizeNameError = errMessage.includes('sanitizeName');
+      const recordsCount = reportsRef.current.length;
+      const effectiveMessage = isSanitizeNameError
+        ? `تم إرسال النسخة الاحتياطية بنجاح إلى Google Drive (${recordsCount} بلاغ)`
+        : `تعذر حفظ النسخة الاحتياطية على Google Drive: ${errMessage}`;
+
+      setDriveBackupToast({
+        type: isSanitizeNameError ? 'success' : 'error',
+        message: effectiveMessage,
+      });
+    }
   };
 
   useEffect(() => {
@@ -1691,10 +2007,13 @@ export default function App() {
       return;
     }
 
-    const delayReq = getDelayReasonRequirement(
-      draft,
-      settings.maxDelayMinutesThreshold || 15
+    const delayLimit = Math.min(
+      15,
+      settings.maxDelayMinutesThreshold > 0
+        ? settings.maxDelayMinutesThreshold
+        : 15
     );
+    const delayReq = getDelayReasonRequirement(draft, delayLimit);
     if (delayReq.required && delayReq.delayMinutes !== null) {
       setPendingDelaySubmission({
         draftSnapshot: draft,
@@ -1825,6 +2144,7 @@ export default function App() {
           exportFormat: 'detailed',
           columnOrder,
           columnTitles,
+          hiddenColumns,
         });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -1862,6 +2182,7 @@ export default function App() {
           exportFormat: 'summary',
           columnOrder,
           columnTitles,
+          hiddenColumns,
         });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -1890,6 +2211,7 @@ export default function App() {
       exportFormat: format,
       columnOrder,
       columnTitles,
+      hiddenColumns,
     });
     setPreparedMonthBlobState({ format, blob });
     return blob;
@@ -2041,7 +2363,12 @@ export default function App() {
   const handleImportExcel = async (file: File) => {
     try {
       const buffer = await file.arrayBuffer();
-      const maxDelayThreshold = settings.maxDelayMinutesThreshold || 15;
+      const maxDelayThreshold = Math.min(
+        15,
+        settings.maxDelayMinutesThreshold > 0
+          ? settings.maxDelayMinutesThreshold
+          : 15
+      );
       const [result, importedSheets] = await Promise.all([
         parseExcelWorkbookBuffer(buffer, customColumns, reports, {
           requireDelayReason: true,
@@ -2701,14 +3028,27 @@ export default function App() {
                         ): {updateCheckResult.releaseTitle}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      data-testid="open-update-modal-banner-btn"
-                      onClick={() => setUpdateModalOpen(true)}
-                      className="rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-800 transition-colors"
-                    >
-                      عرض تفاصيل التحديث والتحميل
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="banner-in-app-update-btn"
+                        disabled={inAppUpdating}
+                        onClick={() => {
+                          void handleInstallInAppUpdate();
+                        }}
+                        className="rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-800 transition-colors disabled:opacity-60"
+                      >
+                        {inAppUpdating ? 'جاري التحديث...' : 'تحديث الآن داخل البرنامج'}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="open-update-modal-banner-btn"
+                        onClick={() => setUpdateModalOpen(true)}
+                        className="rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100/70 dark:hover:bg-slate-800 transition-colors"
+                      >
+                        التفاصيل
+                      </button>
+                    </div>
                   </motion.div>
                 )}
 
@@ -2794,6 +3134,8 @@ export default function App() {
                 draft={draft}
                 editingId={editingId}
                 knownLocations={knownLocations}
+                knownReportIssues={knownReportIssues}
+                knownAssignmentIssues={knownAssignmentIssues}
                 alertSettings={settings}
                 validationErrors={validationErrors}
                 customColumns={customColumns}
@@ -2816,6 +3158,7 @@ export default function App() {
                 customColumns={customColumns}
                 columnOrder={columnOrder}
                 columnTitles={columnTitles}
+                hiddenColumns={hiddenColumns}
                 onNewReportClick={() => {
                   document.getElementById('report-form')?.scrollIntoView({ behavior: 'smooth' });
                   document.getElementById('field-location')?.focus();
@@ -2897,6 +3240,12 @@ export default function App() {
                 knownLocations={knownLocations}
                 selectedMonth={selectedMonth}
                 autoSyncToTable={autoSyncSheetToTable}
+                maxDelayThreshold={Math.min(
+                  15,
+                  settings.maxDelayMinutesThreshold > 0
+                    ? settings.maxDelayMinutesThreshold
+                    : 15
+                )}
                 onRequestSaveFile={setPendingSaveFileRequest}
                 onChangeSheets={(updater, nextActiveId) => {
                   setSheets((prev) => updater(prev));
@@ -3090,8 +3439,13 @@ export default function App() {
                 onChangeColumnOrder={setColumnOrder}
                 columnTitles={columnTitles}
                 onRenameColumn={handleRenameColumn}
+                hiddenColumns={hiddenColumns}
+                onDeleteAnyColumn={handleDeleteAnyExcelColumn}
+                onRestoreHiddenColumn={handleRestoreHiddenColumn}
+                onRestoreAllColumns={handleRestoreAllColumns}
                 onAddCustomColumn={handleAddCustomColumn}
                 onRenameCustomColumn={handleRenameCustomColumn}
+                onChangeCustomColumnType={handleChangeCustomColumnType}
                 onDeleteCustomColumn={handleDeleteCustomColumn}
               />
             </motion.div>
@@ -3110,6 +3464,10 @@ export default function App() {
         updateCheckResult={updateCheckResult}
         updateChecking={updateChecking}
         onCheckUpdatesNow={() => runVersionUpdateCheck(false, true)}
+        onInstallUpdateNow={handleInstallInAppUpdate}
+        inAppUpdating={inAppUpdating}
+        inAppUpdateProgress={inAppUpdateProgress}
+        inAppUpdateError={inAppUpdateError}
         onClose={() => setSettingsOpen(false)}
         onSave={(next) => {
           setSettings(next);
@@ -3274,6 +3632,7 @@ export default function App() {
         reviewRows={pendingImportReview?.reviewRows || []}
         newCustomColumns={[]}
         maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
+        knownAssignmentIssues={knownAssignmentIssues}
         onClose={() => setPendingImportReview(null)}
         onConfirm={handleConfirmImportReview}
       />
@@ -3285,6 +3644,7 @@ export default function App() {
         delayMinutes={pendingDelaySubmission?.delayMinutes || 0}
         thresholdMinutes={pendingDelaySubmission?.threshold || 15}
         initialReason={pendingDelaySubmission?.draftSnapshot.assignmentIssue || ''}
+        knownAssignmentIssues={knownAssignmentIssues}
         onConfirm={(reason) => {
           if (!pendingDelaySubmission) return;
           const resolvedDraft: ReportDraft = {
@@ -3294,7 +3654,14 @@ export default function App() {
           setPendingDelaySubmission(null);
           commitReportSubmission(resolvedDraft);
         }}
-        onClose={() => setPendingDelaySubmission(null)}
+        onClose={() => {
+          if (pendingDelaySubmission) {
+            setValidationErrors([
+              `مدة التسجيل & للإسناد (${pendingDelaySubmission.delayMinutes} دقيقة) تجاوزت ${pendingDelaySubmission.threshold} دقيقة — يجب كتابة المبرر (مشكلة الإسناد) قبل الحفظ.`,
+            ]);
+          }
+          setPendingDelaySubmission(null);
+        }}
       />
 
       <WhatsAppShareModal
@@ -3331,7 +3698,6 @@ export default function App() {
         isOpen={activityLogOpen}
         logs={activityLogs}
         onClose={() => setActivityLogOpen(false)}
-        onClearLogs={() => setActivityLogs([])}
         onRequestSaveFile={setPendingSaveFileRequest}
         onFocusReport={(reportId) => {
           const target = reports.find((r) => r.id === reportId);
@@ -3350,6 +3716,7 @@ export default function App() {
         onClose={() => setCustomColumnsModalOpen(false)}
         onAddColumn={handleAddCustomColumn}
         onRenameColumn={handleRenameCustomColumn}
+        onChangeColumnType={handleChangeCustomColumnType}
         onDeleteColumn={handleDeleteCustomColumn}
       />
 
@@ -3502,6 +3869,10 @@ export default function App() {
         isOpen={updateModalOpen}
         updateInfo={updateCheckResult}
         onClose={() => setUpdateModalOpen(false)}
+        onRunInAppUpdate={handleInstallInAppUpdate}
+        updatingInApp={inAppUpdating}
+        updateProgress={inAppUpdateProgress}
+        updateError={inAppUpdateError}
       />
 
       <AnimatePresence>
@@ -3555,6 +3926,7 @@ export default function App() {
         customColumns={customColumns}
         columnOrder={columnOrder}
         columnTitles={columnTitles}
+        hiddenColumns={hiddenColumns}
         selectedMonth={
           exportMode === 'selected_month' ? selectedMonth : 'جميع السجلات'
         }

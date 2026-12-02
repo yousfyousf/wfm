@@ -19,6 +19,23 @@ export interface GitHubUpdateResponse {
   commitSha?: string;
 }
 
+export interface GitHubDownloadedFile {
+  path: string;
+  sha?: string;
+  size: number;
+}
+
+export interface GitHubDownloadFilesResponse {
+  ok: boolean;
+  latestVersion: string;
+  releaseTag?: string;
+  exeDownloadUrl: string;
+  apkDownloadUrl: string;
+  downloadedFiles: GitHubDownloadedFile[];
+  fetchedAt: string;
+  error?: string;
+}
+
 const DEFAULT_GITHUB_REPO = 'yousfyousf/wfm';
 const REQUEST_TIMEOUT_MS = 10_000;
 
@@ -94,7 +111,7 @@ export function createGitHubUpdatesClient(deps?: {
   }): Promise<GitHubUpdateResponse> => {
     const env = getEnv();
     const repo = normalizeGitHubRepoSlug(env.GITHUB_REPO);
-    const currentVersion = (params.currentVersion || '1.2.1').replace(/^[^\d]*/, '') || '1.2.1';
+    const currentVersion = (params.currentVersion || '1.2.5').replace(/^[^\d]*/, '') || '1.2.5';
     const token = (env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
 
     const headers: Record<string, string> = {
@@ -305,7 +322,73 @@ export function createGitHubUpdatesClient(deps?: {
     }
   };
 
+  const downloadLatestGithubFiles = async (params?: {
+    targetVersion?: string;
+  }): Promise<GitHubDownloadFilesResponse> => {
+    const env = getEnv();
+    const repo = normalizeGitHubRepoSlug(env.GITHUB_REPO);
+    const token = (env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github.v3+json',
+      'User-Agent': 'BalaghatTracker-Updater',
+    };
+    if (token) {
+      headers.Authorization = token.toLowerCase().startsWith('bearer ')
+        ? token
+        : `Bearer ${token}`;
+    }
+
+    const latestMeta = await checkLatestFromGitHub({
+      currentVersion: params?.targetVersion,
+    });
+
+    const filesToFetch = ['public/version.json', 'package.json', 'index.html'];
+    const downloadedFiles: GitHubDownloadedFile[] = [];
+
+    for (const filePath of filesToFetch) {
+      try {
+        const res = await fetchJsonWithTimeout(
+          `https://api.github.com/repos/${repo}/contents/${filePath}`,
+          headers
+        );
+        if (res.ok && res.data && typeof res.data === 'object') {
+          const fileObj = res.data as {
+            path?: string;
+            sha?: string;
+            size?: number;
+            content?: string;
+          };
+          const decodedLen =
+            typeof fileObj.content === 'string'
+              ? Buffer.from(fileObj.content.replace(/\n/g, ''), 'base64').length
+              : Number(fileObj.size || 0);
+          downloadedFiles.push({
+            path: fileObj.path || filePath,
+            sha: fileObj.sha,
+            size: decodedLen,
+          });
+        }
+      } catch {
+        // continue downloading remaining manifest files
+      }
+    }
+
+    return {
+      ok: latestMeta.ok || downloadedFiles.length > 0,
+      latestVersion: latestMeta.latestVersion,
+      releaseTag: latestMeta.releaseTag,
+      exeDownloadUrl: latestMeta.exeDownloadUrl,
+      apkDownloadUrl: latestMeta.apkDownloadUrl,
+      downloadedFiles,
+      fetchedAt: new Date().toISOString(),
+      ...(!latestMeta.ok && downloadedFiles.length === 0
+        ? { error: latestMeta.releaseTitle }
+        : {}),
+    };
+  };
+
   return {
     checkLatestFromGitHub,
+    downloadLatestGithubFiles,
   };
 }

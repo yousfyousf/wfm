@@ -26,28 +26,43 @@ import {
   FileSpreadsheet,
   ArrowUp,
   ArrowDown,
+  RotateCcw,
+  Type,
+  Image as ImageIcon,
+  Calendar,
+  Hash,
+  Clock,
 } from 'lucide-react';
 import {
+  CUSTOM_COLUMN_TYPE_LABELS,
   resolveAllColumns,
   type ColumnMeta,
   type CustomColumn,
+  type CustomColumnType,
 } from '../utils/reportLogic';
 
 export interface ExcelSpecViewProps {
   customColumns: CustomColumn[];
-  onAddCustomColumn: (rawName: string) => string | undefined;
+  onAddCustomColumn: (rawName: string, type?: CustomColumnType) => string | undefined;
   onRenameCustomColumn: (columnId: string, rawName: string) => string | undefined;
+  onChangeCustomColumnType?: (columnId: string, type: CustomColumnType) => void;
   onDeleteCustomColumn: (columnId: string) => void;
   columnOrder?: string[];
   onChangeColumnOrder?: (newOrder: string[]) => void;
   columnTitles?: Record<string, string>;
   onRenameColumn?: (columnKey: string, newTitle: string) => string | undefined;
+  hiddenColumns?: string[];
+  onDeleteAnyColumn?: (colKey: string, isCustom: boolean, customId?: string) => void;
+  onRestoreHiddenColumn?: (colKey: string) => void;
+  onRestoreAllColumns?: () => void;
 }
 
 export const STORAGE_CUSTOM_EXCEL_ORDER_KEY = 'balaghat_custom_excel_col_order_v1';
 export const STORAGE_COLUMN_TITLES_KEY = 'balaghat_column_titles_override_v1';
+export const STORAGE_HIDDEN_EXCEL_COLUMNS_KEY = 'balaghat_hidden_excel_columns_v1';
 export const IDB_CUSTOM_EXCEL_ORDER_KEY = 'balaghat_idb_custom_excel_col_order_v1';
 export const IDB_COLUMN_TITLES_KEY = 'balaghat_idb_column_titles_override_v1';
+export const IDB_HIDDEN_EXCEL_COLUMNS_KEY = 'balaghat_idb_hidden_excel_columns_v1';
 
 interface SortableColumnRowProps {
   col: ColumnMeta;
@@ -60,7 +75,8 @@ interface SortableColumnRowProps {
   onSaveRename: (colKey: string) => void;
   onCancelRename: () => void;
   onMoveColumn: (fromIdx: number, toIdx: number) => void;
-  onDeleteCustomColumn: (columnId: string) => void;
+  onDeleteColumnRow: (col: ColumnMeta) => void;
+  onChangeCustomColumnType?: (columnId: string, type: CustomColumnType) => void;
 }
 
 const SortableColumnRow: React.FC<SortableColumnRowProps> = ({
@@ -74,7 +90,8 @@ const SortableColumnRow: React.FC<SortableColumnRowProps> = ({
   onSaveRename,
   onCancelRename,
   onMoveColumn,
-  onDeleteCustomColumn,
+  onDeleteColumnRow,
+  onChangeCustomColumnType,
 }) => {
   const {
     attributes,
@@ -99,7 +116,19 @@ const SortableColumnRow: React.FC<SortableColumnRowProps> = ({
   else if (col.key.includes('أمر العمل')) spec = 'نص صريح (@) لحفظ 14 خانة دون صيغة علمية';
   else if (col.key.includes('التسجيل')) spec = 'معادلة إكسيل ديناميكية تحسب الفرق بالدقائق لأقرب عدد صحيح';
   else if (col.key.includes('صورة')) spec = 'صورة عائمة فوق الخلية متوافقة مع Excel 2010 و365';
-  else if (col.isCustom) spec = 'عمود مخصص إضافي محفوظ مع بيانات البلاغ';
+  else if (col.isCustom) {
+    const typeLabel =
+      col.customType === 'image'
+        ? 'صورة (تُرفع في النموذج وتُدرج داخل خلية الإكسيل)'
+        : col.customType === 'date'
+        ? 'تاريخ بصيغة DD-MM-YYYY'
+        : col.customType === 'number'
+        ? 'رقم'
+        : col.customType === 'time'
+        ? 'وقت بصيغة 24 ساعة HH:MM'
+        : 'نص قابل للكتابة';
+    spec = `عمود مخصص — ${typeLabel}`;
+  }
 
   return (
     <tr
@@ -176,7 +205,31 @@ const SortableColumnRow: React.FC<SortableColumnRowProps> = ({
         )}
       </td>
       <td className="px-3 py-2.5 text-slate-600 dark:text-slate-300 text-right">
-        {spec}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span>{spec}</span>
+          {col.isCustom && col.customId && onChangeCustomColumnType && (
+            <select
+              aria-label={`نوع بيانات عمود ${col.title}`}
+              data-testid={`excel-spec-col-type-${col.customId}`}
+              value={col.customType || 'text'}
+              onChange={(e) =>
+                onChangeCustomColumnType(
+                  col.customId!,
+                  e.target.value as CustomColumnType
+                )
+              }
+              className="rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 focus:outline-none"
+            >
+              {(Object.keys(CUSTOM_COLUMN_TYPE_LABELS) as CustomColumnType[]).map(
+                (typeKey) => (
+                  <option key={typeKey} value={typeKey}>
+                    {CUSTOM_COLUMN_TYPE_LABELS[typeKey]}
+                  </option>
+                )
+              )}
+            </select>
+          )}
+        </div>
       </td>
       <td className="px-3 py-2.5">
         <div className="flex items-center justify-center gap-1">
@@ -213,13 +266,15 @@ const SortableColumnRow: React.FC<SortableColumnRowProps> = ({
             </button>
           )}
 
-          {col.isCustom && col.customId && !isEditing && (
+          {!isEditing && (
             <button
               type="button"
-              onClick={() => onDeleteCustomColumn(col.customId!)}
+              disabled={totalCount <= 1}
+              data-testid={`delete-excel-col-${col.key}`}
+              onClick={() => onDeleteColumnRow(col)}
               aria-label={`حذف عمود ${col.title}`}
-              title="حذف العمود"
-              className="p-1 rounded border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950"
+              title={totalCount <= 1 ? 'يجب بقاء عمود واحد على الأقل' : 'حذف العمود'}
+              className="p-1 rounded border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950 disabled:opacity-30"
             >
               <Trash2 className="w-3 h-3" />
             </button>
@@ -234,19 +289,41 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
   customColumns,
   onAddCustomColumn,
   onRenameCustomColumn,
+  onChangeCustomColumnType,
   onDeleteCustomColumn,
   columnOrder = [],
   onChangeColumnOrder,
   columnTitles = {},
   onRenameColumn,
+  hiddenColumns = [],
+  onDeleteAnyColumn,
+  onRestoreHiddenColumn,
+  onRestoreAllColumns,
 }) => {
   const [addPromptOpen, setAddPromptOpen] = useState<boolean>(false);
   const [newColName, setNewColName] = useState<string>('');
+  const [newColType, setNewColType] = useState<CustomColumnType>('text');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [editingName, setEditingName] = useState<string>('');
 
-  const resolvedColumns = resolveAllColumns(columnOrder, columnTitles, customColumns);
+  const resolvedColumns = resolveAllColumns(
+    columnOrder,
+    columnTitles,
+    customColumns,
+    hiddenColumns
+  );
+
+  const handleDeleteColumnRow = (col: ColumnMeta) => {
+    if (resolvedColumns.length <= 1) return;
+    if (onDeleteAnyColumn) {
+      onDeleteAnyColumn(col.key, col.isCustom, col.customId);
+      return;
+    }
+    if (col.isCustom && col.customId) {
+      onDeleteCustomColumn(col.customId);
+    }
+  };
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -277,12 +354,13 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
       setErrorMsg('يرجى إدخال اسم العمود الجديد.');
       return;
     }
-    const err = onAddCustomColumn(clean);
+    const err = onAddCustomColumn(clean, newColType);
     if (err) {
       setErrorMsg(err);
     } else {
       setErrorMsg(null);
       setNewColName('');
+      setNewColType('text');
       setAddPromptOpen(false);
     }
   };
@@ -349,6 +427,7 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
           onClick={() => {
             setErrorMsg(null);
             setNewColName('');
+            setNewColType('text');
             setAddPromptOpen(true);
           }}
           className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#162D4A] transition-colors shadow-xs whitespace-nowrap"
@@ -368,7 +447,7 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
           onClick={() => setAddPromptOpen(false)}
         >
           <div
-            className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-5 shadow-2xl space-y-4"
+            className="w-full max-w-lg rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-5 shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -403,9 +482,59 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
                   data-testid="new-excel-column-input"
                   value={newColName}
                   onChange={(e) => setNewColName(e.target.value)}
-                  placeholder="مثال: اسم المراقب، رقم الحي، ملاحظات إضافية..."
+                  placeholder="مثال: اسم المراقب، صورة إضافية، تاريخ المتابعة..."
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-[#1E3A5F] focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15"
                 />
+              </div>
+
+              <div>
+                <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  تخصيص نوع بيانات العمود
+                </span>
+                <div
+                  className="grid grid-cols-2 sm:grid-cols-5 gap-1.5"
+                  role="radiogroup"
+                  aria-label="تخصيص نوع بيانات العمود"
+                >
+                  {(
+                    [
+                      { value: 'text', label: 'نص', hint: 'كتابة حرة', Icon: Type },
+                      { value: 'image', label: 'صورة', hint: 'إرفاق صورة', Icon: ImageIcon },
+                      { value: 'date', label: 'تاريخ', hint: 'DD-MM-YYYY', Icon: Calendar },
+                      { value: 'number', label: 'رقم', hint: 'قيمة رقمية', Icon: Hash },
+                      { value: 'time', label: 'وقت', hint: 'HH:MM', Icon: Clock },
+                    ] as Array<{
+                      value: CustomColumnType;
+                      label: string;
+                      hint: string;
+                      Icon: React.ComponentType<{ className?: string }>;
+                    }>
+                  ).map(({ value, label, hint, Icon }) => {
+                    const active = newColType === value;
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        data-testid={`new-excel-column-type-${value}`}
+                        onClick={() => setNewColType(value)}
+                        className={`flex flex-col items-center justify-center rounded-lg border px-2 py-2 text-center transition-colors ${
+                          active
+                            ? 'border-[#1E3A5F] bg-[#1E3A5F]/10 text-[#1E3A5F] dark:border-sky-400 dark:bg-sky-950/60 dark:text-sky-300 font-bold'
+                            : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5 mb-1" />
+                        <span className="text-[11px]">{label}</span>
+                        <span className="text-[9px] opacity-75">{hint}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  النوع المختار: <strong className="text-slate-800 dark:text-slate-200">{CUSTOM_COLUMN_TYPE_LABELS[newColType]}</strong>
+                </p>
               </div>
 
               {errorMsg && (
@@ -479,7 +608,8 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
                       setEditingName('');
                     }}
                     onMoveColumn={moveColumn}
-                    onDeleteCustomColumn={onDeleteCustomColumn}
+                    onDeleteColumnRow={handleDeleteColumnRow}
+                    onChangeCustomColumnType={onChangeCustomColumnType}
                   />
                 ))}
               </tbody>
@@ -487,6 +617,53 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
           </table>
         </DndContext>
       </div>
+
+      {hiddenColumns.length > 0 && (
+        <div
+          data-testid="deleted-excel-columns-panel"
+          className="rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/60 dark:bg-amber-950/20 p-4 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold text-amber-900 dark:text-amber-200">
+              الأعمدة المحذوفة من الجدول وملف الإكسيل ({hiddenColumns.length}):
+            </span>
+            {onRestoreAllColumns && (
+              <button
+                type="button"
+                data-testid="restore-all-excel-columns-btn"
+                onClick={onRestoreAllColumns}
+                className="inline-flex items-center gap-1 rounded-md border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100/70 dark:hover:bg-slate-700 transition-colors"
+              >
+                <RotateCcw className="w-3 h-3" />
+                استعادة كل الأعمدة المحذوفة
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {hiddenColumns.map((colKey) => {
+              const title = (columnTitles && columnTitles[colKey]) || colKey;
+              return (
+                <span
+                  key={colKey}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs text-slate-700 dark:text-slate-200"
+                >
+                  <span>{title}</span>
+                  {onRestoreHiddenColumn && (
+                    <button
+                      type="button"
+                      data-testid={`restore-excel-col-${colKey}`}
+                      onClick={() => onRestoreHiddenColumn(colKey)}
+                      className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
+                    >
+                      استعادة
+                    </button>
+                  )}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </section>
   );
 };

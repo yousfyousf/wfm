@@ -1,20 +1,56 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowDownToLine, CheckCircle2, Smartphone, Monitor, Sparkles, X } from 'lucide-react';
-import type { AppUpdateCheckResult } from '../utils/operatorProfile';
+import {
+  ArrowDownToLine,
+  CheckCircle2,
+  Smartphone,
+  Monitor,
+  Sparkles,
+  X,
+  RefreshCw,
+  AlertTriangle,
+} from 'lucide-react';
+import {
+  performInAppUpdate,
+  type AppUpdateCheckResult,
+  type InAppUpdateProgress,
+} from '../utils/operatorProfile';
 import { getAppDownloadLinks } from '../utils/runtimeEnv';
 
 interface AppUpdateModalProps {
   isOpen: boolean;
   updateInfo: AppUpdateCheckResult | null;
   onClose: () => void;
+  onRunInAppUpdate?: () => Promise<void>;
+  updatingInApp?: boolean;
+  updateProgress?: InAppUpdateProgress | null;
+  updateError?: string | null;
 }
 
 export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
   isOpen,
   updateInfo,
   onClose,
+  onRunInAppUpdate,
+  updatingInApp: externalUpdating,
+  updateProgress: externalProgress,
+  updateError: externalError,
 }) => {
+  const [localUpdating, setLocalUpdating] = useState(false);
+  const [localProgress, setLocalProgress] = useState<InAppUpdateProgress | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setLocalError(null);
+      if (!externalUpdating) setLocalProgress(null);
+    }
+  }, [isOpen, externalUpdating]);
+
+  const isUpdating = externalUpdating ?? localUpdating;
+  const progress = externalProgress ?? localProgress;
+  const errorMsg = externalError ?? localError;
+
   const links = getAppDownloadLinks();
   const isHttpUrl = (val?: string) => Boolean(val && /^https?:\/\//i.test(val));
   const exeUrl = isHttpUrl(updateInfo?.exeDownloadUrl)
@@ -35,6 +71,30 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
     links.external || isHttpUrl(apkUrl)
       ? { target: '_blank', rel: 'noopener noreferrer' }
       : {};
+
+  const handleInstallClick = async () => {
+    if (isUpdating) return;
+    if (onRunInAppUpdate) {
+      await onRunInAppUpdate();
+      return;
+    }
+    setLocalUpdating(true);
+    setLocalError(null);
+    try {
+      const outcome = await performInAppUpdate(updateInfo, (p) => {
+        setLocalProgress(p);
+      });
+      if (!outcome.ok) {
+        setLocalError(outcome.message);
+        setLocalUpdating(false);
+      }
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : 'تعذر تنفيذ التحديث داخل البرنامج.'
+      );
+      setLocalUpdating(false);
+    }
+  };
 
   return (
     <AnimatePresence>
@@ -75,8 +135,9 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
               <button
                 type="button"
                 aria-label="إغلاق نافذة التحديث"
+                disabled={isUpdating}
                 onClick={onClose}
-                className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-white/10 transition-colors"
+                className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-white/10 transition-colors disabled:opacity-40"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -97,35 +158,92 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <a
-                  href={exeUrl}
-                  {...exeLinkProps}
-                  data-testid="update-modal-download-exe"
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#1E3A5F] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#162D4A] transition-colors shadow-xs"
+              {/* Primary In-App Update CTA */}
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  data-testid="in-app-update-now-btn"
+                  disabled={isUpdating}
+                  onClick={() => {
+                    void handleInstallClick();
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 px-4 py-3 text-sm font-bold text-white transition-colors shadow-sm disabled:opacity-70"
                 >
-                  <Monitor className="w-4 h-4" aria-hidden="true" />
-                  <span>تحميل نسخة ويندوز (EXE)</span>
-                  <ArrowDownToLine className="w-3.5 h-3.5 opacity-80" />
-                </a>
+                  <RefreshCw
+                    className={`w-4 h-4 ${isUpdating ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {isUpdating
+                      ? 'جاري التحديث داخل البرنامج...'
+                      : 'تحديث الآن داخل البرنامج'}
+                  </span>
+                </button>
 
-                <a
-                  href={apkUrl}
-                  {...apkLinkProps}
-                  data-testid="update-modal-download-apk"
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-800 transition-colors shadow-xs"
-                >
-                  <Smartphone className="w-4 h-4" aria-hidden="true" />
-                  <span>تحميل نسخة أندرويد (APK)</span>
-                  <ArrowDownToLine className="w-3.5 h-3.5 opacity-80" />
-                </a>
+                {progress && (
+                  <div
+                    data-testid="in-app-update-progress"
+                    className="rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/80 dark:bg-sky-950/40 p-2.5 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-sky-900 dark:text-sky-200">
+                      <span>{progress.message}</span>
+                      <span className="font-mono-num">{progress.percent}%</span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-sky-200 dark:bg-sky-900 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-600 transition-all duration-200"
+                        style={{ width: `${Math.max(5, Math.min(100, progress.percent))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {errorMsg && (
+                  <div
+                    role="alert"
+                    className="flex items-center gap-2 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-300"
+                  >
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{errorMsg}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
+                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-2">
+                  أو تحميل الحزم يدوياً للأجهزة الأخرى:
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <a
+                    href={exeUrl}
+                    {...exeLinkProps}
+                    data-testid="update-modal-download-exe"
+                    className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                  >
+                    <Monitor className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>تنزيل ويندوز (EXE)</span>
+                    <ArrowDownToLine className="w-3 h-3 opacity-70" />
+                  </a>
+
+                  <a
+                    href={apkUrl}
+                    {...apkLinkProps}
+                    data-testid="update-modal-download-apk"
+                    className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                  >
+                    <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>تنزيل أندرويد (APK)</span>
+                    <ArrowDownToLine className="w-3 h-3 opacity-70" />
+                  </a>
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
+                  disabled={isUpdating}
                   onClick={onClose}
-                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
                 >
                   لاحقاً
                 </button>

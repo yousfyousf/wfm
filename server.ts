@@ -321,6 +321,29 @@ async function startServer() {
     }
   });
 
+  app.get('/api/github-download-files', async (req, res) => {
+    try {
+      const targetVersion =
+        typeof req.query.targetVersion === 'string'
+          ? req.query.targetVersion
+          : undefined;
+      const result = await githubUpdatesClient.downloadLatestGithubFiles({
+        targetVersion,
+      });
+      res.json(result);
+    } catch (err) {
+      console.error(
+        'GitHub update files download failed:',
+        err instanceof Error ? err.message : 'unknown error'
+      );
+      res.status(500).json({
+        ok: false,
+        downloadedFiles: [],
+        error: 'تعذر تحميل ملفات التحديث من مستودع GitHub.',
+      });
+    }
+  });
+
   const emailSummarySender = createEmailSummarySender();
   app.post('/api/send-email-summary', async (req, res) => {
     try {

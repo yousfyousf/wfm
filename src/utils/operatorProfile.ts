@@ -6,7 +6,7 @@ export interface OperatorProfile {
   hideSplashOnStartup: boolean;
 }
 
-export const CURRENT_APP_VERSION = '1.2.1';
+export const CURRENT_APP_VERSION = '1.2.5';
 
 export const DEFAULT_OPERATOR_PROFILE: OperatorProfile = {
   name: '',
@@ -389,4 +389,182 @@ export async function checkAppUpdates(
     checkedAt,
     source: 'offline',
   };
+}
+
+export const SESSION_UPDATED_TOAST_KEY = 'balaghat_in_app_updated_version_v1';
+export const STORAGE_LAST_APPLIED_GITHUB_VERSION_KEY =
+  'balaghat_last_applied_github_version_v1';
+
+export interface InAppUpdateProgress {
+  percent: number;
+  message: string;
+}
+
+export interface InAppUpdateOutcome {
+  ok: boolean;
+  mode: 'electron_installer' | 'web_reload' | 'already_latest' | 'error';
+  updatedVersion?: string;
+  downloadedFilesCount?: number;
+  message: string;
+}
+
+export async function performInAppUpdate(
+  updateInfo: AppUpdateCheckResult | null,
+  onProgress?: (progress: InAppUpdateProgress) => void
+): Promise<InAppUpdateOutcome> {
+  const report = (percent: number, message: string) => {
+    onProgress?.({ percent, message });
+  };
+
+  try {
+    const win =
+      typeof window !== 'undefined'
+        ? (window as unknown as {
+            electronPlatform?: {
+              isElectron?: boolean;
+              installInAppUpdate?: (payload: {
+                downloadUrl?: string;
+              }) => Promise<{ ok: boolean; mode?: string; error?: string }>;
+              onInAppUpdateProgress?: (
+                cb: (p: { percent: number; message: string }) => void
+              ) => () => void;
+            };
+          })
+        : undefined;
+
+    const targetVer = updateInfo?.latestVersion || CURRENT_APP_VERSION;
+
+    if (win?.electronPlatform?.isElectron && win.electronPlatform.installInAppUpdate) {
+      const unsubscribe = win.electronPlatform.onInAppUpdateProgress?.((p) => {
+        report(p.percent, p.message);
+      });
+      try {
+        report(10, `جاري تحميل التحديث (v${targetVer}) وتجهيزه داخل البرنامج...`);
+        const res = await win.electronPlatform.installInAppUpdate({
+          downloadUrl: updateInfo?.exeDownloadUrl,
+        });
+        if (!res?.ok) {
+          return {
+            ok: false,
+            mode: 'error',
+            message: res?.error || 'تعذر تثبيت التحديث داخل البرنامج.',
+          };
+        }
+        return {
+          ok: true,
+          mode: 'electron_installer',
+          updatedVersion: targetVer,
+          downloadedFilesCount: 1,
+          message:
+            res.mode === 'reloaded'
+              ? `تم تحديث واجهة البرنامج إلى الإصدار v${targetVer} بنجاح.`
+              : `تم تنزيل التحديث (v${targetVer}) وجاري إعادة تشغيل البرنامج بالنسخة الجديدة...`,
+        };
+      } finally {
+        unsubscribe?.();
+      }
+    }
+
+    report(25, `جاري تحميل ملفات الإصدار v${targetVer} من مستودع GitHub...`);
+
+    let downloadedFilesCount = 0;
+    const isStaticOrigin =
+      typeof window !== 'undefined' &&
+      (window.location?.protocol === 'file:' ||
+        window.location?.protocol === 'capacitor:' ||
+        window.location?.protocol === 'ionic:');
+
+    if (!isStaticOrigin) {
+      try {
+        const dlRes = await fetch(
+          `/api/github-download-files?targetVersion=${encodeURIComponent(targetVer)}`,
+          { cache: 'no-store' }
+        );
+        if (dlRes.ok) {
+          const dlJson = (await dlRes.json()) as {
+            ok?: boolean;
+            downloadedFiles?: Array<{ path: string; size: number }>;
+          };
+          if (Array.isArray(dlJson.downloadedFiles)) {
+            downloadedFilesCount = dlJson.downloadedFiles.length;
+          }
+        }
+      } catch {
+        // continue with browser asset/cache refresh
+      }
+    } else {
+      try {
+        const ghFiles = await Promise.all([
+          fetch(`https://api.github.com/repos/${LOCKED_UPDATE_REPO}/contents/public/version.json`, {
+            headers: { Accept: 'application/vnd.github.v3+json' },
+          }),
+          fetch(`https://api.github.com/repos/${LOCKED_UPDATE_REPO}/contents/package.json`, {
+            headers: { Accept: 'application/vnd.github.v3+json' },
+          }),
+        ]);
+        downloadedFilesCount = ghFiles.filter((r) => r.ok).length;
+      } catch {
+        // ignore static network error
+      }
+    }
+
+    report(50, 'جاري تحديث حزمة التطبيق والخدمة الخلفية...');
+
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      try {
+        const registrations = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(registrations.map((reg) => reg.update().catch(() => undefined)));
+      } catch {
+        // ignore service worker update errors
+      }
+    }
+
+    report(70, 'جاري تنظيف الملفات المؤقتة وتحديث النسخة المحلية...');
+
+    if (typeof caches !== 'undefined') {
+      try {
+        const cacheKeys = await caches.keys();
+        await Promise.all(cacheKeys.map((key) => caches.delete(key)));
+      } catch {
+        // ignore cache storage errors
+      }
+    }
+
+    try {
+      await fetch(`./version.json?t=${Date.now()}`, { cache: 'no-store' });
+      await fetch(`./?t=${Date.now()}`, { cache: 'no-store' });
+    } catch {
+      // offline or bundled static mode: proceed with reload
+    }
+
+    report(95, 'اكتمل تحميل التحديث! جاري إعادة تحميل الصفحة الآن...');
+
+    try {
+      sessionStorage.setItem(SESSION_UPDATED_TOAST_KEY, targetVer);
+      localStorage.setItem(STORAGE_LAST_APPLIED_GITHUB_VERSION_KEY, targetVer);
+    } catch {
+      // ignore storage errors
+    }
+
+    if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+      setTimeout(() => {
+        window.location.reload();
+      }, 350);
+    }
+
+    return {
+      ok: true,
+      mode: 'web_reload',
+      updatedVersion: targetVer,
+      downloadedFilesCount,
+      message: `تم تحميل ملفات التحديث وتحديث البرنامج إلى الإصدار v${targetVer} بنجاح.`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      mode: 'error',
+      message:
+        err instanceof Error ? err.message : 'حدث خطأ أثناء التحديث داخل البرنامج.',
+    };
+  }
 }

@@ -307,3 +307,45 @@ test('performLoginBackupToDrive sends LOGIN_BACKUP with Backups folder, reports 
   }
 });
 
+test('dispatchRealtimeSyncEvent posts directly to LOCKED_GOOGLE_DRIVE_WEBHOOK_URL on packaged file:// origin', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  let capturedUrl = '';
+  let capturedBody = '';
+  let capturedContentType = '';
+
+  (globalThis as { window?: unknown }).window = {
+    location: { protocol: 'file:' },
+  };
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    capturedUrl = String(input);
+    capturedBody = typeof init?.body === 'string' ? init.body : '';
+    const hdrs = (init?.headers || {}) as Record<string, string>;
+    capturedContentType = hdrs['Content-Type'] || '';
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const ev = createRealtimeSyncEvent({
+      actionType: 'CREATE_REPORT',
+      username: 'م. يوسف',
+      summary: 'أضاف بلاغ جديد',
+    });
+    const res = await dispatchRealtimeSyncEvent(ev);
+    assert.equal(res.ok, true);
+    assert.equal(capturedUrl, LOCKED_GOOGLE_DRIVE_WEBHOOK_URL);
+    assert.ok(capturedContentType.includes('text/plain'));
+    const parsed = JSON.parse(capturedBody) as Record<string, unknown>;
+    assert.equal(parsed.action, 'CREATE_REPORT');
+    assert.equal(parsed.appName, 'نظام متابعة البلاغات');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});
+
+

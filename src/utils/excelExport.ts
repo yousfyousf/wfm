@@ -37,6 +37,7 @@ export interface ExcelExportOptions {
   exportFormat?: 'detailed' | 'summary';
   columnOrder?: string[];
   columnTitles?: Record<string, string>;
+  hiddenColumns?: string[];
 }
 
 export const SUMMARY_EXCEL_COLUMNS = [
@@ -76,7 +77,8 @@ export async function exportReportsToExcelBlob(
   const resolvedColumns = resolveAllColumns(
     options.columnOrder || [],
     options.columnTitles || {},
-    customColumns
+    customColumns,
+    options.hiddenColumns || []
   );
 
   const allHeaders = isSummary
@@ -134,9 +136,6 @@ export async function exportReportsToExcelBlob(
     rows.forEach((rec, index) => {
       const seq = index + 1;
       const excelRowNum = seq + 1;
-      const customVals = customColumns.map(
-        (col) => rec.customValues?.[col.id] ?? ''
-      );
       const rowValues = isSummary
         ? [
             seq,
@@ -195,13 +194,41 @@ export async function exportReportsToExcelBlob(
               case 'صورة قبل':
               case 'صورة بعد':
                 return '';
-              default:
-                return rec.customValues?.[col.key] ?? '';
+              default: {
+                const rawVal =
+                  rec.customValues?.[col.customId || col.key] ??
+                  rec.customValues?.[col.title] ??
+                  '';
+                if (col.customType === 'image') {
+                  return '';
+                }
+                if (col.customType === 'number') {
+                  const trimmed = String(rawVal).trim();
+                  if (trimmed !== '') {
+                    const num = Number(trimmed);
+                    if (Number.isFinite(num)) return num;
+                  }
+                  return trimmed;
+                }
+                return rawVal;
+              }
             }
           });
       const row = ws.addRow(rowValues);
 
-      const hasImages = !isSummary && Boolean(rec.beforeImageDataUrl || rec.afterImageDataUrl);
+      const hasCustomImage =
+        !isSummary &&
+        resolvedColumns.some((c) => {
+          if (!c.isCustom || c.customType !== 'image') return false;
+          const v =
+            rec.customValues?.[c.customId || c.key] ??
+            rec.customValues?.[c.title] ??
+            '';
+          return typeof v === 'string' && v.startsWith('data:image/');
+        });
+      const hasImages =
+        !isSummary &&
+        (Boolean(rec.beforeImageDataUrl || rec.afterImageDataUrl) || hasCustomImage);
       row.height = hasImages ? 68 : 24;
 
       const woColIdx = resolvedColumns.findIndex((c) => c.key === 'أمر العمل \\ العملية');
@@ -229,10 +256,13 @@ export async function exportReportsToExcelBlob(
             fgColor: { argb: 'FFF8FAFC' },
           };
         }
+        const colMeta = !isSummary ? resolvedColumns[colNum - 1] : undefined;
         if (
-          isSummary
+          (isSummary
             ? colNum === 4 || colNum === 5 || colNum === 8
-            : (woColIdx !== -1 && colNum === woColIdx + 1) || colNum === 5
+            : (woColIdx !== -1 && colNum === woColIdx + 1) || colNum === 5) ||
+          (colMeta?.isCustom &&
+            (colMeta.customType === 'date' || colMeta.customType === 'time'))
         ) {
           cell.numFmt = '@';
         }
@@ -263,6 +293,27 @@ export async function exportReportsToExcelBlob(
           br: { col: afterColIdx + 0.95, row: excelRowNum - 1 + 0.94 },
           editAs: 'twoCell',
         } as unknown as Parameters<typeof ws.addImage>[1]);
+      }
+
+      if (!isSummary) {
+        resolvedColumns.forEach((col, colIdx) => {
+          if (!col.isCustom || col.customType !== 'image') return;
+          const dataUrl =
+            rec.customValues?.[col.customId || col.key] ??
+            rec.customValues?.[col.title] ??
+            '';
+          if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) {
+            const imgId = workbook.addImage({
+              base64: dataUrl,
+              extension: getImageExtension(dataUrl),
+            });
+            ws.addImage(imgId, {
+              tl: { col: colIdx + 0.05, row: excelRowNum - 1 + 0.06 },
+              br: { col: colIdx + 0.95, row: excelRowNum - 1 + 0.94 },
+              editAs: 'twoCell',
+            } as unknown as Parameters<typeof ws.addImage>[1]);
+          }
+        });
       }
     });
 

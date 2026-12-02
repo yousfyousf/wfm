@@ -30,6 +30,7 @@ import {
 import {
   CURRENT_APP_VERSION,
   type AppUpdateCheckResult,
+  type InAppUpdateProgress,
   type OperatorProfile,
 } from '../utils/operatorProfile';
 import { getAppDownloadLinks } from '../utils/runtimeEnv';
@@ -66,6 +67,10 @@ interface OneDriveSettingsModalProps {
   updateCheckResult?: AppUpdateCheckResult | null;
   updateChecking?: boolean;
   onCheckUpdatesNow?: () => Promise<void> | void;
+  onInstallUpdateNow?: () => Promise<void> | void;
+  inAppUpdating?: boolean;
+  inAppUpdateProgress?: InAppUpdateProgress | null;
+  inAppUpdateError?: string | null;
 }
 
 export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
@@ -88,6 +93,10 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
   updateCheckResult,
   updateChecking = false,
   onCheckUpdatesNow,
+  onInstallUpdateNow,
+  inAppUpdating = false,
+  inAppUpdateProgress = null,
+  inAppUpdateError = null,
 }) => {
   const appDownloadLinks = getAppDownloadLinks();
   const [draft, setDraft] = useState<OneDriveSettings>(settings);
@@ -1023,6 +1032,20 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                 )}
                 {updateCheckResult?.hasUpdate && (
                   <>
+                    {onInstallUpdateNow && (
+                      <button
+                        type="button"
+                        data-testid="settings-in-app-update-btn"
+                        disabled={inAppUpdating}
+                        onClick={() => {
+                          void onInstallUpdateNow();
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${inAppUpdating ? 'animate-spin' : ''}`} />
+                        {inAppUpdating ? 'جاري التحديث...' : 'تحديث الآن داخل البرنامج'}
+                      </button>
+                    )}
                     <a
                       href={
                         /^https?:\/\//i.test(updateCheckResult.exeDownloadUrl)
@@ -1038,7 +1061,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                       className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-900"
                     >
                       <Monitor className="w-3 h-3" />
-                      تحديث EXE
+                      تنزيل EXE
                     </a>
                     <a
                       href={
@@ -1052,14 +1075,35 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                       /^https?:\/\//i.test(updateCheckResult.apkDownloadUrl)
                         ? { target: '_blank', rel: 'noopener noreferrer' }
                         : {})}
-                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800"
                     >
                       <Smartphone className="w-3 h-3" />
-                      تحديث APK
+                      تنزيل APK
                     </a>
                   </>
                 )}
               </div>
+
+              {inAppUpdateProgress && (
+                <div className="rounded-md border border-sky-200 dark:border-sky-800 bg-sky-50/80 dark:bg-sky-950/40 px-2.5 py-2 space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-sky-900 dark:text-sky-200">
+                    <span>{inAppUpdateProgress.message}</span>
+                    <span className="font-mono-num">{inAppUpdateProgress.percent}%</span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-sky-200 dark:bg-sky-900 overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-600 transition-all duration-200"
+                      style={{ width: `${Math.max(5, Math.min(100, inAppUpdateProgress.percent))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {inAppUpdateError && (
+                <div className="rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 dark:text-red-300">
+                  {inAppUpdateError}
+                </div>
+              )}
             </div>
           </div>
 

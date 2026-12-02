@@ -19,24 +19,9 @@ export const DEFAULT_LOCATIONS = [
   'الغزالة',
 ];
 
-export const DEFAULT_REPORT_ISSUES = [
-  '',
-  'لا يوجد تسريب',
-  'تسريب خزان العميل',
-  'منطقة مرتفعة',
-  'خارج الوردية',
-  'شكوى فاتورة مرتفعة',
-  'انسداد في العداد',
-];
+export const DEFAULT_REPORT_ISSUES: string[] = [];
 
-export const DEFAULT_ASSIGNMENT_ISSUES = [
-  '',
-  'تأخر في الإرسال من فرق حائل',
-  'تأخر السيستم في الإسناد',
-  'مشكلة السيستم في السحب',
-  'راجع من الجودة بسبب خطأ في السيستم',
-  'السيستم أسند البلاغ لفرق ميدانية حائل',
-];
+export const DEFAULT_ASSIGNMENT_ISSUES: string[] = [];
 
 export const EXCEL_COLUMNS = [
   'م',
@@ -56,9 +41,33 @@ export const EXCEL_COLUMNS = [
   'صورة بعد',
 ] as const;
 
+export type CustomColumnType = 'text' | 'image' | 'date' | 'number' | 'time';
+
+export const CUSTOM_COLUMN_TYPE_LABELS: Record<CustomColumnType, string> = {
+  text: 'نص',
+  image: 'صورة',
+  date: 'تاريخ (DD-MM-YYYY)',
+  number: 'رقم',
+  time: 'وقت (HH:MM)',
+};
+
+export function normalizeCustomColumnType(raw?: unknown): CustomColumnType {
+  if (
+    raw === 'image' ||
+    raw === 'date' ||
+    raw === 'number' ||
+    raw === 'time' ||
+    raw === 'text'
+  ) {
+    return raw;
+  }
+  return 'text';
+}
+
 export interface CustomColumn {
   id: string;
   name: string;
+  type?: CustomColumnType;
 }
 
 export const BASE_EXCEL_SPEC_COLUMNS = EXCEL_COLUMNS;
@@ -68,6 +77,7 @@ export interface ColumnMeta {
   title: string;
   isCustom: boolean;
   customId?: string;
+  customType?: CustomColumnType;
 }
 
 export function getColumnTitle(
@@ -86,8 +96,10 @@ export function getColumnTitle(
 export function resolveAllColumns(
   columnOrder: string[] = [],
   columnTitles: Record<string, string> = {},
-  customColumns: CustomColumn[] = []
+  customColumns: CustomColumn[] = [],
+  hiddenColumns: string[] = []
 ): ColumnMeta[] {
+  const hiddenSet = new Set(hiddenColumns.filter(Boolean));
   const baseKeys: string[] = [...EXCEL_COLUMNS];
   const result: ColumnMeta[] = [];
   const handledKeys = new Set<string>();
@@ -97,22 +109,27 @@ export function resolveAllColumns(
     if (baseKeys.includes(item)) {
       if (!handledKeys.has(item)) {
         handledKeys.add(item);
-        result.push({
-          key: item,
-          title: (columnTitles && columnTitles[item]) || item,
-          isCustom: false,
-        });
+        if (!hiddenSet.has(item)) {
+          result.push({
+            key: item,
+            title: (columnTitles && columnTitles[item]) || item,
+            isCustom: false,
+          });
+        }
       }
     } else {
       const custom = customColumns.find((c) => c.id === item || c.name === item);
       if (custom && !handledKeys.has(custom.id)) {
         handledKeys.add(custom.id);
-        result.push({
-          key: custom.id,
-          title: (columnTitles && columnTitles[custom.id]) || custom.name,
-          isCustom: true,
-          customId: custom.id,
-        });
+        if (!hiddenSet.has(custom.id) && !hiddenSet.has(custom.name)) {
+          result.push({
+            key: custom.id,
+            title: (columnTitles && columnTitles[custom.id]) || custom.name,
+            isCustom: true,
+            customId: custom.id,
+            customType: normalizeCustomColumnType(custom.type),
+          });
+        }
       }
     }
   }
@@ -120,23 +137,28 @@ export function resolveAllColumns(
   for (const b of baseKeys) {
     if (!handledKeys.has(b)) {
       handledKeys.add(b);
-      result.push({
-        key: b,
-        title: (columnTitles && columnTitles[b]) || b,
-        isCustom: false,
-      });
+      if (!hiddenSet.has(b)) {
+        result.push({
+          key: b,
+          title: (columnTitles && columnTitles[b]) || b,
+          isCustom: false,
+        });
+      }
     }
   }
 
   for (const c of customColumns) {
     if (!handledKeys.has(c.id)) {
       handledKeys.add(c.id);
-      result.push({
-        key: c.id,
-        title: (columnTitles && columnTitles[c.id]) || c.name,
-        isCustom: true,
-        customId: c.id,
-      });
+      if (!hiddenSet.has(c.id) && !hiddenSet.has(c.name)) {
+        result.push({
+          key: c.id,
+          title: (columnTitles && columnTitles[c.id]) || c.name,
+          isCustom: true,
+          customId: c.id,
+          customType: normalizeCustomColumnType(c.type),
+        });
+      }
     }
   }
 
@@ -899,7 +921,8 @@ export function buildContractorPerformanceComparison(
 
 export function createCustomColumn(
   rawName: string,
-  existing: CustomColumn[]
+  existing: CustomColumn[],
+  rawType: CustomColumnType = 'text'
 ): { column?: CustomColumn; error?: string } {
   const name = rawName.trim();
   if (!name) {
@@ -912,7 +935,7 @@ export function createCustomColumn(
     return { error: 'يوجد عمود بنفس هذا الاسم بالفعل.' };
   }
   const id = `col-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  return { column: { id, name } };
+  return { column: { id, name, type: normalizeCustomColumnType(rawType) } };
 }
 
 export function renameCustomColumn(
@@ -935,6 +958,17 @@ export function renameCustomColumn(
   return {
     columns: existing.map((c) => (c.id === columnId ? { ...c, name } : c)),
   };
+}
+
+export function updateCustomColumnType(
+  columnId: string,
+  rawType: CustomColumnType,
+  existing: CustomColumn[]
+): CustomColumn[] {
+  const nextType = normalizeCustomColumnType(rawType);
+  return existing.map((c) =>
+    c.id === columnId ? { ...c, type: nextType } : c
+  );
 }
 
 export function removeCustomColumn(
@@ -1264,3 +1298,44 @@ export function getActiveAlertsMonth(
   return sorted[0] || selectedMonth;
 }
 
+export function extractUniqueIssueSuggestions(
+  reports: ReportRecord[],
+  field: 'reportIssue' | 'assignmentIssue',
+  extraValues: string[] = []
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  const pushUnique = (raw: string | undefined) => {
+    const clean = (raw || '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    result.push(clean);
+  };
+
+  for (const r of reports) {
+    pushUnique(r[field]);
+  }
+  for (const val of extraValues) {
+    pushUnique(val);
+  }
+
+  return result;
+}
+
+export function filterIssueSuggestions(
+  knownIssues: string[],
+  query: string
+): string[] {
+  const trimmed = (query || '').trim();
+  if (!trimmed || knownIssues.length === 0) return [];
+  const lower = trimmed.toLowerCase();
+  return knownIssues.filter((item) => {
+    const clean = (item || '').trim();
+    return (
+      clean.length > 0 &&
+      clean !== trimmed &&
+      clean.toLowerCase().includes(lower)
+    );
+  });
+}

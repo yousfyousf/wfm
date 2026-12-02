@@ -118,3 +118,63 @@ test('createGitHubUpdatesClient sends GITHUB_TOKEN and detects newer release and
   assert.equal(olderRes.ok, true);
   assert.equal(olderRes.hasUpdate, false);
 });
+
+test('downloadLatestGithubFiles fetches release metadata and repository update files cleanly', async () => {
+  const client = createGitHubUpdatesClient({
+    getEnv: () => ({}),
+    fetchImpl: (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/releases/latest')) {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'v1.4.0',
+            name: 'الإصدار 1.4.0',
+            published_at: '2026-12-02T12:00:00Z',
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/contents/public/version.json')) {
+        return new Response(
+          JSON.stringify({
+            path: 'public/version.json',
+            sha: 'sha-ver',
+            content: Buffer.from(JSON.stringify({ version: '1.4.0' })).toString('base64'),
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/contents/package.json')) {
+        return new Response(
+          JSON.stringify({
+            path: 'package.json',
+            sha: 'sha-pkg',
+            content: Buffer.from(JSON.stringify({ version: '1.4.0' })).toString('base64'),
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/contents/index.html')) {
+        return new Response(
+          JSON.stringify({
+            path: 'index.html',
+            sha: 'sha-html',
+            content: Buffer.from('<html></html>').toString('base64'),
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch,
+  });
+
+  const res = await client.downloadLatestGithubFiles({ targetVersion: '1.3.0' });
+  assert.equal(res.ok, true);
+  assert.equal(res.latestVersion, '1.4.0');
+  assert.equal(res.downloadedFiles.length, 3);
+  assert.deepEqual(
+    res.downloadedFiles.map((f) => f.path),
+    ['public/version.json', 'package.json', 'index.html']
+  );
+});
+

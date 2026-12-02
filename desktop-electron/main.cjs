@@ -1,6 +1,9 @@
 const { app, BrowserWindow, Notification, dialog, ipcMain, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const http = require('http');
+const https = require('https');
+const { spawn } = require('child_process');
 
 // Must match "appId" in desktop-electron/package.json: Windows only shows
 // notifications for the AppUserModelID registered by the installer shortcut.
@@ -268,6 +271,202 @@ ipcMain.handle(
     }
   }
 );
+
+function downloadFileWithProgress(url, destPath, onProgress, redirectsLeft = 6) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const client = parsed.protocol === 'http:' ? http : https;
+    const req = client.get(
+      url,
+      { headers: { 'User-Agent': 'BalaghatTracker-Updater' } },
+      (res) => {
+        if (
+          res.statusCode &&
+          res.statusCode >= 300 &&
+          res.statusCode < 400 &&
+          res.headers.location &&
+          redirectsLeft > 0
+        ) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, url).toString();
+          downloadFileWithProgress(nextUrl, destPath, onProgress, redirectsLeft - 1)
+            .then(resolve)
+            .catch(reject);
+          return;
+        }
+        if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
+          res.resume();
+          reject(new Error(`HTTP ${res.statusCode || 'ERR'}`));
+          return;
+        }
+
+        const totalBytes = parseInt(res.headers['content-length'] || '0', 10) || 0;
+        let receivedBytes = 0;
+        const fileStream = fs.createWriteStream(destPath);
+
+        res.on('data', (chunk) => {
+          receivedBytes += chunk.length;
+          if (onProgress) {
+            const percent =
+              totalBytes > 0 ? Math.min(99, Math.round((receivedBytes / totalBytes) * 100)) : 50;
+            onProgress(percent, receivedBytes, totalBytes);
+          }
+        });
+
+        res.pipe(fileStream);
+        fileStream.on('finish', () => {
+          fileStream.close(() => {
+            if (onProgress) onProgress(100, receivedBytes, totalBytes || receivedBytes);
+            resolve({ destPath, size: receivedBytes });
+          });
+        });
+        fileStream.on('error', (err) => {
+          try {
+            fs.unlinkSync(destPath);
+          } catch {
+            // ignore
+          }
+          reject(err);
+        });
+      }
+    );
+    req.on('error', reject);
+  });
+}
+
+function fetchGitHubReleaseJson(apiUrl) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      apiUrl,
+      {
+        headers: {
+          Accept: 'application/vnd.github.v3+json',
+          'User-Agent': 'BalaghatTracker-Updater',
+        },
+      },
+      (res) => {
+        let raw = '';
+        res.on('data', (chunk) => {
+          raw += chunk;
+        });
+        res.on('end', () => {
+          try {
+            const parsed = JSON.parse(raw || '{}');
+            resolve({ ok: Boolean(res.statusCode && res.statusCode >= 200 && res.statusCode < 300), status: res.statusCode || 500, data: parsed });
+          } catch (err) {
+            reject(err);
+          }
+        });
+      }
+    );
+    req.on('error', reject);
+  });
+}
+
+async function fetchGitHubLatestExeAsset() {
+  let releaseData = null;
+  const latestRes = await fetchGitHubReleaseJson(
+    'https://api.github.com/repos/yousfyousf/wfm/releases/latest'
+  );
+  if (latestRes.ok && latestRes.data && typeof latestRes.data === 'object') {
+    releaseData = latestRes.data;
+  } else {
+    const listRes = await fetchGitHubReleaseJson(
+      'https://api.github.com/repos/yousfyousf/wfm/releases?per_page=5'
+    );
+    if (listRes.ok && Array.isArray(listRes.data) && listRes.data.length > 0) {
+      releaseData = listRes.data[0];
+    }
+  }
+
+  const assets = Array.isArray(releaseData?.assets) ? releaseData.assets : [];
+  const exeAsset =
+    assets.find(
+      (a) =>
+        typeof a?.name === 'string' &&
+        a.name.toLowerCase().includes('setup') &&
+        a.name.toLowerCase().endsWith('.exe')
+    ) ||
+    assets.find(
+      (a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.exe')
+    );
+
+  if (exeAsset && exeAsset.browser_download_url) {
+    return exeAsset.browser_download_url;
+  }
+  throw new Error('لم يتم العثور على ملف تثبيت EXE في الإصدار الأحدث.');
+}
+
+ipcMain.handle('install-in-app-update', async (event, { downloadUrl } = {}) => {
+  const sendProgress = (percent, message) => {
+    try {
+      event.sender.send('in-app-update-progress', { percent, message });
+    } catch {
+      // ignore if window closed
+    }
+  };
+
+  try {
+    sendProgress(5, 'جاري تجهيز حزمة التحديث داخل البرنامج...');
+    let resolvedUrl =
+      typeof downloadUrl === 'string' && /^https?:\/\/.+\.exe(\?.*)?$/i.test(downloadUrl)
+        ? downloadUrl
+        : '';
+
+    if (!resolvedUrl) {
+      try {
+        resolvedUrl = await fetchGitHubLatestExeAsset();
+      } catch {
+        // fallback: clear HTTP cache and reload the app window in-place
+        if (mainWindowRef && !mainWindowRef.isDestroyed()) {
+          await mainWindowRef.webContents.session.clearCache();
+          mainWindowRef.webContents.reloadIgnoringCache();
+        }
+        return { ok: true, mode: 'reloaded' };
+      }
+    }
+
+    const safeFileName = path
+      .basename(new URL(resolvedUrl).pathname || 'BalaghatTracker-Setup.exe')
+      .replace(/[\\/:*?"<>|]/g, '_');
+    const tempInstallerPath = path.join(app.getPath('temp'), safeFileName);
+
+    sendProgress(10, 'جاري تحميل التحديث داخل البرنامج...');
+    await downloadFileWithProgress(resolvedUrl, tempInstallerPath, (percent) => {
+      sendProgress(percent, `جاري تنزيل التحديث (${percent}%)...`);
+    });
+
+    sendProgress(100, 'جاري تثبيت التحديث وإعادة تشغيل البرنامج...');
+    const isSetupInstaller = /setup/i.test(safeFileName);
+    const child = isSetupInstaller
+      ? spawn(tempInstallerPath, ['/S'], {
+          detached: true,
+          stdio: 'ignore',
+        })
+      : spawn(tempInstallerPath, [], {
+          detached: true,
+          stdio: 'ignore',
+        });
+    child.unref();
+
+    setTimeout(() => {
+      app.quit();
+    }, 600);
+
+    return { ok: true, mode: 'installer', path: tempInstallerPath };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+});
 
 // Allow only one running copy: opening the shortcut again focuses the
 // existing window instead of starting a second app writing the same data.

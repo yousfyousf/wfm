@@ -60,7 +60,25 @@ function sanitizeReportForSync(report?: ReportRecord): ReportRecord | undefined 
   const afterTooLarge =
     typeof report.afterImageDataUrl === 'string' &&
     report.afterImageDataUrl.length > MAX_SYNC_IMAGE_DATA_URL_LENGTH;
-  if (!beforeTooLarge && !afterTooLarge) {
+
+  let customValuesChanged = false;
+  let nextCustomValues = report.customValues;
+  if (report.customValues && typeof report.customValues === 'object') {
+    const cloned: Record<string, string> = {};
+    for (const [k, v] of Object.entries(report.customValues)) {
+      if (typeof v === 'string' && v.length > MAX_SYNC_IMAGE_DATA_URL_LENGTH && v.startsWith('data:image/')) {
+        cloned[k] = '[omitted_large_image]';
+        customValuesChanged = true;
+      } else {
+        cloned[k] = v;
+      }
+    }
+    if (customValuesChanged) {
+      nextCustomValues = cloned;
+    }
+  }
+
+  if (!beforeTooLarge && !afterTooLarge && !customValuesChanged) {
     return report;
   }
   return {
@@ -71,6 +89,7 @@ function sanitizeReportForSync(report?: ReportRecord): ReportRecord | undefined 
     afterImageDataUrl: afterTooLarge
       ? '[omitted_large_image]'
       : report.afterImageDataUrl,
+    customValues: nextCustomValues,
   };
 }
 
@@ -272,6 +291,15 @@ export interface DispatchSyncOutcome {
 
 const NON_RETRIABLE_HTTP_STATUSES = new Set([400, 404, 405, 413, 415, 422]);
 
+function isPackagedStaticOrigin(): boolean {
+  if (typeof window === 'undefined' || !window.location?.protocol) return false;
+  return (
+    window.location.protocol === 'file:' ||
+    window.location.protocol === 'capacitor:' ||
+    window.location.protocol === 'ionic:'
+  );
+}
+
 export async function dispatchRealtimeSyncEvent(
   event: RealtimeSyncEvent,
   options?: { timeoutMs?: number; googleDriveWebhookUrl?: string }
@@ -285,8 +313,45 @@ export async function dispatchRealtimeSyncEvent(
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
   try {
+    const envelope = buildWebhookSyncBody(event);
+    const directMode = isPackagedStaticOrigin();
+
+    if (directMode) {
+      const targetUrl =
+        options?.googleDriveWebhookUrl?.trim() || LOCKED_GOOGLE_DRIVE_WEBHOOK_URL;
+      const response = await fetch(targetUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(envelope),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+
+      if (!response.ok) {
+        return {
+          ok: false,
+          statusCode: response.status,
+          retriable: !NON_RETRIABLE_HTTP_STATUSES.has(response.status),
+          error: `HTTP ${response.status}`,
+        };
+      }
+
+      const data = (await response.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+      };
+      if (data && data.ok === false) {
+        return {
+          ok: false,
+          statusCode: 422,
+          retriable: false,
+          error: typeof data.error === 'string' ? data.error : 'خطأ من Google Apps Script',
+        };
+      }
+      return { ok: true, statusCode: response.status };
+    }
+
     const bodyPayload = {
-      ...buildWebhookSyncBody(event),
+      ...envelope,
       ...(options?.googleDriveWebhookUrl ? { webhookUrl: options.googleDriveWebhookUrl.trim() } : {}),
     };
 
@@ -404,6 +469,7 @@ export interface LoginBackupResult {
   statusCode?: number;
   filename?: string;
   recordsCount: number;
+  error?: string;
 }
 
 export async function performLoginBackupToDrive(params: {
@@ -464,6 +530,7 @@ export async function performLoginBackupToDrive(params: {
       statusCode: outcome.statusCode,
       filename,
       recordsCount,
+      error: outcome.error,
     };
   }
 }

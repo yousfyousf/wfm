@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Clock, X } from 'lucide-react';
-import { DEFAULT_ASSIGNMENT_ISSUES } from '../utils/reportLogic';
+import { filterIssueSuggestions } from '../utils/reportLogic';
 
 interface DelayReasonPromptModalProps {
   isOpen: boolean;
@@ -9,6 +9,7 @@ interface DelayReasonPromptModalProps {
   delayMinutes: number;
   thresholdMinutes: number;
   initialReason?: string;
+  knownAssignmentIssues?: string[];
   onConfirm: (reason: string) => void;
   onClose: () => void;
 }
@@ -20,23 +21,29 @@ export const DelayReasonPromptModal: React.FC<DelayReasonPromptModalProps> = ({
   delayMinutes,
   thresholdMinutes,
   initialReason = '',
+  knownAssignmentIssues = [],
   onConfirm,
   onClose,
 }) => {
   const [reason, setReason] = useState<string>(initialReason);
   const [error, setError] = useState<string>('');
+  const [inputFocused, setInputFocused] = useState<boolean>(false);
 
   useEffect(() => {
     if (isOpen) {
       setReason(initialReason);
       setError('');
+      setInputFocused(false);
     }
   }, [isOpen, initialReason]);
 
   if (!isOpen) return null;
 
   const overBy = delayMinutes - thresholdMinutes;
-  const quickReasons = DEFAULT_ASSIGNMENT_ISSUES.filter(Boolean);
+  const quickReasons = knownAssignmentIssues.filter((item) => Boolean(item && item.trim()));
+  const typedSuggestions = inputFocused
+    ? filterIssueSuggestions(quickReasons, reason)
+    : [];
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,35 +106,37 @@ export const DelayReasonPromptModal: React.FC<DelayReasonPromptModalProps> = ({
         </div>
 
         <div className="p-5 space-y-4">
-          <div className="space-y-2">
-            <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-              اختر سبباً سريعاً أو اكتب السبب بالتفصيل:
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {quickReasons.map((item) => {
-                const selected = reason.trim() === item;
-                return (
-                  <button
-                    key={item}
-                    type="button"
-                    onClick={() => {
-                      setReason(item);
-                      setError('');
-                    }}
-                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                      selected
-                        ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white dark:border-sky-400 dark:bg-sky-600'
-                        : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
-                    }`}
-                  >
-                    {item}
-                  </button>
-                );
-              })}
+          {quickReasons.length > 0 && (
+            <div className="space-y-2">
+              <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                أسباب مسجلة سابقاً أو اكتب السبب بالتفصيل:
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {quickReasons.map((item) => {
+                  const selected = reason.trim() === item;
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => {
+                        setReason(item);
+                        setError('');
+                      }}
+                      className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                        selected
+                          ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white dark:border-sky-400 dark:bg-sky-600'
+                          : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {item}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
-          <div>
+          <div className="relative">
             <label
               htmlFor="delay-reason-modal-input"
               className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
@@ -138,15 +147,48 @@ export const DelayReasonPromptModal: React.FC<DelayReasonPromptModalProps> = ({
               id="delay-reason-modal-input"
               data-testid="delay-reason-input"
               type="text"
+              autoComplete="off"
               autoFocus
               value={reason}
+              onFocus={() => setInputFocused(true)}
+              onBlur={() => setInputFocused(false)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setInputFocused(false);
+                }
+              }}
               onChange={(e) => {
                 setReason(e.target.value);
+                if (!inputFocused) setInputFocused(true);
                 if (error) setError('');
               }}
-              placeholder="اكتب لماذا تأخر الإسناد عن 15 دقيقة..."
+              placeholder="اكتب لماذا تأخر الإسناد..."
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-amber-600 dark:focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
             />
+            {typedSuggestions.length > 0 && (
+              <div
+                role="listbox"
+                className="absolute right-0 left-0 top-full mt-1 z-30 max-h-40 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1"
+              >
+                {typedSuggestions.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    role="option"
+                    aria-selected={reason.trim() === item}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setReason(item);
+                      setInputFocused(false);
+                      setError('');
+                    }}
+                    className="w-full px-3 py-1.5 text-xs text-right text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors truncate"
+                  >
+                    {item}
+                  </button>
+                ))}
+              </div>
+            )}
             {error && (
               <p
                 role="alert"

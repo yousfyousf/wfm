@@ -12,6 +12,7 @@ interface PrintPdfReportProps {
   customColumns: CustomColumn[];
   columnOrder?: string[];
   columnTitles?: Record<string, string>;
+  hiddenColumns?: string[];
   selectedMonth: string;
   maxDelayThreshold: number;
   exportFormat?: 'detailed' | 'summary';
@@ -25,6 +26,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
   customColumns,
   columnOrder = [],
   columnTitles = {},
+  hiddenColumns = [],
   selectedMonth,
   maxDelayThreshold,
   exportFormat = 'detailed',
@@ -45,7 +47,12 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
       : 0;
 
   const visibleColumns = useMemo(() => {
-    const all = resolveAllColumns(columnOrder, columnTitles, customColumns);
+    const all = resolveAllColumns(
+      columnOrder,
+      columnTitles,
+      customColumns,
+      hiddenColumns
+    );
     if (!isSummary) return all;
     const summaryExcluded = new Set([
       'نوع البلاغ',
@@ -56,7 +63,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
       'صورة بعد',
     ]);
     return all.filter((col) => !col.isCustom && !summaryExcluded.has(col.key));
-  }, [columnOrder, columnTitles, customColumns, isSummary]);
+  }, [columnOrder, columnTitles, customColumns, hiddenColumns, isSummary]);
 
   const ReportSheet = (
     <div dir="rtl" className="bg-white text-slate-900 space-y-4">
@@ -234,11 +241,40 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                     );
                   }
                   if (col.isCustom) {
+                    const customVal =
+                      rec.customValues?.[col.customId || col.key] ||
+                      rec.customValues?.[col.title] ||
+                      '';
+                    if (col.customType === 'image') {
+                      return (
+                        <td
+                          key={col.key}
+                          className="border border-slate-300 px-1.5 py-1.5 text-[10px]"
+                        >
+                          {customVal.startsWith('data:image/') ? (
+                            <img
+                              src={customVal}
+                              alt={col.title}
+                              className="w-10 h-8 object-cover rounded mx-auto border border-slate-200"
+                            />
+                          ) : (
+                            'لا يوجد صوره'
+                          )}
+                        </td>
+                      );
+                    }
+                    const isMonoType =
+                      col.customType === 'date' ||
+                      col.customType === 'number' ||
+                      col.customType === 'time';
                     return (
-                      <td key={col.key} className="border border-slate-300 px-1.5 py-1.5">
-                        {rec.customValues?.[col.customId || col.key] ||
-                          rec.customValues?.[col.title] ||
-                          '—'}
+                      <td
+                        key={col.key}
+                        className={`border border-slate-300 px-1.5 py-1.5 ${
+                          isMonoType ? 'font-mono-num' : ''
+                        }`}
+                      >
+                        {customVal || '—'}
                       </td>
                     );
                   }

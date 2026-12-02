@@ -28,7 +28,6 @@ interface ActivityLogModalProps {
   isOpen: boolean;
   logs: ActivityLogEntry[];
   onClose: () => void;
-  onClearLogs: () => void;
   onFocusReport?: (workOrder: string) => void;
   onRequestSaveFile?: (request: PendingSaveFileRequest) => void;
 }
@@ -37,7 +36,6 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
   isOpen,
   logs,
   onClose,
-  onClearLogs,
   onFocusReport,
   onRequestSaveFile,
 }) => {
@@ -45,7 +43,6 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
   const [selectedAction, setSelectedAction] = useState<ActivityActionType | 'all'>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
-  const [confirmClearOpen, setConfirmClearOpen] = useState<boolean>(false);
 
   const filteredLogs = useMemo(() => {
     let result = [...logs];
@@ -496,42 +493,6 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {confirmClearOpen ? (
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-rose-600 dark:text-rose-400 font-bold">
-                  هل أنت متأكد من مسح السجل؟
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClearLogs();
-                    setConfirmClearOpen(false);
-                  }}
-                  className="rounded-lg bg-rose-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-700"
-                >
-                  نعم، امسح
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmClearOpen(false)}
-                  className="rounded-lg border border-slate-300 dark:border-slate-600 px-2.5 py-1 text-xs text-slate-700 dark:text-slate-300"
-                >
-                  إلغاء
-                </button>
-              </div>
-            ) : (
-              logs.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setConfirmClearOpen(true)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  مسح السجل
-                </button>
-              )
-            )}
-
             <button
               type="button"
               onClick={onClose}

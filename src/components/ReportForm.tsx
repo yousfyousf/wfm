@@ -1,12 +1,12 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import { ImagePlus, Trash2, Clock, AlertTriangle } from 'lucide-react';
 import {
-  DEFAULT_ASSIGNMENT_ISSUES,
   DEFAULT_CONTRACTORS,
-  DEFAULT_REPORT_ISSUES,
   DEFAULT_REPORT_TYPES,
   calculateAssignmentMinutes,
   evaluateDraftAlert,
+  filterIssueSuggestions,
+  normalizeCustomColumnType,
   type CustomColumn,
   type OneDriveSettings,
   type ReportDraft,
@@ -17,6 +17,8 @@ interface ReportFormProps {
   draft: ReportDraft;
   editingId: string | null;
   knownLocations: string[];
+  knownReportIssues?: string[];
+  knownAssignmentIssues?: string[];
   alertSettings: Pick<
     OneDriveSettings,
     'alertsEnabled' | 'maxDelayMinutesThreshold' | 'approachingMinutesWindow'
@@ -66,6 +68,8 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   draft,
   editingId,
   knownLocations,
+  knownReportIssues = [],
+  knownAssignmentIssues = [],
   alertSettings,
   validationErrors,
   customColumns = [],
@@ -76,6 +80,15 @@ export const ReportForm: React.FC<ReportFormProps> = ({
 }) => {
   const beforeInputRef = useRef<HTMLInputElement>(null);
   const afterInputRef = useRef<HTMLInputElement>(null);
+  const [reportIssueFocused, setReportIssueFocused] = useState(false);
+  const [assignIssueFocused, setAssignIssueFocused] = useState(false);
+
+  const reportIssueSuggestions = reportIssueFocused
+    ? filterIssueSuggestions(knownReportIssues, draft.reportIssue)
+    : [];
+  const assignIssueSuggestions = assignIssueFocused
+    ? filterIssueSuggestions(knownAssignmentIssues, draft.assignmentIssue)
+    : [];
 
   const liveMinutes = calculateAssignmentMinutes(
     draft.operationDate,
@@ -343,7 +356,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
           </div>
 
           {/* مشكلة البلاغ */}
-          <div>
+          <div className="relative">
             <label
               htmlFor="field-report-issue"
               className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
@@ -352,26 +365,62 @@ export const ReportForm: React.FC<ReportFormProps> = ({
             </label>
             <input
               id="field-report-issue"
-              list="report-issues-list"
+              autoComplete="off"
+              role="combobox"
+              aria-expanded={reportIssueSuggestions.length > 0}
+              aria-autocomplete="list"
+              aria-controls="report-issue-suggestions-listbox"
               value={draft.reportIssue}
-              onChange={(e) => onChange({ reportIssue: e.target.value })}
+              onFocus={() => setReportIssueFocused(true)}
+              onBlur={() => setReportIssueFocused(false)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setReportIssueFocused(false);
+                }
+              }}
+              onChange={(e) => {
+                onChange({ reportIssue: e.target.value });
+                if (!reportIssueFocused) setReportIssueFocused(true);
+              }}
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
-              placeholder="اختر أو اتركه فارغاً"
+              placeholder="اكتب مشكلة البلاغ (أو اتركه فارغاً)"
             />
-            <datalist id="report-issues-list">
-              {DEFAULT_REPORT_ISSUES.filter(Boolean).map((item) => (
-                <option key={item} value={item} />
-              ))}
-            </datalist>
+            {reportIssueSuggestions.length > 0 && (
+              <div
+                id="report-issue-suggestions-listbox"
+                role="listbox"
+                data-testid="report-issue-suggestions"
+                className="absolute right-0 left-0 top-full mt-1 z-30 max-h-48 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1"
+              >
+                {reportIssueSuggestions.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    role="option"
+                    aria-selected={draft.reportIssue.trim() === item}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      onChange({ reportIssue: item });
+                      setReportIssueFocused(false);
+                    }}
+                    className="w-full px-3 py-1.5 text-xs text-right text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors truncate"
+                  >
+                    {item}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* مشكلة الإسناد */}
-          <div className="lg:col-span-2">
+          <div className="lg:col-span-2 relative">
             {(() => {
-              const effectiveThreshold =
+              const effectiveThreshold = Math.min(
+                15,
                 alertSettings.maxDelayMinutesThreshold > 0
                   ? alertSettings.maxDelayMinutesThreshold
-                  : 15;
+                  : 15
+              );
               const isOverThreshold =
                 liveMinutes !== null && liveMinutes > effectiveThreshold;
               const missingReason =
@@ -390,33 +439,82 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                   >
                     {isOverThreshold
                       ? `لماذا تجاوز ${effectiveThreshold} دقيقة؟ (${assignIssueTitle}) *`
-                      : `${assignIssueTitle} (قابل للكتابة)`}
+                      : `${assignIssueTitle} (قابل للكتابة — اختياري حتى ${effectiveThreshold} د)`}
                   </label>
-                  <input
-                    id="field-assign-issue"
-                    list="assign-issues-list"
-                    value={draft.assignmentIssue}
-                    onChange={(e) => onChange({ assignmentIssue: e.target.value })}
-                    className={`w-full rounded-lg border px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 ${
-                      missingReason
-                        ? 'border-amber-400 dark:border-amber-500 bg-amber-50/40 dark:bg-amber-950/20 focus:border-amber-600 focus:ring-amber-500/20'
-                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20'
-                    }`}
-                    placeholder={
-                      isOverThreshold
-                        ? `مطلوب: اكتب أو اختر لماذا تجاوز ${effectiveThreshold} دقيقة...`
-                        : 'اختر أو اكتب سبب تأخر الإسناد'
-                    }
-                  />
-                  {isOverThreshold && (
+                  <div className="relative">
+                    <input
+                      id="field-assign-issue"
+                      autoComplete="off"
+                      role="combobox"
+                      aria-expanded={assignIssueSuggestions.length > 0}
+                      aria-autocomplete="list"
+                      aria-controls="assign-issue-suggestions-listbox"
+                      value={draft.assignmentIssue}
+                      onFocus={() => setAssignIssueFocused(true)}
+                      onBlur={() => setAssignIssueFocused(false)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          setAssignIssueFocused(false);
+                        }
+                      }}
+                      onChange={(e) => {
+                        onChange({ assignmentIssue: e.target.value });
+                        if (!assignIssueFocused) setAssignIssueFocused(true);
+                      }}
+                      className={`w-full rounded-lg border px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 ${
+                        missingReason
+                          ? 'border-amber-400 dark:border-amber-500 bg-amber-50/40 dark:bg-amber-950/20 focus:border-amber-600 focus:ring-amber-500/20'
+                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20'
+                      }`}
+                      placeholder={
+                        isOverThreshold
+                          ? `إلزامي: اكتب مبرر تجاوز ${effectiveThreshold} دقيقة...`
+                          : 'اكتب سبب تأخر الإسناد (اختياري ضمن الحد)'
+                      }
+                    />
+                    {assignIssueSuggestions.length > 0 && (
+                      <div
+                        id="assign-issue-suggestions-listbox"
+                        role="listbox"
+                        data-testid="assign-issue-suggestions"
+                        className="absolute right-0 left-0 top-full mt-1 z-30 max-h-48 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1"
+                      >
+                        {assignIssueSuggestions.map((item) => (
+                          <button
+                            key={item}
+                            type="button"
+                            role="option"
+                            aria-selected={draft.assignmentIssue.trim() === item}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              onChange({ assignmentIssue: item });
+                              setAssignIssueFocused(false);
+                            }}
+                            className="w-full px-3 py-1.5 text-xs text-right text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors truncate"
+                          >
+                            {item}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  {missingReason && (
+                    <p
+                      data-testid="assign-issue-required-hint"
+                      className="mt-1 text-[11px] font-semibold text-red-700 dark:text-red-400"
+                    >
+                      إلزامي: مدة الإسناد ({liveMinutes} دقيقة) تجاوزت {effectiveThreshold} دقيقة — يجب كتابة المبرر قبل الحفظ.
+                    </p>
+                  )}
+                  {isOverThreshold && knownAssignmentIssues.length > 0 && (
                     <div
                       data-testid="form-delay-reason-chips"
                       className="mt-1.5 flex flex-wrap items-center gap-1"
                     >
                       <span className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 ml-1">
-                        اختر السبب:
+                        مكتوبة سابقاً:
                       </span>
-                      {DEFAULT_ASSIGNMENT_ISSUES.filter(Boolean).map((item) => (
+                      {knownAssignmentIssues.map((item) => (
                         <button
                           key={item}
                           type="button"
@@ -432,11 +530,6 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                       ))}
                     </div>
                   )}
-                  <datalist id="assign-issues-list">
-                    {DEFAULT_ASSIGNMENT_ISSUES.filter(Boolean).map((item) => (
-                      <option key={item} value={item} />
-                    ))}
-                  </datalist>
                 </>
               );
             })()}
@@ -459,8 +552,148 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                   draft.customValues?.[col.id] ??
                   draft.customValues?.[col.name] ??
                   '';
+                const colType = normalizeCustomColumnType(col.type);
+                const updateCustomVal = (nextVal: string) => {
+                  const nextCustom = {
+                    ...(draft.customValues || {}),
+                    [col.id]: nextVal,
+                  };
+                  onChange({ customValues: nextCustom });
+                };
+
+                if (colType === 'image') {
+                  return (
+                    <div
+                      key={col.id}
+                      data-testid={`custom-field-image-${col.id}`}
+                      className="sm:col-span-2 lg:col-span-2"
+                    >
+                      <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        {title} (صورة)
+                      </span>
+                      <div className="flex items-center gap-3 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 p-2.5">
+                        <div className="w-16 h-12 rounded-md bg-slate-200 dark:bg-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+                          {val && val.startsWith('data:image/') ? (
+                            <img
+                              src={val}
+                              alt={`معاينة ${title}`}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                              لا توجد
+                            </span>
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <input
+                              id={`field-custom-${col.id}`}
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={async (e) => {
+                                const file = e.target.files?.[0];
+                                if (!file) return;
+                                const dataUrl = await fileToResizedDataUrl(file);
+                                updateCustomVal(dataUrl);
+                              }}
+                            />
+                            <label
+                              htmlFor={`field-custom-${col.id}`}
+                              className="cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                            >
+                              <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
+                              إرفاق {title}
+                            </label>
+                            {val && (
+                              <button
+                                type="button"
+                                aria-label={`إزالة ${title}`}
+                                onClick={() => updateCustomVal('')}
+                                className="p-1.5 rounded-md text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-1">
+                            {val ? 'تم إرفاق الصورة بنجاح' : 'لم يتم اختيار صورة'}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (colType === 'date') {
+                  return (
+                    <div key={col.id} data-testid={`custom-field-date-${col.id}`}>
+                      <label
+                        htmlFor={`field-custom-${col.id}`}
+                        className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                      >
+                        {title} (تاريخ DD-MM-YYYY)
+                      </label>
+                      <CalendarDatePicker
+                        id={`field-custom-${col.id}`}
+                        label={title}
+                        value={val}
+                        onChange={(nextDate) => updateCustomVal(nextDate)}
+                        showTodayButton
+                      />
+                    </div>
+                  );
+                }
+
+                if (colType === 'time') {
+                  return (
+                    <div key={col.id} data-testid={`custom-field-time-${col.id}`}>
+                      <label
+                        htmlFor={`field-custom-${col.id}`}
+                        className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                      >
+                        {title} (وقت HH:MM)
+                      </label>
+                      <input
+                        id={`field-custom-${col.id}`}
+                        type="text"
+                        dir="ltr"
+                        maxLength={5}
+                        value={val}
+                        onChange={(e) => updateCustomVal(e.target.value)}
+                        className="w-full font-mono-num text-center rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
+                        placeholder="HH:MM"
+                      />
+                    </div>
+                  );
+                }
+
+                if (colType === 'number') {
+                  return (
+                    <div key={col.id} data-testid={`custom-field-number-${col.id}`}>
+                      <label
+                        htmlFor={`field-custom-${col.id}`}
+                        className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                      >
+                        {title} (رقم)
+                      </label>
+                      <input
+                        id={`field-custom-${col.id}`}
+                        type="number"
+                        dir="ltr"
+                        inputMode="decimal"
+                        value={val}
+                        onChange={(e) => updateCustomVal(e.target.value)}
+                        className="w-full font-mono-num text-left rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
+                        placeholder="0"
+                      />
+                    </div>
+                  );
+                }
+
                 return (
-                  <div key={col.id}>
+                  <div key={col.id} data-testid={`custom-field-text-${col.id}`}>
                     <label
                       htmlFor={`field-custom-${col.id}`}
                       className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
@@ -469,14 +702,9 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                     </label>
                     <input
                       id={`field-custom-${col.id}`}
+                      type="text"
                       value={val}
-                      onChange={(e) => {
-                        const nextCustom = {
-                          ...(draft.customValues || {}),
-                          [col.id]: e.target.value,
-                        };
-                        onChange({ customValues: nextCustom });
-                      }}
+                      onChange={(e) => updateCustomVal(e.target.value)}
                       className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
                       placeholder={`أدخل ${title}...`}
                     />

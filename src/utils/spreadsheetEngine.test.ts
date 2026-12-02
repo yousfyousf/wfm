@@ -258,3 +258,37 @@ test('consolidateAllSheetsIntoMaster aggregates all forward sheets into a single
   assert.ok(res.allRecords.length >= 2);
   assert.ok(res.masterSheet.rowCount >= 3);
 });
+
+test('extractReportsFromSheet blocks rows exceeding 15 minutes without assignmentIssue when requireDelayReason is true', () => {
+  const sheet = createReportsLinkedSheet([], [], DEFAULT_LOCATIONS, 'نوفمبر 2026', 's-req', '11-2026');
+  // Row 1: 14 minutes delay, NO assignmentIssue -> ALLOWED
+  sheet.cells[cellKey(1, 1)] = { raw: 'الخريف' };
+  sheet.cells[cellKey(1, 2)] = { raw: 'تسرب عداد' };
+  sheet.cells[cellKey(1, 3)] = { raw: 'حائل' };
+  sheet.cells[cellKey(1, 4)] = { raw: '15027062019111' };
+  sheet.cells[cellKey(1, 5)] = { raw: '28-11-2026' };
+  sheet.cells[cellKey(1, 6)] = { raw: '09:00' };
+  sheet.cells[cellKey(1, 8)] = { raw: '28-11-2026' };
+  sheet.cells[cellKey(1, 9)] = { raw: '09:14' };
+
+  // Row 2: 20 minutes delay, NO assignmentIssue -> BLOCKED
+  sheet.cells[cellKey(2, 1)] = { raw: 'الخريف' };
+  sheet.cells[cellKey(2, 2)] = { raw: 'تسرب عداد' };
+  sheet.cells[cellKey(2, 3)] = { raw: 'حائل' };
+  sheet.cells[cellKey(2, 4)] = { raw: '15027062019222' };
+  sheet.cells[cellKey(2, 5)] = { raw: '28-11-2026' };
+  sheet.cells[cellKey(2, 6)] = { raw: '10:00' };
+  sheet.cells[cellKey(2, 8)] = { raw: '28-11-2026' };
+  sheet.cells[cellKey(2, 9)] = { raw: '10:20' };
+
+  const syncRes = extractReportsFromSheet(sheet, [], [], {
+    requireDelayReason: true,
+    maxDelayThreshold: 15,
+  });
+
+  assert.equal(syncRes.validRecordsToUpsert.length, 1);
+  assert.equal(syncRes.validRecordsToUpsert[0].workOrder, '15027062019111');
+  assert.equal(syncRes.incompleteRows.length, 1);
+  assert.equal(syncRes.incompleteRows[0].workOrder, '15027062019222');
+});
+

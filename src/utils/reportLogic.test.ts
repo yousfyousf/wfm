@@ -23,10 +23,14 @@ import {
   renameCustomColumn,
   validateReportDraft,
   normalizeWindowsPath,
+  normalizeCustomColumnType,
   getColumnTitle,
   resolveAllColumns,
+  updateCustomColumnType,
   buildMonthlyOnTimeVsDelayedChartData,
   getActiveAlertsMonth,
+  extractUniqueIssueSuggestions,
+  filterIssueSuggestions,
   type CustomColumn,
   type ReportDraft,
 } from './reportLogic';
@@ -484,7 +488,82 @@ test('getActiveAlertsMonth scopes to selectedMonth or latest month with reports 
   assert.equal(getActiveAlertsMonth([], '11-2026', true), '11-2026');
 });
 
+test('extractUniqueIssueSuggestions & filterIssueSuggestions return empty when empty and suggest only matching existing entries while typing', () => {
+  assert.deepEqual(extractUniqueIssueSuggestions([], 'reportIssue', []), []);
+  assert.deepEqual(extractUniqueIssueSuggestions([], 'assignmentIssue', ['  ', '']), []);
 
+  const extracted = extractUniqueIssueSuggestions(
+    [
+      { ...INITIAL_SEED_REPORTS[0], reportIssue: 'تسريب عداد فرعي', assignmentIssue: 'تأخر من المراقب' },
+      { ...INITIAL_SEED_REPORTS[0], id: 'r2', reportIssue: 'تسريب عداد فرعي', assignmentIssue: '' },
+    ],
+    'reportIssue',
+    ['تسريب خزان أرضي', 'تسريب عداد فرعي']
+  );
+  assert.deepEqual(extracted, ['تسريب عداد فرعي', 'تسريب خزان أرضي']);
 
+  // Empty query never suggests anything
+  assert.deepEqual(filterIssueSuggestions(extracted, ''), []);
+  assert.deepEqual(filterIssueSuggestions(extracted, '   '), []);
 
+  // Partial typed query matches only previously written entries
+  assert.deepEqual(filterIssueSuggestions(extracted, 'عداد'), ['تسريب عداد فرعي']);
+  assert.deepEqual(filterIssueSuggestions(extracted, 'تسريب'), [
+    'تسريب عداد فرعي',
+    'تسريب خزان أرضي',
+  ]);
+
+  // Exact match hides itself once chosen/completed
+  assert.deepEqual(filterIssueSuggestions(extracted, 'تسريب عداد فرعي'), []);
+});
+
+test('resolveAllColumns omits deleted/hidden standard and custom columns', () => {
+  const customCols: CustomColumn[] = [{ id: 'col-custom-1', name: 'المشرف الميداني' }];
+  const resolved = resolveAllColumns(
+    [...EXCEL_COLUMNS, 'col-custom-1'],
+    {},
+    customCols,
+    ['صورة قبل', 'صورة بعد', 'مشكلة البلاغ']
+  );
+
+  assert.equal(resolved.some((c) => c.key === 'صورة قبل'), false);
+  assert.equal(resolved.some((c) => c.key === 'صورة بعد'), false);
+  assert.equal(resolved.some((c) => c.key === 'مشكلة البلاغ'), false);
+  assert.equal(resolved.some((c) => c.key === 'أمر العمل \\ العملية'), true);
+  assert.equal(resolved.some((c) => c.key === 'col-custom-1'), true);
+});
+
+test('supports typed custom columns (image, date, number, time, text) and updating types', () => {
+  const imgRes = createCustomColumn('صورة الموقع', [], 'image');
+  assert.ok(imgRes.column);
+  assert.equal(imgRes.column!.type, 'image');
+
+  const dateRes = createCustomColumn('تاريخ المتابعة', [imgRes.column!], 'date');
+  assert.ok(dateRes.column);
+  assert.equal(dateRes.column!.type, 'date');
+
+  const numRes = createCustomColumn('العداد', [imgRes.column!, dateRes.column!], 'number');
+  assert.ok(numRes.column);
+  assert.equal(numRes.column!.type, 'number');
+
+  const timeRes = createCustomColumn('وقت الإغلاق', [imgRes.column!, dateRes.column!, numRes.column!], 'time');
+  assert.ok(timeRes.column);
+  assert.equal(timeRes.column!.type, 'time');
+
+  const legacyCol: CustomColumn = { id: 'col-legacy', name: 'ملاحظات' };
+  assert.equal(normalizeCustomColumnType(legacyCol.type), 'text');
+
+  const allCols = [imgRes.column!, dateRes.column!, numRes.column!, timeRes.column!, legacyCol];
+  const updated = updateCustomColumnType('col-legacy', 'date', allCols);
+  assert.equal(updated.find((c) => c.id === 'col-legacy')?.type, 'date');
+
+  const resolved = resolveAllColumns(
+    [imgRes.column!.id, dateRes.column!.id, 'col-legacy'],
+    {},
+    updated
+  );
+  assert.equal(resolved.find((c) => c.key === imgRes.column!.id)?.customType, 'image');
+  assert.equal(resolved.find((c) => c.key === dateRes.column!.id)?.customType, 'date');
+  assert.equal(resolved.find((c) => c.key === 'col-legacy')?.customType, 'date');
+});
 
