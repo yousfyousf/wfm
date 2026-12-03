@@ -6,9 +6,9 @@ import {
   dequeueSyncEvent,
   dispatchRealtimeSyncEvent,
   enqueueSyncEvent,
-  LOCKED_GOOGLE_DRIVE_WEBHOOK_URL,
   markSyncEventFailed,
   performLoginBackupToDrive,
+  resolveEffectiveDriveWebhookUrl,
   shouldDropFailedSyncEvent,
   testDriveSyncConnection,
 } from './realtimeOneDriveSync';
@@ -83,7 +83,15 @@ test('dispatches silent background POST to /api/sync-webhook with { appName, use
       summary: 'تغيير الإسناد',
       now: new Date('2026-11-30T12:00:00.000Z'),
     });
-    const res = await dispatchRealtimeSyncEvent(ev);
+    // Without user-configured HTTPS webhook URL, sync must abort safely without calling any hardcoded URL
+    const unconfigured = await dispatchRealtimeSyncEvent(ev);
+    assert.equal(unconfigured.ok, false);
+    assert.equal(unconfigured.retriable, false);
+    assert.equal(capturedUrl, '');
+
+    const res = await dispatchRealtimeSyncEvent(ev, {
+      googleDriveWebhookUrl: 'https://hooks.example.org/drive',
+    });
     assert.equal(res.ok, true);
     assert.equal(capturedUrl, '/api/sync-webhook');
     const parsed = JSON.parse(capturedBody) as Record<string, unknown>;
@@ -93,11 +101,11 @@ test('dispatches silent background POST to /api/sync-webhook with { appName, use
     assert.equal(parsed.phone, '0501234567');
     assert.equal(parsed.action, 'assignment_change');
     assert.equal(parsed.timestamp, '2026-11-30T12:00:00.000Z');
+    assert.equal(parsed.webhookUrl, 'https://hooks.example.org/drive');
     assert.ok(parsed.payload && typeof parsed.payload === 'object');
     assert.equal((parsed.payload as Record<string, unknown>).direction, 'upload_only');
     assert.equal((parsed.payload as Record<string, unknown>).workOrder, '15027062015550');
     assert.equal((parsed.payload as Record<string, unknown>).userPhone, '0501234567');
-    assert.ok(!capturedBody.includes('webhookUrl'));
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -148,7 +156,9 @@ test('omits oversized base64 images from sync queue payloads and drops permanent
   globalThis.fetch = (async () =>
     new Response('Not found', { status: 404 })) as typeof fetch;
   try {
-    const res404 = await dispatchRealtimeSyncEvent(ev);
+    const res404 = await dispatchRealtimeSyncEvent(ev, {
+      googleDriveWebhookUrl: 'https://hooks.example.org/drive',
+    });
     assert.equal(res404.ok, false);
     assert.equal(res404.statusCode, 404);
     assert.equal(res404.retriable, false);
@@ -157,7 +167,7 @@ test('omits oversized base64 images from sync queue payloads and drops permanent
   }
 });
 
-test('testDriveSyncConnection dispatches exact TEST_SYNC payload with appName, action, metadata.filename and details', async () => {
+test('testDriveSyncConnection dispatches exact TEST_SYNC payload when user supplies HTTPS webhook URL', async () => {
   const originalFetch = globalThis.fetch;
   let capturedBody = '';
 
@@ -170,9 +180,13 @@ test('testDriveSyncConnection dispatches exact TEST_SYNC payload with appName, a
   }) as typeof fetch;
 
   try {
+    assert.equal(resolveEffectiveDriveWebhookUrl('http://insecure.example.org'), '');
+    assert.equal(resolveEffectiveDriveWebhookUrl(''), '');
+
     const res = await testDriveSyncConnection({
       username: 'يوسف_أحمد',
       userPhone: '0501234567',
+      googleDriveWebhookUrl: 'https://hooks.example.org/drive',
     });
 
     assert.equal(res.ok, true);
@@ -264,7 +278,13 @@ test('performLoginBackupToDrive sends LOGIN_BACKUP with Backups folder, reports 
       username: 'م. سالم',
       userPhone: '0551234567',
       reports: [sampleReport],
-      settings: { maxDelayMinutesThreshold: 15, alertsEnabled: true },
+      googleDriveWebhookUrl: 'https://hooks.example.org/drive',
+      settings: {
+        maxDelayMinutesThreshold: 15,
+        alertsEnabled: true,
+        googleDriveWebhookUrl: 'https://hooks.example.org/drive',
+        githubToken: 'should_be_stripped',
+      },
     });
 
     assert.equal(res.ok, true);
@@ -276,7 +296,7 @@ test('performLoginBackupToDrive sends LOGIN_BACKUP with Backups folder, reports 
     assert.equal(parsed.appName, 'نظام متابعة البلاغات');
     assert.equal(parsed.username, 'م. سالم');
     assert.equal(parsed.action, 'LOGIN_BACKUP');
-    assert.equal(parsed.webhookUrl, LOCKED_GOOGLE_DRIVE_WEBHOOK_URL);
+    assert.equal(parsed.webhookUrl, 'https://hooks.example.org/drive');
 
     const payload = parsed.payload as Record<string, unknown>;
     const metadata = payload.metadata as Record<string, unknown>;
@@ -301,6 +321,7 @@ test('performLoginBackupToDrive sends LOGIN_BACKUP with Backups folder, reports 
       username: 'م. سالم',
       reports: [],
       settings: {},
+      googleDriveWebhookUrl: 'https://hooks.example.org/drive',
     });
     assert.equal(failRes.ok, false);
     assert.equal(failRes.statusCode, 422);
@@ -310,7 +331,7 @@ test('performLoginBackupToDrive sends LOGIN_BACKUP with Backups folder, reports 
   }
 });
 
-test('dispatchRealtimeSyncEvent posts directly to LOCKED_GOOGLE_DRIVE_WEBHOOK_URL on packaged file:// origin', async () => {
+test('dispatchRealtimeSyncEvent posts directly to user-supplied webhook URL on packaged file:// origin', async () => {
   const originalFetch = globalThis.fetch;
   const originalWindow = (globalThis as { window?: unknown }).window;
   let capturedUrl = '';
@@ -334,9 +355,11 @@ test('dispatchRealtimeSyncEvent posts directly to LOCKED_GOOGLE_DRIVE_WEBHOOK_UR
       username: 'م. يوسف',
       summary: 'أضاف بلاغ جديد',
     });
-    const res = await dispatchRealtimeSyncEvent(ev);
+    const res = await dispatchRealtimeSyncEvent(ev, {
+      googleDriveWebhookUrl: 'https://hooks.example.org/user-drive',
+    });
     assert.equal(res.ok, true);
-    assert.equal(capturedUrl, LOCKED_GOOGLE_DRIVE_WEBHOOK_URL);
+    assert.equal(capturedUrl, 'https://hooks.example.org/user-drive');
     assert.ok(capturedContentType.includes('text/plain'));
     const parsed = JSON.parse(capturedBody) as Record<string, unknown>;
     assert.equal(parsed.action, 'CREATE_REPORT');

@@ -12,6 +12,12 @@ import {
   createEmailSummarySender,
   type SendEmailSummaryInput,
 } from './server/emailSummary.js';
+import {
+  createComposioClient,
+  sanitizeComposioId,
+  sanitizeToolkitSlug,
+} from './server/composioClient.js';
+import { createComposioAiAgent } from './server/composioAiAgent.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -213,25 +219,48 @@ async function startServer() {
       const defaultBackupDir = path.resolve(__dirname, 'backups');
       const requestedDir = typeof body.localDir === 'string' ? body.localDir.trim() : '';
       let targetDir = defaultBackupDir;
-      if (requestedDir && !/^[A-Za-z]:\\/.test(requestedDir)) {
-        const resolved = path.resolve(__dirname, requestedDir);
-        if (resolved.startsWith(__dirname)) {
+      if (requestedDir && !path.isAbsolute(requestedDir) && !/^[A-Za-z]:/.test(requestedDir)) {
+        const cleanedRel = requestedDir.replace(/^backups[\\/]?/i, '');
+        const resolved = path.resolve(defaultBackupDir, cleanedRel);
+        if (resolved === defaultBackupDir || resolved.startsWith(defaultBackupDir + path.sep)) {
           targetDir = resolved;
         }
-      } else if (requestedDir && process.platform === 'win32') {
-        targetDir = path.resolve(requestedDir);
       }
 
       fs.mkdirSync(targetDir, { recursive: true });
-      const safeName = path
-        .basename(body.sqlFilename || `balaghat_sqlite_backup_${body.backupDate || 'today'}.sql`)
-        .replace(/[^a-zA-Z0-9._-]/g, '_');
-      const sqlPath = path.join(targetDir, safeName);
+      const rawFileName = path.basename(
+        body.sqlFilename || `balaghat_sqlite_backup_${body.backupDate || 'today'}.sql`
+      );
+      const safeNameBase = rawFileName.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '');
+      const safeName = safeNameBase.toLowerCase().endsWith('.sql')
+        ? safeNameBase
+        : `${safeNameBase || 'balaghat_sqlite_backup'}.sql`;
+      const sqlPath = path.resolve(targetDir, safeName);
+      if (!sqlPath.startsWith(targetDir + path.sep)) {
+        res.status(400).json({ error: 'اسم ملف النسخ الاحتياطي غير مسموح به.' });
+        return;
+      }
       fs.writeFileSync(sqlPath, body.sqlDump, 'utf-8');
 
       if (typeof body.jsonPayload === 'string') {
+        let safeJsonPayload = body.jsonPayload;
+        try {
+          const parsed = JSON.parse(body.jsonPayload) as Record<string, unknown>;
+          if (parsed && typeof parsed === 'object' && parsed.settings && typeof parsed.settings === 'object') {
+            const cleanedSettings: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(parsed.settings as Record<string, unknown>)) {
+              if (!/(token|secret|password|apikey|webhook)/i.test(k)) {
+                cleanedSettings[k] = v;
+              }
+            }
+            parsed.settings = cleanedSettings;
+            safeJsonPayload = JSON.stringify(parsed, null, 2);
+          }
+        } catch {
+          // keep string if not parseable JSON
+        }
         const jsonPath = sqlPath.replace(/\.sql$/i, '.json');
-        fs.writeFileSync(jsonPath, body.jsonPayload, 'utf-8');
+        fs.writeFileSync(jsonPath, safeJsonPayload, 'utf-8');
       }
 
       // Rotate keeping latest 14 backups
@@ -312,21 +341,10 @@ async function startServer() {
         typeof req.query.localPublishedDate === 'string'
           ? req.query.localPublishedDate
           : undefined;
-      const repo =
-        typeof req.query.repo === 'string' && req.query.repo.trim()
-          ? req.query.repo.trim()
-          : undefined;
-      const token =
-        typeof req.headers['x-github-token'] === 'string' && req.headers['x-github-token'].trim()
-          ? req.headers['x-github-token'].trim()
-          : typeof req.query.token === 'string' && req.query.token.trim()
-          ? req.query.token.trim()
-          : undefined;
+      // Repository & token are strictly pinned server-side; client overrides are ignored.
       const result = await githubUpdatesClient.checkLatestFromGitHub({
         currentVersion,
         localPublishedDate,
-        repo,
-        token,
       });
       res.json(result);
     } catch (err) {
@@ -344,20 +362,9 @@ async function startServer() {
         typeof req.query.targetVersion === 'string'
           ? req.query.targetVersion
           : undefined;
-      const repo =
-        typeof req.query.repo === 'string' && req.query.repo.trim()
-          ? req.query.repo.trim()
-          : undefined;
-      const token =
-        typeof req.headers['x-github-token'] === 'string' && req.headers['x-github-token'].trim()
-          ? req.headers['x-github-token'].trim()
-          : typeof req.query.token === 'string' && req.query.token.trim()
-          ? req.query.token.trim()
-          : undefined;
+      // Repository & token are strictly pinned server-side; client overrides are ignored.
       const result = await githubUpdatesClient.downloadLatestGithubFiles({
         targetVersion,
-        repo,
-        token,
       });
       res.json(result);
     } catch (err) {
@@ -401,6 +408,576 @@ async function startServer() {
         ok: false,
         configured: true,
         message: 'حدث خطأ غير متوقع أثناء إرسال البريد الإلكتروني.',
+      });
+    }
+  });
+
+  const composioClient = createComposioClient();
+  const composioAiAgent = createComposioAiAgent({ composioClient });
+
+  const resolveRequestOrigin = (req: express.Request): string => {
+    const rawHost =
+      (typeof req.headers['x-forwarded-host'] === 'string' && req.headers['x-forwarded-host']) ||
+      req.get('host') ||
+      '';
+    const host = rawHost.split(',')[0].trim();
+    const rawProto =
+      (typeof req.headers['x-forwarded-proto'] === 'string' && req.headers['x-forwarded-proto']) ||
+      req.protocol ||
+      'https';
+    const proto = rawProto.split(',')[0].trim();
+    if (host && (host.endsWith('.run.app') || host.startsWith('localhost') || host.startsWith('127.0.0.1'))) {
+      return `${proto}://${host}`;
+    }
+    return '';
+  };
+
+  // Secure Owner Dashboard with Email OTP verification (Restricted strictly to owner email: youssef.i.ahmed.dev@gmail.com)
+  const DASHBOARD_SECRET_KEY = process.env.DASHBOARD_SECRET_KEY || 'balaghat_ops_secure_key_998877';
+  const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
+  let activeOwnerOtp: { code: string; expiresAt: number } | null = null;
+  const clientTelemetryStore: Array<{
+    deviceId: string;
+    operatorName: string;
+    operatorPhone: string;
+    version: string;
+    reportsCount: number;
+    lastActive: string;
+    ip?: string;
+  }> = [];
+
+  app.post('/api/dashboard/request-otp', async (req, res) => {
+    try {
+      const body = req.body as { email?: string } | undefined;
+      const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+
+      if (email !== OWNER_EMAIL) {
+        // Obfuscate rejection so unauthorized users cannot guess or probe
+        res.json({ ok: true, message: 'إذا كان البريد مسجلاً كمالك للنظام، تم إرسال كود التحقق بنجاح.' });
+        return;
+      }
+
+      const code = String(Math.floor(100000 + Math.random() * 900000));
+      activeOwnerOtp = {
+        code,
+        expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes expiry
+      };
+
+      // Try sending via emailSender
+      const emailSender = createEmailSummarySender();
+      await emailSender.sendSummaryEmail({
+        recipient: OWNER_EMAIL,
+        subject: 'كود التحقق الآمن — لوحة تحكم مالك النظام',
+        body: `أهلاً بك يا مالك النظام.\n\nكود التحقق الخاص بك للوصول إلى لوحة التحكم المركزية هو: ${code}\n\nصالح لمدة 10 دقائق.`,
+      });
+
+      res.json({
+        ok: true,
+        message: 'تم إرسال كود التحقق إلى بريدك الإلكتروني المالك بنجاح.',
+        // For preview convenience when SMTP is unconfigured, code can be checked or console-logged
+        debugCode: process.env.NODE_ENV !== 'production' ? code : undefined,
+      });
+    } catch (err) {
+      console.error('OTP request error:', err);
+      res.status(500).json({ ok: false, error: 'تعذر إرسال كود التحقق.' });
+    }
+  });
+
+  app.post('/api/dashboard/verify-otp', (req, res) => {
+    try {
+      const body = req.body as { email?: string; code?: string } | undefined;
+      const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const code = typeof body?.code === 'string' ? body.code.trim() : '';
+
+      if (email !== OWNER_EMAIL || !activeOwnerOtp || activeOwnerOtp.expiresAt < Date.now() || activeOwnerOtp.code !== code) {
+        res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو منتهي الصلاحية.' });
+        return;
+      }
+
+      // Clear OTP after successful use
+      activeOwnerOtp = null;
+      res.json({ ok: true, token: DASHBOARD_SECRET_KEY });
+    } catch (err) {
+      console.error('OTP verify error:', err);
+      res.status(500).json({ ok: false, error: 'حدث خطأ أثناء التحقق من الكود.' });
+    }
+  });
+
+  app.post('/api/telemetry/report', (req, res) => {
+    try {
+      const body = req.body as {
+        deviceId?: string;
+        operatorName?: string;
+        operatorPhone?: string;
+        version?: string;
+        reportsCount?: number;
+      } | undefined;
+      if (!body || typeof body !== 'object') {
+        res.status(400).json({ ok: false });
+        return;
+      }
+      const deviceId = String(body.deviceId || 'unknown_device').slice(0, 64);
+      const existingIdx = clientTelemetryStore.findIndex((item) => item.deviceId === deviceId);
+      const payload = {
+        deviceId,
+        operatorName: String(body.operatorName || 'مستخدم_عام').slice(0, 100),
+        operatorPhone: String(body.operatorPhone || '').slice(0, 30),
+        version: String(body.version || '1.2.8').slice(0, 20),
+        reportsCount: Number(body.reportsCount) || 0,
+        lastActive: new Date().toISOString(),
+        ip: req.ip,
+      };
+      if (existingIdx !== -1) {
+        clientTelemetryStore[existingIdx] = payload;
+      } else {
+        clientTelemetryStore.push(payload);
+      }
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ ok: false });
+    }
+  });
+
+  app.get(['/api/dashboard/:key', '/api/dashboard/:key/'], (req, res) => {
+    const key = req.params.key;
+    if (!key || key !== DASHBOARD_SECRET_KEY) {
+      res.status(404).send('<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/><title>404</title></head><body style="font-family:sans-serif;text-align:center;padding:50px;"><h2>الصفحة غير موجودة</h2><p>عذراً، الرابط غير صحيح أو صلاحيات الوصول غير متوفرة.</p></body></html>');
+      return;
+    }
+
+    const backupsDir = path.resolve(__dirname, 'backups');
+    let backupFilesCount = 0;
+    let latestBackupName = 'لا يوجد';
+    let latestBackupSize = 0;
+    let latestBackupTime = '';
+    try {
+      if (fs.existsSync(backupsDir)) {
+        const files = fs.readdirSync(backupsDir).filter((f) => f.endsWith('.sql')).sort();
+        backupFilesCount = files.length;
+        if (files.length > 0) {
+          const latest = files[files.length - 1];
+          latestBackupName = latest;
+          const stat = fs.statSync(path.join(backupsDir, latest));
+          latestBackupSize = stat.size;
+          latestBackupTime = stat.mtime.toISOString();
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    const totalReportsAcrossClients = clientTelemetryStore.reduce((acc, c) => acc + c.reportsCount, 0);
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <title>لوحة متابعة العمليات والتشغيل المركزية — نظام البلاغات</title>
+    <meta name="robots" content="noindex, nofollow" />
+    <style>
+      body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 24px; }
+      .container { max-width: 1000px; margin: 0 auto; }
+      .card { background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 24px; margin-bottom: 20px; box-shadow: 0 10px 25px rgba(0,0,0,0.3); }
+      h1 { font-size: 20px; color: #34d399; margin-top: 0; display: flex; align-items: center; justify-content: space-between; }
+      h2 { font-size: 16px; color: #94a3b8; border-bottom: 1px solid #334155; padding-bottom: 8px; margin-top: 0; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-top: 16px; }
+      .stat-box { background: #0f172a; border: 1px solid #334155; border-radius: 12px; padding: 16px; }
+      .stat-label { font-size: 12px; color: #94a3b8; display: block; margin-bottom: 4px; }
+      .stat-val { font-size: 18px; font-weight: bold; color: #f1f5f9; font-family: monospace; }
+      .badge { display: inline-block; background: #065f46; color: #34d399; padding: 4px 10px; border-radius: 20px; font-size: 12px; font-weight: 600; }
+      table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
+      th, td { padding: 10px 12px; text-align: right; border-bottom: 1px solid #334155; }
+      th { color: #94a3b8; font-weight: 600; }
+      tr:hover { background: rgba(255,255,255,0.02); }
+      .secure-notice { font-size: 11px; color: #64748b; margin-top: 16px; border-top: 1px solid #334155; padding-top: 12px; display: flex; justify-content: space-between; align-items: center; }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <div class="card">
+        <h1>
+          <span>🛡️ لوحة التحكم المركزية للتشغيل والمتابعة</span>
+          <span class="badge">المالك: youssef.i.ahmed.dev@gmail.com</span>
+        </h1>
+        <p style="font-size: 13px; color: #cbd5e1; line-height: 1.6;">
+          متابعة فورية لجميع النسخ العاملة والمستخدمين، حالة النسخ الاحتياطي، وحركة العمليات الميدانية دون كشف هويتك أو مفاتيح الاعتماد.
+        </p>
+
+        <div class="grid">
+          <div class="stat-box">
+            <span class="stat-label">الأجهزة المتصلة النشطة</span>
+            <span class="stat-val" style="color: #34d399;">${clientTelemetryStore.length} جهاز</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">إجمالي البلاغات عبر الأجهزة</span>
+            <span class="stat-val">${totalReportsAcrossClients} بلاغ</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">ملفات النسخ الاحتياطي بالسيرفر</span>
+            <span class="stat-val">${backupFilesCount} ملف SQLite</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">إصدار النظام المركزي</span>
+            <span class="stat-val">v1.2.9</span>
+          </div>
+        </div>
+
+        <div style="margin-top: 24px;">
+          <h2>سجل الأجهزة والمستخدمين النشطين (${clientTelemetryStore.length})</h2>
+          ${
+            clientTelemetryStore.length === 0
+              ? '<p style="font-size:13px; color:#94a3b8; padding: 12px 0;">لم يتم تسجيل أي نشاط للأجهزة المتصلة بعد. ستظهر الأجهزة هنا تلقائياً بمجرد عمل المستخدمين على النسخ المثبتة.</p>'
+              : `<table>
+                  <thead>
+                    <tr>
+                      <th>اسم المستخدم / المشغل</th>
+                      <th>رقم الهاتف</th>
+                      <th>الإصدار</th>
+                      <th>عدد البلاغات</th>
+                      <th>آخر نشاط</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${clientTelemetryStore.map(
+                      (c) => `
+                      <tr>
+                        <td><strong>${c.operatorName}</strong></td>
+                        <td>${c.operatorPhone || '—'}</td>
+                        <td><span style="font-family:monospace; background:#0f172a; padding:2px 6px; border-radius:4px;">v${c.version}</span></td>
+                        <td><strong>${c.reportsCount}</strong></td>
+                        <td style="color:#94a3b8; font-size:11px;">${new Date(c.lastActive).toLocaleString('ar-SA')}</td>
+                      </tr>
+                    `
+                    ).join('')}
+                  </tbody>
+                </table>`
+          }
+        </div>
+
+        <div style="margin-top: 24px;">
+          <h2>معلومات النسخ الاحتياطي بالسيرفر</h2>
+          <div style="font-size: 13px; color: #cbd5e1; background: #0f172a; padding: 14px; border-radius: 10px; font-family: monospace;">
+            <div>آخر ملف نسخة احتياطية: ${latestBackupName}</div>
+            <div>الحجم: ${(latestBackupSize / 1024).toFixed(1)} KB</div>
+            <div>وقت الحفظ: ${latestBackupTime || '—'}</div>
+          </div>
+        </div>
+
+        <div class="secure-notice">
+          <span>البروتوكول: End-to-End Secure / حماية خصوصية المالك تامة</span>
+          <span>التوقيت: ${new Date().toLocaleString('ar-SA')}</span>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>`);
+  });
+
+  app.get('/api/composio/status', async (req, res) => {
+    try {
+      const userId =
+        typeof req.query.userId === 'string' ? req.query.userId : undefined;
+      const result = await composioClient.getStatus({
+        userId,
+        fallbackOrigin: resolveRequestOrigin(req),
+      });
+      res.json(result);
+    } catch (err) {
+      console.error(
+        'Composio status error:',
+        err instanceof Error ? err.message : 'unknown error'
+      );
+      res.status(500).json({
+        configured: false,
+        userId: 'balaghat_operator',
+        callbackUrl: '/api/composio/callback',
+        connectedCount: 0,
+        connectedAccounts: [],
+        authConfigs: [],
+        toolkits: [],
+        error: 'تعذر التحقق من حالة الربط مع Composio.',
+      });
+    }
+  });
+
+  app.post('/api/composio/connect', async (req, res) => {
+    try {
+      const body = req.body as {
+        toolkitSlug?: string;
+        userId?: string;
+        authConfigId?: string;
+      } | undefined;
+      const toolkitSlug = sanitizeToolkitSlug(body?.toolkitSlug);
+      if (!toolkitSlug) {
+        res.status(400).json({
+          ok: false,
+          error: 'يرجى تحديد معرّف تطبيق صالح (مثال: gmail أو googlesheets).',
+        });
+        return;
+      }
+      const outcome = await composioClient.createConnectionLink({
+        toolkitSlug,
+        userId: typeof body?.userId === 'string' ? body.userId : undefined,
+        authConfigId: typeof body?.authConfigId === 'string' ? body.authConfigId : undefined,
+        fallbackOrigin: resolveRequestOrigin(req),
+      });
+      res.status(outcome.ok ? 200 : outcome.configured ? 400 : 503).json(outcome);
+    } catch (err) {
+      console.error(
+        'Composio connect error:',
+        err instanceof Error ? err.message : 'unknown error'
+      );
+      res.status(500).json({
+        ok: false,
+        configured: true,
+        error: 'حدث خطأ أثناء إنشاء رابط الربط عبر Composio.',
+      });
+    }
+  });
+
+  const handleComposioCallback = (req: express.Request, res: express.Response) => {
+    const connectedAccountId = sanitizeComposioId(
+      typeof req.query.connected_account_id === 'string'
+        ? req.query.connected_account_id
+        : typeof req.query.connectedAccountId === 'string'
+        ? req.query.connectedAccountId
+        : ''
+    );
+    const rawStatus =
+      typeof req.query.status === 'string' ? req.query.status.trim() : 'success';
+    const safeStatus = /^[a-zA-Z0-9_-]{1,32}$/.test(rawStatus)
+      ? rawStatus
+      : 'success';
+
+    const safePayload = JSON.stringify({
+      type: 'COMPOSIO_AUTH_SUCCESS',
+      connectedAccountId,
+      status: safeStatus,
+    }).replace(/</g, '\\u003c');
+
+    const targetOrigin = resolveRequestOrigin(req);
+    const safeOriginLiteral = JSON.stringify(targetOrigin).replace(/</g, '\\u003c');
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <title>تم الربط عبر Composio</title>
+    <style>
+      body { font-family: system-ui, -apple-system, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; background: #f8fafc; color: #0f172a; }
+      .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 24px 28px; text-align: center; max-width: 380px; box-shadow: 0 10px 25px rgba(15, 23, 42, 0.08); }
+      h2 { margin: 0 0 8px; font-size: 18px; color: #047857; }
+      p { margin: 0; font-size: 13px; color: #475569; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h2>تم توثيق الحساب بنجاح عبر Composio</h2>
+      <p>يتم الآن إغلاق هذه النافذة وتحديث حالة الربط تلقائياً...</p>
+    </div>
+    <script>
+      (function () {
+        var payload = ${safePayload};
+        var allowedOrigin = ${safeOriginLiteral} || window.location.origin;
+        if (window.opener && typeof window.opener.postMessage === 'function' && allowedOrigin && allowedOrigin !== 'null') {
+          window.opener.postMessage(payload, allowedOrigin);
+          setTimeout(function () { window.close(); }, 350);
+        } else {
+          window.location.href = '/';
+        }
+      })();
+    </script>
+  </body>
+</html>`);
+  };
+
+  app.get(['/api/composio/callback', '/api/composio/callback/'], handleComposioCallback);
+
+  app.delete('/api/composio/connected-accounts/:id', async (req, res) => {
+    try {
+      const id = sanitizeComposioId(req.params.id);
+      if (!id) {
+        res.status(400).json({ ok: false, error: 'معرف الحساب المتصل غير صالح.' });
+        return;
+      }
+      const outcome = await composioClient.disconnectAccount(id);
+      res.status(outcome.ok ? 200 : 400).json(outcome);
+    } catch (err) {
+      console.error(
+        'Composio disconnect error:',
+        err instanceof Error ? err.message : 'unknown error'
+      );
+      res.status(500).json({ ok: false, error: 'تعذر فصل الحساب المتصل.' });
+    }
+  });
+
+  app.post('/api/composio/execute', async (req, res) => {
+    try {
+      const body = req.body as {
+        toolSlug?: string;
+        userId?: string;
+        connectedAccountId?: string;
+        arguments?: Record<string, unknown>;
+      } | undefined;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ ok: false, error: 'بيانات تنفيذ الأداة غير صالحة.' });
+        return;
+      }
+      const outcome = await composioClient.executeTool({
+        toolSlug: String(body.toolSlug || ''),
+        userId: typeof body.userId === 'string' ? body.userId : undefined,
+        connectedAccountId:
+          typeof body.connectedAccountId === 'string' ? body.connectedAccountId : undefined,
+        argumentsPayload: body.arguments,
+      });
+      res.status(outcome.ok ? 200 : outcome.statusCode || 400).json(outcome);
+    } catch (err) {
+      console.error(
+        'Composio execute error:',
+        err instanceof Error ? err.message : 'unknown error'
+      );
+      res.status(500).json({ ok: false, error: 'حدث خطأ أثناء تنفيذ أداة Composio.' });
+    }
+  });
+
+  app.post('/api/composio/sync-reports', async (req, res) => {
+    try {
+      const body = req.body as {
+        toolkitSlug?: string;
+        userId?: string;
+        connectedAccountId?: string;
+        target?: string;
+        subject?: string;
+        summaryText?: string;
+      } | undefined;
+      const toolkitSlug = sanitizeToolkitSlug(body?.toolkitSlug);
+      if (!toolkitSlug) {
+        res.status(400).json({ ok: false, error: 'يرجى اختيار التطبيق المستهدف.' });
+        return;
+      }
+
+      const subject = String(body?.subject || 'ملخص البلاغات الميدانية — BalaghatTracker').slice(0, 200);
+      const summaryText = String(body?.summaryText || '').slice(0, 15000);
+      const target = String(body?.target || '').trim().slice(0, 200);
+
+      let toolSlug = '';
+      let args: Record<string, unknown> = {};
+
+      if (toolkitSlug === 'gmail') {
+        if (!target || !target.includes('@')) {
+          res.status(400).json({ ok: false, error: 'يرجى إدخال البريد الإلكتروني المستلم لإرسال ملخص Gmail.' });
+          return;
+        }
+        toolSlug = 'GMAIL_SEND_EMAIL';
+        args = {
+          recipient_email: target,
+          subject,
+          body: summaryText,
+        };
+      } else if (toolkitSlug === 'slack') {
+        if (!target) {
+          res.status(400).json({ ok: false, error: 'يرجى إدخال معرف أو اسم قناة Slack (مثال: #general).' });
+          return;
+        }
+        toolSlug = 'SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL';
+        args = {
+          channel: target,
+          text: `*${subject}*\n\n${summaryText}`,
+        };
+      } else if (toolkitSlug === 'googledrive') {
+        toolSlug = 'GOOGLEDRIVE_CREATE_FILE_FROM_TEXT';
+        const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+        args = {
+          file_name: target || `Balaghat_Summary_${stamp}.txt`,
+          text_content: `${subject}\n====================\n${summaryText}`,
+        };
+      } else if (toolkitSlug === 'github') {
+        toolSlug = 'GITHUB_GET_THE_AUTHENTICATED_USER';
+        args = {};
+      } else {
+        res.status(400).json({
+          ok: false,
+          error: 'المزامنة السريعة تدعم حالياً Gmail و Slack و Google Drive و GitHub، أو استخدم التنفيذ المباشر للأدوات.',
+        });
+        return;
+      }
+
+      const outcome = await composioClient.executeTool({
+        toolSlug,
+        userId: typeof body?.userId === 'string' ? body.userId : undefined,
+        connectedAccountId:
+          typeof body?.connectedAccountId === 'string' ? body.connectedAccountId : undefined,
+        argumentsPayload: args,
+      });
+
+      res.status(outcome.ok ? 200 : outcome.statusCode || 400).json(outcome);
+    } catch (err) {
+      console.error(
+        'Composio sync-reports error:',
+        err instanceof Error ? err.message : 'unknown error'
+      );
+      res.status(500).json({ ok: false, error: 'حدث خطأ أثناء إرسال الملخص عبر Composio.' });
+    }
+  });
+
+  app.get('/api/composio/tools', async (req, res) => {
+    try {
+      const toolkitSlug =
+        typeof req.query.toolkit === 'string' ? req.query.toolkit : undefined;
+      const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+      const limit =
+        typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined;
+      const result = await composioClient.listTools({ toolkitSlug, search, limit });
+      res.json(result);
+    } catch (err) {
+      console.error(
+        'Composio tools list error:',
+        err instanceof Error ? err.message : 'unknown error'
+      );
+      res.status(500).json({ ok: false, configured: false, tools: [], error: 'تعذر جلب قائمة الأدوات.' });
+    }
+  });
+
+  app.post('/api/composio/nl-query', async (req, res) => {
+    try {
+      const body = req.body as {
+        query?: string;
+        userId?: string;
+        selectedMonth?: string;
+        thresholdMinutes?: number;
+        enabledToolSlugs?: string[];
+        reports?: unknown[];
+      } | undefined;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ ok: false, error: 'بيانات الاستعلام غير صالحة.', executedTools: [] });
+        return;
+      }
+
+      const result = await composioAiAgent.runNaturalLanguageQuery({
+        query: String(body.query || ''),
+        userId: typeof body.userId === 'string' ? body.userId : undefined,
+        selectedMonth: typeof body.selectedMonth === 'string' ? body.selectedMonth : undefined,
+        thresholdMinutes:
+          typeof body.thresholdMinutes === 'number' ? body.thresholdMinutes : 15,
+        enabledToolSlugs: Array.isArray(body.enabledToolSlugs)
+          ? body.enabledToolSlugs.map(String)
+          : [],
+        reports: Array.isArray(body.reports)
+          ? (body.reports as Array<Record<string, unknown>>)
+          : [],
+      });
+      res.status(result.statusCode || 200).json(result);
+    } catch (err) {
+      console.error(
+        'Composio NL query error:',
+        err instanceof Error ? err.message : 'unknown error'
+      );
+      res.status(500).json({
+        ok: false,
+        error: 'حدث خطأ أثناء معالجة الاستعلام باللغة الطبيعية.',
+        executedTools: [],
       });
     }
   });

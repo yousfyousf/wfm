@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { ImagePlus, Trash2, Clock, AlertTriangle } from 'lucide-react';
+import { ImagePlus, Trash2, Clock, AlertTriangle, Eye, Pencil } from 'lucide-react';
 import {
   DEFAULT_CONTRACTORS,
   DEFAULT_REPORT_TYPES,
@@ -10,6 +10,7 @@ import {
   type CustomColumn,
   type OneDriveSettings,
   type ReportDraft,
+  type ReportRecord,
 } from '../utils/reportLogic';
 import { CalendarDatePicker } from './CalendarDatePicker';
 
@@ -26,6 +27,9 @@ interface ReportFormProps {
   validationErrors: string[];
   customColumns?: CustomColumn[];
   columnTitles?: Record<string, string>;
+  duplicateWorkOrderRecord?: ReportRecord | null;
+  onViewDuplicateRecord?: (rec: ReportRecord) => void;
+  onEditDuplicateRecord?: (rec: ReportRecord) => void;
   onChange: (patch: Partial<ReportDraft>, isManualAssignDate?: boolean) => void;
   onSubmit: (e: React.FormEvent) => void;
   onReset: () => void;
@@ -74,6 +78,9 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   validationErrors,
   customColumns = [],
   columnTitles = {},
+  duplicateWorkOrderRecord = null,
+  onViewDuplicateRecord,
+  onEditDuplicateRecord,
   onChange,
   onSubmit,
   onReset,
@@ -152,15 +159,66 @@ export const ReportForm: React.FC<ReportFormProps> = ({
         </div>
       )}
 
+      {duplicateWorkOrderRecord && (
+        <div
+          role="alert"
+          data-testid="duplicate-work-order-banner"
+          className="mb-4 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50/90 dark:bg-amber-950/50 px-4 py-3 text-xs text-amber-950 dark:text-amber-100 space-y-2.5"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="font-bold text-amber-900 dark:text-amber-100">
+                تنبيه: رقم أمر العمل{' '}
+                <span dir="ltr" className="font-mono-num underline">
+                  {duplicateWorkOrderRecord.workOrder}
+                </span>{' '}
+                مسجل مسبقاً ولن يتم تسجيله مرة أخرى.
+              </div>
+              <div className="text-[11px] text-amber-800 dark:text-amber-200 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                <span>المقاول: <strong>{duplicateWorkOrderRecord.contractor}</strong></span>
+                <span>نوع البلاغ: <strong>{duplicateWorkOrderRecord.reportType}</strong></span>
+                <span>الموقع: <strong>{duplicateWorkOrderRecord.location}</strong></span>
+                <span>التاريخ: <strong className="font-mono-num">{duplicateWorkOrderRecord.operationDate}</strong></span>
+                <span>مدة الإسناد: <strong className="font-mono-num">{duplicateWorkOrderRecord.assignmentDelayMinutes} دقيقة</strong></span>
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <span className="text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+              هل ترغب في فتح البلاغ المسجل بدلاً من إعادة تسجيله؟
+            </span>
+            {onViewDuplicateRecord && (
+              <button
+                type="button"
+                data-testid="duplicate-view-btn"
+                onClick={() => onViewDuplicateRecord(duplicateWorkOrderRecord)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400 dark:border-amber-600 bg-white dark:bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors"
+              >
+                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                عرض الطلب المسجل
+              </button>
+            )}
+            {onEditDuplicateRecord && (
+              <button
+                type="button"
+                data-testid="duplicate-edit-btn"
+                onClick={() => onEditDuplicateRecord(duplicateWorkOrderRecord)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#162D4A] transition-colors"
+              >
+                <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                فتح الطلب للتعديل
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {liveDraftAlert && (
         <div
           role="status"
           data-testid="live-draft-alert"
-          className={`mb-4 flex items-center gap-2 rounded-lg border px-4 py-2.5 text-xs font-semibold ${
-            liveDraftAlert.severity === 'exceeded'
-              ? 'border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/50 text-red-800 dark:text-red-200'
-              : 'border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200'
-          }`}
+          className="mb-4 flex items-center gap-2 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/50 px-4 py-2.5 text-xs font-semibold text-red-800 dark:text-red-200"
         >
           <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>{liveDraftAlert.message}</span>
@@ -260,9 +318,18 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               onChange={(e) =>
                 onChange({ workOrder: e.target.value.replace(/\D/g, '') })
               }
-              className="w-full font-mono-num text-left rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
+              className={`w-full font-mono-num text-left rounded-lg border px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 ${
+                duplicateWorkOrderRecord
+                  ? 'border-amber-500 dark:border-amber-500 bg-amber-50/50 dark:bg-amber-950/20 focus:border-amber-600 focus:ring-amber-500/20'
+                  : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20'
+              }`}
               placeholder="15027062015550"
             />
+            {duplicateWorkOrderRecord && (
+              <p className="mt-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                الرقم موجود مسبقاً ({duplicateWorkOrderRecord.location} · {duplicateWorkOrderRecord.operationDate})
+              </p>
+            )}
           </div>
 
           {/* تاريخ العملية */}
@@ -830,7 +897,13 @@ export const ReportForm: React.FC<ReportFormProps> = ({
             </button>
             <button
               type="submit"
-              className="whitespace-nowrap rounded-lg bg-[#1E3A5F] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#162D4A] transition-colors"
+              disabled={Boolean(duplicateWorkOrderRecord)}
+              title={
+                duplicateWorkOrderRecord
+                  ? 'رقم أمر العمل مسجل مسبقاً — افتح الطلب المسجل للعرض أو التعديل'
+                  : undefined
+              }
+              className="whitespace-nowrap rounded-lg bg-[#1E3A5F] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#162D4A] disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
             >
               {editingId ? 'تحديث البلاغ' : 'حفظ البلاغ'}
             </button>

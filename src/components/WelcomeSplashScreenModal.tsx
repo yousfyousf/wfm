@@ -227,7 +227,7 @@ export const WelcomeSplashScreenModal: React.FC<WelcomeSplashScreenModalProps> =
                 <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                 <div className="text-xs">
                   <span className="font-bold text-slate-800 dark:text-slate-200 block">
-                    محرر إكسيل والاستيراد الذكي
+                    الاستيراد والتصدير الذكي لإكسيل
                   </span>
                   <span className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                     استيراد ومطابقة الأعمدة حسب التسمية وتجاهل الخلايا الفارغة وإدارة الأعمدة المخصصة.

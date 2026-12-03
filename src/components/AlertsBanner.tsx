@@ -126,13 +126,9 @@ export const AlertsBanner: React.FC<AlertsBannerProps> = ({
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
           <span>
-            الحد:{' '}
+            التنبيه عند تجاوز:{' '}
             <strong className="font-mono-num text-slate-800 dark:text-slate-200">
               {maxDelayThreshold} د
-            </strong>{' '}
-            · الاقتراب:{' '}
-            <strong className="font-mono-num text-slate-800 dark:text-slate-200">
-              {approachingWindow} د
             </strong>{' '}
             · غير المقروءة:{' '}
             <strong className="font-mono-num text-slate-900 dark:text-white">

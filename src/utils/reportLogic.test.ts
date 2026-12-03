@@ -13,6 +13,7 @@ import {
   evaluateReportAlerts,
   extractMonthYear,
   filterReports,
+  matchesReportAttributes,
   findDuplicateWorkOrder,
   getDelayReasonRequirement,
   getReportCompletionStatus,
@@ -177,7 +178,7 @@ test('creates, renames, and removes custom columns with duplicate validation', (
   assert.equal(afterRemove.length, 0);
 });
 
-test('evaluates exceeded assignment delay, approaching time, and month scoping alerts', () => {
+test('evaluates strict >15 minute assignment delay alerts only and ignores 14m/15m/approaching cases', () => {
   const settings = {
     alertsEnabled: true,
     maxDelayMinutesThreshold: 15,
@@ -185,7 +186,7 @@ test('evaluates exceeded assignment delay, approaching time, and month scoping a
   };
 
   const nowBeforeSeed = new Date(2026, 10, 20, 8, 0, 0);
-  // Scoped only to 11-2026 -> ignores seed-3 (12-2026)
+  // Scoped only to 11-2026 -> ignores seed-3 (12-2026), and returns ONLY exceeded delays (> 15m)
   const novAlerts = evaluateReportAlerts(
     INITIAL_SEED_REPORTS,
     settings,
@@ -194,20 +195,26 @@ test('evaluates exceeded assignment delay, approaching time, and month scoping a
   );
   assert.equal(novAlerts.length, 2);
   assert.ok(novAlerts.every((a) => a.workOrder !== '15027062015809'));
-  assert.equal(novAlerts[0].severity, 'exceeded');
+  assert.ok(novAlerts.every((a) => a.severity === 'exceeded' && a.kind === 'exceeded_delay'));
 
-  // Test upcoming scheduled assignment time within 5 mins
-  const upcomingReport = {
+  // 14 minutes and 15 minutes must NOT trigger any alert (even with upcoming scheduled time)
+  const at14Report = {
     ...INITIAL_SEED_REPORTS[1],
-    id: 'upcoming-1',
-    assignmentDelayMinutes: 5,
+    id: 'under-14',
+    assignmentDelayMinutes: 14,
     assignmentDate: '28-11-2026',
     assignmentTime: '12:04',
   };
+  const at15Report = {
+    ...INITIAL_SEED_REPORTS[1],
+    id: 'exact-15',
+    assignmentDelayMinutes: 15,
+  };
   const nowUpcoming = new Date(2026, 10, 28, 12, 0, 0);
-  const upcomingAlerts = evaluateReportAlerts([upcomingReport], settings, nowUpcoming);
-  assert.equal(upcomingAlerts.length, 1);
-  assert.equal(upcomingAlerts[0].kind, 'approaching_time');
+  assert.equal(
+    evaluateReportAlerts([at14Report, at15Report], settings, nowUpcoming).length,
+    0
+  );
 
   // Disabled alerts returns empty
   assert.equal(
@@ -216,7 +223,34 @@ test('evaluates exceeded assignment delay, approaching time, and month scoping a
     0
   );
 
-  // Live draft alert check
+  // Live draft alert: 14m and 15m produce null; 16m produces exceeded alert mentioning explanation
+  assert.equal(
+    evaluateDraftAlert(
+      {
+        operationDate: '28-11-2026',
+        operationStartTime: '08:00',
+        assignmentDate: '28-11-2026',
+        assignmentTime: '08:14',
+      },
+      settings,
+      nowBeforeSeed
+    ),
+    null
+  );
+  assert.equal(
+    evaluateDraftAlert(
+      {
+        operationDate: '28-11-2026',
+        operationStartTime: '08:00',
+        assignmentDate: '28-11-2026',
+        assignmentTime: '08:15',
+      },
+      settings,
+      nowBeforeSeed
+    ),
+    null
+  );
+
   const draftExceeded = evaluateDraftAlert(
     {
       operationDate: '28-11-2026',
@@ -228,6 +262,7 @@ test('evaluates exceeded assignment delay, approaching time, and month scoping a
     nowBeforeSeed
   );
   assert.equal(draftExceeded?.severity, 'exceeded');
+  assert.ok(draftExceeded?.message.includes('إفادة'));
 });
 
 test('builds 7-column calendar day grid for a given month', () => {
@@ -566,4 +601,87 @@ test('supports typed custom columns (image, date, number, time, text) and updati
   assert.equal(resolved.find((c) => c.key === dateRes.column!.id)?.customType, 'date');
   assert.equal(resolved.find((c) => c.key === 'col-legacy')?.customType, 'date');
 });
+
+test('matchesReportAttributes and filterReports filter accurately by contractor, report type, and delay status', () => {
+  const sample = [
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'f1',
+      contractor: 'الخريف',
+      reportType: 'تسرب عداد',
+      assignmentDelayMinutes: 20,
+      monthYear: '11-2026',
+    },
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'f2',
+      contractor: 'اليمامة',
+      reportType: 'طفح صرف صحي',
+      assignmentDelayMinutes: 15,
+      monthYear: '11-2026',
+    },
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'f3',
+      contractor: 'الخريف',
+      reportType: 'طفح صرف صحي',
+      assignmentDelayMinutes: 10,
+      monthYear: '12-2026',
+    },
+  ];
+
+  // Filter by contractor across all months
+  const alkhorayef = filterReports(sample, 'ALL', '', { contractor: 'الخريف' });
+  assert.deepEqual(
+    alkhorayef.map((r) => r.id),
+    ['f1', 'f3']
+  );
+
+  // Filter by reportType
+  const overflow = filterReports(sample, 'ALL', '', { reportType: 'طفح صرف صحي' });
+  assert.deepEqual(
+    overflow.map((r) => r.id),
+    ['f2', 'f3']
+  );
+
+  // Filter by delay status: exceeded (> 15) vs on_time (<= 15)
+  const exceeded = filterReports(sample, 'ALL', '', {
+    delayStatus: 'exceeded',
+    maxDelayThreshold: 15,
+  });
+  assert.deepEqual(
+    exceeded.map((r) => r.id),
+    ['f1']
+  );
+
+  const onTime = filterReports(sample, 'ALL', '', {
+    delayStatus: 'on_time',
+    maxDelayThreshold: 15,
+  });
+  assert.deepEqual(
+    onTime.map((r) => r.id),
+    ['f2', 'f3']
+  );
+
+  // Combined contractor + reportType + delayStatus + month filter
+  assert.equal(
+    matchesReportAttributes(sample[2], {
+      contractor: 'الخريف',
+      reportType: 'طفح صرف صحي',
+      delayStatus: 'on_time',
+      maxDelayThreshold: 15,
+    }),
+    true
+  );
+  assert.equal(
+    matchesReportAttributes(sample[0], {
+      contractor: 'الخريف',
+      reportType: 'تسرب عداد',
+      delayStatus: 'on_time',
+      maxDelayThreshold: 15,
+    }),
+    false
+  );
+});
+
 

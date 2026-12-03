@@ -4,7 +4,7 @@
  * Utility for tracking application version and verifying against remote version.json on GitHub.
  */
 
-export const CURRENT_APP_VERSION = '1.2.6';
+export const CURRENT_APP_VERSION = '1.2.9';
 export const LOCKED_UPDATE_REPO = 'yousfyousf/wfm';
 
 export interface VersionManifest {
@@ -116,15 +116,12 @@ export async function fetchLocalVersionManifest(): Promise<VersionManifest | nul
 }
 
 /**
- * Fetches remote version.json from GitHub repository (direct API or server proxy).
+ * Fetches remote version.json from the pinned GitHub repository (direct API or server proxy).
  */
 export async function fetchRemoteVersionJson(options?: {
-  repo?: string;
-  token?: string;
   currentVersion?: string;
 }): Promise<VersionManifest | null> {
-  const repo = options?.repo?.trim() || LOCKED_UPDATE_REPO;
-  const token = options?.token?.trim();
+  const repo = LOCKED_UPDATE_REPO;
 
   // 1) First attempt: Local server proxy endpoint (/api/github-updates)
   const isStaticOrigin =
@@ -137,13 +134,9 @@ export async function fetchRemoteVersionJson(options?: {
     try {
       const qParams = new URLSearchParams();
       if (options?.currentVersion) qParams.set('currentVersion', options.currentVersion.trim());
-      if (options?.repo) qParams.set('repo', options.repo.trim());
-      if (options?.token) qParams.set('token', options.token.trim());
-      const reqHeaders: Record<string, string> = {};
-      if (token) reqHeaders['x-github-token'] = token;
+      const querySuffix = qParams.toString() ? `?${qParams.toString()}` : '';
 
-      const res = await fetch(`/api/github-updates?${qParams.toString()}`, {
-        headers: reqHeaders,
+      const res = await fetch(`/api/github-updates${querySuffix}`, {
         cache: 'no-store',
       });
       if (res.ok) {
@@ -156,7 +149,7 @@ export async function fetchRemoteVersionJson(options?: {
           apkDownloadUrl?: string;
           publishedDate?: string;
         };
-        if (json?.latestVersion) {
+        if (json?.ok !== false && json?.latestVersion) {
           return {
             version: json.latestVersion,
             releaseTitle: json.releaseTitle,
@@ -177,11 +170,6 @@ export async function fetchRemoteVersionJson(options?: {
     const ghHeaders: Record<string, string> = {
       Accept: 'application/vnd.github.v3+json',
     };
-    if (token) {
-      ghHeaders.Authorization = token.toLowerCase().startsWith('bearer ')
-        ? token
-        : `Bearer ${token}`;
-    }
 
     const candidateUrls = [
       `https://api.github.com/repos/${repo}/contents/public/version.json`,
@@ -219,15 +207,13 @@ export async function fetchRemoteVersionJson(options?: {
 }
 
 /**
- * Verifies current version against remote version.json on GitHub.
+ * Verifies current version against remote version.json on the pinned GitHub repository.
  */
 export async function verifyVersionAgainstRemote(options?: {
   currentVersion?: string;
-  repo?: string;
-  token?: string;
 }): Promise<VersionVerificationResult> {
   const currentVer = extractSemver(options?.currentVersion) || getCurrentVersion();
-  const manifest = await fetchRemoteVersionJson({ ...options, currentVersion: currentVer });
+  const manifest = await fetchRemoteVersionJson({ currentVersion: currentVer });
 
   if (!manifest || !manifest.version) {
     return {

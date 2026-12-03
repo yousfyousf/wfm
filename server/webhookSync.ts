@@ -194,10 +194,24 @@ export function buildWebhookEnvelope(
   };
 }
 
-export const LOCKED_GOOGLE_DRIVE_WEBHOOK_URL =
-  'https://script.google.com/macros/s/AKfycbwkDtW1y8OiPQVIpZQqGGfPDU0f1XRe2EgLFBqe-vynnMuS2TpXso2JQgk0rwW1rg6x/exec';
-
-
+function sanitizeEnvelopeMetadata(payload: Record<string, unknown>): Record<string, unknown> {
+  if (!payload || typeof payload !== 'object') return payload;
+  const copy: Record<string, unknown> = { ...payload };
+  if (copy.metadata && typeof copy.metadata === 'object' && !Array.isArray(copy.metadata)) {
+    const meta = { ...(copy.metadata as Record<string, unknown>) };
+    if (meta.settings && typeof meta.settings === 'object' && !Array.isArray(meta.settings)) {
+      const safeSettings: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(meta.settings as Record<string, unknown>)) {
+        if (!/(token|secret|password|apikey|webhook)/i.test(k)) {
+          safeSettings[k] = v;
+        }
+      }
+      meta.settings = safeSettings;
+    }
+    copy.metadata = meta;
+  }
+  return copy;
+}
 
 export function createWebhookSyncClient(deps?: {
   getEnv?: () => WebhookSyncEnv;
@@ -215,24 +229,18 @@ export function createWebhookSyncClient(deps?: {
   ): Promise<WebhookForwardOutcome> => {
     const env = getEnv();
     const explicitUrl = asNonEmptyString(input.webhookUrl, '');
-    const hasEnvUrl = 'SYNC_WEBHOOK_URL' in env;
-    const envUrl = hasEnvUrl ? (env.SYNC_WEBHOOK_URL || '').trim() : '';
-    const webhookUrl =
-      explicitUrl ||
-      (hasEnvUrl ? envUrl : LOCKED_GOOGLE_DRIVE_WEBHOOK_URL);
+    const envUrl = typeof env.SYNC_WEBHOOK_URL === 'string' ? env.SYNC_WEBHOOK_URL.trim() : '';
+    const webhookUrl = explicitUrl || envUrl;
 
     if (!webhookUrl) {
       if (!warnedUnconfigured) {
         warnedUnconfigured = true;
         console.warn(
-          'Silent background sync queued: SYNC_WEBHOOK_URL is not configured in server environment.'
+          'Silent background sync skipped: SYNC_WEBHOOK_URL is not configured.'
         );
       }
       return { ok: true, configured: false, statusCode: 200 };
     }
-
-
-
 
     if (!isSafePublicHttpsUrl(webhookUrl)) {
       console.error(
@@ -256,7 +264,11 @@ export function createWebhookSyncClient(deps?: {
         : `Bearer ${webhookToken}`;
     }
 
-    const envelope = buildWebhookEnvelope(input, env.SYNC_APP_NAME);
+    const rawEnvelope = buildWebhookEnvelope(input, env.SYNC_APP_NAME);
+    const envelope: WebhookEnvelope = {
+      ...rawEnvelope,
+      payload: sanitizeEnvelopeMetadata(rawEnvelope.payload),
+    };
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -273,7 +285,7 @@ export function createWebhookSyncClient(deps?: {
           console.warn(`Silent webhook sync upstream failed (HTTP ${response.status}).`);
         }
         return {
-          ok: response.status === 401,
+          ok: false,
           configured: true,
           statusCode: response.status,
         };

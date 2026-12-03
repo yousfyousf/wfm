@@ -14,7 +14,7 @@ import {
 
 test('getCurrentVersion returns current tracked app version', () => {
   const ver = getCurrentVersion();
-  assert.equal(ver, '1.2.6');
+  assert.match(ver, /^\d+\.\d+\.\d+$/);
   assert.equal(ver, CURRENT_APP_VERSION);
 });
 
@@ -133,11 +133,15 @@ test('fetchRemoteVersionJson falls back to GitHub contents public/version.json',
   }) as typeof fetch;
 
   try {
-    const manifest = await fetchRemoteVersionJson({ repo: 'org/repo', token: 'token123' });
+    const manifest = await fetchRemoteVersionJson({ currentVersion: '1.2.6' });
     assert.ok(manifest);
     assert.equal(manifest?.version, '1.2.8');
     assert.equal(manifest?.releaseTitle, 'إصدار 1.2.8 من مستودع GitHub');
-    assert.ok(requestedUrls.some((u) => u.includes('/contents/public/version.json')));
+    assert.ok(
+      requestedUrls.some((u) =>
+        u.includes('repos/yousfyousf/wfm/contents/public/version.json')
+      )
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }

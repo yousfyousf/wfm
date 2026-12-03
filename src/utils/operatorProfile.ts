@@ -142,7 +142,7 @@ interface LocalVersionJson {
 export async function checkAppUpdates(
   currentVersion: string = CURRENT_APP_VERSION,
   mockTargetVersion?: string,
-  options?: { forceGithub?: boolean; repo?: string; token?: string }
+  options?: { forceGithub?: boolean }
 ): Promise<AppUpdateCheckResult> {
   const now = new Date();
   const checkedAt = now.toLocaleString('ar-SA');
@@ -208,14 +208,10 @@ export async function checkAppUpdates(
       if (localVersionMeta?.publishedDate) {
         qParams.set('localPublishedDate', localVersionMeta.publishedDate);
       }
-      if (options?.repo) qParams.set('repo', options.repo.trim());
-      if (options?.token) qParams.set('token', options.token.trim());
-      const reqHeaders: Record<string, string> = {};
-      if (options?.token) reqHeaders['x-github-token'] = options.token.trim();
 
       const proxyRes = await fetch(
         `/api/github-updates?${qParams.toString()}`,
-        { headers: reqHeaders, cache: 'no-store' }
+        { cache: 'no-store' }
       );
       if (proxyRes.ok) {
         const gh = (await proxyRes.json()) as {
@@ -234,11 +230,10 @@ export async function checkAppUpdates(
         };
 
         if (gh && gh.status === 'ok') {
-          const latestVersion = gh.latestVersion || currentVersion;
+          const latestVersion = extractSemverFromText(gh.latestVersion) || gh.latestVersion || currentVersion;
           const cmp = compareSemver(currentVersion, latestVersion);
           const newerSemver = cmp > 0;
-          const isOlderRemote = cmp < 0;
-          const hasUpdate = isOlderRemote ? false : Boolean(gh.hasUpdate) || newerSemver;
+          const hasUpdate = newerSemver;
 
           return {
             currentVersion,
@@ -284,21 +279,16 @@ export async function checkAppUpdates(
     }
   }
 
-  // 3) Standalone release-only check (for Electron / Capacitor where Express server isn't running)
+  // 3) Standalone release + repo manifest check (for Electron / Capacitor where Express server isn't running)
   try {
     let releaseData: Record<string, unknown> | null = null;
     let sawNotFound = false;
-    const repoTarget = options?.repo?.trim() || LOCKED_UPDATE_REPO;
+    const repoTarget = LOCKED_UPDATE_REPO;
     const directHeaders: Record<string, string> = { Accept: 'application/vnd.github.v3+json' };
-    if (options?.token?.trim()) {
-      directHeaders.Authorization = options.token.trim().toLowerCase().startsWith('bearer ')
-        ? options.token.trim()
-        : `Bearer ${options.token.trim()}`;
-    }
 
     const latestRes = await fetch(
       `https://api.github.com/repos/${repoTarget}/releases/latest`,
-      { headers: directHeaders }
+      { headers: directHeaders, cache: 'no-store' }
     );
     if (latestRes.ok) {
       releaseData = (await latestRes.json()) as Record<string, unknown>;
@@ -306,7 +296,7 @@ export async function checkAppUpdates(
       if (latestRes.status === 404) sawNotFound = true;
       const listRes = await fetch(
         `https://api.github.com/repos/${repoTarget}/releases?per_page=5`,
-        { headers: directHeaders }
+        { headers: directHeaders, cache: 'no-store' }
       );
       if (listRes.ok) {
         const list = (await listRes.json()) as unknown;
@@ -319,7 +309,39 @@ export async function checkAppUpdates(
       }
     }
 
-    if (releaseData) {
+    let remoteManifest: LocalVersionJson | null = null;
+    for (const filePath of ['public/version.json', 'version.json', 'package.json']) {
+      try {
+        const manifestRes = await fetch(
+          `https://api.github.com/repos/${repoTarget}/contents/${filePath}`,
+          { headers: directHeaders, cache: 'no-store' }
+        );
+        if (manifestRes.ok) {
+          const body = (await manifestRes.json()) as { content?: string };
+          if (body?.content) {
+            const cleanBase64 = body.content.replace(/\s/g, '');
+            let rawStr = '';
+            if (typeof Buffer !== 'undefined') {
+              rawStr = Buffer.from(cleanBase64, 'base64').toString('utf-8');
+            } else if (typeof atob === 'function') {
+              const bin = atob(cleanBase64);
+              const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+              rawStr = new TextDecoder('utf-8').decode(bytes);
+            }
+            const parsed = JSON.parse(rawStr) as LocalVersionJson;
+            if (parsed && typeof parsed.version === 'string') {
+              remoteManifest = parsed;
+              sawNotFound = false;
+              break;
+            }
+          }
+        }
+      } catch {
+        // continue checking fallback manifest paths
+      }
+    }
+
+    if (releaseData || remoteManifest) {
       const tagStr =
         typeof releaseData?.tag_name === 'string' ? releaseData.tag_name : '';
       const relName =
@@ -334,21 +356,25 @@ export async function checkAppUpdates(
       const candidates = [
         extractSemverFromText(tagStr),
         extractSemverFromText(relName),
+        extractSemverFromText(remoteManifest?.version),
       ].filter(Boolean);
 
-      let latestVersion = currentVersion;
-      for (const c of candidates) {
-        if (compareSemver(latestVersion, c) > 0) {
-          latestVersion = c;
-        }
-      }
+      const latestVersion =
+        candidates.length > 0
+          ? candidates.reduce(
+              (max, c) => (compareSemver(max, c) > 0 ? c : max),
+              candidates[0]
+            )
+          : currentVersion;
 
-      const newerSemver = compareSemver(currentVersion, latestVersion) > 0;
-      const relDate = (relPublishedAt || now.toISOString()).slice(0, 10);
-      const newerBuild =
-        tagStr === 'latest-build' &&
-        Boolean(localVersionMeta?.publishedDate) &&
-        relDate > String(localVersionMeta?.publishedDate);
+      const cmp = compareSemver(currentVersion, latestVersion);
+      const newerSemver = cmp > 0;
+      const isSameSemver = cmp === 0;
+      const relDate = (
+        relPublishedAt ||
+        remoteManifest?.publishedDate ||
+        now.toISOString()
+      ).slice(0, 10);
 
       let exeUrl = '/api/download-exe';
       let apkUrl = '/api/download-apk';
@@ -370,19 +396,32 @@ export async function checkAppUpdates(
         if (apkAsset?.browser_download_url) apkUrl = apkAsset.browser_download_url;
       }
 
+      const releaseTitle = newerSemver
+        ? remoteManifest?.releaseTitle || relName || `تحديث جديد متاح (v${latestVersion})`
+        : cmp < 0
+        ? `نسختك الحالية (v${currentVersion}) أحدث من مستودع GitHub (v${latestVersion})`
+        : isSameSemver
+        ? `البرنامج محدث ومطابق لمستودع GitHub (v${currentVersion})`
+        : `أنت تستخدم الإصدار (v${currentVersion})`;
+
+      const releaseNotes = newerSemver
+        ? remoteManifest?.releaseNotes ||
+          relBody ||
+          'يتوفر تحديث جديد جاهز للتحميل والتثبيت داخل البرنامج.'
+        : cmp < 0
+        ? `الإصدار المتاح على GitHub حالياً هو v${latestVersion} بتاريخ ${relDate}. نسختك الحالية أحدث ولا يوجد تحديث أرفع.`
+        : `الإصدار وتاريخ النشر (${relDate}) متطابقان مع مستودع GitHub ولا يوجد إصدار أحدث.`;
+
       return {
         currentVersion,
         latestVersion,
-        hasUpdate: newerSemver || newerBuild,
-        releaseTitle:
-          relName ||
-          (newerSemver ? `تحديث جديد متاح ${latestVersion}` : `الإصدار ${latestVersion}`),
-        releaseNotes:
-          relBody ||
-          'تحسينات عامة في استقرار النظام، وتحديث مزامنة إكسيل.',
+        hasUpdate: newerSemver,
+        releaseTitle,
+        releaseNotes,
         exeDownloadUrl: exeUrl,
         apkDownloadUrl: apkUrl,
         publishedDate: relDate,
+        localPublishedDate: localVersionMeta?.publishedDate,
         checkedAt,
         source: 'github',
       };
@@ -441,8 +480,6 @@ export interface InAppUpdateOutcome {
 }
 
 export interface PerformInAppUpdateOptions {
-  repo?: string;
-  token?: string;
   onNotifyVersion?: (payload: VersionNotificationPayload) => void | Promise<void>;
   confirmBeforeProceed?: (formattedTargetVersion: string) => boolean | Promise<boolean>;
 }
@@ -472,11 +509,9 @@ export async function performInAppUpdate(
 
     report(10, 'جاري التحقق من رقم الإصدار داخل المستودع (version.json)...');
 
-    // 1) التحقق الصريح من ملف version.json في المستودع البعيد على GitHub قبل التحميل
+    // 1) التحقق الصريح من ملف version.json في المستودع المثبت على GitHub قبل التحميل
     const verification = await verifyVersionAgainstRemote({
       currentVersion: currentVer,
-      repo: options?.repo,
-      token: options?.token,
     });
 
     if (verification.remoteManifest?.version) {
@@ -581,14 +616,10 @@ export async function performInAppUpdate(
     if (!isStaticOrigin) {
       try {
         const dlParams = new URLSearchParams({ targetVersion: targetVer });
-        if (options?.repo) dlParams.set('repo', options.repo.trim());
-        if (options?.token) dlParams.set('token', options.token.trim());
-        const dlHeaders: Record<string, string> = {};
-        if (options?.token) dlHeaders['x-github-token'] = options.token.trim();
 
         const dlRes = await fetch(
           `/api/github-download-files?${dlParams.toString()}`,
-          { headers: dlHeaders, cache: 'no-store' }
+          { cache: 'no-store' }
         );
         if (dlRes.ok) {
           const dlJson = (await dlRes.json()) as {
@@ -604,13 +635,8 @@ export async function performInAppUpdate(
       }
     } else {
       try {
-        const repoTarget = options?.repo?.trim() || LOCKED_UPDATE_REPO;
+        const repoTarget = LOCKED_UPDATE_REPO;
         const ghHeaders: Record<string, string> = { Accept: 'application/vnd.github.v3+json' };
-        if (options?.token?.trim()) {
-          ghHeaders.Authorization = options.token.trim().toLowerCase().startsWith('bearer ')
-            ? options.token.trim()
-            : `Bearer ${options.token.trim()}`;
-        }
         const ghFiles = await Promise.all([
           fetch(`https://api.github.com/repos/${repoTarget}/contents/public/version.json`, {
             headers: ghHeaders,

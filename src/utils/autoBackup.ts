@@ -30,6 +30,19 @@ function escapeSqlText(val: unknown): string {
   return `'${String(val).replace(/'/g, "''")}'`;
 }
 
+export function sanitizeSettingsForBackup(
+  settings?: Partial<OneDriveSettings>
+): Partial<OneDriveSettings> | undefined {
+  if (!settings || typeof settings !== 'object') return settings;
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(settings)) {
+    if (!/(token|secret|password|apikey|webhook)/i.test(key)) {
+      sanitized[key] = val;
+    }
+  }
+  return sanitized as Partial<OneDriveSettings>;
+}
+
 /**
  * Generates an executable SQLite SQL dump containing schema + all reports,
  * custom columns, activity logs, and settings so the user can restore into
@@ -125,14 +138,15 @@ export function buildSQLiteBackupSql(
     );
   }
 
-  if (settings) {
+  const sanitizedSettings = sanitizeSettingsForBackup(settings);
+  if (sanitizedSettings) {
     lines.push('');
     lines.push(`CREATE TABLE IF NOT EXISTS app_metadata (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );`);
     lines.push(
-      `INSERT OR REPLACE INTO app_metadata (key, value) VALUES ('app_settings', ${escapeSqlText(JSON.stringify(settings))});`
+      `INSERT OR REPLACE INTO app_metadata (key, value) VALUES ('app_settings', ${escapeSqlText(JSON.stringify(sanitizedSettings))});`
     );
   }
 
@@ -163,10 +177,11 @@ export function buildAutoBackupSnapshot(params: {
   const mode = 'local_folder' as const;
   const destinationLabel = params.settings.autoBackupLocalDir || 'backups/';
 
+  const sanitizedSettings = sanitizeSettingsForBackup(params.settings);
   const sqlDump = buildSQLiteBackupSql(
     params.reports,
     params.customColumns,
-    params.settings,
+    sanitizedSettings,
     params.activityLogs
   );
 
@@ -179,7 +194,7 @@ export function buildAutoBackupSnapshot(params: {
       reports: params.reports,
       customColumns: params.customColumns,
       activityLogs: params.activityLogs,
-      settings: params.settings,
+      settings: sanitizedSettings,
     },
     null,
     2

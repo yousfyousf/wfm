@@ -63,4 +63,18 @@ test('buildAutoBackupSnapshot creates properly named SQL and JSON payloads', () 
   assert.equal(snap.reportCount, 3);
   assert.equal(snap.mode, 'local_folder');
   assert.equal(buildAutoBackupFilename('2026-11-29', 'db'), 'balaghat_sqlite_backup_2026-11-29.db');
+
+  const sensitiveSettings = {
+    ...settings,
+    googleDriveWebhookUrl: 'https://script.google.com/macros/s/secret-id/exec',
+  };
+  const sanitizedSnap = buildAutoBackupSnapshot({
+    reports: INITIAL_SEED_REPORTS,
+    customColumns: [],
+    settings: sensitiveSettings,
+    activityLogs: [],
+    now: new Date(2026, 10, 29, 9, 15, 0),
+  });
+  assert.ok(!sanitizedSnap.sqlDump.includes('secret-id'));
+  assert.ok(!sanitizedSnap.jsonPayload.includes('secret-id'));
 });

@@ -37,8 +37,24 @@ export interface GitHubDownloadFilesResponse {
   error?: string;
 }
 
-const DEFAULT_GITHUB_REPO = 'yousfyousf/wfm';
+export const PINNED_GITHUB_REPO = 'yousfyousf/wfm';
+const DEFAULT_GITHUB_REPO = PINNED_GITHUB_REPO;
 const REQUEST_TIMEOUT_MS = 10_000;
+
+function isTrustedGitHubDownloadUrl(rawUrl: string | undefined, pinnedRepo: string): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'github.com') {
+      return parsed.pathname.toLowerCase().startsWith(`/${pinnedRepo.toLowerCase()}/`);
+    }
+    return host === 'objects.githubusercontent.com' || host === 'release-assets.githubusercontent.com';
+  } catch {
+    return false;
+  }
+}
 
 export function normalizeGitHubRepoSlug(raw?: string): string {
   const trimmed = (raw || '').trim();
@@ -89,7 +105,7 @@ export function createGitHubUpdatesClient(deps?: {
   const fetchImpl = deps?.fetchImpl ?? fetch;
   const timeoutMs = deps?.timeoutMs ?? REQUEST_TIMEOUT_MS;
 
-  const fetchJsonWithTimeout = async (
+    const fetchJsonWithTimeout = async (
     url: string,
     headers: Record<string, string>
   ): Promise<{ ok: boolean; status: number; data: unknown }> => {
@@ -98,6 +114,7 @@ export function createGitHubUpdatesClient(deps?: {
     try {
       const res = await fetchImpl(url, {
         headers,
+        cache: 'no-store',
         signal: controller.signal,
       });
       const data = await res.json().catch(() => null);
@@ -110,13 +127,11 @@ export function createGitHubUpdatesClient(deps?: {
   const checkLatestFromGitHub = async (params: {
     currentVersion?: string;
     localPublishedDate?: string;
-    repo?: string;
-    token?: string;
   }): Promise<GitHubUpdateResponse> => {
     const env = getEnv();
-    const repo = normalizeGitHubRepoSlug(params.repo || env.GITHUB_REPO);
-    const currentVersion = (params.currentVersion || '1.2.5').replace(/^[^\d]*/, '') || '1.2.5';
-    const token = (params.token || env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
+    const repo = normalizeGitHubRepoSlug(env.GITHUB_REPO || PINNED_GITHUB_REPO);
+    const currentVersion = (params.currentVersion || '1.2.9').replace(/^[^\d]*/, '') || '1.2.9';
+    const token = (env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
 
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github.v3+json',
@@ -158,10 +173,16 @@ export function createGitHubUpdatesClient(deps?: {
       let latestCommitDate = '';
       let latestCommitMessage = '';
 
-      const contentsRes = await fetchJsonWithTimeout(
+      let contentsRes = await fetchJsonWithTimeout(
         `https://api.github.com/repos/${repo}/contents/public/version.json`,
         headers
       );
+      if (!contentsRes.ok && contentsRes.status === 404) {
+        contentsRes = await fetchJsonWithTimeout(
+          `https://api.github.com/repos/${repo}/contents/version.json`,
+          headers
+        );
+      }
       if (contentsRes.ok && contentsRes.data && typeof contentsRes.data === 'object') {
         const encoded = (contentsRes.data as { content?: string }).content;
         if (typeof encoded === 'string' && encoded.trim()) {
@@ -209,33 +230,40 @@ export function createGitHubUpdatesClient(deps?: {
           status: 'private_or_not_found',
           latestVersion: currentVersion,
           hasUpdate: false,
-          releaseTitle: 'تعذر الوصول إلى خادم التحديثات التلقائية',
-          releaseNotes:
-            'خدمة فحص التحديثات غير متاحة حالياً أو لا توجد إصدارات منشورة جديدة.',
+          releaseTitle: 'المستودع خاص أو غير متاح بدون رمز وصول',
+          releaseNotes: token
+            ? `تعذر العثور على إصدار أو ملف version.json في مستودع (${repo}). تأكد من رفع الملفات أو نشر Release.`
+            : `المستودع (${repo}) خاص أو لا يحتوي على ملف version.json منشور. لفحص المستودع الخاص، أضف GITHUB_TOKEN في إعدادات الأسرار (Secrets) أو اربط مستودعاً عاماً في الإعدادات.`,
           exeDownloadUrl: '/api/download-exe',
           apkDownloadUrl: '/api/download-apk',
           publishedDate: new Date().toISOString().slice(0, 10),
         };
       }
 
-      if (lastStatus === 403 || lastStatus === 429) {
+      if (!releaseData && !repoVersionJson?.version && (lastStatus === 403 || lastStatus === 429)) {
         return {
           ok: false,
           status: 'rate_limited',
           latestVersion: currentVersion,
           hasUpdate: false,
           releaseTitle: 'تم تجاوز حد طلبات الفحص مؤقتاً',
-          releaseNotes: 'يرجى المحاولة مرة أخرى بعد قليل.',
+          releaseNotes: 'يرجى المحاولة مرة أخرى بعد قليل أو ضبط GITHUB_TOKEN لزيادة حد الطلبات.',
           exeDownloadUrl: '/api/download-exe',
           apkDownloadUrl: '/api/download-apk',
           publishedDate: new Date().toISOString().slice(0, 10),
         };
       }
 
-      const commitsRes = await fetchJsonWithTimeout(
+      let commitsRes = await fetchJsonWithTimeout(
         `https://api.github.com/repos/${repo}/commits/main`,
         headers
       );
+      if (!commitsRes.ok && commitsRes.status === 404) {
+        commitsRes = await fetchJsonWithTimeout(
+          `https://api.github.com/repos/${repo}/commits/master`,
+          headers
+        );
+      }
       if (commitsRes.ok && commitsRes.data && typeof commitsRes.data === 'object') {
         const cData = commitsRes.data as {
           sha?: string;
@@ -281,7 +309,6 @@ export function createGitHubUpdatesClient(deps?: {
       ).slice(0, 10);
 
       const localDateStr = (params.localPublishedDate || '').trim().slice(0, 10);
-      const hasNewerDate = Boolean(localDateStr && publishedDate && publishedDate > localDateStr);
       const dateComparison: 'remote_newer' | 'same' | 'local_newer' | undefined =
         localDateStr && publishedDate
           ? publishedDate > localDateStr
@@ -296,9 +323,8 @@ export function createGitHubUpdatesClient(deps?: {
       const isSameSemver =
         Boolean(remoteHighestVersion && compareSemverStrings(currentVersion, remoteHighestVersion) === 0);
 
-      const isLatestBuildTag = tagStr === 'latest-build';
-      const hasUpdate =
-        hasNewerSemver || Boolean(isLatestBuildTag && isSameSemver && hasNewerDate);
+      // Strictly compare semantic versions: matching or older remote versions never trigger an update prompt.
+      const hasUpdate = hasNewerSemver;
 
       const reportedLatestVersion = remoteHighestVersion || currentVersion;
 
@@ -319,8 +345,12 @@ export function createGitHubUpdatesClient(deps?: {
         const apkAsset = assets.find((a) =>
           (a.name || '').toLowerCase().endsWith('.apk')
         );
-        if (anyExe?.browser_download_url) exeDownloadUrl = anyExe.browser_download_url;
-        if (apkAsset?.browser_download_url) apkDownloadUrl = apkAsset.browser_download_url;
+        if (isTrustedGitHubDownloadUrl(anyExe?.browser_download_url, repo)) {
+          exeDownloadUrl = anyExe!.browser_download_url!;
+        }
+        if (isTrustedGitHubDownloadUrl(apkAsset?.browser_download_url, repo)) {
+          apkDownloadUrl = apkAsset!.browser_download_url!;
+        }
       }
 
       let releaseTitle = '';
@@ -379,12 +409,10 @@ export function createGitHubUpdatesClient(deps?: {
 
   const downloadLatestGithubFiles = async (params?: {
     targetVersion?: string;
-    repo?: string;
-    token?: string;
   }): Promise<GitHubDownloadFilesResponse> => {
     const env = getEnv();
-    const repo = normalizeGitHubRepoSlug(params?.repo || env.GITHUB_REPO);
-    const token = (params?.token || env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
+    const repo = normalizeGitHubRepoSlug(env.GITHUB_REPO || PINNED_GITHUB_REPO);
+    const token = (env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github.v3+json',
       'User-Agent': 'BalaghatTracker-Updater',
@@ -397,8 +425,6 @@ export function createGitHubUpdatesClient(deps?: {
 
     const latestMeta = await checkLatestFromGitHub({
       currentVersion: params?.targetVersion,
-      repo: params?.repo,
-      token: params?.token,
     });
 
     const filesToFetch = ['public/version.json', 'package.json', 'index.html'];

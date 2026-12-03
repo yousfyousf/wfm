@@ -230,8 +230,6 @@ export interface OneDriveSettings {
   emailSummaryRecipient?: string;
   lastEmailSummaryDate?: string;
   googleDriveWebhookUrl?: string;
-  githubRepo?: string;
-  githubToken?: string;
 }
 
 
@@ -608,15 +606,52 @@ export function findDuplicateWorkOrder(
   );
 }
 
+export type DelayStatusFilter = 'all' | 'exceeded' | 'on_time';
+
+export interface ReportFilterOptions {
+  contractor?: string;
+  reportType?: string;
+  delayStatus?: DelayStatusFilter;
+  maxDelayThreshold?: number;
+}
+
+export function matchesReportAttributes(
+  rec: ReportRecord,
+  options?: ReportFilterOptions
+): boolean {
+  if (!options) return true;
+  const contractor = (options.contractor || '').trim();
+  if (contractor && contractor !== 'ALL' && rec.contractor.trim() !== contractor) {
+    return false;
+  }
+  const reportType = (options.reportType || '').trim();
+  if (reportType && reportType !== 'ALL' && rec.reportType.trim() !== reportType) {
+    return false;
+  }
+  const delayStatus = options.delayStatus || 'all';
+  if (delayStatus !== 'all') {
+    const threshold =
+      typeof options.maxDelayThreshold === 'number' && options.maxDelayThreshold > 0
+        ? options.maxDelayThreshold
+        : 15;
+    const isExceeded = (Number(rec.assignmentDelayMinutes) || 0) > threshold;
+    if (delayStatus === 'exceeded' && !isExceeded) return false;
+    if (delayStatus === 'on_time' && isExceeded) return false;
+  }
+  return true;
+}
+
 export function filterReports(
   reports: ReportRecord[],
   monthYear: string,
-  searchQuery: string
+  searchQuery: string,
+  options?: ReportFilterOptions
 ): ReportRecord[] {
   const q = searchQuery.trim().toLowerCase();
   const isAllMonths = !monthYear || monthYear === 'ALL';
   return reports.filter((rec) => {
     if (!isAllMonths && rec.monthYear !== monthYear) return false;
+    if (!matchesReportAttributes(rec, options)) return false;
     if (!q) return true;
     return (
       rec.workOrder.toLowerCase().includes(q) ||
@@ -1037,6 +1072,9 @@ export function evaluateReportAlerts(
   for (const rec of scopedReports) {
     if (maxDelay > 0 && rec.assignmentDelayMinutes > maxDelay) {
       const overBy = rec.assignmentDelayMinutes - maxDelay;
+      const reasonSuffix = rec.assignmentIssue?.trim()
+        ? ''
+        : ' — يجب كتابة إفادة (سبب التأخير).';
       alerts.push({
         id: `exceeded-${rec.id}`,
         reportId: rec.id,
@@ -1045,61 +1083,12 @@ export function evaluateReportAlerts(
         severity: 'exceeded',
         kind: 'exceeded_delay',
         title: 'تجاوز مدة تأخير الإسناد',
-        message: `البلاغ ${rec.workOrder} (${rec.location}) استغرق ${rec.assignmentDelayMinutes} دقيقة، متجاوزاً الحد المحدد (${maxDelay} دقيقة) بـ ${overBy} د.`,
-      });
-      continue;
-    }
-
-    const assignDt = combineDateTimeDDMMYYYY_HHMM(
-      rec.assignmentDate,
-      rec.assignmentTime
-    );
-    if (assignDt && windowMins > 0) {
-      const minsUntilAssign = Math.round(
-        (assignDt.getTime() - now.getTime()) / 60000
-      );
-      if (minsUntilAssign >= 0 && minsUntilAssign <= windowMins) {
-        alerts.push({
-          id: `approaching-time-${rec.id}`,
-          reportId: rec.id,
-          workOrder: rec.workOrder,
-          location: rec.location,
-          severity: 'approaching',
-          kind: 'approaching_time',
-          title: 'اقتراب وقت إسناد البلاغ',
-          message:
-            minsUntilAssign === 0
-              ? `حان الآن موعد إسناد البلاغ ${rec.workOrder} (${rec.location}).`
-              : `يقترب موعد إسناد البلاغ ${rec.workOrder} (${rec.location}) خلال ${minsUntilAssign} دقيقة (${rec.assignmentTime}).`,
-        });
-        continue;
-      }
-    }
-
-    if (
-      maxDelay > 0 &&
-      windowMins > 0 &&
-      rec.assignmentDelayMinutes >= Math.max(1, maxDelay - windowMins) &&
-      rec.assignmentDelayMinutes <= maxDelay
-    ) {
-      const remaining = maxDelay - rec.assignmentDelayMinutes;
-      alerts.push({
-        id: `approaching-limit-${rec.id}`,
-        reportId: rec.id,
-        workOrder: rec.workOrder,
-        location: rec.location,
-        severity: 'approaching',
-        kind: 'approaching_limit',
-        title: 'اقتراب من الحد الأقصى للإسناد',
-        message: `البلاغ ${rec.workOrder} (${rec.location}) سجل ${rec.assignmentDelayMinutes} دقيقة (متبقي ${remaining} د عن الحد ${maxDelay} د).`,
+        message: `البلاغ ${rec.workOrder} (${rec.location}) استغرق ${rec.assignmentDelayMinutes} دقيقة، متجاوزاً مدة ${maxDelay} دقيقة بـ ${overBy} د${reasonSuffix}`,
       });
     }
   }
 
-  return alerts.sort((a, b) => {
-    if (a.severity === b.severity) return 0;
-    return a.severity === 'exceeded' ? -1 : 1;
-  });
+  return alerts;
 }
 
 export function evaluateDraftAlert(
@@ -1111,7 +1100,7 @@ export function evaluateDraftAlert(
     OneDriveSettings,
     'alertsEnabled' | 'maxDelayMinutesThreshold' | 'approachingMinutesWindow'
   >,
-  now: Date = new Date()
+  _now: Date = new Date()
 ): { severity: ReportAlertSeverity; message: string } | null {
   if (!settings.alertsEnabled) return null;
 
@@ -1122,41 +1111,11 @@ export function evaluateDraftAlert(
     draft.assignmentTime
   );
   const maxDelay = Math.max(0, Number(settings.maxDelayMinutesThreshold) || 0);
-  const windowMins = Math.max(0, Number(settings.approachingMinutesWindow) || 0);
 
   if (delay !== null && maxDelay > 0 && delay > maxDelay) {
     return {
       severity: 'exceeded',
-      message: `تنبيه: مدة الإسناد المحسوبة (${delay} دقيقة) تتجاوز الحد المحدد في الإعدادات (${maxDelay} دقيقة).`,
-    };
-  }
-
-  const assignDt = combineDateTimeDDMMYYYY_HHMM(
-    draft.assignmentDate,
-    draft.assignmentTime
-  );
-  if (assignDt && windowMins > 0) {
-    const minsUntil = Math.round((assignDt.getTime() - now.getTime()) / 60000);
-    if (minsUntil >= 0 && minsUntil <= windowMins) {
-      return {
-        severity: 'approaching',
-        message:
-          minsUntil === 0
-            ? 'تنبيه: وقت إسناد هذا البلاغ يحين الآن.'
-            : `تنبيه: وقت إسناد هذا البلاغ يقترب خلال ${minsUntil} دقيقة.`,
-      };
-    }
-  }
-
-  if (
-    delay !== null &&
-    maxDelay > 0 &&
-    windowMins > 0 &&
-    delay >= Math.max(1, maxDelay - windowMins)
-  ) {
-    return {
-      severity: 'approaching',
-      message: `تنبيه: مدة الإسناد (${delay} دقيقة) قريبة من الحد الأقصى (${maxDelay} دقيقة).`,
+      message: `تنبيه: مدة الإسناد (${delay} دقيقة) تجاوزت ${maxDelay} دقيقة — يجب كتابة إفادة (سبب التأخير) قبل الحفظ.`,
     };
   }
 

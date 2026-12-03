@@ -1,8 +1,8 @@
 {
-  "version": "1.2.6",
-  "releaseTitle": "الإصدار 1.2.6 — نظام متابعة البلاغات الميدانية",
-  "releaseNotes": "تحديث مستودع GitHub والمزامنة الفورية مع لوحة تحكم جوجل درايف (Apps Script) مع تحسينات الأمان والخصوصية.",
+  "version": "1.2.9",
+  "releaseTitle": "الإصدار 1.2.9 — نظام متابعة البلاغات الميدانية",
+  "releaseNotes": "إضافة واجهة تسجيل دخول بـ OTP لمالك النظام عبر البريد الإلكتروني، رابط /dashboard السري، ونظام تتبع نشاط الأجهزة والعملاء.",
   "exeDownloadUrl": "/api/download-exe",
   "apkDownloadUrl": "/api/download-apk",
-  "publishedDate": "2026-12-02"
+  "publishedDate": "2026-12-03"
 }

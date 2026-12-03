@@ -157,6 +157,6 @@ test('forwards Authorization header when SYNC_WEBHOOK_TOKEN is configured and pa
   });
 
   assert.equal(authHeader, 'Bearer secret-token-123');
-  assert.equal(res.ok, true);
+  assert.equal(res.ok, false);
   assert.equal(res.statusCode, 401);
 });

@@ -300,24 +300,50 @@ function isPackagedStaticOrigin(): boolean {
   );
 }
 
+export function resolveEffectiveDriveWebhookUrl(customUrl?: string): string {
+  if (typeof customUrl !== 'string') return '';
+  const trimmed = customUrl.trim();
+  if (!trimmed || !/^https:\/\//i.test(trimmed)) return '';
+  return trimmed;
+}
+
+function sanitizeSettingsForSync(
+  settings?: Record<string, unknown>
+): Record<string, unknown> {
+  if (!settings || typeof settings !== 'object') return {};
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(settings)) {
+    if (!/(token|secret|password|apikey|webhook)/i.test(key)) {
+      sanitized[key] = val;
+    }
+  }
+  return sanitized;
+}
+
 export async function dispatchRealtimeSyncEvent(
   event: RealtimeSyncEvent,
   options?: { timeoutMs?: number; googleDriveWebhookUrl?: string }
 ): Promise<DispatchSyncOutcome> {
   const webhookBody = buildWebhookSyncBody(event);
-  const targetWebhookUrl = options?.googleDriveWebhookUrl || LOCKED_GOOGLE_DRIVE_WEBHOOK_URL;
+  const targetWebhookUrl = resolveEffectiveDriveWebhookUrl(options?.googleDriveWebhookUrl);
+  if (!targetWebhookUrl) {
+    return {
+      ok: false,
+      statusCode: 400,
+      retriable: false,
+      error: 'لم يتم تحديد رابط Google Apps Script للمزامنة (يمكنك ربط حسابك من نافذة التكامل السحابي).',
+    };
+  }
   const timeoutMs = options?.timeoutMs || SYNC_REQUEST_TIMEOUT_MS;
 
   const isPackaged = isPackagedStaticOrigin();
-  const endpoint = isPackaged
-    ? (options?.googleDriveWebhookUrl || LOCKED_GOOGLE_DRIVE_WEBHOOK_URL)
-    : '/api/sync-webhook';
+  const endpoint = isPackaged ? targetWebhookUrl : '/api/sync-webhook';
 
   const payloadToSend = isPackaged
     ? webhookBody
     : {
         ...webhookBody,
-        ...(options?.googleDriveWebhookUrl ? { webhookUrl: options.googleDriveWebhookUrl } : {}),
+        ...(options?.googleDriveWebhookUrl ? { webhookUrl: targetWebhookUrl } : {}),
       };
 
   const controller = new AbortController();
@@ -372,18 +398,14 @@ export interface DriveSyncTestResult {
   filename: string;
 }
 
-export const LOCKED_GOOGLE_DRIVE_WEBHOOK_URL =
-  'https://script.google.com/macros/s/AKfycbwkDtW1y8OiPQVIpZQqGGfPDU0f1XRe2EgLFBqe-vynnMuS2TpXso2JQgk0rwW1rg6x/exec';
-
-
-
 export async function testDriveSyncConnection(params?: {
   username?: string;
   userPhone?: string;
+  googleDriveWebhookUrl?: string;
 }): Promise<DriveSyncTestResult> {
   const username = params?.username?.trim() || 'مستخدم_اختبار';
   const userPhone = params?.userPhone?.trim() || '01000000000';
-  const targetUrl = LOCKED_GOOGLE_DRIVE_WEBHOOK_URL;
+  const targetUrl = resolveEffectiveDriveWebhookUrl(params?.googleDriveWebhookUrl);
   const now = new Date();
   const timestamp = now.toISOString();
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -406,17 +428,16 @@ export async function testDriveSyncConnection(params?: {
     now,
   });
 
-
   const outcome = await dispatchRealtimeSyncEvent(event, {
     timeoutMs: 15_000,
-    googleDriveWebhookUrl: LOCKED_GOOGLE_DRIVE_WEBHOOK_URL,
+    googleDriveWebhookUrl: targetUrl,
   });
 
   return {
     ok: outcome.ok,
     statusCode: outcome.statusCode,
     error: outcome.error,
-    targetUrl,
+    targetUrl: targetUrl || 'غير محدد',
     httpMethod: 'POST',
     targetPath,
     timestamp: `${displayDate} ${displayTime}`,
@@ -440,8 +461,10 @@ export async function performLoginBackupToDrive(params: {
   customColumns?: CustomColumn[];
   activityLogs?: ActivityLogEntry[];
   settings?: Record<string, unknown>;
+  googleDriveWebhookUrl?: string;
 }): Promise<LoginBackupResult> {
   const username = (params.username || '').trim() || 'مستخدم_عام';
+  const targetUrl = resolveEffectiveDriveWebhookUrl(params.googleDriveWebhookUrl);
   const now = new Date();
   const timestamp = now.toISOString();
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -449,6 +472,16 @@ export async function performLoginBackupToDrive(params: {
   const displayTime = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
   const filename = `backup_login_${now.getTime()}.json`;
   const recordsCount = params.reports.length;
+
+  if (!targetUrl) {
+    return {
+      ok: false,
+      message: 'مزامنة Apps Script متوقفة — يمكنك تفعيل رابط خاص بك أو استخدام حسابك الشخصي في Google Drive.',
+      recordsCount,
+      error: 'webhook_disabled',
+    };
+  }
+
   const description = `نسخة احتياطية شاملة لملف الإكسيل وسجل الدخول وآخر التعديلات عند تسجيل الدخول (عدد البلاغات: ${recordsCount}) - ${username}`;
   const expectedPath = `نظام متابعة البلاغات / ${username} / Backups / ${filename}`;
 
@@ -478,7 +511,7 @@ export async function performLoginBackupToDrive(params: {
         displayDate,
         displayTime,
       },
-      settings: params.settings || {},
+      settings: sanitizeSettingsForSync(params.settings),
       backupType: 'comprehensive_login_backup',
     },
     now,
@@ -486,7 +519,7 @@ export async function performLoginBackupToDrive(params: {
 
   const outcome = await dispatchRealtimeSyncEvent(event, {
     timeoutMs: 15_000,
-    googleDriveWebhookUrl: LOCKED_GOOGLE_DRIVE_WEBHOOK_URL,
+    googleDriveWebhookUrl: targetUrl,
   });
 
   if (outcome.ok) {

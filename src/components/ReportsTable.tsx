@@ -15,11 +15,14 @@ import {
   ChevronUp,
   WifiOff,
   RefreshCw,
+  Filter,
+  X,
 } from 'lucide-react';
 import {
   paginateReportsMostRecent,
   resolveAllColumns,
   type CustomColumn,
+  type DelayStatusFilter,
   type ExportGroupingMode,
   type ReportRecord,
 } from '../utils/reportLogic';
@@ -47,8 +50,6 @@ interface ReportsTableProps {
   onOpenPdfPreview: () => void;
   onOpenWhatsAppShare: () => void;
   onShareMonthExcel: () => void;
-  savedWorkbooksCount?: number;
-  onOpenSavedWorkbooks?: () => void;
   quickFilterMode?: DailySummaryFocusMode;
   onQuickFilterChange?: (mode: DailySummaryFocusMode) => void;
   todayReportsCount?: number;
@@ -66,6 +67,15 @@ interface ReportsTableProps {
   onNewReportClick?: () => void;
   isOnline?: boolean;
   pendingSyncCount?: number;
+  contractors?: string[];
+  reportTypes?: string[];
+  contractorFilter?: string;
+  reportTypeFilter?: string;
+  delayStatusFilter?: DelayStatusFilter;
+  onContractorFilterChange?: (contractor: string) => void;
+  onReportTypeFilterChange?: (reportType: string) => void;
+  onDelayStatusFilterChange?: (status: DelayStatusFilter) => void;
+  onClearAllFilters?: () => void;
 }
 
 export const ReportsTable: React.FC<ReportsTableProps> = ({
@@ -86,8 +96,6 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   onOpenPdfPreview,
   onOpenWhatsAppShare,
   onShareMonthExcel,
-  savedWorkbooksCount = 0,
-  onOpenSavedWorkbooks,
   quickFilterMode = 'all',
   onQuickFilterChange,
   todayReportsCount = 0,
@@ -105,9 +113,23 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   onNewReportClick,
   isOnline = true,
   pendingSyncCount = 0,
+  contractors = [],
+  reportTypes = [],
+  contractorFilter = 'ALL',
+  reportTypeFilter = 'ALL',
+  delayStatusFilter = 'all',
+  onContractorFilterChange,
+  onReportTypeFilterChange,
+  onDelayStatusFilterChange,
+  onClearAllFilters,
 }) => {
   const excelInputRef = useRef<HTMLInputElement>(null);
   const [visibleLimit, setVisibleLimit] = useState<number>(5);
+
+  const hasActiveAttributeFilters =
+    contractorFilter !== 'ALL' ||
+    reportTypeFilter !== 'ALL' ||
+    delayStatusFilter !== 'all';
 
   const resolvedColumns = useMemo(
     () => resolveAllColumns(columnOrder, columnTitles, customColumns, hiddenColumns),
@@ -116,7 +138,15 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
 
   useEffect(() => {
     setVisibleLimit(5);
-  }, [selectedMonth, showAllMonths, searchQuery, quickFilterMode]);
+  }, [
+    selectedMonth,
+    showAllMonths,
+    searchQuery,
+    quickFilterMode,
+    contractorFilter,
+    reportTypeFilter,
+    delayStatusFilter,
+  ]);
 
   const {
     visibleReports,
@@ -290,22 +320,6 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             استيراد Excel
           </button>
 
-          {savedWorkbooksCount > 0 && onOpenSavedWorkbooks && (
-            <button
-              type="button"
-              data-testid="open-saved-workbooks-btn"
-              onClick={onOpenSavedWorkbooks}
-              title="فتح جدول الإكسيل المرفوع والمحفوظ داخل البرنامج"
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-600/40 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>الملفات المحفوظة</span>
-              <span className="font-mono-num rounded-full bg-emerald-700 text-white px-1.5 py-0.2 text-[10px]">
-                {savedWorkbooksCount}
-              </span>
-            </button>
-          )}
-
           <button
             type="button"
             onClick={onOpenPdfPreview}
@@ -426,6 +440,131 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
         </div>
       )}
 
+      {(onContractorFilterChange || onReportTypeFilterChange || onDelayStatusFilterChange) && (
+        <div
+          data-testid="reports-attribute-filters-bar"
+          className="flex flex-wrap items-center gap-3 mb-4 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/75 dark:bg-slate-800/50"
+        >
+          <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1E3A5F] dark:text-sky-300 shrink-0">
+            <Filter className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>تصفية سريعة:</span>
+          </div>
+
+          {onContractorFilterChange && (
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor="filter-contractor-select"
+                className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap"
+              >
+                المقاول:
+              </label>
+              <select
+                id="filter-contractor-select"
+                data-testid="filter-contractor-select"
+                value={contractorFilter}
+                onChange={(e) => onContractorFilterChange(e.target.value)}
+                className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
+              >
+                <option value="ALL">جميع المقاولين</option>
+                {contractors.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {onReportTypeFilterChange && (
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor="filter-report-type-select"
+                className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap"
+              >
+                نوع البلاغ:
+              </label>
+              <select
+                id="filter-report-type-select"
+                data-testid="filter-report-type-select"
+                value={reportTypeFilter}
+                onChange={(e) => onReportTypeFilterChange(e.target.value)}
+                className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
+              >
+                <option value="ALL">جميع الأنواع</option>
+                {reportTypes.map((rt) => (
+                  <option key={rt} value={rt}>
+                    {rt}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {onDelayStatusFilterChange && (
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                حالة التأخير:
+              </span>
+              <div
+                role="group"
+                aria-label="تصفية حسب حالة التأخير"
+                data-testid="filter-delay-status-group"
+                className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 text-[11px] font-semibold"
+              >
+                <button
+                  type="button"
+                  data-testid="delay-filter-all"
+                  onClick={() => onDelayStatusFilterChange('all')}
+                  className={`rounded-md px-2.5 py-1 transition-colors ${
+                    delayStatusFilter === 'all'
+                      ? 'bg-[#1E3A5F] text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  الكل
+                </button>
+                <button
+                  type="button"
+                  data-testid="delay-filter-exceeded"
+                  onClick={() => onDelayStatusFilterChange('exceeded')}
+                  className={`rounded-md px-2.5 py-1 transition-colors ${
+                    delayStatusFilter === 'exceeded'
+                      ? 'bg-red-700 text-white'
+                      : 'text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40'
+                  }`}
+                >
+                  متجاوز (&gt; {alertSettings.maxDelayMinutesThreshold || 15} د)
+                </button>
+                <button
+                  type="button"
+                  data-testid="delay-filter-on-time"
+                  onClick={() => onDelayStatusFilterChange('on_time')}
+                  className={`rounded-md px-2.5 py-1 transition-colors ${
+                    delayStatusFilter === 'on_time'
+                      ? 'bg-emerald-700 text-white'
+                      : 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                  }`}
+                >
+                  غير متجاوز (ضمن المدة)
+                </button>
+              </div>
+            </div>
+          )}
+
+          {hasActiveAttributeFilters && onClearAllFilters && (
+            <button
+              type="button"
+              data-testid="clear-attribute-filters-btn"
+              onClick={onClearAllFilters}
+              className="ms-auto inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <X className="w-3 h-3" aria-hidden="true" />
+              مسح التصفية
+            </button>
+          )}
+        </div>
+      )}
+
       {!isOnline && (
         <div
           role="status"
@@ -463,7 +602,11 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
       )}
 
       {reports.length === 0 ? (
-        totalAllMonthsCount === 0 || (!searchQuery.trim() && reports.length === 0) ? (
+        totalAllMonthsCount === 0 ||
+        (totalAllMonthsCount === undefined &&
+          !searchQuery.trim() &&
+          !hasActiveAttributeFilters &&
+          quickFilterMode === 'all') ? (
           <div
             data-testid="reports-empty-welcome-state"
             className="py-14 px-6 text-center border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-2xl bg-gradient-to-b from-white to-slate-50/50 dark:from-slate-900 dark:to-slate-950/40 shadow-xs space-y-4"
@@ -507,14 +650,29 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             </div>
           </div>
         ) : (
-          <div className="py-12 text-center border border-dashed border-slate-200 dark:border-slate-700 rounded-lg bg-slate-50/50 dark:bg-slate-800/40">
+          <div
+            data-testid="reports-no-match-state"
+            className="py-12 px-4 text-center border border-dashed border-slate-200 dark:border-slate-700 rounded-lg bg-slate-50/50 dark:bg-slate-800/40 space-y-2.5"
+          >
             <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
               لا توجد بلاغات مطابقة {showAllMonths ? 'في كل الأشهر' : `لشهر ${selectedMonth}`}
               {searchQuery.trim() ? ` أو لبحث "${searchQuery}"` : ''}
             </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              يمكنك تسجيل بلاغ جديد من النموذج أعلاه، أو استيراد ملف Excel، أو تغيير الشهر المختار.
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              يمكنك تعديل خيارات التصفية أعلاه أو تغيير الشهر المختار لعرض المزيد من البلاغات.
             </p>
+            {(hasActiveAttributeFilters || searchQuery.trim() || quickFilterMode !== 'all') &&
+              onClearAllFilters && (
+                <button
+                  type="button"
+                  data-testid="empty-state-reset-filters-btn"
+                  onClick={onClearAllFilters}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  إعادة تعيين جميع الفلاتر
+                </button>
+              )}
           </div>
         )
       ) : (
@@ -659,31 +817,11 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                           alertSettings.maxDelayMinutesThreshold > 0 &&
                           rec.assignmentDelayMinutes >
                             alertSettings.maxDelayMinutesThreshold;
-                        const isNearLimit =
-                          !isExceeded &&
-                          alertSettings.alertsEnabled &&
-                          alertSettings.maxDelayMinutesThreshold > 0 &&
-                          alertSettings.approachingMinutesWindow > 0 &&
-                          rec.assignmentDelayMinutes >=
-                            Math.max(
-                              1,
-                              alertSettings.maxDelayMinutesThreshold -
-                                alertSettings.approachingMinutesWindow
-                            );
                         if (isExceeded) {
                           return (
                             <td key={col.key} className="px-2 py-2.5 font-mono-num font-bold whitespace-nowrap">
                               <span className="text-red-700 dark:text-red-400">
                                 {rec.assignmentDelayMinutes} د · تجاوز
-                              </span>
-                            </td>
-                          );
-                        }
-                        if (isNearLimit) {
-                          return (
-                            <td key={col.key} className="px-2 py-2.5 font-mono-num font-bold whitespace-nowrap">
-                              <span className="text-amber-700 dark:text-amber-400">
-                                {rec.assignmentDelayMinutes} د · قريب
                               </span>
                             </td>
                           );

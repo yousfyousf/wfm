@@ -208,7 +208,7 @@ test('performInAppUpdate downloads update files from GitHub endpoint and trigger
   }
 });
 
-test('checkAppUpdates and performInAppUpdate pass repo and token cleanly', async () => {
+test('checkAppUpdates and performInAppUpdate stay pinned without sending client repo or token', async () => {
   const originalFetch = globalThis.fetch;
   const capturedUrls: string[] = [];
   const capturedHeaders: Array<Record<string, string>> = [];
@@ -225,19 +225,15 @@ test('checkAppUpdates and performInAppUpdate pass repo and token cleanly', async
   try {
     const res = await checkAppUpdates('1.2.5', undefined, {
       forceGithub: true,
-      repo: 'org/repo',
-      token: 'ghp_secret_999',
     });
     assert.equal(res.hasUpdate, true);
     assert.equal(res.latestVersion, '1.5.0');
-    assert.ok(capturedUrls.some((u) => u.includes('repo=org%2Frepo') && u.includes('token=ghp_secret_999')));
-    assert.ok(capturedHeaders.some((h) => h['x-github-token'] === 'ghp_secret_999'));
+    assert.ok(capturedUrls.every((u) => !u.includes('repo=') && !u.includes('token=')));
+    assert.ok(capturedHeaders.every((h) => !('x-github-token' in h)));
 
-    await performInAppUpdate(res, undefined, {
-      repo: 'org/repo',
-      token: 'ghp_secret_999',
-    });
-    assert.ok(capturedUrls.some((u) => u.includes('/api/github-download-files') && u.includes('repo=org%2Frepo')));
+    await performInAppUpdate(res);
+    assert.ok(capturedUrls.some((u) => u.includes('/api/github-download-files')));
+    assert.ok(capturedUrls.every((u) => !u.includes('repo=') && !u.includes('token=')));
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -402,6 +398,68 @@ test('performInAppUpdate honors confirmBeforeProceed hook and aborts if user dec
     globalThis.fetch = originalFetch;
   }
 });
+
+test('checkAppUpdates rejects stale hasUpdate flag when versions match and checks GitHub version.json in standalone fallback', async () => {
+  const originalFetch = globalThis.fetch;
+
+  // 1) Proxy returns latestVersion equal to currentVersion even with stale hasUpdate: true
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('./version.json')) {
+      return new Response(JSON.stringify({ version: '1.2.7', publishedDate: '2026-12-02' }), { status: 200 });
+    }
+    if (url.includes('/api/github-updates')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          status: 'ok',
+          latestVersion: '1.2.7',
+          hasUpdate: true,
+          publishedDate: '2026-12-03',
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await checkAppUpdates('1.2.7', undefined, { forceGithub: true });
+    assert.equal(res.hasUpdate, false);
+    assert.equal(res.latestVersion, '1.2.7');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // 2) Standalone fallback reads GitHub public/version.json when proxy is unavailable
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/api/github-updates')) {
+      return new Response('Unavailable', { status: 503 });
+    }
+    if (url.includes('/contents/public/version.json')) {
+      return new Response(
+        JSON.stringify({
+          content: Buffer.from(
+            JSON.stringify({ version: '1.2.8', releaseTitle: 'الإصدار 1.2.8', publishedDate: '2026-12-04' })
+          ).toString('base64'),
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await checkAppUpdates('1.2.7', undefined, { forceGithub: true });
+    assert.equal(res.source, 'github');
+    assert.equal(res.latestVersion, '1.2.8');
+    assert.equal(res.hasUpdate, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 
 
 

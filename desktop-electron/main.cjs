@@ -195,16 +195,29 @@ ipcMain.handle(
   'save-auto-backup',
   async (_event, { backupDate, localDir, sqlFilename, sqlDump, jsonPayload }) => {
     try {
-      const targetDir =
-        typeof localDir === 'string' && localDir.trim()
-          ? path.resolve(localDir.trim())
-          : path.join(app.getPath('documents'), 'BalaghatTrackerBackups');
+      const defaultDir = path.join(app.getPath('documents'), 'BalaghatTrackerBackups');
+      let targetDir = defaultDir;
+      if (typeof localDir === 'string' && localDir.trim()) {
+        const cleaned = localDir.trim();
+        if (cleaned !== 'backups/' && cleaned !== 'backups') {
+          targetDir = path.isAbsolute(cleaned)
+            ? path.resolve(cleaned)
+            : path.resolve(defaultDir, cleaned);
+        }
+      }
       fs.mkdirSync(targetDir, { recursive: true });
 
-      const safeName = path
+      const rawName = path
         .basename(sqlFilename || `balaghat_sqlite_backup_${backupDate || 'today'}.sql`)
-        .replace(/[\\/:*?"<>|]/g, '_');
-      const sqlPath = path.join(targetDir, safeName);
+        .replace(/[^a-zA-Z0-9._-]/g, '_')
+        .replace(/^\.+/, '');
+      const safeName = rawName.toLowerCase().endsWith('.sql')
+        ? rawName
+        : `${rawName || 'balaghat_sqlite_backup'}.sql`;
+      const sqlPath = path.resolve(targetDir, safeName);
+      if (!sqlPath.startsWith(targetDir + path.sep)) {
+        return { ok: false, error: 'مسار النسخ الاحتياطي غير صالح.' };
+      }
       fs.writeFileSync(sqlPath, String(sqlDump || ''), 'utf-8');
 
       if (typeof jsonPayload === 'string' && jsonPayload.trim()) {
@@ -272,17 +285,28 @@ ipcMain.handle(
   }
 );
 
+function isPinnedGitHubReleaseUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'github.com') {
+      return parsed.pathname.toLowerCase().startsWith('/yousfyousf/wfm/');
+    }
+    return host === 'objects.githubusercontent.com' || host === 'release-assets.githubusercontent.com';
+  } catch {
+    return false;
+  }
+}
+
 function downloadFileWithProgress(url, destPath, onProgress, redirectsLeft = 6) {
   return new Promise((resolve, reject) => {
-    let parsed;
-    try {
-      parsed = new URL(url);
-    } catch (err) {
-      reject(err);
+    if (!isPinnedGitHubReleaseUrl(url)) {
+      reject(new Error('رابط التحديث غير مصرح به — المستودع المثبت هو yousfyousf/wfm فقط.'));
       return;
     }
-    const client = parsed.protocol === 'http:' ? http : https;
-    const req = client.get(
+    const req = https.get(
       url,
       { headers: { 'User-Agent': 'BalaghatTracker-Updater' } },
       (res) => {
@@ -415,7 +439,9 @@ ipcMain.handle('install-in-app-update', async (event, { downloadUrl } = {}) => {
   try {
     sendProgress(5, 'جاري تجهيز حزمة التحديث داخل البرنامج...');
     let resolvedUrl =
-      typeof downloadUrl === 'string' && /^https?:\/\/.+\.exe(\?.*)?$/i.test(downloadUrl)
+      typeof downloadUrl === 'string' &&
+      isPinnedGitHubReleaseUrl(downloadUrl) &&
+      /\.exe(\?.*)?$/i.test(downloadUrl)
         ? downloadUrl
         : '';
 

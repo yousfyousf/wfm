@@ -13,10 +13,15 @@ import {
   CheckCircle2,
   AlertTriangle,
   CloudUpload,
+  PlugZap,
+  Lock,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   CUSTOM_COLUMN_TYPE_LABELS,
+  DEFAULT_CONTRACTORS,
   DEFAULT_LOCATIONS,
+  DEFAULT_REPORT_TYPES,
   calculateAssignmentMinutes,
   createCustomColumn,
   normalizeCustomColumnType,
@@ -31,11 +36,13 @@ import {
   formatArabicMonthLabel,
   getDelayReasonRequirement,
   getTodayDDMMYYYY,
+  matchesReportAttributes,
   sortMonthYearsDesc,
   validateReportDraft,
   BASE_EXCEL_SPEC_COLUMNS,
   type CustomColumn,
   type CustomColumnType,
+  type DelayStatusFilter,
   type ExportGroupingMode,
   type OneDriveSettings,
   type ReportDraft,
@@ -57,7 +64,6 @@ import {
   ExcelImportReviewModal,
   type ExcelImportResolutionPayload,
 } from './components/ExcelImportReviewModal';
-import { ExcelWorkspaceView } from './components/ExcelWorkspaceView';
 import { WhatsAppShareModal } from './components/WhatsAppShareModal';
 import { ActivityLogModal } from './components/ActivityLogModal';
 import { DelayReasonPromptModal } from './components/DelayReasonPromptModal';
@@ -76,23 +82,12 @@ import {
   type FieldChange,
 } from './utils/activityLog';
 import {
-  buildMonthlySheetsFromReports,
-  createReportsLinkedSheet,
-  importExcelFileToSheets,
-  sanitizeLegacyIssueColumnsInSheets,
-  type SpreadsheetSheet,
-} from './utils/spreadsheetEngine';
-import {
-  buildSavedWorkbookRecord,
-  encodeArrayBufferToBase64,
+  deleteIdbValue,
   loadIdbValue,
   mergePreservedActivityLogs,
   mergePreservedCustomColumns,
   mergePreservedReports,
-  mergeUploadedSheetsIntoWorkspace,
   saveIdbValue,
-  upsertSavedWorkbook,
-  type SavedExcelWorkbook,
 } from './utils/appStorage';
 import {
   buildMonthExcelFilename,
@@ -132,6 +127,17 @@ import { SplashScreen } from './components/SplashScreen';
 import { UserRegistrationModal } from './components/UserRegistrationModal';
 import { WelcomeSplashScreenModal } from './components/WelcomeSplashScreenModal';
 import { AppUpdateModal } from './components/AppUpdateModal';
+import { ComposioModal } from './components/ComposioModal';
+import { AppLockModal } from './components/AppLockModal';
+import {
+  changeDataLockPasscode,
+  disableDataLock,
+  enableDataLock,
+  isDataLockEnabled,
+  saveEncryptedReportsPayload,
+  verifyAndUnlockDataLock,
+  wipeLockedLocalData,
+} from './utils/dataProtection';
 import {
   CURRENT_APP_VERSION,
   SESSION_UPDATED_TOAST_KEY,
@@ -151,9 +157,9 @@ import {
   enqueueSyncEvent,
   loadSyncQueue,
   loadSyncQueueWithIdbFallback,
-  LOCKED_GOOGLE_DRIVE_WEBHOOK_URL,
   markSyncEventFailed,
   performLoginBackupToDrive,
+  resolveEffectiveDriveWebhookUrl,
   saveSyncQueue,
   shouldDropFailedSyncEvent,
   type RealtimeSyncActionType,
@@ -164,14 +170,10 @@ const STORAGE_REPORTS_KEY = 'balaghat_reports_v1';
 const STORAGE_SETTINGS_KEY = 'balaghat_onedrive_settings_v2';
 const STORAGE_CUSTOM_COLS_KEY = 'balaghat_custom_columns_v1';
 const STORAGE_DARK_MODE_KEY = 'balaghat_dark_mode_v1';
-const STORAGE_SHEETS_KEY = 'balaghat_excel_sheets_v1';
 const STORAGE_WHATSAPP_PHONE_KEY = 'balaghat_whatsapp_phone_v1';
 const STORAGE_ACTIVITY_LOGS_KEY = 'balaghat_activity_logs_v1';
 const STORAGE_PUSHED_EXCEEDED_KEY = 'balaghat_pushed_exceeded_v1';
 const IDB_REPORTS_KEY = 'balaghat_idb_reports_v1';
-const IDB_SHEETS_KEY = 'balaghat_idb_sheets_v1';
-const IDB_ACTIVE_SHEET_KEY = 'balaghat_idb_active_sheet_v1';
-const IDB_SAVED_WORKBOOKS_KEY = 'balaghat_idb_saved_workbooks_v1';
 const IDB_ACTIVITY_LOGS_KEY = 'balaghat_idb_activity_logs_v1';
 const IDB_CUSTOM_COLS_KEY = 'balaghat_idb_custom_columns_v1';
 const STORAGE_CUSTOM_EXCEL_ORDER_KEY = 'balaghat_custom_excel_order_v1';
@@ -182,7 +184,7 @@ const STORAGE_HIDDEN_EXCEL_COLUMNS_KEY = 'balaghat_hidden_excel_columns_v1';
 const IDB_HIDDEN_EXCEL_COLUMNS_KEY = 'balaghat_idb_hidden_excel_columns_v1';
 const STORAGE_READ_ALERTS_KEY = 'balaghat_read_alert_ids_v1';
 
-type ActiveTab = 'workspace' | 'analytics' | 'sheet' | 'excel';
+type ActiveTab = 'workspace' | 'analytics' | 'excel';
 
 function makeInitialDraft(): ReportDraft {
   const today = getTodayDDMMYYYY();
@@ -221,12 +223,14 @@ const DEFAULT_ONEDRIVE_SETTINGS: OneDriveSettings = {
   browserDailyNotificationTime: '17:00',
   lastBrowserDailyNotificationDate: '',
   osPushNotificationsEnabled: true,
-  githubRepo: 'yousfyousf/wfm',
-  githubToken: '',
 };
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('workspace');
+  const [appLockEnabled, setAppLockEnabled] = useState<boolean>(() => isDataLockEnabled());
+  const [isAppLocked, setIsAppLocked] = useState<boolean>(() => isDataLockEnabled());
+  const [appLockModalOpen, setAppLockModalOpen] = useState<boolean>(false);
+  const activeCryptoKeyRef = useRef<CryptoKey | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -241,6 +245,9 @@ export default function App() {
   });
 
   const [reports, setReports] = useState<ReportRecord[]>(() => {
+    if (isDataLockEnabled()) {
+      return [];
+    }
     try {
       const raw = localStorage.getItem(STORAGE_REPORTS_KEY);
       if (raw) {
@@ -256,7 +263,12 @@ export default function App() {
   const [settings, setSettings] = useState<OneDriveSettings>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_SETTINGS_KEY);
-      if (raw) return { ...DEFAULT_ONEDRIVE_SETTINGS, ...JSON.parse(raw) };
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        delete parsed.githubRepo;
+        delete parsed.githubToken;
+        return { ...DEFAULT_ONEDRIVE_SETTINGS, ...(parsed as Partial<OneDriveSettings>) };
+      }
     } catch {
       // ignore
     }
@@ -290,6 +302,9 @@ export default function App() {
     }
     return 'all';
   });
+  const [contractorFilter, setContractorFilter] = useState<string>('ALL');
+  const [reportTypeFilter, setReportTypeFilter] = useState<string>('ALL');
+  const [delayStatusFilter, setDelayStatusFilter] = useState<DelayStatusFilter>('all');
   const [exportMode, setExportMode] = useState<ExportGroupingMode>('selected_month');
 
   const [operatorProfile, setOperatorProfile] = useState<OperatorProfile>(() =>
@@ -320,6 +335,7 @@ export default function App() {
   const [notificationsOpen, setNotificationsOpen] = useState<boolean>(false);
   const notificationsContainerRef = useRef<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [composioModalOpen, setComposioModalOpen] = useState<boolean>(false);
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState<boolean>(false);
   const [whatsAppModalOpen, setWhatsAppModalOpen] = useState<boolean>(false);
   const [shareModalIntent, setShareModalIntent] = useState<'whatsapp' | 'excel_share'>('whatsapp');
@@ -338,7 +354,6 @@ export default function App() {
     blob: Blob;
   } | null>(null);
   const [newlyAddedReportIds, setNewlyAddedReportIds] = useState<string[]>([]);
-  const [savedWorkbooks, setSavedWorkbooks] = useState<SavedExcelWorkbook[]>([]);
   const [storageHydrated, setStorageHydrated] = useState<boolean>(false);
   const storageHydratedRef = useRef<boolean>(false);
   const [pendingDelaySubmission, setPendingDelaySubmission] = useState<{
@@ -351,8 +366,6 @@ export default function App() {
     reviewRows: ExcelImportRowReview[];
     newCustomColumns: CustomColumn[];
     skippedBlankRows: number;
-    importedSheets: SpreadsheetSheet[];
-    rawBase64: string;
   } | null>(null);
   const [importFeedback, setImportFeedback] = useState<{
     type: 'success' | 'error';
@@ -470,8 +483,6 @@ export default function App() {
     try {
       const result = await checkAppUpdates(CURRENT_APP_VERSION, undefined, {
         forceGithub,
-        repo: settings.githubRepo,
-        token: settings.githubToken,
       });
       setUpdateCheckResult(result);
       if (openModalIfUpdate && result.hasUpdate) {
@@ -494,14 +505,12 @@ export default function App() {
       message: 'جاري الاتصال بمستودع GitHub لجلب أحدث إصدار...',
     });
     try {
-      // 1) جلب أحدث بيانات الإصدار مباشرة من مستودع GitHub
+      // 1) جلب أحدث بيانات الإصدار مباشرة من مستودع GitHub الرسمي المثبّت
       const latestGithubRelease = await checkAppUpdates(
         CURRENT_APP_VERSION,
         undefined,
         {
           forceGithub: true,
-          repo: settings.githubRepo,
-          token: settings.githubToken,
         }
       );
       setUpdateCheckResult(latestGithubRelease);
@@ -518,8 +527,6 @@ export default function App() {
           setInAppUpdateProgress(progress);
         },
         {
-          repo: settings.githubRepo,
-          token: settings.githubToken,
           onNotifyVersion: (info) => {
             setDriveBackupToast({
               type: 'info',
@@ -539,6 +546,14 @@ export default function App() {
         ...latestGithubRelease,
         hasUpdate: false,
       });
+      if (outcome.mode === 'already_latest') {
+        setDriveBackupToast({
+          type: 'info',
+          message: outcome.message,
+        });
+        setInAppUpdating(false);
+        return;
+      }
       const opName = operatorProfileRef.current.name.trim() || 'مستخدم_عام';
       const opPhone = operatorProfileRef.current.phone.trim() || undefined;
       logActivity(
@@ -583,11 +598,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!storageHydrated || reports.length === 0) return;
+    if (!storageHydrated || isAppLocked || reports.length === 0) return;
     if (shouldRunDailyAutoBackup(settings.autoBackupEnabled, settings.lastAutoBackupDate)) {
       void executeBackupWorkflow(settings, false);
     }
-  }, [storageHydrated]);
+  }, [storageHydrated, isAppLocked]);
 
   useEffect(() => {
     if (!storageHydratedRef.current) return;
@@ -967,34 +982,12 @@ export default function App() {
     });
   };
 
-  const [sheets, setSheets] = useState<SpreadsheetSheet[]>(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_SHEETS_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return sanitizeLegacyIssueColumnsInSheets(parsed);
-        }
-      }
-    } catch {
-      // ignore
-    }
-    return [];
-  });
-  const [activeSheetId, setActiveSheetId] = useState<string>(
-    () => sheets[0]?.id || 'sheet-reports-main'
-  );
-  const [autoSyncSheetToTable, setAutoSyncSheetToTable] = useState<boolean>(true);
-
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
         const [
           idbReports,
-          idbSheets,
-          idbActiveSheetId,
-          idbSavedWorkbooks,
           idbActivityLogs,
           idbCustomCols,
           idbSyncQueue,
@@ -1003,9 +996,6 @@ export default function App() {
           idbHiddenCols,
         ] = await Promise.all([
           loadIdbValue<ReportRecord[]>(IDB_REPORTS_KEY),
-          loadIdbValue<SpreadsheetSheet[]>(IDB_SHEETS_KEY),
-          loadIdbValue<string>(IDB_ACTIVE_SHEET_KEY),
-          loadIdbValue<SavedExcelWorkbook[]>(IDB_SAVED_WORKBOOKS_KEY),
           loadIdbValue<ActivityLogEntry[]>(IDB_ACTIVITY_LOGS_KEY),
           loadIdbValue<CustomColumn[]>(IDB_CUSTOM_COLS_KEY),
           loadSyncQueueWithIdbFallback(),
@@ -1014,28 +1004,8 @@ export default function App() {
           loadIdbValue<string[]>(IDB_HIDDEN_EXCEL_COLUMNS_KEY),
         ]);
         if (cancelled) return;
-        if (Array.isArray(idbReports) && idbReports.length > 0) {
+        if (!isDataLockEnabled() && Array.isArray(idbReports) && idbReports.length > 0) {
           setReports((prev) => mergePreservedReports(prev, idbReports));
-        }
-        if (Array.isArray(idbSheets) && idbSheets.length > 0) {
-          setSheets((prev) =>
-            prev.length > 0 ? prev : sanitizeLegacyIssueColumnsInSheets(idbSheets)
-          );
-        }
-        if (typeof idbActiveSheetId === 'string' && idbActiveSheetId.trim()) {
-          setActiveSheetId(idbActiveSheetId);
-        }
-        if (Array.isArray(idbSavedWorkbooks) && idbSavedWorkbooks.length > 0) {
-          setSavedWorkbooks((prev) => {
-            if (prev.length === 0) return idbSavedWorkbooks;
-            let next = [...prev];
-            for (const wb of idbSavedWorkbooks) {
-              if (!next.some((item) => item.id === wb.id)) {
-                next = upsertSavedWorkbook(next, wb);
-              }
-            }
-            return next;
-          });
         }
         if (Array.isArray(idbActivityLogs) && idbActivityLogs.length > 0) {
           setActivityLogs((prev) => mergePreservedActivityLogs(prev, idbActivityLogs));
@@ -1084,44 +1054,27 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!storageHydratedRef.current) return;
-    try {
-      if (sheets.length > 0) {
-        localStorage.setItem(STORAGE_SHEETS_KEY, JSON.stringify(sheets));
+    if (!storageHydratedRef.current || isAppLocked) return;
+    if (appLockEnabled) {
+      if (activeCryptoKeyRef.current) {
+        void saveEncryptedReportsPayload(reports, activeCryptoKeyRef.current);
       }
-    } catch {
-      // ignore
+      return;
     }
-    if (sheets.length > 0) {
-      void saveIdbValue(IDB_SHEETS_KEY, sheets);
-    }
-  }, [sheets, storageHydrated]);
-
-  useEffect(() => {
-    if (storageHydratedRef.current && activeSheetId) {
-      void saveIdbValue(IDB_ACTIVE_SHEET_KEY, activeSheetId);
-    }
-  }, [activeSheetId, storageHydrated]);
-
-  useEffect(() => {
-    if (storageHydratedRef.current) {
-      void saveIdbValue(IDB_SAVED_WORKBOOKS_KEY, savedWorkbooks);
-    }
-  }, [savedWorkbooks, storageHydrated]);
-
-  useEffect(() => {
-    if (!storageHydratedRef.current) return;
     try {
       localStorage.setItem(STORAGE_REPORTS_KEY, JSON.stringify(reports));
     } catch {
       // ignore quota error
     }
     void saveIdbValue(IDB_REPORTS_KEY, reports);
-  }, [reports, storageHydrated]);
+  }, [reports, storageHydrated, appLockEnabled, isAppLocked]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
+      const cleanSettings = { ...settings } as Record<string, unknown>;
+      delete cleanSettings.githubRepo;
+      delete cleanSettings.githubToken;
+      localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(cleanSettings));
     } catch {
       // ignore
     }
@@ -1136,79 +1089,11 @@ export default function App() {
   }, [reports]);
 
   const { knownReportIssues, knownAssignmentIssues } = useMemo(() => {
-    const extraReportIssues: string[] = [];
-    const extraAssignmentIssues: string[] = [];
-
-    for (const sheet of sheets) {
-      const reportColIndices = new Set<number>();
-      const assignColIndices = new Set<number>();
-      const headerRowIdx = sheet.headerRowIndex ?? 0;
-
-      for (const [colKey, cfg] of Object.entries(sheet.columns || {})) {
-        const idx = Number(colKey);
-        if (cfg.linkedField === 'reportIssue') reportColIndices.add(idx);
-        if (cfg.linkedField === 'assignmentIssue') assignColIndices.add(idx);
-      }
-
-      for (let c = 0; c < sheet.colCount; c++) {
-        const headerRaw = (sheet.cells?.[`${headerRowIdx}:${c}`]?.raw || '').trim();
-        if (headerRaw === 'مشكلة البلاغ') reportColIndices.add(c);
-        if (headerRaw === 'مشكلة الإسناد') assignColIndices.add(c);
-      }
-
-      if (reportColIndices.size === 0 && assignColIndices.size === 0) continue;
-
-      for (const [cellCoord, cellData] of Object.entries(sheet.cells || {})) {
-        const [rStr, cStr] = cellCoord.split(':');
-        const r = Number(rStr);
-        const c = Number(cStr);
-        if (!Number.isFinite(r) || r <= headerRowIdx) continue;
-        const rawVal = (cellData?.raw || '').trim();
-        if (!rawVal || rawVal.startsWith('=')) continue;
-        if (reportColIndices.has(c)) extraReportIssues.push(rawVal);
-        if (assignColIndices.has(c)) extraAssignmentIssues.push(rawVal);
-      }
-    }
-
     return {
-      knownReportIssues: extractUniqueIssueSuggestions(
-        reports,
-        'reportIssue',
-        extraReportIssues
-      ),
-      knownAssignmentIssues: extractUniqueIssueSuggestions(
-        reports,
-        'assignmentIssue',
-        extraAssignmentIssues
-      ),
+      knownReportIssues: extractUniqueIssueSuggestions(reports, 'reportIssue'),
+      knownAssignmentIssues: extractUniqueIssueSuggestions(reports, 'assignmentIssue'),
     };
-  }, [reports, sheets]);
-
-  useEffect(() => {
-    if (storageHydrated && sheets.length === 0) {
-      const initialSheets = buildMonthlySheetsFromReports(
-        reports,
-        customColumns,
-        knownLocations,
-        selectedMonth
-      );
-      if (initialSheets.length > 0) {
-        const preferred =
-          initialSheets.find((s) => s.linkedMonthYear === selectedMonth) ||
-          initialSheets[0];
-        setSheets(initialSheets);
-        setActiveSheetId(preferred.id);
-      } else {
-        const fallback = createReportsLinkedSheet(
-          reports,
-          customColumns,
-          knownLocations
-        );
-        setSheets([fallback]);
-        setActiveSheetId(fallback.id);
-      }
-    }
-  }, [storageHydrated, sheets.length, reports, customColumns, knownLocations, selectedMonth]);
+  }, [reports]);
 
   const availableMonths = useMemo(() => {
     const set = new Set<string>([extractMonthYear(getTodayDDMMYYYY()) || '11-2026']);
@@ -1463,7 +1348,33 @@ export default function App() {
     dailyNotifPayload,
   ]);
 
+  const availableContractors = useMemo(() => {
+    const set = new Set<string>(DEFAULT_CONTRACTORS);
+    for (const r of reports) {
+      const c = r.contractor?.trim();
+      if (c) set.add(c);
+    }
+    return Array.from(set);
+  }, [reports]);
+
+  const availableReportTypes = useMemo(() => {
+    const set = new Set<string>(DEFAULT_REPORT_TYPES);
+    for (const r of reports) {
+      const rt = r.reportType?.trim();
+      if (rt) set.add(rt);
+    }
+    return Array.from(set);
+  }, [reports]);
+
   const filteredReports = useMemo(() => {
+    const threshold = settings.maxDelayMinutesThreshold || 15;
+    const attributeOptions = {
+      contractor: contractorFilter,
+      reportType: reportTypeFilter,
+      delayStatus: delayStatusFilter,
+      maxDelayThreshold: threshold,
+    };
+
     if (quickFilterMode === 'today') {
       const q = searchQuery.trim().toLowerCase();
       return reports.filter((r) => {
@@ -1473,6 +1384,7 @@ export default function App() {
           dailyNotifPayload.stats.todayISO
         );
         if (!isToday) return false;
+        if (!matchesReportAttributes(r, attributeOptions)) return false;
         if (!q) return true;
         return (
           r.workOrder.toLowerCase().includes(q) ||
@@ -1484,10 +1396,10 @@ export default function App() {
       });
     }
     if (quickFilterMode === 'delayed') {
-      const threshold = settings.maxDelayMinutesThreshold || 15;
       const q = searchQuery.trim().toLowerCase();
       return reports.filter((r) => {
         if (r.assignmentDelayMinutes <= threshold) return false;
+        if (!matchesReportAttributes(r, attributeOptions)) return false;
         if (!q) return true;
         return (
           r.workOrder.toLowerCase().includes(q) ||
@@ -1498,13 +1410,21 @@ export default function App() {
         );
       });
     }
-    return filterReports(reports, showAllMonths ? 'ALL' : selectedMonth, searchQuery);
+    return filterReports(
+      reports,
+      showAllMonths ? 'ALL' : selectedMonth,
+      searchQuery,
+      attributeOptions
+    );
   }, [
     reports,
     selectedMonth,
     showAllMonths,
     searchQuery,
     quickFilterMode,
+    contractorFilter,
+    reportTypeFilter,
+    delayStatusFilter,
     dailyNotifPayload.stats.todayDDMMYYYY,
     dailyNotifPayload.stats.todayISO,
     settings.maxDelayMinutesThreshold,
@@ -1614,9 +1534,17 @@ export default function App() {
     const runner = (async () => {
       let allSucceeded = true;
 
+      const activeWebhookUrl = resolveEffectiveDriveWebhookUrl(
+        settingsRef.current.googleDriveWebhookUrl
+      );
+      if (!activeWebhookUrl) {
+        setIsSyncFlushing(false);
+        return;
+      }
+
       for (const event of initialQueue) {
         const outcome = await dispatchRealtimeSyncEvent(event, {
-          googleDriveWebhookUrl: LOCKED_GOOGLE_DRIVE_WEBHOOK_URL,
+          googleDriveWebhookUrl: activeWebhookUrl,
         });
         if (outcome.ok) {
           const workingQueue = dequeueSyncEvent(syncQueueRef.current, event.id);
@@ -1720,13 +1648,19 @@ export default function App() {
   const triggerLoginBackup = async (username: string, userPhone?: string) => {
     const cleanName = username.trim();
     if (!cleanName) return;
+    const currentSettings = settingsRef.current;
+    const activeWebhookUrl = resolveEffectiveDriveWebhookUrl(
+      currentSettings.googleDriveWebhookUrl
+    );
+    if (!activeWebhookUrl) {
+      return;
+    }
     setDriveBackupToast({
       type: 'info',
       message: 'جاري إرسال نسخة احتياطية من بيانات التطبيق إلى Google Drive...',
     });
     try {
       const currentReports = reportsRef.current;
-      const currentSettings = settingsRef.current;
       const recordsCount = currentReports.length;
       const backupResult = await performLoginBackupToDrive({
         username: cleanName,
@@ -1734,6 +1668,7 @@ export default function App() {
         reports: currentReports,
         customColumns: customColumnsRef.current,
         activityLogs: activityLogs.slice(0, 100),
+        googleDriveWebhookUrl: currentSettings.googleDriveWebhookUrl,
         settings: {
           ...currentSettings,
           customColumnsCount: customColumnsRef.current.length,
@@ -2019,6 +1954,11 @@ export default function App() {
     commitReportSubmission(draft);
   };
 
+  const liveDuplicateWorkOrder = useMemo(
+    () => findDuplicateWorkOrder(draft.workOrder, reports, editingId) || null,
+    [draft.workOrder, reports, editingId]
+  );
+
   const handleEditRecord = (rec: ReportRecord) => {
     setEditingId(rec.id);
     setAssignDateManual(true);
@@ -2042,6 +1982,37 @@ export default function App() {
       customValues: rec.customValues || {},
     });
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleViewDuplicateRecord = (rec: ReportRecord) => {
+    setActiveTab('workspace');
+    setShowAllMonths(false);
+    setSelectedMonth(rec.monthYear);
+    setQuickFilterMode('all');
+    setSearchQuery('');
+    setHighlightedReportId(rec.id);
+    setOpenedReportNotice({
+      reportId: rec.id,
+      workOrder: rec.workOrder,
+      location: rec.location,
+      delayMinutes: rec.assignmentDelayMinutes,
+      threshold: settings.maxDelayMinutesThreshold || 15,
+    });
+    handleReset();
+    window.setTimeout(() => {
+      document
+        .getElementById(`report-row-${rec.id}`)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 100);
+  };
+
+  const handleEditDuplicateRecord = (rec: ReportRecord) => {
+    setActiveTab('workspace');
+    setShowAllMonths(false);
+    setSelectedMonth(rec.monthYear);
+    setQuickFilterMode('all');
+    setHighlightedReportId(rec.id);
+    handleEditRecord(rec);
   };
 
   const handleDeleteRecord = (rec: ReportRecord) => {
@@ -2362,56 +2333,12 @@ export default function App() {
           ? settings.maxDelayMinutesThreshold
           : 15
       );
-      const [result, importedSheets] = await Promise.all([
-        parseExcelWorkbookBuffer(buffer, customColumns, reports, {
-          requireDelayReason: true,
-          maxDelayThreshold,
-        }),
-        importExcelFileToSheets(buffer),
-      ]);
-      const rawBase64 = encodeArrayBufferToBase64(buffer);
+      const result = await parseExcelWorkbookBuffer(buffer, customColumns, reports, {
+        requireDelayReason: true,
+        maxDelayThreshold,
+      });
 
       if (result.reviewRows.length === 0) {
-        if (importedSheets.length > 0) {
-          const storedProfile = loadOperatorProfile();
-          const opName = (storedProfile.name || operatorProfileRef.current.name || '').trim();
-          const opPhone = (storedProfile.phone || operatorProfileRef.current.phone || '').trim();
-          const savedWb = buildSavedWorkbookRecord({
-            fileName: file.name,
-            sheets: importedSheets,
-            rawBase64,
-            importedByUsername: opName || undefined,
-          });
-          setSavedWorkbooks((prev) => upsertSavedWorkbook(prev, savedWb));
-          const merged = mergeUploadedSheetsIntoWorkspace(sheets, importedSheets);
-          setSheets(merged);
-          if (merged[0]?.id) setActiveSheetId(merged[0].id);
-          const workbookImportEntry = createActivityEntry({
-            action: 'import',
-            operatorName: opName || undefined,
-            operatorPhone: opPhone || undefined,
-            summary: `استيراد وحفظ جدول "${file.name}" (${importedSheets.length} صفحة) للمستخدم (${opName || 'مستخدم_عام'})`,
-          });
-          logActivity(workbookImportEntry);
-          enqueueAndSyncAction({
-            actionType: 'excel_import',
-            summary: workbookImportEntry.summary,
-            activityLog: workbookImportEntry,
-            overrideUsername: opName || undefined,
-            overridePhone: opPhone || undefined,
-            metadata: {
-              fileName: file.name,
-              sheetCount: importedSheets.length,
-              importedCount: 0,
-              importedBy: opName || undefined,
-            },
-          });
-          setImportFeedback({
-            type: 'success',
-            message: `تم حفظ جدول الإكسيل "${file.name}" (${importedSheets.length} صفحة) داخل محرر الإكسيل والبرنامج بنجاح.`,
-          });
-          return;
-        }
         setImportFeedback({
           type: 'error',
           message: `لم يتم العثور على صفوف بيانات داخل الملف "${file.name}". تأكد من وجود أعمدة مثل (أمر العمل / الموقع / نوع البلاغ).`,
@@ -2426,8 +2353,6 @@ export default function App() {
           reviewRows: result.reviewRows,
           newCustomColumns: result.newCustomColumns,
           skippedBlankRows: result.skippedRows,
-          importedSheets,
-          rawBase64,
         });
         return;
       }
@@ -2453,30 +2378,6 @@ export default function App() {
       );
       if (importedMonthSet.size > 1) {
         setShowAllMonths(true);
-      }
-
-      const savedWb = buildSavedWorkbookRecord({
-        fileName: file.name,
-        sheets: importedSheets,
-        rawBase64,
-        importedByUsername: opName || undefined,
-      });
-      setSavedWorkbooks((prev) => upsertSavedWorkbook(prev, savedWb));
-
-      const monthlyBuilt = buildMonthlySheetsFromReports(
-        nextReports,
-        customColumns,
-        knownLocations,
-        nextMonth,
-        sheets
-      );
-      const mergedSheets = mergeUploadedSheetsIntoWorkspace(
-        monthlyBuilt,
-        importedSheets
-      );
-      setSheets(mergedSheets);
-      if (importedSheets.length > 0 && mergedSheets[0]?.id) {
-        setActiveSheetId(mergedSheets[0].id);
       }
 
       setSearchQuery('');
@@ -2641,33 +2542,9 @@ export default function App() {
       setShowAllMonths(true);
     }
 
-    const savedWb = buildSavedWorkbookRecord({
-      fileName: pendingImportReview.fileName,
-      sheets: pendingImportReview.importedSheets,
-      rawBase64: pendingImportReview.rawBase64,
-      importedByUsername: opName || undefined,
-    });
-    setSavedWorkbooks((prev) => upsertSavedWorkbook(prev, savedWb));
-
-    const monthlyBuilt = buildMonthlySheetsFromReports(
-      nextReports,
-      customColumns,
-      knownLocations,
-      nextMonth,
-      sheets
-    );
-    const mergedSheets = mergeUploadedSheetsIntoWorkspace(
-      monthlyBuilt,
-      pendingImportReview.importedSheets
-    );
-    setSheets(mergedSheets);
-    if (pendingImportReview.importedSheets.length > 0 && mergedSheets[0]?.id) {
-      setActiveSheetId(mergedSheets[0].id);
-    }
-
     setSearchQuery('');
     const parts = [
-      `تم اعتماد الاستيراد وحفظ جدول "${pendingImportReview.fileName}" داخل البرنامج: إضافة ${dedupedToAdd.length} بلاغ`,
+      `تم اعتماد استيراد ملف "${pendingImportReview.fileName}": إضافة ${dedupedToAdd.length} بلاغ`,
     ];
     if (payload.recordsToUpdate.length > 0) {
       parts.push(`تحديث ${payload.recordsToUpdate.length} سجل`);
@@ -2749,7 +2626,6 @@ export default function App() {
               [
                 { id: 'workspace', label: 'لوحة البلاغات', testId: 'nav-workspace-btn' },
                 { id: 'analytics', label: 'التحليلات الشاملة', testId: 'nav-comprehensive-analytics-btn' },
-                { id: 'sheet', label: 'محرر إكسيل', testId: 'nav-excel-editor-btn' },
                 { id: 'excel', label: 'تنسيق Excel', testId: 'nav-excel-spec-btn' },
               ] as const
             ).map((tab) => {
@@ -2988,6 +2864,48 @@ export default function App() {
                       </span>
                     )}
                   </motion.button>
+                  {appLockEnabled && (
+                    <motion.button
+                      whileTap={{ scale: 0.97 }}
+                      type="button"
+                      data-testid="lock-app-now-btn"
+                      onClick={() => {
+                        activeCryptoKeyRef.current = null;
+                        setReports([]);
+                        setIsAppLocked(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 px-3 py-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors"
+                      title="قفل البرنامج فوراً وتأمين البلاغات"
+                    >
+                      <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>قفل الآن</span>
+                    </motion.button>
+                  )}
+                  <motion.button
+                    whileTap={{ scale: 0.97 }}
+                    type="button"
+                    data-testid="open-data-lock-btn"
+                    onClick={() => setAppLockModalOpen(true)}
+                    className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      appLockEnabled
+                        ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
+                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                    }`}
+                    title="تشفير وحماية بيانات البرنامج برمز قفل"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{appLockEnabled ? 'البيانات مشفّرة' : 'حماية البيانات'}</span>
+                  </motion.button>
+                  <motion.button
+                    whileTap={{ scale: 0.97 }}
+                    type="button"
+                    data-testid="open-composio-btn"
+                    onClick={() => setComposioModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/60 px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors"
+                  >
+                    <PlugZap className="w-3.5 h-3.5" aria-hidden="true" />
+                    تكاملات Composio
+                  </motion.button>
                   <motion.button
                     whileTap={{ scale: 0.97 }}
                     type="button"
@@ -3133,6 +3051,9 @@ export default function App() {
                 validationErrors={validationErrors}
                 customColumns={customColumns}
                 columnTitles={columnTitles}
+                duplicateWorkOrderRecord={liveDuplicateWorkOrder}
+                onViewDuplicateRecord={handleViewDuplicateRecord}
+                onEditDuplicateRecord={handleEditDuplicateRecord}
                 onChange={handleDraftChange}
                 onSubmit={handleSubmit}
                 onReset={handleReset}
@@ -3175,10 +3096,33 @@ export default function App() {
                 onOpenPdfPreview={() => setPdfPreviewOpen(true)}
                 onOpenWhatsAppShare={() => openShareModal('whatsapp', null)}
                 onShareMonthExcel={() => openShareModal('excel_share', null)}
-                savedWorkbooksCount={savedWorkbooks.length}
-                onOpenSavedWorkbooks={() => setActiveTab('sheet')}
                 quickFilterMode={quickFilterMode}
-                onQuickFilterChange={setQuickFilterMode}
+                onQuickFilterChange={(mode) => {
+                  setQuickFilterMode(mode);
+                  if (mode === 'delayed' && delayStatusFilter === 'on_time') {
+                    setDelayStatusFilter('all');
+                  }
+                }}
+                contractors={availableContractors}
+                reportTypes={availableReportTypes}
+                contractorFilter={contractorFilter}
+                reportTypeFilter={reportTypeFilter}
+                delayStatusFilter={delayStatusFilter}
+                onContractorFilterChange={setContractorFilter}
+                onReportTypeFilterChange={setReportTypeFilter}
+                onDelayStatusFilterChange={(status) => {
+                  setDelayStatusFilter(status);
+                  if (status === 'on_time' && quickFilterMode === 'delayed') {
+                    setQuickFilterMode('all');
+                  }
+                }}
+                onClearAllFilters={() => {
+                  setContractorFilter('ALL');
+                  setReportTypeFilter('ALL');
+                  setDelayStatusFilter('all');
+                  setSearchQuery('');
+                  setQuickFilterMode('all');
+                }}
                 todayReportsCount={dailyNotifPayload.stats.todayCount}
                 delayedReportsCount={dailyNotifPayload.stats.totalDelayedCount}
                 highlightedReportId={highlightedReportId}
@@ -3213,207 +3157,6 @@ export default function App() {
                 maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
                 isDarkMode={isDarkMode}
                 onRequestSaveFile={setPendingSaveFileRequest}
-              />
-            </motion.div>
-          )}
-
-          {activeTab === 'sheet' && (
-            <motion.div
-              key="tab-sheet"
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <ExcelWorkspaceView
-                sheets={sheets}
-                activeSheetId={activeSheetId}
-                reports={reports}
-                customColumns={customColumns}
-                knownLocations={knownLocations}
-                selectedMonth={selectedMonth}
-                autoSyncToTable={autoSyncSheetToTable}
-                maxDelayThreshold={Math.min(
-                  15,
-                  settings.maxDelayMinutesThreshold > 0
-                    ? settings.maxDelayMinutesThreshold
-                    : 15
-                )}
-                onRequestSaveFile={setPendingSaveFileRequest}
-                onChangeSheets={(updater, nextActiveId) => {
-                  setSheets((prev) => updater(prev));
-                  if (nextActiveId) setActiveSheetId(nextActiveId);
-                }}
-                onSelectActiveSheet={setActiveSheetId}
-                onToggleAutoSyncToTable={setAutoSyncSheetToTable}
-                onSyncRecordsToTable={({
-                  validRecords,
-                  sheetId,
-                  updatedRowReportIds,
-                }) => {
-                  if (validRecords.length > 0) {
-                    const storedProfile = loadOperatorProfile();
-                    const opName = (storedProfile.name || operatorProfile.name || '').trim();
-                    const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
-                    setReports((prev) => {
-                      const byId = new Map(prev.map((r) => [r.id, r]));
-                      const byWo = new Map(prev.map((r) => [r.workOrder.trim(), r]));
-                      const next = [...prev];
-                      for (const rec of validRecords) {
-                        const target =
-                          byId.get(rec.id) || byWo.get(rec.workOrder.trim());
-                        if (target) {
-                          const idx = next.findIndex((x) => x.id === target.id);
-                          if (idx !== -1) {
-                            next[idx] = {
-                              ...rec,
-                              id: target.id,
-                              operatorName: target.operatorName || opName || undefined,
-                              operatorPhone: target.operatorPhone || opPhone || undefined,
-                              updatedByName: opName || undefined,
-                              updatedByPhone: opPhone || undefined,
-                            };
-                          }
-                        } else {
-                          next.push({
-                            ...rec,
-                            operatorName: rec.operatorName || opName || undefined,
-                            operatorPhone: rec.operatorPhone || opPhone || undefined,
-                          });
-                        }
-                      }
-                      return next;
-                    });
-                    void triggerOsPushForReports(validRecords);
-                    enqueueAndSyncAction({
-                      actionType: 'sheet_sync',
-                      summary: `مزامنة جدول الإكسيل إلى لوحة البلاغات (${validRecords.length} سجل)`,
-                      overrideUsername: opName || undefined,
-                      overridePhone: opPhone || undefined,
-                      metadata: {
-                        sheetId,
-                        syncedCount: validRecords.length,
-                        username: opName || undefined,
-                      },
-                    });
-                  }
-                  setSheets((prev) =>
-                    prev.map((s) =>
-                      s.id === sheetId
-                        ? { ...s, rowReportIds: updatedRowReportIds }
-                        : s
-                    )
-                  );
-                }}
-                onSyncMultipleSheetsToTable={({
-                  validRecords,
-                  rowIdsBySheetId,
-                  targetMonthToSelect,
-                }) => {
-                  if (validRecords.length > 0) {
-                    const storedProfile = loadOperatorProfile();
-                    const opName = (storedProfile.name || operatorProfileRef.current.name || '').trim();
-                    const opPhone = (storedProfile.phone || operatorProfileRef.current.phone || '').trim();
-                    setReports((prev) => {
-                      const byId = new Map(prev.map((r) => [r.id, r]));
-                      const byWo = new Map(prev.map((r) => [r.workOrder.trim(), r]));
-                      const next = [...prev];
-                      for (const rec of validRecords) {
-                        const target =
-                          byId.get(rec.id) || byWo.get(rec.workOrder.trim());
-                        if (target) {
-                          const idx = next.findIndex((x) => x.id === target.id);
-                          if (idx !== -1) {
-                            next[idx] = {
-                              ...rec,
-                              id: target.id,
-                              operatorName: target.operatorName || opName || undefined,
-                              operatorPhone: target.operatorPhone || opPhone || undefined,
-                              updatedByName: opName || undefined,
-                              updatedByPhone: opPhone || undefined,
-                            };
-                          }
-                        } else {
-                          next.push({
-                            ...rec,
-                            operatorName: opName || rec.operatorName || undefined,
-                            operatorPhone: opPhone || rec.operatorPhone || undefined,
-                          });
-                        }
-                      }
-                      return next;
-                    });
-                    void triggerOsPushForReports(validRecords);
-                    enqueueAndSyncAction({
-                      actionType: 'sheet_sync',
-                      summary: `مزامنة صفحات إكسيل متعددة إلى لوحة البلاغات (${validRecords.length} سجل)`,
-                      overrideUsername: opName || undefined,
-                      overridePhone: opPhone || undefined,
-                      metadata: {
-                        syncedCount: validRecords.length,
-                        targetMonthToSelect,
-                        username: opName || undefined,
-                      },
-                    });
-                  }
-                  if (targetMonthToSelect) {
-                    setSelectedMonth(targetMonthToSelect);
-                  }
-                  setSheets((prev) =>
-                    prev.map((s) =>
-                      rowIdsBySheetId[s.id]
-                        ? { ...s, rowReportIds: rowIdsBySheetId[s.id] }
-                        : s
-                    )
-                  );
-                }}
-                onOpenMonthReport={(monthYear) => {
-                  setShowAllMonths(false);
-                  setSelectedMonth(monthYear);
-                  setSearchQuery('');
-                  setActiveTab('workspace');
-                }}
-                savedWorkbooks={savedWorkbooks}
-                onSaveUploadedWorkbook={(wb) => {
-                  const storedProfile = loadOperatorProfile();
-                  const opName = (storedProfile.name || operatorProfileRef.current.name || '').trim();
-                  const opPhone = (storedProfile.phone || operatorProfileRef.current.phone || '').trim();
-                  const scopedWb: SavedExcelWorkbook = {
-                    ...wb,
-                    importedByUsername: wb.importedByUsername || opName || undefined,
-                  };
-                  setSavedWorkbooks((prev) => upsertSavedWorkbook(prev, scopedWb));
-                  const importEntry = createActivityEntry({
-                    action: 'import',
-                    operatorName: opName || undefined,
-                    operatorPhone: opPhone || undefined,
-                    summary: `استيراد ملف إكسيل "${wb.fileName}" (${wb.sheetCount} صفحة) للمستخدم (${opName || 'مستخدم_عام'})`,
-                  });
-                  logActivity(importEntry);
-                  enqueueAndSyncAction({
-                    actionType: 'excel_import',
-                    summary: importEntry.summary,
-                    activityLog: importEntry,
-                    overrideUsername: opName || undefined,
-                    overridePhone: opPhone || undefined,
-                    metadata: {
-                      fileName: wb.fileName,
-                      sheetCount: wb.sheetCount,
-                      totalRows: wb.totalRows,
-                      importedBy: opName || undefined,
-                    },
-                  });
-                }}
-                onOpenSavedWorkbook={(wb) => {
-                  const merged = mergeUploadedSheetsIntoWorkspace(sheets, wb.sheets);
-                  setSheets(merged);
-                  if (merged[0]?.id) {
-                    setActiveSheetId(merged[0].id);
-                  }
-                }}
-                onDeleteSavedWorkbook={(workbookId) =>
-                  setSavedWorkbooks((prev) => prev.filter((wb) => wb.id !== workbookId))
-                }
               />
             </motion.div>
           )}
@@ -3461,6 +3204,12 @@ export default function App() {
         inAppUpdating={inAppUpdating}
         inAppUpdateProgress={inAppUpdateProgress}
         inAppUpdateError={inAppUpdateError}
+        isAppLockEnabled={appLockEnabled}
+        onOpenAppLockSettings={() => setAppLockModalOpen(true)}
+        onOpenComposio={() => {
+          setSettingsOpen(false);
+          setComposioModalOpen(true);
+        }}
         onClose={() => setSettingsOpen(false)}
         onSave={(next) => {
           setSettings(next);
@@ -3866,6 +3615,99 @@ export default function App() {
         updatingInApp={inAppUpdating}
         updateProgress={inAppUpdateProgress}
         updateError={inAppUpdateError}
+      />
+
+      <ComposioModal
+        isOpen={composioModalOpen}
+        onClose={() => setComposioModalOpen(false)}
+        reports={reports}
+        selectedMonth={selectedMonth}
+        thresholdMinutes={settings.maxDelayMinutesThreshold || 15}
+        operatorProfile={operatorProfile}
+        onNotify={(type, message) => setDriveBackupToast({ type, message })}
+      />
+
+      <AppLockModal
+        isOpen={isAppLocked || appLockModalOpen}
+        mode={isAppLocked ? 'unlock' : 'manage'}
+        isLockEnabled={appLockEnabled}
+        onUnlock={async (pass) => {
+          let fallbackPlain: ReportRecord[] = [];
+          try {
+            const raw = localStorage.getItem(STORAGE_REPORTS_KEY);
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              if (Array.isArray(parsed)) fallbackPlain = parsed;
+            }
+          } catch {
+            // ignore
+          }
+          if (fallbackPlain.length === 0) {
+            const idbPlain = await loadIdbValue<ReportRecord[]>(IDB_REPORTS_KEY);
+            if (Array.isArray(idbPlain)) fallbackPlain = idbPlain;
+          }
+          const res = await verifyAndUnlockDataLock(pass, fallbackPlain);
+          if (!res.ok) return { ok: false, error: res.error };
+          activeCryptoKeyRef.current = res.cryptoKey;
+          setReports(res.reports);
+          setAppLockEnabled(true);
+          setIsAppLocked(false);
+          setAppLockModalOpen(false);
+          return { ok: true };
+        }}
+        onEnableLock={async (newPass) => {
+          const res = await enableDataLock(newPass, reportsRef.current);
+          if (!res.ok) return { ok: false, error: res.error };
+          activeCryptoKeyRef.current = res.cryptoKey;
+          setAppLockEnabled(true);
+          setIsAppLocked(false);
+          try {
+            localStorage.removeItem(STORAGE_REPORTS_KEY);
+          } catch {
+            // ignore
+          }
+          await deleteIdbValue(IDB_REPORTS_KEY);
+          setDriveBackupToast({
+            type: 'success',
+            message: 'تم تفعيل رمز القفل وتشفير البيانات المحلية بخوارزمية AES-256-GCM.',
+          });
+          return { ok: true };
+        }}
+        onChangePasscode={async (currPass, newPass) => {
+          const res = await changeDataLockPasscode(currPass, newPass, reportsRef.current);
+          if (!res.ok) return { ok: false, error: res.error };
+          activeCryptoKeyRef.current = res.cryptoKey;
+          setAppLockEnabled(true);
+          return { ok: true };
+        }}
+        onDisableLock={async (currPass) => {
+          const res = await disableDataLock(currPass, reportsRef.current);
+          if (!res.ok) return { ok: false, error: res.error };
+          activeCryptoKeyRef.current = null;
+          setReports(res.reports);
+          setAppLockEnabled(false);
+          setIsAppLocked(false);
+          setDriveBackupToast({
+            type: 'info',
+            message: 'تم إلغاء قفل البيانات وإعادتها للتخزين المحلي الاعتيادي.',
+          });
+          return { ok: true };
+        }}
+        onEmergencyWipe={async () => {
+          await wipeLockedLocalData();
+          activeCryptoKeyRef.current = null;
+          setReports([]);
+          setAppLockEnabled(false);
+          setIsAppLocked(false);
+          setAppLockModalOpen(false);
+          setDriveBackupToast({
+            type: 'info',
+            message: 'تم مسح البيانات المحلية المشفّرة وإزالة القفل بنجاح.',
+          });
+        }}
+        onClose={() => {
+          if (!isAppLocked) setAppLockModalOpen(false);
+        }}
       />
 
       <AnimatePresence>

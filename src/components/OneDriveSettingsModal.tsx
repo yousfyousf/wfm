@@ -16,6 +16,9 @@ import {
   FileSpreadsheet,
   Copy,
   Check,
+  PlugZap,
+  ShieldCheck,
+  Lock,
 } from 'lucide-react';
 import type { OneDriveSettings, ReportRecord } from '../utils/reportLogic';
 import {
@@ -33,8 +36,10 @@ import {
   type InAppUpdateProgress,
   type OperatorProfile,
 } from '../utils/operatorProfile';
+import { LOCKED_UPDATE_REPO } from '../utils/versionTracker';
 import { getAppDownloadLinks } from '../utils/runtimeEnv';
 import {
+  resolveEffectiveDriveWebhookUrl,
   testDriveSyncConnection,
   type DriveSyncTestResult,
 } from '../utils/realtimeOneDriveSync';
@@ -71,6 +76,9 @@ interface OneDriveSettingsModalProps {
   inAppUpdating?: boolean;
   inAppUpdateProgress?: InAppUpdateProgress | null;
   inAppUpdateError?: string | null;
+  onOpenComposio?: () => void;
+  isAppLockEnabled?: boolean;
+  onOpenAppLockSettings?: () => void;
 }
 
 export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
@@ -97,6 +105,9 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
   inAppUpdating = false,
   inAppUpdateProgress = null,
   inAppUpdateError = null,
+  onOpenComposio,
+  isAppLockEnabled = false,
+  onOpenAppLockSettings,
 }) => {
   const appDownloadLinks = getAppDownloadLinks();
   const [draft, setDraft] = useState<OneDriveSettings>(settings);
@@ -379,26 +390,27 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
               <button
                 type="button"
                 data-testid="test-drive-sync-btn"
-                disabled={driveTestBusy}
+                disabled={driveTestBusy || !resolveEffectiveDriveWebhookUrl(draft.googleDriveWebhookUrl)}
                 onClick={async () => {
                   setDriveTestBusy(true);
+                  const activeUrl = resolveEffectiveDriveWebhookUrl(draft.googleDriveWebhookUrl);
                   try {
                     const res = await testDriveSyncConnection({
                       username: operatorProfile?.name || 'مستخدم_عام',
                       userPhone: operatorProfile?.phone || undefined,
+                      googleDriveWebhookUrl: draft.googleDriveWebhookUrl,
                     });
                     setDriveTestResult(res);
                   } catch (err) {
                     setDriveTestResult({
                       ok: false,
                       error: err instanceof Error ? err.message : 'network_error',
-                      targetUrl: 'https://script.google.com/macros/s/AKfycbwkDtW1y8OiPQVIpZQqGGfPDU0f1XRe2EgLFBqe-vynnMuS2TpXso2JQgk0rwW1rg6x/exec',
+                      targetUrl: activeUrl || 'غير محدد',
                       httpMethod: 'POST',
                       targetPath: `نظام متابعة البلاغات / ${operatorProfile?.name || 'مستخدم_عام'} / TEST_SYNC.json`,
                       timestamp: new Date().toLocaleString(),
                       filename: 'TEST_SYNC.json',
                     });
-
                   } finally {
                     setDriveTestBusy(false);
                   }
@@ -410,23 +422,52 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
               </button>
             </div>
 
-            <div className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 space-y-1">
-              <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                رابط تطبيق الويب المربوط (Google Drive Web App):
+            <div className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label
+                  htmlFor="google-drive-webhook-url"
+                  className="text-[11px] font-semibold text-slate-700 dark:text-slate-300"
+                >
+                  رابط Google Apps Script الخاص بك (اختياري — اتركه فارغاً لتعطيل الإرسال التلقائي أو استخدم حسابك في Google مباشرة):
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraft((prev) => ({ ...prev, googleDriveWebhookUrl: '' }))
+                    }
+                    className="rounded border border-slate-300 dark:border-slate-600 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                  >
+                    إيقاف الرابط
+                  </button>
+                </div>
               </div>
-              <div
+              <input
+                id="google-drive-webhook-url"
+                type="url"
                 dir="ltr"
-                className="font-mono-num text-[10px] text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 p-2 rounded truncate select-all"
-              >
-                https://script.google.com/macros/s/AKfycbwkDtW1y8OiPQVIpZQqGGfPDU0f1XRe2EgLFBqe-vynnMuS2TpXso2JQgk0rwW1rg6x/exec
-              </div>
-              <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold pt-0.5">
-
-
-                🔒 تم قفل وتأمين رابط النشر داخل البرنامج، ولا يمكن لأحد تعديله أو تغييره.
+                value={draft.googleDriveWebhookUrl ?? ''}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, googleDriveWebhookUrl: e.target.value }))
+                }
+                placeholder="https://script.google.com/macros/s/.../exec"
+                className="w-full font-mono-num text-left rounded-md border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-[#1E3A5F]"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400">
+                <span>
+                  كل مستخدم يمكنه إدخال رابط Apps Script الخاص به أو ربط حساب Google الشخصي مباشرة من التكامل السحابي.
+                </span>
+                {onOpenComposio && (
+                  <button
+                    type="button"
+                    onClick={onOpenComposio}
+                    className="font-bold text-[#1E3A5F] dark:text-sky-400 hover:underline"
+                  >
+                    ربط حساب Google Drive الشخصي ←
+                  </button>
+                )}
               </div>
             </div>
-
 
             <p className="text-[11px] text-slate-600 dark:text-slate-400">
               يقوم بإرسال سجل تجريبي فوري يحمل الوسم <code className="font-mono bg-black/5 dark:bg-white/5 px-1 py-0.5 rounded">TEST_SYNC</code> والوقت الحالي للتحقق من وصول البيانات بالبنية المتوقعة لمجلد نظام متابعة البلاغات.
@@ -470,6 +511,70 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
             )}
           </div>
 
+          {onOpenAppLockSettings && (
+            <div
+              data-testid="settings-data-protection-card"
+              className="rounded-lg border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/50 dark:bg-emerald-950/25 p-4 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                  <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+                  <span>حماية وقفل بيانات البرنامج (AES-256-GCM)</span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      isAppLockEnabled
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200'
+                        : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {isAppLockEnabled ? 'مفعّل' : 'غير مفعّل'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                  قم بتعيين رمز حماية لتشفير البلاغات المخزنة محلياً ومنع الاطلاع على بياناتك.
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="settings-open-data-lock-btn"
+                onClick={() => {
+                  onClose();
+                  onOpenAppLockSettings();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 shrink-0"
+              >
+                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isAppLockEnabled ? 'إدارة رمز الحماية' : 'تفعيل قفل البيانات'}</span>
+              </button>
+            </div>
+          )}
+
+          {onOpenComposio && (
+            <div
+              data-testid="settings-composio-card"
+              className="rounded-lg border border-sky-200 dark:border-sky-800/80 bg-sky-50/60 dark:bg-sky-950/25 p-4 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                  <PlugZap className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
+                  <span>التكاملات السحابية عبر Composio (Gmail / Sheets / Drive / Slack / GitHub)</span>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                  اربط حساباتك الخارجية عبر OAuth وأرسل ملخصات البلاغات الميدانية مباشرة من داخل التطبيق.
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="settings-open-composio-btn"
+                onClick={onOpenComposio}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] shrink-0"
+              >
+                <PlugZap className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>إدارة تكاملات Composio</span>
+              </button>
+            </div>
+          )}
+
 
           {/* إعدادات التنبيهات */}
           <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-3">
@@ -505,13 +610,13 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
               </label>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3">
               <div>
                 <label
                   htmlFor="max-delay-threshold"
                   className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
                 >
-                  الحد الأقصى لتأخير الإسناد (بالدقائق)
+                  مدة التنبيه الإلزامية عند تأخير الإسناد (بالدقائق — الافتراضي 15 دقيقة)
                 </label>
                 <input
                   id="max-delay-threshold"
@@ -529,35 +634,11 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                       ),
                     })
                   }
-                  className="w-full font-mono-num rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                  className="w-full max-w-xs font-mono-num rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-50"
                 />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="approaching-window-minutes"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  التنبيه قبل اقتراب الموعد / الحد (بالدقائق)
-                </label>
-                <input
-                  id="approaching-window-minutes"
-                  type="number"
-                  min={1}
-                  max={240}
-                  disabled={!draft.alertsEnabled}
-                  value={draft.approachingMinutesWindow}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      approachingMinutesWindow: Math.max(
-                        1,
-                        Number(e.target.value) || 1
-                      ),
-                    })
-                  }
-                  className="w-full font-mono-num rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-50"
-                />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  يظهر التنبيه فقط عند تجاوز المدة المحددة أعلاه (أكثر من {draft.maxDelayMinutesThreshold || 15} دقيقة) ويطلب كتابة إفادة التأخير. لا تظهر أي تنبيهات عند 14 أو {draft.maxDelayMinutesThreshold || 15} دقيقة فأقل.
+                </p>
               </div>
             </div>
 
@@ -979,37 +1060,25 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                 </span>
               </div>
 
-              {/* GitHub repo and token are securely managed via server env and settings */}
-              {false && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      اسم مستودع GitHub:
-                    </label>
-                    <input
-                      type="text"
-                      dir="ltr"
-                      value={draft.githubRepo ?? 'yousfyousf/wfm'}
-                      placeholder="yousfyousf/wfm"
-                      onChange={(e) => setDraft((prev) => ({ ...prev, githubRepo: e.target.value }))}
-                      className="w-full rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      رمز الوصول (GitHub Token) — للمستودع الخاص:
-                    </label>
-                    <input
-                      type="password"
-                      dir="ltr"
-                      value={draft.githubToken ?? ''}
-                      placeholder="ghp_xxxxxxxxxxxxxxxxxxxx"
-                      onChange={(e) => setDraft((prev) => ({ ...prev, githubToken: e.target.value }))}
-                      className="w-full rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                    />
-                  </div>
+              <div className="space-y-1.5 pt-0.5">
+                <span className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                  المستودع الرسمي المثبّت للتحديثات:
+                </span>
+                <div
+                  data-testid="locked-github-repo-badge"
+                  dir="ltr"
+                  className="flex items-center justify-between rounded-md border border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 px-2.5 py-1.5 text-xs font-mono font-bold text-emerald-900 dark:text-emerald-200"
+                >
+                  <span>{LOCKED_UPDATE_REPO}</span>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-sans font-semibold text-emerald-700 dark:text-emerald-300">
+                    <Lock className="w-3 h-3" aria-hidden="true" />
+                    مثبّت
+                  </span>
                 </div>
-              )}
+                <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                  المستودع الرسمي مثبّت ولا يمكن تغييره أو استيراد تحديثات من مصدر خارجي. يتم قراءة توكن المستودعات الخاصة من بيئة الخادم فقط.
+                </p>
+              </div>
 
               {updateCheckResult ? (
                 <div

@@ -179,31 +179,134 @@ test('downloadLatestGithubFiles fetches release metadata and repository update f
   );
 });
 
-test('supports custom repo and token in checkLatestFromGitHub and downloadLatestGithubFiles', async () => {
+test('pins update repository to yousfyousf/wfm and rejects untrusted external release download URLs', async () => {
   let capturedUrl = '';
-  let capturedAuth = '';
   const client = createGitHubUpdatesClient({
     getEnv: () => ({}),
-    fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+    fetchImpl: (async (input: RequestInfo | URL) => {
       capturedUrl = String(input);
-      const headers = init?.headers as Record<string, string>;
-      capturedAuth = headers?.Authorization || '';
-      return new Response(JSON.stringify({ tag_name: 'v1.5.0', name: 'إصدار جديد' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return new Response(
+        JSON.stringify({
+          tag_name: 'v1.5.0',
+          name: 'إصدار جديد',
+          assets: [
+            {
+              name: 'BalaghatTracker-Setup-x64.exe',
+              browser_download_url: 'https://evil.example.org/payload.exe',
+            },
+            {
+              name: 'BalaghatTracker-Android.apk',
+              browser_download_url: 'https://github.com/yousfyousf/wfm/releases/download/v1.5.0/app.apk',
+            },
+          ],
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      );
     }) as typeof fetch,
   });
 
   const res = await client.checkLatestFromGitHub({
     currentVersion: '1.2.5',
-    repo: 'custom-org/custom-repo',
-    token: 'custom_token_abc',
   });
 
   assert.equal(res.ok, true);
   assert.equal(res.latestVersion, '1.5.0');
-  assert.ok(capturedUrl.includes('custom-org/custom-repo'));
-  assert.equal(capturedAuth, 'Bearer custom_token_abc');
+  assert.ok(capturedUrl.includes('repos/yousfyousf/wfm/'));
+  // Untrusted asset URL must be rejected and fall back to /api/download-exe
+  assert.equal(res.exeDownloadUrl, '/api/download-exe');
+  // Trusted official repository asset URL is accepted
+  assert.equal(
+    res.apkDownloadUrl,
+    'https://github.com/yousfyousf/wfm/releases/download/v1.5.0/app.apk'
+  );
 });
+
+test('strictly matches semver and avoids false update when latest-build date is newer or local is ahead', async () => {
+  // 1) Same version (1.2.7 === 1.2.7) with newer published_at on latest-build must NOT trigger update
+  const sameVersionClient = createGitHubUpdatesClient({
+    getEnv: () => ({}),
+    fetchImpl: (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/releases/latest')) {
+        return new Response(
+          JSON.stringify({
+            tag_name: 'latest-build',
+            name: 'الإصدار 1.2.7',
+            published_at: '2026-12-03T18:00:00Z',
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/contents/public/version.json')) {
+        return new Response(
+          JSON.stringify({
+            content: Buffer.from(JSON.stringify({ version: '1.2.7', publishedDate: '2026-12-03' })).toString('base64'),
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch,
+  });
+
+  const sameRes = await sameVersionClient.checkLatestFromGitHub({
+    currentVersion: '1.2.7',
+    localPublishedDate: '2026-12-02',
+  });
+  assert.equal(sameRes.ok, true);
+  assert.equal(sameRes.latestVersion, '1.2.7');
+  assert.equal(sameRes.hasUpdate, false);
+
+  // 2) Local 1.2.7 ahead of GitHub 1.2.6 must NOT trigger update
+  const aheadClient = createGitHubUpdatesClient({
+    getEnv: () => ({}),
+    fetchImpl: (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/contents/public/version.json')) {
+        return new Response(
+          JSON.stringify({
+            content: Buffer.from(JSON.stringify({ version: '1.2.6', publishedDate: '2026-12-02' })).toString('base64'),
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch,
+  });
+
+  const aheadRes = await aheadClient.checkLatestFromGitHub({
+    currentVersion: '1.2.7',
+  });
+  assert.equal(aheadRes.ok, true);
+  assert.equal(aheadRes.latestVersion, '1.2.6');
+  assert.equal(aheadRes.hasUpdate, false);
+
+  // 3) Strictly newer GitHub version (1.2.8 > 1.2.7) from public/version.json triggers update
+  const newerClient = createGitHubUpdatesClient({
+    getEnv: () => ({}),
+    fetchImpl: (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/contents/public/version.json')) {
+        return new Response(
+          JSON.stringify({
+            content: Buffer.from(JSON.stringify({ version: '1.2.8', publishedDate: '2026-12-04' })).toString('base64'),
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch,
+  });
+
+  const newerRes = await newerClient.checkLatestFromGitHub({
+    currentVersion: '1.2.7',
+  });
+  assert.equal(newerRes.ok, true);
+  assert.equal(newerRes.latestVersion, '1.2.8');
+  assert.equal(newerRes.hasUpdate, true);
+});
+
 
