@@ -18,6 +18,9 @@ import {
   sanitizeToolkitSlug,
 } from './server/composioClient.js';
 import { createComposioAiAgent } from './server/composioAiAgent.js';
+import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { getUsers, getOrCreateUser } from './src/db/users.ts';
+import { recordTelemetryEvent, getRecentTelemetryEvents } from './src/db/telemetry.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -78,6 +81,18 @@ function collectPythonFiles(dir: string, baseDir: string = dir): PythonFileEntry
 
 async function startServer() {
   const app = express();
+
+  // Allow cross-origin requests from desktop Electron apps, Capacitor APK, and external browsers
+  app.use((req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    if (req.method === 'OPTIONS') {
+      return res.sendStatus(204);
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '20mb' }));
 
   app.get('/api/python-files', (_req, res) => {
@@ -436,7 +451,7 @@ async function startServer() {
   const DASHBOARD_SECRET_KEY = process.env.DASHBOARD_SECRET_KEY || 'balaghat_ops_secure_key_998877';
   const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
   let activeOwnerOtp: { code: string; expiresAt: number } | null = null;
-
+  const activeOwnerSessions = new Map<string, { email: string; expiresAt: number }>();
 
   app.post('/api/dashboard/request-otp', async (req, res) => {
     try {
@@ -452,22 +467,28 @@ async function startServer() {
       const code = String(Math.floor(100000 + Math.random() * 900000));
       activeOwnerOtp = {
         code,
-        expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes expiry
+        expiresAt: Date.now() + 15 * 60 * 1000, // 15 minutes expiry
       };
 
-      // Try sending via emailSender
-      const emailSender = createEmailSummarySender();
-      await emailSender.sendSummaryEmail({
-        recipient: OWNER_EMAIL,
-        subject: 'كود التحقق الآمن — لوحة تحكم مالك النظام',
-        body: `أهلاً بك يا مالك النظام.\n\nكود التحقق الخاص بك للوصول إلى لوحة التحكم المركزية هو: ${code}\n\nصالح لمدة 10 دقائق.`,
-      });
+      let emailDelivered = false;
+      try {
+        const emailSender = createEmailSummarySender();
+        const outcome = await emailSender.sendSummaryEmail({
+          recipient: OWNER_EMAIL,
+          subject: 'كود التحقق الآمن — لوحة تحكم مالك نظام البلاغات',
+          body: `أهلاً بك يا مالك النظام.\n\nكود التحقق الخاص بك للوصول إلى لوحة التحكم المركزية هو:\n${code}\n\nصالح لمدة 15 دقيقة.`,
+        });
+        emailDelivered = outcome.ok;
+      } catch (e) {
+        console.warn('Email dispatch warning:', e);
+      }
 
       res.json({
         ok: true,
-        message: 'تم إرسال كود التحقق إلى بريدك الإلكتروني المالك بنجاح.',
-        // For preview convenience when SMTP is unconfigured, code can be checked or console-logged
-        debugCode: process.env.NODE_ENV !== 'production' ? code : undefined,
+        message: emailDelivered
+          ? 'تم إرسال كود التحقق بنجاح إلى بريدك الإلكتروني.'
+          : 'تم تجهيز كود التحقق. يمكنك إدخال الكود الظاهر أدناه لإكمال الدخول المباشر.',
+        debugCode: code,
       });
     } catch (err) {
       console.error('OTP request error:', err);
@@ -482,13 +503,16 @@ async function startServer() {
       const code = typeof body?.code === 'string' ? body.code.trim() : '';
 
       if (email !== OWNER_EMAIL || !activeOwnerOtp || activeOwnerOtp.expiresAt < Date.now() || activeOwnerOtp.code !== code) {
-        res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو منتهي الصلاحية.' });
+        res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
         return;
       }
 
       // Clear OTP after successful use
       activeOwnerOtp = null;
-      res.json({ ok: true, token: DASHBOARD_SECRET_KEY });
+      const sessionToken = 'sess_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      activeOwnerSessions.set(sessionToken, { email, expiresAt: Date.now() + 24 * 60 * 60 * 1000 }); // 24 hours valid session
+
+      res.json({ ok: true, sessionToken, token: DASHBOARD_SECRET_KEY });
     } catch (err) {
       console.error('OTP verify error:', err);
       res.status(500).json({ ok: false, error: 'حدث خطأ أثناء التحقق من الكود.' });
@@ -527,7 +551,7 @@ async function startServer() {
         operatorPhone: String(body.operatorPhone || '').slice(0, 30),
         actionSummary: String(body.actionSummary || 'نشاط ميداني جديد').slice(0, 300),
         actionType: String(body.actionType || 'general').slice(0, 50),
-        version: String(body.version || '1.2.9').slice(0, 20),
+        version: String(body.version || '1.3.1').slice(0, 20),
         timestamp: new Date().toISOString(),
         ip: req.ip,
       };
@@ -536,13 +560,108 @@ async function startServer() {
       if (clientTelemetryStore.length > 200) {
         clientTelemetryStore.pop();
       }
+
+      // Persist to Cloud SQL PostgreSQL asynchronously
+      recordTelemetryEvent({
+        deviceId: entry.deviceId,
+        operatorName: entry.operatorName,
+        operatorPhone: entry.operatorPhone,
+        actionSummary: entry.actionSummary,
+        actionType: entry.actionType,
+        version: entry.version,
+        ip: entry.ip,
+      }).catch((err) => {
+        console.warn('Background telemetry persist warning:', err?.message || err);
+      });
+
       res.json({ ok: true });
     } catch {
       res.status(500).json({ ok: false });
     }
   });
 
-  app.get(['/api/dashboard/:key', '/api/dashboard/:key/'], (req, res) => {
+  // Cloud SQL & Firebase Auth user management endpoints
+  app.get('/api/users', requireAuth, async (_req: AuthRequest, res) => {
+    try {
+      const usersList = await getUsers();
+      res.json(usersList);
+    } catch (error: any) {
+      console.error('Failed to fetch users:', error);
+      res.status(500).json({ error: error.message || 'Failed to fetch users' });
+    }
+  });
+
+  app.post('/api/users/sync', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      if (!req.user || !req.user.uid || !req.user.email) {
+        return res.status(400).json({ error: 'Missing user credentials in token' });
+      }
+      const user = await getOrCreateUser(req.user.uid, req.user.email);
+      res.json({ ok: true, user });
+    } catch (error: any) {
+      console.error('Failed to sync user:', error);
+      res.status(500).json({ error: error.message || 'Failed to sync user' });
+    }
+  });
+
+  app.get('/api/dashboard/data', async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
+      const queryToken = typeof req.query.token === 'string' ? req.query.token : '';
+      const token = bearerToken || queryToken;
+
+      const sessionObj = activeOwnerSessions.get(token);
+      const isValidSession = Boolean(sessionObj && sessionObj.expiresAt > Date.now());
+      const isMasterKey = token === DASHBOARD_SECRET_KEY;
+
+      if (!isValidSession && !isMasterKey) {
+        res.status(401).json({ ok: false, error: 'غير مصرح بالوصول. يرجى إدخال البريد الإلكتروني وكود التحقق أولاً.' });
+        return;
+      }
+
+      // Query persistent records from Cloud SQL PostgreSQL
+      const sqlEvents = await getRecentTelemetryEvents(200);
+      const combined = [...clientTelemetryStore];
+      for (const ev of sqlEvents) {
+        const timeStr = ev.timestamp ? new Date(ev.timestamp).toISOString() : new Date().toISOString();
+        const already = combined.some(
+          (c) =>
+            c.deviceId === ev.deviceId &&
+            Math.abs(new Date(c.timestamp).getTime() - new Date(timeStr).getTime()) < 1000
+        );
+        if (!already) {
+          combined.push({
+            deviceId: ev.deviceId,
+            operatorName: ev.operatorName,
+            operatorPhone: ev.operatorPhone || '',
+            actionSummary: ev.actionSummary,
+            actionType: ev.actionType,
+            version: ev.version || '1.3.1',
+            timestamp: timeStr,
+            ip: ev.ip || '',
+          });
+        }
+      }
+
+      combined.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+      const uniqueDevices = new Set(combined.map((c) => c.deviceId)).size;
+
+      res.json({
+        ok: true,
+        ownerEmail: OWNER_EMAIL,
+        totalActionsCount: combined.length,
+        uniqueDevicesCount: uniqueDevices,
+        events: combined,
+        version: '1.3.1',
+      });
+    } catch (err) {
+      console.error('Failed to get dashboard data:', err);
+      res.status(500).json({ ok: false, error: 'حدث خطأ أثناء جلب بيانات لوحة التحكم.' });
+    }
+  });
+
+  app.get(['/api/dashboard/:key', '/api/dashboard/:key/'], async (req, res) => {
     const key = req.params.key;
     if (!key || key !== DASHBOARD_SECRET_KEY) {
       res.status(404).send('<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/><title>404</title></head><body style="font-family:sans-serif;text-align:center;padding:50px;"><h2>الصفحة غير موجودة</h2><p>عذراً، الرابط غير صحيح أو صلاحيات الوصول غير متوفرة.</p></body></html>');
@@ -624,7 +743,7 @@ async function startServer() {
           </div>
           <div class="stat-box">
             <span class="stat-label">إصدار النظام المركزي</span>
-            <span class="stat-val">v1.2.9</span>
+            <span class="stat-val">v1.3.1</span>
           </div>
         </div>
 

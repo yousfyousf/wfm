@@ -16,6 +16,7 @@ import {
   PlugZap,
   Lock,
   ShieldCheck,
+  RotateCcw,
 } from 'lucide-react';
 import {
   CUSTOM_COLUMN_TYPE_LABELS,
@@ -67,6 +68,8 @@ import {
 import { WhatsAppShareModal } from './components/WhatsAppShareModal';
 import { ActivityLogModal } from './components/ActivityLogModal';
 import { DelayReasonPromptModal } from './components/DelayReasonPromptModal';
+import { sendTelemetryAction } from './utils/telemetrySync.ts';
+import { OwnerDashboardView } from './components/OwnerDashboardView.tsx';
 import { CustomColumnsModal } from './components/CustomColumnsModal';
 import { ComprehensiveAnalyticsView } from './components/ComprehensiveAnalyticsView';
 import {
@@ -236,12 +239,36 @@ export default function App() {
   );
   const [pendingSaveFileRequest, setPendingSaveFileRequest] =
     useState<PendingSaveFileRequest | null>(null);
-  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
+  const [isDashboardView, setIsDashboardView] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.location.pathname.startsWith('/dashboard') ||
+      window.location.hash === '#dashboard' ||
+      window.location.hash.startsWith('#/dashboard')
+    );
+  });
+
+  const [hasManualThemeOverride, setHasManualThemeOverride] = useState<boolean>(() => {
     try {
-      return localStorage.getItem(STORAGE_DARK_MODE_KEY) === 'true';
+      const v2 = localStorage.getItem('balaghat_theme_preference_v2');
+      return v2 === 'dark' || v2 === 'light';
     } catch {
       return false;
     }
+  });
+
+  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
+    try {
+      const v2 = localStorage.getItem('balaghat_theme_preference_v2');
+      if (v2 === 'dark') return true;
+      if (v2 === 'light') return false;
+    } catch {
+      // ignore
+    }
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches;
+    }
+    return false;
   });
 
   const [reports, setReports] = useState<ReportRecord[]>(() => {
@@ -595,6 +622,10 @@ export default function App() {
     if (operatorProfile.autoCheckUpdates !== false) {
       void runVersionUpdateCheck(true);
     }
+    void sendTelemetryAction({
+      actionSummary: `تشغيل البرنامج والاتصال بلوحة المتابعة المركزية (الإصدار v${CURRENT_APP_VERSION})`,
+      actionType: 'startup',
+    });
   }, []);
 
   useEffect(() => {
@@ -613,32 +644,12 @@ export default function App() {
   const logActivity = (entry: ActivityLogEntry) => {
     setActivityLogs((prev) => [entry, ...prev].slice(0, 500));
     try {
-      let deviceId = '';
-      try {
-        deviceId = localStorage.getItem('balaghat_device_id_v1') || '';
-        if (!deviceId) {
-          deviceId = 'dev_' + Math.random().toString(36).slice(2, 10);
-          localStorage.setItem('balaghat_device_id_v1', deviceId);
-        }
-      } catch {
-        deviceId = 'fallback_dev';
-      }
-      const storedProfile = loadOperatorProfile();
-      const opName = (storedProfile.name || entry.operatorName || 'مستخدم_عام').trim();
-      const opPhone = (storedProfile.phone || entry.operatorPhone || '').trim();
-
-      void fetch('/api/telemetry/report', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          deviceId,
-          operatorName: opName,
-          operatorPhone: opPhone,
-          actionSummary: entry.summary,
-          actionType: entry.action,
-          version: CURRENT_APP_VERSION,
-        }),
-      }).catch(() => {});
+      void sendTelemetryAction({
+        actionSummary: entry.summary,
+        actionType: entry.action,
+        operatorName: entry.operatorName,
+        operatorPhone: entry.operatorPhone,
+      });
     } catch {
       // ignore network errors on telemetry relay
     }
@@ -654,12 +665,76 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDarkMode);
+  }, [isDarkMode]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const checkRoute = () => {
+      const isDash =
+        window.location.pathname.startsWith('/dashboard') ||
+        window.location.hash === '#dashboard' ||
+        window.location.hash.startsWith('#/dashboard');
+      setIsDashboardView(isDash);
+    };
+    window.addEventListener('popstate', checkRoute);
+    window.addEventListener('hashchange', checkRoute);
+    return () => {
+      window.removeEventListener('popstate', checkRoute);
+      window.removeEventListener('hashchange', checkRoute);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    const handleSystemThemeChange = (e: MediaQueryListEvent) => {
+      try {
+        const stored = localStorage.getItem('balaghat_theme_preference_v2');
+        // Automatically sync if the user has not explicitly set a manual preference
+        if (!stored || stored === 'system') {
+          setIsDarkMode(e.matches);
+        }
+      } catch {
+        // ignore
+      }
+    };
+
+    if (mediaQuery.addEventListener) {
+      mediaQuery.addEventListener('change', handleSystemThemeChange);
+      return () => mediaQuery.removeEventListener('change', handleSystemThemeChange);
+    } else if ((mediaQuery as any).addListener) {
+      (mediaQuery as any).addListener(handleSystemThemeChange);
+      return () => (mediaQuery as any).removeListener(handleSystemThemeChange);
+    }
+  }, []);
+
+  const handleToggleTheme = () => {
+    setIsDarkMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('balaghat_theme_preference_v2', next ? 'dark' : 'light');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    setHasManualThemeOverride(true);
+  };
+
+  const handleResetThemeToSystem = () => {
     try {
-      localStorage.setItem(STORAGE_DARK_MODE_KEY, String(isDarkMode));
+      localStorage.removeItem('balaghat_theme_preference_v2');
+      localStorage.removeItem(STORAGE_DARK_MODE_KEY);
     } catch {
       // ignore
     }
-  }, [isDarkMode]);
+    setHasManualThemeOverride(false);
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      const systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+      setIsDarkMode(systemDark);
+      document.documentElement.classList.toggle('dark', systemDark);
+    }
+  };
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -2622,6 +2697,23 @@ export default function App() {
     setPendingImportReview(null);
   };
 
+  if (isDashboardView) {
+    return (
+      <OwnerDashboardView
+        onBackToApp={() => {
+          if (typeof window !== 'undefined') {
+            if (window.location.hash) {
+              window.location.hash = '';
+            } else {
+              window.history.pushState(null, '', '/');
+            }
+          }
+          setIsDashboardView(false);
+        }}
+      />
+    );
+  }
+
   return (
     <MotionConfig reducedMotion="user">
       <SplashScreen visible={!storageHydrated} />
@@ -2853,28 +2945,68 @@ export default function App() {
                     <User className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{operatorProfile.name || 'تسجيل المسؤول'}</span>
                   </motion.button>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2.5">
                   <motion.button
                     whileTap={{ scale: 0.97 }}
                     type="button"
-                    data-testid="theme-toggle-btn"
-                    onClick={() => setIsDarkMode((prev) => !prev)}
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                    data-testid="open-owner-dashboard-btn"
+                    onClick={() => {
+                      if (typeof window !== 'undefined') {
+                        window.location.hash = '#dashboard';
+                      }
+                      setIsDashboardView(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-300 dark:border-emerald-850 bg-emerald-50/80 dark:bg-emerald-950/40 px-3 py-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors"
+                    title="لوحة تحكم مالك النظام المركزية (دخول آمن بالبريد وكود التحقق)"
                   >
-                    {isDarkMode ? (
-                      <>
-                        <Sun className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
-                        الوضع النهاري
-                      </>
-                    ) : (
-                      <>
-                        <Moon className="w-3.5 h-3.5 text-[#1E3A5F]" aria-hidden="true" />
-                        الوضع الليلي
-                      </>
-                    )}
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                    <span>لوحة المتابعة</span>
                   </motion.button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="inline-flex items-center gap-1.5">
+                    <motion.button
+                      whileTap={{ scale: 0.97 }}
+                      type="button"
+                      data-testid="theme-toggle-btn"
+                      onClick={handleToggleTheme}
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                      title={
+                        hasManualThemeOverride
+                          ? 'تفضيل يدوي محفوظ كأولوية في localStorage (انقر للتبديل)'
+                          : 'متزامن تلقائياً مع تفضيلات النظام (انقر للتبديل اليدوي)'
+                      }
+                    >
+                      {isDarkMode ? (
+                        <>
+                          <Sun className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                          الوضع النهاري
+                        </>
+                      ) : (
+                        <>
+                          <Moon className="w-3.5 h-3.5 text-[#1E3A5F]" aria-hidden="true" />
+                          الوضع الليلي
+                        </>
+                      )}
+                      {!hasManualThemeOverride && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 font-normal">
+                          تلقائي
+                        </span>
+                      )}
+                    </motion.button>
+                    {hasManualThemeOverride && (
+                      <button
+                        type="button"
+                        data-testid="reset-theme-system-btn"
+                        onClick={handleResetThemeToSystem}
+                        title="إلغاء التثبيت اليدوي واستعادة المزامنة التلقائية مع تفضيلات النظام"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1.5 text-[11px] text-slate-600 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                      >
+                        <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                        <span>مزامنة النظام</span>
+                      </button>
+                    )}
+                  </div>
                   <motion.button
                     whileTap={{ scale: 0.97 }}
                     type="button"

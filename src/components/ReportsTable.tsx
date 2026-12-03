@@ -17,6 +17,8 @@ import {
   RefreshCw,
   Filter,
   X,
+  Mic,
+  MicOff,
 } from 'lucide-react';
 import {
   paginateReportsMostRecent,
@@ -125,6 +127,94 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
 }) => {
   const excelInputRef = useRef<HTMLInputElement>(null);
   const [visibleLimit, setVisibleLimit] = useState<number>(5);
+  const [isVoiceListening, setIsVoiceListening] = useState<boolean>(false);
+  const [voiceFeedback, setVoiceFeedback] = useState<string | null>(null);
+  const recognitionRef = useRef<any>(null);
+
+  const isSpeechSupported = useMemo(() => {
+    return (
+      typeof window !== 'undefined' &&
+      Boolean(
+        (window as any).SpeechRecognition ||
+        (window as any).webkitSpeechRecognition
+      )
+    );
+  }, []);
+
+  const toggleVoiceSearch = () => {
+    if (!isSpeechSupported) {
+      setVoiceFeedback('البحث الصوتي غير مدعوم في هذا المتصفح');
+      setTimeout(() => setVoiceFeedback(null), 3500);
+      return;
+    }
+
+    if (isVoiceListening) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setIsVoiceListening(false);
+      return;
+    }
+
+    try {
+      const SpeechRecognitionClass =
+        (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      const recognition = new SpeechRecognitionClass();
+      recognitionRef.current = recognition;
+      recognition.lang = 'ar-SA';
+      recognition.continuous = false;
+      recognition.interimResults = false;
+
+      recognition.onstart = () => {
+        setIsVoiceListening(true);
+        setVoiceFeedback('جارِ الاستماع... انطق اسم المقاول أو رقم أمر العمل');
+      };
+
+      recognition.onresult = (event: any) => {
+        const transcript = event.results?.[0]?.[0]?.transcript?.trim() || '';
+        if (transcript) {
+          onSearchChange(transcript);
+          setVoiceFeedback(`تم التعرف: "${transcript}"`);
+          setTimeout(() => setVoiceFeedback(null), 3000);
+        }
+      };
+
+      recognition.onerror = (event: any) => {
+        setIsVoiceListening(false);
+        const errType = event?.error;
+        if (errType === 'not-allowed') {
+          setVoiceFeedback('تم رفض إذن الوصول للميكروفون');
+        } else if (errType === 'no-speech') {
+          setVoiceFeedback('لم يتم التقاط أي صوت، يرجى المحاولة ثانية');
+        } else {
+          setVoiceFeedback('تعذر التعرف على الصوت');
+        }
+        setTimeout(() => setVoiceFeedback(null), 3500);
+      };
+
+      recognition.onend = () => {
+        setIsVoiceListening(false);
+      };
+
+      recognition.start();
+    } catch (err) {
+      setIsVoiceListening(false);
+      setVoiceFeedback('تعذر تشغيل الميكروفون');
+      setTimeout(() => setVoiceFeedback(null), 3000);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
 
   const hasActiveAttributeFilters =
     contractorFilter !== 'ALL' ||
@@ -257,7 +347,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             </select>
           </div>
 
-          <div className="relative min-w-[220px]">
+          <div className="relative min-w-[240px]">
             <Search
               className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
@@ -265,12 +355,61 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             <input
               id="search-reports"
               type="search"
-              aria-label="بحث برقم أمر العمل أو الموقع"
+              aria-label="بحث برقم أمر العمل أو المقاول أو الموقع"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="بحث برقم أمر العمل أو الموقع..."
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 pr-9 pl-3 py-1.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
+              placeholder="بحث برقم أمر العمل أو المقاول..."
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 pr-9 pl-16 py-1.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
             />
+            <div className="absolute left-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => onSearchChange('')}
+                  aria-label="مسح نص البحث"
+                  className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors rounded"
+                  title="مسح البحث"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="voice-search-btn"
+                onClick={toggleVoiceSearch}
+                aria-label="بحث صوتي"
+                className={`p-1.5 rounded-md transition-all ${
+                  isVoiceListening
+                    ? 'bg-red-600 text-white animate-pulse shadow-sm shadow-red-500/50'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-[#1E3A5F] dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+                title={
+                  isVoiceListening
+                    ? 'جارِ الاستماع... انقر للإيقاف'
+                    : 'البحث الصوتي — انطق اسم المقاول أو رقم أمر العمل'
+                }
+              >
+                {isVoiceListening ? (
+                  <MicOff className="w-3.5 h-3.5 text-white" aria-hidden="true" />
+                ) : (
+                  <Mic className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+            {voiceFeedback && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="absolute z-20 top-full mt-1.5 right-0 left-0 bg-slate-900 dark:bg-slate-800 text-slate-100 text-xs px-2.5 py-1.5 rounded-md shadow-lg border border-slate-700 flex items-center gap-2"
+              >
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    isVoiceListening ? 'bg-red-500 animate-ping' : 'bg-emerald-400'
+                  }`}
+                />
+                <span className="truncate">{voiceFeedback}</span>
+              </div>
+            )}
           </div>
 
           {onOpenCustomColumns && (
