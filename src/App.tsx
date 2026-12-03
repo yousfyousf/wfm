@@ -612,6 +612,36 @@ export default function App() {
 
   const logActivity = (entry: ActivityLogEntry) => {
     setActivityLogs((prev) => [entry, ...prev].slice(0, 500));
+    try {
+      let deviceId = '';
+      try {
+        deviceId = localStorage.getItem('balaghat_device_id_v1') || '';
+        if (!deviceId) {
+          deviceId = 'dev_' + Math.random().toString(36).slice(2, 10);
+          localStorage.setItem('balaghat_device_id_v1', deviceId);
+        }
+      } catch {
+        deviceId = 'fallback_dev';
+      }
+      const storedProfile = loadOperatorProfile();
+      const opName = (storedProfile.name || entry.operatorName || 'مستخدم_عام').trim();
+      const opPhone = (storedProfile.phone || entry.operatorPhone || '').trim();
+
+      void fetch('/api/telemetry/report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId,
+          operatorName: opName,
+          operatorPhone: opPhone,
+          actionSummary: entry.summary,
+          actionType: entry.action,
+          version: CURRENT_APP_VERSION,
+        }),
+      }).catch(() => {});
+    } catch {
+      // ignore network errors on telemetry relay
+    }
   };
 
   useEffect(() => {

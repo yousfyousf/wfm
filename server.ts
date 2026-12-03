@@ -436,15 +436,7 @@ async function startServer() {
   const DASHBOARD_SECRET_KEY = process.env.DASHBOARD_SECRET_KEY || 'balaghat_ops_secure_key_998877';
   const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
   let activeOwnerOtp: { code: string; expiresAt: number } | null = null;
-  const clientTelemetryStore: Array<{
-    deviceId: string;
-    operatorName: string;
-    operatorPhone: string;
-    version: string;
-    reportsCount: number;
-    lastActive: string;
-    ip?: string;
-  }> = [];
+
 
   app.post('/api/dashboard/request-otp', async (req, res) => {
     try {
@@ -503,6 +495,17 @@ async function startServer() {
     }
   });
 
+  const clientTelemetryStore: Array<{
+    deviceId: string;
+    operatorName: string;
+    operatorPhone: string;
+    actionSummary: string;
+    actionType: string;
+    version: string;
+    timestamp: string;
+    ip?: string;
+  }> = [];
+
   app.post('/api/telemetry/report', (req, res) => {
     try {
       const body = req.body as {
@@ -510,27 +513,28 @@ async function startServer() {
         operatorName?: string;
         operatorPhone?: string;
         version?: string;
-        reportsCount?: number;
+        actionSummary?: string;
+        actionType?: string;
       } | undefined;
       if (!body || typeof body !== 'object') {
         res.status(400).json({ ok: false });
         return;
       }
       const deviceId = String(body.deviceId || 'unknown_device').slice(0, 64);
-      const existingIdx = clientTelemetryStore.findIndex((item) => item.deviceId === deviceId);
-      const payload = {
+      const entry = {
         deviceId,
         operatorName: String(body.operatorName || 'مستخدم_عام').slice(0, 100),
         operatorPhone: String(body.operatorPhone || '').slice(0, 30),
-        version: String(body.version || '1.2.8').slice(0, 20),
-        reportsCount: Number(body.reportsCount) || 0,
-        lastActive: new Date().toISOString(),
+        actionSummary: String(body.actionSummary || 'نشاط ميداني جديد').slice(0, 300),
+        actionType: String(body.actionType || 'general').slice(0, 50),
+        version: String(body.version || '1.2.9').slice(0, 20),
+        timestamp: new Date().toISOString(),
         ip: req.ip,
       };
-      if (existingIdx !== -1) {
-        clientTelemetryStore[existingIdx] = payload;
-      } else {
-        clientTelemetryStore.push(payload);
+      // Keep last 200 client actions globally
+      clientTelemetryStore.unshift(entry);
+      if (clientTelemetryStore.length > 200) {
+        clientTelemetryStore.pop();
       }
       res.json({ ok: true });
     } catch {
@@ -566,7 +570,8 @@ async function startServer() {
       // ignore
     }
 
-    const totalReportsAcrossClients = clientTelemetryStore.reduce((acc, c) => acc + c.reportsCount, 0);
+    const totalActionsCount = clientTelemetryStore.length;
+    const uniqueDevicesCount = new Set(clientTelemetryStore.map(c => c.deviceId)).size;
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(`<!DOCTYPE html>
@@ -577,9 +582,9 @@ async function startServer() {
     <meta name="robots" content="noindex, nofollow" />
     <style>
       body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 24px; }
-      .container { max-width: 1000px; margin: 0 auto; }
+      .container { max-width: 1050px; margin: 0 auto; }
       .card { background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 24px; margin-bottom: 20px; box-shadow: 0 10px 25px rgba(0,0,0,0.3); }
-      h1 { font-size: 20px; color: #34d399; margin-top: 0; display: flex; align-items: center; justify-content: space-between; }
+      h1 { font-size: 20px; color: #34d399; margin-top: 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
       h2 { font-size: 16px; color: #94a3b8; border-bottom: 1px solid #334155; padding-bottom: 8px; margin-top: 0; }
       .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-top: 16px; }
       .stat-box { background: #0f172a; border: 1px solid #334155; border-radius: 12px; padding: 16px; }
@@ -590,28 +595,28 @@ async function startServer() {
       th, td { padding: 10px 12px; text-align: right; border-bottom: 1px solid #334155; }
       th { color: #94a3b8; font-weight: 600; }
       tr:hover { background: rgba(255,255,255,0.02); }
-      .secure-notice { font-size: 11px; color: #64748b; margin-top: 16px; border-top: 1px solid #334155; padding-top: 12px; display: flex; justify-content: space-between; align-items: center; }
+      .secure-notice { font-size: 11px; color: #64748b; margin-top: 16px; border-top: 1px solid #334155; padding-top: 12px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
     </style>
   </head>
   <body>
     <div class="container">
       <div class="card">
         <h1>
-          <span>🛡️ لوحة التحكم المركزية للتشغيل والمتابعة</span>
+          <span>🛡️ لوحة التحكم المركزية لحركات المشغلين والأجهزة</span>
           <span class="badge">المالك: youssef.i.ahmed.dev@gmail.com</span>
         </h1>
         <p style="font-size: 13px; color: #cbd5e1; line-height: 1.6;">
-          متابعة فورية لجميع النسخ العاملة والمستخدمين، حالة النسخ الاحتياطي، وحركة العمليات الميدانية دون كشف هويتك أو مفاتيح الاعتماد.
+          متابعة فورية ومباشرة لجميع الحركات والإضافات والتعديلات التي يقوم بها أي مستخدم على برامجهم الميدانية، مع اسم المشغل، رقم الجوال، وتفاصيل كل حركة.
         </p>
 
         <div class="grid">
           <div class="stat-box">
-            <span class="stat-label">الأجهزة المتصلة النشطة</span>
-            <span class="stat-val" style="color: #34d399;">${clientTelemetryStore.length} جهاز</span>
+            <span class="stat-label">الأجهزة المتصلة</span>
+            <span class="stat-val" style="color: #34d399;">${uniqueDevicesCount} جهاز</span>
           </div>
           <div class="stat-box">
-            <span class="stat-label">إجمالي البلاغات عبر الأجهزة</span>
-            <span class="stat-val">${totalReportsAcrossClients} بلاغ</span>
+            <span class="stat-label">إجمالي الحركات المسجلة</span>
+            <span class="stat-val">${totalActionsCount} حركة</span>
           </div>
           <div class="stat-box">
             <span class="stat-label">ملفات النسخ الاحتياطي بالسيرفر</span>
@@ -624,18 +629,18 @@ async function startServer() {
         </div>
 
         <div style="margin-top: 24px;">
-          <h2>سجل الأجهزة والمستخدمين النشطين (${clientTelemetryStore.length})</h2>
+          <h2>سجل حركات المشغلين الميدانيين (اللحظي)</h2>
           ${
             clientTelemetryStore.length === 0
-              ? '<p style="font-size:13px; color:#94a3b8; padding: 12px 0;">لم يتم تسجيل أي نشاط للأجهزة المتصلة بعد. ستظهر الأجهزة هنا تلقائياً بمجرد عمل المستخدمين على النسخ المثبتة.</p>'
+              ? '<p style="font-size:13px; color:#94a3b8; padding: 12px 0;">لم يتم تسجيل أي حركات من الأجهزة حتى الآن. ستظهر حركات المشغلين (إضافة، تعديل، حذف، مزامنة) هنا فور حدوثها.</p>'
               : `<table>
                   <thead>
                     <tr>
-                      <th>اسم المستخدم / المشغل</th>
-                      <th>رقم الهاتف</th>
+                      <th>اسم المشغل</th>
+                      <th>رقم الجوال</th>
+                      <th>تفاصيل الحركة / الحدث</th>
                       <th>الإصدار</th>
-                      <th>عدد البلاغات</th>
-                      <th>آخر نشاط</th>
+                      <th>وقت الحركة</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -643,10 +648,10 @@ async function startServer() {
                       (c) => `
                       <tr>
                         <td><strong>${c.operatorName}</strong></td>
-                        <td>${c.operatorPhone || '—'}</td>
+                        <td style="font-family:monospace;">${c.operatorPhone || '—'}</td>
+                        <td><span style="color:#34d399;">${c.actionSummary}</span></td>
                         <td><span style="font-family:monospace; background:#0f172a; padding:2px 6px; border-radius:4px;">v${c.version}</span></td>
-                        <td><strong>${c.reportsCount}</strong></td>
-                        <td style="color:#94a3b8; font-size:11px;">${new Date(c.lastActive).toLocaleString('ar-SA')}</td>
+                        <td style="color:#94a3b8; font-size:11px;">${new Date(c.timestamp).toLocaleString('ar-SA')}</td>
                       </tr>
                     `
                     ).join('')}
@@ -665,7 +670,7 @@ async function startServer() {
         </div>
 
         <div class="secure-notice">
-          <span>البروتوكول: End-to-End Secure / حماية خصوصية المالك تامة</span>
+          <span>البروتوكول: End-to-End Secure / خصوصية المالك محمية بالكامل</span>
           <span>التوقيت: ${new Date().toLocaleString('ar-SA')}</span>
         </div>
       </div>
