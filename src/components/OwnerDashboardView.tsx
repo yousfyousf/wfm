@@ -159,6 +159,13 @@ function saveVerifiedDashboardSession(token: string | null): void {
 
 type ActionCategory = 'ALL' | 'CREATE' | 'UPDATE' | 'DELETE' | 'LOGIN' | 'EXPORT' | 'SETTINGS';
 
+/** يحدد ما إذا كان المستخدم متصلاً بناءً على آخر مزامنة (خلال آخر 10 دقائق) */
+function isUserOnline(lastSyncedAt: string): boolean {
+  if (!lastSyncedAt) return false;
+  const diffMinutes = (Date.now() - new Date(lastSyncedAt).getTime()) / 60_000;
+  return diffMinutes <= 10;
+}
+
 function resolveActionCategory(actionType: string): Exclude<ActionCategory, 'ALL'> {
   const raw = (actionType || '').toLowerCase();
   if (raw.includes('delete') || raw.includes('remove')) return 'DELETE';
@@ -1678,17 +1685,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   const safeTel = user.operatorPhone ? sanitizeTelHref(user.operatorPhone) : '';
                   return (
                     <article
-                      key={user.userKey}
-                      data-testid={`dashboard-user-card-${user.userKey}`}
-                      className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 p-4 space-y-3 flex flex-col justify-between"
-                    >
-                      <div className="space-y-2">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <h3 className="font-bold text-sm text-slate-900 dark:text-white truncate">
-                                {user.operatorName || 'مستخدم_عام'}
-                              </h3>
+                                          key={user.userKey}
+                                          data-testid={`dashboard-user-card-${user.userKey}`}
+                                          className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 p-4 space-y-3 flex flex-col justify-between min-w-0"
+                                        >
+                                          <div className="space-y-2">
+                                            <div className="flex items-start justify-between gap-2">
+                                              <div className="min-w-0 max-w-[calc(100%-80px)]">
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                  <h3 className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                                                    {user.operatorName || 'مستخدم_عام'}
+                                                  </h3>
                               {isOwnDevice && (
                                 <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30">
                                   هذا الجهاز
