@@ -5,6 +5,7 @@ import {
   INITIAL_SEED_REPORTS,
   buildCalendarMonthGrid,
   buildContractorAvgAssignmentByMonth,
+  buildAssignmentIntelligenceSummary,
   buildContractorPerformanceComparison,
   buildMonthlyReportTypeChartData,
   buildSummaryBreakdown,
@@ -492,6 +493,45 @@ test('buildContractorAvgAssignmentByMonth computes avg/min/max assignment durati
   assert.equal(rows[1].isOverThreshold, false);
 
   assert.deepEqual(buildContractorAvgAssignmentByMonth(sample, '01-2026', 15), []);
+});
+
+test('buildAssignmentIntelligenceSummary calculates contractor success rate and intelligence ratings', () => {
+  const timingItems = [
+    {
+      contractor: 'المقاول المثالي',
+      totalReports: 10,
+      onTimeCount: 9,
+      delayedCount: 1,
+      onTimeRate: 90,
+      avgDelayMinutes: 8,
+      minDelayMinutes: 5,
+      maxDelayMinutes: 20,
+      isOverThreshold: false,
+    },
+    {
+      contractor: 'المقاول المتعثر',
+      totalReports: 10,
+      onTimeCount: 4,
+      delayedCount: 6,
+      onTimeRate: 40,
+      avgDelayMinutes: 35,
+      minDelayMinutes: 10,
+      maxDelayMinutes: 60,
+      isOverThreshold: true,
+    },
+  ];
+
+  const summary = buildAssignmentIntelligenceSummary(timingItems);
+  assert.equal(summary.overallSuccessRate, 65);
+  assert.equal(summary.totalCompletedReports, 20);
+  assert.equal(summary.totalOnTime, 13);
+  assert.equal(summary.totalDelayed, 7);
+  assert.equal(summary.bestContractor?.contractor, 'المقاول المثالي');
+  assert.equal(summary.bestContractor?.successRate, 90);
+  assert.equal(summary.bestContractor?.intelligenceRating, 'excellent');
+  assert.equal(summary.needsAttentionContractor?.contractor, 'المقاول المتعثر');
+  assert.equal(summary.needsAttentionContractor?.successRate, 40);
+  assert.equal(summary.needsAttentionContractor?.intelligenceRating, 'critical');
 });
 
 test('normalizes Windows and Unix OneDrive folder paths correctly', () => {

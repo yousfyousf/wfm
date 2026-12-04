@@ -1010,6 +1010,101 @@ export interface ContractorAssignmentTimingItem {
   isOverThreshold: boolean;
 }
 
+export interface ContractorAssignmentIntelligenceItem extends ContractorAssignmentTimingItem {
+  successRate: number;
+  intelligenceRating: 'excellent' | 'very_good' | 'moderate' | 'critical';
+  ratingLabel: string;
+  smartInsight: string;
+}
+
+export interface AssignmentIntelligenceSummary {
+  overallSuccessRate: number;
+  totalCompletedReports: number;
+  totalOnTime: number;
+  totalDelayed: number;
+  bestContractor?: ContractorAssignmentIntelligenceItem;
+  needsAttentionContractor?: ContractorAssignmentIntelligenceItem;
+  contractors: ContractorAssignmentIntelligenceItem[];
+}
+
+export function buildAssignmentIntelligenceSummary(
+  timingItems: ContractorAssignmentTimingItem[]
+): AssignmentIntelligenceSummary {
+  if (timingItems.length === 0) {
+    return {
+      overallSuccessRate: 0,
+      totalCompletedReports: 0,
+      totalOnTime: 0,
+      totalDelayed: 0,
+      contractors: [],
+    };
+  }
+
+  let totalReports = 0;
+  let totalOnTime = 0;
+  let totalDelayed = 0;
+
+  const contractors: ContractorAssignmentIntelligenceItem[] = timingItems.map((item) => {
+    totalReports += item.totalReports;
+    totalOnTime += item.onTimeCount;
+    totalDelayed += item.delayedCount;
+
+    const successRate = item.totalReports > 0 ? item.onTimeRate : 0;
+    let intelligenceRating: 'excellent' | 'very_good' | 'moderate' | 'critical' = 'excellent';
+    let ratingLabel = 'ممتاز (كفاءة عالية)';
+    let smartInsight = 'أداء قياسي وإسناد منضبط في الوقت المحدد.';
+
+    if (successRate >= 90) {
+      intelligenceRating = 'excellent';
+      ratingLabel = 'ممتاز (كفاءة عالية)';
+      smartInsight = 'التزام ممتاز، إسناد قياسي في الوقت المحدد بدون تأخير.';
+    } else if (successRate >= 75) {
+      intelligenceRating = 'very_good';
+      ratingLabel = 'جيد جداً (ضمن المعدل)';
+      smartInsight = 'أداء مستقر ومقبول مع حالات تأخير طفيفة.';
+    } else if (successRate >= 50) {
+      intelligenceRating = 'moderate';
+      ratingLabel = 'متوسط (بحاجة لمتابعة)';
+      smartInsight = 'نسبة التأخير مرتفعة وتقترب من النصف، يتطلب تحسين سرعة الاستجابة.';
+    } else {
+      intelligenceRating = 'critical';
+      ratingLabel = 'حرج (تأخير متكرر)';
+      smartInsight = 'تأخير متكرر في أغلب البلاغات، يحتاج مراجعة فورية لطاقم المقاول.';
+    }
+
+    return {
+      ...item,
+      successRate,
+      intelligenceRating,
+      ratingLabel,
+      smartInsight,
+    };
+  });
+
+  const overallSuccessRate =
+    totalReports > 0 ? Math.round((totalOnTime / totalReports) * 100) : 0;
+
+  const sortedByBest = [...contractors].sort((a, b) => {
+    if (b.successRate !== a.successRate) return b.successRate - a.successRate;
+    return b.totalReports - a.totalReports;
+  });
+
+  const sortedByWorst = [...contractors].sort((a, b) => {
+    if (a.successRate !== b.successRate) return a.successRate - b.successRate;
+    return b.delayedCount - a.delayedCount;
+  });
+
+  return {
+    overallSuccessRate,
+    totalCompletedReports: totalReports,
+    totalOnTime,
+    totalDelayed,
+    bestContractor: sortedByBest[0],
+    needsAttentionContractor: sortedByWorst[0]?.successRate < 80 ? sortedByWorst[0] : undefined,
+    contractors,
+  };
+}
+
 export function buildContractorAvgAssignmentByMonth(
   reports: ReportRecord[],
   selectedMonth: string,

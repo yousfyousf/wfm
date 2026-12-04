@@ -23,14 +23,26 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Download, Clock } from 'lucide-react';
 import {
+  Download,
+  Clock,
+  BrainCircuit,
+  Award,
+  TrendingUp,
+  CheckCircle2,
+  AlertTriangle,
+  Sparkles,
+} from 'lucide-react';
+import {
+  buildAssignmentIntelligenceSummary,
   buildContractorAvgAssignmentByMonth,
   buildContractorPerformanceComparison,
   buildMonthlyOnTimeVsDelayedChartData,
   buildMonthlyReportTypeChartData,
   buildSummaryBreakdown,
   formatArabicMonthLabel,
+  type AssignmentIntelligenceSummary,
+  type ContractorAssignmentIntelligenceItem,
   type ContractorAssignmentTimingItem,
   type ReportRecord,
 } from '../utils/reportLogic';
@@ -128,6 +140,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
   const [inspectedContractor, setInspectedContractor] = useState<string | null>(
     null
   );
+  const [contractorInsightView, setContractorInsightView] = useState<'intelligence' | 'timing'>('intelligence');
   const [exportingKey, setExportingKey] = useState<string | null>(null);
 
   const mainChartRef = useRef<HTMLDivElement | null>(null);
