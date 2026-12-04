@@ -840,7 +840,7 @@ async function startServer() {
         operatorPhone: String(body.operatorPhone || '').slice(0, 30),
         actionSummary: String(body.actionSummary || 'نشاط ميداني جديد').slice(0, 300),
         actionType: String(body.actionType || 'general').slice(0, 50),
-        version: String(body.version || '1.3.1').slice(0, 20),
+        version: String(body.version || '1.3.4').slice(0, 20),
         timestamp: new Date().toISOString(),
         ip: req.ip,
       };
@@ -926,7 +926,7 @@ async function startServer() {
             operatorPhone: ev.operatorPhone || '',
             actionSummary: ev.actionSummary,
             actionType: ev.actionType,
-            version: ev.version || '1.3.1',
+            version: ev.version || '1.3.4',
             timestamp: timeStr,
             ip: ev.ip || '',
           });
@@ -942,7 +942,7 @@ async function startServer() {
         totalActionsCount: combined.length,
         uniqueDevicesCount: uniqueDevices,
         events: combined,
-        version: '1.3.1',
+        version: '1.3.4',
       });
     } catch (err) {
       console.error('Failed to get dashboard data:', err);

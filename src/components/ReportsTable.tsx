@@ -347,7 +347,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             </select>
           </div>
 
-          <div className="relative min-w-[240px]">
+          <div className="relative min-w-[180px] sm:min-w-[240px]">
             <Search
               className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
