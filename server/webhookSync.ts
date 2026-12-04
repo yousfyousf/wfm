@@ -4,6 +4,7 @@ export interface WebhookSyncEnv {
   SYNC_WEBHOOK_TOKEN?: string;
   SYNC_WEBHOOK_API_KEY?: string;
   SYNC_WEBHOOK_SECRET?: string;
+  SYNC_ALLOW_CLIENT_WEBHOOK_URL?: string;
 }
 
 export interface WebhookForwardInput {
@@ -228,9 +229,16 @@ export function createWebhookSyncClient(deps?: {
     input: WebhookForwardInput
   ): Promise<WebhookForwardOutcome> => {
     const env = getEnv();
-    const explicitUrl = asNonEmptyString(input.webhookUrl, '');
-    const envUrl = typeof env.SYNC_WEBHOOK_URL === 'string' ? env.SYNC_WEBHOOK_URL.trim() : '';
-    const webhookUrl = explicitUrl || envUrl;
+        // Client-supplied webhook URLs are disabled by default to prevent SSRF.
+        // Only SYNC_WEBHOOK_URL from server secrets is used unless the server owner
+        // explicitly opts in with SYNC_ALLOW_CLIENT_WEBHOOK_URL=true.
+        const allowClientWebhookUrl =
+          (env.SYNC_ALLOW_CLIENT_WEBHOOK_URL || '').trim().toLowerCase() === 'true';
+        const explicitUrl = allowClientWebhookUrl
+          ? asNonEmptyString(input.webhookUrl, '')
+          : '';
+        const envUrl = typeof env.SYNC_WEBHOOK_URL === 'string' ? env.SYNC_WEBHOOK_URL.trim() : '';
+        const webhookUrl = explicitUrl || envUrl;
 
     if (!webhookUrl) {
       if (!warnedUnconfigured) {

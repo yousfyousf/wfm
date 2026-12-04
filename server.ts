@@ -2,6 +2,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import crypto from 'node:crypto';
 import JSZip from 'jszip';
 import {
   createWebhookSyncClient,
@@ -25,6 +26,7 @@ import { recordTelemetryEvent, getRecentTelemetryEvents } from './src/db/telemet
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
+const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
 
 interface PythonFileEntry {
   relativePath: string;
@@ -82,11 +84,148 @@ function collectPythonFiles(dir: string, baseDir: string = dir): PythonFileEntry
 async function startServer() {
   const app = express();
 
-  // Allow cross-origin requests from desktop Electron apps, Capacitor APK, and external browsers
+  app.disable('x-powered-by');
+  app.set('trust proxy', true);
+
+  const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+  const RATE_LIMIT_MAX_KEYS = 10_000;
+
+  const getRequestIp = (req: express.Request): string => {
+    const forwarded = req.headers['x-forwarded-for'];
+    const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+    const candidate = (raw || req.ip || req.socket?.remoteAddress || 'unknown')
+      .split(',')[0]
+      .trim();
+    return candidate || 'unknown';
+  };
+
+  const takeRateLimitSlot = (
+    key: string,
+    maxAttempts: number,
+    windowMs: number
+  ): boolean => {
+    const now = Date.now();
+    const bucket = rateLimitBuckets.get(key);
+    if (!bucket || bucket.resetAt <= now) {
+      if (rateLimitBuckets.size >= RATE_LIMIT_MAX_KEYS) {
+        for (const [k, v] of rateLimitBuckets) {
+          if (v.resetAt <= now) rateLimitBuckets.delete(k);
+        }
+      }
+      rateLimitBuckets.set(key, { count: 1, resetAt: now + windowMs });
+      return true;
+    }
+    bucket.count += 1;
+    return bucket.count <= maxAttempts;
+  };
+
+  const getRequestOrigin = (req: express.Request): string => {
+    const origin = req.headers.origin;
+    if (Array.isArray(origin)) return origin[0] || '';
+    return origin || '';
+  };
+
+  const staticAllowedOrigins = new Set<string>([
+    ...(
+      (process.env.ALLOWED_ORIGIN || '') +
+      ',' +
+      (process.env.ALLOWED_ORIGINS || '')
+    )
+      .split(',')
+      .map((v) => v.trim())
+      .filter(Boolean),
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'capacitor://localhost',
+    'ionic://localhost',
+  ]);
+
+  const isAllowedOrigin = (origin: string, req: express.Request): boolean => {
+    if (!origin) return false;
+    if (staticAllowedOrigins.has(origin)) return true;
+
+    try {
+      const parsed = new URL(origin);
+      if (
+        parsed.protocol === 'http:' &&
+        ['localhost', '127.0.0.1', '::1'].includes(parsed.hostname)
+      ) {
+        return true;
+      }
+      if (parsed.protocol === 'capacitor:' || parsed.protocol === 'ionic:') {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+
+    const appUrlOrigin = (process.env.APP_URL || '').trim();
+    if (appUrlOrigin && origin === appUrlOrigin) return true;
+
+    const rawHost = (
+      typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host']
+        : req.get('host') || ''
+    )
+      .split(',')[0]
+      .trim();
+    const rawProto = (
+      typeof req.headers['x-forwarded-proto'] === 'string'
+        ? req.headers['x-forwarded-proto']
+        : req.protocol
+    )
+      .split(',')[0]
+      .trim();
+
+    if (
+      rawHost &&
+      (rawHost.endsWith('.run.app') ||
+        rawHost.startsWith('localhost') ||
+        rawHost.startsWith('127.0.0.1'))
+    ) {
+      const selfOrigin = `${rawProto || 'https'}://${rawHost}`;
+      if (origin === selfOrigin) return true;
+    }
+
+    return false;
+  };
+
+  const isLoopbackRequest = (req: express.Request): boolean => {
+    const rawHost = (
+      typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host']
+        : req.get('host') || req.hostname || ''
+    )
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const hostname = rawHost.split(':')[0].replace(/^\[|\]$/g, '');
+    return (
+      hostname === 'localhost' ||
+      hostname === '127.0.0.1' ||
+      hostname === '::1' ||
+      hostname === '[::1]'
+    );
+  };
+
   app.use((req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('Vary', 'Origin');
+
+    const origin = getRequestOrigin(req);
+    if (origin && isAllowedOrigin(origin, req)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+      res.setHeader('Access-Control-Max-Age', '600');
+    }
+
     if (req.method === 'OPTIONS') {
       return res.sendStatus(204);
     }
@@ -218,8 +357,17 @@ async function startServer() {
   });
 
   app.post('/api/auto-backup', (req, res) => {
-    try {
-      const body = req.body as {
+      try {
+        if (!isLoopbackRequest(req)) {
+          res.status(403).json({ error: 'نقطة حفظ النسخ الاحتياطية مسموحة فقط من الجهاز المحلي.' });
+          return;
+        }
+        if (!takeRateLimitSlot(`auto-backup:${getRequestIp(req)}`, 20, 60 * 60 * 1000)) {
+          res.status(429).json({ error: 'تم تجاوز عدد محاولات النسخ الاحتياطي المسموح بها.' });
+          return;
+        }
+
+        const body = req.body as {
         backupDate?: string;
         localDir?: string;
         sqlFilename?: string;
@@ -317,7 +465,11 @@ async function startServer() {
         return;
       }
 
-      const outcome = await webhookSyncClient.sendActionWebhook(body);
+      const safeSyncBody: WebhookForwardInput = {
+        ...body,
+        webhookUrl: undefined,
+      };
+      const outcome = await webhookSyncClient.sendActionWebhook(safeSyncBody);
       if (!outcome.ok || (outcome.statusCode && outcome.statusCode >= 400)) {
         const errorMsg =
           outcome.statusCode === 401
@@ -396,18 +548,64 @@ async function startServer() {
   });
 
   const emailSummarySender = createEmailSummarySender();
-  app.post('/api/send-email-summary', async (req, res) => {
-    try {
-      const body = req.body as SendEmailSummaryInput | undefined;
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        res.status(400).json({
-          ok: false,
-          configured: true,
-          message: 'بيانات البريد الإلكتروني غير صالحة.',
+    const allowedSummaryRecipients = new Set<string>([
+      OWNER_EMAIL,
+      ...(process.env.ALLOWED_SUMMARY_RECIPIENTS || '')
+        .split(',')
+        .map((v) => v.trim().toLowerCase())
+        .filter(Boolean),
+    ]);
+
+    app.post('/api/send-email-summary', async (req, res) => {
+      try {
+        const body = req.body as SendEmailSummaryInput | undefined;
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          res.status(400).json({
+            ok: false,
+            configured: true,
+            message: 'بيانات البريد الإلكتروني غير صالحة.',
+          });
+          return;
+        }
+
+        const recipientRaw = typeof body.recipient === 'string' ? body.recipient.trim().toLowerCase() : '';
+        if (!recipientRaw || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientRaw)) {
+          res.status(400).json({
+            ok: false,
+            configured: true,
+            message: 'عنوان البريد الإلكتروني المستلم غير صالح.',
+          });
+          return;
+        }
+
+        if (!allowedSummaryRecipients.has(recipientRaw)) {
+          res.status(403).json({
+            ok: false,
+            configured: true,
+            message: 'إرسال الملخصات مسموح فقط للعناوين المعتمدة مسبقاً.',
+          });
+          return;
+        }
+
+        if (
+          !takeRateLimitSlot(
+            `email-summary:${getRequestIp(req)}:${recipientRaw}`,
+            20,
+            60 * 60 * 1000
+          )
+        ) {
+          res.status(429).json({
+            ok: false,
+            configured: true,
+            message: 'تم تجاوز عدد محاولات إرسال الملخصات المسموح بها.',
+          });
+          return;
+        }
+
+        const outcome = await emailSummarySender.sendSummaryEmail({
+          ...body,
+          recipient: recipientRaw,
         });
-        return;
-      }
-      const outcome = await emailSummarySender.sendSummaryEmail(body);
       res.status(outcome.statusCode).json({
         ok: outcome.ok,
         configured: outcome.configured,
@@ -447,77 +645,158 @@ async function startServer() {
     return '';
   };
 
-  // Secure Owner Dashboard with Email OTP verification (Restricted strictly to owner email: youssef.i.ahmed.dev@gmail.com)
-  const DASHBOARD_SECRET_KEY = process.env.DASHBOARD_SECRET_KEY || 'balaghat_ops_secure_key_998877';
-  const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-  let activeOwnerOtp: { code: string; expiresAt: number } | null = null;
+  // Secure Owner Dashboard with Email OTP verification (Restricted strictly to owner email)
+    const DASHBOARD_SECRET_KEY =
+      (process.env.DASHBOARD_SECRET_KEY || '').trim() ||
+      `ephemeral_${crypto.randomBytes(48).toString('hex')}`;
+    let activeOwnerOtp: { code: string; expiresAt: number; attempts: number } | null = null;
   const activeOwnerSessions = new Map<string, { email: string; expiresAt: number }>();
 
-  app.post('/api/dashboard/request-otp', async (req, res) => {
-    try {
-      const body = req.body as { email?: string } | undefined;
-      const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
-
-      if (email !== OWNER_EMAIL) {
-        // Obfuscate rejection so unauthorized users cannot guess or probe
-        res.json({ ok: true, message: 'إذا كان البريد مسجلاً كمالك للنظام، تم إرسال كود التحقق بنجاح.' });
-        return;
+  const purgeExpiredOwnerSessions = () => {
+      const now = Date.now();
+      for (const [token, session] of activeOwnerSessions) {
+        if (session.expiresAt <= now) {
+          activeOwnerSessions.delete(token);
+        }
       }
+    };
 
-      const code = String(Math.floor(100000 + Math.random() * 900000));
-      activeOwnerOtp = {
-        code,
-        expiresAt: Date.now() + 15 * 60 * 1000, // 15 minutes expiry
-      };
-
-      let emailDelivered = false;
+    app.post('/api/dashboard/request-otp', async (req, res) => {
       try {
-        const emailSender = createEmailSummarySender();
-        const outcome = await emailSender.sendSummaryEmail({
-          recipient: OWNER_EMAIL,
-          subject: 'كود التحقق الآمن — لوحة تحكم مالك نظام البلاغات',
-          body: `أهلاً بك يا مالك النظام.\n\nكود التحقق الخاص بك للوصول إلى لوحة التحكم المركزية هو:\n${code}\n\nصالح لمدة 15 دقيقة.`,
+        res.setHeader('Cache-Control', 'no-store');
+        const body = req.body as { email?: string } | undefined;
+        const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          res.status(400).json({ ok: false, error: 'يرجى إدخال بريد إلكتروني صحيح.' });
+          return;
+        }
+
+        if (
+          !takeRateLimitSlot(
+            `dashboard-otp-request:${getRequestIp(req)}:${email}`,
+            5,
+            15 * 60 * 1000
+          )
+        ) {
+          res.status(429).json({
+            ok: false,
+            error: 'تم تجاوز عدد محاولات طلب كود التحقق. يرجى المحاولة لاحقاً.',
+          });
+          return;
+        }
+
+        if (email !== OWNER_EMAIL) {
+          // Obfuscate rejection so unauthorized users cannot enumerate the owner account
+          res.json({
+            ok: true,
+            message: 'إذا كان البريد مسجلاً كمالك للنظام، تم إرسال كود التحقق بنجاح.',
+          });
+          return;
+        }
+
+        const code = String(crypto.randomInt(100000, 900000)).padStart(6, '0');
+        activeOwnerOtp = {
+          code,
+          expiresAt: Date.now() + 15 * 60 * 1000, // 15 minutes expiry
+          attempts: 0,
+        };
+
+        try {
+          const emailSender = createEmailSummarySender();
+          const outcome = await emailSender.sendSummaryEmail({
+            recipient: OWNER_EMAIL,
+            subject: 'كود التحقق الآمن — لوحة تحكم مالك نظام البلاغات',
+            body: `أهلاً بك يا مالك النظام.\n\nكود التحقق الخاص بك للوصول إلى لوحة التحكم المركزية هو:\n${code}\n\nصالح لمدة 15 دقيقة.`,
+          });
+          if (!outcome.ok) {
+            console.warn(`Owner OTP email not delivered: ${outcome.message}`);
+          }
+        } catch (err) {
+          console.warn('Email dispatch warning:', err);
+        }
+
+        // Never expose OTP, delivery status, or any server secret to the client.
+        res.json({
+          ok: true,
+          message: 'إذا كان البريد مسجلاً كمالك للنظام، تم إرسال كود التحقق بنجاح.',
         });
-        emailDelivered = outcome.ok;
-      } catch (e) {
-        console.warn('Email dispatch warning:', e);
+      } catch (err) {
+        console.error('OTP request error:', err);
+        res.status(500).json({ ok: false, error: 'تعذر إرسال كود التحقق.' });
       }
+    });
 
-      res.json({
-        ok: true,
-        message: emailDelivered
-          ? 'تم إرسال كود التحقق بنجاح إلى بريدك الإلكتروني.'
-          : 'تم تجهيز كود التحقق. يمكنك إدخال الكود الظاهر أدناه لإكمال الدخول المباشر.',
-        debugCode: code,
-      });
-    } catch (err) {
-      console.error('OTP request error:', err);
-      res.status(500).json({ ok: false, error: 'تعذر إرسال كود التحقق.' });
-    }
-  });
+    app.post('/api/dashboard/verify-otp', (req, res) => {
+      try {
+        res.setHeader('Cache-Control', 'no-store');
+        const body = req.body as { email?: string; code?: string } | undefined;
+        const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+        const code = typeof body?.code === 'string' ? body.code.trim() : '';
 
-  app.post('/api/dashboard/verify-otp', (req, res) => {
-    try {
-      const body = req.body as { email?: string; code?: string } | undefined;
-      const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
-      const code = typeof body?.code === 'string' ? body.code.trim() : '';
+        if (!email || !code) {
+          res.status(400).json({ ok: false, error: 'يرجى إدخال البريد الإلكتروني وكود التحقق.' });
+          return;
+        }
 
-      if (email !== OWNER_EMAIL || !activeOwnerOtp || activeOwnerOtp.expiresAt < Date.now() || activeOwnerOtp.code !== code) {
-        res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
-        return;
+        if (
+          !takeRateLimitSlot(
+            `dashboard-otp-verify:${getRequestIp(req)}:${email}`,
+            10,
+            10 * 60 * 1000
+          )
+        ) {
+          res.status(429).json({
+            ok: false,
+            error: 'تم تجاوز عدد محاولات التحقق. يرجى المحاولة لاحقاً.',
+          });
+          return;
+        }
+
+        if (email !== OWNER_EMAIL) {
+          res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
+          return;
+        }
+
+        if (!activeOwnerOtp || activeOwnerOtp.expiresAt < Date.now()) {
+          activeOwnerOtp = null;
+          res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
+          return;
+        }
+
+        const provided = Buffer.from(code, 'utf8');
+        const expected = Buffer.from(activeOwnerOtp.code, 'utf8');
+        const codeMatches =
+          provided.length === expected.length &&
+          crypto.timingSafeEqual(provided, expected);
+
+        if (!codeMatches) {
+          activeOwnerOtp.attempts += 1;
+          if (activeOwnerOtp.attempts >= 5) {
+            activeOwnerOtp = null;
+            res.status(429).json({ ok: false, error: 'تم إدخال كود غير صحيح عدة مرات. اطلب كوداً جديداً.' });
+            return;
+          }
+          res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
+          return;
+        }
+
+        // Single-use OTP
+        activeOwnerOtp = null;
+        purgeExpiredOwnerSessions();
+        const sessionToken = `sess_${crypto.randomBytes(32).toString('hex')}`;
+        activeOwnerSessions.set(sessionToken, {
+          email,
+          expiresAt: Date.now() + 24 * 60 * 60 * 1000, // 24 hours valid session
+        });
+
+        // Session token is the only credential the client receives.
+        res.json({ ok: true, sessionToken });
+      } catch (err) {
+        console.error('OTP verify error:', err);
+        res.status(500).json({ ok: false, error: 'حدث خطأ أثناء التحقق من الكود.' });
       }
-
-      // Clear OTP after successful use
-      activeOwnerOtp = null;
-      const sessionToken = 'sess_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
-      activeOwnerSessions.set(sessionToken, { email, expiresAt: Date.now() + 24 * 60 * 60 * 1000 }); // 24 hours valid session
-
-      res.json({ ok: true, sessionToken, token: DASHBOARD_SECRET_KEY });
-    } catch (err) {
-      console.error('OTP verify error:', err);
-      res.status(500).json({ ok: false, error: 'حدث خطأ أثناء التحقق من الكود.' });
-    }
-  });
+    });
 
   const clientTelemetryStore: Array<{
     deviceId: string;
@@ -545,7 +824,17 @@ async function startServer() {
         return;
       }
       const deviceId = String(body.deviceId || 'unknown_device').slice(0, 64);
-      const entry = {
+            if (
+              !takeRateLimitSlot(
+                `telemetry:${getRequestIp(req)}:${deviceId}`,
+                120,
+                5 * 60 * 1000
+              )
+            ) {
+              res.status(429).json({ ok: false, error: 'تم تجاوز عدد الحركات المسموح بها مؤقتاً.' });
+              return;
+            }
+            const entry = {
         deviceId,
         operatorName: String(body.operatorName || 'مستخدم_عام').slice(0, 100),
         operatorPhone: String(body.operatorPhone || '').slice(0, 30),
@@ -606,19 +895,19 @@ async function startServer() {
 
   app.get('/api/dashboard/data', async (req, res) => {
     try {
-      const authHeader = req.headers.authorization;
-      const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
-      const queryToken = typeof req.query.token === 'string' ? req.query.token : '';
-      const token = bearerToken || queryToken;
+      res.setHeader('Cache-Control', 'no-store');
+            purgeExpiredOwnerSessions();
+            const authHeader = req.headers.authorization;
+            const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
+            const token = bearerToken.trim();
 
-      const sessionObj = activeOwnerSessions.get(token);
-      const isValidSession = Boolean(sessionObj && sessionObj.expiresAt > Date.now());
-      const isMasterKey = token === DASHBOARD_SECRET_KEY;
+            const sessionObj = token ? activeOwnerSessions.get(token) : undefined;
+            const isValidSession = Boolean(sessionObj && sessionObj.expiresAt > Date.now());
 
-      if (!isValidSession && !isMasterKey) {
-        res.status(401).json({ ok: false, error: 'غير مصرح بالوصول. يرجى إدخال البريد الإلكتروني وكود التحقق أولاً.' });
-        return;
-      }
+            if (!isValidSession) {
+              res.status(401).json({ ok: false, error: 'غير مصرح بالوصول. يرجى إدخال البريد الإلكتروني وكود التحقق أولاً.' });
+              return;
+            }
 
       // Query persistent records from Cloud SQL PostgreSQL
       const sqlEvents = await getRecentTelemetryEvents(200);
@@ -661,12 +950,13 @@ async function startServer() {
     }
   });
 
-  app.get(['/api/dashboard/:key', '/api/dashboard/:key/'], async (req, res) => {
-    const key = req.params.key;
-    if (!key || key !== DASHBOARD_SECRET_KEY) {
-      res.status(404).send('<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/><title>404</title></head><body style="font-family:sans-serif;text-align:center;padding:50px;"><h2>الصفحة غير موجودة</h2><p>عذراً، الرابط غير صحيح أو صلاحيات الوصول غير متوفرة.</p></body></html>');
+  app.get(['/api/dashboard/:key', '/api/dashboard/:key/'], (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(410).json({
+        ok: false,
+        error: 'تم تعطيل الدخول بالمفتاح المباشر لوحة التحكم. استخدم البريد الإلكتروني وكود التحقق.',
+      });
       return;
-    }
 
     const backupsDir = path.resolve(__dirname, 'backups');
     let backupFilesCount = 0;

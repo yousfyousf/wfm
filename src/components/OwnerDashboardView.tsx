@@ -17,6 +17,8 @@ import {
   LogOut,
   Clock,
   Filter,
+  Edit3,
+  Download,
 } from 'lucide-react';
 import { CURRENT_APP_VERSION } from '../utils/versionTracker.ts';
 
@@ -41,7 +43,7 @@ const STORAGE_SESSION_KEY = 'balaghat_owner_session_token_v1';
 export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ onBackToApp }) => {
   const [sessionToken, setSessionToken] = useState<string | null>(() => {
     try {
-      return sessionStorage.getItem(STORAGE_SESSION_KEY);
+      return localStorage.getItem(STORAGE_SESSION_KEY);
     } catch {
       return null;
     }
@@ -119,7 +121,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ onBackTo
         throw new Error(json.error || 'كود التحقق غير صحيح أو انتهت صلاحيته.');
       }
       const token = json.sessionToken || json.token;
-      sessionStorage.setItem(STORAGE_SESSION_KEY, token);
+      localStorage.setItem(STORAGE_SESSION_KEY, token);
       setSessionToken(token);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'فشل التحقق من الكود.');
@@ -133,14 +135,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ onBackTo
     if (!token) return;
     setIsLoadingData(true);
     try {
-      const res = await fetch(`/api/dashboard/data?token=${encodeURIComponent(token)}`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
+      const res = await fetch('/api/dashboard/data', {
+              headers: {
+                Authorization: `Bearer ${token}`,
+              },
+            });
       if (res.status === 401) {
         // Expired session
-        sessionStorage.removeItem(STORAGE_SESSION_KEY);
+        localStorage.removeItem(STORAGE_SESSION_KEY);
         setSessionToken(null);
         setErrorMsg('انتهت صلاحية جلسة الدخول، يرجى تسجيل الدخول مرة ثانية.');
         return;
@@ -170,7 +172,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ onBackTo
   }, [sessionToken]);
 
   const handleLogout = () => {
-    sessionStorage.removeItem(STORAGE_SESSION_KEY);
+    localStorage.removeItem(STORAGE_SESSION_KEY);
     setSessionToken(null);
     setStep('email');
     setOtpCode('');
@@ -501,6 +503,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ onBackTo
                   <th className="py-3 px-4 font-semibold">نوع الإجراء</th>
                   <th className="py-3 px-4 font-semibold">الإصدار</th>
                   <th className="py-3 px-4 font-semibold">وقت الحركة</th>
+                  <th className="py-3 px-4 font-semibold">إجراءات</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60 font-sans">
@@ -567,6 +570,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ onBackTo
                           minute: '2-digit',
                           second: '2-digit',
                         })}
+                      </td>
+                      <td className="py-3 px-4 flex items-center gap-2">
+                        <button className="text-sky-400 hover:text-sky-300 p-1 rounded hover:bg-slate-800" title="تعديل">
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button className="text-emerald-400 hover:text-emerald-300 p-1 rounded hover:bg-slate-800" title="تصدير">
+                          <Download className="w-3.5 h-3.5" />
+                        </button>
                       </td>
                     </tr>
                   ))
