@@ -98,6 +98,19 @@ test('dataProtection encrypts reports with AES-256-GCM, verifies salted PBKDF2 p
     assert.equal(isDataLockEnabled(), false);
     assert.equal(memStorage.getItem(STORAGE_ENCRYPTED_REPORTS_KEY), null);
     assert.ok(memStorage.getItem(STORAGE_PLAIN_REPORTS_KEY)?.includes(INITIAL_SEED_REPORTS[0].workOrder));
+
+    // Brute-force lockout after 5 consecutive failed attempts
+    await enableDataLock('LockOut#99', INITIAL_SEED_REPORTS);
+    for (let i = 0; i < 4; i += 1) {
+      const attempt = await verifyAndUnlockDataLock('wrong');
+      assert.equal(attempt.ok, false);
+    }
+    const fifth = await verifyAndUnlockDataLock('wrong');
+    assert.equal(fifth.ok, false);
+    assert.ok(!fifth.ok && fifth.error.includes('30 ثانية'));
+    // Even the correct passcode must wait during active cooldown lockout
+    const blockedDuringLockout = await verifyAndUnlockDataLock('LockOut#99');
+    assert.equal(blockedDuringLockout.ok, false);
   } finally {
     if (originalLocalStorage === undefined) {
       delete (globalThis as { localStorage?: unknown }).localStorage;

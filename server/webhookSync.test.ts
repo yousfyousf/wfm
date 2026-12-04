@@ -18,7 +18,49 @@ test('isSafePublicHttpsUrl allows public https endpoints and blocks unsafe targe
   assert.equal(isSafePublicHttpsUrl('https://192.168.1.10/hook'), false);
   assert.equal(isSafePublicHttpsUrl('https://metadata.google.internal/'), false);
   assert.equal(isSafePublicHttpsUrl('https://[::1]/hook'), false);
+  assert.equal(isSafePublicHttpsUrl('https://[::ffff:7f00:1]/hook'), false);
+  assert.equal(isSafePublicHttpsUrl('https://[::ffff:a9fe:a9fe]/latest/meta-data/'), false);
+  assert.equal(isSafePublicHttpsUrl('https://[64:ff9b::7f00:1]/hook'), false);
+  assert.equal(isSafePublicHttpsUrl('https://[0:0:0:0:0:0:0:1]/hook'), false);
   assert.equal(isSafePublicHttpsUrl(''), false);
+});
+
+test('sendActionWebhook blocks SSRF redirects and strips prototype-polluting payload keys', async () => {
+  let hopCount = 0;
+  const blockedRedirectClient = createWebhookSyncClient({
+    getEnv: () => ({ SYNC_WEBHOOK_URL: 'https://hooks.example.com/start' }),
+    fetchImpl: (async () => {
+      hopCount += 1;
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'http://169.254.169.254/latest/meta-data/' },
+      });
+    }) as typeof fetch,
+  });
+
+  const redirectOutcome = await blockedRedirectClient.sendActionWebhook({
+    username: 'أحمد',
+    action: 'report_create',
+    payload: { workOrder: '123' },
+  });
+  assert.equal(hopCount, 1);
+  assert.equal(redirectOutcome.ok, false);
+  assert.equal(redirectOutcome.statusCode, 400);
+
+  const dangerousPayload = JSON.parse(
+    '{"workOrder":"WO-1","__proto__":{"polluted":true},"nested":{"constructor":{"bad":1},"ok":"yes"}}'
+  ) as Record<string, unknown>;
+  const envelope = buildWebhookEnvelope({
+    username: 'أحمد',
+    action: 'report_create',
+    payload: dangerousPayload,
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(envelope.payload, '__proto__'), false);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(envelope.payload.nested as Record<string, unknown>, 'constructor'),
+    false
+  );
+  assert.equal((envelope.payload.nested as Record<string, unknown>).ok, 'yes');
 });
 
 test('buildWebhookEnvelope formats { appName, username, action, timestamp, payload } cleanly', () => {

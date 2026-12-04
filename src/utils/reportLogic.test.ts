@@ -4,6 +4,8 @@ import {
   EXCEL_COLUMNS,
   INITIAL_SEED_REPORTS,
   buildCalendarMonthGrid,
+  buildContractorAvgAssignmentByMonth,
+  buildAssignmentIntelligenceSummary,
   buildContractorPerformanceComparison,
   buildMonthlyReportTypeChartData,
   buildSummaryBreakdown,
@@ -12,6 +14,7 @@ import {
   evaluateDraftAlert,
   evaluateReportAlerts,
   extractMonthYear,
+  filterColumnsForCompactView,
   filterReports,
   matchesReportAttributes,
   findDuplicateWorkOrder,
@@ -439,6 +442,98 @@ test('buildContractorPerformanceComparison computes per-contractor counts, SLA r
   assert.equal(perf[1].documentationRate, 100);
 });
 
+test('buildContractorAvgAssignmentByMonth computes avg/min/max assignment duration strictly for selectedMonth', () => {
+  const sample = [
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'm-1',
+      contractor: 'الخريف',
+      assignmentDelayMinutes: 10,
+      monthYear: '11-2026',
+    },
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'm-2',
+      contractor: 'الخريف',
+      assignmentDelayMinutes: 25,
+      monthYear: '11-2026',
+    },
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'm-3',
+      contractor: 'شركة المياه الوطنية',
+      assignmentDelayMinutes: 12,
+      monthYear: '11-2026',
+    },
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'm-4',
+      contractor: 'مقاول شهر آخر',
+      assignmentDelayMinutes: 99,
+      monthYear: '12-2026',
+    },
+  ];
+
+  const rows = buildContractorAvgAssignmentByMonth(sample, '11-2026', 15);
+  assert.equal(rows.length, 2);
+
+  // Sorted highest avgDelayMinutes first
+  assert.equal(rows[0].contractor, 'الخريف');
+  assert.equal(rows[0].avgDelayMinutes, 17.5);
+  assert.equal(rows[0].minDelayMinutes, 10);
+  assert.equal(rows[0].maxDelayMinutes, 25);
+  assert.equal(rows[0].totalReports, 2);
+  assert.equal(rows[0].isOverThreshold, true);
+
+  assert.equal(rows[1].contractor, 'شركة المياه الوطنية');
+  assert.equal(rows[1].avgDelayMinutes, 12);
+  assert.equal(rows[1].minDelayMinutes, 12);
+  assert.equal(rows[1].maxDelayMinutes, 12);
+  assert.equal(rows[1].totalReports, 1);
+  assert.equal(rows[1].isOverThreshold, false);
+
+  assert.deepEqual(buildContractorAvgAssignmentByMonth(sample, '01-2026', 15), []);
+});
+
+test('buildAssignmentIntelligenceSummary calculates contractor success rate and intelligence ratings', () => {
+  const timingItems = [
+    {
+      contractor: 'المقاول المثالي',
+      totalReports: 10,
+      onTimeCount: 9,
+      delayedCount: 1,
+      onTimeRate: 90,
+      avgDelayMinutes: 8,
+      minDelayMinutes: 5,
+      maxDelayMinutes: 20,
+      isOverThreshold: false,
+    },
+    {
+      contractor: 'المقاول المتعثر',
+      totalReports: 10,
+      onTimeCount: 4,
+      delayedCount: 6,
+      onTimeRate: 40,
+      avgDelayMinutes: 35,
+      minDelayMinutes: 10,
+      maxDelayMinutes: 60,
+      isOverThreshold: true,
+    },
+  ];
+
+  const summary = buildAssignmentIntelligenceSummary(timingItems);
+  assert.equal(summary.overallSuccessRate, 65);
+  assert.equal(summary.totalCompletedReports, 20);
+  assert.equal(summary.totalOnTime, 13);
+  assert.equal(summary.totalDelayed, 7);
+  assert.equal(summary.bestContractor?.contractor, 'المقاول المثالي');
+  assert.equal(summary.bestContractor?.successRate, 90);
+  assert.equal(summary.bestContractor?.intelligenceRating, 'excellent');
+  assert.equal(summary.needsAttentionContractor?.contractor, 'المقاول المتعثر');
+  assert.equal(summary.needsAttentionContractor?.successRate, 40);
+  assert.equal(summary.needsAttentionContractor?.intelligenceRating, 'critical');
+});
+
 test('normalizes Windows and Unix OneDrive folder paths correctly', () => {
   assert.equal(
     normalizeWindowsPath('C:\\Users\\User\\OneDrive\\متابعة البلاغات/'),
@@ -683,5 +778,32 @@ test('matchesReportAttributes and filterReports filter accurately by contractor,
     false
   );
 });
+
+test('filterColumnsForCompactView collapses non-essential columns cleanly and guards against hiding all columns', () => {
+  const allCols = resolveAllColumns();
+  const compactResult = filterColumnsForCompactView(allCols, true);
+
+  assert.equal(compactResult.visibleColumns.length, 6);
+  assert.ok(compactResult.secondaryColumns.length > 0);
+  assert.equal(compactResult.collapsedCount, allCols.length - 6);
+  assert.ok(compactResult.visibleColumns.some((c) => c.key === 'أمر العمل \\ العملية'));
+  assert.ok(compactResult.visibleColumns.some((c) => c.key === 'التسجيل&للاسناد'));
+
+  const customCollapsed = filterColumnsForCompactView(allCols, false, ['الموقع', 'التسجيل&للاسناد']);
+  assert.equal(customCollapsed.collapsedCount, 2);
+  assert.equal(
+    customCollapsed.visibleColumns.some((c) => c.key === 'الموقع'),
+    false
+  );
+
+  // Even if every key is marked collapsed, fallback retains core first 4 columns
+  const forceEmpty = filterColumnsForCompactView(
+    allCols,
+    true,
+    allCols.map((c) => c.key)
+  );
+  assert.equal(forceEmpty.visibleColumns.length, 4);
+});
+
 
 

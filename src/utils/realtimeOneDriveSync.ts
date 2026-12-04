@@ -1,6 +1,12 @@
 import type { ActivityLogEntry, FieldChange } from './activityLog';
 import { loadIdbValue, saveIdbValue } from './appStorage';
+import { loadOperatorProfile } from './operatorProfile';
 import type { CustomColumn, ReportRecord } from './reportLogic';
+import {
+  getOrCreateDeviceId,
+  postJsonToBackendEndpoints,
+} from './telemetrySync';
+import { CURRENT_APP_VERSION } from './versionTracker';
 
 export type RealtimeSyncActionType =
   | 'user_login'
@@ -46,7 +52,7 @@ export interface RealtimeSyncEvent {
 export const STORAGE_SYNC_QUEUE_KEY = 'balaghat_onedrive_realtime_queue_v1';
 export const IDB_SYNC_QUEUE_KEY = 'balaghat_idb_onedrive_realtime_queue_v1';
 export const MAX_SYNC_QUEUE_LENGTH = 500;
-export const MAX_SYNC_RETRIES = 4;
+export const MAX_SYNC_RETRIES = 15;
 export const SYNC_REQUEST_TIMEOUT_MS = 12_000;
 const MAX_SYNC_IMAGE_DATA_URL_LENGTH = 32_768;
 
@@ -541,6 +547,229 @@ export async function performLoginBackupToDrive(params: {
     };
   }
 }
+
+export function enrichSyncEventWithOperator(
+  event: RealtimeSyncEvent,
+  overrideUsername?: string,
+  overridePhone?: string
+): RealtimeSyncEvent {
+  const profile = loadOperatorProfile();
+  const rawName = (event.username || '').trim();
+  const resolvedName =
+    (overrideUsername || '').trim() ||
+    (rawName && rawName !== 'مستخدم_عام' ? rawName : '') ||
+    (profile.name || '').trim() ||
+    rawName ||
+    'مستخدم_عام';
+  const resolvedPhone =
+    (overridePhone || '').trim() ||
+    (event.userPhone || '').trim() ||
+    (profile.phone || '').trim() ||
+    '';
+
+  return {
+    ...event,
+    username: resolvedName,
+    userPhone: resolvedPhone || undefined,
+    metadata: {
+      ...(event.metadata || {}),
+      operatorName: resolvedName,
+      operatorPhone: resolvedPhone,
+    },
+  };
+}
+
+export async function dispatchDashboardWebhookEvent(
+  event: RealtimeSyncEvent,
+  options?: {
+    timeoutMs?: number;
+    googleDriveWebhookUrl?: string;
+    username?: string;
+    userPhone?: string;
+  }
+): Promise<DispatchSyncOutcome> {
+  const enriched = enrichSyncEventWithOperator(
+    event,
+    options?.username,
+    options?.userPhone
+  );
+  const webhookBody = buildWebhookSyncBody(enriched);
+  const deviceId = getOrCreateDeviceId();
+  const timeoutMs = options?.timeoutMs || SYNC_REQUEST_TIMEOUT_MS;
+
+  const dashboardPayload = {
+    eventId: enriched.activityLog?.id || enriched.id,
+    deviceId,
+    operatorName: enriched.username,
+    username: enriched.username,
+    operatorPhone: enriched.userPhone || '',
+    phone: enriched.userPhone || '',
+    userPhone: enriched.userPhone || '',
+    actionSummary: enriched.description || enriched.summary,
+    actionType: enriched.actionType,
+    action: enriched.actionType,
+    version: CURRENT_APP_VERSION,
+    timestamp: enriched.timestamp,
+    workOrder: enriched.workOrder,
+    reportId: enriched.reportId,
+    payload: {
+      ...webhookBody.payload,
+      deviceId,
+      operatorName: enriched.username,
+      operatorPhone: enriched.userPhone || '',
+    },
+  };
+
+  // Primary delivery: Central Owner Dashboard Telemetry & Webhook endpoint
+  const dashboardOutcome = await postJsonToBackendEndpoints(
+    '/api/telemetry/report',
+    dashboardPayload,
+    { timeoutMs }
+  );
+
+  // Best-effort mirror to /api/sync-webhook (triggers external SYNC_WEBHOOK_URL if configured)
+  void postJsonToBackendEndpoints(
+    '/api/sync-webhook',
+    {
+      ...webhookBody,
+      deviceId,
+      version: CURRENT_APP_VERSION,
+    },
+    { timeoutMs }
+  ).catch(() => undefined);
+
+  // Optional personal Google Drive Apps Script webhook delivery
+  const activeDriveUrl = resolveEffectiveDriveWebhookUrl(
+    options?.googleDriveWebhookUrl
+  );
+  if (activeDriveUrl) {
+    void dispatchRealtimeSyncEvent(enriched, {
+      timeoutMs,
+      googleDriveWebhookUrl: activeDriveUrl,
+    }).catch(() => undefined);
+  }
+
+  return {
+    ok: dashboardOutcome.ok,
+    statusCode: dashboardOutcome.statusCode,
+    retriable: dashboardOutcome.retriable,
+    error: dashboardOutcome.error,
+  };
+}
+
+export interface FlushSyncQueueOptions {
+  queue?: RealtimeSyncEvent[];
+  googleDriveWebhookUrl?: string;
+  username?: string;
+  userPhone?: string;
+  timeoutMs?: number;
+  onQueueUpdated?: (nextQueue: RealtimeSyncEvent[]) => void;
+  onIssue?: (message: string | null) => void;
+}
+
+export interface FlushSyncQueueResult {
+  flushedCount: number;
+  failedCount: number;
+  remainingQueue: RealtimeSyncEvent[];
+}
+
+let activeSyncFlushPromise: Promise<FlushSyncQueueResult> | null = null;
+let hasPendingFlushRequest = false;
+let pendingFlushOptions: FlushSyncQueueOptions | undefined = undefined;
+
+export async function flushSyncQueue(
+  options?: FlushSyncQueueOptions
+): Promise<FlushSyncQueueResult> {
+  if (activeSyncFlushPromise) {
+    hasPendingFlushRequest = true;
+    if (options) {
+      pendingFlushOptions = options;
+    }
+    return activeSyncFlushPromise;
+  }
+
+  const runFlush = async (opts?: FlushSyncQueueOptions): Promise<FlushSyncQueueResult> => {
+    const initialQueue =
+      opts?.queue !== undefined
+        ? [...opts.queue]
+        : await loadSyncQueueWithIdbFallback();
+
+    if (!initialQueue || initialQueue.length === 0) {
+      return { flushedCount: 0, failedCount: 0, remainingQueue: [] };
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { flushedCount: 0, failedCount: 0, remainingQueue: initialQueue };
+    }
+
+    let workingQueue = [...initialQueue];
+    let flushedCount = 0;
+    let failedCount = 0;
+
+    for (const item of initialQueue) {
+      const outcome = await dispatchDashboardWebhookEvent(item, {
+        timeoutMs: opts?.timeoutMs,
+        googleDriveWebhookUrl: opts?.googleDriveWebhookUrl,
+        username: opts?.username,
+        userPhone: opts?.userPhone,
+      });
+
+      if (outcome.ok) {
+        workingQueue = dequeueSyncEvent(workingQueue, item.id);
+        saveSyncQueue(workingQueue);
+        opts?.onQueueUpdated?.(workingQueue);
+        opts?.onIssue?.(null);
+        flushedCount += 1;
+      } else if (shouldDropFailedSyncEvent(item, outcome)) {
+        workingQueue = dequeueSyncEvent(workingQueue, item.id);
+        saveSyncQueue(workingQueue);
+        opts?.onQueueUpdated?.(workingQueue);
+        opts?.onIssue?.('تعذرت المزامنة عن بُعد مع الخادم وتم الاحتفاظ بالبيانات محلياً.');
+        failedCount += 1;
+      } else {
+        workingQueue = markSyncEventFailed(
+          workingQueue,
+          item.id,
+          outcome.error || 'retry_pending'
+        );
+        saveSyncQueue(workingQueue);
+        opts?.onQueueUpdated?.(workingQueue);
+        opts?.onIssue?.('بانتظار استقرار الاتصال لإعادة المزامنة مع لوحة التحكم...');
+        failedCount += 1;
+        break;
+      }
+    }
+
+    return { flushedCount, failedCount, remainingQueue: workingQueue };
+  };
+
+  const masterPromise = (async (): Promise<FlushSyncQueueResult> => {
+    let result = await runFlush(options);
+    while (hasPendingFlushRequest) {
+      hasPendingFlushRequest = false;
+      const nextOpts = pendingFlushOptions;
+      pendingFlushOptions = undefined;
+      const nextResult = await runFlush(nextOpts);
+      result = {
+        flushedCount: result.flushedCount + nextResult.flushedCount,
+        failedCount: nextResult.failedCount,
+        remainingQueue: nextResult.remainingQueue,
+      };
+      if (nextResult.failedCount > 0) {
+        break;
+      }
+    }
+    return result;
+  })().finally(() => {
+    if (activeSyncFlushPromise === masterPromise) {
+      activeSyncFlushPromise = null;
+    }
+  });
+
+  activeSyncFlushPromise = masterPromise;
+  return masterPromise;
+}
+
 
 
 

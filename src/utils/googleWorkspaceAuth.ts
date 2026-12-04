@@ -82,6 +82,17 @@ export function getGoogleWorkspaceAccessToken(): string | null {
   return cachedAccessToken;
 }
 
+export async function getCurrentFirebaseIdToken(): Promise<string | null> {
+  if (typeof window === 'undefined') return null;
+  try {
+    const auth = ensureAuth();
+    if (!auth.currentUser) return null;
+    return await auth.currentUser.getIdToken();
+  } catch {
+    return null;
+  }
+}
+
 export async function signOutGoogleWorkspace(): Promise<void> {
   const auth = ensureAuth();
   cachedAccessToken = null;

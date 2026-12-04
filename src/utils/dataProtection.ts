@@ -182,7 +182,9 @@ export async function decryptReportsWithKey(
     toArrayBuffer(ciphertext)
   );
   const decoded = new TextDecoder().decode(decrypted);
-  const parsed = JSON.parse(decoded);
+  const parsed = JSON.parse(decoded, (k, v) =>
+    k === '__proto__' || k === 'constructor' || k === 'prototype' ? undefined : v
+  );
   return Array.isArray(parsed) ? (parsed as ReportRecord[]) : [];
 }
 
@@ -242,6 +244,16 @@ export async function loadEncryptedReportsPayload(
   return decryptReportsWithKey(envelope, cryptoKey);
 }
 
+const MAX_FAILED_UNLOCK_ATTEMPTS = 5;
+const UNLOCK_LOCKOUT_MS = 30_000;
+let consecutiveUnlockFailures = 0;
+let unlockLockedUntilMs = 0;
+
+export function resetDataLockThrottleForTests(): void {
+  consecutiveUnlockFailures = 0;
+  unlockLockedUntilMs = 0;
+}
+
 export async function enableDataLock(
   passcode: string,
   currentReports: ReportRecord[]
@@ -279,6 +291,7 @@ export async function enableDataLock(
     localStorage.setItem(STORAGE_DATA_LOCK_META_KEY, JSON.stringify(meta));
   }
   await saveEncryptedReportsPayload(currentReports, cryptoKey);
+  resetDataLockThrottleForTests();
   return { ok: true, cryptoKey };
 }
 
@@ -296,6 +309,16 @@ export async function verifyAndUnlockDataLock(
   if (!meta) {
     return { ok: false, error: 'قفل الحماية غير مفعّل.' };
   }
+
+  const now = Date.now();
+  if (unlockLockedUntilMs > now) {
+    const remainingSec = Math.max(1, Math.ceil((unlockLockedUntilMs - now) / 1000));
+    return {
+      ok: false,
+      error: `تم إدخال رمز غير صحيح عدة مرات. يرجى الانتظار ${remainingSec} ثانية قبل المحاولة مرة أخرى.`,
+    };
+  }
+
   const cleanPass = passcode.trim();
   if (!cleanPass) {
     return { ok: false, error: 'يرجى إدخال رمز الحماية.' };
@@ -306,8 +329,19 @@ export async function verifyAndUnlockDataLock(
   const actualHash = await deriveAuthHashBytes(cleanPass, salt, meta.iterations);
 
   if (!constantTimeEqual(actualHash, expectedHash)) {
+    consecutiveUnlockFailures += 1;
+    if (consecutiveUnlockFailures >= MAX_FAILED_UNLOCK_ATTEMPTS) {
+      unlockLockedUntilMs = Date.now() + UNLOCK_LOCKOUT_MS;
+      consecutiveUnlockFailures = 0;
+      return {
+        ok: false,
+        error: 'تم إدخال رمز حماية غير صحيح 5 مرات متتالية. يرجى الانتظار 30 ثانية ثم إعادة المحاولة.',
+      };
+    }
     return { ok: false, error: 'رمز الحماية غير صحيح. يرجى المحاولة مرة أخرى.' };
   }
+
+  resetDataLockThrottleForTests();
 
   const encSalt = base64ToBytes(meta.encSaltB64);
   const cryptoKey = await deriveAesGcmKey(cleanPass, encSalt, meta.iterations);

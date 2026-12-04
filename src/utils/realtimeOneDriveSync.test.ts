@@ -6,12 +6,14 @@ import {
   dequeueSyncEvent,
   dispatchRealtimeSyncEvent,
   enqueueSyncEvent,
+  flushSyncQueue,
   markSyncEventFailed,
   performLoginBackupToDrive,
   resolveEffectiveDriveWebhookUrl,
   shouldDropFailedSyncEvent,
   testDriveSyncConnection,
 } from './realtimeOneDriveSync';
+import { PRIMARY_CLOUD_BACKEND, resolveApiEndpoints } from './telemetrySync';
 
 
 test('creates opaque client sync event without exposing OneDrive folder paths or webhooks', () => {
@@ -373,5 +375,79 @@ test('dispatchRealtimeSyncEvent posts directly to user-supplied webhook URL on p
     }
   }
 });
+
+test('flushSyncQueue dispatches queued events immediately to dashboard webhook with operator name and phone even without Drive webhook', async () => {
+  const originalFetch = globalThis.fetch;
+  const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+    requests.push({ url: String(input), body });
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const ev = createRealtimeSyncEvent({
+      actionType: 'CREATE_REPORT',
+      username: 'مستخدم_عام',
+      workOrder: '150998877',
+      summary: 'إضافة بلاغ جديد',
+    });
+
+    const updatedQueues: number[] = [];
+    const result = await flushSyncQueue({
+      queue: [ev],
+      username: 'م. خالد العتيبي',
+      userPhone: '0559988776',
+      onQueueUpdated: (nextQueue) => {
+        updatedQueues.push(nextQueue.length);
+      },
+    });
+
+    assert.equal(result.flushedCount, 1);
+    assert.equal(result.failedCount, 0);
+    assert.equal(result.remainingQueue.length, 0);
+    assert.deepEqual(updatedQueues, [0]);
+
+    const telemetryReq = requests.find((r) => r.url.endsWith('/api/telemetry/report'));
+    assert.ok(telemetryReq);
+    assert.equal(telemetryReq.body.operatorName, 'م. خالد العتيبي');
+    assert.equal(telemetryReq.body.operatorPhone, '0559988776');
+    assert.equal(telemetryReq.body.actionType, 'CREATE_REPORT');
+    assert.equal(telemetryReq.body.actionSummary, 'إضافة بلاغ جديد');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('resolveApiEndpoints prioritizes cloud backend directly on Capacitor Android https://localhost APK and file:// Electron', () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+
+  try {
+    (globalThis as { window?: unknown }).window = {
+      location: { protocol: 'https:', host: 'localhost', hostname: 'localhost', port: '' },
+    };
+    const apkEndpoints = resolveApiEndpoints('/api/dashboard/data');
+    assert.equal(apkEndpoints[0], `${PRIMARY_CLOUD_BACKEND}/api/dashboard/data`);
+    assert.equal(apkEndpoints.includes('/api/dashboard/data'), false);
+
+    (globalThis as { window?: unknown }).window = {
+      location: { protocol: 'http:', host: 'localhost:3000', hostname: 'localhost', port: '3000' },
+    };
+    const localEndpoints = resolveApiEndpoints('/api/dashboard/data');
+    assert.equal(localEndpoints[0], '/api/dashboard/data');
+    assert.equal(localEndpoints[1], `${PRIMARY_CLOUD_BACKEND}/api/dashboard/data`);
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});
+
 
 

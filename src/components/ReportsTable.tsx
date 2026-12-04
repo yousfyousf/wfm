@@ -19,8 +19,11 @@ import {
   X,
   Mic,
   MicOff,
+  Columns3,
+  MoveHorizontal,
 } from 'lucide-react';
 import {
+  filterColumnsForCompactView,
   paginateReportsMostRecent,
   resolveAllColumns,
   type CustomColumn,
@@ -129,6 +132,11 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   const [visibleLimit, setVisibleLimit] = useState<number>(5);
   const [isVoiceListening, setIsVoiceListening] = useState<boolean>(false);
   const [voiceFeedback, setVoiceFeedback] = useState<string | null>(null);
+  const [collapseNonEssentialCols, setCollapseNonEssentialCols] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+  const [manuallyCollapsedColKeys, setManuallyCollapsedColKeys] = useState<string[]>([]);
+  const [columnPickerOpen, setColumnPickerOpen] = useState<boolean>(false);
   const recognitionRef = useRef<any>(null);
 
   const isSpeechSupported = useMemo(() => {
@@ -225,6 +233,27 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
     () => resolveAllColumns(columnOrder, columnTitles, customColumns, hiddenColumns),
     [columnOrder, columnTitles, customColumns, hiddenColumns]
   );
+
+  const {
+    visibleColumns: displayedColumns,
+    secondaryColumns,
+    collapsedCount,
+  } = useMemo(
+    () =>
+      filterColumnsForCompactView(
+        resolvedColumns,
+        collapseNonEssentialCols,
+        manuallyCollapsedColKeys
+      ),
+    [resolvedColumns, collapseNonEssentialCols, manuallyCollapsedColKeys]
+  );
+
+  const toggleManualColumnCollapse = (colKey: string) => {
+    setCollapseNonEssentialCols(false);
+    setManuallyCollapsedColKeys((prev) =>
+      prev.includes(colKey) ? prev.filter((k) => k !== colKey) : [...prev, colKey]
+    );
+  };
 
   useEffect(() => {
     setVisibleLimit(5);
@@ -815,39 +844,128 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
           </div>
         )
       ) : (
-        <div className="overflow-x-auto border border-slate-200 dark:border-slate-700 rounded-lg">
-          <table className="w-full text-[11.5px] text-center border-collapse">
-            <thead>
-              <tr className="bg-[#1E3A5F] text-white">
-                {resolvedColumns.map((col) => (
-                  <th
-                    key={col.key}
-                    className="px-2 py-2.5 font-semibold whitespace-nowrap text-center"
+        <div className="space-y-2">
+          {/* Mobile / APK Column Folding & Smooth Scroll Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <div className="flex flex-wrap items-center gap-2 relative">
+              <button
+                type="button"
+                data-testid="toggle-compact-columns-btn"
+                onClick={() => {
+                  setCollapseNonEssentialCols((prev) => !prev);
+                  setManuallyCollapsedColKeys([]);
+                }}
+                className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  collapseNonEssentialCols
+                    ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white dark:border-sky-600 dark:bg-sky-600'
+                    : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                <Columns3 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {collapseNonEssentialCols
+                    ? `إظهار الأعمدة المطوية (${collapsedCount})`
+                    : 'طي الأعمدة غير الضرورية للهاتف'}
+                </span>
+              </button>
+
+              {secondaryColumns.length > 0 && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    data-testid="column-collapse-picker-btn"
+                    onClick={() => setColumnPickerOpen((prev) => !prev)}
+                    className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
                   >
-                    {col.title}
+                    <span>تخصيص الأعمدة</span>
+                    {collapsedCount > 0 && !collapseNonEssentialCols && (
+                      <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/60 text-sky-800 dark:text-sky-200">
+                        -{collapsedCount}
+                      </span>
+                    )}
+                  </button>
+
+                  {columnPickerOpen && (
+                    <div
+                      data-testid="column-collapse-picker-menu"
+                      className="absolute right-0 mt-1.5 z-30 w-64 max-h-72 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-2.5 space-y-1.5 text-right"
+                    >
+                      <div className="flex items-center justify-between px-1 pb-1.5 border-b border-slate-100 dark:border-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                        <span>اختر الأعمدة الظاهرة</span>
+                        <button
+                          type="button"
+                          onClick={() => setColumnPickerOpen(false)}
+                          className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                          aria-label="إغلاق قائمة الأعمدة"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      {secondaryColumns.map((col) => {
+                        const isVisible = displayedColumns.some((v) => v.key === col.key);
+                        return (
+                          <label
+                            key={col.key}
+                            className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer text-xs text-slate-700 dark:text-slate-200"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isVisible}
+                              onChange={() => toggleManualColumnCollapse(col.key)}
+                              className="rounded border-slate-300 text-[#1E3A5F] focus:ring-[#1E3A5F]"
+                            />
+                            <span className="truncate">{col.title}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+              <MoveHorizontal className="w-3.5 h-3.5 text-sky-500 shrink-0" aria-hidden="true" />
+              <span>اسحب الجدول أفقياً لاستعراض الأعمدة</span>
+            </span>
+          </div>
+
+          <div
+            data-testid="reports-table-scroll-container"
+            className="w-full max-w-full overflow-x-auto overscroll-x-contain scroll-smooth touch-pan-x [-webkit-overflow-scrolling:touch] border border-slate-200 dark:border-slate-700 rounded-lg"
+          >
+            <table className="w-full min-w-max text-[11.5px] text-center border-collapse">
+              <thead>
+                <tr className="bg-[#1E3A5F] text-white">
+                  {displayedColumns.map((col) => (
+                    <th
+                      key={col.key}
+                      className="px-2.5 py-2.5 font-semibold whitespace-nowrap text-center"
+                    >
+                      {col.title}
+                    </th>
+                  ))}
+                  <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap text-center">
+                    إجراءات
                   </th>
-                ))}
-                <th className="px-2 py-2.5 font-semibold whitespace-nowrap text-center">
-                  إجراءات
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-              {visibleReports.map((rec, idx) => (
-                <motion.tr
-                  key={rec.id}
-                  id={`report-row-${rec.id}`}
-                  initial={{ opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.16, delay: Math.min(idx * 0.015, 0.2) }}
-                  data-highlighted={highlightedReportId === rec.id ? 'true' : undefined}
-                  className={`transition-colors ${
-                    highlightedReportId === rec.id
-                      ? 'bg-amber-50/90 dark:bg-amber-950/40 ring-2 ring-inset ring-amber-500 dark:ring-amber-400'
-                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/80 even:bg-slate-50/60 dark:even:bg-slate-800/40'
-                  }`}
-                >
-                  {resolvedColumns.map((col) => {
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {visibleReports.map((rec, idx) => (
+                  <motion.tr
+                    key={rec.id}
+                    id={`report-row-${rec.id}`}
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.16, delay: Math.min(idx * 0.015, 0.2) }}
+                    data-highlighted={highlightedReportId === rec.id ? 'true' : undefined}
+                    className={`transition-colors ${
+                      highlightedReportId === rec.id
+                        ? 'bg-amber-50/90 dark:bg-amber-950/40 ring-2 ring-inset ring-amber-500 dark:ring-amber-400'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/80 even:bg-slate-50/60 dark:even:bg-slate-800/40'
+                    }`}
+                  >
+                    {displayedColumns.map((col) => {
                     switch (col.key) {
                       case 'م':
                         return (
@@ -1080,6 +1198,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               ))}
             </tbody>
           </table>
+        </div>
         </div>
       )}
 

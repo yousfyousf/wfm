@@ -61,15 +61,37 @@ function isPrivateOrDisallowedIpv4(host: string): boolean {
   return false;
 }
 
+function hexPairToIpv4(pair: string): string | null {
+  const parts = pair.split(':').filter(Boolean);
+  if (parts.length !== 2) return null;
+  if (!parts.every((p) => /^[0-9a-f]{1,4}$/i.test(p))) return null;
+  const hi = parseInt(parts[0], 16);
+  const lo = parseInt(parts[1], 16);
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
 function isDisallowedIpv6(host: string): boolean {
   const normalized = host.toLowerCase().replace(/^\[|\]$/g, '');
   if (!normalized.includes(':')) return false;
-  if (normalized === '::' || normalized === '::1') return true;
-  if (normalized.startsWith('fe80:')) return true;
-  if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true;
+  if (
+    normalized === '::' ||
+    normalized === '::1' ||
+    normalized === '0:0:0:0:0:0:0:1' ||
+    normalized === '0:0:0:0:0:0:0:0'
+  ) {
+    return true;
+  }
+  // Link-local (fe80::/10), ULA (fc00::/7), multicast (ff00::/8), NAT64 (64:ff9b::/96), Teredo (2001:0::/32)
+  if (/^fe[89ab][0-9a-f]:/.test(normalized)) return true;
+  if (/^f[cd][0-9a-f]{2}:/.test(normalized) || normalized.startsWith('fc') || normalized.startsWith('fd')) return true;
+  if (normalized.startsWith('ff')) return true;
+  if (normalized.startsWith('64:ff9b:') || normalized.startsWith('2001:0:')) return true;
+
   if (normalized.startsWith('::ffff:')) {
     const mapped = normalized.slice('::ffff:'.length);
     if (isPrivateOrDisallowedIpv4(mapped)) return true;
+    const hexV4 = hexPairToIpv4(mapped);
+    if (hexV4 && isPrivateOrDisallowedIpv4(hexV4)) return true;
   }
   return false;
 }
@@ -116,6 +138,33 @@ export function isSafePublicHttpsUrl(rawUrl: string): boolean {
   return true;
 }
 
+const DISALLOWED_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function sanitizePlainObjectSafe(
+  value: unknown,
+  depth: number = 0
+): Record<string, unknown> {
+  if (depth > 8 || !value || typeof value !== 'object' || Array.isArray(value)) {
+    return {};
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (DISALLOWED_OBJECT_KEYS.has(k)) continue;
+    if (Array.isArray(v)) {
+      out[k] = v.slice(0, 500).map((item) =>
+        item && typeof item === 'object' && !Array.isArray(item)
+          ? sanitizePlainObjectSafe(item, depth + 1)
+          : item
+      );
+    } else if (v && typeof v === 'object') {
+      out[k] = sanitizePlainObjectSafe(v, depth + 1);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 function asNonEmptyString(val: unknown, fallback: string): string {
   if (typeof val === 'string') {
     const trimmed = val.trim();
@@ -136,7 +185,7 @@ function normalizeTimestamp(raw: unknown): string {
 
 function toPlainObject(value: unknown): Record<string, unknown> {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
+    return sanitizePlainObjectSafe(value);
   }
   if (value === undefined || value === null) {
     return {};
@@ -152,7 +201,7 @@ export function buildWebhookEnvelope(
   // backward-compatible { event: { ... } } payloads from queued offline items.
   const legacyEvent =
     input.event && typeof input.event === 'object' && !Array.isArray(input.event)
-      ? input.event
+      ? sanitizePlainObjectSafe(input.event)
       : null;
 
   const envApp = asNonEmptyString(serverAppName, '');
@@ -281,12 +330,47 @@ export function createWebhookSyncClient(deps?: {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const response = await fetchImpl(webhookUrl, {
-        method: 'POST',
+      let currentUrl = webhookUrl;
+      let currentMethod: 'POST' | 'GET' = 'POST';
+      let currentBody: string | undefined = JSON.stringify(envelope);
+      const initialOrigin = new URL(webhookUrl).origin;
+      let response = await fetchImpl(currentUrl, {
+        method: currentMethod,
         headers,
-        body: JSON.stringify(envelope),
+        body: currentBody,
+        redirect: 'manual',
         signal: controller.signal,
       });
+
+      for (let hop = 0; hop < 3 && response.status >= 300 && response.status < 400; hop += 1) {
+        const loc = response.headers?.get?.('location');
+        if (!loc) break;
+        let nextUrl = '';
+        try {
+          nextUrl = new URL(loc, currentUrl).toString();
+        } catch {
+          return { ok: false, configured: true, statusCode: 400, error: 'Blocked invalid redirect target.' };
+        }
+        if (!isSafePublicHttpsUrl(nextUrl)) {
+          return { ok: false, configured: true, statusCode: 400, error: 'Blocked unsafe redirect target.' };
+        }
+        if (response.status === 301 || response.status === 302 || response.status === 303) {
+          currentMethod = 'GET';
+          currentBody = undefined;
+        }
+        const hopHeaders = { ...headers };
+        if (new URL(nextUrl).origin !== initialOrigin) {
+          delete hopHeaders['Authorization'];
+        }
+        currentUrl = nextUrl;
+        response = await fetchImpl(currentUrl, {
+          method: currentMethod,
+          headers: hopHeaders,
+          ...(currentBody !== undefined ? { body: currentBody } : {}),
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+      }
 
       if (!response.ok) {
         if (response.status !== 401) {

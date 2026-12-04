@@ -86,18 +86,18 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 10 }}
             transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-            className="w-full max-w-2xl my-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+            className="w-full max-w-2xl my-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]"
           >
-            <div className="bg-gradient-to-r from-[#1E3A5F] to-[#162D4A] px-6 py-5 text-white flex items-start justify-between">
-              <div className="flex items-center gap-3.5">
-                <div className="w-11 h-11 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
-                  <UserCheck className="w-6 h-6 text-sky-200" aria-hidden="true" />
+            <div className="bg-gradient-to-r from-[#1E3A5F] to-[#162D4A] px-4 py-4 sm:px-6 sm:py-5 text-white flex items-start justify-between gap-2">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                  <UserCheck className="w-5 h-5 sm:w-6 sm:h-6 text-sky-200" aria-hidden="true" />
                 </div>
-                <div>
-                  <div className="flex items-center gap-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
                     <h2
                       id="user-registration-title"
-                      className="text-lg font-bold text-white"
+                      className="text-base sm:text-lg font-bold text-white"
                     >
                       {isFirstTime
                         ? 'مرحباً بك في نظام متابعة البلاغات'
@@ -161,7 +161,7 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                           if (errorMessage) setErrorMessage('');
                         }}
                         placeholder="مثال: م. يوسف أحمد"
-                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pr-9 pl-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
+                        className="w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pr-9 pl-3 py-2 text-base sm:text-xs text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
                         required
                       />
                     </div>
@@ -180,6 +180,7 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                         id="user-reg-phone-input"
                         data-testid="user-reg-phone-input"
                         type="tel"
+                        inputMode="tel"
                         dir="ltr"
                         value={phone}
                         onChange={(e) => {
@@ -187,7 +188,7 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                           if (errorMessage) setErrorMessage('');
                         }}
                         placeholder="05xxxxxxxx"
-                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pr-9 pl-3 py-2 text-xs font-mono-num text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none text-left"
+                        className="w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pr-9 pl-3 py-2 text-base sm:text-xs font-mono-num text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none text-left"
                         required
                       />
                     </div>
@@ -258,12 +259,12 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                 </label>
               </div>
 
-              <div className="pt-2 flex items-center justify-end gap-2.5">
+              <div className="pt-2 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
                 {!isFirstTime && (
                   <button
                     type="button"
                     onClick={onClose}
-                    className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                    className="min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
                   >
                     إغلاق
                   </button>
@@ -271,7 +272,7 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                 <button
                   type="submit"
                   data-testid="user-reg-submit-btn"
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-5 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] transition-colors shadow-xs"
+                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#1E3A5F] px-5 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] transition-colors shadow-xs"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   {isFirstTime ? 'حفظ والبدء في استخدام النظام' : 'حفظ البيانات'}

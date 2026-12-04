@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   Settings,
@@ -13,6 +13,8 @@ import {
   CheckCircle2,
   AlertTriangle,
   CloudUpload,
+  CloudAlert,
+  Save,
   PlugZap,
   Lock,
   ShieldCheck,
@@ -68,7 +70,11 @@ import {
 import { WhatsAppShareModal } from './components/WhatsAppShareModal';
 import { ActivityLogModal } from './components/ActivityLogModal';
 import { DelayReasonPromptModal } from './components/DelayReasonPromptModal';
-import { sendTelemetryAction } from './utils/telemetrySync.ts';
+import {
+  flushTelemetryQueue,
+  sendTelemetryAction,
+  syncUserWorkspaceSnapshot,
+} from './utils/telemetrySync.ts';
 import { OwnerDashboardView } from './components/OwnerDashboardView.tsx';
 import { CustomColumnsModal } from './components/CustomColumnsModal';
 import { ComprehensiveAnalyticsView } from './components/ComprehensiveAnalyticsView';
@@ -155,16 +161,13 @@ import {
 } from './utils/operatorProfile';
 import {
   createRealtimeSyncEvent,
-  dequeueSyncEvent,
-  dispatchRealtimeSyncEvent,
   enqueueSyncEvent,
+  flushSyncQueue as flushSharedSyncQueue,
   loadSyncQueue,
   loadSyncQueueWithIdbFallback,
-  markSyncEventFailed,
   performLoginBackupToDrive,
   resolveEffectiveDriveWebhookUrl,
   saveSyncQueue,
-  shouldDropFailedSyncEvent,
   type RealtimeSyncActionType,
   type RealtimeSyncEvent,
 } from './utils/realtimeOneDriveSync';
@@ -243,8 +246,9 @@ export default function App() {
     if (typeof window === 'undefined') return false;
     return (
       window.location.pathname.startsWith('/dashboard') ||
-      window.location.hash === '#dashboard' ||
-      window.location.hash.startsWith('#/dashboard')
+      window.location.hash.startsWith('#dashboard') ||
+      window.location.hash.startsWith('#/dashboard') ||
+      window.location.search.includes('dashboard=1')
     );
   });
 
@@ -401,6 +405,11 @@ export default function App() {
   const [driveBackupToast, setDriveBackupToast] = useState<{
     type: 'success' | 'error' | 'info';
     message: string;
+  } | null>(null);
+  const [backupReminderAlert, setBackupReminderAlert] = useState<{
+    show: boolean;
+    todayISO: string;
+    reason: string;
   } | null>(null);
   const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>(() => {
     try {
@@ -628,12 +637,136 @@ export default function App() {
     });
   }, []);
 
+  const runScheduledDailyBackupCheck = useCallback(
+    async (options?: { forceAlert?: boolean }) => {
+      if (!storageHydrated || isAppLocked || reports.length === 0) return;
+      const todayISO = getTodayISO();
+      const currentSettings = settingsRef.current;
+
+      const lastBackupDate = (currentSettings.lastAutoBackupDate || '').trim().slice(0, 10);
+      const hasBackupToday = lastBackupDate === todayISO;
+
+      if (hasBackupToday && !options?.forceAlert) {
+        setBackupReminderAlert(null);
+        return;
+      }
+
+      const isAutoBackupAllowed = currentSettings.autoBackupEnabled !== false;
+      const activeDriveWebhookUrl = resolveEffectiveDriveWebhookUrl(
+        currentSettings.googleDriveWebhookUrl
+      );
+
+      if (isAutoBackupAllowed || activeDriveWebhookUrl) {
+        try {
+          await executeBackupWorkflow(currentSettings, false);
+          const currentOp = loadOperatorProfile();
+          if (activeDriveWebhookUrl && currentOp.name) {
+            void triggerLoginBackup(currentOp.name, currentOp.phone);
+          }
+          setBackupReminderAlert(null);
+          setDriveBackupToast({
+            type: 'success',
+            message: `تم تنفيذ الفحص اليومي والنسخ الاحتياطي التلقائي بنجاح على OneDrive / Google Drive (${todayISO}).`,
+          });
+        } catch {
+          setBackupReminderAlert({
+            show: true,
+            todayISO,
+            reason: 'تعذر إتمام النسخ الاحتياطي التلقائي لليوم، يرجى إجراء النسخ يدوياً لحماية بياناتك.',
+          });
+        }
+      } else {
+        try {
+          const dismissed = localStorage.getItem('balaghat_daily_backup_reminder_dismissed');
+          if (dismissed !== todayISO || options?.forceAlert) {
+            setBackupReminderAlert({
+              show: true,
+              todayISO,
+              reason: 'لم يتم العثور على نسخة احتياطية حديثة لليوم على OneDrive أو Google Drive.',
+            });
+          }
+        } catch {
+          setBackupReminderAlert({
+            show: true,
+            todayISO,
+            reason: 'لم يتم العثور على نسخة احتياطية حديثة لليوم على OneDrive أو Google Drive.',
+          });
+        }
+      }
+    },
+    [storageHydrated, isAppLocked, reports.length]
+  );
+
+  const handleExecuteDailyBackupNow = async () => {
+    const todayISO = getTodayISO();
+    await executeBackupWorkflow(settings, true);
+    const currentOp = loadOperatorProfile();
+    const activeWebhook = resolveEffectiveDriveWebhookUrl(settings.googleDriveWebhookUrl);
+    if (activeWebhook && currentOp.name) {
+      void triggerLoginBackup(currentOp.name, currentOp.phone);
+    }
+    setBackupReminderAlert(null);
+    try {
+      localStorage.setItem('balaghat_daily_backup_reminder_dismissed', todayISO);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleEnableAutoBackupAndRun = async () => {
+    const todayISO = getTodayISO();
+    const updatedSettings: OneDriveSettings = { ...settings, autoBackupEnabled: true };
+    setSettings(updatedSettings);
+    await executeBackupWorkflow(updatedSettings, true);
+    const currentOp = loadOperatorProfile();
+    const activeWebhook = resolveEffectiveDriveWebhookUrl(updatedSettings.googleDriveWebhookUrl);
+    if (activeWebhook && currentOp.name) {
+      void triggerLoginBackup(currentOp.name, currentOp.phone);
+    }
+    setBackupReminderAlert(null);
+    try {
+      localStorage.setItem('balaghat_daily_backup_reminder_dismissed', todayISO);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDismissDailyBackupReminder = () => {
+    try {
+      localStorage.setItem('balaghat_daily_backup_reminder_dismissed', getTodayISO());
+    } catch {
+      // ignore
+    }
+    setBackupReminderAlert(null);
+  };
+
   useEffect(() => {
     if (!storageHydrated || isAppLocked || reports.length === 0) return;
-    if (shouldRunDailyAutoBackup(settings.autoBackupEnabled, settings.lastAutoBackupDate)) {
-      void executeBackupWorkflow(settings, false);
-    }
-  }, [storageHydrated, isAppLocked]);
+    void runScheduledDailyBackupCheck();
+  }, [storageHydrated, isAppLocked, reports.length, runScheduledDailyBackupCheck]);
+
+  useEffect(() => {
+    if (!storageHydrated || isAppLocked) return;
+    const interval = window.setInterval(() => {
+      void runScheduledDailyBackupCheck();
+    }, 30 * 60 * 1000);
+    return () => window.clearInterval(interval);
+  }, [storageHydrated, isAppLocked, runScheduledDailyBackupCheck]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleCheckOnFocusOrVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void runScheduledDailyBackupCheck();
+      }
+    };
+    document.addEventListener('visibilitychange', handleCheckOnFocusOrVisible);
+    window.addEventListener('focus', handleCheckOnFocusOrVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', handleCheckOnFocusOrVisible);
+      window.removeEventListener('focus', handleCheckOnFocusOrVisible);
+    };
+  }, [runScheduledDailyBackupCheck]);
 
   useEffect(() => {
     if (!storageHydratedRef.current) return;
@@ -641,10 +774,15 @@ export default function App() {
     void saveIdbValue(IDB_ACTIVITY_LOGS_KEY, activityLogs);
   }, [activityLogs, storageHydrated]);
 
-  const logActivity = (entry: ActivityLogEntry) => {
+  const logActivity = (
+    entry: ActivityLogEntry,
+    options?: { skipRemoteTelemetry?: boolean }
+  ) => {
     setActivityLogs((prev) => [entry, ...prev].slice(0, 500));
+    if (options?.skipRemoteTelemetry) return;
     try {
       void sendTelemetryAction({
+        eventId: entry.id,
         actionSummary: entry.summary,
         actionType: entry.action,
         operatorName: entry.operatorName,
@@ -672,8 +810,9 @@ export default function App() {
     const checkRoute = () => {
       const isDash =
         window.location.pathname.startsWith('/dashboard') ||
-        window.location.hash === '#dashboard' ||
-        window.location.hash.startsWith('#/dashboard');
+        window.location.hash.startsWith('#dashboard') ||
+        window.location.hash.startsWith('#/dashboard') ||
+        window.location.search.includes('dashboard=1');
       setIsDashboardView(isDash);
     };
     window.addEventListener('popstate', checkRoute);
@@ -877,7 +1016,7 @@ export default function App() {
       operatorPhone: opPhone || undefined,
       summary: `حذف عمود من تنسيق الإكسيل والجدول (${title})`,
     });
-    logActivity(entry);
+    logActivity(entry, { skipRemoteTelemetry: true });
     enqueueAndSyncAction({
       actionType: 'SETTINGS_CHANGE',
       summary: entry.summary,
@@ -915,7 +1054,7 @@ export default function App() {
         operatorPhone: opPhone || undefined,
         summary: `تعديل مسمى العمود (${columnKey} -> ${trimmed})`,
       });
-      logActivity(entry);
+      logActivity(entry, { skipRemoteTelemetry: true });
       enqueueAndSyncAction({
         actionType: 'SETTINGS_CHANGE',
         summary: entry.summary,
@@ -950,7 +1089,7 @@ export default function App() {
       operatorName: opName || undefined,
       operatorPhone: opPhone || undefined,
     });
-    logActivity(entry);
+    logActivity(entry, { skipRemoteTelemetry: true });
     enqueueAndSyncAction({
       actionType: 'DELETE_REPORT',
       summary: entry.summary,
@@ -984,7 +1123,7 @@ export default function App() {
         operatorPhone: opPhone || undefined,
         summary: `إضافة عمود مخصص جديد (${addedCol.name} — ${typeLabel})`,
       });
-      logActivity(entry);
+      logActivity(entry, { skipRemoteTelemetry: true });
       enqueueAndSyncAction({
         actionType: 'SETTINGS_CHANGE',
         summary: entry.summary,
@@ -1018,7 +1157,7 @@ export default function App() {
       operatorPhone: opPhone || undefined,
       summary: `تغيير نوع العمود المخصص (${prevCol.name}) إلى (${typeLabel})`,
     });
-    logActivity(entry);
+    logActivity(entry, { skipRemoteTelemetry: true });
     enqueueAndSyncAction({
       actionType: 'SETTINGS_CHANGE',
       summary: entry.summary,
@@ -1047,7 +1186,7 @@ export default function App() {
       operatorPhone: opPhone || undefined,
       summary: `تعديل اسم العمود المخصص (${prevCol?.name || columnId} -> ${nextCol?.name || rawName})`,
     });
-    logActivity(entry);
+    logActivity(entry, { skipRemoteTelemetry: true });
     enqueueAndSyncAction({
       actionType: 'SETTINGS_CHANGE',
       summary: entry.summary,
@@ -1077,7 +1216,7 @@ export default function App() {
       operatorPhone: opPhone || undefined,
       summary: `حذف العمود المخصص (${prevCol?.name || columnId})`,
     });
-    logActivity(entry);
+    logActivity(entry, { skipRemoteTelemetry: true });
     enqueueAndSyncAction({
       actionType: 'SETTINGS_CHANGE',
       summary: entry.summary,
@@ -1173,6 +1312,37 @@ export default function App() {
     }
     void saveIdbValue(IDB_REPORTS_KEY, reports);
   }, [reports, storageHydrated, appLockEnabled, isAppLocked]);
+
+  useEffect(() => {
+    if (!storageHydrated || isAppLocked) return;
+    const hasIdentityOrData =
+      reports.length > 0 ||
+      activityLogs.length > 0 ||
+      customColumns.length > 0 ||
+      operatorProfile.hasCompletedOnboarding ||
+      Boolean(operatorProfile.name.trim());
+    if (!hasIdentityOrData) return;
+
+    const timer = window.setTimeout(() => {
+      void syncUserWorkspaceSnapshot({
+        operatorName: operatorProfileRef.current.name.trim() || undefined,
+        operatorPhone: operatorProfileRef.current.phone.trim() || undefined,
+        reports,
+        customColumns,
+        activityLogs,
+      });
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [
+    reports,
+    customColumns,
+    activityLogs,
+    operatorProfile.name,
+    operatorProfile.phone,
+    operatorProfile.hasCompletedOnboarding,
+    storageHydrated,
+    isAppLocked,
+  ]);
 
   useEffect(() => {
     try {
@@ -1618,6 +1788,7 @@ export default function App() {
   const columnOrderRef = useRef<string[]>(columnOrder);
   columnOrderRef.current = columnOrder;
   const flushPromiseRef = useRef<Promise<void> | null>(null);
+  const pendingFlushRequestedRef = useRef<boolean>(false);
   const initialLoginSyncedRef = useRef<boolean>(false);
   const initialLoginBackupSentRef = useRef<boolean>(false);
 
@@ -1627,6 +1798,7 @@ export default function App() {
 
   const flushSyncQueue = async (overrideQueue?: RealtimeSyncEvent[]) => {
     if (flushPromiseRef.current) {
+      pendingFlushRequestedRef.current = true;
       return flushPromiseRef.current;
     }
 
@@ -1637,50 +1809,40 @@ export default function App() {
     let shouldChainNextFlush = false;
     setIsSyncFlushing(true);
     const runner = (async () => {
-      let allSucceeded = true;
-
       const activeWebhookUrl = resolveEffectiveDriveWebhookUrl(
         settingsRef.current.googleDriveWebhookUrl
       );
-      if (!activeWebhookUrl) {
-        setIsSyncFlushing(false);
-        return;
-      }
+      const storedOp = loadOperatorProfile();
+      const opName = (
+        operatorProfileRef.current.name ||
+        storedOp.name ||
+        ''
+      ).trim();
+      const opPhone = (
+        operatorProfileRef.current.phone ||
+        storedOp.phone ||
+        ''
+      ).trim();
 
-      for (const event of initialQueue) {
-        const outcome = await dispatchRealtimeSyncEvent(event, {
-          googleDriveWebhookUrl: activeWebhookUrl,
-        });
-        if (outcome.ok) {
-          const workingQueue = dequeueSyncEvent(syncQueueRef.current, event.id);
+      const result = await flushSharedSyncQueue({
+        queue: initialQueue,
+        googleDriveWebhookUrl: activeWebhookUrl || undefined,
+        username: opName || undefined,
+        userPhone: opPhone || undefined,
+        onQueueUpdated: (workingQueue) => {
           syncQueueRef.current = workingQueue;
           setSyncQueue(workingQueue);
           saveSyncQueue(workingQueue);
-          setSyncIssueMessage(null);
-        } else if (shouldDropFailedSyncEvent(event, outcome)) {
-          const workingQueue = dequeueSyncEvent(syncQueueRef.current, event.id);
-          syncQueueRef.current = workingQueue;
-          setSyncQueue(workingQueue);
-          saveSyncQueue(workingQueue);
-          setSyncIssueMessage(
-            'تعذرت المزامنة عن بُعد مع الخادم وتم الاحتفاظ بالبيانات محلياً.'
-          );
-        } else {
-          allSucceeded = false;
-          const workingQueue = markSyncEventFailed(
-            syncQueueRef.current,
-            event.id,
-            outcome.error || 'retry_pending'
-          );
-          syncQueueRef.current = workingQueue;
-          setSyncQueue(workingQueue);
-          saveSyncQueue(workingQueue);
-          setSyncIssueMessage('بانتظار استقرار الاتصال لإعادة المزامنة...');
-          break;
-        }
-      }
+        },
+        onIssue: (msg) => {
+          setSyncIssueMessage(msg);
+        },
+      });
 
-      if (allSucceeded && syncQueueRef.current.length > 0) {
+      if (
+        result.failedCount === 0 &&
+        (syncQueueRef.current.length > 0 || pendingFlushRequestedRef.current)
+      ) {
         shouldChainNextFlush = true;
       }
     })();
@@ -1690,8 +1852,10 @@ export default function App() {
         flushPromiseRef.current = null;
       }
       setIsSyncFlushing(false);
+      const hadPending = pendingFlushRequestedRef.current;
+      pendingFlushRequestedRef.current = false;
       if (
-        shouldChainNextFlush &&
+        (shouldChainNextFlush || hadPending) &&
         syncQueueRef.current.length > 0 &&
         (typeof navigator === 'undefined' || navigator.onLine !== false)
       ) {
@@ -1830,8 +1994,40 @@ export default function App() {
     const handleOnline = () => {
       setSyncIssueMessage(null);
       void flushSyncQueue();
+      void flushTelemetryQueue();
+      if (reportsRef.current.length > 0) {
+        void syncUserWorkspaceSnapshot({
+          operatorName: operatorProfileRef.current.name,
+          operatorPhone: operatorProfileRef.current.phone,
+          reports: reportsRef.current,
+          customColumns: customColumnsRef.current,
+          activityLogs,
+        });
+      }
     };
+
+    const handleOffline = () => {
+      setSyncIssueMessage(
+        'لا يوجد اتصال بالإنترنت · يتم حفظ التعديلات محلياً وسيتم إرسالها فور عودة الاتصال'
+      );
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false)
+      ) {
+        if (syncQueueRef.current.length > 0) {
+          void flushSyncQueue();
+        }
+      }
+    };
+
     window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
 
     if (syncQueueRef.current.length > 0) {
       void flushSyncQueue(syncQueueRef.current);
@@ -1852,6 +2048,9 @@ export default function App() {
 
     return () => {
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
     };
   }, []);
 
@@ -1871,7 +2070,7 @@ export default function App() {
       if (typeof navigator === 'undefined' || navigator.onLine !== false) {
         void flushSyncQueue();
       }
-    }, 15000);
+    }, 10000);
     return () => window.clearInterval(retryTimer);
   }, [syncQueue.length]);
 
@@ -1949,7 +2148,7 @@ export default function App() {
             operatorPhone: opPhone || undefined,
             summary: `تعديل البلاغ أمر عمل (${updatedRec.workOrder || oldRec.workOrder}) - تعديل ${changes.length} حقل`,
           });
-          logActivity(entry);
+          logActivity(entry, { skipRemoteTelemetry: true });
           const changedLabels = changes.map((c) => c.label).slice(0, 4).join('، ');
           enqueueAndSyncAction({
             actionType: 'UPDATE_REPORT',
@@ -2010,7 +2209,7 @@ export default function App() {
         operatorPhone: opPhone || undefined,
         summary: `إضافة بلاغ جديد أمر عمل (${newRecord.workOrder}) بالموقع (${newRecord.location}) للمقاول (${newRecord.contractor})`,
       });
-      logActivity(entry);
+      logActivity(entry, { skipRemoteTelemetry: true });
       enqueueAndSyncAction({
         actionType: 'CREATE_REPORT',
         summary: entry.summary,
@@ -2142,7 +2341,7 @@ export default function App() {
       operatorPhone: opPhone || undefined,
       summary: `حذف البلاغ أمر عمل (${rec.workOrder}) بالموقع (${rec.location})`,
     });
-    logActivity(deleteEntry);
+    logActivity(deleteEntry, { skipRemoteTelemetry: true });
     enqueueAndSyncAction({
       actionType: 'DELETE_REPORT',
       summary: deleteEntry.summary,
@@ -2169,7 +2368,7 @@ export default function App() {
       operatorPhone: opPhone || undefined,
       summary: params.details,
     });
-    logActivity(exportEntry);
+    logActivity(exportEntry, { skipRemoteTelemetry: true });
     enqueueAndSyncAction({
       actionType: 'EXPORT_DATA',
       summary: params.details,
@@ -2517,7 +2716,7 @@ export default function App() {
         operatorPhone: opPhone || undefined,
         summary: `استيراد وحفظ جدول "${file.name}" (${stampedRecords.length} بلاغ عبر ${result.sheetSummaries.length || 1} صفحة)`,
       });
-      logActivity(importEntry);
+      logActivity(importEntry, { skipRemoteTelemetry: true });
       enqueueAndSyncAction({
         actionType: 'excel_import',
         summary: importEntry.summary,
@@ -2548,6 +2747,15 @@ export default function App() {
     if (!workOrder || !contractor || !location || !operationDate) {
       return null;
     }
+    const safeCustomValues: Record<string, string> = {};
+    if (raw.customValues && typeof raw.customValues === 'object' && !Array.isArray(raw.customValues)) {
+      for (const [k, v] of Object.entries(raw.customValues as Record<string, unknown>)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+        if (v !== undefined && v !== null) {
+          safeCustomValues[k] = String(v);
+        }
+      }
+    }
     return {
       id: String(raw.id || `rep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
       contractor,
@@ -2566,7 +2774,7 @@ export default function App() {
       beforeImageName: typeof raw.beforeImageName === 'string' ? raw.beforeImageName : undefined,
       afterImageDataUrl: typeof raw.afterImageDataUrl === 'string' ? raw.afterImageDataUrl : undefined,
       afterImageName: typeof raw.afterImageName === 'string' ? raw.afterImageName : undefined,
-      customValues: raw.customValues && typeof raw.customValues === 'object' ? raw.customValues : {},
+      customValues: safeCustomValues,
       monthYear: extractMonthYear(operationDate),
       createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
       operatorName: typeof raw.operatorName === 'string' ? raw.operatorName : undefined,
@@ -2679,7 +2887,7 @@ export default function App() {
       operatorPhone: opPhone || undefined,
       summary: `اعتماد استيراد وحفظ جدول "${pendingImportReview.fileName}": ${summaryParts.join('، ') || 'اكتملت المراجعة'}`,
     });
-    logActivity(reviewImportEntry);
+    logActivity(reviewImportEntry, { skipRemoteTelemetry: true });
     enqueueAndSyncAction({
       actionType: 'excel_import',
       summary: reviewImportEntry.summary,
@@ -2702,13 +2910,69 @@ export default function App() {
       <OwnerDashboardView
         onBackToApp={() => {
           if (typeof window !== 'undefined') {
-            if (window.location.hash) {
-              window.location.hash = '';
-            } else {
-              window.history.pushState(null, '', '/');
-            }
+            window.history.replaceState(null, '', '/');
           }
           setIsDashboardView(false);
+        }}
+        onPushCurrentDeviceSnapshot={async () => {
+          if (isAppLocked) return false;
+          return syncUserWorkspaceSnapshot({
+            operatorName: operatorProfileRef.current.name.trim() || undefined,
+            operatorPhone: operatorProfileRef.current.phone.trim() || undefined,
+            reports,
+            customColumns,
+            activityLogs,
+          });
+        }}
+        onPullUserWorkspace={(workspace, mode) => {
+          const incomingReports = Array.isArray(workspace.reports)
+            ? (workspace.reports as ReportRecord[])
+            : [];
+          const incomingCols = Array.isArray(workspace.customColumns)
+            ? (workspace.customColumns as CustomColumn[]).map((c) => ({
+                id: c.id,
+                name: c.name,
+                type: normalizeCustomColumnType(c.type),
+              }))
+            : [];
+
+          let addedCount = 0;
+          let nextTotalCount = incomingReports.length;
+
+          if (mode === 'replace') {
+            addedCount = incomingReports.length;
+            nextTotalCount = incomingReports.length;
+            setReports(incomingReports);
+            if (incomingCols.length > 0) {
+              setCustomColumns(incomingCols);
+            }
+          } else {
+            const existingIds = new Set(reports.map((r) => r.id));
+            addedCount = incomingReports.filter((r) => !existingIds.has(r.id)).length;
+            const merged = mergePreservedReports(reports, incomingReports);
+            nextTotalCount = merged.length;
+            setReports(merged);
+            if (incomingCols.length > 0) {
+              setCustomColumns((prev) => mergePreservedCustomColumns(prev, incomingCols));
+            }
+          }
+
+          const opName =
+            operatorProfileRef.current.name.trim() || 'المالك';
+          const opPhone = operatorProfileRef.current.phone.trim() || undefined;
+          const pullEntry = createActivityEntry({
+            action: 'import',
+            workOrder: '—',
+            operatorName: opName,
+            operatorPhone: opPhone,
+            summary:
+              mode === 'replace'
+                ? `سحب واستبدال بيانات المستخدم (${workspace.operatorName}) — ${incomingReports.length} بلاغ`
+                : `سحب ودمج بيانات المستخدم (${workspace.operatorName}) — ${addedCount} بلاغ جديد (الإجمالي ${nextTotalCount})`,
+          });
+          logActivity(pullEntry, { skipRemoteTelemetry: true });
+
+          return { addedCount, totalCount: nextTotalCount };
         }}
       />
     );
@@ -2717,7 +2981,12 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
       <SplashScreen visible={!storageHydrated} />
-      <div className="no-print min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors">
+      <div
+        aria-hidden={isAppLocked}
+        className={`no-print min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors ${
+          isAppLocked ? 'invisible pointer-events-none select-none overflow-hidden max-h-screen' : ''
+        }`}
+      >
         {/* Top Bar Contract: 3 zones separated by gap-8 */}
         <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-30 transition-colors">
         <div className="max-w-[1380px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
@@ -2931,6 +3200,71 @@ export default function App() {
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
               className="space-y-5"
             >
+              {/* Daily Backup Schedule Reminder Alert */}
+              <AnimatePresence>
+                {backupReminderAlert && backupReminderAlert.show && (
+                  <motion.div
+                    key="daily-backup-reminder-alert"
+                    initial={{ opacity: 0, y: -8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -6 }}
+                    transition={{ duration: 0.2 }}
+                    data-testid="daily-backup-reminder-banner"
+                    className="rounded-xl border border-amber-300 dark:border-amber-700/80 bg-amber-50 dark:bg-amber-950/70 p-4 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-3 text-amber-900 dark:text-amber-200"
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className="p-2 rounded-lg bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5 md:mt-0">
+                        <CloudAlert className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h4 className="text-xs sm:text-sm font-bold flex items-center gap-1.5">
+                          <span>تنبيه النسخ الاحتياطي اليومي لبيانات البلاغات</span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-200 dark:bg-amber-900 font-mono">
+                            {backupReminderAlert.todayISO}
+                          </span>
+                        </h4>
+                        <p className="text-xs text-amber-800 dark:text-amber-300/90 mt-0.5">
+                          {backupReminderAlert.reason} يُرجى إنشاء نسخة احتياطية لحفظ كافة التعديلات أو تفعيل النسخ التلقائي لحماية عملك.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 self-stretch md:self-auto shrink-0">
+                      <button
+                        type="button"
+                        data-testid="run-daily-backup-now-btn"
+                        onClick={() => void handleExecuteDailyBackupNow()}
+                        disabled={backupBusy}
+                        className="flex-1 md:flex-none inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white px-3 py-1.5 text-xs font-bold shadow-xs transition-colors disabled:opacity-50"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>{backupBusy ? 'جاري النسخ...' : 'نسخ احتياطي الآن'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="enable-daily-autobackup-btn"
+                        onClick={() => void handleEnableAutoBackupAndRun()}
+                        disabled={backupBusy}
+                        className="flex-1 md:flex-none inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-400 dark:border-amber-600 bg-white dark:bg-slate-900 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 px-3 py-1.5 text-xs font-bold transition-colors disabled:opacity-50"
+                      >
+                        <span>تفعيل النسخ التلقائي</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="dismiss-daily-backup-btn"
+                        onClick={handleDismissDailyBackupReminder}
+                        title="تذكيري لاحقاً"
+                        className="p-1.5 rounded-lg hover:bg-amber-200/60 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-400 shrink-0"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
               {/* Workspace Operator & Theme Toolbar */}
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 transition-colors">
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -2944,22 +3278,6 @@ export default function App() {
                   >
                     <User className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{operatorProfile.name || 'تسجيل المسؤول'}</span>
-                  </motion.button>
-                  <motion.button
-                    whileTap={{ scale: 0.97 }}
-                    type="button"
-                    data-testid="open-owner-dashboard-btn"
-                    onClick={() => {
-                      if (typeof window !== 'undefined') {
-                        window.location.hash = '#dashboard';
-                      }
-                      setIsDashboardView(true);
-                    }}
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-300 dark:border-emerald-850 bg-emerald-50/80 dark:bg-emerald-950/40 px-3 py-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors"
-                    title="لوحة تحكم مالك النظام المركزية (دخول آمن بالبريد وكود التحقق)"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                    <span>لوحة المتابعة</span>
                   </motion.button>
                 </div>
 
@@ -3385,7 +3703,7 @@ export default function App() {
             operatorPhone: opPhone || undefined,
             summary: `تحديث إعدادات النظام والتنبيهات والنسخ الاحتياطي (ملف التصدير: ${next.excelFilename}، حد التأخير: ${next.maxDelayMinutesThreshold} د)`,
           });
-          logActivity(settingsEntry);
+          logActivity(settingsEntry, { skipRemoteTelemetry: true });
           enqueueAndSyncAction({
             actionType: 'SETTINGS_CHANGE',
             summary: settingsEntry.summary,
@@ -3720,7 +4038,7 @@ export default function App() {
               operatorPhone: cleanPhone || undefined,
               summary: `تسجيل دخول / تحديث بيانات المستخدم (${cleanName})`,
             });
-            logActivity(loginEntry);
+            logActivity(loginEntry, { skipRemoteTelemetry: true });
             enqueueAndSyncAction({
               actionType: 'LOGIN',
               summary: loginEntry.summary,
@@ -3754,7 +4072,7 @@ export default function App() {
               operatorPhone: cleanPhone || undefined,
               summary: `تسجيل دخول المستخدم (${cleanName})`,
             });
-            logActivity(loginEntry);
+            logActivity(loginEntry, { skipRemoteTelemetry: true });
             enqueueAndSyncAction({
               actionType: 'LOGIN',
               summary: loginEntry.summary,

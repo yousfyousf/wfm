@@ -165,6 +165,48 @@ export function resolveAllColumns(
   return result;
 }
 
+export const ESSENTIAL_MOBILE_COLUMN_KEYS = new Set<string>([
+  'م',
+  'المقاول',
+  'نوع البلاغ',
+  'الموقع',
+  'أمر العمل \\ العملية',
+  'التسجيل&للاسناد',
+]);
+
+export function filterColumnsForCompactView(
+  columns: ColumnMeta[],
+  compactModeEnabled: boolean,
+  customCollapsedKeys: string[] = []
+): {
+  visibleColumns: ColumnMeta[];
+  secondaryColumns: ColumnMeta[];
+  collapsedCount: number;
+} {
+  const secondaryColumns = columns.filter(
+    (col) => !ESSENTIAL_MOBILE_COLUMN_KEYS.has(col.key)
+  );
+  const manualCollapsedSet = new Set(customCollapsedKeys.filter(Boolean));
+
+  const visibleColumns = columns.filter((col) => {
+    if (ESSENTIAL_MOBILE_COLUMN_KEYS.has(col.key)) {
+      return !manualCollapsedSet.has(col.key);
+    }
+    if (compactModeEnabled) return false;
+    return !manualCollapsedSet.has(col.key);
+  });
+
+  // Never allow collapsing all columns accidentally
+  const finalVisible = visibleColumns.length > 0 ? visibleColumns : columns.slice(0, 4);
+  const collapsedCount = Math.max(0, columns.length - finalVisible.length);
+
+  return {
+    visibleColumns: finalVisible,
+    secondaryColumns,
+    collapsedCount,
+  };
+}
+
 export interface ReportRecord {
   id: string;
   contractor: string;
@@ -953,6 +995,177 @@ export function buildContractorPerformanceComparison(
     .sort((a, b) => {
       if (b.totalReports !== a.totalReports) return b.totalReports - a.totalReports;
       return b.onTimeRate - a.onTimeRate;
+    });
+}
+
+export interface ContractorAssignmentTimingItem {
+  contractor: string;
+  totalReports: number;
+  onTimeCount: number;
+  delayedCount: number;
+  onTimeRate: number;
+  avgDelayMinutes: number;
+  minDelayMinutes: number;
+  maxDelayMinutes: number;
+  isOverThreshold: boolean;
+}
+
+export interface ContractorAssignmentIntelligenceItem extends ContractorAssignmentTimingItem {
+  successRate: number;
+  intelligenceRating: 'excellent' | 'very_good' | 'moderate' | 'critical';
+  ratingLabel: string;
+  smartInsight: string;
+}
+
+export interface AssignmentIntelligenceSummary {
+  overallSuccessRate: number;
+  totalCompletedReports: number;
+  totalOnTime: number;
+  totalDelayed: number;
+  bestContractor?: ContractorAssignmentIntelligenceItem;
+  needsAttentionContractor?: ContractorAssignmentIntelligenceItem;
+  contractors: ContractorAssignmentIntelligenceItem[];
+}
+
+export function buildAssignmentIntelligenceSummary(
+  timingItems: ContractorAssignmentTimingItem[]
+): AssignmentIntelligenceSummary {
+  if (timingItems.length === 0) {
+    return {
+      overallSuccessRate: 0,
+      totalCompletedReports: 0,
+      totalOnTime: 0,
+      totalDelayed: 0,
+      contractors: [],
+    };
+  }
+
+  let totalReports = 0;
+  let totalOnTime = 0;
+  let totalDelayed = 0;
+
+  const contractors: ContractorAssignmentIntelligenceItem[] = timingItems.map((item) => {
+    totalReports += item.totalReports;
+    totalOnTime += item.onTimeCount;
+    totalDelayed += item.delayedCount;
+
+    const successRate = item.totalReports > 0 ? item.onTimeRate : 0;
+    let intelligenceRating: 'excellent' | 'very_good' | 'moderate' | 'critical' = 'excellent';
+    let ratingLabel = 'ممتاز (كفاءة عالية)';
+    let smartInsight = 'أداء قياسي وإسناد منضبط في الوقت المحدد.';
+
+    if (successRate >= 90) {
+      intelligenceRating = 'excellent';
+      ratingLabel = 'ممتاز (كفاءة عالية)';
+      smartInsight = 'التزام ممتاز، إسناد قياسي في الوقت المحدد بدون تأخير.';
+    } else if (successRate >= 75) {
+      intelligenceRating = 'very_good';
+      ratingLabel = 'جيد جداً (ضمن المعدل)';
+      smartInsight = 'أداء مستقر ومقبول مع حالات تأخير طفيفة.';
+    } else if (successRate >= 50) {
+      intelligenceRating = 'moderate';
+      ratingLabel = 'متوسط (بحاجة لمتابعة)';
+      smartInsight = 'نسبة التأخير مرتفعة وتقترب من النصف، يتطلب تحسين سرعة الاستجابة.';
+    } else {
+      intelligenceRating = 'critical';
+      ratingLabel = 'حرج (تأخير متكرر)';
+      smartInsight = 'تأخير متكرر في أغلب البلاغات، يحتاج مراجعة فورية لطاقم المقاول.';
+    }
+
+    return {
+      ...item,
+      successRate,
+      intelligenceRating,
+      ratingLabel,
+      smartInsight,
+    };
+  });
+
+  const overallSuccessRate =
+    totalReports > 0 ? Math.round((totalOnTime / totalReports) * 100) : 0;
+
+  const sortedByBest = [...contractors].sort((a, b) => {
+    if (b.successRate !== a.successRate) return b.successRate - a.successRate;
+    return b.totalReports - a.totalReports;
+  });
+
+  const sortedByWorst = [...contractors].sort((a, b) => {
+    if (a.successRate !== b.successRate) return a.successRate - b.successRate;
+    return b.delayedCount - a.delayedCount;
+  });
+
+  return {
+    overallSuccessRate,
+    totalCompletedReports: totalReports,
+    totalOnTime,
+    totalDelayed,
+    bestContractor: sortedByBest[0],
+    needsAttentionContractor: sortedByWorst[0]?.successRate < 80 ? sortedByWorst[0] : undefined,
+    contractors,
+  };
+}
+
+export function buildContractorAvgAssignmentByMonth(
+  reports: ReportRecord[],
+  selectedMonth: string,
+  maxDelayThreshold: number = 15
+): ContractorAssignmentTimingItem[] {
+  const threshold = maxDelayThreshold > 0 ? maxDelayThreshold : 15;
+  const targetMonth = (selectedMonth || '').trim();
+  const scoped =
+    targetMonth && targetMonth !== 'ALL'
+      ? reports.filter((r) => r.monthYear === targetMonth)
+      : reports;
+
+  if (scoped.length === 0) return [];
+
+  const buckets = new Map<string, ReportRecord[]>();
+  for (const r of scoped) {
+    const key = (r.contractor || '').trim() || 'غير محدد';
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key)!.push(r);
+  }
+
+  return Array.from(buckets.entries())
+    .map(([contractor, items]) => {
+      const totalReports = items.length;
+      let onTimeCount = 0;
+      let delayedCount = 0;
+      let delaySum = 0;
+      let minDelayMinutes = Infinity;
+      let maxDelayMinutes = -Infinity;
+
+      for (const item of items) {
+        const delay = Math.max(0, Number(item.assignmentDelayMinutes) || 0);
+        delaySum += delay;
+        if (delay < minDelayMinutes) minDelayMinutes = delay;
+        if (delay > maxDelayMinutes) maxDelayMinutes = delay;
+        if (delay > threshold) {
+          delayedCount += 1;
+        } else {
+          onTimeCount += 1;
+        }
+      }
+
+      const avgDelayMinutes = Math.round((delaySum / totalReports) * 10) / 10;
+
+      return {
+        contractor,
+        totalReports,
+        onTimeCount,
+        delayedCount,
+        onTimeRate: Math.round((onTimeCount / totalReports) * 100),
+        avgDelayMinutes,
+        minDelayMinutes: Number.isFinite(minDelayMinutes) ? minDelayMinutes : 0,
+        maxDelayMinutes: Number.isFinite(maxDelayMinutes) ? maxDelayMinutes : 0,
+        isOverThreshold: avgDelayMinutes > threshold,
+      };
+    })
+    .sort((a, b) => {
+      if (b.avgDelayMinutes !== a.avgDelayMinutes) {
+        return b.avgDelayMinutes - a.avgDelayMinutes;
+      }
+      return b.totalReports - a.totalReports;
     });
 }
 

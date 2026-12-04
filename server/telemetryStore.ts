@@ -1,0 +1,927 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { sanitizePhoneField, sanitizeTextField } from './securityUtils.js';
+
+export interface TelemetryFieldChange {
+  field: string;
+  label: string;
+  oldValue: string;
+  newValue: string;
+}
+
+export interface TelemetryReportSnapshot {
+  id?: string;
+  contractor?: string;
+  reportType?: string;
+  location?: string;
+  workOrder?: string;
+  operationDate?: string;
+  operationStartTime?: string;
+  whatsappReceivedTime?: string;
+  assignmentDate?: string;
+  assignmentTime?: string;
+  assignmentDelayMinutes?: number;
+  reportIssue?: string;
+  assignmentIssue?: string;
+  monthYear?: string;
+}
+
+export interface StoredTelemetryEvent {
+  id: string;
+  eventId?: string;
+  sqlRowId?: number;
+  deviceId: string;
+  operatorName: string;
+  operatorPhone: string;
+  actionSummary: string;
+  actionType: string;
+  version: string;
+  timestamp: string;
+  ip?: string;
+  workOrder?: string;
+  reportId?: string;
+  changes?: TelemetryFieldChange[];
+  report?: TelemetryReportSnapshot;
+  metadata?: Record<string, string | number | boolean>;
+  ownerNotes?: string;
+  editedAt?: string;
+}
+
+export type PublicTelemetryEvent = Omit<StoredTelemetryEvent, 'ip'>;
+
+export interface TelemetryPatchInput {
+  operatorName?: unknown;
+  operatorPhone?: unknown;
+  actionSummary?: unknown;
+  actionType?: unknown;
+  workOrder?: unknown;
+  ownerNotes?: unknown;
+  report?: {
+    contractor?: unknown;
+    reportType?: unknown;
+    location?: unknown;
+    workOrder?: unknown;
+    operationDate?: unknown;
+    operationStartTime?: unknown;
+    whatsappReceivedTime?: unknown;
+    assignmentDate?: unknown;
+    assignmentTime?: unknown;
+    assignmentDelayMinutes?: unknown;
+    reportIssue?: unknown;
+    assignmentIssue?: unknown;
+    monthYear?: unknown;
+  } | null;
+}
+
+const DISALLOWED_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_STORED_EVENTS = 300;
+const MAX_DELETED_TOMBSTONES = 500;
+
+export function sanitizeChangesList(raw: unknown): TelemetryFieldChange[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const cleaned: TelemetryFieldChange[] = [];
+  for (const item of raw.slice(0, 30)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const field = sanitizeTextField(rec.field, 64);
+    const label = sanitizeTextField(rec.label || rec.field, 100);
+    const oldValue = sanitizeTextField(rec.oldValue ?? '—', 240);
+    const newValue = sanitizeTextField(rec.newValue ?? '—', 240);
+    if (field || label) {
+      cleaned.push({
+        field: field || label,
+        label: label || field,
+        oldValue: oldValue || '—',
+        newValue: newValue || '—',
+      });
+    }
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+export function sanitizeReportSnapshot(raw: unknown): TelemetryReportSnapshot | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const snap: TelemetryReportSnapshot = {};
+
+  const assignStr = (key: keyof Omit<TelemetryReportSnapshot, 'assignmentDelayMinutes'>, maxLen: number) => {
+    const val = sanitizeTextField(r[key], maxLen);
+    if (val) snap[key] = val;
+  };
+
+  assignStr('id', 80);
+  assignStr('contractor', 120);
+  assignStr('reportType', 120);
+  assignStr('location', 180);
+  assignStr('workOrder', 100);
+  assignStr('operationDate', 32);
+  assignStr('operationStartTime', 20);
+  assignStr('whatsappReceivedTime', 20);
+  assignStr('assignmentDate', 32);
+  assignStr('assignmentTime', 20);
+  assignStr('reportIssue', 260);
+  assignStr('assignmentIssue', 260);
+  assignStr('monthYear', 24);
+
+  if (typeof r.assignmentDelayMinutes === 'number' && Number.isFinite(r.assignmentDelayMinutes)) {
+    snap.assignmentDelayMinutes = Math.max(0, Math.min(100_000, Math.round(r.assignmentDelayMinutes)));
+  }
+
+  return Object.keys(snap).length > 0 ? snap : undefined;
+}
+
+export function sanitizeTelemetryMetadata(
+  raw: unknown
+): Record<string, string | number | boolean> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, string | number | boolean> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 20) break;
+    if (DISALLOWED_OBJECT_KEYS.has(k)) continue;
+    if (/(token|secret|password|apikey|webhook|authorization)/i.test(k)) continue;
+    const safeKey = sanitizeTextField(k, 64);
+    if (!safeKey) continue;
+    if (typeof v === 'string') {
+      if (v.startsWith('data:image/')) continue;
+      const safeVal = sanitizeTextField(v, 240);
+      if (safeVal) {
+        out[safeKey] = safeVal;
+        count += 1;
+      }
+    } else if (typeof v === 'number' && Number.isFinite(v)) {
+      out[safeKey] = v;
+      count += 1;
+    } else if (typeof v === 'boolean') {
+      out[safeKey] = v;
+      count += 1;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
+export function toPublicTelemetryEvent(ev: StoredTelemetryEvent): PublicTelemetryEvent {
+  const { ip: _omitIp, ...safeEv } = ev;
+  return safeEv;
+}
+
+export interface SqlTelemetryRow {
+  id: number;
+  deviceId: string;
+  operatorName: string;
+  operatorPhone?: string | null;
+  actionSummary: string;
+  actionType: string;
+  version?: string | null;
+  timestamp?: Date | string | null;
+}
+
+export function createTelemetryStore(options?: { persistFilePath?: string }) {
+  const persistFilePath = options?.persistFilePath;
+  let events: StoredTelemetryEvent[] = [];
+  let deletedIds: string[] = [];
+
+  const loadFromDisk = () => {
+    if (!persistFilePath) return;
+    try {
+      if (!fs.existsSync(persistFilePath)) return;
+      const raw = fs.readFileSync(persistFilePath, 'utf-8');
+      if (!raw) return;
+      const parsed = JSON.parse(raw, (key, value) =>
+        DISALLOWED_OBJECT_KEYS.has(key) ? undefined : value
+      ) as { events?: unknown; deletedIds?: unknown };
+
+      if (Array.isArray(parsed.events)) {
+        events = parsed.events
+          .filter((item): item is StoredTelemetryEvent => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+          .slice(0, MAX_STORED_EVENTS)
+          .map((item) => ({
+            id: sanitizeTextField(item.id, 90) || `evt_${crypto.randomBytes(6).toString('hex')}`,
+            ...(item.eventId ? { eventId: sanitizeTextField(item.eventId, 90) } : {}),
+            ...(typeof item.sqlRowId === 'number' && Number.isFinite(item.sqlRowId)
+              ? { sqlRowId: item.sqlRowId }
+              : {}),
+            deviceId: sanitizeTextField(item.deviceId, 64) || 'unknown_device',
+            operatorName: sanitizeTextField(item.operatorName, 100) || 'مستخدم_عام',
+            operatorPhone: sanitizePhoneField(item.operatorPhone, 30),
+            actionSummary: sanitizeTextField(item.actionSummary, 400) || 'نشاط ميداني',
+            actionType: sanitizeTextField(item.actionType, 50) || 'general',
+            version: sanitizeTextField(item.version, 24) || '1.0.0',
+            timestamp:
+              typeof item.timestamp === 'string' && !Number.isNaN(new Date(item.timestamp).getTime())
+                ? new Date(item.timestamp).toISOString()
+                : new Date().toISOString(),
+            ...(item.workOrder ? { workOrder: sanitizeTextField(item.workOrder, 100) } : {}),
+            ...(item.reportId ? { reportId: sanitizeTextField(item.reportId, 80) } : {}),
+            ...(item.changes ? { changes: sanitizeChangesList(item.changes) } : {}),
+            ...(item.report ? { report: sanitizeReportSnapshot(item.report) } : {}),
+            ...(item.metadata ? { metadata: sanitizeTelemetryMetadata(item.metadata) } : {}),
+            ...(item.ownerNotes ? { ownerNotes: sanitizeTextField(item.ownerNotes, 500) } : {}),
+            ...(item.editedAt ? { editedAt: sanitizeTextField(item.editedAt, 40) } : {}),
+          }));
+      }
+      if (Array.isArray(parsed.deletedIds)) {
+        deletedIds = parsed.deletedIds
+          .map((id) => sanitizeTextField(id, 90))
+          .filter(Boolean)
+          .slice(-MAX_DELETED_TOMBSTONES);
+      }
+    } catch {
+      // ignore disk read errors
+    }
+  };
+
+  const saveToDisk = () => {
+    if (!persistFilePath) return;
+    try {
+      fs.mkdirSync(path.dirname(persistFilePath), { recursive: true });
+      const payload = JSON.stringify(
+        {
+          events: events.slice(0, MAX_STORED_EVENTS).map(toPublicTelemetryEvent),
+          deletedIds: deletedIds.slice(-MAX_DELETED_TOMBSTONES),
+        },
+        null,
+        2
+      );
+      fs.writeFileSync(persistFilePath, payload, 'utf-8');
+    } catch {
+      // ignore disk persistence failures
+    }
+  };
+
+  loadFromDisk();
+
+  const recordEvent = (params: {
+    eventId?: string;
+    deviceId: string;
+    operatorName: string;
+    operatorPhone: string;
+    actionSummary: string;
+    actionType: string;
+    version: string;
+    timestamp?: string;
+    ip?: string;
+    workOrder?: string;
+    reportId?: string;
+    changes?: unknown;
+    report?: unknown;
+    metadata?: unknown;
+  }): StoredTelemetryEvent => {
+    const nowIso =
+      params.timestamp && !Number.isNaN(new Date(params.timestamp).getTime())
+        ? new Date(params.timestamp).toISOString()
+        : new Date().toISOString();
+    const cleanEventId = params.eventId ? sanitizeTextField(params.eventId, 90) : undefined;
+    const cleanWorkOrder = params.workOrder ? sanitizeTextField(params.workOrder, 100) : undefined;
+    const cleanReportId = params.reportId ? sanitizeTextField(params.reportId, 80) : undefined;
+    const cleanChanges = sanitizeChangesList(params.changes);
+    const cleanReport = sanitizeReportSnapshot(params.report);
+    const cleanMetadata = sanitizeTelemetryMetadata(params.metadata);
+
+    const existing = events.find((item) => {
+      if (cleanEventId && (item.eventId === cleanEventId || item.id === cleanEventId)) {
+        return true;
+      }
+      return (
+        item.deviceId === params.deviceId &&
+        item.operatorName === params.operatorName &&
+        item.actionSummary === params.actionSummary &&
+        Math.abs(new Date(item.timestamp).getTime() - new Date(nowIso).getTime()) < 2500
+      );
+    });
+
+    if (existing) {
+      let upgraded = false;
+      if (cleanWorkOrder && !existing.workOrder) {
+        existing.workOrder = cleanWorkOrder;
+        upgraded = true;
+      }
+      if (cleanReportId && !existing.reportId) {
+        existing.reportId = cleanReportId;
+        upgraded = true;
+      }
+      if (cleanChanges && (!existing.changes || existing.changes.length === 0)) {
+        existing.changes = cleanChanges;
+        upgraded = true;
+      }
+      if (cleanReport && !existing.report) {
+        existing.report = cleanReport;
+        upgraded = true;
+      }
+      if (cleanMetadata && !existing.metadata) {
+        existing.metadata = cleanMetadata;
+        upgraded = true;
+      }
+      if (upgraded) saveToDisk();
+      return existing;
+    }
+
+    const id = cleanEventId || `evt_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const entry: StoredTelemetryEvent = {
+      id,
+      ...(cleanEventId ? { eventId: cleanEventId } : {}),
+      deviceId: sanitizeTextField(params.deviceId, 64) || 'unknown_device',
+      operatorName: sanitizeTextField(params.operatorName, 100) || 'مستخدم_عام',
+      operatorPhone: sanitizePhoneField(params.operatorPhone, 30),
+      actionSummary: sanitizeTextField(params.actionSummary, 400) || 'نشاط ميداني جديد',
+      actionType: sanitizeTextField(params.actionType, 50) || 'general',
+      version: sanitizeTextField(params.version, 24) || '1.0.0',
+      timestamp: nowIso,
+      ip: params.ip,
+      ...(cleanWorkOrder || cleanReport?.workOrder
+        ? { workOrder: cleanWorkOrder || cleanReport?.workOrder }
+        : {}),
+      ...(cleanReportId || cleanReport?.id ? { reportId: cleanReportId || cleanReport?.id } : {}),
+      ...(cleanChanges ? { changes: cleanChanges } : {}),
+      ...(cleanReport ? { report: cleanReport } : {}),
+      ...(cleanMetadata ? { metadata: cleanMetadata } : {}),
+    };
+
+    events.unshift(entry);
+    if (events.length > MAX_STORED_EVENTS) {
+      events.pop();
+    }
+    saveToDisk();
+    return entry;
+  };
+
+  const buildSqlEventCandidate = (
+    sqlEv: SqlTelemetryRow,
+    fallbackVersion: string
+  ): StoredTelemetryEvent => {
+    const timeStr = sqlEv.timestamp
+      ? new Date(sqlEv.timestamp).toISOString()
+      : new Date().toISOString();
+    return {
+      id: `sql_${sqlEv.id}`,
+      sqlRowId: sqlEv.id,
+      deviceId: sanitizeTextField(sqlEv.deviceId, 64) || 'unknown_device',
+      operatorName: sanitizeTextField(sqlEv.operatorName, 100) || 'مستخدم_عام',
+      operatorPhone: sanitizePhoneField(sqlEv.operatorPhone || '', 30),
+      actionSummary: sanitizeTextField(sqlEv.actionSummary, 400) || 'نشاط ميداني',
+      actionType: sanitizeTextField(sqlEv.actionType, 50) || 'general',
+      version: sanitizeTextField(sqlEv.version || fallbackVersion, 24) || fallbackVersion,
+      timestamp: timeStr,
+    };
+  };
+
+  const mergeWithSqlEvents = (
+    sqlEvents: SqlTelemetryRow[],
+    fallbackVersion: string
+  ): PublicTelemetryEvent[] => {
+    const deletedSet = new Set(deletedIds);
+    const combined: StoredTelemetryEvent[] = events.filter(
+      (ev) => !deletedSet.has(ev.id) && !(ev.sqlRowId && deletedSet.has(`sql_${ev.sqlRowId}`))
+    );
+
+    for (const sqlEv of sqlEvents) {
+      const sqlId = `sql_${sqlEv.id}`;
+      if (deletedSet.has(sqlId)) continue;
+      const candidate = buildSqlEventCandidate(sqlEv, fallbackVersion);
+
+      const matched = combined.find(
+        (c) =>
+          c.id === sqlId ||
+          c.sqlRowId === sqlEv.id ||
+          (c.deviceId === candidate.deviceId &&
+            c.actionSummary === candidate.actionSummary &&
+            Math.abs(new Date(c.timestamp).getTime() - new Date(candidate.timestamp).getTime()) < 2500)
+      );
+      if (matched) {
+        if (!matched.sqlRowId) matched.sqlRowId = sqlEv.id;
+      } else {
+        combined.push(candidate);
+      }
+    }
+
+    combined.sort(
+      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+    );
+    return combined.map(toPublicTelemetryEvent);
+  };
+
+  const updateEvent = (
+    rawTargetId: string,
+    patch: TelemetryPatchInput,
+    options?: { sqlEvents?: SqlTelemetryRow[]; fallbackVersion?: string }
+  ): PublicTelemetryEvent | null => {
+    const targetId = sanitizeTextField(rawTargetId, 90);
+    if (!targetId) return null;
+
+    let target = events.find(
+      (ev) =>
+        ev.id === targetId ||
+        ev.eventId === targetId ||
+        `sql_${ev.sqlRowId}` === targetId
+    );
+
+    // Promote matched historical SQL event into local store so owner edits persist
+    if (!target && targetId.startsWith('sql_') && options?.sqlEvents) {
+      const numericId = Number(targetId.slice(4));
+      const sqlMatch = options.sqlEvents.find((row) => row.id === numericId);
+      if (sqlMatch) {
+        target = buildSqlEventCandidate(sqlMatch, options.fallbackVersion || '1.0.0');
+        events.unshift(target);
+        if (events.length > MAX_STORED_EVENTS) events.pop();
+      }
+    }
+
+    if (!target) return null;
+
+    if (patch.operatorName !== undefined) {
+      const nextName = sanitizeTextField(patch.operatorName, 100);
+      if (nextName) target.operatorName = nextName;
+    }
+    if (patch.operatorPhone !== undefined) {
+      target.operatorPhone = sanitizePhoneField(patch.operatorPhone, 30);
+    }
+    if (patch.actionSummary !== undefined) {
+      const nextSummary = sanitizeTextField(patch.actionSummary, 400);
+      if (nextSummary) target.actionSummary = nextSummary;
+    }
+    if (patch.actionType !== undefined) {
+      const nextType = sanitizeTextField(patch.actionType, 50);
+      if (nextType) target.actionType = nextType;
+    }
+    if (patch.workOrder !== undefined) {
+      const nextWo = sanitizeTextField(patch.workOrder, 100);
+      target.workOrder = nextWo || undefined;
+    }
+    if (patch.ownerNotes !== undefined) {
+      const nextNotes = sanitizeTextField(patch.ownerNotes, 500);
+      target.ownerNotes = nextNotes || undefined;
+    }
+
+    if (patch.report && typeof patch.report === 'object' && !Array.isArray(patch.report)) {
+      const mergedReport: TelemetryReportSnapshot = { ...(target.report || {}) };
+      const r = patch.report as Record<string, unknown>;
+      const strKeys: Array<[keyof Omit<TelemetryReportSnapshot, 'assignmentDelayMinutes'>, number]> = [
+        ['contractor', 120],
+        ['reportType', 120],
+        ['location', 180],
+        ['workOrder', 100],
+        ['operationDate', 32],
+        ['operationStartTime', 20],
+        ['whatsappReceivedTime', 20],
+        ['assignmentDate', 32],
+        ['assignmentTime', 20],
+        ['reportIssue', 260],
+        ['assignmentIssue', 260],
+        ['monthYear', 24],
+      ];
+      for (const [k, maxLen] of strKeys) {
+        if (r[k] !== undefined) {
+          const cleanVal = sanitizeTextField(r[k], maxLen);
+          if (cleanVal) {
+            mergedReport[k] = cleanVal;
+          } else {
+            delete mergedReport[k];
+          }
+        }
+      }
+      if (r.assignmentDelayMinutes !== undefined) {
+        const num = Number(r.assignmentDelayMinutes);
+        if (Number.isFinite(num)) {
+          mergedReport.assignmentDelayMinutes = Math.max(0, Math.min(100_000, Math.round(num)));
+        }
+      }
+      if (mergedReport.workOrder && patch.workOrder === undefined) {
+        target.workOrder = mergedReport.workOrder;
+      } else if (patch.workOrder !== undefined && target.workOrder) {
+        mergedReport.workOrder = target.workOrder;
+      }
+      target.report = Object.keys(mergedReport).length > 0 ? mergedReport : undefined;
+    }
+
+    target.editedAt = new Date().toISOString();
+    saveToDisk();
+    return toPublicTelemetryEvent(target);
+  };
+
+  const deleteEvent = (rawTargetId: string): { deleted: boolean; sqlRowId?: number } => {
+    const targetId = sanitizeTextField(rawTargetId, 90);
+    if (!targetId) return { deleted: false };
+
+    let sqlRowId: number | undefined;
+    if (targetId.startsWith('sql_')) {
+      const n = Number(targetId.slice(4));
+      if (Number.isInteger(n) && n > 0) sqlRowId = n;
+    }
+
+    const idx = events.findIndex(
+      (ev) =>
+        ev.id === targetId ||
+        ev.eventId === targetId ||
+        `sql_${ev.sqlRowId}` === targetId
+    );
+
+    let removed = false;
+    if (idx !== -1) {
+      const [item] = events.splice(idx, 1);
+      if (item.sqlRowId) sqlRowId = item.sqlRowId;
+      deletedIds.push(item.id);
+      if (item.eventId) deletedIds.push(item.eventId);
+      if (item.sqlRowId) deletedIds.push(`sql_${item.sqlRowId}`);
+      removed = true;
+    }
+
+    if (sqlRowId !== undefined) {
+      deletedIds.push(`sql_${sqlRowId}`);
+      removed = true;
+    }
+
+    if (removed) {
+      deletedIds = [...new Set(deletedIds)].slice(-MAX_DELETED_TOMBSTONES);
+      saveToDisk();
+    }
+
+    return { deleted: removed, sqlRowId };
+  };
+
+  const listAll = () => events.map(toPublicTelemetryEvent);
+
+  return {
+    recordEvent,
+    mergeWithSqlEvents,
+    updateEvent,
+    deleteEvent,
+    listAll,
+  };
+}
+
+export interface StoredWorkspaceReport {
+  id: string;
+  contractor: string;
+  reportType: string;
+  location: string;
+  workOrder: string;
+  operationDate: string;
+  operationStartTime: string;
+  whatsappReceivedTime: string;
+  assignmentDate: string;
+  assignmentTime: string;
+  reportIssue: string;
+  assignmentDelayMinutes: number;
+  assignmentIssue: string;
+  beforeImageDataUrl: string;
+  beforeImageName: string;
+  afterImageDataUrl: string;
+  afterImageName: string;
+  customValues?: Record<string, string>;
+  monthYear: string;
+  createdAt: string;
+  operatorName?: string;
+  operatorPhone?: string;
+  updatedByName?: string;
+  updatedByPhone?: string;
+}
+
+export interface StoredWorkspaceCustomColumn {
+  id: string;
+  name: string;
+  type?: 'text' | 'image' | 'date' | 'number' | 'time';
+}
+
+export interface StoredWorkspaceActivityLog {
+  id: string;
+  timestamp: string;
+  displayDate: string;
+  displayTime: string;
+  action: 'create' | 'update' | 'delete' | 'import';
+  workOrder: string;
+  reportId?: string;
+  contractor?: string;
+  location?: string;
+  reportType?: string;
+  monthYear?: string;
+  title: string;
+  summary: string;
+  changes?: TelemetryFieldChange[];
+  operatorName?: string;
+  operatorPhone?: string;
+}
+
+export interface StoredUserWorkspace {
+  userKey: string;
+  deviceId: string;
+  operatorName: string;
+  operatorPhone: string;
+  version: string;
+  lastSyncedAt: string;
+  reports: StoredWorkspaceReport[];
+  customColumns: StoredWorkspaceCustomColumn[];
+  activityLogs: StoredWorkspaceActivityLog[];
+}
+
+export interface PublicUserWorkspaceSummary {
+  userKey: string;
+  deviceId: string;
+  operatorName: string;
+  operatorPhone: string;
+  version: string;
+  lastSyncedAt: string;
+  reportsCount: number;
+  customColumnsCount: number;
+  activityLogsCount: number;
+}
+
+const MAX_USER_WORKSPACES = 100;
+const MAX_REPORTS_PER_WORKSPACE = 10_000;
+const MAX_CUSTOM_COLS_PER_WORKSPACE = 60;
+const MAX_ACTIVITY_LOGS_PER_WORKSPACE = 500;
+const MAX_INLINE_IMAGE_LEN = 32_768;
+
+function sanitizeWorkspaceReport(raw: unknown): StoredWorkspaceReport | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const id = sanitizeTextField(r.id, 80);
+  if (!id) return null;
+
+  const beforeImgRaw = typeof r.beforeImageDataUrl === 'string' ? r.beforeImageDataUrl : '';
+  const afterImgRaw = typeof r.afterImageDataUrl === 'string' ? r.afterImageDataUrl : '';
+  const safeBeforeImg =
+    beforeImgRaw.startsWith('data:image/') && beforeImgRaw.length <= MAX_INLINE_IMAGE_LEN
+      ? beforeImgRaw
+      : '';
+  const safeAfterImg =
+    afterImgRaw.startsWith('data:image/') && afterImgRaw.length <= MAX_INLINE_IMAGE_LEN
+      ? afterImgRaw
+      : '';
+
+  let customValues: Record<string, string> | undefined;
+  if (r.customValues && typeof r.customValues === 'object' && !Array.isArray(r.customValues)) {
+    const cleanedCv: Record<string, string> = {};
+    let cvCount = 0;
+    for (const [k, v] of Object.entries(r.customValues as Record<string, unknown>)) {
+      if (cvCount >= 60) break;
+      if (DISALLOWED_OBJECT_KEYS.has(k)) continue;
+      const safeKey = sanitizeTextField(k, 80);
+      if (!safeKey || typeof v !== 'string') continue;
+      if (v.startsWith('data:image/')) {
+        if (v.length <= MAX_INLINE_IMAGE_LEN) {
+          cleanedCv[safeKey] = v;
+          cvCount += 1;
+        }
+      } else {
+        cleanedCv[safeKey] = sanitizeTextField(v, 300);
+        cvCount += 1;
+      }
+    }
+    if (cvCount > 0) customValues = cleanedCv;
+  }
+
+  const delayNum = Number(r.assignmentDelayMinutes);
+  const opName = sanitizeTextField(r.operatorName, 100);
+  const opPhone = sanitizePhoneField(r.operatorPhone, 30);
+  const updName = sanitizeTextField(r.updatedByName, 100);
+  const updPhone = sanitizePhoneField(r.updatedByPhone, 30);
+
+  return {
+    id,
+    contractor: sanitizeTextField(r.contractor, 120),
+    reportType: sanitizeTextField(r.reportType, 120),
+    location: sanitizeTextField(r.location, 180),
+    workOrder: sanitizeTextField(r.workOrder, 100),
+    operationDate: sanitizeTextField(r.operationDate, 32),
+    operationStartTime: sanitizeTextField(r.operationStartTime, 20),
+    whatsappReceivedTime: sanitizeTextField(r.whatsappReceivedTime, 20),
+    assignmentDate: sanitizeTextField(r.assignmentDate, 32),
+    assignmentTime: sanitizeTextField(r.assignmentTime, 20),
+    reportIssue: sanitizeTextField(r.reportIssue, 300),
+    assignmentDelayMinutes: Number.isFinite(delayNum)
+      ? Math.max(0, Math.min(100_000, Math.round(delayNum)))
+      : 0,
+    assignmentIssue: sanitizeTextField(r.assignmentIssue, 300),
+    beforeImageDataUrl: safeBeforeImg,
+    beforeImageName: sanitizeTextField(r.beforeImageName, 120),
+    afterImageDataUrl: safeAfterImg,
+    afterImageName: sanitizeTextField(r.afterImageName, 120),
+    ...(customValues ? { customValues } : {}),
+    monthYear: sanitizeTextField(r.monthYear, 24),
+    createdAt: sanitizeTextField(r.createdAt, 40) || new Date().toISOString(),
+    ...(opName ? { operatorName: opName } : {}),
+    ...(opPhone ? { operatorPhone: opPhone } : {}),
+    ...(updName ? { updatedByName: updName } : {}),
+    ...(updPhone ? { updatedByPhone: updPhone } : {}),
+  };
+}
+
+function sanitizeWorkspaceCustomColumns(raw: unknown): StoredWorkspaceCustomColumn[] {
+  if (!Array.isArray(raw)) return [];
+  const cols: StoredWorkspaceCustomColumn[] = [];
+  for (const item of raw.slice(0, MAX_CUSTOM_COLS_PER_WORKSPACE)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const c = item as Record<string, unknown>;
+    const id = sanitizeTextField(c.id, 80);
+    const name = sanitizeTextField(c.name, 100);
+    if (!id || !name) continue;
+    const t = c.type;
+    const safeType =
+      t === 'image' || t === 'date' || t === 'number' || t === 'time' || t === 'text'
+        ? t
+        : 'text';
+    cols.push({ id, name, type: safeType });
+  }
+  return cols;
+}
+
+function sanitizeWorkspaceActivityLogs(raw: unknown): StoredWorkspaceActivityLog[] {
+  if (!Array.isArray(raw)) return [];
+  const logs: StoredWorkspaceActivityLog[] = [];
+  for (const item of raw.slice(0, MAX_ACTIVITY_LOGS_PER_WORKSPACE)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const l = item as Record<string, unknown>;
+    const id = sanitizeTextField(l.id, 90);
+    const summary = sanitizeTextField(l.summary, 400);
+    if (!id && !summary) continue;
+    const actionRaw = l.action;
+    const safeAction =
+      actionRaw === 'create' ||
+      actionRaw === 'update' ||
+      actionRaw === 'delete' ||
+      actionRaw === 'import'
+        ? actionRaw
+        : 'update';
+    const changes = sanitizeChangesList(l.changes);
+    logs.push({
+      id: id || `act_${logs.length + 1}`,
+      timestamp: sanitizeTextField(l.timestamp, 40) || new Date().toISOString(),
+      displayDate: sanitizeTextField(l.displayDate, 24),
+      displayTime: sanitizeTextField(l.displayTime, 24),
+      action: safeAction,
+      workOrder: sanitizeTextField(l.workOrder, 100) || '—',
+      ...(l.reportId ? { reportId: sanitizeTextField(l.reportId, 80) } : {}),
+      ...(l.contractor ? { contractor: sanitizeTextField(l.contractor, 120) } : {}),
+      ...(l.location ? { location: sanitizeTextField(l.location, 180) } : {}),
+      ...(l.reportType ? { reportType: sanitizeTextField(l.reportType, 120) } : {}),
+      ...(l.monthYear ? { monthYear: sanitizeTextField(l.monthYear, 24) } : {}),
+      title: sanitizeTextField(l.title, 160) || summary,
+      summary: summary || sanitizeTextField(l.title, 400),
+      ...(changes ? { changes } : {}),
+      ...(l.operatorName ? { operatorName: sanitizeTextField(l.operatorName, 100) } : {}),
+      ...(l.operatorPhone ? { operatorPhone: sanitizePhoneField(l.operatorPhone, 30) } : {}),
+    });
+  }
+  return logs;
+}
+
+export function createUserWorkspacesStore(options?: { persistFilePath?: string }) {
+  const persistFilePath = options?.persistFilePath;
+  const workspaces = new Map<string, StoredUserWorkspace>();
+
+  const loadFromDisk = () => {
+    if (!persistFilePath) return;
+    try {
+      if (!fs.existsSync(persistFilePath)) return;
+      const raw = fs.readFileSync(persistFilePath, 'utf-8');
+      if (!raw) return;
+      const parsed = JSON.parse(raw, (key, value) =>
+        DISALLOWED_OBJECT_KEYS.has(key) ? undefined : value
+      ) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const entry of parsed.slice(0, MAX_USER_WORKSPACES)) {
+          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+          const w = entry as Record<string, unknown>;
+          const userKey = sanitizeTextField(w.userKey, 80);
+          const deviceId = sanitizeTextField(w.deviceId || userKey, 64);
+          if (!userKey || !deviceId) continue;
+          const reports = Array.isArray(w.reports)
+            ? w.reports
+                .slice(0, MAX_REPORTS_PER_WORKSPACE)
+                .map(sanitizeWorkspaceReport)
+                .filter((item): item is StoredWorkspaceReport => item !== null)
+            : [];
+          workspaces.set(userKey, {
+            userKey,
+            deviceId,
+            operatorName: sanitizeTextField(w.operatorName, 100) || 'مستخدم_عام',
+            operatorPhone: sanitizePhoneField(w.operatorPhone, 30),
+            version: sanitizeTextField(w.version, 24) || '1.0.0',
+            lastSyncedAt: sanitizeTextField(w.lastSyncedAt, 40) || new Date().toISOString(),
+            reports,
+            customColumns: sanitizeWorkspaceCustomColumns(w.customColumns),
+            activityLogs: sanitizeWorkspaceActivityLogs(w.activityLogs),
+          });
+        }
+      }
+    } catch {
+      // ignore disk load errors
+    }
+  };
+
+  const saveToDisk = () => {
+    if (!persistFilePath) return;
+    try {
+      fs.mkdirSync(path.dirname(persistFilePath), { recursive: true });
+      const list = Array.from(workspaces.values()).slice(0, MAX_USER_WORKSPACES);
+      fs.writeFileSync(persistFilePath, JSON.stringify(list, null, 2), 'utf-8');
+    } catch {
+      // ignore disk write errors
+    }
+  };
+
+  loadFromDisk();
+
+  const upsertWorkspace = (params: {
+    deviceId?: unknown;
+    operatorName?: unknown;
+    operatorPhone?: unknown;
+    version?: unknown;
+    reports?: unknown;
+    customColumns?: unknown;
+    activityLogs?: unknown;
+  }): PublicUserWorkspaceSummary => {
+    const cleanDeviceId = sanitizeTextField(params.deviceId, 64) || 'unknown_device';
+    const cleanName = sanitizeTextField(params.operatorName, 100) || 'مستخدم_عام';
+    const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
+    const cleanVersion = sanitizeTextField(params.version, 24) || '1.0.0';
+    const userKey = cleanDeviceId;
+
+    const reports = Array.isArray(params.reports)
+      ? params.reports
+          .slice(0, MAX_REPORTS_PER_WORKSPACE)
+          .map(sanitizeWorkspaceReport)
+          .filter((item): item is StoredWorkspaceReport => item !== null)
+      : [];
+
+    const customColumns = sanitizeWorkspaceCustomColumns(params.customColumns);
+    const activityLogs = sanitizeWorkspaceActivityLogs(params.activityLogs);
+    const lastSyncedAt = new Date().toISOString();
+
+    const record: StoredUserWorkspace = {
+      userKey,
+      deviceId: cleanDeviceId,
+      operatorName: cleanName,
+      operatorPhone: cleanPhone,
+      version: cleanVersion,
+      lastSyncedAt,
+      reports,
+      customColumns,
+      activityLogs,
+    };
+
+    workspaces.set(userKey, record);
+
+    if (workspaces.size > MAX_USER_WORKSPACES) {
+      const oldest = Array.from(workspaces.values()).sort(
+        (a, b) => new Date(a.lastSyncedAt).getTime() - new Date(b.lastSyncedAt).getTime()
+      )[0];
+      if (oldest && oldest.userKey !== userKey) {
+        workspaces.delete(oldest.userKey);
+      }
+    }
+
+    saveToDisk();
+
+    return {
+      userKey: record.userKey,
+      deviceId: record.deviceId,
+      operatorName: record.operatorName,
+      operatorPhone: record.operatorPhone,
+      version: record.version,
+      lastSyncedAt: record.lastSyncedAt,
+      reportsCount: record.reports.length,
+      customColumnsCount: record.customColumns.length,
+      activityLogsCount: record.activityLogs.length,
+    };
+  };
+
+  const listSummaries = (): PublicUserWorkspaceSummary[] => {
+    return Array.from(workspaces.values())
+      .map((w) => ({
+        userKey: w.userKey,
+        deviceId: w.deviceId,
+        operatorName: w.operatorName,
+        operatorPhone: w.operatorPhone,
+        version: w.version,
+        lastSyncedAt: w.lastSyncedAt,
+        reportsCount: w.reports.length,
+        customColumnsCount: w.customColumns.length,
+        activityLogsCount: w.activityLogs.length,
+      }))
+      .sort((a, b) => new Date(b.lastSyncedAt).getTime() - new Date(a.lastSyncedAt).getTime());
+  };
+
+  const getWorkspace = (rawKey: string): StoredUserWorkspace | null => {
+    const key = sanitizeTextField(rawKey, 80);
+    if (!key) return null;
+    return workspaces.get(key) || null;
+  };
+
+  const deleteWorkspace = (rawKey: string): boolean => {
+    const key = sanitizeTextField(rawKey, 80);
+    if (!key) return false;
+    const deleted = workspaces.delete(key);
+    if (deleted) saveToDisk();
+    return deleted;
+  };
+
+  return {
+    upsertWorkspace,
+    listSummaries,
+    getWorkspace,
+    deleteWorkspace,
+  };
+}
+

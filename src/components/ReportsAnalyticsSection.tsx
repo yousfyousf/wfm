@@ -23,13 +23,27 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Download } from 'lucide-react';
 import {
+  Download,
+  Clock,
+  BrainCircuit,
+  Award,
+  TrendingUp,
+  CheckCircle2,
+  AlertTriangle,
+  Sparkles,
+} from 'lucide-react';
+import {
+  buildAssignmentIntelligenceSummary,
+  buildContractorAvgAssignmentByMonth,
   buildContractorPerformanceComparison,
   buildMonthlyOnTimeVsDelayedChartData,
   buildMonthlyReportTypeChartData,
   buildSummaryBreakdown,
   formatArabicMonthLabel,
+  type AssignmentIntelligenceSummary,
+  type ContractorAssignmentIntelligenceItem,
+  type ContractorAssignmentTimingItem,
   type ReportRecord,
 } from '../utils/reportLogic';
 import {
@@ -117,11 +131,22 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
   const [comparisonYear, setComparisonYear] = useState<string>(() =>
     String(new Date().getFullYear())
   );
+  const [monthlyAvgSortBy, setMonthlyAvgSortBy] = useState<
+    'highest_delay' | 'fastest' | 'most_reports'
+  >('highest_delay');
+  const [monthlyAvgLayout, setMonthlyAvgLayout] = useState<
+    'vertical_bars' | 'horizontal_bars'
+  >('vertical_bars');
+  const [inspectedContractor, setInspectedContractor] = useState<string | null>(
+    null
+  );
+  const [contractorInsightView, setContractorInsightView] = useState<'intelligence' | 'timing'>('intelligence');
   const [exportingKey, setExportingKey] = useState<string | null>(null);
 
   const mainChartRef = useRef<HTMLDivElement | null>(null);
   const contractorChartRef = useRef<HTMLDivElement | null>(null);
   const yearlyComparisonChartRef = useRef<HTMLDivElement | null>(null);
+  const monthlyContractorAvgChartRef = useRef<HTMLDivElement | null>(null);
 
   const scopedMonth = scope === 'month' ? selectedMonth : '';
   const scopedReports = useMemo(
@@ -162,6 +187,36 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
       ),
     [reports, effectiveThreshold, scopedMonth]
   );
+
+  const monthlyContractorAvgData = useMemo(() => {
+    const base = buildContractorAvgAssignmentByMonth(
+      reports,
+      selectedMonth,
+      effectiveThreshold
+    );
+    if (monthlyAvgSortBy === 'fastest') {
+      return [...base].sort((a, b) => a.avgDelayMinutes - b.avgDelayMinutes);
+    }
+    if (monthlyAvgSortBy === 'most_reports') {
+      return [...base].sort((a, b) => b.totalReports - a.totalReports);
+    }
+    return base;
+  }, [reports, selectedMonth, effectiveThreshold, monthlyAvgSortBy]);
+
+  const activeInspectedContractor = useMemo(() => {
+    if (monthlyContractorAvgData.length === 0) return null;
+    if (
+      inspectedContractor &&
+      monthlyContractorAvgData.some((c) => c.contractor === inspectedContractor)
+    ) {
+      return (
+        monthlyContractorAvgData.find(
+          (c) => c.contractor === inspectedContractor
+        ) || null
+      );
+    }
+    return monthlyContractorAvgData[0];
+  }, [monthlyContractorAvgData, inspectedContractor]);
 
   const availableYears = useMemo(() => {
     const set = new Set<string>([String(new Date().getFullYear())]);
@@ -1328,6 +1383,521 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
           </div>
         )}
       </div>
+
+      {/* Interactive Recharts Average Assignment Duration per Contractor (Selected Month) */}
+      <div
+        data-testid="monthly-contractor-avg-assignment-section"
+        className="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <Clock
+                className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400 shrink-0"
+                aria-hidden="true"
+              />
+              <span>
+                متوسط وقت الإسناد لكل مقاول خلال شهر{' '}
+                <span className="text-[#1E3A5F] dark:text-sky-400">
+                  {formatArabicMonthLabel(selectedMonth) || selectedMonth}
+                </span>
+              </span>
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              رسم تفاعلي يوضح متوسط زمن الإسناد بالدقائق لكل مقاول على حدة في الشهر المختار مقارنة بالحد المسموح ({effectiveThreshold} د) — مرّر أو اضغط على أي مقاول لاستعراض التفاصيل.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label="ترتيب المقاولين"
+              data-testid="monthly-avg-sort-selector"
+              className="inline-flex flex-wrap items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-lg gap-0.5"
+            >
+              {(
+                [
+                  { id: 'highest_delay', label: 'الأعلى متوسطاً' },
+                  { id: 'fastest', label: 'الأسرع إسناداً' },
+                  { id: 'most_reports', label: 'الأكثر بلاغات' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`monthly-avg-sort-${opt.id}`}
+                  onClick={() => setMonthlyAvgSortBy(opt.id)}
+                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    monthlyAvgSortBy === opt.id
+                      ? 'bg-white dark:bg-slate-700 text-[#1E3A5F] dark:text-sky-300 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div
+              role="group"
+              aria-label="اتجاه الأعمدة"
+              className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-lg gap-0.5"
+            >
+              <button
+                type="button"
+                data-testid="monthly-avg-layout-vertical"
+                onClick={() => setMonthlyAvgLayout('vertical_bars')}
+                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  monthlyAvgLayout === 'vertical_bars'
+                    ? 'bg-white dark:bg-slate-700 text-[#1E3A5F] dark:text-sky-300 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                رأسي
+              </button>
+              <button
+                type="button"
+                data-testid="monthly-avg-layout-horizontal"
+                onClick={() => setMonthlyAvgLayout('horizontal_bars')}
+                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  monthlyAvgLayout === 'horizontal_bars'
+                    ? 'bg-white dark:bg-slate-700 text-[#1E3A5F] dark:text-sky-300 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                أفقي
+              </button>
+            </div>
+
+            <button
+              type="button"
+              data-testid="export-monthly-contractor-avg-btn"
+              disabled={
+                exportingKey === 'monthly_contractor_avg' ||
+                monthlyContractorAvgData.length === 0
+              }
+              onClick={() =>
+                void handleExportChart(
+                  'monthly_contractor_avg',
+                  monthlyContractorAvgChartRef,
+                  `متوسط_وقت_الإسناد_للمقاولين_${selectedMonth}`,
+                  'تصدير رسم متوسط وقت الإسناد للمقاولين'
+                )
+              }
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-45 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              {exportingKey === 'monthly_contractor_avg'
+                ? 'جاري التصدير...'
+                : 'تصدير الرسم البياني'}
+            </button>
+          </div>
+        </div>
+
+        {monthlyContractorAvgData.length === 0 ? (
+          <div className="min-h-[220px] flex items-center justify-center rounded-lg border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/40 text-xs text-slate-500 dark:text-slate-400">
+            لا توجد بلاغات مسجلة للمقاولين خلال شهر{' '}
+            {formatArabicMonthLabel(selectedMonth) || selectedMonth}.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            <div
+              ref={monthlyContractorAvgChartRef}
+              dir="ltr"
+              data-testid="monthly-contractor-avg-chart"
+              className="lg:col-span-8 w-full h-[290px] border border-slate-100 dark:border-slate-800 rounded-lg bg-slate-50/40 dark:bg-slate-800/40 p-3"
+            >
+              <ResponsiveContainer width="100%" height="100%">
+                {monthlyAvgLayout === 'horizontal_bars' ? (
+                  <BarChart
+                    layout="vertical"
+                    data={monthlyContractorAvgData}
+                    margin={{ top: 10, right: 24, left: 16, bottom: 8 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+                    <XAxis
+                      type="number"
+                      allowDecimals
+                      tick={{ fill: tickColor, fontSize: 12 }}
+                      axisLine={{ stroke: axisLineStroke }}
+                      tickLine={false}
+                      unit=" د"
+                    />
+                    <YAxis
+                      type="category"
+                      dataKey="contractor"
+                      width={110}
+                      tick={{ fill: tickColor, fontSize: 11 }}
+                      axisLine={{ stroke: axisLineStroke }}
+                      tickLine={false}
+                    />
+                    <Tooltip
+                      cursor={{
+                        fill: isDarkMode
+                          ? 'rgba(56, 189, 248, 0.08)'
+                          : 'rgba(30, 58, 95, 0.06)',
+                      }}
+                      content={({ active, payload }) => {
+                        if (!active || !payload || !payload.length) return null;
+                        const item = payload[0]
+                          .payload as ContractorAssignmentTimingItem;
+                        return (
+                          <div
+                            dir="rtl"
+                            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 shadow-lg text-xs space-y-1.5 min-w-[205px]"
+                          >
+                            <div className="font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-1">
+                              {item.contractor}
+                            </div>
+                            <div className="flex items-center justify-between gap-4">
+                              <span className="text-slate-500 dark:text-slate-400">
+                                متوسط وقت الإسناد:
+                              </span>
+                              <strong
+                                className={`font-mono-num ${
+                                  item.isOverThreshold
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : 'text-emerald-600 dark:text-emerald-400'
+                                }`}
+                              >
+                                {item.avgDelayMinutes} دقيقة
+                              </strong>
+                            </div>
+                            <div className="flex items-center justify-between gap-4">
+                              <span className="text-slate-500 dark:text-slate-400">
+                                أقل / أعلى زمن:
+                              </span>
+                              <span className="font-mono-num text-slate-800 dark:text-slate-200">
+                                {item.minDelayMinutes} د — {item.maxDelayMinutes} د
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-4">
+                              <span className="text-slate-500 dark:text-slate-400">
+                                البلاغات (ضمن الحد / متأخر):
+                              </span>
+                              <span className="font-mono-num text-slate-800 dark:text-slate-200">
+                                {item.totalReports} ({item.onTimeCount} /{' '}
+                                {item.delayedCount})
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      }}
+                    />
+                    <ReferenceLine
+                      x={effectiveThreshold}
+                      stroke="#DC2626"
+                      strokeDasharray="4 4"
+                      label={{
+                        value: `الحد (${effectiveThreshold} د)`,
+                        position: 'top',
+                        fill: '#DC2626',
+                        fontSize: 11,
+                      }}
+                    />
+                    <Bar
+                      dataKey="avgDelayMinutes"
+                      name="متوسط وقت الإسناد (دقيقة)"
+                      radius={[0, 4, 4, 0]}
+                      maxBarSize={32}
+                      isAnimationActive={false}
+                      cursor="pointer"
+                      onClick={(barData) => {
+                        const raw = barData as unknown as {
+                          contractor?: string;
+                          payload?: ContractorAssignmentTimingItem;
+                        };
+                        const contractorName =
+                          raw?.payload?.contractor ?? raw?.contractor;
+                        if (contractorName) {
+                          setInspectedContractor((prev) =>
+                            prev === contractorName ? null : contractorName
+                          );
+                        }
+                      }}
+                    >
+                      {monthlyContractorAvgData.map((entry) => {
+                        const isSelected =
+                          activeInspectedContractor?.contractor === entry.contractor;
+                        const fill = entry.isOverThreshold
+                          ? '#EF4444'
+                          : entry.avgDelayMinutes > effectiveThreshold * 0.85
+                          ? '#D97706'
+                          : '#0F766E';
+                        return (
+                          <Cell
+                            key={entry.contractor}
+                            fill={fill}
+                            stroke={
+                              isSelected
+                                ? isDarkMode
+                                  ? '#38BDF8'
+                                  : '#1E3A5F'
+                                : 'none'
+                            }
+                            strokeWidth={isSelected ? 2 : 0}
+                          />
+                        );
+                      })}
+                    </Bar>
+                  </BarChart>
+                ) : (
+                  <BarChart
+                    data={monthlyContractorAvgData}
+                    margin={{ top: 18, right: 20, left: 0, bottom: 8 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+                    <XAxis
+                      dataKey="contractor"
+                      tick={{ fill: tickColor, fontSize: 12 }}
+                      axisLine={{ stroke: axisLineStroke }}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      allowDecimals
+                      tick={{ fill: tickColor, fontSize: 12 }}
+                      axisLine={{ stroke: axisLineStroke }}
+                      tickLine={false}
+                      unit=" د"
+                    />
+                    <Tooltip
+                      cursor={{
+                        fill: isDarkMode
+                          ? 'rgba(56, 189, 248, 0.08)'
+                          : 'rgba(30, 58, 95, 0.06)',
+                      }}
+                      content={({ active, payload }) => {
+                        if (!active || !payload || !payload.length) return null;
+                        const item = payload[0]
+                          .payload as ContractorAssignmentTimingItem;
+                        return (
+                          <div
+                            dir="rtl"
+                            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 shadow-lg text-xs space-y-1.5 min-w-[205px]"
+                          >
+                            <div className="font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-1">
+                              {item.contractor}
+                            </div>
+                            <div className="flex items-center justify-between gap-4">
+                              <span className="text-slate-500 dark:text-slate-400">
+                                متوسط وقت الإسناد:
+                              </span>
+                              <strong
+                                className={`font-mono-num ${
+                                  item.isOverThreshold
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : 'text-emerald-600 dark:text-emerald-400'
+                                }`}
+                              >
+                                {item.avgDelayMinutes} دقيقة
+                              </strong>
+                            </div>
+                            <div className="flex items-center justify-between gap-4">
+                              <span className="text-slate-500 dark:text-slate-400">
+                                أقل / أعلى زمن:
+                              </span>
+                              <span className="font-mono-num text-slate-800 dark:text-slate-200">
+                                {item.minDelayMinutes} د — {item.maxDelayMinutes} د
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-4">
+                              <span className="text-slate-500 dark:text-slate-400">
+                                البلاغات (ضمن الحد / متأخر):
+                              </span>
+                              <span className="font-mono-num text-slate-800 dark:text-slate-200">
+                                {item.totalReports} ({item.onTimeCount} /{' '}
+                                {item.delayedCount})
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      }}
+                    />
+                    <Legend
+                      iconSize={10}
+                      formatter={(value) => (
+                        <span
+                          style={{
+                            paddingInlineStart: '6px',
+                            paddingInlineEnd: '10px',
+                          }}
+                        >
+                          {value}
+                        </span>
+                      )}
+                      wrapperStyle={{
+                        direction: 'rtl',
+                        fontSize: '11px',
+                        paddingTop: '6px',
+                        color: tickColor,
+                      }}
+                    />
+                    <ReferenceLine
+                      y={effectiveThreshold}
+                      stroke="#DC2626"
+                      strokeDasharray="4 4"
+                      label={{
+                        value: `الحد (${effectiveThreshold} د)`,
+                        position: 'insideTopRight',
+                        fill: '#DC2626',
+                        fontSize: 11,
+                      }}
+                    />
+                    <Bar
+                      dataKey="avgDelayMinutes"
+                      name="متوسط وقت الإسناد (دقيقة)"
+                      radius={[4, 4, 0, 0]}
+                      maxBarSize={48}
+                      isAnimationActive={false}
+                      cursor="pointer"
+                      onClick={(barData) => {
+                        const raw = barData as unknown as {
+                          contractor?: string;
+                          payload?: ContractorAssignmentTimingItem;
+                        };
+                        const contractorName =
+                          raw?.payload?.contractor ?? raw?.contractor;
+                        if (contractorName) {
+                          setInspectedContractor((prev) =>
+                            prev === contractorName ? null : contractorName
+                          );
+                        }
+                      }}
+                    >
+                      {monthlyContractorAvgData.map((entry) => {
+                        const isSelected =
+                          activeInspectedContractor?.contractor === entry.contractor;
+                        const fill = entry.isOverThreshold
+                          ? '#EF4444'
+                          : entry.avgDelayMinutes > effectiveThreshold * 0.85
+                          ? '#D97706'
+                          : '#0F766E';
+                        return (
+                          <Cell
+                            key={entry.contractor}
+                            fill={fill}
+                            stroke={
+                              isSelected
+                                ? isDarkMode
+                                  ? '#38BDF8'
+                                  : '#1E3A5F'
+                                : 'none'
+                            }
+                            strokeWidth={isSelected ? 2 : 0}
+                          />
+                        );
+                      })}
+                    </Bar>
+                  </BarChart>
+                )}
+              </ResponsiveContainer>
+            </div>
+
+            {/* Interactive Selected Contractor Timing Details */}
+            <div
+              data-testid="monthly-contractor-avg-details"
+              className="lg:col-span-4 flex flex-col justify-between rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-3"
+            >
+              {activeInspectedContractor && (
+                <>
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
+                      تفاصيل المقاول المختار خلال الشهر
+                    </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                        {activeInspectedContractor.contractor}
+                      </h4>
+                      <span
+                        className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
+                          activeInspectedContractor.isOverThreshold
+                            ? 'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30'
+                            : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                        }`}
+                      >
+                        {activeInspectedContractor.isOverThreshold
+                          ? 'متجاوز للحد'
+                          : 'ضمن الحد'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 p-2.5">
+                      <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                        متوسط وقت الإسناد
+                      </span>
+                      <strong
+                        className={`font-mono-num text-base ${
+                          activeInspectedContractor.isOverThreshold
+                            ? 'text-red-600 dark:text-red-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {activeInspectedContractor.avgDelayMinutes} د
+                      </strong>
+                    </div>
+
+                    <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 p-2.5">
+                      <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                        نسبة الالتزام بالوقت
+                      </span>
+                      <strong className="font-mono-num text-base text-slate-900 dark:text-slate-100">
+                        {activeInspectedContractor.onTimeRate}%
+                      </strong>
+                    </div>
+
+                    <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 p-2.5">
+                      <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                        أسرع إسناد
+                      </span>
+                      <strong className="font-mono-num text-sm text-emerald-700 dark:text-emerald-400">
+                        {activeInspectedContractor.minDelayMinutes} د
+                      </strong>
+                    </div>
+
+                    <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 p-2.5">
+                      <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                        أبطأ إسناد
+                      </span>
+                      <strong className="font-mono-num text-sm text-red-700 dark:text-red-400">
+                        {activeInspectedContractor.maxDelayMinutes} د
+                      </strong>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1.5">
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
+                      التبديل السريع بين المقاولين:
+                    </span>
+                    <div className="flex flex-wrap gap-1.5 max-h-[68px] overflow-y-auto">
+                      {monthlyContractorAvgData.map((c) => {
+                        const isActive =
+                          c.contractor === activeInspectedContractor.contractor;
+                        return (
+                          <button
+                            key={c.contractor}
+                            type="button"
+                            onClick={() => setInspectedContractor(c.contractor)}
+                            className={`px-2 py-1 rounded text-[11px] font-semibold border transition-colors ${
+                              isActive
+                                ? 'bg-[#1E3A5F] text-white border-[#1E3A5F] dark:bg-sky-600 dark:border-sky-500'
+                                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
+                            }`}
+                          >
+                            {c.contractor} ({c.avgDelayMinutes} د)
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
     </section>
   );
 };
+
