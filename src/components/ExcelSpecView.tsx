@@ -571,13 +571,13 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
         </div>
       )}
 
-      <div className="overflow-x-auto border border-slate-200 dark:border-slate-700 rounded-lg">
+      <div className="w-full max-w-full overflow-x-auto overscroll-x-contain scroll-smooth touch-pan-x [-webkit-overflow-scrolling:touch] border border-slate-200 dark:border-slate-700 rounded-lg">
         <DndContext
           sensors={sensors}
           collisionDetection={closestCenter}
           onDragEnd={handleDragEnd}
         >
-          <table className="w-full text-xs text-center border-collapse">
+          <table className="w-full min-w-max text-xs text-center border-collapse">
             <thead>
               <tr className="bg-[#1E3A5F] text-white">
                 <th className="px-3 py-2.5 w-16">الترتيب</th>

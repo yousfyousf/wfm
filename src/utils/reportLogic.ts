@@ -165,6 +165,48 @@ export function resolveAllColumns(
   return result;
 }
 
+export const ESSENTIAL_MOBILE_COLUMN_KEYS = new Set<string>([
+  'م',
+  'المقاول',
+  'نوع البلاغ',
+  'الموقع',
+  'أمر العمل \\ العملية',
+  'التسجيل&للاسناد',
+]);
+
+export function filterColumnsForCompactView(
+  columns: ColumnMeta[],
+  compactModeEnabled: boolean,
+  customCollapsedKeys: string[] = []
+): {
+  visibleColumns: ColumnMeta[];
+  secondaryColumns: ColumnMeta[];
+  collapsedCount: number;
+} {
+  const secondaryColumns = columns.filter(
+    (col) => !ESSENTIAL_MOBILE_COLUMN_KEYS.has(col.key)
+  );
+  const manualCollapsedSet = new Set(customCollapsedKeys.filter(Boolean));
+
+  const visibleColumns = columns.filter((col) => {
+    if (ESSENTIAL_MOBILE_COLUMN_KEYS.has(col.key)) {
+      return !manualCollapsedSet.has(col.key);
+    }
+    if (compactModeEnabled) return false;
+    return !manualCollapsedSet.has(col.key);
+  });
+
+  // Never allow collapsing all columns accidentally
+  const finalVisible = visibleColumns.length > 0 ? visibleColumns : columns.slice(0, 4);
+  const collapsedCount = Math.max(0, columns.length - finalVisible.length);
+
+  return {
+    visibleColumns: finalVisible,
+    secondaryColumns,
+    collapsedCount,
+  };
+}
+
 export interface ReportRecord {
   id: string;
   contractor: string;
@@ -953,6 +995,82 @@ export function buildContractorPerformanceComparison(
     .sort((a, b) => {
       if (b.totalReports !== a.totalReports) return b.totalReports - a.totalReports;
       return b.onTimeRate - a.onTimeRate;
+    });
+}
+
+export interface ContractorAssignmentTimingItem {
+  contractor: string;
+  totalReports: number;
+  onTimeCount: number;
+  delayedCount: number;
+  onTimeRate: number;
+  avgDelayMinutes: number;
+  minDelayMinutes: number;
+  maxDelayMinutes: number;
+  isOverThreshold: boolean;
+}
+
+export function buildContractorAvgAssignmentByMonth(
+  reports: ReportRecord[],
+  selectedMonth: string,
+  maxDelayThreshold: number = 15
+): ContractorAssignmentTimingItem[] {
+  const threshold = maxDelayThreshold > 0 ? maxDelayThreshold : 15;
+  const targetMonth = (selectedMonth || '').trim();
+  const scoped =
+    targetMonth && targetMonth !== 'ALL'
+      ? reports.filter((r) => r.monthYear === targetMonth)
+      : reports;
+
+  if (scoped.length === 0) return [];
+
+  const buckets = new Map<string, ReportRecord[]>();
+  for (const r of scoped) {
+    const key = (r.contractor || '').trim() || 'غير محدد';
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key)!.push(r);
+  }
+
+  return Array.from(buckets.entries())
+    .map(([contractor, items]) => {
+      const totalReports = items.length;
+      let onTimeCount = 0;
+      let delayedCount = 0;
+      let delaySum = 0;
+      let minDelayMinutes = Infinity;
+      let maxDelayMinutes = -Infinity;
+
+      for (const item of items) {
+        const delay = Math.max(0, Number(item.assignmentDelayMinutes) || 0);
+        delaySum += delay;
+        if (delay < minDelayMinutes) minDelayMinutes = delay;
+        if (delay > maxDelayMinutes) maxDelayMinutes = delay;
+        if (delay > threshold) {
+          delayedCount += 1;
+        } else {
+          onTimeCount += 1;
+        }
+      }
+
+      const avgDelayMinutes = Math.round((delaySum / totalReports) * 10) / 10;
+
+      return {
+        contractor,
+        totalReports,
+        onTimeCount,
+        delayedCount,
+        onTimeRate: Math.round((onTimeCount / totalReports) * 100),
+        avgDelayMinutes,
+        minDelayMinutes: Number.isFinite(minDelayMinutes) ? minDelayMinutes : 0,
+        maxDelayMinutes: Number.isFinite(maxDelayMinutes) ? maxDelayMinutes : 0,
+        isOverThreshold: avgDelayMinutes > threshold,
+      };
+    })
+    .sort((a, b) => {
+      if (b.avgDelayMinutes !== a.avgDelayMinutes) {
+        return b.avgDelayMinutes - a.avgDelayMinutes;
+      }
+      return b.totalReports - a.totalReports;
     });
 }
 

@@ -93,16 +93,15 @@ export function createEmailSummarySender(deps?: {
       typeof input.subject === 'string' && input.subject.trim()
         ? input.subject.trim()
         : 'ملخص البلاغات المتأخرة اليومي';
-    const subject = rawSubject.replace(/[\r\n]+/g, ' ').slice(0, 200);
+    const subject = rawSubject.replace(/[\r\n\u0000-\u001F\u007F]+/g, ' ').slice(0, 200);
 
-    const body =
+    const rawBody =
       typeof input.body === 'string' && input.body.trim()
         ? input.body.trim()
         : 'ملخص البلاغات المتأخرة من نظام متابعة البلاغات.';
-    const html =
-      typeof input.html === 'string' && input.html.trim()
-        ? input.html
-        : buildRtlEmailHtml(subject, body);
+    const body = rawBody.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').slice(0, 12_000);
+    // Security guard: always generate HTML server-side via buildRtlEmailHtml so user input is escaped.
+    const html = buildRtlEmailHtml(subject, body);
 
     const env = getEnv();
     const resendKey = (env.RESEND_API_KEY || '').trim();

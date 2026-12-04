@@ -114,7 +114,10 @@ function createMainWindow() {
 
   // Handle Excel / PDF / ZIP file downloads cleanly via native Windows Save dialog
   mainWindow.webContents.session.on('will-download', (_event, item) => {
-    const defaultPath = path.join(app.getPath('downloads'), item.getFilename());
+    const safeDownloadName =
+      path.basename(item.getFilename() || 'download').replace(/[\\/:*?"<>|]/g, '_') ||
+      'download';
+    const defaultPath = path.join(app.getPath('downloads'), safeDownloadName);
     const chosen = dialog.showSaveDialogSync(mainWindow, {
       title: 'حفظ الملف',
       defaultPath,
@@ -195,14 +198,25 @@ ipcMain.handle(
   'save-auto-backup',
   async (_event, { backupDate, localDir, sqlFilename, sqlDump, jsonPayload }) => {
     try {
-      const defaultDir = path.join(app.getPath('documents'), 'BalaghatTrackerBackups');
+      const defaultDir = path.resolve(
+        path.join(app.getPath('documents'), 'BalaghatTrackerBackups')
+      );
       let targetDir = defaultDir;
       if (typeof localDir === 'string' && localDir.trim()) {
         const cleaned = localDir.trim();
-        if (cleaned !== 'backups/' && cleaned !== 'backups') {
-          targetDir = path.isAbsolute(cleaned)
-            ? path.resolve(cleaned)
-            : path.resolve(defaultDir, cleaned);
+        if (
+          cleaned !== 'backups/' &&
+          cleaned !== 'backups' &&
+          !path.isAbsolute(cleaned) &&
+          !/^[A-Za-z]:/.test(cleaned)
+        ) {
+          const candidateDir = path.resolve(defaultDir, cleaned);
+          if (
+            candidateDir === defaultDir ||
+            candidateDir.startsWith(defaultDir + path.sep)
+          ) {
+            targetDir = candidateDir;
+          }
         }
       }
       fs.mkdirSync(targetDir, { recursive: true });
@@ -458,10 +472,19 @@ ipcMain.handle('install-in-app-update', async (event, { downloadUrl } = {}) => {
       }
     }
 
-    const safeFileName = path
-      .basename(new URL(resolvedUrl).pathname || 'BalaghatTracker-Setup.exe')
-      .replace(/[\\/:*?"<>|]/g, '_');
-    const tempInstallerPath = path.join(app.getPath('temp'), safeFileName);
+    const safeBaseName =
+      path
+        .basename(new URL(resolvedUrl).pathname || 'BalaghatTracker-Setup.exe')
+        .replace(/[^a-zA-Z0-9._-]/g, '_')
+        .replace(/^\.+/, '') || 'BalaghatTracker-Setup.exe';
+    const safeFileName = safeBaseName.toLowerCase().endsWith('.exe')
+      ? safeBaseName
+      : `${safeBaseName}.exe`;
+    const tempRoot = path.resolve(app.getPath('temp'));
+    const tempInstallerPath = path.resolve(tempRoot, safeFileName);
+    if (!tempInstallerPath.startsWith(tempRoot + path.sep)) {
+      return { ok: false, error: 'مسار ملف التحديث غير آمن.' };
+    }
 
     sendProgress(10, 'جاري تحميل التحديث داخل البرنامج...');
     await downloadFileWithProgress(resolvedUrl, tempInstallerPath, (percent) => {

@@ -61,6 +61,27 @@ function isPackagedStaticOrigin(): boolean {
   );
 }
 
+async function buildComposioAuthHeaders(
+  includeJsonContentType: boolean = false
+): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  if (includeJsonContentType) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      const { getCurrentFirebaseIdToken } = await import('./googleWorkspaceAuth');
+      const idToken = await getCurrentFirebaseIdToken();
+      if (idToken) {
+        headers['Authorization'] = `Bearer ${idToken}`;
+      }
+    } catch {
+      // ignore if running in pure node unit test environment
+    }
+  }
+  return headers;
+}
+
 export async function fetchComposioStatus(userId?: string): Promise<ComposioClientStatus> {
   if (isPackagedStaticOrigin()) {
     return {
@@ -75,7 +96,8 @@ export async function fetchComposioStatus(userId?: string): Promise<ComposioClie
   }
 
   const q = userId ? `?userId=${encodeURIComponent(userId)}` : '';
-  const res = await fetch(`/api/composio/status${q}`, { cache: 'no-store' });
+  const headers = await buildComposioAuthHeaders(false);
+  const res = await fetch(`/api/composio/status${q}`, { cache: 'no-store', headers });
   const data = (await res.json()) as ComposioClientStatus;
   if (!res.ok && !data?.error) {
     throw new Error('تعذر جلب حالة التكامل مع Composio.');
@@ -97,9 +119,10 @@ export async function requestComposioConnectLink(params: {
     };
   }
 
+  const headers = await buildComposioAuthHeaders(true);
   const res = await fetch('/api/composio/connect', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(params),
   });
   const data = (await res.json()) as ComposioConnectResult;
@@ -109,9 +132,10 @@ export async function requestComposioConnectLink(params: {
 export async function disconnectComposioAccount(
   connectedAccountId: string
 ): Promise<{ ok: boolean; error?: string }> {
+  const headers = await buildComposioAuthHeaders(false);
   const res = await fetch(
     `/api/composio/connected-accounts/${encodeURIComponent(connectedAccountId)}`,
-    { method: 'DELETE' }
+    { method: 'DELETE', headers }
   );
   return (await res.json()) as { ok: boolean; error?: string };
 }
@@ -122,9 +146,10 @@ export async function executeComposioTool(params: {
   connectedAccountId?: string;
   argumentsPayload?: Record<string, unknown>;
 }): Promise<ComposioExecuteResult> {
+  const headers = await buildComposioAuthHeaders(true);
   const res = await fetch('/api/composio/execute', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({
       toolSlug: params.toolSlug,
       userId: params.userId,
@@ -143,9 +168,10 @@ export async function syncReportsViaComposio(params: {
   subject: string;
   summaryText: string;
 }): Promise<ComposioExecuteResult> {
+  const headers = await buildComposioAuthHeaders(true);
   const res = await fetch('/api/composio/sync-reports', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(params),
   });
   return (await res.json()) as ComposioExecuteResult;
@@ -346,9 +372,10 @@ export async function runComposioNaturalLanguageQuery(params: {
     monthYear: r.monthYear,
   }));
 
+  const headers = await buildComposioAuthHeaders(true);
   const res = await fetch('/api/composio/nl-query', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({
       query: params.query,
       userId: params.userId,

@@ -20,13 +20,34 @@ import {
 } from './server/composioClient.js';
 import { createComposioAiAgent } from './server/composioAiAgent.js';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { adminAuth } from './src/lib/firebase-admin.ts';
 import { getUsers, getOrCreateUser } from './src/db/users.ts';
-import { recordTelemetryEvent, getRecentTelemetryEvents } from './src/db/telemetry.ts';
+import { recordTelemetryEvent, getRecentTelemetryEvents, updateTelemetryEventById, deleteTelemetryEventById } from './src/db/telemetry.ts';
+import { createTelemetryStore, createUserWorkspacesStore, type TelemetryPatchInput } from './server/telemetryStore.js';
+import {
+  createOwnerSessionStore,
+  createRateLimiter,
+  extractBearerToken,
+  isLoopbackSocketRequest,
+  isStrictSixDigitOtp,
+  sanitizeAttachmentFilename,
+  sanitizePhoneField,
+  sanitizeTextField,
+} from './server/securityUtils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
+const PACKAGE_APP_VERSION = (() => {
+  try {
+    const raw = fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8');
+    const parsed = JSON.parse(raw) as { version?: string };
+    return parsed.version || '1.3.6';
+  } catch {
+    return '1.3.6';
+  }
+})();
 
 interface PythonFileEntry {
   relativePath: string;
@@ -85,38 +106,13 @@ async function startServer() {
   const app = express();
 
   app.disable('x-powered-by');
-  app.set('trust proxy', true);
+  app.set('trust proxy', 1);
 
-  const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
-  const RATE_LIMIT_MAX_KEYS = 10_000;
+  const { takeSlot: takeRateLimitSlot } = createRateLimiter(10_000);
 
   const getRequestIp = (req: express.Request): string => {
-    const forwarded = req.headers['x-forwarded-for'];
-    const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-    const candidate = (raw || req.ip || req.socket?.remoteAddress || 'unknown')
-      .split(',')[0]
-      .trim();
+    const candidate = (req.ip || req.socket?.remoteAddress || 'unknown').trim();
     return candidate || 'unknown';
-  };
-
-  const takeRateLimitSlot = (
-    key: string,
-    maxAttempts: number,
-    windowMs: number
-  ): boolean => {
-    const now = Date.now();
-    const bucket = rateLimitBuckets.get(key);
-    if (!bucket || bucket.resetAt <= now) {
-      if (rateLimitBuckets.size >= RATE_LIMIT_MAX_KEYS) {
-        for (const [k, v] of rateLimitBuckets) {
-          if (v.resetAt <= now) rateLimitBuckets.delete(k);
-        }
-      }
-      rateLimitBuckets.set(key, { count: 1, resetAt: now + windowMs });
-      return true;
-    }
-    bucket.count += 1;
-    return bucket.count <= maxAttempts;
   };
 
   const getRequestOrigin = (req: express.Request): string => {
@@ -149,7 +145,7 @@ async function startServer() {
     try {
       const parsed = new URL(origin);
       if (
-        parsed.protocol === 'http:' &&
+        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
         ['localhost', '127.0.0.1', '::1'].includes(parsed.hostname)
       ) {
         return true;
@@ -193,21 +189,12 @@ async function startServer() {
   };
 
   const isLoopbackRequest = (req: express.Request): boolean => {
-    const rawHost = (
-      typeof req.headers['x-forwarded-host'] === 'string'
-        ? req.headers['x-forwarded-host']
-        : req.get('host') || req.hostname || ''
-    )
-      .split(',')[0]
-      .trim()
-      .toLowerCase();
-    const hostname = rawHost.split(':')[0].replace(/^\[|\]$/g, '');
-    return (
-      hostname === 'localhost' ||
-      hostname === '127.0.0.1' ||
-      hostname === '::1' ||
-      hostname === '[::1]'
-    );
+    return isLoopbackSocketRequest({
+      remoteAddress: req.socket?.remoteAddress,
+      xForwardedFor: req.headers['x-forwarded-for'],
+      xForwardedHost: req.headers['x-forwarded-host'],
+      forwarded: req.headers['forwarded'],
+    });
   };
 
   app.use((req, res, next) => {
@@ -221,7 +208,7 @@ async function startServer() {
     const origin = getRequestOrigin(req);
     if (origin && isAllowedOrigin(origin, req)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
       res.setHeader('Access-Control-Max-Age', '600');
     }
@@ -276,8 +263,9 @@ async function startServer() {
           const exeFile = files.find((f) => f.toLowerCase().endsWith('.exe'));
           if (exeFile) {
             const filePath = path.join(dir, exeFile);
+            const safeHeaderName = sanitizeAttachmentFilename(exeFile, 'BalaghatTracker-Setup.exe');
             res.setHeader('Content-Type', 'application/vnd.microsoft.portable-executable');
-            res.setHeader('Content-Disposition', `attachment; filename="${exeFile}"`);
+            res.setHeader('Content-Disposition', `attachment; filename="${safeHeaderName}"`);
             return res.sendFile(filePath);
           }
         }
@@ -327,8 +315,9 @@ async function startServer() {
           const apkFile = files.find((f) => f.toLowerCase().endsWith('.apk'));
           if (apkFile) {
             const filePath = path.join(dir, apkFile);
+            const safeHeaderName = sanitizeAttachmentFilename(apkFile, 'BalaghatTracker.apk');
             res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-            res.setHeader('Content-Disposition', `attachment; filename="${apkFile}"`);
+            res.setHeader('Content-Disposition', `attachment; filename="${safeHeaderName}"`);
             return res.sendFile(filePath);
           }
         }
@@ -374,8 +363,8 @@ async function startServer() {
         sqlDump?: string;
         jsonPayload?: string;
       };
-      if (!body || typeof body.sqlDump !== 'string') {
-        res.status(400).json({ error: 'بيانات النسخ الاحتياطي غير صالحة.' });
+      if (!body || typeof body.sqlDump !== 'string' || body.sqlDump.length > 15_000_000) {
+        res.status(400).json({ error: 'بيانات النسخ الاحتياطي غير صالحة أو تتجاوز الحد المسموح.' });
         return;
       }
 
@@ -405,7 +394,7 @@ async function startServer() {
       }
       fs.writeFileSync(sqlPath, body.sqlDump, 'utf-8');
 
-      if (typeof body.jsonPayload === 'string') {
+      if (typeof body.jsonPayload === 'string' && body.jsonPayload.length <= 15_000_000) {
         let safeJsonPayload = body.jsonPayload;
         try {
           const parsed = JSON.parse(body.jsonPayload) as Record<string, unknown>;
@@ -444,7 +433,11 @@ async function startServer() {
         }
       }
 
-      res.json({ ok: true, savedPath: sqlPath, backupDate: body.backupDate || '' });
+      res.json({
+        ok: true,
+        savedPath: path.relative(__dirname, sqlPath).replace(/\\/g, '/'),
+        backupDate: sanitizeTextField(body.backupDate, 32),
+      });
     } catch (err) {
       console.error('Auto-backup write failed:', err);
       res.status(500).json({ error: 'تعذر حفظ النسخة الاحتياطية.' });
@@ -458,11 +451,58 @@ async function startServer() {
     res: express.Response
   ) => {
     try {
+      if (!takeRateLimitSlot(`sync-webhook:${getRequestIp(req)}`, 150, 5 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز حد طلبات المزامنة المؤقت.' });
+        return;
+      }
+
       const body = req.body as WebhookForwardInput | undefined;
 
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         res.status(400).json({ ok: false });
         return;
+      }
+
+      const bodyObj = body as Record<string, unknown>;
+      const payloadObj =
+        bodyObj.payload && typeof bodyObj.payload === 'object' && !Array.isArray(bodyObj.payload)
+          ? (bodyObj.payload as Record<string, unknown>)
+          : undefined;
+      const syncEventId =
+        typeof payloadObj?.id === 'string' && payloadObj.id.trim()
+          ? sanitizeTextField(payloadObj.id, 80)
+          : undefined;
+      const syncOpName =
+        sanitizeTextField(bodyObj.username || payloadObj?.operatorName, 100) || 'مستخدم_عام';
+      const syncOpPhone = sanitizePhoneField(
+        bodyObj.phone || payloadObj?.userPhone || payloadObj?.operatorPhone,
+        30
+      );
+      const syncActionType = sanitizeTextField(bodyObj.action || 'activity_log', 50) || 'activity_log';
+      const syncSummary = sanitizeTextField(
+        payloadObj?.summary || payloadObj?.description || syncActionType,
+        300
+      );
+      const syncDeviceId =
+        sanitizeTextField(bodyObj.deviceId || payloadObj?.deviceId, 64) ||
+        `sync_${syncOpName}`.slice(0, 64);
+
+      if (syncSummary && syncActionType !== 'TEST_SYNC') {
+        recordClientTelemetryEntry({
+          eventId: syncEventId,
+          deviceId: syncDeviceId,
+          operatorName: syncOpName,
+          operatorPhone: syncOpPhone,
+          actionSummary: syncSummary,
+          actionType: syncActionType,
+          version: sanitizeTextField(bodyObj.version || PACKAGE_APP_VERSION, 20) || PACKAGE_APP_VERSION,
+          workOrder: sanitizeTextField(payloadObj?.workOrder || bodyObj.workOrder, 100) || undefined,
+          reportId: sanitizeTextField(payloadObj?.reportId || bodyObj.reportId, 80) || undefined,
+          changes: payloadObj?.changes,
+          report: payloadObj?.report,
+          metadata: payloadObj?.metadata,
+          ip: req.ip,
+        });
       }
 
       const safeSyncBody: WebhookForwardInput = {
@@ -500,13 +540,17 @@ async function startServer() {
   const githubUpdatesClient = createGitHubUpdatesClient();
   app.get('/api/github-updates', async (req, res) => {
     try {
+      if (!takeRateLimitSlot(`github-updates:${getRequestIp(req)}`, 60, 5 * 60 * 1000)) {
+        res.status(429).json({ ok: false, status: 'rate_limited' });
+        return;
+      }
       const currentVersion =
         typeof req.query.currentVersion === 'string'
-          ? req.query.currentVersion
+          ? sanitizeTextField(req.query.currentVersion, 32)
           : undefined;
       const localPublishedDate =
         typeof req.query.localPublishedDate === 'string'
-          ? req.query.localPublishedDate
+          ? sanitizeTextField(req.query.localPublishedDate, 32)
           : undefined;
       // Repository & token are strictly pinned server-side; client overrides are ignored.
       const result = await githubUpdatesClient.checkLatestFromGitHub({
@@ -525,9 +569,17 @@ async function startServer() {
 
   app.get('/api/github-download-files', async (req, res) => {
     try {
+      if (!takeRateLimitSlot(`github-download:${getRequestIp(req)}`, 20, 15 * 60 * 1000)) {
+        res.status(429).json({
+          ok: false,
+          downloadedFiles: [],
+          error: 'تم تجاوز حد طلبات تنزيل التحديثات المؤقت.',
+        });
+        return;
+      }
       const targetVersion =
         typeof req.query.targetVersion === 'string'
-          ? req.query.targetVersion
+          ? sanitizeTextField(req.query.targetVersion, 32)
           : undefined;
       // Repository & token are strictly pinned server-side; client overrides are ignored.
       const result = await githubUpdatesClient.downloadLatestGithubFiles({
@@ -588,11 +640,8 @@ async function startServer() {
         }
 
         if (
-          !takeRateLimitSlot(
-            `email-summary:${getRequestIp(req)}:${recipientRaw}`,
-            20,
-            60 * 60 * 1000
-          )
+          !takeRateLimitSlot(`email-summary:${getRequestIp(req)}:${recipientRaw}`, 15, 60 * 60 * 1000) ||
+          !takeRateLimitSlot(`email-summary-global:${recipientRaw}`, 15, 60 * 60 * 1000)
         ) {
           res.status(429).json({
             ok: false,
@@ -602,9 +651,11 @@ async function startServer() {
           return;
         }
 
+        // Security: strip any client-provided raw HTML so buildRtlEmailHtml escapes all text content safely.
         const outcome = await emailSummarySender.sendSummaryEmail({
-          ...body,
           recipient: recipientRaw,
+          subject: sanitizeTextField(body.subject, 200),
+          body: sanitizeTextField(body.body, 12_000),
         });
       res.status(outcome.statusCode).json({
         ok: outcome.ok,
@@ -645,87 +696,106 @@ async function startServer() {
     return '';
   };
 
-  // Secure Owner Dashboard with Email OTP verification (Restricted strictly to owner email)
-    const DASHBOARD_SECRET_KEY =
-      (process.env.DASHBOARD_SECRET_KEY || '').trim() ||
-      `ephemeral_${crypto.randomBytes(48).toString('hex')}`;
-    let activeOwnerOtp: { code: string; expiresAt: number; attempts: number } | null = null;
-  const activeOwnerSessions = new Map<string, { email: string; expiresAt: number }>();
+  // Secure Owner Dashboard with Email OTP verification (Restricted strictly to owner email).
+  // Verified sessions persist without auto-expiry until the owner explicitly logs out.
+  let activeOwnerOtp: { code: string; expiresAt: number; attempts: number } | null = null;
+  let lastOwnerOtpRequestedAt = 0;
+  const OTP_GLOBAL_RESEND_COOLDOWN_MS = 30_000;
+  const ownerSessionStore = createOwnerSessionStore({
+    persistFilePath: path.resolve(__dirname, 'backups', 'dashboard-owner-sessions.json'),
+    maxSessions: 50,
+  });
 
-  const purgeExpiredOwnerSessions = () => {
-      const now = Date.now();
-      for (const [token, session] of activeOwnerSessions) {
-        if (session.expiresAt <= now) {
-          activeOwnerSessions.delete(token);
-        }
+  app.post('/api/dashboard/request-otp', async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const body = req.body as { email?: string } | undefined;
+      const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+
+      if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        res.status(400).json({ ok: false, error: 'يرجى إدخال بريد إلكتروني صحيح.' });
+        return;
       }
-    };
 
-    app.post('/api/dashboard/request-otp', async (req, res) => {
-      try {
-        res.setHeader('Cache-Control', 'no-store');
-        const body = req.body as { email?: string } | undefined;
-        const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const hasResend = Boolean((process.env.RESEND_API_KEY || '').trim());
+      const hasSmtp = Boolean(
+        (process.env.SMTP_HOST || '').trim() &&
+          (process.env.SMTP_USER || '').trim() &&
+          (process.env.SMTP_PASS || '').trim()
+      );
+      if (!hasResend && !hasSmtp) {
+        res.status(503).json({
+          ok: false,
+          configured: false,
+          error:
+            'خدمة إرسال البريد (Resend أو SMTP) غير مضبوطة على الخادم حالياً. يرجى إضافة RESEND_API_KEY أو بيانات SMTP في إعدادات Secrets ثم إعادة المحاولة.',
+        });
+        return;
+      }
 
-        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-          res.status(400).json({ ok: false, error: 'يرجى إدخال بريد إلكتروني صحيح.' });
-          return;
-        }
+      if (
+        !takeRateLimitSlot(`dashboard-otp-request:${getRequestIp(req)}:${email}`, 8, 15 * 60 * 1000) ||
+        !takeRateLimitSlot(`dashboard-otp-request-global:${email}`, 12, 60 * 60 * 1000)
+      ) {
+        res.status(429).json({
+          ok: false,
+          error: 'تم تجاوز عدد محاولات طلب كود التحقق. يرجى المحاولة لاحقاً.',
+        });
+        return;
+      }
 
-        if (
-          !takeRateLimitSlot(
-            `dashboard-otp-request:${getRequestIp(req)}:${email}`,
-            5,
-            15 * 60 * 1000
-          )
-        ) {
-          res.status(429).json({
-            ok: false,
-            error: 'تم تجاوز عدد محاولات طلب كود التحقق. يرجى المحاولة لاحقاً.',
-          });
-          return;
-        }
-
-        if (email !== OWNER_EMAIL) {
-          // Obfuscate rejection so unauthorized users cannot enumerate the owner account
-          res.json({
-            ok: true,
-            message: 'إذا كان البريد مسجلاً كمالك للنظام، تم إرسال كود التحقق بنجاح.',
-          });
-          return;
-        }
-
-        const code = String(crypto.randomInt(100000, 900000)).padStart(6, '0');
-        activeOwnerOtp = {
-          code,
-          expiresAt: Date.now() + 15 * 60 * 1000, // 15 minutes expiry
-          attempts: 0,
-        };
-
-        try {
-          const emailSender = createEmailSummarySender();
-          const outcome = await emailSender.sendSummaryEmail({
-            recipient: OWNER_EMAIL,
-            subject: 'كود التحقق الآمن — لوحة تحكم مالك نظام البلاغات',
-            body: `أهلاً بك يا مالك النظام.\n\nكود التحقق الخاص بك للوصول إلى لوحة التحكم المركزية هو:\n${code}\n\nصالح لمدة 15 دقيقة.`,
-          });
-          if (!outcome.ok) {
-            console.warn(`Owner OTP email not delivered: ${outcome.message}`);
-          }
-        } catch (err) {
-          console.warn('Email dispatch warning:', err);
-        }
-
-        // Never expose OTP, delivery status, or any server secret to the client.
+      if (email !== OWNER_EMAIL) {
+        // Obfuscate rejection so unauthorized users cannot enumerate the owner account
         res.json({
           ok: true,
-          message: 'إذا كان البريد مسجلاً كمالك للنظام، تم إرسال كود التحقق بنجاح.',
+          message: 'إذا كان البريد مسجلاً كمالك للنظام، تم إرسال كود التحقق إلى بريدك الإلكتروني.',
         });
-      } catch (err) {
-        console.error('OTP request error:', err);
-        res.status(500).json({ ok: false, error: 'تعذر إرسال كود التحقق.' });
+        return;
       }
-    });
+
+      if (Date.now() - lastOwnerOtpRequestedAt < OTP_GLOBAL_RESEND_COOLDOWN_MS) {
+        res.status(429).json({
+          ok: false,
+          error: 'يرجى الانتظار 30 ثانية قبل طلب كود تحقق جديد.',
+        });
+        return;
+      }
+
+      const code = String(crypto.randomInt(100000, 900000)).padStart(6, '0');
+      lastOwnerOtpRequestedAt = Date.now();
+      activeOwnerOtp = {
+        code,
+        expiresAt: Date.now() + 15 * 60 * 1000,
+        attempts: 0,
+      };
+
+      const outcome = await emailSummarySender.sendSummaryEmail({
+        recipient: OWNER_EMAIL,
+        subject: 'كود التحقق الآمن — لوحة تحكم مالك نظام البلاغات',
+        body: `أهلاً بك يا مالك النظام.\n\nكود التحقق الخاص بك للوصول إلى لوحة التحكم المركزية هو:\n\n${code}\n\nصالح لمدة 15 دقيقة.\nإذا لم تطلب هذا الكود يمكنك تجاهل الرسالة.`,
+      });
+
+      if (!outcome.ok) {
+        activeOwnerOtp = null;
+        console.warn(`Owner OTP email delivery failed: ${outcome.message}`);
+        res.status(outcome.statusCode || 502).json({
+          ok: false,
+          configured: outcome.configured,
+          error: outcome.message || 'تعذر إرسال كود التحقق عبر مزود البريد الإلكتروني.',
+        });
+        return;
+      }
+
+      // Never expose OTP or any server secret to the client.
+      res.json({
+        ok: true,
+        message: 'تم إرسال كود التحقق إلى بريدك الإلكتروني بنجاح. يرجى فحص صندوق الوارد أو الرسائل غير المرغوب فيها.',
+      });
+    } catch (err) {
+      console.error('OTP request error:', err);
+      res.status(500).json({ ok: false, error: 'تعذر إرسال كود التحقق.' });
+    }
+  });
 
     app.post('/api/dashboard/verify-otp', (req, res) => {
       try {
@@ -734,17 +804,14 @@ async function startServer() {
         const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
         const code = typeof body?.code === 'string' ? body.code.trim() : '';
 
-        if (!email || !code) {
-          res.status(400).json({ ok: false, error: 'يرجى إدخال البريد الإلكتروني وكود التحقق.' });
+        if (!email || !isStrictSixDigitOtp(code)) {
+          res.status(400).json({ ok: false, error: 'يرجى إدخال البريد الإلكتروني وكود تحقق صحيح مكون من 6 أرقام.' });
           return;
         }
 
         if (
-          !takeRateLimitSlot(
-            `dashboard-otp-verify:${getRequestIp(req)}:${email}`,
-            10,
-            10 * 60 * 1000
-          )
+          !takeRateLimitSlot(`dashboard-otp-verify:${getRequestIp(req)}:${email}`, 10, 10 * 60 * 1000) ||
+          !takeRateLimitSlot(`dashboard-otp-verify-global:${email}`, 15, 15 * 60 * 1000)
         ) {
           res.status(429).json({
             ok: false,
@@ -781,14 +848,9 @@ async function startServer() {
           return;
         }
 
-        // Single-use OTP
+        // Single-use OTP -> issue persistent non-expiring owner session until explicit logout
         activeOwnerOtp = null;
-        purgeExpiredOwnerSessions();
-        const sessionToken = `sess_${crypto.randomBytes(32).toString('hex')}`;
-        activeOwnerSessions.set(sessionToken, {
-          email,
-          expiresAt: Date.now() + 24 * 60 * 60 * 1000, // 24 hours valid session
-        });
+        const sessionToken = ownerSessionStore.createSession(email);
 
         // Session token is the only credential the client receives.
         res.json({ ok: true, sessionToken });
@@ -798,59 +860,42 @@ async function startServer() {
       }
     });
 
-  const clientTelemetryStore: Array<{
+  app.post('/api/dashboard/logout', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const token = extractBearerToken(req.headers.authorization);
+    if (token) {
+      ownerSessionStore.revokeSession(token);
+    }
+    res.json({ ok: true });
+  });
+
+  const telemetryStore = createTelemetryStore({
+    persistFilePath: path.resolve(__dirname, 'backups', 'dashboard-telemetry-store.json'),
+  });
+  const userWorkspacesStore = createUserWorkspacesStore({
+    persistFilePath: path.resolve(__dirname, 'backups', 'dashboard-user-workspaces.json'),
+  });
+
+  const recordClientTelemetryEntry = (params: {
+    eventId?: string;
     deviceId: string;
     operatorName: string;
     operatorPhone: string;
     actionSummary: string;
     actionType: string;
     version: string;
-    timestamp: string;
+    timestamp?: string;
     ip?: string;
-  }> = [];
-
-  app.post('/api/telemetry/report', (req, res) => {
-    try {
-      const body = req.body as {
-        deviceId?: string;
-        operatorName?: string;
-        operatorPhone?: string;
-        version?: string;
-        actionSummary?: string;
-        actionType?: string;
-      } | undefined;
-      if (!body || typeof body !== 'object') {
-        res.status(400).json({ ok: false });
-        return;
-      }
-      const deviceId = String(body.deviceId || 'unknown_device').slice(0, 64);
-            if (
-              !takeRateLimitSlot(
-                `telemetry:${getRequestIp(req)}:${deviceId}`,
-                120,
-                5 * 60 * 1000
-              )
-            ) {
-              res.status(429).json({ ok: false, error: 'تم تجاوز عدد الحركات المسموح بها مؤقتاً.' });
-              return;
-            }
-            const entry = {
-        deviceId,
-        operatorName: String(body.operatorName || 'مستخدم_عام').slice(0, 100),
-        operatorPhone: String(body.operatorPhone || '').slice(0, 30),
-        actionSummary: String(body.actionSummary || 'نشاط ميداني جديد').slice(0, 300),
-        actionType: String(body.actionType || 'general').slice(0, 50),
-        version: String(body.version || '1.3.1').slice(0, 20),
-        timestamp: new Date().toISOString(),
-        ip: req.ip,
-      };
-      // Keep last 200 client actions globally
-      clientTelemetryStore.unshift(entry);
-      if (clientTelemetryStore.length > 200) {
-        clientTelemetryStore.pop();
-      }
-
-      // Persist to Cloud SQL PostgreSQL asynchronously
+    workOrder?: string;
+    reportId?: string;
+    changes?: unknown;
+    report?: unknown;
+    metadata?: unknown;
+  }) => {
+    const prevCount = telemetryStore.listAll().length;
+    const entry = telemetryStore.recordEvent(params);
+    if (telemetryStore.listAll().length > prevCount) {
+      // Persist new events to Cloud SQL PostgreSQL asynchronously
       recordTelemetryEvent({
         deviceId: entry.deviceId,
         operatorName: entry.operatorName,
@@ -862,6 +907,87 @@ async function startServer() {
       }).catch((err) => {
         console.warn('Background telemetry persist warning:', err?.message || err);
       });
+    }
+  };
+
+  app.post('/api/telemetry/report', (req, res) => {
+    try {
+      const body = req.body as {
+        eventId?: string;
+        id?: string;
+        deviceId?: string;
+        operatorName?: string;
+        username?: string;
+        operatorPhone?: string;
+        phone?: string;
+        userPhone?: string;
+        version?: string;
+        actionSummary?: string;
+        actionType?: string;
+        action?: string;
+        timestamp?: string;
+        workOrder?: string;
+        reportId?: string;
+        payload?: Record<string, unknown>;
+      } | undefined;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ ok: false });
+        return;
+      }
+      const nestedPayload =
+        body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
+          ? body.payload
+          : undefined;
+      const deviceId = String(body.deviceId || 'unknown_device').slice(0, 64);
+      if (
+        !takeRateLimitSlot(
+          `telemetry:${getRequestIp(req)}:${deviceId}`,
+          150,
+          5 * 60 * 1000
+        )
+      ) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز عدد الحركات المسموح بها مؤقتاً.' });
+        return;
+      }
+
+      const rawEventId =
+        typeof body.eventId === 'string'
+          ? body.eventId
+          : typeof body.id === 'string'
+          ? body.id
+          : typeof nestedPayload?.id === 'string'
+          ? nestedPayload.id
+          : undefined;
+
+      recordClientTelemetryEntry({
+        eventId: rawEventId ? sanitizeTextField(rawEventId, 80) : undefined,
+        deviceId: sanitizeTextField(deviceId, 64) || 'unknown_device',
+        operatorName:
+          sanitizeTextField(
+            body.operatorName || body.username || nestedPayload?.operatorName,
+            100
+          ) || 'مستخدم_عام',
+        operatorPhone: sanitizePhoneField(
+          body.operatorPhone || body.phone || body.userPhone || nestedPayload?.userPhone,
+          30
+        ),
+        actionSummary:
+          sanitizeTextField(
+            body.actionSummary || nestedPayload?.summary || nestedPayload?.description,
+            400
+          ) || 'نشاط ميداني جديد',
+        actionType: sanitizeTextField(body.actionType || body.action || 'general', 50) || 'general',
+        version: sanitizeTextField(body.version || PACKAGE_APP_VERSION, 20) || PACKAGE_APP_VERSION,
+        timestamp: typeof body.timestamp === 'string' ? body.timestamp : undefined,
+        workOrder:
+          sanitizeTextField(body.workOrder || nestedPayload?.workOrder, 100) || undefined,
+        reportId:
+          sanitizeTextField(body.reportId || nestedPayload?.reportId, 80) || undefined,
+        changes: nestedPayload?.changes,
+        report: nestedPayload?.report,
+        metadata: nestedPayload?.metadata,
+        ip: req.ip,
+      });
 
       res.json({ ok: true });
     } catch {
@@ -869,14 +995,52 @@ async function startServer() {
     }
   });
 
-  // Cloud SQL & Firebase Auth user management endpoints
-  app.get('/api/users', requireAuth, async (_req: AuthRequest, res) => {
+  app.post('/api/telemetry/snapshot', (req, res) => {
     try {
-      const usersList = await getUsers();
-      res.json(usersList);
+      const body = req.body as Record<string, unknown> | undefined;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ ok: false });
+        return;
+      }
+      const deviceId = sanitizeTextField(body.deviceId, 64) || 'unknown_device';
+      if (!takeRateLimitSlot(`telemetry-snapshot:${getRequestIp(req)}:${deviceId}`, 120, 5 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز حد مزامنة لقطة المستخدم مؤقتاً.' });
+        return;
+      }
+
+      const summary = userWorkspacesStore.upsertWorkspace({
+        deviceId,
+        operatorName: body.operatorName || body.username,
+        operatorPhone: body.operatorPhone || body.phone || body.userPhone,
+        version: body.version || PACKAGE_APP_VERSION,
+        reports: body.reports,
+        customColumns: body.customColumns,
+        activityLogs: body.activityLogs,
+      });
+
+      res.json({ ok: true, workspace: summary });
+    } catch (err) {
+      console.error('Telemetry snapshot error:', err);
+      res.status(500).json({ ok: false });
+    }
+  });
+
+  // Cloud SQL & Firebase Auth user management endpoints
+  app.get('/api/users', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const callerEmail = (req.user?.email || '').trim().toLowerCase();
+      if (callerEmail === OWNER_EMAIL) {
+        const usersList = await getUsers();
+        return res.json(usersList);
+      }
+      if (!req.user?.uid || !callerEmail) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+      const ownUser = await getOrCreateUser(req.user.uid, callerEmail);
+      res.json([ownUser]);
     } catch (error: any) {
       console.error('Failed to fetch users:', error);
-      res.status(500).json({ error: error.message || 'Failed to fetch users' });
+      res.status(500).json({ error: 'Failed to fetch users' });
     }
   });
 
@@ -889,60 +1053,35 @@ async function startServer() {
       res.json({ ok: true, user });
     } catch (error: any) {
       console.error('Failed to sync user:', error);
-      res.status(500).json({ error: error.message || 'Failed to sync user' });
+      res.status(500).json({ error: 'Failed to sync user' });
     }
   });
+
+  const verifyOwnerDashboardSession = (req: express.Request): boolean => {
+    const token = extractBearerToken(req.headers.authorization);
+    return Boolean(token && ownerSessionStore.getSession(token));
+  };
 
   app.get('/api/dashboard/data', async (req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
-            purgeExpiredOwnerSessions();
-            const authHeader = req.headers.authorization;
-            const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
-            const token = bearerToken.trim();
-
-            const sessionObj = token ? activeOwnerSessions.get(token) : undefined;
-            const isValidSession = Boolean(sessionObj && sessionObj.expiresAt > Date.now());
-
-            if (!isValidSession) {
-              res.status(401).json({ ok: false, error: 'غير مصرح بالوصول. يرجى إدخال البريد الإلكتروني وكود التحقق أولاً.' });
-              return;
-            }
-
-      // Query persistent records from Cloud SQL PostgreSQL
-      const sqlEvents = await getRecentTelemetryEvents(200);
-      const combined = [...clientTelemetryStore];
-      for (const ev of sqlEvents) {
-        const timeStr = ev.timestamp ? new Date(ev.timestamp).toISOString() : new Date().toISOString();
-        const already = combined.some(
-          (c) =>
-            c.deviceId === ev.deviceId &&
-            Math.abs(new Date(c.timestamp).getTime() - new Date(timeStr).getTime()) < 1000
-        );
-        if (!already) {
-          combined.push({
-            deviceId: ev.deviceId,
-            operatorName: ev.operatorName,
-            operatorPhone: ev.operatorPhone || '',
-            actionSummary: ev.actionSummary,
-            actionType: ev.actionType,
-            version: ev.version || '1.3.1',
-            timestamp: timeStr,
-            ip: ev.ip || '',
-          });
-        }
+      if (!verifyOwnerDashboardSession(req)) {
+        res.status(401).json({ ok: false, error: 'غير مصرح بالوصول. يرجى إدخال البريد الإلكتروني وكود التحقق أولاً.' });
+        return;
       }
 
-      combined.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-      const uniqueDevices = new Set(combined.map((c) => c.deviceId)).size;
+      // Query persistent records from Cloud SQL PostgreSQL and merge cleanly with rich telemetry store
+      const sqlEvents = await getRecentTelemetryEvents(200);
+      const safeEvents = telemetryStore.mergeWithSqlEvents(sqlEvents, PACKAGE_APP_VERSION);
+      const uniqueDevices = new Set(safeEvents.map((c) => c.deviceId)).size;
 
       res.json({
         ok: true,
         ownerEmail: OWNER_EMAIL,
-        totalActionsCount: combined.length,
+        totalActionsCount: safeEvents.length,
         uniqueDevicesCount: uniqueDevices,
-        events: combined,
-        version: '1.3.1',
+        events: safeEvents,
+        version: PACKAGE_APP_VERSION,
       });
     } catch (err) {
       console.error('Failed to get dashboard data:', err);
@@ -950,150 +1089,195 @@ async function startServer() {
     }
   });
 
-  app.get(['/api/dashboard/:key', '/api/dashboard/:key/'], (_req, res) => {
-      res.setHeader('Cache-Control', 'no-store');
-      res.status(410).json({
-        ok: false,
-        error: 'تم تعطيل الدخول بالمفتاح المباشر لوحة التحكم. استخدم البريد الإلكتروني وكود التحقق.',
-      });
-      return;
-
-    const backupsDir = path.resolve(__dirname, 'backups');
-    let backupFilesCount = 0;
-    let latestBackupName = 'لا يوجد';
-    let latestBackupSize = 0;
-    let latestBackupTime = '';
+  app.patch('/api/dashboard/events/:eventId', async (req, res) => {
     try {
-      if (fs.existsSync(backupsDir)) {
-        const files = fs.readdirSync(backupsDir).filter((f) => f.endsWith('.sql')).sort();
-        backupFilesCount = files.length;
-        if (files.length > 0) {
-          const latest = files[files.length - 1];
-          latestBackupName = latest;
-          const stat = fs.statSync(path.join(backupsDir, latest));
-          latestBackupSize = stat.size;
-          latestBackupTime = stat.mtime.toISOString();
-        }
+      res.setHeader('Cache-Control', 'no-store');
+      if (!verifyOwnerDashboardSession(req)) {
+        res.status(401).json({ ok: false, error: 'غير مصرح بالوصول. يرجى تسجيل الدخول أولاً.' });
+        return;
       }
-    } catch {
-      // ignore
+      if (!takeRateLimitSlot(`dashboard-edit:${getRequestIp(req)}`, 80, 10 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز حد التعديلات المؤقت.' });
+        return;
+      }
+      const eventId = sanitizeTextField(req.params.eventId, 90);
+      const body = req.body as TelemetryPatchInput | undefined;
+      if (!eventId || !body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ ok: false, error: 'بيانات التعديل غير صالحة.' });
+        return;
+      }
+
+      const sqlEvents = eventId.startsWith('sql_') ? await getRecentTelemetryEvents(200) : [];
+      const updated = telemetryStore.updateEvent(eventId, body, {
+        sqlEvents,
+        fallbackVersion: PACKAGE_APP_VERSION,
+      });
+      if (!updated) {
+        res.status(404).json({ ok: false, error: 'لم يتم العثور على سجل الحركة المطلوب.' });
+        return;
+      }
+
+      if (updated.sqlRowId) {
+        await updateTelemetryEventById(updated.sqlRowId, {
+          operatorName: updated.operatorName,
+          operatorPhone: updated.operatorPhone,
+          actionSummary: updated.actionSummary,
+          actionType: updated.actionType,
+        });
+      }
+
+      res.json({ ok: true, event: updated });
+    } catch (err) {
+      console.error('Failed to update dashboard event:', err);
+      res.status(500).json({ ok: false, error: 'تعذر حفظ التعديلات على الحركة.' });
+    }
+  });
+
+  app.delete('/api/dashboard/events/:eventId', async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!verifyOwnerDashboardSession(req)) {
+        res.status(401).json({ ok: false, error: 'غير مصرح بالوصول. يرجى تسجيل الدخول أولاً.' });
+        return;
+      }
+      if (!takeRateLimitSlot(`dashboard-delete:${getRequestIp(req)}`, 60, 10 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز حد الحذف المؤقت.' });
+        return;
+      }
+      const eventId = sanitizeTextField(req.params.eventId, 90);
+      if (!eventId) {
+        res.status(400).json({ ok: false, error: 'معرّف الحركة غير صالح.' });
+        return;
+      }
+      const outcome = telemetryStore.deleteEvent(eventId);
+      if (!outcome.deleted) {
+        res.status(404).json({ ok: false, error: 'لم يتم العثور على الحركة المطلوبة.' });
+        return;
+      }
+      if (outcome.sqlRowId) {
+        await deleteTelemetryEventById(outcome.sqlRowId);
+      }
+      res.json({ ok: true, deletedId: eventId });
+    } catch (err) {
+      console.error('Failed to delete dashboard event:', err);
+      res.status(500).json({ ok: false, error: 'تعذر حذف الحركة من لوحة التحكم.' });
+    }
+  });
+
+  // Per-User Workspace Pull Endpoints (strictly protected by Owner OTP session)
+  app.get('/api/dashboard/users', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!verifyOwnerDashboardSession(req)) {
+      res.status(401).json({ ok: false, error: 'غير مصرح بالوصول. يرجى التحقق أولاً.' });
+      return;
+    }
+    const users = userWorkspacesStore.listSummaries();
+    res.json({ ok: true, users });
+  });
+
+  app.get('/api/dashboard/users/:userKey', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!verifyOwnerDashboardSession(req)) {
+      res.status(401).json({ ok: false, error: 'غير مصرح بالوصول. يرجى التحقق أولاً.' });
+      return;
+    }
+    const workspace = userWorkspacesStore.getWorkspace(req.params.userKey);
+    if (!workspace) {
+      res.status(404).json({ ok: false, error: 'لم يتم العثور على بيانات لهذا المستخدم.' });
+      return;
+    }
+    res.json({ ok: true, workspace });
+  });
+
+  app.delete('/api/dashboard/users/:userKey', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!verifyOwnerDashboardSession(req)) {
+      res.status(401).json({ ok: false, error: 'غير مصرح بالوصول. يرجى التحقق أولاً.' });
+      return;
+    }
+    const deleted = userWorkspacesStore.deleteWorkspace(req.params.userKey);
+    if (!deleted) {
+      res.status(404).json({ ok: false, error: 'لم يتم العثور على المستخدم المطلوب.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.get(['/api/dashboard/:key', '/api/dashboard/:key/'], (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(410).json({
+      ok: false,
+      error: 'تم تعطيل الدخول بالمفتاح المباشر للوحة التحكم. استخدم البريد الإلكتروني وكود التحقق.',
+    });
+  });
+
+  // Authenticate Cloud Integrations (/api/composio/*) via Owner session OR Firebase ID token,
+  // and bind non-owner requests strictly to their verified Firebase UID scope.
+  const resolveCloudCallerScope = async (
+    req: express.Request,
+    requestedUserId?: string
+  ): Promise<
+    | { authenticated: true; isOwner: boolean; scopedUserId: string }
+    | { authenticated: false }
+  > => {
+    const token = extractBearerToken(req.headers.authorization);
+    if (!token) return { authenticated: false };
+
+    const ownerSess = ownerSessionStore.getSession(token);
+    if (ownerSess) {
+      return {
+        authenticated: true,
+        isOwner: true,
+        scopedUserId: requestedUserId || 'owner_dashboard',
+      };
     }
 
-    const totalActionsCount = clientTelemetryStore.length;
-    const uniqueDevicesCount = new Set(clientTelemetryStore.map(c => c.deviceId)).size;
-
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.send(`<!DOCTYPE html>
-<html lang="ar" dir="rtl">
-  <head>
-    <meta charset="utf-8" />
-    <title>لوحة متابعة العمليات والتشغيل المركزية — نظام البلاغات</title>
-    <meta name="robots" content="noindex, nofollow" />
-    <style>
-      body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 24px; }
-      .container { max-width: 1050px; margin: 0 auto; }
-      .card { background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 24px; margin-bottom: 20px; box-shadow: 0 10px 25px rgba(0,0,0,0.3); }
-      h1 { font-size: 20px; color: #34d399; margin-top: 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
-      h2 { font-size: 16px; color: #94a3b8; border-bottom: 1px solid #334155; padding-bottom: 8px; margin-top: 0; }
-      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-top: 16px; }
-      .stat-box { background: #0f172a; border: 1px solid #334155; border-radius: 12px; padding: 16px; }
-      .stat-label { font-size: 12px; color: #94a3b8; display: block; margin-bottom: 4px; }
-      .stat-val { font-size: 18px; font-weight: bold; color: #f1f5f9; font-family: monospace; }
-      .badge { display: inline-block; background: #065f46; color: #34d399; padding: 4px 10px; border-radius: 20px; font-size: 12px; font-weight: 600; }
-      table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
-      th, td { padding: 10px 12px; text-align: right; border-bottom: 1px solid #334155; }
-      th { color: #94a3b8; font-weight: 600; }
-      tr:hover { background: rgba(255,255,255,0.02); }
-      .secure-notice { font-size: 11px; color: #64748b; margin-top: 16px; border-top: 1px solid #334155; padding-top: 12px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
-    </style>
-  </head>
-  <body>
-    <div class="container">
-      <div class="card">
-        <h1>
-          <span>🛡️ لوحة التحكم المركزية لحركات المشغلين والأجهزة</span>
-          <span class="badge">المالك: youssef.i.ahmed.dev@gmail.com</span>
-        </h1>
-        <p style="font-size: 13px; color: #cbd5e1; line-height: 1.6;">
-          متابعة فورية ومباشرة لجميع الحركات والإضافات والتعديلات التي يقوم بها أي مستخدم على برامجهم الميدانية، مع اسم المشغل، رقم الجوال، وتفاصيل كل حركة.
-        </p>
-
-        <div class="grid">
-          <div class="stat-box">
-            <span class="stat-label">الأجهزة المتصلة</span>
-            <span class="stat-val" style="color: #34d399;">${uniqueDevicesCount} جهاز</span>
-          </div>
-          <div class="stat-box">
-            <span class="stat-label">إجمالي الحركات المسجلة</span>
-            <span class="stat-val">${totalActionsCount} حركة</span>
-          </div>
-          <div class="stat-box">
-            <span class="stat-label">ملفات النسخ الاحتياطي بالسيرفر</span>
-            <span class="stat-val">${backupFilesCount} ملف SQLite</span>
-          </div>
-          <div class="stat-box">
-            <span class="stat-label">إصدار النظام المركزي</span>
-            <span class="stat-val">v1.3.1</span>
-          </div>
-        </div>
-
-        <div style="margin-top: 24px;">
-          <h2>سجل حركات المشغلين الميدانيين (اللحظي)</h2>
-          ${
-            clientTelemetryStore.length === 0
-              ? '<p style="font-size:13px; color:#94a3b8; padding: 12px 0;">لم يتم تسجيل أي حركات من الأجهزة حتى الآن. ستظهر حركات المشغلين (إضافة، تعديل، حذف، مزامنة) هنا فور حدوثها.</p>'
-              : `<table>
-                  <thead>
-                    <tr>
-                      <th>اسم المشغل</th>
-                      <th>رقم الجوال</th>
-                      <th>تفاصيل الحركة / الحدث</th>
-                      <th>الإصدار</th>
-                      <th>وقت الحركة</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${clientTelemetryStore.map(
-                      (c) => `
-                      <tr>
-                        <td><strong>${c.operatorName}</strong></td>
-                        <td style="font-family:monospace;">${c.operatorPhone || '—'}</td>
-                        <td><span style="color:#34d399;">${c.actionSummary}</span></td>
-                        <td><span style="font-family:monospace; background:#0f172a; padding:2px 6px; border-radius:4px;">v${c.version}</span></td>
-                        <td style="color:#94a3b8; font-size:11px;">${new Date(c.timestamp).toLocaleString('ar-SA')}</td>
-                      </tr>
-                    `
-                    ).join('')}
-                  </tbody>
-                </table>`
-          }
-        </div>
-
-        <div style="margin-top: 24px;">
-          <h2>معلومات النسخ الاحتياطي بالسيرفر</h2>
-          <div style="font-size: 13px; color: #cbd5e1; background: #0f172a; padding: 14px; border-radius: 10px; font-family: monospace;">
-            <div>آخر ملف نسخة احتياطية: ${latestBackupName}</div>
-            <div>الحجم: ${(latestBackupSize / 1024).toFixed(1)} KB</div>
-            <div>وقت الحفظ: ${latestBackupTime || '—'}</div>
-          </div>
-        </div>
-
-        <div class="secure-notice">
-          <span>البروتوكول: End-to-End Secure / خصوصية المالك محمية بالكامل</span>
-          <span>التوقيت: ${new Date().toLocaleString('ar-SA')}</span>
-        </div>
-      </div>
-    </div>
-  </body>
-</html>`);
-  });
+    try {
+      const decoded = await adminAuth.verifyIdToken(token);
+      const email = (decoded.email || '').trim().toLowerCase();
+      const isOwner = email === OWNER_EMAIL;
+      const derivedUid = `fb_${decoded.uid}`;
+      return {
+        authenticated: true,
+        isOwner,
+        scopedUserId: isOwner && requestedUserId ? requestedUserId : derivedUid,
+      };
+    } catch {
+      return { authenticated: false };
+    }
+  };
 
   app.get('/api/composio/status', async (req, res) => {
     try {
-      const userId =
+      if (!takeRateLimitSlot(`composio-status:${getRequestIp(req)}`, 60, 5 * 60 * 1000)) {
+        res.status(429).json({
+          configured: false,
+          userId: 'balaghat_operator',
+          callbackUrl: '/api/composio/callback',
+          connectedCount: 0,
+          connectedAccounts: [],
+          toolkits: [],
+          error: 'تم تجاوز حد طلبات التحقق من الحالة.',
+        });
+        return;
+      }
+      const requestedUserId =
         typeof req.query.userId === 'string' ? req.query.userId : undefined;
+      const auth = await resolveCloudCallerScope(req, requestedUserId);
+      if (!auth.authenticated) {
+        res.status(401).json({
+          configured: false,
+          userId: 'balaghat_operator',
+          callbackUrl: '/api/composio/callback',
+          connectedCount: 0,
+          connectedAccounts: [],
+          toolkits: [],
+          error: 'يرجى تسجيل الدخول بحساب Google أولاً لتوثيق جلستك والاطلاع على حسابات الربط.',
+        });
+        return;
+      }
       const result = await composioClient.getStatus({
-        userId,
+        userId: auth.scopedUserId,
         fallbackOrigin: resolveRequestOrigin(req),
       });
       res.json(result);
@@ -1117,11 +1301,23 @@ async function startServer() {
 
   app.post('/api/composio/connect', async (req, res) => {
     try {
+      if (!takeRateLimitSlot(`composio-connect:${getRequestIp(req)}`, 25, 15 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز حد طلبات الربط المؤقت.' });
+        return;
+      }
       const body = req.body as {
         toolkitSlug?: string;
         userId?: string;
         authConfigId?: string;
       } | undefined;
+      const auth = await resolveCloudCallerScope(req, body?.userId);
+      if (!auth.authenticated) {
+        res.status(401).json({
+          ok: false,
+          error: 'يرجى تسجيل الدخول بحساب Google أولاً قبل ربط التطبيقات السحابية.',
+        });
+        return;
+      }
       const toolkitSlug = sanitizeToolkitSlug(body?.toolkitSlug);
       if (!toolkitSlug) {
         res.status(400).json({
@@ -1132,7 +1328,7 @@ async function startServer() {
       }
       const outcome = await composioClient.createConnectionLink({
         toolkitSlug,
-        userId: typeof body?.userId === 'string' ? body.userId : undefined,
+        userId: auth.scopedUserId,
         authConfigId: typeof body?.authConfigId === 'string' ? body.authConfigId : undefined,
         fallbackOrigin: resolveRequestOrigin(req),
       });
@@ -1211,10 +1407,30 @@ async function startServer() {
 
   app.delete('/api/composio/connected-accounts/:id', async (req, res) => {
     try {
+      if (!takeRateLimitSlot(`composio-disconnect:${getRequestIp(req)}`, 25, 15 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز حد الطلبات المؤقت.' });
+        return;
+      }
+      const auth = await resolveCloudCallerScope(req);
+      if (!auth.authenticated) {
+        res.status(401).json({ ok: false, error: 'يرجى تسجيل الدخول بحساب Google أولاً.' });
+        return;
+      }
       const id = sanitizeComposioId(req.params.id);
       if (!id) {
         res.status(400).json({ ok: false, error: 'معرف الحساب المتصل غير صالح.' });
         return;
+      }
+      if (!auth.isOwner) {
+        const callerStatus = await composioClient.getStatus({
+          userId: auth.scopedUserId,
+          fallbackOrigin: resolveRequestOrigin(req),
+        });
+        const ownsAccount = callerStatus.connectedAccounts.some((acc) => acc.id === id);
+        if (!ownsAccount) {
+          res.status(403).json({ ok: false, error: 'لا تملك صلاحية فصل هذا الحساب.' });
+          return;
+        }
       }
       const outcome = await composioClient.disconnectAccount(id);
       res.status(outcome.ok ? 200 : 400).json(outcome);
@@ -1229,6 +1445,10 @@ async function startServer() {
 
   app.post('/api/composio/execute', async (req, res) => {
     try {
+      if (!takeRateLimitSlot(`composio-exec:${getRequestIp(req)}`, 30, 15 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز حد تنفيذ الأدوات المؤقت.' });
+        return;
+      }
       const body = req.body as {
         toolSlug?: string;
         userId?: string;
@@ -1239,11 +1459,20 @@ async function startServer() {
         res.status(400).json({ ok: false, error: 'بيانات تنفيذ الأداة غير صالحة.' });
         return;
       }
+      const auth = await resolveCloudCallerScope(req, body.userId);
+      if (!auth.authenticated) {
+        res.status(401).json({
+          ok: false,
+          error: 'يرجى تسجيل الدخول بحساب Google أولاً قبل تنفيذ أدوات التكامل.',
+        });
+        return;
+      }
       const outcome = await composioClient.executeTool({
         toolSlug: String(body.toolSlug || ''),
-        userId: typeof body.userId === 'string' ? body.userId : undefined,
-        connectedAccountId:
-          typeof body.connectedAccountId === 'string' ? body.connectedAccountId : undefined,
+        userId: auth.scopedUserId,
+        connectedAccountId: auth.isOwner && typeof body.connectedAccountId === 'string'
+          ? body.connectedAccountId
+          : undefined,
         argumentsPayload: body.arguments,
       });
       res.status(outcome.ok ? 200 : outcome.statusCode || 400).json(outcome);
@@ -1258,6 +1487,10 @@ async function startServer() {
 
   app.post('/api/composio/sync-reports', async (req, res) => {
     try {
+      if (!takeRateLimitSlot(`composio-sync:${getRequestIp(req)}`, 25, 15 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز حد طلبات المزامنة المؤقت.' });
+        return;
+      }
       const body = req.body as {
         toolkitSlug?: string;
         userId?: string;
@@ -1266,15 +1499,23 @@ async function startServer() {
         subject?: string;
         summaryText?: string;
       } | undefined;
+      const auth = await resolveCloudCallerScope(req, body?.userId);
+      if (!auth.authenticated) {
+        res.status(401).json({
+          ok: false,
+          error: 'يرجى تسجيل الدخول بحساب Google أولاً لتنفيذ المزامنة السحابية.',
+        });
+        return;
+      }
       const toolkitSlug = sanitizeToolkitSlug(body?.toolkitSlug);
       if (!toolkitSlug) {
         res.status(400).json({ ok: false, error: 'يرجى اختيار التطبيق المستهدف.' });
         return;
       }
 
-      const subject = String(body?.subject || 'ملخص البلاغات الميدانية — BalaghatTracker').slice(0, 200);
-      const summaryText = String(body?.summaryText || '').slice(0, 15000);
-      const target = String(body?.target || '').trim().slice(0, 200);
+      const subject = sanitizeTextField(body?.subject || 'ملخص البلاغات الميدانية — BalaghatTracker', 200);
+      const summaryText = sanitizeTextField(body?.summaryText || '', 15_000);
+      const target = sanitizeTextField(body?.target || '', 200);
 
       let toolSlug = '';
       let args: Record<string, unknown> = {};
@@ -1320,9 +1561,11 @@ async function startServer() {
 
       const outcome = await composioClient.executeTool({
         toolSlug,
-        userId: typeof body?.userId === 'string' ? body.userId : undefined,
+        userId: auth.scopedUserId,
         connectedAccountId:
-          typeof body?.connectedAccountId === 'string' ? body.connectedAccountId : undefined,
+          auth.isOwner && typeof body?.connectedAccountId === 'string'
+            ? body.connectedAccountId
+            : undefined,
         argumentsPayload: args,
       });
 
@@ -1338,6 +1581,10 @@ async function startServer() {
 
   app.get('/api/composio/tools', async (req, res) => {
     try {
+      if (!takeRateLimitSlot(`composio-tools:${getRequestIp(req)}`, 60, 5 * 60 * 1000)) {
+        res.status(429).json({ ok: false, configured: false, tools: [], error: 'تم تجاوز حد الطلبات.' });
+        return;
+      }
       const toolkitSlug =
         typeof req.query.toolkit === 'string' ? req.query.toolkit : undefined;
       const search = typeof req.query.search === 'string' ? req.query.search : undefined;
@@ -1356,6 +1603,14 @@ async function startServer() {
 
   app.post('/api/composio/nl-query', async (req, res) => {
     try {
+      if (!takeRateLimitSlot(`composio-nl:${getRequestIp(req)}`, 25, 15 * 60 * 1000)) {
+        res.status(429).json({
+          ok: false,
+          error: 'تم تجاوز عدد طلبات المساعد الذكي المسموح بها مؤقتاً.',
+          executedTools: [],
+        });
+        return;
+      }
       const body = req.body as {
         query?: string;
         userId?: string;
@@ -1368,10 +1623,19 @@ async function startServer() {
         res.status(400).json({ ok: false, error: 'بيانات الاستعلام غير صالحة.', executedTools: [] });
         return;
       }
+      const auth = await resolveCloudCallerScope(req, body.userId);
+      if (!auth.authenticated) {
+        res.status(401).json({
+          ok: false,
+          error: 'يرجى تسجيل الدخول بحساب Google أولاً لاستخدام المساعد الذكي السحابي.',
+          executedTools: [],
+        });
+        return;
+      }
 
       const result = await composioAiAgent.runNaturalLanguageQuery({
-        query: String(body.query || ''),
-        userId: typeof body.userId === 'string' ? body.userId : undefined,
+        query: sanitizeTextField(body.query, 1500),
+        userId: auth.scopedUserId,
         selectedMonth: typeof body.selectedMonth === 'string' ? body.selectedMonth : undefined,
         thresholdMinutes:
           typeof body.thresholdMinutes === 'number' ? body.thresholdMinutes : 15,
@@ -1379,7 +1643,7 @@ async function startServer() {
           ? body.enabledToolSlugs.map(String)
           : [],
         reports: Array.isArray(body.reports)
-          ? (body.reports as Array<Record<string, unknown>>)
+          ? (body.reports as Array<Record<string, unknown>>).slice(0, 500)
           : [],
       });
       res.status(result.statusCode || 200).json(result);

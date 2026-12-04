@@ -1,5 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Shield,
   Mail,
@@ -15,14 +14,54 @@ import {
   Activity,
   Database,
   LogOut,
-  Clock,
-  Filter,
-  Edit3,
+  Phone,
+  Eye,
   Download,
+  FileSpreadsheet,
+  X,
+  RotateCw,
+  Pencil,
+  Trash2,
+  Save,
+  ClipboardList,
+  UploadCloud,
+  Users,
+  ArrowDownToLine,
+  Layers,
+  Replace,
 } from 'lucide-react';
-import { CURRENT_APP_VERSION } from '../utils/versionTracker.ts';
+import { CURRENT_APP_VERSION, loadOperatorProfile } from '../utils/operatorProfile';
+import { loadActivityLogs } from '../utils/activityLog';
+import {
+  flushSyncQueue,
+  loadSyncQueue,
+} from '../utils/realtimeOneDriveSync';
+import {
+  deleteJsonFromBackendEndpoints,
+  getJsonFromBackendEndpoints,
+  getOrCreateDeviceId,
+  neutralizeCsvCell,
+  patchJsonToBackendEndpoints,
+  postJsonToBackendEndpoints,
+  sanitizeTelHref,
+} from '../utils/telemetrySync';
+import {
+  exportDashboardEventsToExcelBlob,
+  exportSingleDashboardEventToExcelBlob,
+  type DashboardEventChange,
+  type DashboardReportSnapshot,
+} from '../utils/dashboardExcelExport';
+import { exportReportsToExcelBlob } from '../utils/excelExport';
+import {
+  normalizeCustomColumnType,
+  type CustomColumn,
+  type ReportRecord,
+} from '../utils/reportLogic';
 
 interface TelemetryEventItem {
+  id?: string;
+  eventId?: string;
+  sqlRowId?: number;
   deviceId: string;
   operatorName: string;
   operatorPhone: string;
@@ -30,24 +69,199 @@ interface TelemetryEventItem {
   actionType: string;
   version: string;
   timestamp: string;
-  ip?: string;
+  workOrder?: string;
+  reportId?: string;
+  changes?: DashboardEventChange[];
+  report?: DashboardReportSnapshot;
+  metadata?: Record<string, string | number | boolean>;
+  ownerNotes?: string;
+  editedAt?: string;
+}
+
+interface EventEditDraft {
+  operatorName: string;
+  operatorPhone: string;
+  actionType: string;
+  workOrder: string;
+  actionSummary: string;
+  ownerNotes: string;
+  contractor: string;
+  reportType: string;
+  location: string;
+  reportIssue: string;
+  assignmentIssue: string;
+}
+
+export interface UserWorkspaceSummaryItem {
+  userKey: string;
+  deviceId: string;
+  operatorName: string;
+  operatorPhone: string;
+  version: string;
+  lastSyncedAt: string;
+  reportsCount: number;
+  customColumnsCount: number;
+  activityLogsCount: number;
+}
+
+export interface StoredUserWorkspaceClient extends UserWorkspaceSummaryItem {
+  reports: ReportRecord[];
+  customColumns: Array<{ id: string; name: string; type?: string }>;
+  activityLogs: Array<{
+    id: string;
+    timestamp: string;
+    displayDate?: string;
+    displayTime?: string;
+    action: string;
+    workOrder: string;
+    title: string;
+    summary: string;
+    contractor?: string;
+    location?: string;
+  }>;
 }
 
 interface OwnerDashboardViewProps {
   onBackToApp?: () => void;
+  onPullUserWorkspace?: (
+    workspace: StoredUserWorkspaceClient,
+    mode: 'merge' | 'replace'
+  ) => { addedCount: number; totalCount: number };
+  onPushCurrentDeviceSnapshot?: () => Promise<boolean>;
 }
 
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const STORAGE_SESSION_KEY = 'balaghat_owner_session_token_v1';
+const LEGACY_STORAGE_SESSION_KEY = 'balaghat_owner_session_token_v1';
+const VERIFIED_SESSION_STORAGE_KEY = 'balaghat_owner_dashboard_session_v2';
 
-export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ onBackToApp }) => {
-  const [sessionToken, setSessionToken] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem(STORAGE_SESSION_KEY);
-    } catch {
-      return null;
+function loadVerifiedDashboardSession(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const token = localStorage.getItem(VERIFIED_SESSION_STORAGE_KEY);
+    return token && token.startsWith('sess_') ? token : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveVerifiedDashboardSession(token: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (token) {
+      localStorage.setItem(VERIFIED_SESSION_STORAGE_KEY, token);
+    } else {
+      localStorage.removeItem(VERIFIED_SESSION_STORAGE_KEY);
     }
-  });
+  } catch {
+    // ignore storage errors
+  }
+}
+
+type ActionCategory = 'ALL' | 'CREATE' | 'UPDATE' | 'DELETE' | 'LOGIN' | 'EXPORT' | 'SETTINGS';
+
+function resolveActionCategory(actionType: string): Exclude<ActionCategory, 'ALL'> {
+  const raw = (actionType || '').toLowerCase();
+  if (raw.includes('delete') || raw.includes('remove')) return 'DELETE';
+  if (raw.includes('create') || raw === 'add' || raw.includes('report_add')) return 'CREATE';
+  if (
+    raw.includes('update') ||
+    raw.includes('assignment') ||
+    raw.includes('status')
+  ) {
+    return raw.includes('setting') ? 'SETTINGS' : 'UPDATE';
+  }
+  if (raw.includes('setting')) return 'SETTINGS';
+  if (raw.includes('export') || raw.includes('import') || raw.includes('excel')) return 'EXPORT';
+  if (raw.includes('login') || raw.includes('startup')) return 'LOGIN';
+  return 'UPDATE';
+}
+
+function getActionCategoryMeta(actionType: string): {
+  label: string;
+  badgeClass: string;
+} {
+  const cat = resolveActionCategory(actionType);
+  switch (cat) {
+    case 'CREATE':
+      return {
+        label: 'إضافة بلاغ',
+        badgeClass:
+          'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+      };
+    case 'UPDATE':
+      return {
+        label: 'تعديل / متابعة',
+        badgeClass:
+          'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30',
+      };
+    case 'DELETE':
+      return {
+        label: 'حذف',
+        badgeClass:
+          'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
+      };
+    case 'LOGIN':
+      return {
+        label: 'تسجيل دخول',
+        badgeClass:
+          'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30',
+      };
+    case 'EXPORT':
+      return {
+        label: 'استيراد / تصدير',
+        badgeClass:
+          'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
+      };
+    case 'SETTINGS':
+      return {
+        label: 'تحديث إعدادات',
+        badgeClass:
+          'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30',
+      };
+  }
+}
+
+function buildEditDraftFromEvent(ev: TelemetryEventItem): EventEditDraft {
+  return {
+    operatorName: ev.operatorName || '',
+    operatorPhone: ev.operatorPhone || '',
+    actionType: ev.actionType || 'UPDATE_REPORT',
+    workOrder: ev.workOrder || ev.report?.workOrder || '',
+    actionSummary: ev.actionSummary || '',
+    ownerNotes: ev.ownerNotes || '',
+    contractor: ev.report?.contractor || '',
+    reportType: ev.report?.reportType || '',
+    location: ev.report?.location || '',
+    reportIssue: ev.report?.reportIssue || '',
+    assignmentIssue: ev.report?.assignmentIssue || '',
+  };
+}
+
+function resolveEventKeyId(ev: TelemetryEventItem): string {
+  if (ev.id) return ev.id;
+  if (ev.eventId) return ev.eventId;
+  if (ev.sqlRowId) return `sql_${ev.sqlRowId}`;
+  return '';
+}
+
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
+  onBackToApp,
+  onPullUserWorkspace,
+  onPushCurrentDeviceSnapshot,
+}) => {
+  // Authentication Guard: requires OTP verification first; once verified, stays unlocked until explicit logout.
+  const [sessionToken, setSessionToken] = useState<string | null>(() => loadVerifiedDashboardSession());
 
   // Login form state
   const [step, setStep] = useState<'email' | 'otp'>('email');
@@ -55,55 +269,121 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ onBackTo
   const [otpCode, setOtpCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [debugHint, setDebugHint] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [resendCooldownSec, setResendCooldownSec] = useState(0);
 
-  // Dashboard live data state
+  // Dashboard navigation & live data state
+  const [activeView, setActiveView] = useState<'events' | 'users'>('events');
+  const [activeEventSubView, setActiveEventSubView] = useState<'all_events' | 'report_actions_table'>('all_events');
   const [events, setEvents] = useState<TelemetryEventItem[]>([]);
   const [totalActions, setTotalActions] = useState(0);
   const [uniqueDevices, setUniqueDevices] = useState(0);
+  const [userWorkspaces, setUserWorkspaces] = useState<UserWorkspaceSummaryItem[]>([]);
+  const [userSearchFilter, setUserSearchFilter] = useState('');
+  const [dateFilterFrom, setDateFilterFrom] = useState('');
+  const [dateFilterTo, setDateFilterTo] = useState('');
+  const [exportingEventKey, setExportingEventKey] = useState<string | null>(null);
+  const [exportingUserKey, setExportingUserKey] = useState<string | null>(null);
+  const [isExportingAllUsers, setIsExportingAllUsers] = useState(false);
+  const [loadingUserKey, setLoadingUserKey] = useState<string | null>(null);
+  const [selectedUserWorkspace, setSelectedUserWorkspace] =
+    useState<StoredUserWorkspaceClient | null>(null);
+  const [userModalSearch, setUserModalSearch] = useState('');
+  const [pullConfirmTarget, setPullConfirmTarget] =
+    useState<StoredUserWorkspaceClient | null>(null);
+  const [confirmDeleteUserKey, setConfirmDeleteUserKey] = useState<string | null>(null);
+  const [isPushingSnapshot, setIsPushingSnapshot] = useState(false);
+
   const [isLoadingData, setIsLoadingData] = useState(false);
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
+  const [isPushingLocalLogs, setIsPushingLocalLogs] = useState(false);
+  const [syncStatusBanner, setSyncStatusBanner] = useState<string | null>(null);
   const [searchFilter, setSearchFilter] = useState('');
-  const [typeFilter, setTypeFilter] = useState('ALL');
+  const [typeFilter, setTypeFilter] = useState<ActionCategory>('ALL');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
+  // Modal details / editing / deletion state
+  const [selectedEvent, setSelectedEvent] = useState<TelemetryEventItem | null>(null);
+  const [isEditMode, setIsEditMode] = useState(false);
+  const [editDraft, setEditDraft] = useState<EventEditDraft | null>(null);
+  const [modalBusy, setModalBusy] = useState(false);
+  const [modalFeedback, setModalFeedback] = useState<{
+    type: 'error' | 'success';
+    text: string;
+  } | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const fetchInFlightRef = useRef(false);
+  const isModalOpenRef = useRef(false);
+  const localDeviceId = useMemo(() => getOrCreateDeviceId(), []);
+
+  useEffect(() => {
+    isModalOpenRef.current = Boolean(selectedEvent || selectedUserWorkspace || pullConfirmTarget);
+  }, [selectedEvent, selectedUserWorkspace, pullConfirmTarget]);
+
+  // Clear any legacy token from earlier pre-OTP builds on mount
+  useEffect(() => {
+    try {
+      localStorage.removeItem(LEGACY_STORAGE_SESSION_KEY);
+      sessionStorage.removeItem(LEGACY_STORAGE_SESSION_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  // Resend cooldown timer
+  useEffect(() => {
+    if (resendCooldownSec <= 0) return;
+    const timer = window.setTimeout(() => {
+      setResendCooldownSec((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendCooldownSec]);
+
   // Request OTP
-  const handleRequestOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanEmail = emailInput.trim().toLowerCase();
+  const submitOtpRequest = async (cleanEmail: string) => {
     if (!cleanEmail) {
       setErrorMsg('يرجى كتابة البريد الإلكتروني الخاص بك.');
       return;
     }
     setBusy(true);
     setErrorMsg(null);
-    setDebugHint(null);
+    setInfoMsg(null);
 
     try {
-      const res = await fetch('/api/dashboard/request-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        throw new Error(json.error || 'تعذر إرسال كود التحقق.');
+      const outcome = await postJsonToBackendEndpoints<{
+        ok?: boolean;
+        message?: string;
+        error?: string;
+      }>('/api/dashboard/request-otp', { email: cleanEmail }, { timeoutMs: 15_000 });
+
+      if (!outcome.ok) {
+        throw new Error(outcome.error || 'تعذر إرسال كود التحقق.');
       }
-      if (json.debugCode) {
-        setDebugHint(`كود التحقق المباشر: ${json.debugCode}`);
-      }
+
+      setInfoMsg(
+        outcome.data?.message ||
+          'تم إرسال كود التحقق إلى بريدك الإلكتروني. يرجى مراجعة صندوق الوارد أو الرسائل غير المرغوب فيها.'
+      );
       setStep('otp');
+      setResendCooldownSec(45);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'حدث خطأ غير متوقع.');
+      setErrorMsg(err instanceof Error ? err.message : 'حدث خطأ غير متوقع أثناء إرسال الكود.');
     } finally {
       setBusy(false);
     }
   };
 
+  const handleRequestOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitOtpRequest(emailInput.trim().toLowerCase());
+  };
+
   // Verify OTP
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanCode = otpCode.trim();
-    if (!cleanCode || cleanCode.length < 6) {
+    const cleanCode = otpCode.replace(/\D/g, '').slice(0, 6);
+    if (cleanCode.length < 6) {
       setErrorMsg('يرجى إدخال كود التحقق المكون من 6 أرقام.');
       return;
     }
@@ -111,17 +391,28 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ onBackTo
     setErrorMsg(null);
 
     try {
-      const res = await fetch('/api/dashboard/verify-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: emailInput.trim().toLowerCase(), code: cleanCode }),
-      });
-      const json = await res.json();
-      if (!res.ok || (!json.sessionToken && !json.token)) {
-        throw new Error(json.error || 'كود التحقق غير صحيح أو انتهت صلاحيته.');
+      const outcome = await postJsonToBackendEndpoints<{
+        ok?: boolean;
+        sessionToken?: string;
+        token?: string;
+        error?: string;
+      }>(
+        '/api/dashboard/verify-otp',
+        {
+          email: emailInput.trim().toLowerCase(),
+          code: cleanCode,
+        },
+        { timeoutMs: 15_000 }
+      );
+
+      const token = outcome.data?.sessionToken || outcome.data?.token;
+      if (!outcome.ok || !token) {
+        throw new Error(outcome.error || 'كود التحقق غير صحيح أو انتهت صلاحيته.');
       }
-      const token = json.sessionToken || json.token;
-      localStorage.setItem(STORAGE_SESSION_KEY, token);
+
+      setOtpCode('');
+      setInfoMsg(null);
+      saveVerifiedDashboardSession(token);
       setSessionToken(token);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'فشل التحقق من الكود.');
@@ -130,139 +421,853 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ onBackTo
     }
   };
 
-  // Fetch Dashboard data
-  const fetchDashboardData = async (token = sessionToken) => {
-    if (!token) return;
-    setIsLoadingData(true);
+  // Flush pending syncQueue events then fetch live Dashboard data
+  const fetchDashboardData = async (
+    token = sessionToken,
+    options?: { silent?: boolean }
+  ) => {
+    if (!token || fetchInFlightRef.current) return;
+    fetchInFlightRef.current = true;
+    if (!options?.silent) {
+      setIsLoadingData(true);
+    }
+
     try {
-      const res = await fetch('/api/dashboard/data', {
-              headers: {
-                Authorization: `Bearer ${token}`,
-              },
-            });
-      if (res.status === 401) {
-        // Expired session
-        localStorage.removeItem(STORAGE_SESSION_KEY);
+      const profile = loadOperatorProfile();
+      const pendingBeforeFlush = loadSyncQueue();
+      if (pendingBeforeFlush.length > 0) {
+        const flushResult = await flushSyncQueue({
+          username: profile.name || undefined,
+          userPhone: profile.phone || undefined,
+        });
+        if (flushResult.flushedCount > 0) {
+          setSyncStatusBanner(
+            `تمت مزامنة وإرسال ${flushResult.flushedCount} حركة معلّقة للوحة التحكم الآن.`
+          );
+        }
+      }
+
+      const [outcome, usersOutcome] = await Promise.all([
+        getJsonFromBackendEndpoints<{
+          ok?: boolean;
+          events?: TelemetryEventItem[];
+          totalActionsCount?: number;
+          uniqueDevicesCount?: number;
+          error?: string;
+        }>('/api/dashboard/data', {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+          timeoutMs: 15_000,
+        }),
+        getJsonFromBackendEndpoints<{
+          ok?: boolean;
+          users?: UserWorkspaceSummaryItem[];
+          error?: string;
+        }>('/api/dashboard/users', {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+          timeoutMs: 15_000,
+        }),
+      ]);
+
+      if (outcome.statusCode === 401 || usersOutcome.statusCode === 401) {
+        saveVerifiedDashboardSession(null);
         setSessionToken(null);
-        setErrorMsg('انتهت صلاحية جلسة الدخول، يرجى تسجيل الدخول مرة ثانية.');
+        setEvents([]);
+        setUserWorkspaces([]);
+        setSelectedUserWorkspace(null);
+        setPullConfirmTarget(null);
+        setTotalActions(0);
+        setUniqueDevices(0);
+        setSelectedEvent(null);
+        setStep('email');
+        setErrorMsg('يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
         return;
       }
-      const data = await res.json();
-      if (data.ok && Array.isArray(data.events)) {
-        setEvents(data.events);
-        setTotalActions(data.totalActionsCount ?? data.events.length);
-        setUniqueDevices(data.uniqueDevicesCount ?? 1);
+
+      if (outcome.ok && outcome.data && Array.isArray(outcome.data.events)) {
+        const nextEvents = outcome.data.events;
+        setEvents(nextEvents);
+        setTotalActions(outcome.data.totalActionsCount ?? nextEvents.length);
+        setUniqueDevices(outcome.data.uniqueDevicesCount ?? 0);
         setLastUpdated(new Date());
+
+        // Keep selectedEvent synced when modal is open in read mode
+        setSelectedEvent((prevSelected) => {
+          if (!prevSelected) return null;
+          const prevKey = resolveEventKeyId(prevSelected);
+          if (!prevKey) return prevSelected;
+          const refreshed = nextEvents.find((ev) => resolveEventKeyId(ev) === prevKey);
+          return refreshed || prevSelected;
+        });
+      } else if (!options?.silent && outcome.error) {
+        setSyncStatusBanner(outcome.error);
+      }
+
+      if (usersOutcome.ok && usersOutcome.data && Array.isArray(usersOutcome.data.users)) {
+        setUserWorkspaces(usersOutcome.data.users);
       }
     } catch (err) {
       console.warn('Dashboard fetch error:', err);
     } finally {
+      fetchInFlightRef.current = false;
       setIsLoadingData(false);
     }
   };
 
-  // Polling for real-time updates when authenticated
+  // Initial fetch & real-time polling ONLY after OTP session is verified
   useEffect(() => {
     if (!sessionToken) return;
     void fetchDashboardData(sessionToken);
     const interval = window.setInterval(() => {
-      void fetchDashboardData(sessionToken);
-    }, 4000);
+      if (!isModalOpenRef.current) {
+        void fetchDashboardData(sessionToken, { silent: true });
+      }
+    }, 5000);
     return () => window.clearInterval(interval);
   }, [sessionToken]);
 
+  useEffect(() => {
+    if (!syncStatusBanner) return;
+    const t = window.setTimeout(() => setSyncStatusBanner(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [syncStatusBanner]);
+
+  // Count unsynced local device activity logs so user can restore/upload prior local actions into dashboard
+  const unsyncedLocalLogs = useMemo(() => {
+    const localLogs = loadActivityLogs();
+    if (!localLogs.length) return [];
+    const existingIds = new Set(
+      events.flatMap((e) => [e.id, e.eventId].filter(Boolean) as string[])
+    );
+    return localLogs.filter((log) => {
+      if (existingIds.has(log.id)) return false;
+      const logTime = new Date(log.timestamp).getTime();
+      return !events.some(
+        (ev) =>
+          ev.actionSummary === log.summary &&
+          Math.abs(new Date(ev.timestamp).getTime() - logTime) < 3000
+      );
+    });
+  }, [events]);
+
+  const handlePushLocalLogs = async () => {
+    if (!sessionToken || unsyncedLocalLogs.length === 0 || isPushingLocalLogs) return;
+    setIsPushingLocalLogs(true);
+    try {
+      const deviceId = getOrCreateDeviceId();
+      const profile = loadOperatorProfile();
+      let pushed = 0;
+
+      for (const log of unsyncedLocalLogs.slice(0, 60)) {
+        const mappedActionType =
+          log.action === 'create'
+            ? 'CREATE_REPORT'
+            : log.action === 'delete'
+            ? 'DELETE_REPORT'
+            : log.action === 'import'
+            ? 'EXPORT_DATA'
+            : 'UPDATE_REPORT';
+
+        const outcome = await postJsonToBackendEndpoints('/api/telemetry/report', {
+          eventId: log.id,
+          deviceId,
+          operatorName: log.operatorName || profile.name || 'مشغل_محلي',
+          operatorPhone: log.operatorPhone || profile.phone || '',
+          actionSummary: log.summary || log.title,
+          actionType: mappedActionType,
+          version: CURRENT_APP_VERSION,
+          timestamp: log.timestamp,
+          workOrder: log.workOrder !== '—' ? log.workOrder : undefined,
+          reportId: log.reportId,
+          payload: {
+            id: log.id,
+            workOrder: log.workOrder !== '—' ? log.workOrder : undefined,
+            reportId: log.reportId,
+            changes: log.changes,
+            report: {
+              id: log.reportId,
+              workOrder: log.workOrder !== '—' ? log.workOrder : undefined,
+              contractor: log.contractor,
+              reportType: log.reportType,
+              location: log.location,
+              monthYear: log.monthYear,
+            },
+          },
+        });
+        if (outcome.ok) pushed += 1;
+      }
+
+      if (pushed > 0) {
+        setSyncStatusBanner(`تمت مزامنة ${pushed} حركة من سجل هذا الجهاز إلى لوحة التحكم.`);
+        await fetchDashboardData(sessionToken);
+      } else {
+        setSyncStatusBanner('تعذر رفع السجل المحلي حالياً، يرجى المحاولة لاحقاً.');
+      }
+    } finally {
+      setIsPushingLocalLogs(false);
+    }
+  };
+
   const handleLogout = () => {
-    localStorage.removeItem(STORAGE_SESSION_KEY);
+    const activeToken = sessionToken;
+    saveVerifiedDashboardSession(null);
     setSessionToken(null);
+    setEvents([]);
+    setUserWorkspaces([]);
+    setSelectedUserWorkspace(null);
+    setPullConfirmTarget(null);
+    setTotalActions(0);
+    setUniqueDevices(0);
+    setSelectedEvent(null);
+    setIsEditMode(false);
+    setEditDraft(null);
     setStep('email');
     setOtpCode('');
+    setInfoMsg(null);
+    setErrorMsg(null);
+    if (activeToken) {
+      void postJsonToBackendEndpoints(
+        '/api/dashboard/logout',
+        {},
+        {
+          headers: { Authorization: `Bearer ${activeToken}` },
+          timeoutMs: 8_000,
+        }
+      ).catch(() => undefined);
+    }
   };
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearchFilter.trim().toLowerCase();
+    if (!q) return userWorkspaces;
+    return userWorkspaces.filter(
+      (u) =>
+        (u.operatorName || '').toLowerCase().includes(q) ||
+        (u.operatorPhone || '').toLowerCase().includes(q) ||
+        (u.deviceId || '').toLowerCase().includes(q) ||
+        (u.userKey || '').toLowerCase().includes(q)
+    );
+  }, [userWorkspaces, userSearchFilter]);
+
+  const fetchSingleUserWorkspace = async (
+    userKey: string
+  ): Promise<StoredUserWorkspaceClient | null> => {
+    if (!sessionToken) return null;
+    if (selectedUserWorkspace && selectedUserWorkspace.userKey === userKey) {
+      return selectedUserWorkspace;
+    }
+    setLoadingUserKey(userKey);
+    try {
+      const outcome = await getJsonFromBackendEndpoints<{
+        ok?: boolean;
+        workspace?: StoredUserWorkspaceClient;
+        error?: string;
+      }>(`/api/dashboard/users/${encodeURIComponent(userKey)}`, {
+        headers: { Authorization: `Bearer ${sessionToken}` },
+        timeoutMs: 15_000,
+      });
+
+      if (outcome.statusCode === 401) {
+        saveVerifiedDashboardSession(null);
+        setSessionToken(null);
+        setStep('email');
+        setErrorMsg('يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        return null;
+      }
+
+      if (!outcome.ok || !outcome.data?.workspace) {
+        setSyncStatusBanner(outcome.error || 'تعذر جلب بيانات المستخدم المحدد.');
+        return null;
+      }
+      return outcome.data.workspace;
+    } finally {
+      setLoadingUserKey(null);
+    }
+  };
+
+  const handleInspectUser = async (userKey: string) => {
+    const ws = await fetchSingleUserWorkspace(userKey);
+    if (!ws) return;
+    setSelectedUserWorkspace(ws);
+    setUserModalSearch('');
+  };
+
+  const handlePreparePullUser = async (userKey: string) => {
+    const ws = await fetchSingleUserWorkspace(userKey);
+    if (!ws) return;
+    setPullConfirmTarget(ws);
+  };
+
+  const handleConfirmPullUser = (mode: 'merge' | 'replace') => {
+    if (!pullConfirmTarget || !onPullUserWorkspace) return;
+    const res = onPullUserWorkspace(pullConfirmTarget, mode);
+    const label = pullConfirmTarget.operatorName || pullConfirmTarget.deviceId;
+    setSyncStatusBanner(
+      mode === 'replace'
+        ? `تم سحب واستبدال بياناتك ببيانات المستخدم (${label}) — ${res.totalCount} بلاغ.`
+        : `تم سحب ودمج بيانات المستخدم (${label}): ${res.addedCount} بلاغ جديد (الإجمالي ${res.totalCount}).`
+    );
+    setPullConfirmTarget(null);
+  };
+
+  const handleExportUserExcel = async (userKey: string) => {
+    if (exportingUserKey === userKey) return;
+    setExportingUserKey(userKey);
+    try {
+      const ws = await fetchSingleUserWorkspace(userKey);
+      if (!ws) return;
+      const cols: CustomColumn[] = Array.isArray(ws.customColumns)
+        ? ws.customColumns.map((c) => ({
+            id: c.id,
+            name: c.name,
+            type: normalizeCustomColumnType(c.type),
+          }))
+        : [];
+      const blob = await exportReportsToExcelBlob(ws.reports || [], cols, {
+        mode: 'all_single_sheet',
+      });
+      const safeName = (ws.operatorName || ws.deviceId || 'user')
+        .replace(/[^\w\u0600-\u06FF-]/g, '_')
+        .slice(0, 32);
+      const stamp = new Date().toISOString().slice(0, 10);
+      triggerBlobDownload(blob, `user_${safeName}_reports_${stamp}.xlsx`);
+      setSyncStatusBanner(
+        `تم تصدير ${ws.reports?.length || 0} بلاغ للمستخدم (${ws.operatorName}) إلى Excel.`
+      );
+    } catch (err) {
+      setSyncStatusBanner(
+        err instanceof Error ? err.message : 'تعذر تصدير ملف Excel للمستخدم.'
+      );
+    } finally {
+      setExportingUserKey(null);
+    }
+  };
+
+  const handleExportUserJson = async (userKey: string) => {
+    const ws = await fetchSingleUserWorkspace(userKey);
+    if (!ws) return;
+    const blob = new Blob([JSON.stringify(ws, null, 2)], {
+      type: 'application/json;charset=utf-8;',
+    });
+    const safeName = (ws.operatorName || ws.deviceId || 'user')
+      .replace(/[^\w\u0600-\u06FF-]/g, '_')
+      .slice(0, 32);
+    triggerBlobDownload(blob, `user_${safeName}_workspace_${new Date().toISOString().slice(0, 10)}.json`);
+  };
+
+  const handleExportAllUsersExcel = async () => {
+    if (isExportingAllUsers || userWorkspaces.length === 0) return;
+    setIsExportingAllUsers(true);
+    try {
+      const ExcelJS = (await import('exceljs')).default;
+      const workbook = new ExcelJS.Workbook();
+      workbook.creator = 'نظام متابعة البلاغات';
+      workbook.created = new Date();
+
+      let exportedCount = 0;
+      for (const summary of userWorkspaces) {
+        const ws = await fetchSingleUserWorkspace(summary.userKey);
+        if (!ws || !Array.isArray(ws.reports) || ws.reports.length === 0) continue;
+
+        let sheetName = (ws.operatorName || ws.deviceId || `User_${exportedCount + 1}`)
+          .replace(/[:\\\/\?\*\[\]]/g, '_')
+          .slice(0, 31);
+
+        let uniqueName = sheetName;
+        let suffix = 1;
+        while (workbook.getWorksheet(uniqueName)) {
+          uniqueName = `${sheetName.slice(0, 27)}_${suffix++}`;
+        }
+
+        const wsSheet = workbook.addWorksheet(uniqueName, {
+          views: [{ rightToLeft: true }],
+        });
+
+        const headers = [
+          'م',
+          'رقم البلاغ',
+          'المقاول',
+          'نوع البلاغ',
+          'الموقع',
+          'أمر العمل',
+          'تاريخ العملية',
+          'وقت بدء العملية',
+          'وقت استلام واتساب',
+          'تاريخ الإسناد',
+          'وقت الإسناد',
+          'تأخير الإسناد (دقيقة)',
+          'مشكلة البلاغ',
+          'مشكلة الإسناد',
+          'الشهر',
+        ];
+        wsSheet.addRow(headers);
+        const headerRow = wsSheet.getRow(1);
+        headerRow.height = 28;
+        headerRow.eachCell((cell) => {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A5F' } };
+          cell.font = { name: 'Cairo', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+          cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        });
+
+        ws.reports.forEach((r, idx) => {
+          const rowData = [
+            idx + 1,
+            r.id || '',
+            r.contractor || '',
+            r.reportType || '',
+            r.location || '',
+            r.workOrder || '',
+            r.operationDate || '',
+            r.operationStartTime || '',
+            r.whatsappReceivedTime || '',
+            r.assignmentDate || '',
+            r.assignmentTime || '',
+            typeof r.assignmentDelayMinutes === 'number' ? r.assignmentDelayMinutes : '',
+            r.reportIssue || '',
+            r.assignmentIssue || '',
+            r.monthYear || '',
+          ];
+          wsSheet.addRow(rowData);
+        });
+
+        exportedCount++;
+      }
+
+      if (exportedCount === 0) {
+        setSyncStatusBanner('لا توجد بيانات بلاغات مسجلة لأي من المستخدمين للتصدير.');
+        return;
+      }
+
+      const buffer = await workbook.xlsx.writeBuffer();
+      const blob = new Blob([buffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const stamp = new Date().toISOString().slice(0, 10);
+      triggerBlobDownload(blob, `all_users_workspaces_export_${stamp}.xlsx`);
+      setSyncStatusBanner(`تم تصدير بيانات ${exportedCount} مستخدم في ملف Excel شامل بنجاح.`);
+    } catch (err) {
+      setSyncStatusBanner(
+        err instanceof Error ? err.message : 'تعذر تصدير بيانات المستخدمين دفعة واحدة.'
+      );
+    } finally {
+      setIsExportingAllUsers(false);
+    }
+  };
+
+  const handleDeleteUserWorkspace = async (userKey: string) => {
+    if (!sessionToken) return;
+    setLoadingUserKey(userKey);
+    try {
+      const outcome = await deleteJsonFromBackendEndpoints<{ ok?: boolean; error?: string }>(
+        `/api/dashboard/users/${encodeURIComponent(userKey)}`,
+        {
+          headers: { Authorization: `Bearer ${sessionToken}` },
+          timeoutMs: 15_000,
+        }
+      );
+      if (outcome.statusCode === 401) {
+        saveVerifiedDashboardSession(null);
+        setSessionToken(null);
+        setStep('email');
+        setErrorMsg('يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        return;
+      }
+      if (!outcome.ok) {
+        setSyncStatusBanner(outcome.error || 'تعذر حذف مساحة عمل المستخدم.');
+        return;
+      }
+      setUserWorkspaces((prev) => prev.filter((u) => u.userKey !== userKey));
+      if (selectedUserWorkspace?.userKey === userKey) {
+        setSelectedUserWorkspace(null);
+      }
+      setConfirmDeleteUserKey(null);
+      setSyncStatusBanner('تم حذف نسخة المستخدم من الخادم بنجاح.');
+    } finally {
+      setLoadingUserKey(null);
+    }
+  };
+
+  const handlePushOwnSnapshot = async () => {
+    if (!onPushCurrentDeviceSnapshot || isPushingSnapshot) return;
+    setIsPushingSnapshot(true);
+    try {
+      const ok = await onPushCurrentDeviceSnapshot();
+      if (ok) {
+        setSyncStatusBanner('تم رفع أحدث بيانات وبلاغات هذا الجهاز إلى سجل المستخدمين.');
+        await fetchDashboardData(sessionToken, { silent: true });
+      } else {
+        setSyncStatusBanner('تعذر رفع بيانات الجهاز حالياً، تأكد من الاتصال.');
+      }
+    } finally {
+      setIsPushingSnapshot(false);
+    }
+  };
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<ActionCategory, number> = {
+      ALL: events.length,
+      CREATE: 0,
+      UPDATE: 0,
+      DELETE: 0,
+      LOGIN: 0,
+      EXPORT: 0,
+      SETTINGS: 0,
+    };
+    for (const ev of events) {
+      counts[resolveActionCategory(ev.actionType)] += 1;
+    }
+    return counts;
+  }, [events]);
 
   const filteredEvents = useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
     return events.filter((ev) => {
-      if (typeFilter !== 'ALL' && ev.actionType !== typeFilter) return false;
+      if (typeFilter !== 'ALL' && resolveActionCategory(ev.actionType) !== typeFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
-        ev.operatorName.toLowerCase().includes(q) ||
-        ev.operatorPhone.toLowerCase().includes(q) ||
-        ev.actionSummary.toLowerCase().includes(q) ||
-        ev.deviceId.toLowerCase().includes(q) ||
-        ev.actionType.toLowerCase().includes(q)
+        (ev.operatorName || '').toLowerCase().includes(q) ||
+        (ev.operatorPhone || '').toLowerCase().includes(q) ||
+        (ev.actionSummary || '').toLowerCase().includes(q) ||
+        (ev.deviceId || '').toLowerCase().includes(q) ||
+        (ev.actionType || '').toLowerCase().includes(q) ||
+        (ev.workOrder || '').toLowerCase().includes(q) ||
+        (ev.report?.contractor || '').toLowerCase().includes(q) ||
+        (ev.report?.location || '').toLowerCase().includes(q) ||
+        (ev.ownerNotes || '').toLowerCase().includes(q)
       );
     });
   }, [events, searchFilter, typeFilter]);
 
-  // If not authenticated, render Login Screen
+  const openEventDetailsModal = (
+    ev: TelemetryEventItem,
+    options?: { startInEditMode?: boolean }
+  ) => {
+    setSelectedEvent(ev);
+    setEditDraft(buildEditDraftFromEvent(ev));
+    setIsEditMode(Boolean(options?.startInEditMode));
+    setModalFeedback(null);
+    setConfirmDeleteId(null);
+  };
+
+  const closeEventDetailsModal = () => {
+    setSelectedEvent(null);
+    setIsEditMode(false);
+    setEditDraft(null);
+    setModalFeedback(null);
+    setConfirmDeleteId(null);
+  };
+
+  const handleSaveEventEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sessionToken || !selectedEvent || !editDraft) return;
+    const targetId = resolveEventKeyId(selectedEvent);
+    if (!targetId) {
+      setModalFeedback({ type: 'error', text: 'لا يوجد معرّف صالح لهذا السجل.' });
+      return;
+    }
+    if (!editDraft.actionSummary.trim()) {
+      setModalFeedback({ type: 'error', text: 'يرجى كتابة وصف أو ملخص الإجراء.' });
+      return;
+    }
+
+    setModalBusy(true);
+    setModalFeedback(null);
+
+    try {
+      const payload = {
+        operatorName: editDraft.operatorName.trim() || 'مستخدم_عام',
+        operatorPhone: editDraft.operatorPhone.trim(),
+        actionType: editDraft.actionType,
+        workOrder: editDraft.workOrder.trim(),
+        actionSummary: editDraft.actionSummary.trim(),
+        ownerNotes: editDraft.ownerNotes.trim(),
+        ...(selectedEvent.report ||
+        editDraft.contractor.trim() ||
+        editDraft.reportType.trim() ||
+        editDraft.location.trim() ||
+        editDraft.reportIssue.trim() ||
+        editDraft.assignmentIssue.trim()
+          ? {
+              report: {
+                contractor: editDraft.contractor.trim(),
+                reportType: editDraft.reportType.trim(),
+                location: editDraft.location.trim(),
+                workOrder: editDraft.workOrder.trim(),
+                reportIssue: editDraft.reportIssue.trim(),
+                assignmentIssue: editDraft.assignmentIssue.trim(),
+              },
+            }
+          : {}),
+      };
+
+      const outcome = await patchJsonToBackendEndpoints<{
+        ok?: boolean;
+        event?: TelemetryEventItem;
+        error?: string;
+      }>(`/api/dashboard/events/${encodeURIComponent(targetId)}`, payload, {
+        headers: { Authorization: `Bearer ${sessionToken}` },
+        timeoutMs: 15_000,
+      });
+
+      if (outcome.statusCode === 401) {
+        closeEventDetailsModal();
+        saveVerifiedDashboardSession(null);
+        setSessionToken(null);
+        setStep('email');
+        setErrorMsg('يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        return;
+      }
+
+      if (!outcome.ok || !outcome.data?.event) {
+        throw new Error(outcome.error || 'تعذر حفظ التعديلات على الحركة.');
+      }
+
+      const updatedEv = outcome.data.event;
+      setEvents((prev) =>
+        prev.map((item) => (resolveEventKeyId(item) === targetId ? updatedEv : item))
+      );
+      setSelectedEvent(updatedEv);
+      setEditDraft(buildEditDraftFromEvent(updatedEv));
+      setIsEditMode(false);
+      setModalFeedback({ type: 'success', text: 'تم حفظ التعديلات بنجاح وتحديث السجل.' });
+      setSyncStatusBanner('تم حفظ التعديلات على الحركة المحددة بنجاح.');
+    } catch (err) {
+      setModalFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'فشل حفظ التعديلات.',
+      });
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const handleDeleteEvent = async (ev: TelemetryEventItem) => {
+    if (!sessionToken) return;
+    const targetId = resolveEventKeyId(ev);
+    if (!targetId) return;
+
+    setModalBusy(true);
+    setModalFeedback(null);
+
+    try {
+      const outcome = await deleteJsonFromBackendEndpoints<{
+        ok?: boolean;
+        deletedId?: string;
+        error?: string;
+      }>(`/api/dashboard/events/${encodeURIComponent(targetId)}`, {
+        headers: { Authorization: `Bearer ${sessionToken}` },
+        timeoutMs: 15_000,
+      });
+
+      if (outcome.statusCode === 401) {
+        closeEventDetailsModal();
+        saveVerifiedDashboardSession(null);
+        setSessionToken(null);
+        setStep('email');
+        setErrorMsg('يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        return;
+      }
+
+      if (!outcome.ok) {
+        throw new Error(outcome.error || 'تعذر حذف السجل المطلوب.');
+      }
+
+      setEvents((prev) => {
+        const next = prev.filter((item) => resolveEventKeyId(item) !== targetId);
+        setTotalActions(next.length);
+        setUniqueDevices(new Set(next.map((c) => c.deviceId)).size);
+        return next;
+      });
+      setConfirmDeleteId(null);
+      if (selectedEvent && resolveEventKeyId(selectedEvent) === targetId) {
+        closeEventDetailsModal();
+      }
+      setSyncStatusBanner('تم حذف الحركة من لوحة التحكم بنجاح.');
+    } catch (err) {
+      setModalFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'فشل حذف الحركة.',
+      });
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const handleExportExcel = async () => {
+    if (filteredEvents.length === 0 || isExportingExcel) return;
+    setIsExportingExcel(true);
+    try {
+      const blob = await exportDashboardEventsToExcelBlob(filteredEvents);
+      triggerBlobDownload(
+        blob,
+        `owner_dashboard_actions_${new Date().toISOString().slice(0, 10)}.xlsx`
+      );
+      setSyncStatusBanner(`تم تصدير ${filteredEvents.length} حركة إلى ملف Excel (.xlsx) بنجاح.`);
+    } catch (err) {
+      setSyncStatusBanner(
+        err instanceof Error ? err.message : 'تعذر إنشاء ملف Excel المطلوب.'
+      );
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
+
+  const handleExportSingleExcel = async (ev: TelemetryEventItem) => {
+    const key = resolveEventKeyId(ev);
+    if (!key || exportingEventKey === key) return;
+    setExportingEventKey(key);
+    try {
+      const blob = await exportSingleDashboardEventToExcelBlob(ev);
+      const wo = (ev.workOrder || ev.report?.workOrder || '').replace(/[^\w\u0600-\u06FF-]/g, '_');
+      const stamp = new Date(ev.timestamp).toISOString().slice(0, 10);
+      triggerBlobDownload(
+        blob,
+        `action_details_${wo || 'event'}_${stamp}.xlsx`
+      );
+    } catch (err) {
+      setModalFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'تعذر تصدير ملف Excel للحركة.',
+      });
+    } finally {
+      setExportingEventKey(null);
+    }
+  };
+
+  const handleExportCsv = () => {
+    if (filteredEvents.length === 0) return;
+    const headers = [
+      'اسم المشغل',
+      'رقم الجوال',
+      'الإجراء',
+      'أمر العمل',
+      'التفاصيل',
+      'ملاحظات المالك',
+      'الجهاز',
+      'الإصدار',
+      'الوقت',
+    ];
+    const rows = filteredEvents.map((ev) => [
+      neutralizeCsvCell(ev.operatorName || 'مستخدم عام'),
+      neutralizeCsvCell(ev.operatorPhone || ''),
+      neutralizeCsvCell(getActionCategoryMeta(ev.actionType).label),
+      neutralizeCsvCell(ev.workOrder || ev.report?.workOrder || ''),
+      neutralizeCsvCell(ev.actionSummary),
+      neutralizeCsvCell(ev.ownerNotes || ''),
+      neutralizeCsvCell(ev.deviceId),
+      neutralizeCsvCell(ev.version || CURRENT_APP_VERSION),
+      neutralizeCsvCell(new Date(ev.timestamp).toLocaleString('ar-SA')),
+    ]);
+    const csvContent =
+      '\uFEFF' + [headers.map(neutralizeCsvCell).join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    triggerBlobDownload(
+      blob,
+      `owner_dashboard_events_${new Date().toISOString().slice(0, 10)}.csv`
+    );
+  };
+
+  const handleDownloadEventJson = (ev: TelemetryEventItem) => {
+    const jsonText = JSON.stringify(ev, null, 2);
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8;' });
+    const stamp = new Date(ev.timestamp).getTime() || Date.now();
+    triggerBlobDownload(blob, `event_${stamp}.json`);
+  };
+
+  // Authentication Guard: ALWAYS shown first and alone until OTP succeeds
   if (!sessionToken) {
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4 selection:bg-emerald-500 selection:text-white" dir="rtl">
-        <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-800 p-8 shadow-2xl relative overflow-hidden">
-          <div className="absolute top-0 right-0 left-0 h-1.5 bg-gradient-to-r from-emerald-500 via-sky-500 to-indigo-500" />
+      <div
+        className="min-h-dvh bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-center px-4 py-6 sm:p-6 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-x-hidden selection:bg-emerald-500 selection:text-white transition-colors"
+        dir="rtl"
+      >
+        <div
+          data-testid="owner-dashboard-login-guard"
+          className="w-full max-w-md mx-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-8 shadow-xl relative overflow-hidden"
+        >
+          <div className="absolute top-0 right-0 left-0 h-1.5 bg-gradient-to-r from-[#1E3A5F] via-emerald-500 to-sky-500" />
 
-          {onBackToApp && (
-            <button
-              type="button"
-              onClick={onBackToApp}
-              className="absolute top-5 left-5 inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white transition-colors"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>البرنامج الرئيسي</span>
-            </button>
-          )}
+          <div className="flex items-center justify-between gap-2 mb-4 pt-1">
+            <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              <span>دخول المالك المحمي</span>
+            </span>
 
-          <div className="flex items-center justify-center w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 mx-auto mb-5">
+            {onBackToApp && (
+              <button
+                type="button"
+                onClick={onBackToApp}
+                className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+                <span>البرنامج الرئيسي</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center justify-center w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 mx-auto mb-4">
             <Shield className="w-6 h-6" />
           </div>
 
-          <h1 className="text-xl font-bold text-center text-white mb-2">
+          <h1 className="text-lg sm:text-xl font-bold text-center text-slate-900 dark:text-white mb-2">
             لوحة المتابعة والتحكم المركزية
           </h1>
-          <p className="text-xs text-slate-400 text-center mb-6 leading-relaxed">
-            الوصول مقيد حصرياً لمالك النظام (<span className="text-emerald-400 font-mono">{OWNER_EMAIL}</span>).
-            سيتم إرسال كود تحقق مؤقت (OTP) إلى بريدك الإلكتروني لفتح الداشبورد.
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 text-center mb-5 leading-relaxed">
+            التحقق عبر البريد الإلكتروني مطلوب قبل عرض أي بيانات أو حركات. أدخل البريد المعتمد لإرسال كود التفعيل (OTP).
           </p>
 
           {errorMsg && (
-            <div role="alert" className="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2.5 text-xs text-red-300 mb-4">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-red-400" />
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-3 text-xs sm:text-sm text-rose-700 dark:text-rose-300 mb-4 leading-relaxed"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-500 mt-0.5" />
               <span>{errorMsg}</span>
             </div>
           )}
 
-          {debugHint && (
-            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-300 mb-4 font-mono flex items-center justify-between">
-              <span>{debugHint}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  const match = debugHint.match(/\d{6}/);
-                  if (match) setOtpCode(match[0]);
-                }}
-                className="text-[11px] underline text-emerald-400 hover:text-emerald-200"
-              >
-                تعبئة تلقائية
-              </button>
+          {infoMsg && (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-3 text-xs sm:text-sm text-emerald-800 dark:text-emerald-300 mb-4 leading-relaxed"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-500 mt-0.5" />
+              <span>{infoMsg}</span>
             </div>
           )}
 
           {step === 'email' ? (
             <form onSubmit={handleRequestOtp} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                <label
+                  htmlFor="owner-dashboard-email"
+                  className="block text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                >
                   البريد الإلكتروني للمالك
                 </label>
                 <div className="relative">
-                  <span className="absolute inset-y-0 right-0 pr-3 flex items-center pointer-events-none text-slate-500">
+                  <span className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-slate-400">
                     <Mail className="w-4 h-4" />
                   </span>
                   <input
+                    id="owner-dashboard-email"
                     type="email"
+                    inputMode="email"
+                    autoComplete="email"
                     required
+                    dir="ltr"
                     value={emailInput}
-                    onChange={(e) => setEmailInput(e.target.value)}
-                    placeholder={OWNER_EMAIL}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 pr-10 pl-4 py-2.5 text-xs text-white placeholder-slate-600 focus:border-emerald-500 focus:outline-none"
+                    onChange={(e) => {
+                      setEmailInput(e.target.value);
+                      if (errorMsg) setErrorMsg(null);
+                    }}
+                    placeholder="name@example.com"
+                    className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pr-10 pl-3.5 py-2.5 text-base sm:text-sm text-left text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-600 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none"
                   />
                 </div>
               </div>
@@ -270,119 +1275,199 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ onBackTo
               <button
                 type="submit"
                 disabled={busy}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2.5 text-xs transition-colors disabled:opacity-50 shadow-lg shadow-emerald-950/40"
+                className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white font-bold px-4 py-2.5 text-sm transition-all disabled:opacity-50 shadow-md shadow-emerald-950/20"
               >
-                {busy ? <RefreshCw className="w-4 h-4 animate-spin" /> : <ArrowRight className="w-4 h-4" />}
+                {busy ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ArrowRight className="w-4 h-4" />
+                )}
                 <span>إرسال كود التحقق (OTP)</span>
               </button>
             </form>
           ) : (
             <form onSubmit={handleVerifyOtp} className="space-y-4">
-              <div className="text-xs text-emerald-400 bg-emerald-950/40 border border-emerald-900/50 p-3 rounded-xl mb-2 flex items-center justify-between">
-                <span>تم إرسال كود التحقق إلى بريدك.</span>
+              <div className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3 rounded-xl flex flex-wrap items-center justify-between gap-2">
+                <span className="truncate font-mono text-xs" dir="ltr">
+                  {emailInput.trim().toLowerCase()}
+                </span>
                 <button
                   type="button"
-                  onClick={() => setStep('email')}
-                  className="text-[11px] text-slate-400 hover:text-white underline"
+                  onClick={() => {
+                    setStep('email');
+                    setErrorMsg(null);
+                    setInfoMsg(null);
+                  }}
+                  className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline py-1 px-2"
                 >
                   تغيير البريد
                 </button>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                  أدخل كود التحقق المكون من 6 أرقام
+                <label
+                  htmlFor="owner-dashboard-otp"
+                  className="block text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                >
+                  كود التحقق المكون من 6 أرقام
                 </label>
                 <div className="relative">
-                  <span className="absolute inset-y-0 right-0 pr-3 flex items-center pointer-events-none text-slate-500">
+                  <span className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-slate-400">
                     <KeyRound className="w-4 h-4" />
                   </span>
                   <input
+                    id="owner-dashboard-otp"
                     type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    autoComplete="one-time-code"
                     required
                     maxLength={6}
+                    dir="ltr"
                     value={otpCode}
-                    onChange={(e) => setOtpCode(e.target.value)}
-                    placeholder="123456"
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 pr-10 pl-4 py-2.5 text-sm font-mono tracking-widest text-white placeholder-slate-600 focus:border-emerald-500 focus:outline-none"
+                    onChange={(e) => {
+                      setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                      if (errorMsg) setErrorMsg(null);
+                    }}
+                    placeholder="••••••"
+                    className="w-full min-h-[48px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pr-10 pl-4 py-2.5 text-lg font-mono tabular-nums tracking-[0.3em] text-center text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-600 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none"
                   />
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                 <button
                   type="submit"
                   disabled={busy}
-                  className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2.5 text-xs transition-colors disabled:opacity-50"
+                  className="flex-1 min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white font-bold px-4 py-2.5 text-sm transition-all disabled:opacity-50"
                 >
-                  {busy ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                  {busy ? (
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4" />
+                  )}
                   <span>تحقق وفتح الداشبورد</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setStep('email')}
-                  className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs text-slate-300 hover:bg-slate-700 transition-colors"
+                  disabled={busy || resendCooldownSec > 0}
+                  onClick={() => void submitOtpRequest(emailInput.trim().toLowerCase())}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
                 >
-                  رجوع
+                  <RotateCw className="w-3.5 h-3.5" />
+                  <span>
+                    {resendCooldownSec > 0
+                      ? `إعادة الإرسال (${resendCooldownSec}ث)`
+                      : 'إعادة إرسال الكود'}
+                  </span>
                 </button>
               </div>
             </form>
           )}
 
-          <div className="mt-8 pt-4 border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-500">
-            <span>نظام متابعة البلاغات v{CURRENT_APP_VERSION}</span>
-            <span className="flex items-center gap-1 text-emerald-500">
-              <Lock className="w-3 h-3" /> مشفر ومحمي
-            </span>
+          <div className="mt-6 pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="font-mono">v{CURRENT_APP_VERSION}</span>
+            <span>نظام متابعة البلاغات · جلسة محمية</span>
           </div>
         </div>
       </div>
     );
   }
 
-  // Authenticated Dashboard View
+  const categoryTabs: Array<{ key: ActionCategory; label: string }> = [
+    { key: 'ALL', label: 'الكل' },
+    { key: 'CREATE', label: 'إضافة' },
+    { key: 'UPDATE', label: 'تعديل' },
+    { key: 'DELETE', label: 'حذف' },
+    { key: 'EXPORT', label: 'تصدير / استيراد' },
+    { key: 'LOGIN', label: 'دخول' },
+    { key: 'SETTINGS', label: 'إعدادات' },
+  ];
+
+  // Authenticated Dashboard View (strictly mobile + APK responsive)
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-8" dir="rtl">
-      <div className="max-w-7xl mx-auto space-y-6">
+    <div
+      className="min-h-dvh bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 px-3 py-4 sm:p-6 lg:p-8 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-x-hidden transition-colors"
+      dir="rtl"
+    >
+      <div className="max-w-7xl mx-auto space-y-4 sm:space-y-6">
         {/* Top Navbar */}
-        <header className="flex flex-wrap items-center justify-between gap-4 bg-slate-900 border border-slate-800 rounded-2xl px-6 py-4 shadow-xl">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center justify-center w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
+        <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:px-6 sm:py-4 shadow-sm">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="flex items-center justify-center w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 shrink-0">
               <Shield className="w-5 h-5" />
             </div>
-            <div>
-              <h1 className="text-base md:text-lg font-bold text-white flex items-center gap-2">
-                <span>لوحة التحكم والمتابعة المركزية</span>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                  مباشر لحظي
-                </span>
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
+                لوحة التحكم والمتابعة المركزية
               </h1>
-              <p className="text-xs text-slate-400">
-                المالك المعتمد: <span className="text-slate-300 font-mono">{OWNER_EMAIL}</span>
+              <p className="text-xs text-slate-600 dark:text-slate-400 truncate mt-0.5">
+                المالك المعتمد:{' '}
+                <span className="font-mono text-slate-800 dark:text-slate-300" dir="ltr">
+                  {OWNER_EMAIL}
+                </span>
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => fetchDashboardData()}
+              onClick={() => void fetchDashboardData(sessionToken)}
               disabled={isLoadingData}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700 transition-colors"
-              title="تحديث البيانات لحظياً"
+              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+              title="مزامنة الصف المحلي وتحديث البيانات لحظياً"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingData ? 'animate-spin text-emerald-400' : ''}`} />
-              <span>تحديث</span>
+              <RefreshCw
+                className={`w-4 h-4 shrink-0 ${
+                  isLoadingData ? 'animate-spin text-emerald-500' : ''
+                }`}
+              />
+              <span>مزامنة وتحديث</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => void handleExportExcel()}
+              disabled={filteredEvents.length === 0 || isExportingExcel}
+              data-testid="dashboard-export-excel"
+              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-3.5 py-2 text-xs font-bold shadow-sm transition-colors disabled:opacity-45"
+              title="تصدير الحركات المعروضة إلى ملف إكسل منسق (.xlsx)"
+            >
+              <FileSpreadsheet className="w-4 h-4 shrink-0" />
+              <span>{isExportingExcel ? 'جاري التصدير...' : 'تصدير Excel'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={filteredEvents.length === 0}
+              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors disabled:opacity-45"
+            >
+              <Download className="w-4 h-4 shrink-0" />
+              <span>CSV</span>
+            </button>
+
+            {unsyncedLocalLogs.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void handlePushLocalLogs()}
+                disabled={isPushingLocalLogs}
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/50 px-3 py-2 text-xs font-semibold text-indigo-800 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 transition-colors"
+                title="مزامنة الإجراءات المسجلة محلياً على هذا الجهاز إلى الداشبورد"
+              >
+                <UploadCloud className={`w-4 h-4 shrink-0 ${isPushingLocalLogs ? 'animate-pulse' : ''}`} />
+                <span>جلب السجل المحلي ({unsyncedLocalLogs.length})</span>
+              </button>
+            )}
 
             {onBackToApp && (
               <button
                 type="button"
                 onClick={onBackToApp}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-800/60 bg-sky-950/40 px-3 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-900/40 transition-colors"
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-300 dark:border-sky-800/60 bg-sky-50 dark:bg-sky-950/40 px-3 py-2 text-xs font-semibold text-sky-800 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/40 transition-colors"
               >
-                <ArrowLeft className="w-3.5 h-3.5" />
+                <ArrowLeft className="w-4 h-4 shrink-0" />
                 <span>البرنامج الرئيسي</span>
               </button>
             )}
@@ -390,203 +1475,1632 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({ onBackTo
             <button
               type="button"
               onClick={handleLogout}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-300 hover:bg-red-500/20 transition-colors"
+              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-300 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-500/20 transition-colors"
               title="تسجيل الخروج من لوحة التحكم"
             >
-              <LogOut className="w-3.5 h-3.5" />
+              <LogOut className="w-4 h-4 shrink-0" />
               <span>خروج</span>
             </button>
           </div>
         </header>
 
+        {syncStatusBanner && (
+          <div
+            role="status"
+            className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs sm:text-sm text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-2"
+          >
+            <span>{syncStatusBanner}</span>
+            <button
+              type="button"
+              onClick={() => setSyncStatusBanner(null)}
+              className="p-1 text-emerald-700 dark:text-emerald-300 hover:opacity-75"
+              aria-label="إغلاق الإشعار"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* Metric Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 shadow-lg">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs text-slate-400">الأجهزة المتصلة</span>
-              <Smartphone className="w-4 h-4 text-emerald-400" />
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-5 shadow-sm">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+                الأجهزة المتصلة
+              </span>
+              <Smartphone className="w-4 h-4 text-emerald-500 shrink-0" />
             </div>
-            <div className="text-2xl font-bold font-mono text-emerald-400">
-              {uniqueDevices} جهاز
+            <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+              {uniqueDevices}
             </div>
-            <div className="text-[11px] text-slate-500 mt-1">أجهزة المشغلين النشطة في الميدان</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-500 mt-1 truncate">
+              أجهزة ميدانية نشطة
+            </div>
           </div>
 
-          <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 shadow-lg">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs text-slate-400">إجمالي الحركات المسجلة</span>
-              <Activity className="w-4 h-4 text-sky-400" />
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-5 shadow-sm">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+                إجمالي الحركات
+              </span>
+              <Activity className="w-4 h-4 text-sky-500 shrink-0" />
             </div>
-            <div className="text-2xl font-bold font-mono text-white">
-              {totalActions} حركة
+            <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+              {totalActions}
             </div>
-            <div className="text-[11px] text-slate-500 mt-1">تعديلات وإضافات البلاغات</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-500 mt-1 truncate">
+              إضافات وتعديلات وحذف
+            </div>
           </div>
 
-          <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 shadow-lg">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs text-slate-400">قاعدة البيانات المركزية</span>
-              <Database className="w-4 h-4 text-indigo-400" />
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-5 shadow-sm">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+                حالة القاعدة المركزية
+              </span>
+              <Database className="w-4 h-4 text-indigo-500 shrink-0" />
             </div>
-            <div className="text-base font-bold text-slate-200 flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-emerald-400" />
-              <span>Cloud SQL متصل</span>
+            <div className="text-sm sm:text-base font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+              <span className="truncate">متصل ومستقر</span>
             </div>
-            <div className="text-[11px] text-slate-500 mt-1">مزامنة فورية مشفرة</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-500 mt-1 truncate">
+              تحديث تلقائي كل 5 ثوانٍ
+            </div>
           </div>
 
-          <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 shadow-lg">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs text-slate-400">إصدار النظام المركزي</span>
-              <Shield className="w-4 h-4 text-amber-400" />
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-5 shadow-sm">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+                إصدار النظام
+              </span>
+              <Shield className="w-4 h-4 text-amber-500 shrink-0" />
             </div>
-            <div className="text-2xl font-bold font-mono text-amber-300">
+            <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-300">
               v{CURRENT_APP_VERSION}
             </div>
-            <div className="text-[11px] text-slate-500 mt-1">آخر تحديث: {lastUpdated ? lastUpdated.toLocaleTimeString('ar-SA') : 'الآن'}</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-500 mt-1 truncate font-mono tabular-nums">
+              {lastUpdated ? lastUpdated.toLocaleTimeString('ar-SA') : 'الآن'}
+            </div>
           </div>
         </div>
 
-        {/* Live Operations Feed Section */}
-        <div className="rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-xl space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-bold text-white flex items-center gap-2">
-                <span>سجل حركات المشغلين الميدانيين اللحظي</span>
-                <span className="text-xs font-normal text-slate-400">
-                  (يتم التحديث تلقائياً كل 4 ثوانٍ)
-                </span>
-              </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                تتبع مباشر لأسماء المشغلين، أرقام جوالاتهم، وتفاصيل كل حركة تتم على أي نسخة من البرنامج.
-              </p>
-            </div>
+        {/* View Mode Switcher: Telemetry Events vs Per-User Data Pull */}
+        <div
+          data-testid="dashboard-view-switcher"
+          className="flex flex-wrap items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-2 shadow-sm"
+        >
+          <button
+            type="button"
+            data-testid="dashboard-tab-events"
+            onClick={() => setActiveView('events')}
+            className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
+              activeView === 'events'
+                ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 shadow-sm'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <ClipboardList className="w-4 h-4 shrink-0" />
+            <span>سجل الحركات والإجراءات</span>
+            <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
+              {events.length}
+            </span>
+          </button>
 
-            {/* Filter and Search */}
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative min-w-[200px]">
-                <Search className="w-4 h-4 text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchFilter}
-                  onChange={(e) => setSearchFilter(e.target.value)}
-                  placeholder="بحث باسم المشغل أو الإجراء..."
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 pr-9 pl-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
-                />
+          <button
+            type="button"
+            data-testid="dashboard-tab-users"
+            onClick={() => setActiveView('users')}
+            className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
+              activeView === 'users'
+                ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 shadow-sm'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Users className="w-4 h-4 shrink-0" />
+            <span>بيانات المستخدمين (سحب حسب اليوزر)</span>
+            <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
+              {userWorkspaces.length}
+            </span>
+          </button>
+        </div>
+
+        {activeView === 'users' ? (
+          <section
+            data-testid="dashboard-users-section"
+            className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-sm space-y-4"
+          >
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Users className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <span>سحب وعرض بيانات كل مستخدم على حدة</span>
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  تستطيع استعراض بلاغات وتعديلات أي مستخدم منفرداً (بما في ذلك حسابك الشخصي) وتصديرها Excel أو سحبها لمساحة عملك.
+                </p>
               </div>
 
-              <select
-                value={typeFilter}
-                onChange={(e) => setTypeFilter(e.target.value)}
-                className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none"
-              >
-                <option value="ALL">جميع أنواع الإجراءات</option>
-                <option value="report_add">إضافة بلاغ</option>
-                <option value="report_update">تعديل بلاغ</option>
-                <option value="report_delete">حذف بلاغ</option>
-                <option value="startup">تشغيل البرنامج</option>
-                <option value="excel_import">استيراد إكسيل</option>
-                <option value="settings_update">تعديل إعدادات</option>
-              </select>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                <div className="relative flex-1 sm:min-w-[240px]">
+                  <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={userSearchFilter}
+                    onChange={(e) => setUserSearchFilter(e.target.value)}
+                    placeholder="بحث باسم اليوزر، الجوال، أو الجهاز..."
+                    className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pr-9 pl-3 py-2 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+
+                {onPushCurrentDeviceSnapshot && (
+                  <button
+                    type="button"
+                    onClick={() => void handlePushOwnSnapshot()}
+                    disabled={isPushingSnapshot}
+                    data-testid="dashboard-push-own-snapshot"
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white px-3.5 py-2 text-xs font-bold shadow-sm transition-colors disabled:opacity-50"
+                  >
+                    <UploadCloud
+                      className={`w-4 h-4 shrink-0 ${isPushingSnapshot ? 'animate-pulse' : ''}`}
+                    />
+                    <span>{isPushingSnapshot ? 'جارِ الرفع...' : 'رفع بيانات جهازي الحالي'}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => void handleExportAllUsersExcel()}
+                  disabled={isExportingAllUsers || userWorkspaces.length === 0}
+                  data-testid="dashboard-export-all-users"
+                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-3.5 py-2 text-xs font-bold shadow-sm transition-colors disabled:opacity-50"
+                >
+                  <Download className={`w-4 h-4 shrink-0 ${isExportingAllUsers ? 'animate-spin' : ''}`} />
+                  <span>{isExportingAllUsers ? 'جارِ التصدير...' : 'تصدير كافة بيانات جميع اليوزرات دفعة واحدة'}</span>
+                </button>
+              </div>
             </div>
+
+            {filteredUsers.length === 0 ? (
+              <div className="py-12 px-4 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-800 text-slate-500 dark:text-slate-400 space-y-2">
+                <p className="font-semibold text-sm text-slate-700 dark:text-slate-300">
+                  لا توجد بيانات مستخدمين متزامنة بعد
+                </p>
+                <p className="text-xs">
+                  بمجرد إضافة أو تعديل بلاغ على أي جهاز، يتم حفظ لقطة بيانات المستخدم تلقائياً هنا لسحبها عند الحاجة.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {filteredUsers.map((user) => {
+                  const isOwnDevice = user.deviceId === localDeviceId;
+                  const isBusyUser = loadingUserKey === user.userKey;
+                  const safeTel = user.operatorPhone ? sanitizeTelHref(user.operatorPhone) : '';
+                  return (
+                    <article
+                      key={user.userKey}
+                      data-testid={`dashboard-user-card-${user.userKey}`}
+                      className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 p-4 space-y-3 flex flex-col justify-between"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <h3 className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                                {user.operatorName || 'مستخدم_عام'}
+                              </h3>
+                              {isOwnDevice && (
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30">
+                                  هذا الجهاز
+                                </span>
+                              )}
+                            </div>
+                            {safeTel ? (
+                              <a
+                                href={`tel:${safeTel}`}
+                                dir="ltr"
+                                className="inline-flex items-center gap-1 text-xs font-mono tabular-nums text-emerald-700 dark:text-emerald-400 hover:underline mt-0.5"
+                              >
+                                <Phone className="w-3 h-3 shrink-0" />
+                                <span>{user.operatorPhone}</span>
+                              </a>
+                            ) : (
+                              <span className="text-[11px] text-slate-400 block mt-0.5">
+                                بدون رقم جوال مسجل
+                              </span>
+                            )}
+                          </div>
+                          <span className="px-2 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-[10px] font-mono text-slate-600 dark:text-slate-300 shrink-0">
+                            v{user.version || CURRENT_APP_VERSION}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 text-center pt-1">
+                          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 py-2 px-1">
+                            <div className="text-base font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                              {user.reportsCount}
+                            </div>
+                            <div className="text-[10px] text-slate-500">بلاغ</div>
+                          </div>
+                          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 py-2 px-1">
+                            <div className="text-base font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400">
+                              {user.activityLogsCount}
+                            </div>
+                            <div className="text-[10px] text-slate-500">سجل حركة</div>
+                          </div>
+                          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 py-2 px-1">
+                            <div className="text-base font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                              {user.customColumnsCount}
+                            </div>
+                            <div className="text-[10px] text-slate-500">أعمدة مخصصة</div>
+                          </div>
+                        </div>
+
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2 font-mono">
+                          <span className="truncate" title={user.deviceId}>
+                            {user.deviceId.slice(0, 18)}
+                          </span>
+                          <span className="shrink-0">
+                            {new Date(user.lastSyncedAt).toLocaleString('ar-SA', {
+                              month: 'numeric',
+                              day: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            disabled={isBusyUser}
+                            onClick={() => void handleInspectUser(user.userKey)}
+                            data-testid={`inspect-user-btn-${user.userKey}`}
+                            className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 px-2.5 py-2 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
+                          >
+                            <Eye className="w-3.5 h-3.5 shrink-0" />
+                            <span>عرض البلاغات</span>
+                          </button>
+
+                          {onPullUserWorkspace && (
+                            <button
+                              type="button"
+                              disabled={isBusyUser}
+                              onClick={() => void handlePreparePullUser(user.userKey)}
+                              data-testid={`pull-user-btn-${user.userKey}`}
+                              className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1E3A5F] hover:bg-[#162d4b] dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white px-2.5 py-2 text-xs font-bold transition-colors disabled:opacity-50"
+                            >
+                              <ArrowDownToLine className="w-3.5 h-3.5 shrink-0" />
+                              <span>سحب لجهازي</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isBusyUser || user.reportsCount === 0}
+                              onClick={() => void handleExportUserExcel(user.userKey)}
+                              className="min-h-[36px] inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1 text-[11px] font-bold disabled:opacity-45"
+                            >
+                              <FileSpreadsheet className="w-3.5 h-3.5" />
+                              <span>Excel</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusyUser}
+                              onClick={() => void handleExportUserJson(user.userKey)}
+                              className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>JSON</span>
+                            </button>
+                          </div>
+
+                          {confirmDeleteUserKey === user.userKey ? (
+                            <div className="inline-flex items-center gap-1 bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-700 rounded-lg px-2 py-1 text-[11px]">
+                              <button
+                                type="button"
+                                disabled={isBusyUser}
+                                onClick={() => void handleDeleteUserWorkspace(user.userKey)}
+                                className="font-bold text-rose-700 dark:text-rose-300"
+                              >
+                                تأكيد الحذف
+                              </button>
+                              <span className="text-slate-400">|</span>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteUserKey(null)}
+                                className="text-slate-600 dark:text-slate-300"
+                              >
+                                إلغاء
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteUserKey(user.userKey)}
+                              className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-rose-300 dark:border-rose-700/60 px-2 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                              title="حذف بيانات هذا المستخدم من الخادم"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        ) : (
+          /* Live Operations Feed Section */
+          <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-sm space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <ClipboardList className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <span>سجل الإجراءات وحركات المشغلين التفصيلي</span>
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  اضغط على أي حركة لفتح كامل التفاصيل والتغييرات، أو استخدم جدول إجراءات البلاغات لتصدير بيانات أي بلاغ تحديداً كملف Excel.
+                </p>
+              </div>
+
+              {/* Sub-View Switcher: General Events vs Report Actions Table */}
+              <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                <button
+                  type="button"
+                  data-testid="sub-tab-general-events"
+                  onClick={() => setActiveEventSubView('all_events')}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    activeEventSubView === 'all_events'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  جميع الحركات
+                </button>
+                <button
+                  type="button"
+                  data-testid="sub-tab-report-actions-table"
+                  onClick={() => setActiveEventSubView('report_actions_table')}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    activeEventSubView === 'report_actions_table'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  جدول إجراءات البلاغات (تعديل/حذف/إضافة)
+                </button>
+              </div>
+            </div>
+
+            {activeEventSubView === 'report_actions_table' ? (
+              <div className="space-y-3">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchFilter}
+                      onChange={(e) => setSearchFilter(e.target.value)}
+                      placeholder="بحث في إجراءات البلاغات (أمر العمل، المقاول، الموقع، المشغل)..."
+                      className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pr-9 pl-3 py-2 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {(() => {
+                  const reportActionEvents = filteredEvents.filter(
+                    (ev) =>
+                      ev.workOrder ||
+                      ev.report ||
+                      ev.actionType.includes('REPORT') ||
+                      ev.actionType.includes('CREATE') ||
+                      ev.actionType.includes('UPDATE') ||
+                      ev.actionType.includes('DELETE')
+                  );
+
+                  if (reportActionEvents.length === 0) {
+                    return (
+                      <div className="py-12 px-4 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-800 text-xs text-slate-500">
+                        لا توجد إجراءات بلاغات (إضافة، تعديل، حذف) مسجلة مطابقة للبحث الحالي.
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className="w-full max-w-full overflow-x-auto overscroll-x-contain scroll-smooth touch-pan-x [-webkit-overflow-scrolling:touch] rounded-xl border border-slate-200 dark:border-slate-800">
+                      <table className="w-full min-w-max text-right text-xs border-collapse">
+                        <thead className="bg-slate-100 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                          <tr>
+                            <th className="py-3 px-3.5 font-semibold">تصدير Excel</th>
+                            <th className="py-3 px-3.5 font-semibold">نوع الإجراء</th>
+                            <th className="py-3 px-3.5 font-semibold">أمر العمل</th>
+                            <th className="py-3 px-3.5 font-semibold">المقاول</th>
+                            <th className="py-3 px-3.5 font-semibold">الموقع</th>
+                            <th className="py-3 px-3.5 font-semibold">المشغل / الجوال</th>
+                            <th className="py-3 px-3.5 font-semibold">تفاصيل التعديل / الحركة</th>
+                            <th className="py-3 px-3.5 font-semibold">الوقت والتاريخ</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
+                          {reportActionEvents.map((ev, idx) => {
+                            const meta = getActionCategoryMeta(ev.actionType);
+                            const wo = ev.workOrder || ev.report?.workOrder || '—';
+                            const contractor = ev.report?.contractor || '—';
+                            const location = ev.report?.location || '—';
+                            const changesCount = ev.changes?.length || 0;
+                            return (
+                              <tr
+                                key={resolveEventKeyId(ev) || `rep-act-${idx}`}
+                                className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                              >
+                                <td className="py-3 px-3.5 whitespace-nowrap">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleExportSingleExcel(ev)}
+                                    className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 text-xs font-bold shadow-xs transition-colors"
+                                    title="تصدير بيانات هذا البلاغ والإجراء كملف Excel (.xlsx)"
+                                  >
+                                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                                    <span>تصدير Excel البلاغ</span>
+                                  </button>
+                                </td>
+                                <td className="py-3 px-3.5 whitespace-nowrap">
+                                  <span className={`inline-block px-2 py-0.5 rounded text-[11px] font-semibold border ${meta.badgeClass}`}>
+                                    {meta.label}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-3.5 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                                  {wo}
+                                </td>
+                                <td className="py-3 px-3.5 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                                  {contractor}
+                                </td>
+                                <td className="py-3 px-3.5 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                                  {location}
+                                </td>
+                                <td className="py-3 px-3.5 whitespace-nowrap">
+                                  <div className="font-semibold text-slate-900 dark:text-white">
+                                    {ev.operatorName || 'مستخدم عام'}
+                                  </div>
+                                  {ev.operatorPhone && (
+                                    <div className="font-mono text-[11px] text-slate-500" dir="ltr">
+                                      {ev.operatorPhone}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-3 px-3.5 text-slate-700 dark:text-slate-200 max-w-sm break-words">
+                                  <div>{ev.actionSummary}</div>
+                                  {changesCount > 0 && (
+                                    <div className="text-[10px] text-sky-600 dark:text-sky-400 mt-0.5">
+                                      {changesCount} حقول معدلة (اضغط للتفاصيل)
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-3 px-3.5 font-mono tabular-nums text-[11px] text-slate-500 whitespace-nowrap">
+                                  {new Date(ev.timestamp).toLocaleString('ar-SA')}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                })()}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1">
+                    <div className="relative flex-1 sm:min-w-[250px]">
+                      <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={searchFilter}
+                        onChange={(e) => setSearchFilter(e.target.value)}
+                        placeholder="بحث بالاسم، أمر العمل، المقاول، الموقع..."
+                        className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pr-9 pl-3 py-2 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                      />
+                    </div>
+
+                    <select
+                      value={typeFilter}
+                      onChange={(e) => setTypeFilter(e.target.value as ActionCategory)}
+                      aria-label="تصفية حسب نوع الإجراء"
+                      className="min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm sm:text-xs text-slate-800 dark:text-slate-200 focus:border-emerald-500 focus:outline-none"
+                    >
+                      <option value="ALL">جميع الإجراءات ({categoryCounts.ALL})</option>
+                      <option value="CREATE">إضافة بلاغ ({categoryCounts.CREATE})</option>
+                      <option value="UPDATE">تعديل / متابعة ({categoryCounts.UPDATE})</option>
+                      <option value="DELETE">حذف بلاغ ({categoryCounts.DELETE})</option>
+                      <option value="EXPORT">استيراد / تصدير ({categoryCounts.EXPORT})</option>
+                      <option value="LOGIN">تسجيل دخول ({categoryCounts.LOGIN})</option>
+                      <option value="SETTINGS">تعديل إعدادات ({categoryCounts.SETTINGS})</option>
+                    </select>
+                  </div>
+                </div>
+
+          {/* Interactive Category Tabs */}
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {categoryTabs.map((tab) => {
+              const active = typeFilter === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setTypeFilter(tab.key)}
+                  className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors inline-flex items-center gap-1.5 ${
+                    active
+                      ? 'bg-[#1E3A5F] text-white border-[#1E3A5F] dark:bg-emerald-600 dark:border-emerald-600'
+                      : 'bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums ${
+                      active
+                        ? 'bg-white/20 text-white'
+                        : 'bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {categoryCounts[tab.key]}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
-          {/* Table */}
-          <div className="overflow-x-auto rounded-xl border border-slate-800">
-            <table className="w-full text-right text-xs">
-              <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
-                <tr>
-                  <th className="py-3 px-4 font-semibold">اسم المشغل</th>
-                  <th className="py-3 px-4 font-semibold">رقم الجوال</th>
-                  <th className="py-3 px-4 font-semibold">معرّف الجهاز</th>
-                  <th className="py-3 px-4 font-semibold">تفاصيل الحركة الميدانية</th>
-                  <th className="py-3 px-4 font-semibold">نوع الإجراء</th>
-                  <th className="py-3 px-4 font-semibold">الإصدار</th>
-                  <th className="py-3 px-4 font-semibold">وقت الحركة</th>
-                  <th className="py-3 px-4 font-semibold">إجراءات</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/60 font-sans">
-                {filteredEvents.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-12 text-center text-slate-500">
-                      {isLoadingData ? (
-                        <div className="inline-flex items-center gap-2">
-                          <RefreshCw className="w-4 h-4 animate-spin text-emerald-400" />
-                          <span>جارِ استيراد أحدث الحركات الميدانية...</span>
+          {filteredEvents.length === 0 ? (
+            <div className="py-12 px-4 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+              {isLoadingData ? (
+                <div className="inline-flex items-center gap-2 text-xs sm:text-sm">
+                  <RefreshCw className="w-4 h-4 animate-spin text-emerald-500" />
+                  <span>جارِ مزامنة واستيراد أحدث الحركات الميدانية...</span>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <p className="font-semibold text-sm text-slate-700 dark:text-slate-300">
+                    لا توجد حركات مطابقة حتى الآن
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-500">
+                    بمجرد تسجيل دخول مشغل أو إضافة/تعديل/حذف بلاغ على أي جهاز، ستصل الحركة هنا فوراً.
+                  </p>
+                  {unsyncedLocalLogs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handlePushLocalLogs()}
+                      disabled={isPushingLocalLogs}
+                      className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 text-xs font-bold"
+                    >
+                      <UploadCloud className="w-4 h-4" />
+                      <span>استيراد سجل الجهاز المحلي ({unsyncedLocalLogs.length})</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
+              {/* Mobile & APK Cards View (tap card or buttons to view/edit) */}
+              <div className="md:hidden space-y-3">
+                {filteredEvents.map((ev, idx) => {
+                  const meta = getActionCategoryMeta(ev.actionType);
+                  const evKey = resolveEventKeyId(ev) || `mob-${ev.deviceId}-${ev.timestamp}-${idx}`;
+                  const workOrderVal = ev.workOrder || ev.report?.workOrder;
+                  const changesCount = ev.changes?.length || 0;
+                  return (
+                    <article
+                      key={`mob-${evKey}`}
+                      onClick={() => openEventDetailsModal(ev)}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 p-3.5 space-y-2.5 cursor-pointer hover:border-emerald-400 dark:hover:border-emerald-600 transition-colors"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                            {ev.operatorName || 'مستخدم عام'}
+                          </div>
+                          {ev.operatorPhone ? (
+                            (() => {
+                              const safeTel = sanitizeTelHref(ev.operatorPhone);
+                              return safeTel ? (
+                                <a
+                                  href={`tel:${safeTel}`}
+                                  dir="ltr"
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="inline-flex items-center gap-1 text-xs font-mono tabular-nums text-emerald-700 dark:text-emerald-400 hover:underline mt-0.5"
+                                >
+                                  <Phone className="w-3 h-3 shrink-0" />
+                                  <span>{ev.operatorPhone}</span>
+                                </a>
+                              ) : (
+                                <span
+                                  className="text-xs font-mono text-slate-600 dark:text-slate-400 block mt-0.5"
+                                  dir="ltr"
+                                >
+                                  {ev.operatorPhone}
+                                </span>
+                              );
+                            })()
+                          ) : (
+                            <span className="text-[11px] text-slate-400 block mt-0.5">
+                              بدون رقم جوال
+                            </span>
+                          )}
                         </div>
-                      ) : (
-                        <div>
-                          <p className="font-semibold text-slate-400">لا توجد حركات مطابقة حتى الآن</p>
-                          <p className="text-[11px] text-slate-600 mt-1">
-                            عندما يقوم أي مشغل بإضافة بلاغ أو تعديله على جهازه، ستظهر الحركة هنا مباشرة.
-                          </p>
+                        <span
+                          className={`shrink-0 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${meta.badgeClass}`}
+                        >
+                          {meta.label}
+                        </span>
+                      </div>
+
+                      <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed break-words">
+                        {ev.actionSummary}
+                      </p>
+
+                      {(workOrderVal || changesCount > 0 || ev.ownerNotes || ev.editedAt) && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          {workOrderVal && (
+                            <span className="px-2 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono">
+                              أمر عمل: {workOrderVal}
+                            </span>
+                          )}
+                          {changesCount > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20">
+                              {changesCount} تغييرات
+                            </span>
+                          )}
+                          {ev.editedAt && (
+                            <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
+                              معدّل
+                            </span>
+                          )}
                         </div>
                       )}
-                    </td>
-                  </tr>
-                ) : (
-                  filteredEvents.map((ev, idx) => (
-                    <tr
-                      key={`${ev.deviceId}-${ev.timestamp}-${idx}`}
-                      className="hover:bg-slate-800/40 transition-colors"
-                    >
-                      <td className="py-3 px-4 font-semibold text-white">
-                        {ev.operatorName || 'مستخدم عام'}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-slate-300 dir-ltr text-right">
-                        {ev.operatorPhone || '—'}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-[11px] text-slate-400">
-                        {ev.deviceId.slice(0, 16)}...
-                      </td>
-                      <td className="py-3 px-4 text-slate-200 max-w-xs break-words">
-                        {ev.actionSummary}
-                      </td>
-                      <td className="py-3 px-4">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded text-[10px] font-semibold ${
-                            ev.actionType.includes('add')
-                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                              : ev.actionType.includes('update')
-                              ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
-                              : ev.actionType.includes('delete')
-                              ? 'bg-red-500/20 text-red-300 border border-red-500/30'
-                              : 'bg-slate-800 text-slate-300 border border-slate-700'
-                          }`}
+
+                      <div
+                        className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="font-mono tabular-nums">
+                          {new Date(ev.timestamp).toLocaleString('ar-SA', {
+                            month: 'numeric',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}{' '}
+                          · v{ev.version || CURRENT_APP_VERSION}
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEventDetailsModal(ev)}
+                            className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sky-700 dark:text-sky-300 font-semibold text-xs"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>التفاصيل</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEventDetailsModal(ev, { startInEditMode: true })}
+                            className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-amber-700 dark:text-amber-300 font-semibold text-xs"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>تعديل</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleExportSingleExcel(ev)}
+                            className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-300 font-semibold text-xs"
+                            aria-label="تصدير الحركة إلى إكسل"
+                            title="تصدير الحركة Excel"
+                          >
+                            <FileSpreadsheet className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+
+              {/* Tablet & Desktop Dense Table (Smooth horizontal scrolling) */}
+              <div className="hidden md:block w-full max-w-full overflow-x-auto overscroll-x-contain scroll-smooth touch-pan-x [-webkit-overflow-scrolling:touch] rounded-xl border border-slate-200 dark:border-slate-800">
+                <table className="w-full min-w-max text-right text-xs">
+                  <thead className="bg-slate-100 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="py-3 px-4 font-semibold">إجراءات</th>
+                      <th className="py-3 px-4 font-semibold">اسم المشغل</th>
+                      <th className="py-3 px-4 font-semibold">رقم الجوال</th>
+                      <th className="py-3 px-4 font-semibold">نوع الإجراء</th>
+                      <th className="py-3 px-4 font-semibold">تفاصيل الحركة الميدانية</th>
+                      <th className="py-3 px-4 font-semibold">معرّف الجهاز</th>
+                      <th className="py-3 px-4 font-semibold">وقت الحركة</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60">
+                    {filteredEvents.map((ev, idx) => {
+                      const meta = getActionCategoryMeta(ev.actionType);
+                      const evKey = resolveEventKeyId(ev) || `dt-${ev.deviceId}-${ev.timestamp}-${idx}`;
+                      const workOrderVal = ev.workOrder || ev.report?.workOrder;
+                      const changesCount = ev.changes?.length || 0;
+                      return (
+                        <tr
+                          key={`dt-${evKey}`}
+                          onClick={() => openEventDetailsModal(ev)}
+                          className="hover:bg-emerald-50/50 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
+                          title="اضغط لعرض التفاصيل الكاملة أو التعديل"
                         >
-                          {ev.actionType}
+                          <td
+                            className="py-3 px-4 whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEventDetailsModal(ev)}
+                                className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-slate-800 px-2 py-1.5 rounded-lg font-semibold transition-colors"
+                                title="فتح التفاصيل الكاملة"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>التفاصيل</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEventDetailsModal(ev, { startInEditMode: true })}
+                                className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-slate-800 px-2 py-1.5 rounded-lg font-semibold transition-colors"
+                                title="تعديل البيانات"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                <span>تعديل</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleExportSingleExcel(ev)}
+                                className="text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-slate-800 p-1.5 rounded-lg transition-colors"
+                                title="تصدير تفاصيل هذه الحركة كملف Excel (.xlsx)"
+                              >
+                                <FileSpreadsheet className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                            <div>{ev.operatorName || 'مستخدم عام'}</div>
+                            {ev.editedAt && (
+                              <span className="inline-block mt-0.5 text-[10px] font-normal text-amber-700 dark:text-amber-300">
+                                معدّل من المالك
+                              </span>
+                            )}
+                          </td>
+                          <td
+                            className="py-3 px-4 font-mono tabular-nums text-slate-700 dark:text-slate-300 text-left whitespace-nowrap"
+                            dir="ltr"
+                          >
+                            {ev.operatorPhone || '—'}
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <span
+                              className={`inline-block px-2 py-0.5 rounded text-[11px] font-semibold border ${meta.badgeClass}`}
+                            >
+                              {meta.label}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-slate-700 dark:text-slate-200 max-w-md break-words">
+                            <div>{ev.actionSummary}</div>
+                            {(workOrderVal || changesCount > 0 || ev.ownerNotes) && (
+                              <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px]">
+                                {workOrderVal && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono">
+                                    أمر: {workOrderVal}
+                                  </span>
+                                )}
+                                {changesCount > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-700 dark:text-sky-300">
+                                    {changesCount} حقول معدلة
+                                  </span>
+                                )}
+                                {ev.ownerNotes && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 truncate max-w-[180px]">
+                                    ملاحظة: {ev.ownerNotes}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                            {(ev.deviceId || 'unknown').slice(0, 14)} · v{ev.version || CURRENT_APP_VERSION}
+                          </td>
+                          <td className="py-3 px-4 font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                            {new Date(ev.timestamp).toLocaleString('ar-SA', {
+                              year: 'numeric',
+                              month: 'numeric',
+                              day: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit',
+                            })}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+              </div>
+            )}
+          </section>
+        )}
+      </div>
+
+      {/* Event Details & Edit Modal (Scrollable & Responsive) */}
+      {selectedEvent && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="dashboard-event-details-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-3 sm:p-4"
+          onClick={closeEventDetailsModal}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3 sticky top-0 bg-white dark:bg-slate-900 z-10">
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                  {isEditMode ? 'تعديل تفاصيل الحركة والسجل' : 'تفاصيل الحركة والإجراء المسجل'}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
+                  {resolveEventKeyId(selectedEvent) || selectedEvent.deviceId}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {!isEditMode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditDraft(buildEditDraftFromEvent(selectedEvent));
+                      setIsEditMode(true);
+                      setModalFeedback(null);
+                    }}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 px-3 py-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>تعديل</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={closeEventDetailsModal}
+                  className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  aria-label="إغلاق التفاصيل"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {modalFeedback && (
+              <div
+                role={modalFeedback.type === 'error' ? 'alert' : 'status'}
+                className={`rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border flex items-center gap-2 ${
+                  modalFeedback.type === 'error'
+                    ? 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                    : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
+                }`}
+              >
+                {modalFeedback.type === 'error' ? (
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                )}
+                <span>{modalFeedback.text}</span>
+              </div>
+            )}
+
+            {isEditMode && editDraft ? (
+              <form onSubmit={handleSaveEventEdit} className="space-y-4 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      اسم المشغل
+                    </label>
+                    <input
+                      type="text"
+                      value={editDraft.operatorName}
+                      onChange={(e) =>
+                        setEditDraft({ ...editDraft, operatorName: e.target.value })
+                      }
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      رقم الجوال
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={editDraft.operatorPhone}
+                      onChange={(e) =>
+                        setEditDraft({ ...editDraft, operatorPhone: e.target.value })
+                      }
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-left font-mono text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      نوع الإجراء
+                    </label>
+                    <select
+                      value={editDraft.actionType}
+                      onChange={(e) =>
+                        setEditDraft({ ...editDraft, actionType: e.target.value })
+                      }
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
+                    >
+                      <option value="CREATE_REPORT">إضافة بلاغ</option>
+                      <option value="UPDATE_REPORT">تعديل / متابعة</option>
+                      <option value="DELETE_REPORT">حذف بلاغ</option>
+                      <option value="EXPORT_DATA">استيراد / تصدير</option>
+                      <option value="SETTINGS_CHANGE">تعديل إعدادات</option>
+                      <option value="LOGIN">تسجيل دخول</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      رقم أمر العمل
+                    </label>
+                    <input
+                      type="text"
+                      value={editDraft.workOrder}
+                      onChange={(e) =>
+                        setEditDraft({ ...editDraft, workOrder: e.target.value })
+                      }
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    وصف وتفاصيل الإجراء
+                  </label>
+                  <textarea
+                    rows={3}
+                    required
+                    value={editDraft.actionSummary}
+                    onChange={(e) =>
+                      setEditDraft({ ...editDraft, actionSummary: e.target.value })
+                    }
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    ملاحظات المالك / حالة المراجعة
+                  </label>
+                  <textarea
+                    rows={2}
+                    placeholder="أضف ملاحظة إدارية أو حالة متابعة لهذه الحركة..."
+                    value={editDraft.ownerNotes}
+                    onChange={(e) =>
+                      setEditDraft({ ...editDraft, ownerNotes: e.target.value })
+                    }
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+
+                {/* Editable Report Snapshot Fields */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3 bg-slate-50/70 dark:bg-slate-950/60">
+                  <div className="font-bold text-slate-800 dark:text-slate-200">
+                    بيانات البلاغ المرتبط (اختياري)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">المقاول</label>
+                      <input
+                        type="text"
+                        value={editDraft.contractor}
+                        onChange={(e) =>
+                          setEditDraft({ ...editDraft, contractor: e.target.value })
+                        }
+                        className="w-full min-h-[38px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">نوع البلاغ</label>
+                      <input
+                        type="text"
+                        value={editDraft.reportType}
+                        onChange={(e) =>
+                          setEditDraft({ ...editDraft, reportType: e.target.value })
+                        }
+                        className="w-full min-h-[38px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">الموقع</label>
+                      <input
+                        type="text"
+                        value={editDraft.location}
+                        onChange={(e) =>
+                          setEditDraft({ ...editDraft, location: e.target.value })
+                        }
+                        className="w-full min-h-[38px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">مشكلة البلاغ</label>
+                      <input
+                        type="text"
+                        value={editDraft.reportIssue}
+                        onChange={(e) =>
+                          setEditDraft({ ...editDraft, reportIssue: e.target.value })
+                        }
+                        className="w-full min-h-[38px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">مشكلة الإسناد</label>
+                      <input
+                        type="text"
+                        value={editDraft.assignmentIssue}
+                        onChange={(e) =>
+                          setEditDraft({ ...editDraft, assignmentIssue: e.target.value })
+                        }
+                        className="w-full min-h-[38px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <div>
+                    {confirmDeleteId === resolveEventKeyId(selectedEvent) ? (
+                      <div className="inline-flex items-center gap-1.5 bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-700 rounded-xl px-2.5 py-1.5">
+                        <span className="text-rose-700 dark:text-rose-300 font-semibold">
+                          تأكيد حذف السجل؟
                         </span>
-                      </td>
-                      <td className="py-3 px-4 font-mono text-[11px] text-slate-400">
-                        v{ev.version || CURRENT_APP_VERSION}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
-                        {new Date(ev.timestamp).toLocaleString('ar-SA', {
-                          year: 'numeric',
+                        <button
+                          type="button"
+                          disabled={modalBusy}
+                          onClick={() => void handleDeleteEvent(selectedEvent)}
+                          className="rounded-lg bg-rose-600 hover:bg-rose-500 text-white px-2.5 py-1 font-bold"
+                        >
+                          نعم، حذف
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="rounded-lg px-2 py-1 text-slate-600 dark:text-slate-300"
+                        >
+                          إلغاء
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(resolveEventKeyId(selectedEvent))}
+                        className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-rose-300 dark:border-rose-700 px-3 py-2 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-semibold"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                        <span>حذف الحركة</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsEditMode(false);
+                        setEditDraft(buildEditDraftFromEvent(selectedEvent));
+                      }}
+                      className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      إلغاء
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={modalBusy}
+                      className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 font-bold disabled:opacity-50"
+                    >
+                      {modalBusy ? (
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Save className="w-4 h-4" />
+                      )}
+                      <span>حفظ التعديلات</span>
+                    </button>
+                  </div>
+                </div>
+              </form>
+            ) : (
+              <>
+                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-950 p-3 border border-slate-200 dark:border-slate-800">
+                    <dt className="text-slate-500 dark:text-slate-400 mb-1">اسم المشغل</dt>
+                    <dd className="font-bold text-slate-900 dark:text-white">
+                      {selectedEvent.operatorName || 'مستخدم عام'}
+                    </dd>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-950 p-3 border border-slate-200 dark:border-slate-800">
+                    <dt className="text-slate-500 dark:text-slate-400 mb-1">رقم الجوال</dt>
+                    <dd className="font-mono tabular-nums text-slate-900 dark:text-white" dir="ltr">
+                      {selectedEvent.operatorPhone || '—'}
+                    </dd>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-950 p-3 border border-slate-200 dark:border-slate-800">
+                    <dt className="text-slate-500 dark:text-slate-400 mb-1">نوع الإجراء</dt>
+                    <dd className="font-semibold text-slate-900 dark:text-white">
+                      {getActionCategoryMeta(selectedEvent.actionType).label} ({selectedEvent.actionType})
+                    </dd>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-950 p-3 border border-slate-200 dark:border-slate-800">
+                    <dt className="text-slate-500 dark:text-slate-400 mb-1">الوقت والإصدار</dt>
+                    <dd className="font-mono tabular-nums text-slate-900 dark:text-white">
+                      {new Date(selectedEvent.timestamp).toLocaleString('ar-SA')} · v
+                      {selectedEvent.version || CURRENT_APP_VERSION}
+                    </dd>
+                  </div>
+
+                  {(selectedEvent.workOrder || selectedEvent.report?.workOrder) && (
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-950 p-3 border border-slate-200 dark:border-slate-800">
+                      <dt className="text-slate-500 dark:text-slate-400 mb-1">رقم أمر العمل</dt>
+                      <dd className="font-mono font-bold text-slate-900 dark:text-white">
+                        {selectedEvent.workOrder || selectedEvent.report?.workOrder}
+                      </dd>
+                    </div>
+                  )}
+
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-950 p-3 border border-slate-200 dark:border-slate-800">
+                    <dt className="text-slate-500 dark:text-slate-400 mb-1">معرّف الجهاز</dt>
+                    <dd className="font-mono text-[11px] text-slate-700 dark:text-slate-300 break-all">
+                      {selectedEvent.deviceId}
+                    </dd>
+                  </div>
+
+                  <div className="sm:col-span-2 rounded-xl bg-slate-50 dark:bg-slate-950 p-3 border border-slate-200 dark:border-slate-800">
+                    <dt className="text-slate-500 dark:text-slate-400 mb-1">الوصف الكامل للإجراء</dt>
+                    <dd className="text-slate-800 dark:text-slate-200 leading-relaxed break-words">
+                      {selectedEvent.actionSummary}
+                    </dd>
+                  </div>
+
+                  {selectedEvent.ownerNotes && (
+                    <div className="sm:col-span-2 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 p-3 border border-amber-200 dark:border-amber-800/50">
+                      <dt className="text-amber-700 dark:text-amber-300 font-semibold mb-1">
+                        ملاحظات المالك
+                      </dt>
+                      <dd className="text-slate-800 dark:text-slate-200 leading-relaxed break-words">
+                        {selectedEvent.ownerNotes}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+
+                {/* Field Changes Section */}
+                {selectedEvent.changes && selectedEvent.changes.length > 0 && (
+                  <div className="rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/50 dark:bg-sky-950/20 p-3.5 space-y-2">
+                    <h4 className="text-xs font-bold text-sky-900 dark:text-sky-300">
+                      التعديلات الحقلية المنفذة ({selectedEvent.changes.length})
+                    </h4>
+                    <div className="space-y-1.5 text-xs">
+                      {selectedEvent.changes.map((ch, i) => (
+                        <div
+                          key={`${ch.field}-${i}`}
+                          className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5"
+                        >
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                            {ch.label || ch.field}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span className="px-2 py-0.5 rounded bg-rose-500/10 text-rose-700 dark:text-rose-300 line-through">
+                              {ch.oldValue || '—'}
+                            </span>
+                            <span className="text-slate-400">←</span>
+                            <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-semibold">
+                              {ch.newValue || '—'}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Attached Report Snapshot Section */}
+                {selectedEvent.report && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-2">
+                    <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                      تفاصيل البلاغ المرتبط
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                      {selectedEvent.report.contractor && (
+                        <div>
+                          <span className="text-slate-500">المقاول: </span>
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {selectedEvent.report.contractor}
+                          </span>
+                        </div>
+                      )}
+                      {selectedEvent.report.reportType && (
+                        <div>
+                          <span className="text-slate-500">نوع البلاغ: </span>
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {selectedEvent.report.reportType}
+                          </span>
+                        </div>
+                      )}
+                      {selectedEvent.report.location && (
+                        <div>
+                          <span className="text-slate-500">الموقع: </span>
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {selectedEvent.report.location}
+                          </span>
+                        </div>
+                      )}
+                      {selectedEvent.report.operationDate && (
+                        <div>
+                          <span className="text-slate-500">وقت العملية: </span>
+                          <span className="font-mono text-slate-900 dark:text-white">
+                            {selectedEvent.report.operationDate}{' '}
+                            {selectedEvent.report.operationStartTime || ''}
+                          </span>
+                        </div>
+                      )}
+                      {selectedEvent.report.assignmentDate && (
+                        <div>
+                          <span className="text-slate-500">وقت الإسناد: </span>
+                          <span className="font-mono text-slate-900 dark:text-white">
+                            {selectedEvent.report.assignmentDate}{' '}
+                            {selectedEvent.report.assignmentTime || ''}
+                          </span>
+                        </div>
+                      )}
+                      {typeof selectedEvent.report.assignmentDelayMinutes === 'number' && (
+                        <div>
+                          <span className="text-slate-500">مدة التأخير: </span>
+                          <span className="font-mono font-bold text-slate-900 dark:text-white">
+                            {selectedEvent.report.assignmentDelayMinutes} دقيقة
+                          </span>
+                        </div>
+                      )}
+                      {selectedEvent.report.reportIssue && (
+                        <div className="sm:col-span-2">
+                          <span className="text-slate-500">مشكلة البلاغ: </span>
+                          <span className="text-slate-800 dark:text-slate-200">
+                            {selectedEvent.report.reportIssue}
+                          </span>
+                        </div>
+                      )}
+                      {selectedEvent.report.assignmentIssue && (
+                        <div className="sm:col-span-2">
+                          <span className="text-slate-500">مشكلة الإسناد: </span>
+                          <span className="text-slate-800 dark:text-slate-200">
+                            {selectedEvent.report.assignmentIssue}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Metadata Section */}
+                {selectedEvent.metadata && Object.keys(selectedEvent.metadata).length > 0 && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50 p-3 text-xs space-y-1">
+                    <h4 className="font-bold text-slate-700 dark:text-slate-300">
+                      معلومات تقنية إضافية
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
+                      {Object.entries(selectedEvent.metadata).map(([k, v]) => (
+                        <div key={k} className="truncate">
+                          <span className="font-mono text-slate-500">{k}: </span>
+                          <span className="text-slate-800 dark:text-slate-200">{String(v)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleExportSingleExcel(selectedEvent)}
+                      className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 text-xs font-bold"
+                    >
+                      <FileSpreadsheet className="w-4 h-4" />
+                      <span>تصدير Excel (.xlsx)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadEventJson(selectedEvent)}
+                      className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>JSON</span>
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={closeEventDetailsModal}
+                    className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                  >
+                    إغلاق
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Inspect Individual User Workspace Modal */}
+      {selectedUserWorkspace && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="dashboard-user-workspace-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-3 sm:p-4"
+          onClick={() => setSelectedUserWorkspace(null)}
+        >
+          <div
+            className="w-full max-w-5xl max-h-[90dvh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3 sticky top-0 bg-white dark:bg-slate-900 z-10">
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                  بيانات وبلاغات المستخدم: {selectedUserWorkspace.operatorName || 'مستخدم_عام'}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
+                  {selectedUserWorkspace.operatorPhone ? `${selectedUserWorkspace.operatorPhone} · ` : ''}
+                  {selectedUserWorkspace.deviceId} · {selectedUserWorkspace.reports?.length || 0} بلاغ
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {onPullUserWorkspace && (
+                  <button
+                    type="button"
+                    onClick={() => setPullConfirmTarget(selectedUserWorkspace)}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-[#1E3A5F] hover:bg-[#162d4b] dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white px-3 py-1.5 text-xs font-bold"
+                  >
+                    <ArrowDownToLine className="w-3.5 h-3.5" />
+                    <span>سحب لجهازي</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={!selectedUserWorkspace.reports?.length}
+                  onClick={() => void handleExportUserExcel(selectedUserWorkspace.userKey)}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 text-xs font-bold disabled:opacity-45"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Excel (.xlsx)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedUserWorkspace(null)}
+                  className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  aria-label="إغلاق بيانات المستخدم"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={userModalSearch}
+                onChange={(e) => setUserModalSearch(e.target.value)}
+                placeholder="بحث داخل بلاغات هذا المستخدم (أمر العمل، المقاول، الموقع، المشكلة)..."
+                className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pr-9 pl-3 py-2 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+
+            {(() => {
+              const uq = userModalSearch.trim().toLowerCase();
+              const userReports = (selectedUserWorkspace.reports || []).filter((r) => {
+                if (!uq) return true;
+                return (
+                  (r.workOrder || '').toLowerCase().includes(uq) ||
+                  (r.contractor || '').toLowerCase().includes(uq) ||
+                  (r.location || '').toLowerCase().includes(uq) ||
+                  (r.reportType || '').toLowerCase().includes(uq) ||
+                  (r.reportIssue || '').toLowerCase().includes(uq) ||
+                  (r.assignmentIssue || '').toLowerCase().includes(uq)
+                );
+              });
+
+              if (userReports.length === 0) {
+                return (
+                  <div className="py-10 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-800 text-xs text-slate-500">
+                    لا توجد بلاغات مطابقة لدى هذا المستخدم حالياً.
+                  </div>
+                );
+              }
+
+              return (
+                <div className="w-full max-w-full overflow-x-auto overscroll-x-contain scroll-smooth touch-pan-x [-webkit-overflow-scrolling:touch] rounded-xl border border-slate-200 dark:border-slate-800">
+                  <table className="w-full min-w-max text-right text-xs border-collapse">
+                    <thead className="bg-slate-100 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                      <tr>
+                        <th className="py-2.5 px-3 font-semibold">#</th>
+                        <th className="py-2.5 px-3 font-semibold">المقاول</th>
+                        <th className="py-2.5 px-3 font-semibold">نوع البلاغ</th>
+                        <th className="py-2.5 px-3 font-semibold">الموقع</th>
+                        <th className="py-2.5 px-3 font-semibold">أمر العمل</th>
+                        <th className="py-2.5 px-3 font-semibold">تاريخ العملية</th>
+                        <th className="py-2.5 px-3 font-semibold">تاريخ الإسناد</th>
+                        <th className="py-2.5 px-3 font-semibold">التأخير (د)</th>
+                        <th className="py-2.5 px-3 font-semibold">مشكلة البلاغ</th>
+                        <th className="py-2.5 px-3 font-semibold">مشكلة الإسناد</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
+                      {userReports.map((rep, idx) => (
+                        <tr
+                          key={rep.id || `${idx}`}
+                          className="hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                        >
+                          <td className="py-2.5 px-3 font-mono tabular-nums text-slate-500">
+                            {idx + 1}
+                          </td>
+                          <td className="py-2.5 px-3 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                            {rep.contractor || '—'}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                            {rep.reportType || '—'}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                            {rep.location || '—'}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                            {rep.workOrder || '—'}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                            {rep.operationDate || '—'} {rep.operationStartTime || ''}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                            {rep.assignmentDate || '—'} {rep.assignmentTime || ''}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono font-bold tabular-nums whitespace-nowrap">
+                            {rep.assignmentDelayMinutes ?? 0}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300 max-w-xs break-words">
+                            {rep.reportIssue || '—'}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300 max-w-xs break-words">
+                            {rep.assignmentIssue || '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
+
+            {selectedUserWorkspace.activityLogs && selectedUserWorkspace.activityLogs.length > 0 && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-2">
+                <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                  آخر حركات هذا المستخدم ({selectedUserWorkspace.activityLogs.length})
+                </h4>
+                <div className="max-h-48 overflow-y-auto space-y-1.5 text-xs">
+                  {selectedUserWorkspace.activityLogs.slice(0, 30).map((log, i) => (
+                    <div
+                      key={log.id || `${i}`}
+                      className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1"
+                    >
+                      <span className="text-slate-800 dark:text-slate-200 font-medium break-words">
+                        {log.summary || log.title}
+                      </span>
+                      <span className="text-[11px] font-mono text-slate-500 shrink-0">
+                        {new Date(log.timestamp).toLocaleString('ar-SA', {
                           month: 'numeric',
                           day: 'numeric',
                           hour: '2-digit',
                           minute: '2-digit',
-                          second: '2-digit',
                         })}
-                      </td>
-                      <td className="py-3 px-4 flex items-center gap-2">
-                        <button className="text-sky-400 hover:text-sky-300 p-1 rounded hover:bg-slate-800" title="تعديل">
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                        <button className="text-emerald-400 hover:text-emerald-300 p-1 rounded hover:bg-slate-800" title="تصدير">
-                          <Download className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
-      </div>
+      )}
+
+      {/* Pull Mode Choice Modal (Merge vs Replace) */}
+      {pullConfirmTarget && onPullUserWorkspace && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="dashboard-pull-mode-modal"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-4"
+          onClick={() => setPullConfirmTarget(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                  سحب بيانات المستخدم إلى جهازي
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                  المستخدم:{' '}
+                  <strong className="text-slate-900 dark:text-white">
+                    {pullConfirmTarget.operatorName}
+                  </strong>{' '}
+                  ({pullConfirmTarget.reports?.length || 0} بلاغ)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPullConfirmTarget(null)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                aria-label="إلغاء السحب"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                data-testid="pull-mode-merge-btn"
+                onClick={() => handleConfirmPullUser('merge')}
+                className="w-full text-right rounded-xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 p-3.5 transition-colors space-y-1"
+              >
+                <div className="flex items-center gap-2 font-bold text-xs sm:text-sm text-emerald-800 dark:text-emerald-300">
+                  <Layers className="w-4 h-4 shrink-0" />
+                  <span>دمج مع بياناتي الحالية (موصى به)</span>
+                </div>
+                <p className="text-[11px] text-emerald-700/90 dark:text-emerald-300/80 leading-relaxed">
+                  يضيف بلاغات وأعمدة هذا المستخدم الجديدة إلى مساحة عملك دون حذف أي بلاغ موجود لديك.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                data-testid="pull-mode-replace-btn"
+                onClick={() => handleConfirmPullUser('replace')}
+                className="w-full text-right rounded-xl border border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-900/40 p-3.5 transition-colors space-y-1"
+              >
+                <div className="flex items-center gap-2 font-bold text-xs sm:text-sm text-amber-800 dark:text-amber-300">
+                  <Replace className="w-4 h-4 shrink-0" />
+                  <span>استبدال بياناتي ببيانات هذا المستخدم</span>
+                </div>
+                <p className="text-[11px] text-amber-700/90 dark:text-amber-300/80 leading-relaxed">
+                  يجعل مساحة عملك مطابقة تماماً لبلاغات هذا المستخدم ({pullConfirmTarget.reports?.length || 0} بلاغ).
+                </p>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

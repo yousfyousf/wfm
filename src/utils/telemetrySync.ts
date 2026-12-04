@@ -1,21 +1,25 @@
 /**
  * src/utils/telemetrySync.ts
  *
- * Centralized telemetry client that reliably syncs user actions, device info,
- * and report operations from all platforms (Web, Electron Desktop, Capacitor Android)
- * to the central owner dashboard.
+ * Centralized telemetry and backend API client that reliably resolves cloud endpoints
+ * and syncs user actions, device info, and report operations from all platforms
+ * (Web, Electron Desktop, Capacitor Android APK) to the central owner dashboard.
  */
 
 import { CURRENT_APP_VERSION } from './versionTracker.ts';
 import { loadOperatorProfile } from './operatorProfile.ts';
 
-export const PRIMARY_CLOUD_BACKEND = 'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
-export const DEV_CLOUD_BACKEND = 'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
+export const PRIMARY_CLOUD_BACKEND =
+  'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
+export const DEV_CLOUD_BACKEND =
+  'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
 
 const STORAGE_DEVICE_ID_KEY = 'balaghat_device_id_v2';
 const STORAGE_OFFLINE_QUEUE_KEY = 'balaghat_telemetry_queue_v2';
+const DEFAULT_REQUEST_TIMEOUT_MS = 12_000;
 
 export interface TelemetryPayload {
+  eventId?: string;
   deviceId: string;
   operatorName: string;
   operatorPhone: string;
@@ -23,6 +27,14 @@ export interface TelemetryPayload {
   actionType: string;
   version: string;
   timestamp: string;
+}
+
+export interface BackendRequestOutcome<T = Record<string, unknown>> {
+  ok: boolean;
+  statusCode?: number;
+  retriable: boolean;
+  error?: string;
+  data?: T;
 }
 
 export function getOrCreateDeviceId(): string {
@@ -39,28 +51,255 @@ export function getOrCreateDeviceId(): string {
   }
 }
 
-function getCandidateEndpoints(): string[] {
+export function resolveApiEndpoints(apiPath: string): string[] {
+  const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
   const endpoints: string[] = [];
 
   if (typeof window !== 'undefined' && window.location) {
-    const proto = window.location.protocol;
-    const host = window.location.host;
-    // If running in hosted environment, try local relative first
-    if ((proto === 'http:' || proto === 'https:') && !host.startsWith('localhost') && !host.startsWith('127.0.0.1')) {
-      endpoints.push('/api/telemetry/report');
+    const proto = (window.location.protocol || '').toLowerCase();
+    const host = (window.location.host || '').toLowerCase();
+    const hostname = (window.location.hostname || host.split(':')[0] || '').toLowerCase();
+    const isLoopbackHost =
+      hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]';
+    const isPackagedScheme =
+      proto === 'file:' || proto === 'capacitor:' || proto === 'ionic:';
+
+    // Packaged Android APK (Capacitor defaults to https://localhost) & Electron (file://)
+    // do NOT run a local Express API, so prioritize cloud backends immediately.
+    const isCapacitorAndroidHttpsLocalhost = proto === 'https:' && isLoopbackHost && !window.location.port;
+
+    if ((proto === 'http:' || proto === 'https:') && !isPackagedScheme && !isCapacitorAndroidHttpsLocalhost) {
+      endpoints.push(normalizedPath);
+    }
+  } else {
+    endpoints.push(normalizedPath);
+  }
+
+  endpoints.push(`${PRIMARY_CLOUD_BACKEND}${normalizedPath}`);
+  endpoints.push(`${DEV_CLOUD_BACKEND}${normalizedPath}`);
+
+  return [...new Set(endpoints)];
+}
+
+async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>(
+  method: 'POST' | 'PATCH' | 'DELETE',
+  apiPath: string,
+  payload?: unknown,
+  options?: {
+    timeoutMs?: number;
+    headers?: Record<string, string>;
+  }
+): Promise<BackendRequestOutcome<T>> {
+  const endpoints = resolveApiEndpoints(apiPath);
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  let lastStatusCode: number | undefined;
+  let lastError = 'تعذر الاتصال بالخادم المركزي';
+  let sawNonRetriableClientError = false;
+
+  for (const ep of endpoints) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller
+      ? setTimeout(() => controller.abort(), timeoutMs)
+      : undefined;
+    try {
+      const hasBody = payload !== undefined && method !== 'DELETE';
+      const res = await fetch(ep, {
+        method,
+        headers: {
+          ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+          ...(options?.headers || {}),
+        },
+        ...(hasBody ? { body: JSON.stringify(payload) } : {}),
+        mode: 'cors',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (timer) clearTimeout(timer);
+      lastStatusCode = res.status;
+
+      const text = await res.text();
+      let parsed: Record<string, unknown> | null = null;
+      if (text) {
+        try {
+          parsed = JSON.parse(text) as Record<string, unknown>;
+        } catch {
+          parsed = null;
+        }
+      }
+
+      if (res.ok && parsed && parsed.ok !== false) {
+        return {
+          ok: true,
+          statusCode: res.status,
+          retriable: false,
+          data: parsed as T,
+        };
+      }
+
+      if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+        lastError = parsed.error.trim();
+      } else if (parsed && typeof parsed.message === 'string' && parsed.message.trim()) {
+        lastError = parsed.message.trim();
+      } else {
+        lastError = `HTTP ${res.status}`;
+      }
+
+      // If server returned a structured API rejection (400/401/403/404/429/503 explicit error),
+      // avoid masking it with stale fallback endpoints if relative endpoint already responded cleanly.
+      if (
+        ep.startsWith('/') &&
+        parsed &&
+        (res.status === 400 ||
+          res.status === 401 ||
+          res.status === 403 ||
+          res.status === 404 ||
+          res.status === 429 ||
+          res.status === 503)
+      ) {
+        sawNonRetriableClientError = res.status < 500 && res.status !== 429;
+        return {
+          ok: false,
+          statusCode: res.status,
+          retriable: !sawNonRetriableClientError,
+          error: lastError,
+          data: parsed as T,
+        };
+      }
+      if (res.status >= 400 && res.status < 500 && res.status !== 404 && res.status !== 429) {
+        sawNonRetriableClientError = true;
+      }
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      lastError =
+        err instanceof Error && err.name === 'AbortError'
+          ? 'انتهت مهلة الاتصال بالخادم'
+          : err instanceof Error
+          ? err.message
+          : 'خطأ في الشبكة';
     }
   }
 
-  // Always include central cloud backends for desktop/mobile/external clients
-  endpoints.push(`${PRIMARY_CLOUD_BACKEND}/api/telemetry/report`);
-  endpoints.push(`${DEV_CLOUD_BACKEND}/api/telemetry/report`);
+  return {
+    ok: false,
+    statusCode: lastStatusCode ?? 503,
+    retriable: !sawNonRetriableClientError,
+    error: lastError,
+  };
+}
 
-  // If running locally with node server
-  if (typeof window !== 'undefined' && (window.location?.host?.startsWith('localhost') || window.location?.host?.startsWith('127.0.0.1'))) {
-    endpoints.push('/api/telemetry/report');
+export function postJsonToBackendEndpoints<T = Record<string, unknown>>(
+  apiPath: string,
+  payload: unknown,
+  options?: {
+    timeoutMs?: number;
+    headers?: Record<string, string>;
+  }
+): Promise<BackendRequestOutcome<T>> {
+  return sendJsonWithMethodToBackendEndpoints<T>('POST', apiPath, payload, options);
+}
+
+export function patchJsonToBackendEndpoints<T = Record<string, unknown>>(
+  apiPath: string,
+  payload: unknown,
+  options?: {
+    timeoutMs?: number;
+    headers?: Record<string, string>;
+  }
+): Promise<BackendRequestOutcome<T>> {
+  return sendJsonWithMethodToBackendEndpoints<T>('PATCH', apiPath, payload, options);
+}
+
+export function deleteJsonFromBackendEndpoints<T = Record<string, unknown>>(
+  apiPath: string,
+  options?: {
+    timeoutMs?: number;
+    headers?: Record<string, string>;
+  }
+): Promise<BackendRequestOutcome<T>> {
+  return sendJsonWithMethodToBackendEndpoints<T>('DELETE', apiPath, undefined, options);
+}
+
+export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
+  apiPath: string,
+  options?: {
+    timeoutMs?: number;
+    headers?: Record<string, string>;
+  }
+): Promise<BackendRequestOutcome<T>> {
+  const endpoints = resolveApiEndpoints(apiPath);
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  let lastStatusCode: number | undefined;
+  let lastError = 'تعذر الاتصال بالخادم المركزي';
+
+  for (const ep of endpoints) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller
+      ? setTimeout(() => controller.abort(), timeoutMs)
+      : undefined;
+    try {
+      const res = await fetch(ep, {
+        method: 'GET',
+        headers: {
+          ...(options?.headers || {}),
+        },
+        mode: 'cors',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (timer) clearTimeout(timer);
+      lastStatusCode = res.status;
+
+      const text = await res.text();
+      let parsed: Record<string, unknown> | null = null;
+      if (text) {
+        try {
+          parsed = JSON.parse(text) as Record<string, unknown>;
+        } catch {
+          parsed = null;
+        }
+      }
+
+      if (res.ok && parsed && parsed.ok !== false) {
+        return {
+          ok: true,
+          statusCode: res.status,
+          retriable: false,
+          data: parsed as T,
+        };
+      }
+
+      if (res.status === 401 && parsed) {
+        return {
+          ok: false,
+          statusCode: 401,
+          retriable: false,
+          error:
+            (typeof parsed.error === 'string' && parsed.error) ||
+            'انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً.',
+          data: parsed as T,
+        };
+      }
+
+      if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+        lastError = parsed.error.trim();
+      } else {
+        lastError = `HTTP ${res.status}`;
+      }
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      lastError =
+        err instanceof Error && err.name === 'AbortError'
+          ? 'انتهت مهلة الاتصال بالخادم'
+          : err instanceof Error
+          ? err.message
+          : 'خطأ في الشبكة';
+    }
   }
 
-  return [...new Set(endpoints)];
+  return {
+    ok: false,
+    statusCode: lastStatusCode ?? 503,
+    retriable: true,
+    error: lastError,
+  };
 }
 
 function loadQueue(): TelemetryPayload[] {
@@ -90,34 +329,24 @@ function saveQueue(queue: TelemetryPayload[]): void {
 let isFlushing = false;
 
 export async function flushTelemetryQueue(): Promise<void> {
-  if (isFlushing || typeof window === 'undefined' || !navigator.onLine) return;
+  if (isFlushing || typeof window === 'undefined') return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   const queue = loadQueue();
   if (queue.length === 0) return;
 
   isFlushing = true;
-  const endpoints = getCandidateEndpoints();
   const remaining: TelemetryPayload[] = [];
+  const profile = loadOperatorProfile();
 
   for (const item of queue) {
-    let sent = false;
-    for (const ep of endpoints) {
-      try {
-        const res = await fetch(ep, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(item),
-          mode: 'cors',
-        });
-        if (res.ok) {
-          sent = true;
-          break;
-        }
-      } catch {
-        // Try next endpoint
-      }
-    }
-    if (!sent) {
-      remaining.push(item);
+    const enrichedItem: TelemetryPayload = {
+      ...item,
+      operatorName: (item.operatorName || profile.name || 'مستخدم_عام').trim(),
+      operatorPhone: (item.operatorPhone || profile.phone || '').trim(),
+    };
+    const outcome = await postJsonToBackendEndpoints('/api/telemetry/report', enrichedItem);
+    if (!outcome.ok) {
+      remaining.push(enrichedItem);
     }
   }
 
@@ -130,10 +359,12 @@ export async function flushTelemetryQueue(): Promise<void> {
  * Tries online endpoints immediately, falls back to offline queue.
  */
 export async function sendTelemetryAction(params: {
+  eventId?: string;
   actionSummary: string;
   actionType: string;
   operatorName?: string;
   operatorPhone?: string;
+  timestamp?: string;
 }): Promise<boolean> {
   if (typeof window === 'undefined') return false;
 
@@ -143,46 +374,27 @@ export async function sendTelemetryAction(params: {
   const operatorPhone = (params.operatorPhone || profile.phone || '').trim();
 
   const payload: TelemetryPayload = {
+    ...(params.eventId ? { eventId: params.eventId } : {}),
     deviceId,
     operatorName: operatorName || 'مشغل_ميداني',
     operatorPhone,
     actionSummary: params.actionSummary.slice(0, 300),
     actionType: params.actionType.slice(0, 50),
     version: CURRENT_APP_VERSION,
-    timestamp: new Date().toISOString(),
+    timestamp: params.timestamp || new Date().toISOString(),
   };
 
-  const endpoints = getCandidateEndpoints();
-  let delivered = false;
+  const outcome = await postJsonToBackendEndpoints('/api/telemetry/report', payload);
 
-  for (const ep of endpoints) {
-    try {
-      const res = await fetch(ep, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        mode: 'cors',
-      });
-      if (res.ok) {
-        delivered = true;
-        break;
-      }
-    } catch {
-      // Continue to fallback endpoints
-    }
-  }
-
-  if (!delivered) {
-    // Queue offline for later sync
+  if (!outcome.ok) {
     const queue = loadQueue();
     queue.push(payload);
     saveQueue(queue);
   } else {
-    // Also flush any pending queued items
     void flushTelemetryQueue();
   }
 
-  return delivered;
+  return outcome.ok;
 }
 
 // Auto-flush on reconnection
@@ -191,3 +403,90 @@ if (typeof window !== 'undefined') {
     void flushTelemetryQueue();
   });
 }
+
+export function neutralizeCsvCell(raw: unknown): string {
+  const str = String(raw ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+  const trimmed = str.replace(/^[\s\u00A0]+/, '');
+  const safe = /^[=+\-@\t\r]/.test(str) || /^[=+\-@]/.test(trimmed) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+export function sanitizeTelHref(rawPhone: unknown): string {
+  const raw = String(rawPhone ?? '');
+  if (/[*#;,]/.test(raw)) return '';
+  return raw.replace(/[^+\d]/g, '');
+}
+
+const MAX_SNAPSHOT_IMAGE_LEN = 32_768;
+
+export async function syncUserWorkspaceSnapshot(params: {
+  operatorName?: string;
+  operatorPhone?: string;
+  reports: unknown[];
+  customColumns?: unknown[];
+  activityLogs?: unknown[];
+  version?: string;
+}): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+
+  const deviceId = getOrCreateDeviceId();
+  const profile = loadOperatorProfile();
+  const operatorName =
+    (params.operatorName || profile.name || 'مستخدم_عام').trim() || 'مستخدم_عام';
+  const operatorPhone = (params.operatorPhone || profile.phone || '').trim();
+
+  const lightReports = (Array.isArray(params.reports) ? params.reports : [])
+    .slice(0, 10_000)
+    .map((raw) => {
+      if (!raw || typeof raw !== 'object') return raw;
+      const r = raw as Record<string, unknown>;
+      const beforeImg = typeof r.beforeImageDataUrl === 'string' ? r.beforeImageDataUrl : '';
+      const afterImg = typeof r.afterImageDataUrl === 'string' ? r.afterImageDataUrl : '';
+      let lightCustomValues = r.customValues;
+      if (r.customValues && typeof r.customValues === 'object' && !Array.isArray(r.customValues)) {
+        const cvCopy: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(r.customValues as Record<string, unknown>)) {
+          if (
+            typeof v === 'string' &&
+            v.startsWith('data:image/') &&
+            v.length > MAX_SNAPSHOT_IMAGE_LEN
+          ) {
+            cvCopy[k] = '';
+          } else {
+            cvCopy[k] = v;
+          }
+        }
+        lightCustomValues = cvCopy;
+      }
+      return {
+        ...r,
+        beforeImageDataUrl:
+          beforeImg.startsWith('data:image/') && beforeImg.length <= MAX_SNAPSHOT_IMAGE_LEN
+            ? beforeImg
+            : '',
+        afterImageDataUrl:
+          afterImg.startsWith('data:image/') && afterImg.length <= MAX_SNAPSHOT_IMAGE_LEN
+            ? afterImg
+            : '',
+        ...(lightCustomValues ? { customValues: lightCustomValues } : {}),
+      };
+    });
+
+  const payload = {
+    deviceId,
+    operatorName,
+    operatorPhone,
+    version: params.version || CURRENT_APP_VERSION,
+    reports: lightReports,
+    customColumns: Array.isArray(params.customColumns) ? params.customColumns.slice(0, 60) : [],
+    activityLogs: Array.isArray(params.activityLogs) ? params.activityLogs.slice(0, 500) : [],
+  };
+
+  const outcome = await postJsonToBackendEndpoints('/api/telemetry/snapshot', payload, {
+    timeoutMs: 15_000,
+  });
+  return outcome.ok;
+}
+
+

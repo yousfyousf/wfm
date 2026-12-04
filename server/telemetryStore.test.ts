@@ -1,0 +1,313 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import ExcelJS from 'exceljs';
+import { createTelemetryStore, createUserWorkspacesStore } from './telemetryStore.js';
+import { createOwnerSessionStore } from './securityUtils.js';
+import {
+  exportDashboardEventsToExcelBlob,
+  exportSingleDashboardEventToExcelBlob,
+} from '../src/utils/dashboardExcelExport.ts';
+
+test('telemetryStore records rich report details & field changes, strips secrets/IP, and persists edits & deletes across reloads', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-telemetry-'));
+  const storePath = path.join(tmpDir, 'telemetry.json');
+
+  try {
+    const store = createTelemetryStore({ persistFilePath: storePath });
+    const recorded = store.recordEvent({
+      eventId: 'act-101',
+      deviceId: 'dev_abc',
+      operatorName: 'يوسف أحمد',
+      operatorPhone: '+966 55 123 4567',
+      actionSummary: 'تعديل البلاغ أمر عمل (WO-9001)',
+      actionType: 'UPDATE_REPORT',
+      version: '1.3.5',
+      ip: '198.51.100.10',
+      workOrder: 'WO-9001',
+      reportId: 'rep-9001',
+      changes: [
+        {
+          field: 'location',
+          label: 'الموقع',
+          oldValue: 'الشمال',
+          newValue: 'الجنوب',
+        },
+      ],
+      report: {
+        id: 'rep-9001',
+        contractor: 'الخريف',
+        reportType: 'عطل',
+        location: 'الجنوب',
+        workOrder: 'WO-9001',
+        assignmentDelayMinutes: 22,
+      },
+      metadata: {
+        fileName: 'ops.xlsx',
+        secretToken: 'should_be_stripped',
+        apiKey: 'strip_me',
+      },
+    });
+
+    assert.equal(recorded.id, 'act-101');
+    assert.equal(recorded.workOrder, 'WO-9001');
+    assert.equal(recorded.changes?.[0]?.newValue, 'الجنوب');
+    assert.equal(recorded.metadata?.fileName, 'ops.xlsx');
+    assert.equal(recorded.metadata?.secretToken, undefined);
+    assert.equal(recorded.metadata?.apiKey, undefined);
+
+    // Public list must omit IP
+    const listed = store.listAll();
+    assert.equal(listed.length, 1);
+    assert.equal('ip' in listed[0], false);
+
+    // Owner edit updates fields & persists
+    const updated = store.updateEvent('act-101', {
+      operatorName: 'يوسف المطور',
+      ownerNotes: 'تمت المراجعة والاعتماد',
+      actionSummary: 'تعديل البلاغ أمر عمل (WO-9001) - مراجع',
+      report: {
+        contractor: 'الجبر',
+        location: 'الوسط',
+      },
+    });
+
+    assert.ok(updated);
+    assert.equal(updated.operatorName, 'يوسف المطور');
+    assert.equal(updated.ownerNotes, 'تمت المراجعة والاعتماد');
+    assert.equal(updated.report?.contractor, 'الجبر');
+    assert.equal(updated.report?.location, 'الوسط');
+    assert.ok(updated.editedAt);
+
+    // Reload from disk verifies persistence
+    const reloadedStore = createTelemetryStore({ persistFilePath: storePath });
+    const reloaded = reloadedStore.listAll();
+    assert.equal(reloaded.length, 1);
+    assert.equal(reloaded[0].ownerNotes, 'تمت المراجعة والاعتماد');
+    assert.equal(reloaded[0].changes?.[0]?.label, 'الموقع');
+
+    // SQL tombstone delete prevents deleted SQL rows from resurfacing
+    const delSql = reloadedStore.deleteEvent('sql_55');
+    assert.equal(delSql.deleted, true);
+    assert.equal(delSql.sqlRowId, 55);
+
+    const merged = reloadedStore.mergeWithSqlEvents(
+      [
+        {
+          id: 55,
+          deviceId: 'dev_old',
+          operatorName: 'Old Deleted',
+          actionSummary: 'Should stay deleted',
+          actionType: 'CREATE_REPORT',
+        },
+        {
+          id: 56,
+          deviceId: 'dev_other',
+          operatorName: 'مشغل آخر',
+          actionSummary: 'حركة من SQL',
+          actionType: 'CREATE_REPORT',
+          timestamp: '2026-12-04T10:00:00.000Z',
+        },
+      ],
+      '1.3.5'
+    );
+
+    assert.equal(merged.some((ev) => ev.id === 'sql_55'), false);
+    assert.equal(merged.some((ev) => ev.id === 'sql_56'), true);
+
+    // Can promote and edit an SQL-only event cleanly
+    const editedSql = reloadedStore.updateEvent(
+      'sql_56',
+      { ownerNotes: 'ملاحظة على حركة SQL' },
+      {
+        sqlEvents: [
+          {
+            id: 56,
+            deviceId: 'dev_other',
+            operatorName: 'مشغل آخر',
+            actionSummary: 'حركة من SQL',
+            actionType: 'CREATE_REPORT',
+            timestamp: '2026-12-04T10:00:00.000Z',
+          },
+        ],
+        fallbackVersion: '1.3.5',
+      }
+    );
+    assert.ok(editedSql);
+    assert.equal(editedSql.id, 'sql_56');
+    assert.equal(editedSql.sqlRowId, 56);
+    assert.equal(editedSql.ownerNotes, 'ملاحظة على حركة SQL');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('createOwnerSessionStore issues non-expiring hashed sessions persisted across restarts until explicit revoke', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-sessions-'));
+  const sessionPath = path.join(tmpDir, 'sessions.json');
+
+  try {
+    const store1 = createOwnerSessionStore({ persistFilePath: sessionPath });
+    const token = store1.createSession('youssef.i.ahmed.dev@gmail.com');
+    assert.ok(token.startsWith('sess_'));
+    assert.ok(store1.getSession(token));
+
+    // Disk file must NOT contain plaintext token
+    const rawDisk = fs.readFileSync(sessionPath, 'utf-8');
+    assert.equal(rawDisk.includes(token), false);
+
+    // New store instance after server restart preserves session without timeout
+    const store2 = createOwnerSessionStore({ persistFilePath: sessionPath });
+    const session = store2.getSession(token);
+    assert.equal(session?.email, 'youssef.i.ahmed.dev@gmail.com');
+    assert.equal(store2.getSession('sess_invalid_token_123456'), null);
+
+    // Explicit logout revokes session everywhere
+    assert.equal(store2.revokeSession(token), true);
+    assert.equal(store2.getSession(token), null);
+
+    const store3 = createOwnerSessionStore({ persistFilePath: sessionPath });
+    assert.equal(store3.getSession(token), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('dashboardExcelExport generates valid multi-sheet RTL .xlsx workbooks with formula neutralization', async () => {
+  const events = [
+    {
+      id: 'act-1',
+      deviceId: 'dev_1',
+      operatorName: '=cmd|"/C calc"!A0',
+      operatorPhone: '0501234567',
+      actionSummary: 'تعديل أمر عمل WO-123',
+      actionType: 'UPDATE_REPORT',
+      version: '1.3.5',
+      timestamp: '2026-12-04T10:00:00.000Z',
+      workOrder: 'WO-123',
+      ownerNotes: 'تمت المراجعة',
+      changes: [
+        { field: 'location', label: 'الموقع', oldValue: 'أ', newValue: 'ب' },
+      ],
+      report: {
+        contractor: 'الخريف',
+        location: 'ب',
+        workOrder: 'WO-123',
+      },
+    },
+  ];
+
+  const multiBlob = await exportDashboardEventsToExcelBlob(events);
+  assert.ok(multiBlob.size > 1000);
+
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(await multiBlob.arrayBuffer());
+  assert.equal(wb.worksheets.length, 2);
+  const logSheet = wb.getWorksheet('سجل الحركات والتفاصيل');
+  assert.ok(logSheet);
+  // Operator name starting with '=' must be formula-neutralized with leading apostrophe
+  assert.equal(logSheet.getRow(2).getCell(2).value, `'=cmd|"/C calc"!A0`);
+  assert.equal(logSheet.getRow(2).getCell(5).value, 'WO-123');
+
+  const singleBlob = await exportSingleDashboardEventToExcelBlob(events[0]);
+  const singleWb = new ExcelJS.Workbook();
+  await singleWb.xlsx.load(await singleBlob.arrayBuffer());
+  assert.equal(singleWb.worksheets.length, 2);
+  assert.ok(singleWb.getWorksheet('تفاصيل الحركة'));
+  assert.ok(singleWb.getWorksheet('التغييرات التفصيلية'));
+});
+
+test('createUserWorkspacesStore stores, sanitizes, lists, retrieves, and deletes each user workspace independently', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-workspaces-'));
+  const storePath = path.join(tmpDir, 'user-workspaces.json');
+
+  try {
+    const store = createUserWorkspacesStore({ persistFilePath: storePath });
+    const hugeBase64 = 'data:image/png;base64,' + 'A'.repeat(40_000);
+
+    const s1 = store.upsertWorkspace({
+      deviceId: 'dev_user_1',
+      operatorName: 'أحمد العتيبي',
+      operatorPhone: '0551112233',
+      version: '1.3.6',
+      reports: [
+        {
+          id: 'rep-u1-1',
+          contractor: 'الخريف',
+          reportType: 'تسرب عداد',
+          location: 'شمال الرياض',
+          workOrder: 'WO-7711',
+          operationDate: '01-12-2026',
+          operationStartTime: '09:00',
+          whatsappReceivedTime: '09:05',
+          assignmentDate: '01-12-2026',
+          assignmentTime: '09:10',
+          reportIssue: 'لا يوجد',
+          assignmentDelayMinutes: 10,
+          assignmentIssue: '',
+          beforeImageDataUrl: hugeBase64,
+          beforeImageName: 'before.png',
+          afterImageDataUrl: 'data:image/png;base64,tiny',
+          afterImageName: 'after.png',
+          customValues: {
+            __proto__: 'evil',
+            col_1: 'قيمة مخصصة',
+          },
+          monthYear: '12-2026',
+          createdAt: '2026-12-01T09:10:00.000Z',
+        },
+      ],
+      customColumns: [{ id: 'col_1', name: 'رقم الفني', type: 'text' }],
+      activityLogs: [
+        {
+          id: 'log-1',
+          timestamp: '2026-12-01T09:11:00.000Z',
+          displayDate: '01-12-2026',
+          displayTime: '09:11',
+          action: 'create',
+          workOrder: 'WO-7711',
+          title: 'إضافة بلاغ جديد',
+          summary: 'إضافة أمر عمل WO-7711',
+        },
+      ],
+    });
+
+    store.upsertWorkspace({
+      deviceId: 'dev_user_2',
+      operatorName: 'خالد السبيعي',
+      operatorPhone: '0559998877',
+      version: '1.3.6',
+      reports: [],
+      customColumns: [],
+      activityLogs: [],
+    });
+
+    assert.equal(s1.userKey, 'dev_user_1');
+    assert.equal(s1.reportsCount, 1);
+
+    const summaries = store.listSummaries();
+    assert.equal(summaries.length, 2);
+
+    // Reload from disk verifies persistence & sanitization
+    const reloaded = createUserWorkspacesStore({ persistFilePath: storePath });
+    const u1 = reloaded.getWorkspace('dev_user_1');
+    assert.ok(u1);
+    assert.equal(u1.operatorName, 'أحمد العتيبي');
+    assert.equal(u1.reports.length, 1);
+    // Huge inline base64 >32KB must be stripped while metadata filename stays
+    assert.equal(u1.reports[0].beforeImageDataUrl, '');
+    assert.equal(u1.reports[0].beforeImageName, 'before.png');
+    assert.equal(u1.reports[0].afterImageDataUrl, 'data:image/png;base64,tiny');
+    assert.equal(u1.reports[0].customValues?.col_1, 'قيمة مخصصة');
+    assert.equal(Object.prototype.hasOwnProperty.call(u1.reports[0].customValues || {}, '__proto__'), false);
+
+    assert.equal(reloaded.deleteWorkspace('dev_user_2'), true);
+    assert.equal(reloaded.listSummaries().length, 1);
+    assert.equal(reloaded.getWorkspace('dev_user_2'), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

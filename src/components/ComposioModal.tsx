@@ -349,6 +349,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
       const msg = `تم ربط حساب Google الشخصي (${res.user.email || res.user.displayName || 'مستخدم'}) بنجاح.`;
       setFeedback({ type: 'success', message: msg });
       onNotify?.('success', msg);
+      void loadStatus();
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -699,6 +700,23 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                   </a>
                 )}
               </div>
+            </div>
+          )}
+
+          {!googleUser && (
+            <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2 text-amber-900 dark:text-amber-200">
+              <span>
+                لتنفيذ المساعد الذكي أو ربط الأدوات السحابية عبر الخادم بشكل محمي، يرجى توثيق جلستك أولاً بتسجيل الدخول بحساب Google.
+              </span>
+              <button
+                type="button"
+                disabled={googleAuthBusy}
+                onClick={() => void handleGoogleSignIn()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] hover:bg-[#162D4A] px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-50"
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                <span>{googleAuthBusy ? 'جاري التوثيق...' : 'تسجيل الدخول بحساب Google'}</span>
+              </button>
             </div>
           )}
 
