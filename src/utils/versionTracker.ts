@@ -57,7 +57,7 @@ export function formatVersion(version?: string): string {
  */
 export function extractSemver(text?: string): string {
   if (!text || typeof text !== 'string') return '';
-  const match = text.match(/(\\d+\\.\\d+(?:\\.\\d+)?(?:\\.\\d+)?)/);
+  const match = text.match(/(\d+\.\d+(?:\.\d+)?(?:\.\d+)?)/);
   return match ? match[1] : '';
 }
 
@@ -183,7 +183,7 @@ export async function fetchRemoteVersionJson(options?: {
         if (ghRes.ok) {
           const body = (await ghRes.json()) as { content?: string };
           if (body?.content) {
-            const cleanBase64 = body.content.replace(/\\s/g, '');
+            const cleanBase64 = body.content.replace(/\s/g, '');
             let rawStr = '';
             if (typeof Buffer !== 'undefined') {
               rawStr = Buffer.from(cleanBase64, 'base64').toString('utf-8');
