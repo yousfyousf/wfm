@@ -78,6 +78,9 @@ import {
   type DeviceBanEventPayload,
 } from './utils/telemetrySync.ts';
 import { OwnerDashboardView } from './components/OwnerDashboardView.tsx';
+import { InAppAssistant } from './components/InAppAssistant';
+import { LanguageSwitchButton } from './components/LanguageSwitchButton';
+import { useLanguage } from './utils/i18n';
 import { CustomColumnsModal } from './components/CustomColumnsModal';
 import { ComprehensiveAnalyticsView } from './components/ComprehensiveAnalyticsView';
 import {
@@ -173,6 +176,10 @@ import {
   type RealtimeSyncActionType,
   type RealtimeSyncEvent,
 } from './utils/realtimeOneDriveSync';
+import { useAppearance } from './utils/appearance';
+import { AppearanceModal, AppearanceTriggerButton } from './components/AppearanceModal';
+import { BrandLogoIcon } from './components/BrandLogoIcon';
+import { triggerDownloadFromBlob } from './utils/bulkExport';
 
 const STORAGE_REPORTS_KEY = 'balaghat_reports_v1';
 const STORAGE_SETTINGS_KEY = 'balaghat_onedrive_settings_v2';
@@ -254,6 +261,17 @@ export default function App() {
     );
   });
 
+  const {
+    appearance,
+    isDarkMode,
+    updateAppearance,
+    selectPreset,
+    toggleLightDark,
+    resetAppearance,
+  } = useAppearance();
+  const { language, t, isRtl } = useLanguage();
+  const [appearanceModalOpen, setAppearanceModalOpen] = useState<boolean>(false);
+
   const [hasManualThemeOverride, setHasManualThemeOverride] = useState<boolean>(() => {
     try {
       const v2 = localStorage.getItem('balaghat_theme_preference_v2');
@@ -261,20 +279,6 @@ export default function App() {
     } catch {
       return false;
     }
-  });
-
-  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
-    try {
-      const v2 = localStorage.getItem('balaghat_theme_preference_v2');
-      if (v2 === 'dark') return true;
-      if (v2 === 'light') return false;
-    } catch {
-      // ignore
-    }
-    if (typeof window !== 'undefined' && window.matchMedia) {
-      return window.matchMedia('(prefers-color-scheme: dark)').matches;
-    }
-    return false;
   });
 
   const [reports, setReports] = useState<ReportRecord[]>(() => {
@@ -821,36 +825,13 @@ export default function App() {
   }, [whatsAppPhone]);
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', isDarkMode);
-  }, [isDarkMode]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const checkRoute = () => {
-      const isDash =
-        window.location.pathname.startsWith('/dashboard') ||
-        window.location.hash.startsWith('#dashboard') ||
-        window.location.hash.startsWith('#/dashboard') ||
-        window.location.search.includes('dashboard=1');
-      setIsDashboardView(isDash);
-    };
-    window.addEventListener('popstate', checkRoute);
-    window.addEventListener('hashchange', checkRoute);
-    return () => {
-      window.removeEventListener('popstate', checkRoute);
-      window.removeEventListener('hashchange', checkRoute);
-    };
-  }, []);
-
-  useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
     const handleSystemThemeChange = (e: MediaQueryListEvent) => {
       try {
         const stored = localStorage.getItem('balaghat_theme_preference_v2');
-        // Automatically sync if the user has not explicitly set a manual preference
         if (!stored || stored === 'system') {
-          setIsDarkMode(e.matches);
+          selectPreset(e.matches ? 'dark-glass' : 'light-glass');
         }
       } catch {
         // ignore
@@ -864,33 +845,26 @@ export default function App() {
       (mediaQuery as any).addListener(handleSystemThemeChange);
       return () => (mediaQuery as any).removeListener(handleSystemThemeChange);
     }
-  }, []);
+  }, [selectPreset]);
 
   const handleToggleTheme = () => {
-    setIsDarkMode((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem('balaghat_theme_preference_v2', next ? 'dark' : 'light');
-      } catch {
-        // ignore
-      }
-      return next;
-    });
+    toggleLightDark();
     setHasManualThemeOverride(true);
   };
 
   const handleResetThemeToSystem = () => {
     try {
       localStorage.removeItem('balaghat_theme_preference_v2');
+      localStorage.removeItem('balaghat_appearance_v2');
       localStorage.removeItem(STORAGE_DARK_MODE_KEY);
     } catch {
       // ignore
     }
     setHasManualThemeOverride(false);
+    resetAppearance();
     if (typeof window !== 'undefined' && window.matchMedia) {
       const systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      setIsDarkMode(systemDark);
-      document.documentElement.classList.toggle('dark', systemDark);
+      selectPreset(systemDark ? 'dark-glass' : 'light-glass');
     }
   };
 
@@ -2374,6 +2348,67 @@ export default function App() {
       report: rec,
       activityLog: deleteEntry,
     });
+    setDriveBackupToast({
+      type: 'success',
+      message: `تم حذف البلاغ (${rec.workOrder || rec.id}) بنجاح.`,
+    });
+  };
+
+  const handleDeleteActivityLogs = (ids: string[]) => {
+    if (!ids || ids.length === 0) return;
+    const idSet = new Set(ids);
+    setActivityLogs((prev) => prev.filter((item) => !idSet.has(item.id)));
+    setDriveBackupToast({
+      type: 'success',
+      message: `تم حذف ${ids.length} سجل من سجل النشاطات بنجاح.`,
+    });
+  };
+
+  const handleBulkDeleteReports = (targetRecords: ReportRecord[]) => {
+    if (!targetRecords || targetRecords.length === 0) return;
+    const idSet = new Set(targetRecords.map((r) => r.id));
+    const storedProfile = loadOperatorProfile();
+    const opName = (storedProfile.name || operatorProfile.name || '').trim();
+    const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
+
+    setReports((prev) => prev.filter((item) => !idSet.has(item.id)));
+    setNewlyAddedReportIds((prev) => prev.filter((id) => !idSet.has(id)));
+    if (editingId && idSet.has(editingId)) {
+      handleReset();
+    }
+
+    const sampleOrders = targetRecords
+      .map((r) => r.workOrder)
+      .filter(Boolean)
+      .slice(0, 4)
+      .join('، ');
+    const deleteEntry = createActivityEntry({
+      action: 'delete',
+      workOrder: targetRecords[0]?.workOrder || '—',
+      contractor: targetRecords[0]?.contractor,
+      location: targetRecords[0]?.location,
+      monthYear: targetRecords[0]?.monthYear,
+      operatorName: opName || undefined,
+      operatorPhone: opPhone || undefined,
+      summary: `حذف جماعي لعدد (${targetRecords.length}) بلاغ${sampleOrders ? ` (${sampleOrders}${targetRecords.length > 4 ? '، ...' : ''})` : ''}`,
+    });
+    logActivity(deleteEntry, { skipRemoteTelemetry: true });
+    enqueueAndSyncAction({
+      actionType: 'DELETE_REPORT',
+      summary: deleteEntry.summary,
+      description: `قام المستخدم (${opName || 'مستخدم_عام'}) بحذف ${targetRecords.length} بلاغاً دفعة واحدة.`,
+      activityLog: deleteEntry,
+      overrideUsername: opName || undefined,
+      overridePhone: opPhone || undefined,
+      metadata: {
+        bulkDeletedCount: targetRecords.length,
+        workOrders: targetRecords.map((r) => r.workOrder).slice(0, 20).join('، '),
+      },
+    });
+    setDriveBackupToast({
+      type: 'success',
+      message: `تم حذف ${targetRecords.length} بلاغ محدّد بنجاح.`,
+    });
   };
 
   const trackExportActivity = (params: {
@@ -2522,6 +2557,87 @@ export default function App() {
       });
     }
   };
+
+  const handleBulkExportReportsExcel = async (targetRecords: ReportRecord[]) => {
+    if (!targetRecords || targetRecords.length === 0) return;
+    try {
+      const blob = await exportReportsToExcelBlob(targetRecords, customColumns, {
+        mode: 'all_single_sheet',
+        exportFormat: 'detailed',
+        columnOrder,
+        columnTitles,
+        hiddenColumns,
+      });
+      const stamp = new Date().toISOString().slice(0, 10);
+      const filename = `بلاغات_محددة_${targetRecords.length}_${stamp}.xlsx`;
+      triggerDownloadFromBlob(blob, filename);
+      trackExportActivity({
+        format: 'excel',
+        filename,
+        details: `بتصدير (${targetRecords.length}) بلاغ محدد إلى ملف إكسيل (${filename})`,
+        recordsCount: targetRecords.length,
+      });
+      setDriveBackupToast({
+        type: 'success',
+        message: `تم تصدير ${targetRecords.length} بلاغ محدد إلى ملف Excel بنجاح.`,
+      });
+    } catch {
+      setDriveBackupToast({
+        type: 'error',
+        message: 'تعذر تصدير البلاغات المحددة إلى ملف Excel.',
+      });
+    }
+  };
+
+  const handleAssistantAction = useCallback(
+    (actionKey: string) => {
+      switch (actionKey) {
+        case 'new_report':
+          setActiveTab('workspace');
+          setTimeout(() => {
+            document.getElementById('report-form')?.scrollIntoView({ behavior: 'smooth' });
+            const input = (document.getElementById('field-workOrder') ||
+              document.getElementById('field-location')) as HTMLInputElement | null;
+            input?.focus();
+          }, 120);
+          break;
+        case 'export_excel':
+          setActiveTab('workspace');
+          void handleExportExcel();
+          break;
+        case 'export_pdf':
+          setPdfPreviewOpen(true);
+          break;
+        case 'change_theme':
+          setAppearanceModalOpen(true);
+          break;
+        case 'check_updates':
+          setUpdateModalOpen(true);
+          break;
+        case 'search_table':
+          setActiveTab('workspace');
+          setTimeout(() => {
+            document.getElementById('reports-table')?.scrollIntoView({ behavior: 'smooth' });
+            const input = document.getElementById('search-reports') as HTMLInputElement | null;
+            input?.focus();
+          }, 120);
+          break;
+        case 'history_table':
+          setActiveTab('workspace');
+          setTimeout(() => {
+            document.getElementById('reports-table')?.scrollIntoView({ behavior: 'smooth' });
+          }, 120);
+          break;
+        case 'view_analytics':
+          setActiveTab('analytics');
+          break;
+        default:
+          break;
+      }
+    },
+    [handleExportExcel]
+  );
+
 
   const buildSelectedMonthExcelBlob = async (
     format: 'detailed' | 'summary' = shareExportFormat
@@ -2960,7 +3076,8 @@ export default function App() {
 
   if (isDashboardView) {
     return (
-      <OwnerDashboardView
+      <>
+        <OwnerDashboardView
         onBackToApp={() => {
           if (typeof window !== 'undefined') {
             window.history.replaceState(null, '', '/');
@@ -3028,35 +3145,50 @@ export default function App() {
           return { addedCount, totalCount: nextTotalCount };
         }}
       />
-    );
-  }
+      <InAppAssistant
+        reports={reports}
+        isOwner={true}
+        currentVersion={CURRENT_APP_VERSION}
+        accentColor={appearance.accentColor}
+        isDark={isDarkMode}
+        language={language}
+        onTriggerAction={handleAssistantAction}
+      />
+    </>
+  );
+}
 
   return (
     <MotionConfig reducedMotion="user">
       <SplashScreen visible={!storageHydrated} />
       <div
         aria-hidden={isAppLocked}
-        className={`no-print min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors ${
+        className={`no-print min-h-screen app-ambient-canvas text-slate-900 dark:text-slate-100 flex flex-col transition-colors ${
           isAppLocked ? 'invisible pointer-events-none select-none overflow-hidden max-h-screen' : ''
         }`}
       >
         {/* Top Bar Contract: clean 2-row stack on mobile/APK, 3 zones on desktop */}
-        <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-30 transition-colors">
+        <header className="glass-surface border-x-0 border-t-0 sticky top-0 z-30 transition-colors">
         <div className="max-w-[1380px] mx-auto px-3 sm:px-6 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 md:py-0 md:min-h-16 flex flex-wrap md:flex-nowrap items-center justify-between gap-2.5 md:gap-8">
-          <div className="order-1 flex items-center gap-2 shrink-0 min-w-0">
+          <div className="order-1 flex items-center gap-2.5 shrink-0 min-w-0">
+            <BrandLogoIcon
+              iconId={appearance.brandIcon}
+              accentColor={appearance.accentColor}
+              size="sm"
+            />
             <a
               href="#top"
               onClick={(e) => {
                 e.preventDefault();
                 setActiveTab('workspace');
               }}
-              className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate"
+              className="text-sm sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate"
             >
-              نظام متابعة البلاغات
+              {t('appTitle')}
             </a>
             <span
               data-testid="app-header-version-badge"
-              className="rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2 py-0.5 text-[10px] sm:text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300 shrink-0"
+              className="rounded-full glass-subtle px-2 py-0.5 text-[10px] sm:text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 shrink-0"
             >
               v{CURRENT_APP_VERSION}
             </span>
@@ -3064,13 +3196,13 @@ export default function App() {
 
           <nav
             aria-label="التنقل الرئيسي"
-            className="order-3 md:order-2 w-full md:w-auto flex items-center justify-start gap-4 sm:gap-5 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 overflow-x-auto border-t border-slate-100 dark:border-slate-800/80 md:border-t-0 pt-1.5 md:pt-0"
+            className="order-3 md:order-2 w-full md:w-auto flex items-center justify-start gap-4 sm:gap-5 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 overflow-x-auto border-t border-slate-200/60 dark:border-white/10 md:border-t-0 pt-1.5 md:pt-0"
           >
             {(
               [
-                { id: 'workspace', label: 'لوحة البلاغات', testId: 'nav-workspace-btn' },
-                { id: 'analytics', label: 'التحليلات الشاملة', testId: 'nav-comprehensive-analytics-btn' },
-                { id: 'excel', label: 'تنسيق Excel', testId: 'nav-excel-spec-btn' },
+                { id: 'workspace', label: t('tabWorkspace'), testId: 'nav-workspace-btn' },
+                { id: 'analytics', label: t('tabAnalytics'), testId: 'nav-comprehensive-analytics-btn' },
+                { id: 'excel', label: t('tabExcel'), testId: 'nav-excel-spec-btn' },
               ] as const
             ).map((tab) => {
               const isActive = activeTab === tab.id;
@@ -3091,7 +3223,8 @@ export default function App() {
                     <motion.span
                       layoutId="active-nav-tab-indicator"
                       transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-                      className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#1E3A5F] dark:bg-sky-400"
+                      className="absolute inset-x-0 bottom-0 h-0.5 rounded-full"
+                      style={{ backgroundColor: appearance.accentColor }}
                     />
                   )}
                 </button>
@@ -3099,7 +3232,7 @@ export default function App() {
             })}
           </nav>
 
-          <div className="order-2 md:order-3 flex items-center gap-2 sm:gap-3 shrink-0">
+          <div className="order-2 md:order-3 flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <button
               type="button"
               role="status"
@@ -3114,25 +3247,16 @@ export default function App() {
               }}
               title={
                 !isOnline
-                  ? 'غير متصل (الوضع المحلي)'
+                  ? t('offlineStatus')
                   : isSyncFlushing
-                  ? 'جاري مزامنة التغييرات في الخلفية...'
+                  ? t('syncingStatus')
                   : syncQueue.length > 0
                   ? `${syncIssueMessage || 'توجد تغييرات في انتظار المزامنة'} · اضغط لإعادة المحاولة`
-                  : syncIssueMessage || 'متصل وجاهز للمزامنة الفورية'
+                  : syncIssueMessage || t('onlineStatus')
               }
-              className="inline-flex items-center gap-1.5 sm:gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700/80 px-2.5 sm:px-3 py-1.5 min-h-[36px] text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 sm:gap-2 rounded-xl glass-subtle hover:opacity-95 px-2.5 sm:px-3 py-1.5 min-h-[38px] text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
             >
               <span className="relative flex h-2.5 w-2.5">
-                <span
-                  className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
-                    !isOnline
-                      ? 'bg-red-400'
-                      : isSyncFlushing || syncQueue.length > 0
-                      ? 'bg-amber-400'
-                      : 'bg-emerald-400'
-                  }`}
-                />
                 <span
                   className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
                     !isOnline
@@ -3145,14 +3269,22 @@ export default function App() {
               </span>
               <span className="font-mono-num">
                 {!isOnline
-                  ? 'غير متصل'
+                  ? t('offlineStatus')
                   : isSyncFlushing
-                  ? 'جاري المزامنة'
+                  ? t('syncingStatus')
                   : syncQueue.length > 0
-                  ? `إعادة المزامنة (${syncQueue.length})`
-                  : 'متصل'}
+                  ? `${t('retrySync')} (${syncQueue.length})`
+                  : t('onlineStatus')}
               </span>
             </button>
+
+            <LanguageSwitchButton />
+
+            <AppearanceTriggerButton
+              appearance={appearance}
+              onClick={() => setAppearanceModalOpen(true)}
+              testId="header-appearance-btn"
+            />
 
             <div className="relative" ref={notificationsContainerRef}>
               <motion.button
@@ -3167,8 +3299,8 @@ export default function App() {
                   notificationsOpen
                     ? 'border-[#1E3A5F] dark:border-sky-400 bg-sky-50 dark:bg-sky-950/60 text-[#1E3A5F] dark:text-sky-300'
                     : visibleAlerts.length > 0
-                    ? 'border-red-200 dark:border-red-900/70 bg-red-50/70 dark:bg-red-950/30 text-red-700 dark:text-red-300 hover:bg-red-100/80 dark:hover:bg-red-950/50'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                    ? 'border-red-300 dark:border-red-800/70 bg-red-50/80 dark:bg-red-950/40 text-red-700 dark:text-red-300 hover:bg-red-100/80 dark:hover:bg-red-950/60'
+                    : 'glass-subtle text-slate-700 dark:text-slate-200 hover:opacity-95'
                 }`}
                 title="تنبيهات تاخر الاسناد"
               >
@@ -3195,7 +3327,7 @@ export default function App() {
                     exit={{ opacity: 0, y: 6, scale: 0.97 }}
                     transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                     data-testid="notifications-dropdown-panel"
-                    className="absolute left-0 mt-2.5 w-[min(92vw,390px)] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl z-50 overflow-hidden"
+                    className="absolute left-0 mt-2.5 w-[min(92vw,390px)] rounded-2xl glass-surface shadow-2xl z-50 overflow-hidden"
                   >
                     <AlertsBanner
                       alerts={visibleAlerts}
@@ -3346,7 +3478,7 @@ export default function App() {
               </AnimatePresence>
 
               {/* Workspace Operator & Theme Toolbar */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3 transition-colors">
+              <div className="glass-surface rounded-2xl px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 transition-colors">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <motion.button
                     whileTap={{ scale: 0.97 }}
@@ -3650,6 +3782,11 @@ export default function App() {
                 onExportModeChange={setExportMode}
                 onEdit={handleEditRecord}
                 onDelete={handleDeleteRecord}
+                onBulkDelete={handleBulkDeleteReports}
+                onBulkExportExcel={(selectedRecords) => {
+                  void handleBulkExportReportsExcel(selectedRecords);
+                }}
+                onNotify={(type, message) => setDriveBackupToast({ type, message })}
                 onExportExcel={handleExportExcel}
                 onExportSummaryMonth={handleExportSummaryMonth}
                 onImportExcel={handleImportExcel}
@@ -4008,6 +4145,8 @@ export default function App() {
         logs={activityLogs}
         onClose={() => setActivityLogOpen(false)}
         onRequestSaveFile={setPendingSaveFileRequest}
+        onDeleteLogs={handleDeleteActivityLogs}
+        onNotify={(type, message) => setDriveBackupToast({ type, message })}
         onFocusReport={(reportId) => {
           const target = reports.find((r) => r.id === reportId);
           if (target) {
@@ -4017,6 +4156,26 @@ export default function App() {
             setActivityLogOpen(false);
           }
         }}
+      />
+
+      <AppearanceModal
+        isOpen={appearanceModalOpen}
+        appearance={appearance}
+        isDarkMode={isDarkMode}
+        onSelectPreset={(presetId) => {
+          selectPreset(presetId);
+          setHasManualThemeOverride(true);
+        }}
+        onUpdateAppearance={(patch) => updateAppearance(patch)}
+        onToggleLightDark={() => {
+          toggleLightDark();
+          setHasManualThemeOverride(true);
+        }}
+        onReset={() => {
+          handleResetThemeToSystem();
+        }}
+        onClose={() => setAppearanceModalOpen(false)}
+        onNotify={(message) => setDriveBackupToast({ type: 'success', message })}
       />
 
       <CustomColumnsModal
@@ -4300,7 +4459,7 @@ export default function App() {
             ) : driveBackupToast.type === 'error' ? (
               <AlertTriangle className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400" />
             ) : (
-              <CloudUpload className="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-400 animate-pulse" />
+              <CloudUpload className="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-400" />
             )}
             <span className="leading-relaxed">{driveBackupToast.message}</span>
             <button
@@ -4357,6 +4516,17 @@ export default function App() {
       <SaveFileAsModal
         request={pendingSaveFileRequest}
         onClose={() => setPendingSaveFileRequest(null)}
+      />
+
+      <InAppAssistant
+        reports={reports}
+        isOwner={isDashboardView}
+        currentVersion={CURRENT_APP_VERSION}
+        accentColor={appearance.accentColor}
+        isDark={isDarkMode}
+        language={language}
+        onOpenReportDetails={(rep) => handleEditRecord(rep)}
+        onTriggerAction={handleAssistantAction}
       />
     </MotionConfig>
   );

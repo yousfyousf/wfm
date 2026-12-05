@@ -415,3 +415,90 @@ test('updateEvent generates Arabic auto-diffs for changed fields and resolveDash
   }
 });
 
+test('deleteEvents removes multiple telemetry and SQL events, persists tombstones, and prevents re-ingest', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-bulk-del-'));
+  const storePath = path.join(tmpDir, 'telemetry.json');
+
+  try {
+    const store = createTelemetryStore({ persistFilePath: storePath });
+    store.recordEvent({
+      eventId: 'bulk-1',
+      deviceId: 'dev_1',
+      operatorName: 'فني 1',
+      operatorPhone: '0501111111',
+      actionSummary: 'حركة أولى',
+      actionType: 'CREATE_REPORT',
+      version: '2.0.0',
+    });
+    store.recordEvent({
+      eventId: 'bulk-2',
+      deviceId: 'dev_2',
+      operatorName: 'فني 2',
+      operatorPhone: '0502222222',
+      actionSummary: 'حركة ثانية',
+      actionType: 'UPDATE_REPORT',
+      version: '2.0.0',
+    });
+    store.recordEvent({
+      eventId: 'bulk-keep',
+      deviceId: 'dev_3',
+      operatorName: 'فني 3',
+      operatorPhone: '0503333333',
+      actionSummary: 'حركة باقية',
+      actionType: 'CREATE_REPORT',
+      version: '2.0.0',
+    });
+
+    const bulkResult = store.deleteEvents(['bulk-1', 'bulk-2', 'sql_91', 'sql_91', 'nonexistent']);
+    assert.equal(bulkResult.deletedCount, 3);
+    assert.deepEqual(bulkResult.sqlRowIds, [91]);
+
+    // Remaining list has only bulk-keep
+    const remaining = store.listAll();
+    assert.equal(remaining.length, 1);
+    assert.equal(remaining[0].id, 'bulk-keep');
+
+    // Tombstone prevents deleted eventId from re-ingesting
+    const reIngested = store.recordEvent({
+      eventId: 'bulk-1',
+      deviceId: 'dev_1',
+      operatorName: 'فني 1',
+      operatorPhone: '0501111111',
+      actionSummary: 'إعادة إرسال محذوفة',
+      actionType: 'CREATE_REPORT',
+      version: '2.0.0',
+    });
+    assert.equal(reIngested.id, 'bulk-1');
+    assert.equal(store.listAll().length, 1);
+
+    // Reload from disk preserves deletions & tombstones
+    const reloaded = createTelemetryStore({ persistFilePath: storePath });
+    assert.equal(reloaded.listAll().length, 1);
+    const merged = reloaded.mergeWithSqlEvents(
+      [
+        {
+          id: 91,
+          deviceId: 'dev_sql',
+          operatorName: 'SQL Deleted',
+          actionSummary: 'Should stay hidden',
+          actionType: 'CREATE_REPORT',
+        },
+        {
+          id: 92,
+          deviceId: 'dev_sql2',
+          operatorName: 'SQL Active',
+          actionSummary: 'Active SQL row',
+          actionType: 'CREATE_REPORT',
+          timestamp: '2026-12-05T10:00:00.000Z',
+        },
+      ],
+      '2.0.0'
+    );
+    assert.equal(merged.some((ev) => ev.id === 'sql_91'), false);
+    assert.equal(merged.some((ev) => ev.id === 'sql_92'), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+

@@ -5,6 +5,7 @@ import {
   compareSemver,
   normalizePhoneNumber,
   performInAppUpdate,
+  skipAppUpdateVersion,
   validateOperatorProfile,
 } from './operatorProfile';
 
@@ -457,6 +458,37 @@ test('checkAppUpdates rejects stale hasUpdate flag when versions match and check
     assert.equal(res.hasUpdate, true);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('skipAppUpdateVersion suppresses update availability for skipped version', async () => {
+  skipAppUpdateVersion('1.3.5');
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/api/github-updates')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          status: 'ok',
+          latestVersion: '1.3.5',
+          hasUpdate: true,
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await checkAppUpdates('1.3.0', undefined, { forceGithub: true });
+    assert.equal(res.latestVersion, '1.3.5');
+    assert.equal(res.hasUpdate, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('balaghat_skipped_version_v1');
+    }
   }
 });
 

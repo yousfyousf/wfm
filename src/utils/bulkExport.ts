@@ -1,0 +1,318 @@
+import ExcelJS from 'exceljs';
+import type { ActivityLogEntry } from './activityLog';
+import type { CustomColumn, ReportRecord } from './reportLogic';
+
+export interface TelemetryExportItem {
+  id: string;
+  deviceId: string;
+  operatorName: string;
+  operatorPhone?: string;
+  actionSummary: string;
+  actionType: string;
+  version: string;
+  timestamp: string;
+  editedAt?: string;
+  ownerNotes?: string;
+  workOrder?: string;
+  report?: {
+    contractor?: string;
+    reportType?: string;
+    location?: string;
+    workOrder?: string;
+    operationDate?: string;
+    operationStartTime?: string;
+    whatsappReceivedTime?: string;
+    assignmentDate?: string;
+    assignmentTime?: string;
+    assignmentDelayMinutes?: number;
+    reportIssue?: string;
+    assignmentIssue?: string;
+    monthYear?: string;
+  };
+}
+
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  const value = String(text ?? '').trim();
+  if (!value) return false;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    if (typeof document !== 'undefined') {
+      const ta = document.createElement('textarea');
+      ta.value = value;
+      ta.setAttribute('readonly', 'true');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+export function triggerDownloadFromBlob(blob: Blob, filename: string): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function escapeCsvCell(val: unknown): string {
+  const str = String(val ?? '');
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export function buildUtf8CsvBlob(headers: string[], rows: Array<Array<unknown>>): Blob {
+  const lines = [
+    headers.map(escapeCsvCell).join(','),
+    ...rows.map((r) => r.map(escapeCsvCell).join(',')),
+  ];
+  return new Blob(['\uFEFF' + lines.join('\r\n')], {
+    type: 'text/csv;charset=utf-8;',
+  });
+}
+
+async function buildStyledWorkbookBlob(
+  sheetName: string,
+  headers: string[],
+  rows: Array<Array<unknown>>,
+  colWidths: number[]
+): Promise<Blob> {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'نظام متابعة البلاغات v2';
+  workbook.created = new Date();
+
+  const ws = workbook.addWorksheet(sheetName.slice(0, 31) || 'البيانات', {
+    views: [{ rightToLeft: true, state: 'frozen', ySplit: 1 }],
+  });
+
+  const headerRow = ws.addRow(headers);
+  headerRow.height = 28;
+  headerRow.eachCell((cell) => {
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FF1E3A5F' },
+    };
+    cell.font = {
+      name: 'Cairo',
+      size: 11,
+      bold: true,
+      color: { argb: 'FFFFFFFF' },
+    };
+    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FF334155' } },
+      bottom: { style: 'thin', color: { argb: 'FF334155' } },
+      left: { style: 'thin', color: { argb: 'FF334155' } },
+      right: { style: 'thin', color: { argb: 'FF334155' } },
+    };
+  });
+
+  rows.forEach((rowValues, index) => {
+    const r = ws.addRow(rowValues);
+    r.height = 24;
+    r.eachCell((cell) => {
+      cell.font = { name: 'Cairo', size: 10, color: { argb: 'FF0F172A' } };
+      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      if (index % 2 === 1) {
+        cell.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: 'FFF8FAFC' },
+        };
+      }
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      };
+    });
+  });
+
+  ws.columns.forEach((col, i) => {
+    col.width = colWidths[i] || 18;
+  });
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  return new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+}
+
+function getActivityActionArabic(action: ActivityLogEntry['action']): string {
+  if (action === 'create') return 'إضافة';
+  if (action === 'update') return 'تعديل';
+  if (action === 'delete') return 'حذف';
+  return 'استيراد';
+}
+
+export function activityLogsToTabular(logs: ActivityLogEntry[]): {
+  headers: string[];
+  rows: Array<Array<string | number>>;
+  widths: number[];
+} {
+  const headers = [
+    'م',
+    'النوع',
+    'العنوان',
+    'رقم أمر العمل',
+    'المقاول',
+    'نوع البلاغ',
+    'الموقع',
+    'المسؤول',
+    'الجوال',
+    'التاريخ',
+    'الوقت',
+    'التفاصيل',
+    'التغييرات',
+  ];
+  const rows = logs.map((l, idx) => [
+    idx + 1,
+    getActivityActionArabic(l.action),
+    l.title,
+    l.workOrder || '—',
+    l.contractor || '—',
+    l.reportType || '—',
+    l.location || '—',
+    l.operatorName || '—',
+    l.operatorPhone || '—',
+    l.displayDate || '—',
+    l.displayTime || '—',
+    l.summary || '',
+    (l.changes || [])
+      .map((c) => `${c.label}: ${c.oldValue} -> ${c.newValue}`)
+      .join(' | '),
+  ]);
+  const widths = [6, 10, 26, 18, 16, 16, 18, 18, 15, 13, 12, 34, 34];
+  return { headers, rows, widths };
+}
+
+export async function createActivityLogsExcelBlob(logs: ActivityLogEntry[]): Promise<Blob> {
+  const { headers, rows, widths } = activityLogsToTabular(logs);
+  return buildStyledWorkbookBlob('سجل_النشاطات', headers, rows, widths);
+}
+
+export function createActivityLogsCsvBlob(logs: ActivityLogEntry[]): Blob {
+  const { headers, rows } = activityLogsToTabular(logs);
+  return buildUtf8CsvBlob(headers, rows);
+}
+
+export function telemetryEventsToTabular(events: TelemetryExportItem[]): {
+  headers: string[];
+  rows: Array<Array<string | number>>;
+  widths: number[];
+} {
+  const headers = [
+    'م',
+    'المعرف',
+    'نوع الإجراء',
+    'أمر العمل',
+    'المستخدم',
+    'الجوال',
+    'الجهاز',
+    'المقاول',
+    'نوع البلاغ',
+    'الموقع',
+    'تأخير الإسناد (د)',
+    'الإصدار',
+    'التاريخ والوقت',
+    'الملخص',
+    'ملاحظات المالك',
+  ];
+  const rows = events.map((ev, idx) => [
+    idx + 1,
+    ev.id,
+    ev.actionType,
+    ev.workOrder || ev.report?.workOrder || '—',
+    ev.operatorName || '—',
+    ev.operatorPhone || '—',
+    ev.deviceId || '—',
+    ev.report?.contractor || '—',
+    ev.report?.reportType || '—',
+    ev.report?.location || '—',
+    typeof ev.report?.assignmentDelayMinutes === 'number'
+      ? ev.report.assignmentDelayMinutes
+      : '—',
+    ev.version || '2.0.0',
+    ev.timestamp ? new Date(ev.timestamp).toLocaleString('ar-EG') : '—',
+    ev.actionSummary || '',
+    ev.ownerNotes || '',
+  ]);
+  const widths = [6, 18, 16, 18, 18, 15, 18, 16, 16, 18, 15, 10, 22, 36, 24];
+  return { headers, rows, widths };
+}
+
+export async function createTelemetryEventsExcelBlob(
+  events: TelemetryExportItem[]
+): Promise<Blob> {
+  const { headers, rows, widths } = telemetryEventsToTabular(events);
+  return buildStyledWorkbookBlob('حركات_لوحة_المالك', headers, rows, widths);
+}
+
+export function createTelemetryEventsCsvBlob(events: TelemetryExportItem[]): Blob {
+  const { headers, rows } = telemetryEventsToTabular(events);
+  return buildUtf8CsvBlob(headers, rows);
+}
+
+export function createSelectedReportsCsvBlob(
+  reports: ReportRecord[],
+  customColumns: CustomColumn[] = []
+): Blob {
+  const nonImageCustom = customColumns.filter((c) => c.type !== 'image');
+  const headers = [
+    'م',
+    'المقاول',
+    'نوع البلاغ',
+    'الموقع',
+    'أمر العمل',
+    'تاريخ العملية',
+    'وقت بدء العملية',
+    'وقت الاستلام بالواتساب',
+    'تاريخ الإسناد',
+    'وقت إسناد العملية',
+    'التسجيل والإسناد (دقيقة)',
+    'مشكلة البلاغ',
+    'مشكلة الإسناد',
+    ...nonImageCustom.map((c) => c.name),
+  ];
+
+  const rows = reports.map((r, idx) => [
+    idx + 1,
+    r.contractor,
+    r.reportType,
+    r.location,
+    r.workOrder,
+    r.operationDate,
+    r.operationStartTime,
+    r.whatsappReceivedTime || '',
+    r.assignmentDate,
+    r.assignmentTime,
+    r.assignmentDelayMinutes,
+    r.reportIssue || '',
+    r.assignmentIssue || '',
+    ...nonImageCustom.map((c) => r.customValues?.[c.id] || ''),
+  ]);
+
+  return buildUtf8CsvBlob(headers, rows);
+}

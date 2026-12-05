@@ -1304,6 +1304,39 @@ async function startServer() {
     }
   });
 
+  app.post('/api/dashboard/events/bulk-delete', async (req, res) => {
+    try {
+      if (!requireOwnerSession(req, res)) return;
+
+      const body = req.body as { ids?: unknown } | undefined;
+      if (!body || !Array.isArray(body.ids) || body.ids.length === 0) {
+        res.status(400).json({ ok: false, error: 'يرجى تحديد حركة واحدة على الأقل للحذف.' });
+        return;
+      }
+
+      if (body.ids.length > 500) {
+        res.status(400).json({ ok: false, error: 'الحد الأقصى للحذف الجماعي هو 500 حركة في الطلب الواحد.' });
+        return;
+      }
+
+      const outcome = telemetryStore.deleteEvents(body.ids);
+      if (outcome.sqlRowIds.length > 0) {
+        await Promise.allSettled(
+          outcome.sqlRowIds.map((sqlId) => deleteTelemetryEventById(sqlId))
+        );
+      }
+
+      res.json({
+        ok: true,
+        deletedCount: outcome.deletedCount,
+        deletedIds: outcome.deletedIds,
+      });
+    } catch (err) {
+      console.error('Dashboard bulk event delete error:', err);
+      res.status(500).json({ ok: false, error: 'تعذر تنفيذ الحذف الجماعي للحركات المحددة.' });
+    }
+  });
+
   app.get('/api/dashboard/users', (req, res) => {
     if (!requireOwnerSession(req, res)) return;
     const summaries = userWorkspacesStore.listSummaries();

@@ -6,39 +6,32 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const androidDir = path.join(__dirname, '..', 'android');
 
-const manifestPath = path.join(
-  androidDir,
-  'app',
-  'src',
-  'main',
-  'AndroidManifest.xml'
-);
-const stringsPath = path.join(
-  androidDir,
-  'app',
-  'src',
-  'main',
-  'res',
-  'values',
-  'strings.xml'
-);
+export function patchAndroidManifest(manifestInput) {
+  let manifest = String(manifestInput || '');
 
-if (fs.existsSync(manifestPath)) {
-  let manifest = fs.readFileSync(manifestPath, 'utf-8');
+  const ensureAttribute = (tagName, attrName, attrValue) => {
+    const tagRegex = new RegExp(`<${tagName}\\b([^>]*)>`, 'm');
+    manifest = manifest.replace(tagRegex, (full, attrs) => {
+      if (attrs.includes(`${attrName}=`)) {
+        return full.replace(
+          new RegExp(`${attrName}="[^"]*"`),
+          `${attrName}="${attrValue}"`
+        );
+      }
+      return `<${tagName}${attrs}\n        ${attrName}="${attrValue}">`;
+    });
+  };
 
-  if (!manifest.includes('android:supportsRtl')) {
-    manifest = manifest.replace(
-      '<application',
-      '<application\n        android:supportsRtl="true"'
-    );
-  }
+  ensureAttribute('application', 'android:supportsRtl', 'true');
+  ensureAttribute('application', 'android:hardwareAccelerated', 'true');
+  ensureAttribute('application', 'android:usesCleartextTraffic', 'true');
 
-  if (!manifest.includes('android:windowSoftInputMode')) {
-    manifest = manifest.replace(
-      '<activity',
-      '<activity\n            android:windowSoftInputMode="adjustResize"'
-    );
-  }
+  ensureAttribute('activity', 'android:windowSoftInputMode', 'adjustResize');
+  ensureAttribute(
+    'activity',
+    'android:configChanges',
+    'orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation'
+  );
 
   const requiredPermissions = [
     '<uses-permission android:name="android.permission.INTERNET" />',
@@ -50,10 +43,7 @@ if (fs.existsSync(manifestPath)) {
   for (const perm of requiredPermissions) {
     const permNameMatch = /android:name="([^"]+)"/.exec(perm);
     if (permNameMatch && !manifest.includes(permNameMatch[1])) {
-      manifest = manifest.replace(
-        '<application',
-        `${perm}\n    <application`
-      );
+      manifest = manifest.replace('<application', `${perm}\n    <application`);
     }
   }
 
@@ -64,12 +54,90 @@ if (fs.existsSync(manifestPath)) {
     );
   }
 
-  fs.writeFileSync(manifestPath, manifest, 'utf-8');
-  console.log('Updated AndroidManifest.xml with RTL and storage permissions.');
+  return manifest;
 }
 
-if (fs.existsSync(stringsPath)) {
-  const stringsXml = `<?xml version='1.0' encoding='utf-8'?>
+export function patchMainActivityWebView(sourceInput, isKotlin = false) {
+  let source = String(sourceInput || '');
+  if (!source.trim() || source.includes('setAllowFileAccess(true)')) {
+    return source;
+  }
+
+  if (isKotlin) {
+    if (!source.includes('import android.os.Bundle')) {
+      source = source.replace(/(package\s+[^\n]+\n)/, '$1import android.os.Bundle\n');
+    }
+    if (source.includes('override fun onCreate(')) {
+      return source.replace(
+        /(super\.onCreate\([^\n]+\)\n)/,
+        `$1        this.bridge?.webView?.settings?.apply {\n            allowFileAccess = true\n            allowContentAccess = true\n            useWideViewPort = true\n            loadWithOverviewMode = false\n            domStorageEnabled = true\n            javaScriptEnabled = true\n            textZoom = 100\n        }\n`
+      );
+    }
+    return source.replace(
+      /(class\s+MainActivity\s*:\s*BridgeActivity\(\)\s*\{)/,
+      `$1\n    override fun onCreate(savedInstanceState: Bundle?) {\n        super.onCreate(savedInstanceState)\n        this.bridge?.webView?.settings?.apply {\n            allowFileAccess = true\n            allowContentAccess = true\n            useWideViewPort = true\n            loadWithOverviewMode = false\n            domStorageEnabled = true\n            javaScriptEnabled = true\n            textZoom = 100\n        }\n    }\n`
+    );
+  }
+
+  if (!source.includes('import android.os.Bundle;')) {
+    source = source.replace(/(package\s+[^;]+;\s*\n)/, '$1import android.os.Bundle;\n');
+  }
+  if (!source.includes('import android.webkit.WebSettings;')) {
+    source = source.replace(/(package\s+[^;]+;\s*\n)/, '$1import android.webkit.WebSettings;\n');
+  }
+
+  const webSettingsSnippet = `        if (this.bridge != null && this.bridge.getWebView() != null) {\n            WebSettings settings = this.bridge.getWebView().getSettings();\n            settings.setAllowFileAccess(true);\n            settings.setAllowContentAccess(true);\n            settings.setUseWideViewPort(true);\n            settings.setLoadWithOverviewMode(false);\n            settings.setDomStorageEnabled(true);\n            settings.setJavaScriptEnabled(true);\n            settings.setTextZoom(100);\n        }\n`;
+
+  if (source.includes('onCreate(Bundle savedInstanceState)')) {
+    return source.replace(/(super\.onCreate\([^)]*\);\s*\n)/, `$1${webSettingsSnippet}`);
+  }
+
+  return source.replace(
+    /(public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{)/,
+    `$1\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        super.onCreate(savedInstanceState);\n${webSettingsSnippet}    }\n`
+  );
+}
+
+function findMainActivityFile(baseDir) {
+  if (!fs.existsSync(baseDir)) return null;
+  const entries = fs.readdirSync(baseDir, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = path.join(baseDir, entry.name);
+    if (entry.isDirectory()) {
+      const nested = findMainActivityFile(full);
+      if (nested) return nested;
+    } else if (entry.name === 'MainActivity.java' || entry.name === 'MainActivity.kt') {
+      return full;
+    }
+  }
+  return null;
+}
+
+export function runConfigureAndroid() {
+  const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
+  const stringsPath = path.join(androidDir, 'app', 'src', 'main', 'res', 'values', 'strings.xml');
+  const javaSrcDir = path.join(androidDir, 'app', 'src', 'main', 'java');
+
+  if (fs.existsSync(manifestPath)) {
+    const manifest = fs.readFileSync(manifestPath, 'utf-8');
+    const updatedManifest = patchAndroidManifest(manifest);
+    fs.writeFileSync(manifestPath, updatedManifest, 'utf-8');
+    console.log('Updated AndroidManifest.xml with RTL, WebView hardware acceleration, and storage permissions.');
+  }
+
+  const mainActivityPath = findMainActivityFile(javaSrcDir);
+  if (mainActivityPath && fs.existsSync(mainActivityPath)) {
+    const raw = fs.readFileSync(mainActivityPath, 'utf-8');
+    const isKotlin = mainActivityPath.endsWith('.kt');
+    const patched = patchMainActivityWebView(raw, isKotlin);
+    if (patched !== raw) {
+      fs.writeFileSync(mainActivityPath, patched, 'utf-8');
+      console.log(`Updated ${path.basename(mainActivityPath)} WebView mobile viewport and file access settings.`);
+    }
+  }
+
+  if (fs.existsSync(stringsPath)) {
+    const stringsXml = `<?xml version='1.0' encoding='utf-8'?>
 <resources>
     <string name="app_name">نظام متابعة البلاغات</string>
     <string name="title_activity_main">نظام متابعة البلاغات</string>
@@ -77,19 +145,29 @@ if (fs.existsSync(stringsPath)) {
     <string name="custom_url_scheme">com.balaghat.tracker</string>
 </resources>
 `;
-  fs.writeFileSync(stringsPath, stringsXml, 'utf-8');
-  console.log('Updated strings.xml with Arabic app name.');
-}
+    fs.writeFileSync(stringsPath, stringsXml, 'utf-8');
+    console.log('Updated strings.xml with Arabic app name.');
+  }
 
-const buildGradlePath = path.join(androidDir, 'app', 'build.gradle');
-if (fs.existsSync(buildGradlePath)) {
-  let gradle = fs.readFileSync(buildGradlePath, 'utf-8');
-  const nextGradle = gradle
-    .replace(/versionCode\s+\d+/, 'versionCode 20000')
-    .replace(/versionName\s+"[^"]+"/, 'versionName "2.0.0"');
-  if (nextGradle !== gradle) {
-    fs.writeFileSync(buildGradlePath, nextGradle, 'utf-8');
-    console.log('Updated Android build.gradle to versionCode 20000 / versionName 2.0.0.');
+  const buildGradlePath = path.join(androidDir, 'app', 'build.gradle');
+  if (fs.existsSync(buildGradlePath)) {
+    const gradle = fs.readFileSync(buildGradlePath, 'utf-8');
+    const nextGradle = gradle
+      .replace(/versionCode\s+\d+/, 'versionCode 20000')
+      .replace(/versionName\s+"[^"]+"/, 'versionName "2.0.0"');
+    if (nextGradle !== gradle) {
+      fs.writeFileSync(buildGradlePath, nextGradle, 'utf-8');
+      console.log('Updated Android build.gradle to versionCode 20000 / versionName 2.0.0.');
+    }
   }
 }
 
+const isExecutedDirectly =
+  typeof process !== 'undefined' &&
+  Array.isArray(process.argv) &&
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isExecutedDirectly) {
+  runConfigureAndroid();
+}

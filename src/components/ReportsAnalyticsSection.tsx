@@ -317,9 +317,9 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
   return (
     <section
       aria-labelledby="analytics-heading"
-      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-6 transition-colors"
+      className="glass-surface rounded-2xl p-4 sm:p-5 space-y-6 transition-colors"
     >
-      <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
+      <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200/70 dark:border-white/10">
         <div>
           <h2
             id="analytics-heading"
@@ -963,7 +963,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
           ref={yearlyComparisonChartRef}
           dir="ltr"
           data-testid="monthly-ontime-delayed-chart"
-          className="w-full h-[270px] border border-slate-100 dark:border-slate-800 rounded-lg bg-slate-50/40 dark:bg-slate-800/40 p-3"
+          className="w-full h-[270px] glass-subtle rounded-xl p-3"
         >
           <ResponsiveContainer width="100%" height="100%">
             <BarChart
@@ -1505,7 +1505,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
               ref={monthlyContractorAvgChartRef}
               dir="ltr"
               data-testid="monthly-contractor-avg-chart"
-              className="lg:col-span-8 w-full h-[290px] border border-slate-100 dark:border-slate-800 rounded-lg bg-slate-50/40 dark:bg-slate-800/40 p-3"
+              className="lg:col-span-8 w-full h-[290px] glass-subtle rounded-xl p-3"
             >
               <ResponsiveContainer width="100%" height="100%">
                 {monthlyAvgLayout === 'horizontal_bars' ? (
@@ -1796,7 +1796,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
             {/* Interactive Selected Contractor Timing Details */}
             <div
               data-testid="monthly-contractor-avg-details"
-              className="lg:col-span-4 flex flex-col justify-between rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-3"
+              className="lg:col-span-4 flex flex-col justify-between glass-subtle rounded-xl p-4 space-y-3"
             >
               {activeInspectedContractor && (
                 <>
@@ -1823,7 +1823,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5 text-xs">
-                    <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 p-2.5">
+                    <div className="rounded-xl bg-white/80 dark:bg-slate-900/75 border border-slate-200/70 dark:border-white/10 p-2.5">
                       <span className="block text-[10px] text-slate-500 dark:text-slate-400">
                         متوسط وقت الإسناد
                       </span>
@@ -1838,7 +1838,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                       </strong>
                     </div>
 
-                    <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 p-2.5">
+                    <div className="rounded-xl bg-white/80 dark:bg-slate-900/75 border border-slate-200/70 dark:border-white/10 p-2.5">
                       <span className="block text-[10px] text-slate-500 dark:text-slate-400">
                         نسبة الالتزام بالوقت
                       </span>
@@ -1847,7 +1847,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                       </strong>
                     </div>
 
-                    <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 p-2.5">
+                    <div className="rounded-xl bg-white/80 dark:bg-slate-900/75 border border-slate-200/70 dark:border-white/10 p-2.5">
                       <span className="block text-[10px] text-slate-500 dark:text-slate-400">
                         أسرع إسناد
                       </span>
@@ -1856,7 +1856,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                       </strong>
                     </div>
 
-                    <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 p-2.5">
+                    <div className="rounded-xl bg-white/80 dark:bg-slate-900/75 border border-slate-200/70 dark:border-white/10 p-2.5">
                       <span className="block text-[10px] text-slate-500 dark:text-slate-400">
                         أبطأ إسناد
                       </span>

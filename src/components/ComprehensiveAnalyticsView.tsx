@@ -245,7 +245,7 @@ export const ComprehensiveAnalyticsView: React.FC<
       className="space-y-6"
     >
       {/* Page Header & Scope Switch */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+      <div className="glass-surface rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
             <BarChart3
@@ -262,13 +262,13 @@ export const ComprehensiveAnalyticsView: React.FC<
         <div
           role="group"
           aria-label="نطاق التحليلات الشاملة"
-          className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-lg"
+          className="inline-flex items-center p-1 glass-subtle rounded-xl"
         >
           <button
             type="button"
             data-testid="analytics-scope-all-btn"
             onClick={() => setScope('all')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
               scope === 'all'
                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -280,7 +280,7 @@ export const ComprehensiveAnalyticsView: React.FC<
             type="button"
             data-testid="analytics-scope-month-btn"
             onClick={() => setScope('month')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
               scope === 'month'
                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -294,7 +294,7 @@ export const ComprehensiveAnalyticsView: React.FC<
       {/* Interactive Supervisor Contractor Inspector */}
       <div
         data-testid="contractor-inspector-panel"
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+        className="glass-surface rounded-2xl p-4 sm:p-5 space-y-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-slate-100 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
@@ -348,7 +348,7 @@ export const ComprehensiveAnalyticsView: React.FC<
               data-testid="contractor-inspector-kpis"
               className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
             >
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 p-4 flex items-center gap-3">
+              <div className="glass-subtle rounded-xl p-4 flex items-center gap-3">
                 <div className="w-10 h-10 rounded-lg bg-sky-100 dark:bg-sky-950/70 text-[#1E3A5F] dark:text-sky-300 flex items-center justify-center shrink-0">
                   <FileCheck2 className="w-5 h-5" />
                 </div>
@@ -365,7 +365,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                 </div>
               </div>
 
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 p-4 flex items-center gap-3">
+              <div className="glass-subtle rounded-xl p-4 flex items-center gap-3">
                 <div className="w-10 h-10 rounded-lg bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
                   <Clock className="w-5 h-5" />
                 </div>
@@ -386,7 +386,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                 </div>
               </div>
 
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 p-4 flex items-center gap-3">
+              <div className="glass-subtle rounded-xl p-4 flex items-center gap-3">
                 <div className="w-10 h-10 rounded-lg bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
                   <CheckCircle2 className="w-5 h-5" />
                 </div>
@@ -403,7 +403,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                 </div>
               </div>
 
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 p-4 space-y-1">
+              <div className="glass-subtle rounded-xl p-4 space-y-1">
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-500 dark:text-slate-400">منجزة ضمن الحد:</span>
                   <strong className="font-mono-num text-emerald-700 dark:text-emerald-400">
@@ -450,9 +450,9 @@ export const ComprehensiveAnalyticsView: React.FC<
       {/* Panel 1: Distribution by Report Type (Pie + Bar) */}
       <div
         data-testid="analytics-by-type-panel"
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+        className="glass-surface rounded-2xl p-4 sm:p-5 space-y-4"
       >
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/70 dark:border-white/10">
           <div className="flex items-center gap-2">
             <PieChartIcon
               className="w-4.5 h-4.5 text-[#1E3A5F] dark:text-sky-400"
@@ -480,7 +480,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                 'تصدير لوحة توزيع أنواع البلاغات'
               )
             }
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#1E3A5F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] disabled:opacity-45 transition-colors"
+            className="accent-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-45 transition-all"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
             {exportingPanel === 'type' ? 'جاري التصدير...' : 'تصدير كصورة PNG'}
@@ -494,7 +494,7 @@ export const ComprehensiveAnalyticsView: React.FC<
         ) : (
           <div
             ref={typePanelRef}
-            className="grid grid-cols-1 lg:grid-cols-2 gap-5 p-2 rounded-lg bg-slate-50/40 dark:bg-slate-800/30"
+            className="grid grid-cols-1 lg:grid-cols-2 gap-5 p-3 rounded-xl glass-subtle"
           >
             <div dir="ltr" className="h-[290px] w-full">
               <ResponsiveContainer width="100%" height="100%">
@@ -585,9 +585,9 @@ export const ComprehensiveAnalyticsView: React.FC<
       {/* Panel 2: Distribution by Contractor (Pie + Bar) */}
       <div
         data-testid="analytics-by-contractor-panel"
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+        className="glass-surface rounded-2xl p-4 sm:p-5 space-y-4"
       >
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/70 dark:border-white/10">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
               توزيع البلاغات حسب المقاول (دائري + عمودي)
@@ -611,7 +611,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                 'تصدير لوحة توزيع المقاولين'
               )
             }
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#1E3A5F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] disabled:opacity-45 transition-colors"
+            className="accent-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-45 transition-all"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
             {exportingPanel === 'contractor' ? 'جاري التصدير...' : 'تصدير كصورة PNG'}
@@ -625,7 +625,7 @@ export const ComprehensiveAnalyticsView: React.FC<
         ) : (
           <div
             ref={contractorPanelRef}
-            className="grid grid-cols-1 lg:grid-cols-2 gap-5 p-2 rounded-lg bg-slate-50/40 dark:bg-slate-800/30"
+            className="grid grid-cols-1 lg:grid-cols-2 gap-5 p-3 rounded-xl glass-subtle"
           >
             <div dir="ltr" className="h-[290px] w-full">
               <ResponsiveContainer width="100%" height="100%">
@@ -736,9 +736,9 @@ export const ComprehensiveAnalyticsView: React.FC<
       {/* Panel 3: Yearly Completed On-Time vs Delayed Comparison */}
       <div
         data-testid="analytics-yearly-sla-panel"
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+        className="glass-surface rounded-2xl p-4 sm:p-5 space-y-4"
       >
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/70 dark:border-white/10">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
               مقارنة البلاغات المنجزة والمتأخرة لجميع أشهر سنة {activeYear}
@@ -753,7 +753,7 @@ export const ComprehensiveAnalyticsView: React.FC<
               aria-label="سنة مقارنة المنجزة والمتأخرة"
               value={activeYear}
               onChange={(e) => setSelectedYear(e.target.value)}
-              className="font-mono-num rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200"
+              className="font-mono-num rounded-xl glass-subtle px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none"
             >
               {availableYears.map((yr) => (
                 <option key={yr} value={yr}>
@@ -774,7 +774,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                   'تصدير لوحة المقارنة السنوية'
                 )
               }
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#1E3A5F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] disabled:opacity-45 transition-colors"
+              className="accent-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-45 transition-all"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
               {exportingPanel === 'yearly' ? 'جاري التصدير...' : 'تصدير كصورة PNG'}
@@ -785,7 +785,7 @@ export const ComprehensiveAnalyticsView: React.FC<
         <div
           ref={yearlyPanelRef}
           dir="ltr"
-          className="h-[290px] w-full p-2 rounded-lg bg-slate-50/40 dark:bg-slate-800/30"
+          className="h-[290px] w-full p-3 rounded-xl glass-subtle"
         >
           <ResponsiveContainer width="100%" height="100%">
             <BarChart

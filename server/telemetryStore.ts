@@ -273,6 +273,19 @@ export function createTelemetryStore(options?: { persistFilePath?: string }) {
         ? new Date(params.timestamp).toISOString()
         : new Date().toISOString();
     const cleanEventId = params.eventId ? sanitizeTextField(params.eventId, 90) : undefined;
+    if (cleanEventId && deletedIds.includes(cleanEventId)) {
+      return {
+        id: cleanEventId,
+        eventId: cleanEventId,
+        deviceId: sanitizeTextField(params.deviceId, 64) || 'unknown_device',
+        operatorName: sanitizeTextField(params.operatorName, 100) || 'مستخدم_عام',
+        operatorPhone: sanitizePhoneField(params.operatorPhone, 30),
+        actionSummary: sanitizeTextField(params.actionSummary, 400) || 'نشاط ميداني جديد',
+        actionType: sanitizeTextField(params.actionType, 50) || 'general',
+        version: sanitizeTextField(params.version, 24) || '1.0.0',
+        timestamp: nowIso,
+      };
+    }
     const cleanWorkOrder = params.workOrder ? sanitizeTextField(params.workOrder, 100) : undefined;
     const cleanReportId = params.reportId ? sanitizeTextField(params.reportId, 80) : undefined;
     const cleanChanges = sanitizeChangesList(params.changes);
@@ -625,6 +638,67 @@ export function createTelemetryStore(options?: { persistFilePath?: string }) {
     return { deleted: removed, sqlRowId };
   };
 
+  const deleteEvents = (
+    rawTargetIds: unknown[]
+  ): { deletedCount: number; deletedIds: string[]; sqlRowIds: number[] } => {
+    const cleanTargets = Array.from(
+      new Set(
+        (Array.isArray(rawTargetIds) ? rawTargetIds : [])
+          .map((id) => sanitizeTextField(id, 90))
+          .filter(Boolean)
+      )
+    ).slice(0, 500);
+
+    if (cleanTargets.length === 0) {
+      return { deletedCount: 0, deletedIds: [], sqlRowIds: [] };
+    }
+
+    const removedIds: string[] = [];
+    const sqlRowIdsSet = new Set<number>();
+
+    for (const targetId of cleanTargets) {
+      let matchedSqlId: number | undefined;
+      if (targetId.startsWith('sql_')) {
+        const n = Number(targetId.slice(4));
+        if (Number.isInteger(n) && n > 0) matchedSqlId = n;
+      }
+
+      const idx = events.findIndex(
+        (ev) =>
+          ev.id === targetId ||
+          ev.eventId === targetId ||
+          (typeof ev.sqlRowId === 'number' && `sql_${ev.sqlRowId}` === targetId)
+      );
+
+      if (idx !== -1) {
+        const [item] = events.splice(idx, 1);
+        if (item.sqlRowId) matchedSqlId = item.sqlRowId;
+        deletedIds.push(item.id);
+        if (item.eventId) deletedIds.push(item.eventId);
+        if (item.sqlRowId) deletedIds.push(`sql_${item.sqlRowId}`);
+        removedIds.push(item.id);
+      } else if (matchedSqlId !== undefined) {
+        deletedIds.push(`sql_${matchedSqlId}`);
+        removedIds.push(targetId);
+      }
+
+      if (matchedSqlId !== undefined) {
+        sqlRowIdsSet.add(matchedSqlId);
+      }
+    }
+
+    if (removedIds.length > 0) {
+      deletedIds = [...new Set(deletedIds)].slice(-MAX_DELETED_TOMBSTONES);
+      saveToDisk();
+    }
+
+    return {
+      deletedCount: removedIds.length,
+      deletedIds: removedIds,
+      sqlRowIds: Array.from(sqlRowIdsSet),
+    };
+  };
+
   const listAll = () => events.map(toPublicTelemetryEvent);
 
   return {
@@ -632,6 +706,7 @@ export function createTelemetryStore(options?: { persistFilePath?: string }) {
     mergeWithSqlEvents,
     updateEvent,
     deleteEvent,
+    deleteEvents,
     listAll,
   };
 }
@@ -661,6 +736,8 @@ export interface StoredWorkspaceReport {
   operatorPhone?: string;
   updatedByName?: string;
   updatedByPhone?: string;
+  programName?: string;
+  columnTitles?: Record<string, string>;
 }
 
 export interface StoredWorkspaceCustomColumn {
@@ -694,6 +771,8 @@ export interface StoredUserWorkspace {
   operatorName: string;
   operatorPhone: string;
   version: string;
+  programName?: string;
+  columnTitles?: Record<string, string>;
   lastSyncedAt: string;
   reports: StoredWorkspaceReport[];
   customColumns: StoredWorkspaceCustomColumn[];
@@ -706,6 +785,8 @@ export interface PublicUserWorkspaceSummary {
   operatorName: string;
   operatorPhone: string;
   version: string;
+  programName?: string;
+  columnTitles?: Record<string, string>;
   lastSyncedAt: string;
   reportsCount: number;
   customColumnsCount: number;
@@ -762,6 +843,19 @@ function sanitizeWorkspaceReport(raw: unknown): StoredWorkspaceReport | null {
   const opPhone = sanitizePhoneField(r.operatorPhone, 30);
   const updName = sanitizeTextField(r.updatedByName, 100);
   const updPhone = sanitizePhoneField(r.updatedByPhone, 30);
+  const progName = sanitizeTextField(r.programName, 80);
+
+  let colTitles: Record<string, string> | undefined;
+  if (r.columnTitles && typeof r.columnTitles === 'object' && !Array.isArray(r.columnTitles)) {
+    const titlesMap: Record<string, string> = {};
+    for (const [k, v] of Object.entries(r.columnTitles as Record<string, unknown>)) {
+      if (typeof v === 'string') {
+        const cleanT = sanitizeTextField(v, 60);
+        if (cleanT) titlesMap[k] = cleanT;
+      }
+    }
+    if (Object.keys(titlesMap).length > 0) colTitles = titlesMap;
+  }
 
   return {
     id,
@@ -790,6 +884,8 @@ function sanitizeWorkspaceReport(raw: unknown): StoredWorkspaceReport | null {
     ...(opPhone ? { operatorPhone: opPhone } : {}),
     ...(updName ? { updatedByName: updName } : {}),
     ...(updPhone ? { updatedByPhone: updPhone } : {}),
+    ...(progName ? { programName: progName } : {}),
+    ...(colTitles ? { columnTitles: colTitles } : {}),
   };
 }
 
@@ -914,6 +1010,8 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     operatorName?: unknown;
     operatorPhone?: unknown;
     version?: unknown;
+    programName?: unknown;
+    columnTitles?: unknown;
     reports?: unknown;
     customColumns?: unknown;
     activityLogs?: unknown;
@@ -922,7 +1020,20 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     const cleanName = sanitizeTextField(params.operatorName, 100) || 'مستخدم_عام';
     const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
     const cleanVersion = sanitizeTextField(params.version, 24) || '1.0.0';
+    const cleanProgramName = sanitizeTextField(params.programName, 80) || 'نظام متابعة البلاغات';
     const userKey = cleanDeviceId;
+
+    let cleanColumnTitles: Record<string, string> | undefined;
+    if (params.columnTitles && typeof params.columnTitles === 'object' && !Array.isArray(params.columnTitles)) {
+      const titlesMap: Record<string, string> = {};
+      for (const [k, v] of Object.entries(params.columnTitles as Record<string, unknown>)) {
+        if (typeof v === 'string') {
+          const cleanT = sanitizeTextField(v, 60);
+          if (cleanT) titlesMap[k] = cleanT;
+        }
+      }
+      if (Object.keys(titlesMap).length > 0) cleanColumnTitles = titlesMap;
+    }
 
     const reports = Array.isArray(params.reports)
       ? params.reports
@@ -941,6 +1052,8 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
       operatorName: cleanName,
       operatorPhone: cleanPhone,
       version: cleanVersion,
+      programName: cleanProgramName,
+      ...(cleanColumnTitles ? { columnTitles: cleanColumnTitles } : {}),
       lastSyncedAt,
       reports,
       customColumns,
@@ -966,6 +1079,8 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
       operatorName: record.operatorName,
       operatorPhone: record.operatorPhone,
       version: record.version,
+      programName: record.programName,
+      ...(record.columnTitles ? { columnTitles: record.columnTitles } : {}),
       lastSyncedAt: record.lastSyncedAt,
       reportsCount: record.reports.length,
       customColumnsCount: record.customColumns.length,
@@ -981,6 +1096,8 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
         operatorName: w.operatorName,
         operatorPhone: w.operatorPhone,
         version: w.version,
+        programName: w.programName,
+        ...(w.columnTitles ? { columnTitles: w.columnTitles } : {}),
         lastSyncedAt: w.lastSyncedAt,
         reportsCount: w.reports.length,
         customColumnsCount: w.customColumns.length,

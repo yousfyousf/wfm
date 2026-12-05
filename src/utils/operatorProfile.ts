@@ -39,6 +39,42 @@ export const DEFAULT_OPERATOR_PROFILE: OperatorProfile = {
 
 export const STORAGE_OPERATOR_PROFILE_KEY = 'balaghat_operator_profile_v1';
 
+const memoryStorageMap = new Map<string, string>();
+
+function getStorageItem(key: string): string | null {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const val = localStorage.getItem(key);
+      if (val !== null) return val;
+    }
+  } catch {
+    // ignore
+  }
+  return memoryStorageMap.get(key) || null;
+}
+
+function setStorageItem(key: string, val: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, val);
+    }
+  } catch {
+    // ignore
+  }
+  memoryStorageMap.set(key, val);
+}
+
+function removeStorageItem(key: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore
+  }
+  memoryStorageMap.delete(key);
+}
+
 export function normalizePhoneNumber(raw: string): string {
   if (!raw) return '';
   // Convert Arabic-Indic numerals (٠-٩) to standard (0-9)
@@ -75,9 +111,8 @@ export function validateOperatorProfile(profile: {
 }
 
 export function loadOperatorProfile(): OperatorProfile {
-  if (typeof window === 'undefined') return { ...DEFAULT_OPERATOR_PROFILE };
   try {
-    const raw = localStorage.getItem(STORAGE_OPERATOR_PROFILE_KEY);
+    const raw = getStorageItem(STORAGE_OPERATOR_PROFILE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       return {
@@ -92,9 +127,8 @@ export function loadOperatorProfile(): OperatorProfile {
 }
 
 export function saveOperatorProfile(profile: OperatorProfile): void {
-  if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(STORAGE_OPERATOR_PROFILE_KEY, JSON.stringify(profile));
+    setStorageItem(STORAGE_OPERATOR_PROFILE_KEY, JSON.stringify(profile));
   } catch {
     // ignore
   }
@@ -174,10 +208,13 @@ export async function checkAppUpdates(
       const localData = (await localVersionRes.json()) as LocalVersionJson;
       localVersionMeta = localData;
       const serverVersion = extractSemverFromText(localData.version);
+      const skippedVer = getStorageItem(SKIPPED_VERSION_STORAGE_KEY);
+      const isSkipped = Boolean(skippedVer && serverVersion && compareSemver(skippedVer, serverVersion) === 0);
       if (
         serverVersion &&
         !options?.forceGithub &&
-        compareSemver(currentVersion, serverVersion) > 0
+        compareSemver(currentVersion, serverVersion) > 0 &&
+        !isSkipped
       ) {
         return {
           currentVersion,
@@ -233,7 +270,9 @@ export async function checkAppUpdates(
           const latestVersion = extractSemverFromText(gh.latestVersion) || gh.latestVersion || currentVersion;
           const cmp = compareSemver(currentVersion, latestVersion);
           const newerSemver = cmp > 0;
-          const hasUpdate = newerSemver;
+          const skippedVer = getStorageItem(SKIPPED_VERSION_STORAGE_KEY);
+          const isSkipped = Boolean(skippedVer && latestVersion && compareSemver(skippedVer, latestVersion) === 0);
+          const hasUpdate = newerSemver && !isSkipped;
 
           return {
             currentVersion,
@@ -412,10 +451,14 @@ export async function checkAppUpdates(
         ? `الإصدار المتاح على GitHub حالياً هو v${latestVersion} بتاريخ ${relDate}. نسختك الحالية أحدث ولا يوجد تحديث أرفع.`
         : `الإصدار وتاريخ النشر (${relDate}) متطابقان مع مستودع GitHub ولا يوجد إصدار أحدث.`;
 
+      const skippedVer = getStorageItem(SKIPPED_VERSION_STORAGE_KEY);
+      const isSkipped = Boolean(skippedVer && latestVersion && compareSemver(skippedVer, latestVersion) === 0);
+      const hasUpdate = newerSemver && !isSkipped;
+
       return {
         currentVersion,
         latestVersion,
-        hasUpdate: newerSemver,
+        hasUpdate,
         releaseTitle,
         releaseNotes,
         exeDownloadUrl: exeUrl,
@@ -484,6 +527,19 @@ export interface PerformInAppUpdateOptions {
   confirmBeforeProceed?: (formattedTargetVersion: string) => boolean | Promise<boolean>;
 }
 
+export const SKIPPED_VERSION_STORAGE_KEY = 'balaghat_skipped_version_v1';
+
+export function skipAppUpdateVersion(version: string): void {
+  try {
+    const clean = extractSemver(version) || version;
+    if (clean) {
+      setStorageItem(SKIPPED_VERSION_STORAGE_KEY, clean);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export async function performInAppUpdate(
   updateInfo: AppUpdateCheckResult | null,
   onProgress?: (progress: InAppUpdateProgress) => void,
@@ -506,6 +562,12 @@ export async function performInAppUpdate(
       (window.location?.protocol === 'file:' ||
         window.location?.protocol === 'capacitor:' ||
         window.location?.protocol === 'ionic:');
+
+    const isCapacitorNative =
+      typeof window !== 'undefined' &&
+      (window.location?.protocol === 'capacitor:' ||
+        window.location?.protocol === 'ionic:' ||
+        Boolean((window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()));
 
     report(10, 'جاري التحقق من رقم الإصدار داخل المستودع (version.json)...');
 
@@ -561,6 +623,25 @@ export async function performInAppUpdate(
           message: `تم إلغاء تثبيت التحديث (${formattedTarget}) بناءً على رغبة المستخدم.`,
         };
       }
+    }
+
+    if (isCapacitorNative) {
+      const apkUrl = updateInfo?.apkDownloadUrl || 'https://github.com/yousfyousf/wfm/releases/latest';
+      report(100, `على نظام الأندرويد، جاري فتح رابط تنزيل ملف APK الجديد (v${targetVer}) لتثبيته...`);
+      try {
+        if (typeof window !== 'undefined' && typeof window.open === 'function') {
+          window.open(apkUrl, '_blank');
+        }
+      } catch {
+        // ignore
+      }
+      return {
+        ok: true,
+        mode: 'web_reload',
+        updatedVersion: targetVer,
+        downloadedFilesCount: 1,
+        message: `على تطبيق الأندرويد، تم توجيهك لفتح رابط تنزيل التحديث (v${targetVer}) لتثبيت ملف APK الجديد بسلاسة دون تكرار الحلقات.`,
+      };
     }
 
     const win =

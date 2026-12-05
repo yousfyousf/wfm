@@ -1,6 +1,38 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+:root {
+  --app-accent: #1E3A5F;
+  --app-accent-strong: #162D4A;
+  --app-accent-soft: rgba(30, 58, 95, 0.12);
+  --app-accent-border: rgba(30, 58, 95, 0.28);
+  --app-accent-rgb: 30, 58, 95;
+  --app-bg-base: #eef4fb;
+  --app-mesh-1: rgba(14, 165, 233, 0.20);
+  --app-mesh-2: rgba(16, 185, 129, 0.16);
+  --app-mesh-3: rgba(99, 102, 241, 0.14);
+  --glass-bg: rgba(255, 255, 255, 0.76);
+  --glass-subtle-bg: rgba(248, 250, 252, 0.66);
+  --glass-border: rgba(148, 163, 184, 0.34);
+  --glass-blur: 18px;
+}
+
+html.dark {
+  --app-accent: #0ea5e9;
+  --app-accent-strong: #0284c7;
+  --app-accent-soft: rgba(14, 165, 233, 0.18);
+  --app-accent-border: rgba(14, 165, 233, 0.40);
+  --app-accent-rgb: 14, 165, 233;
+  --app-bg-base: #050b16;
+  --app-mesh-1: rgba(14, 165, 233, 0.28);
+  --app-mesh-2: rgba(20, 184, 166, 0.22);
+  --app-mesh-3: rgba(99, 102, 241, 0.18);
+  --glass-bg: rgba(15, 23, 42, 0.56);
+  --glass-subtle-bg: rgba(30, 41, 59, 0.44);
+  --glass-border: rgba(255, 255, 255, 0.14);
+  --glass-blur: 18px;
+}
+
 @layer base {
   html {
     font-family: "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif;
@@ -10,6 +42,7 @@
 
   body {
     overflow-x: clip;
+    background-color: var(--app-bg-base);
   }
 
   .font-mono-num {
@@ -17,19 +50,18 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* أشرطة تمرير حديثة ومتوافقة مع ألوان القالب (عمودي وأفقي) */
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgba(30, 58, 95, 0.42) rgba(148, 163, 184, 0.14);
+    scrollbar-color: rgba(var(--app-accent-rgb), 0.45) rgba(148, 163, 184, 0.14);
   }
 
   html.dark * {
-    scrollbar-color: rgba(56, 189, 248, 0.45) rgba(15, 23, 42, 0.45);
+    scrollbar-color: rgba(var(--app-accent-rgb), 0.50) rgba(15, 23, 42, 0.45);
   }
 
   ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+    width: 9px;
+    height: 9px;
   }
 
   ::-webkit-scrollbar-track {
@@ -42,39 +74,9 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: linear-gradient(135deg, rgba(30, 58, 95, 0.52), rgba(14, 116, 144, 0.58));
+    background: linear-gradient(135deg, var(--app-accent), rgba(var(--app-accent-rgb), 0.7));
     border-radius: 9999px;
     border: 2px solid transparent;
-    background-clip: content-box;
-  }
-
-  ::-webkit-scrollbar-thumb:hover {
-    background: linear-gradient(135deg, #1E3A5F, #0284C7);
-    border-width: 1.5px;
-    background-clip: content-box;
-  }
-
-  ::-webkit-scrollbar-thumb:active {
-    background: linear-gradient(135deg, #162D4A, #059669);
-    border-width: 1px;
-    background-clip: content-box;
-  }
-
-  html.dark ::-webkit-scrollbar-thumb {
-    background: linear-gradient(135deg, rgba(56, 189, 248, 0.48), rgba(16, 185, 129, 0.48));
-    border: 2px solid transparent;
-    background-clip: content-box;
-  }
-
-  html.dark ::-webkit-scrollbar-thumb:hover {
-    background: linear-gradient(135deg, #38BDF8, #10B981);
-    border-width: 1.5px;
-    background-clip: content-box;
-  }
-
-  html.dark ::-webkit-scrollbar-thumb:active {
-    background: linear-gradient(135deg, #0EA5E9, #059669);
-    border-width: 1px;
     background-clip: content-box;
   }
 
@@ -83,14 +85,63 @@
   }
 }
 
+.app-ambient-canvas {
+  background-color: var(--app-bg-base);
+  background-image:
+    radial-gradient(900px 520px at 90% -6%, var(--app-mesh-1), transparent 62%),
+    radial-gradient(760px 480px at 8% 12%, var(--app-mesh-2), transparent 60%),
+    radial-gradient(780px 540px at 52% 96%, var(--app-mesh-3), transparent 64%);
+  background-attachment: fixed;
+}
+
+.glass-surface {
+  background: var(--glass-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(175%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(175%);
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    0 12px 34px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+html.dark .glass-surface {
+  box-shadow:
+    0 16px 40px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.glass-subtle {
+  background: var(--glass-subtle-bg);
+  backdrop-filter: blur(calc(var(--glass-blur) * 0.75)) saturate(160%);
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 0.75)) saturate(160%);
+  border: 1px solid var(--glass-border);
+}
+
+.accent-btn {
+  background-color: var(--app-accent);
+  transition: filter 150ms ease, transform 150ms ease;
+}
+
+.accent-btn:hover:not(:disabled) {
+  background-color: var(--app-accent-strong);
+}
+
+.accent-pill {
+  background-color: var(--app-accent-soft);
+  border-color: var(--app-accent-border);
+  color: var(--app-accent);
+}
+
 @page {
   size: A4 landscape;
   margin: 10mm;
 }
 
 @media print {
-  body {
+  body,
+  .app-ambient-canvas {
     background: #ffffff !important;
+    background-image: none !important;
     color: #0f172a !important;
   }
 
@@ -103,30 +154,28 @@
   }
 }
 
-.glass-surface {
-  background: rgba(255, 255, 255, 0.78);
-  backdrop-filter: blur(20px) saturate(145%);
-  -webkit-backdrop-filter: blur(20px) saturate(145%);
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  box-shadow: 0 10px 32px rgba(15, 23, 42, 0.06);
+@keyframes assistantTargetPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(249, 115, 22, 0.75), 0 0 20px rgba(249, 115, 22, 0.5);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 0 10px rgba(249, 115, 22, 0), 0 0 32px rgba(249, 115, 22, 0.85);
+    transform: scale(1.02);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(249, 115, 22, 0), 0 0 20px rgba(249, 115, 22, 0.5);
+    transform: scale(1);
+  }
 }
 
-html.dark .glass-surface {
-  background: rgba(15, 23, 42, 0.68);
-  border-color: rgba(255, 255, 255, 0.11);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.42);
-}
-
-.glass-subtle {
-  background: rgba(248, 250, 252, 0.72);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(148, 163, 184, 0.28);
-}
-
-html.dark .glass-subtle {
-  background: rgba(30, 41, 59, 0.56);
-  border-color: rgba(255, 255, 255, 0.09);
+.assistant-target-highlight {
+  animation: assistantTargetPulse 1.2s infinite ease-in-out !important;
+  outline: 3px solid #f97316 !important;
+  outline-offset: 4px !important;
+  z-index: 45 !important;
+  position: relative !important;
+  transition: all 0.3s ease !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

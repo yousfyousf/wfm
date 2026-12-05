@@ -232,6 +232,8 @@ export interface ReportRecord {
   updatedByName?: string;
   updatedByPhone?: string;
   customValues?: Record<string, string>;
+  programName?: string;
+  columnTitles?: Record<string, string>;
 }
 
 export interface ReportDraft {
@@ -251,6 +253,8 @@ export interface ReportDraft {
   afterImageDataUrl: string;
   afterImageName: string;
   customValues?: Record<string, string>;
+  programName?: string;
+  columnTitles?: Record<string, string>;
 }
 
 export interface OneDriveSettings {
