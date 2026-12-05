@@ -1,3 +1,5 @@
+import { CURRENT_APP_VERSION, buildCount } from "../utils/versionTracker";
+import { useState } from "react";
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Shield,
@@ -30,6 +32,7 @@ import {
   Layers,
   Replace,
 } from 'lucide-react';
+import { banUser, unbanUser, toggleWhitelist } from "../utils/accessControl";
 import { CURRENT_APP_VERSION, loadOperatorProfile } from '../utils/operatorProfile';
 import { loadActivityLogs } from '../utils/activityLog';
 import {
@@ -1373,7 +1376,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           )}
 
           <div className="mt-6 pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-            <span className="font-mono">v{CURRENT_APP_VERSION}</span>
+            <span className="font-mono">v{CURRENT_APP_VERSION} ({buildCount})</span>
             <span>نظام متابعة البلاغات · جلسة محمية</span>
           </div>
         </div>
@@ -1621,6 +1624,15 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <Users className="w-4 h-4 text-emerald-500 shrink-0" />
+            <button
+              type="button"
+              onClick={() => user.isBanned ? unbanUser(user.userKey) : banUser(user.userKey)}
+              className="ml-2 rounded-full bg-red-500/30 text-white px-2 py-1 text-xs font-medium hover:bg-red-600 dark:hover:bg-red-700 transition-colors"
+              disabled={isBusyUser}
+            >
+              {user.isBanned ? "إلغاء الحظر" : "حظر المستخدم"}
+            </button>
+
                   <span>سحب وعرض بيانات كل مستخدم على حدة</span>
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">

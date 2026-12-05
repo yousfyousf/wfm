@@ -15,6 +15,7 @@ export interface VersionManifest {
   apkDownloadUrl?: string;
   publishedDate?: string;
   gitCommit?: string;
+  buildCount?: number;
 }
 
 export interface VersionVerificationResult {
@@ -56,7 +57,7 @@ export function formatVersion(version?: string): string {
  */
 export function extractSemver(text?: string): string {
   if (!text || typeof text !== 'string') return '';
-  const match = text.match(/(\d+\.\d+(?:\.\d+)?(?:\.\d+)?)/);
+  const match = text.match(/(\\d+\\.\\d+(?:\\.\\d+)?(?:\\.\\d+)?)/);
   return match ? match[1] : '';
 }
 
@@ -125,17 +126,17 @@ export async function fetchRemoteVersionJson(options?: {
 
   // 1) First attempt: Local server proxy endpoint (/api/github-updates)
   const isStaticOrigin =
-    typeof window !== 'undefined' &&
-    (window.location?.protocol === 'file:' ||
+    typeof window !== 'undefined' && (
+      window.location?.protocol === 'file:' ||
       window.location?.protocol === 'capacitor:' ||
-      window.location?.protocol === 'ionic:');
+      window.location?.protocol === 'ionic:'
+    );
 
   if (!isStaticOrigin && typeof fetch !== 'undefined') {
     try {
       const qParams = new URLSearchParams();
       if (options?.currentVersion) qParams.set('currentVersion', options.currentVersion.trim());
       const querySuffix = qParams.toString() ? `?${qParams.toString()}` : '';
-
       const res = await fetch(`/api/github-updates${querySuffix}`, {
         cache: 'no-store',
       });
@@ -182,7 +183,7 @@ export async function fetchRemoteVersionJson(options?: {
         if (ghRes.ok) {
           const body = (await ghRes.json()) as { content?: string };
           if (body?.content) {
-            const cleanBase64 = body.content.replace(/\s/g, '');
+            const cleanBase64 = body.content.replace(/\\s/g, '');
             let rawStr = '';
             if (typeof Buffer !== 'undefined') {
               rawStr = Buffer.from(cleanBase64, 'base64').toString('utf-8');
@@ -276,3 +277,8 @@ export function notifyUserOfUpdateVersion(payload: {
 
   return notificationData;
 }
+
+/**
+ * Tracks the current build count.
+ */
+export const buildCount = 1;
