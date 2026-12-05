@@ -64,7 +64,9 @@ function isPackagedStaticOrigin(): boolean {
 async function buildComposioAuthHeaders(
   includeJsonContentType: boolean = false
 ): Promise<Record<string, string>> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+  };
   if (includeJsonContentType) {
     headers['Content-Type'] = 'application/json';
   }
@@ -97,7 +99,11 @@ export async function fetchComposioStatus(userId?: string): Promise<ComposioClie
 
   const q = userId ? `?userId=${encodeURIComponent(userId)}` : '';
   const headers = await buildComposioAuthHeaders(false);
-  const res = await fetch(`/api/composio/status${q}`, { cache: 'no-store', headers });
+  const res = await fetch(`/api/composio/status${q}`, {
+    cache: 'no-store',
+    credentials: 'include',
+    headers,
+  });
   const data = (await res.json()) as ComposioClientStatus;
   if (!res.ok && !data?.error) {
     throw new Error('تعذر جلب حالة التكامل مع Composio.');
@@ -122,6 +128,7 @@ export async function requestComposioConnectLink(params: {
   const headers = await buildComposioAuthHeaders(true);
   const res = await fetch('/api/composio/connect', {
     method: 'POST',
+    credentials: 'include',
     headers,
     body: JSON.stringify(params),
   });
@@ -135,7 +142,7 @@ export async function disconnectComposioAccount(
   const headers = await buildComposioAuthHeaders(false);
   const res = await fetch(
     `/api/composio/connected-accounts/${encodeURIComponent(connectedAccountId)}`,
-    { method: 'DELETE', headers }
+    { method: 'DELETE', credentials: 'include', headers }
   );
   return (await res.json()) as { ok: boolean; error?: string };
 }
@@ -149,6 +156,7 @@ export async function executeComposioTool(params: {
   const headers = await buildComposioAuthHeaders(true);
   const res = await fetch('/api/composio/execute', {
     method: 'POST',
+    credentials: 'include',
     headers,
     body: JSON.stringify({
       toolSlug: params.toolSlug,
@@ -171,6 +179,7 @@ export async function syncReportsViaComposio(params: {
   const headers = await buildComposioAuthHeaders(true);
   const res = await fetch('/api/composio/sync-reports', {
     method: 'POST',
+    credentials: 'include',
     headers,
     body: JSON.stringify(params),
   });
@@ -335,7 +344,12 @@ export async function fetchComposioTools(params?: {
   if (params?.search) q.set('search', params.search);
   if (params?.limit) q.set('limit', String(params.limit));
   const suffix = q.toString() ? `?${q.toString()}` : '';
-  const res = await fetch(`/api/composio/tools${suffix}`, { cache: 'no-store' });
+  const headers = await buildComposioAuthHeaders(false);
+  const res = await fetch(`/api/composio/tools${suffix}`, {
+    cache: 'no-store',
+    credentials: 'include',
+    headers,
+  });
   return (await res.json()) as {
     ok: boolean;
     configured: boolean;
@@ -375,6 +389,7 @@ export async function runComposioNaturalLanguageQuery(params: {
   const headers = await buildComposioAuthHeaders(true);
   const res = await fetch('/api/composio/nl-query', {
     method: 'POST',
+    credentials: 'include',
     headers,
     body: JSON.stringify({
       query: params.query,

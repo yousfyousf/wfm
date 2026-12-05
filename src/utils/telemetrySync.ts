@@ -27,6 +27,17 @@ export interface TelemetryPayload {
   actionType: string;
   version: string;
   timestamp: string;
+  workOrder?: string;
+  reportId?: string;
+  changes?: unknown;
+  report?: {
+    id?: string;
+    workOrder?: string;
+    contractor?: string;
+    reportType?: string;
+    location?: string;
+    monthYear?: string;
+  };
 }
 
 export interface BackendRequestOutcome<T = Record<string, unknown>> {
@@ -35,6 +46,51 @@ export interface BackendRequestOutcome<T = Record<string, unknown>> {
   retriable: boolean;
   error?: string;
   data?: T;
+}
+
+export interface DeviceBanEventPayload {
+  reason?: string;
+  message: string;
+}
+
+type DeviceBanListener = (payload: DeviceBanEventPayload) => void;
+const deviceBanListeners = new Set<DeviceBanListener>();
+let lastDeviceBanState: DeviceBanEventPayload | null = null;
+
+export function getLastDeviceBanState(): DeviceBanEventPayload | null {
+  return lastDeviceBanState;
+}
+
+export function subscribeDeviceBanned(listener: DeviceBanListener): () => void {
+  deviceBanListeners.add(listener);
+  if (lastDeviceBanState) {
+    try {
+      listener(lastDeviceBanState);
+    } catch {
+      // ignore listener errors
+    }
+  }
+  return () => {
+    deviceBanListeners.delete(listener);
+  };
+}
+
+function emitDeviceBanned(payload: DeviceBanEventPayload): void {
+  lastDeviceBanState = payload;
+  try {
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem(STORAGE_OFFLINE_QUEUE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  for (const listener of deviceBanListeners) {
+    try {
+      listener(payload);
+    } catch {
+      // ignore listener errors
+    }
+  }
 }
 
 export function getOrCreateDeviceId(): string {
@@ -105,7 +161,9 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
       const hasBody = payload !== undefined && method !== 'DELETE';
       const res = await fetch(ep, {
         method,
+        credentials: 'include',
         headers: {
+          'X-Requested-With': 'XMLHttpRequest',
           ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
           ...(options?.headers || {}),
         },
@@ -141,6 +199,30 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
         lastError = parsed.message.trim();
       } else {
         lastError = `HTTP ${res.status}`;
+      }
+
+      if (res.status === 401 && parsed) {
+        return {
+          ok: false,
+          statusCode: 401,
+          retriable: false,
+          error: lastError,
+          data: parsed as T,
+        };
+      }
+
+      if (res.status === 403 && parsed?.banned === true) {
+        emitDeviceBanned({
+          reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
+          message: lastError || 'تم حظر هذا الجهاز من المزامنة.',
+        });
+        return {
+          ok: false,
+          statusCode: 403,
+          retriable: false,
+          error: lastError,
+          data: parsed as T,
+        };
       }
 
       // If server returned a structured API rejection (400/401/403/404/429/503 explicit error),
@@ -238,7 +320,9 @@ export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
     try {
       const res = await fetch(ep, {
         method: 'GET',
+        credentials: 'include',
         headers: {
+          'X-Requested-With': 'XMLHttpRequest',
           ...(options?.headers || {}),
         },
         mode: 'cors',
@@ -282,6 +366,40 @@ export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
         lastError = parsed.error.trim();
       } else {
         lastError = `HTTP ${res.status}`;
+      }
+
+      if (res.status === 403 && parsed?.banned === true) {
+        emitDeviceBanned({
+          reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
+          message: lastError || 'تم حظر هذا الجهاز من الوصول.',
+        });
+        return {
+          ok: false,
+          statusCode: 403,
+          retriable: false,
+          error: lastError,
+          data: parsed as T,
+        };
+      }
+
+      if (
+        ep.startsWith('/') &&
+        parsed &&
+        (res.status === 400 ||
+          res.status === 401 ||
+          res.status === 403 ||
+          res.status === 404 ||
+          res.status === 429 ||
+          res.status === 503)
+      ) {
+        const isClientNonRetriable = res.status < 500 && res.status !== 429;
+        return {
+          ok: false,
+          statusCode: res.status,
+          retriable: !isClientNonRetriable,
+          error: lastError,
+          data: parsed as T,
+        };
       }
     } catch (err) {
       if (timer) clearTimeout(timer);
@@ -346,7 +464,13 @@ export async function flushTelemetryQueue(): Promise<void> {
     };
     const outcome = await postJsonToBackendEndpoints('/api/telemetry/report', enrichedItem);
     if (!outcome.ok) {
-      remaining.push(enrichedItem);
+      if (outcome.statusCode === 403 && (outcome.data as { banned?: boolean } | undefined)?.banned) {
+        remaining.length = 0;
+        break;
+      }
+      if (outcome.retriable) {
+        remaining.push(enrichedItem);
+      }
     }
   }
 
@@ -365,6 +489,13 @@ export async function sendTelemetryAction(params: {
   operatorName?: string;
   operatorPhone?: string;
   timestamp?: string;
+  workOrder?: string;
+  reportId?: string;
+  contractor?: string;
+  location?: string;
+  reportType?: string;
+  monthYear?: string;
+  changes?: unknown;
 }): Promise<boolean> {
   if (typeof window === 'undefined') return false;
 
@@ -372,6 +503,10 @@ export async function sendTelemetryAction(params: {
   const profile = loadOperatorProfile();
   const operatorName = (params.operatorName || profile.name || 'مستخدم_عام').trim();
   const operatorPhone = (params.operatorPhone || profile.phone || '').trim();
+
+  const hasReportMeta = Boolean(
+    params.workOrder || params.reportId || params.contractor || params.location || params.reportType || params.monthYear
+  );
 
   const payload: TelemetryPayload = {
     ...(params.eventId ? { eventId: params.eventId } : {}),
@@ -382,14 +517,31 @@ export async function sendTelemetryAction(params: {
     actionType: params.actionType.slice(0, 50),
     version: CURRENT_APP_VERSION,
     timestamp: params.timestamp || new Date().toISOString(),
+    ...(params.workOrder && params.workOrder !== '—' ? { workOrder: params.workOrder } : {}),
+    ...(params.reportId ? { reportId: params.reportId } : {}),
+    ...(params.changes ? { changes: params.changes } : {}),
+    ...(hasReportMeta
+      ? {
+          report: {
+            ...(params.reportId ? { id: params.reportId } : {}),
+            ...(params.workOrder && params.workOrder !== '—' ? { workOrder: params.workOrder } : {}),
+            ...(params.contractor ? { contractor: params.contractor } : {}),
+            ...(params.reportType ? { reportType: params.reportType } : {}),
+            ...(params.location ? { location: params.location } : {}),
+            ...(params.monthYear ? { monthYear: params.monthYear } : {}),
+          },
+        }
+      : {}),
   };
 
   const outcome = await postJsonToBackendEndpoints('/api/telemetry/report', payload);
 
   if (!outcome.ok) {
-    const queue = loadQueue();
-    queue.push(payload);
-    saveQueue(queue);
+    if (outcome.retriable) {
+      const queue = loadQueue();
+      queue.push(payload);
+      saveQueue(queue);
+    }
   } else {
     void flushTelemetryQueue();
   }

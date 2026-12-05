@@ -33,6 +33,13 @@ if (fs.existsSync(manifestPath)) {
     );
   }
 
+  if (!manifest.includes('android:windowSoftInputMode')) {
+    manifest = manifest.replace(
+      '<activity',
+      '<activity\n            android:windowSoftInputMode="adjustResize"'
+    );
+  }
+
   const requiredPermissions = [
     '<uses-permission android:name="android.permission.INTERNET" />',
     '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
@@ -73,3 +80,16 @@ if (fs.existsSync(stringsPath)) {
   fs.writeFileSync(stringsPath, stringsXml, 'utf-8');
   console.log('Updated strings.xml with Arabic app name.');
 }
+
+const buildGradlePath = path.join(androidDir, 'app', 'build.gradle');
+if (fs.existsSync(buildGradlePath)) {
+  let gradle = fs.readFileSync(buildGradlePath, 'utf-8');
+  const nextGradle = gradle
+    .replace(/versionCode\s+\d+/, 'versionCode 20000')
+    .replace(/versionName\s+"[^"]+"/, 'versionName "2.0.0"');
+  if (nextGradle !== gradle) {
+    fs.writeFileSync(buildGradlePath, nextGradle, 'utf-8');
+    console.log('Updated Android build.gradle to versionCode 20000 / versionName 2.0.0.');
+  }
+}
+

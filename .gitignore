@@ -22,4 +22,4 @@ backups/
 *.exe
 *.apk
 mobile-android/.gradle/
-
+.data/

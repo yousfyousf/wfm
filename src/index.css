@@ -5,6 +5,11 @@
   html {
     font-family: "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif;
     scroll-behavior: auto;
+    overflow-x: clip;
+  }
+
+  body {
+    overflow-x: clip;
   }
 
   .font-mono-num {
@@ -97,3 +102,41 @@
     display: block !important;
   }
 }
+
+.glass-surface {
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(20px) saturate(145%);
+  -webkit-backdrop-filter: blur(20px) saturate(145%);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  box-shadow: 0 10px 32px rgba(15, 23, 42, 0.06);
+}
+
+html.dark .glass-surface {
+  background: rgba(15, 23, 42, 0.68);
+  border-color: rgba(255, 255, 255, 0.11);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.42);
+}
+
+.glass-subtle {
+  background: rgba(248, 250, 252, 0.72);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+}
+
+html.dark .glass-subtle {
+  background: rgba(30, 41, 59, 0.56);
+  border-color: rgba(255, 255, 255, 0.09);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+

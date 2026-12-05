@@ -655,6 +655,39 @@ export interface ReportFilterOptions {
   reportType?: string;
   delayStatus?: DelayStatusFilter;
   maxDelayThreshold?: number;
+  dateFrom?: string;
+  dateTo?: string;
+}
+
+function parseFlexibleDateBoundaryMs(raw?: string, endOfDay: boolean = false): number | null {
+  const clean = (raw || '').trim();
+  if (!clean) return null;
+
+  let dt: Date | null = null;
+  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(clean);
+  if (isoMatch) {
+    const year = Number(isoMatch[1]);
+    const month = Number(isoMatch[2]) - 1;
+    const day = Number(isoMatch[3]);
+    const candidate = new Date(year, month, day);
+    if (
+      candidate.getFullYear() === year &&
+      candidate.getMonth() === month &&
+      candidate.getDate() === day
+    ) {
+      dt = candidate;
+    }
+  } else {
+    dt = parseDateDDMMYYYY(clean);
+  }
+
+  if (!dt) return null;
+  if (endOfDay) {
+    dt.setHours(23, 59, 59, 999);
+  } else {
+    dt.setHours(0, 0, 0, 0);
+  }
+  return dt.getTime();
 }
 
 export function matchesReportAttributes(
@@ -679,6 +712,25 @@ export function matchesReportAttributes(
     const isExceeded = (Number(rec.assignmentDelayMinutes) || 0) > threshold;
     if (delayStatus === 'exceeded' && !isExceeded) return false;
     if (delayStatus === 'on_time' && isExceeded) return false;
+  }
+  const fromMs = parseFlexibleDateBoundaryMs(options.dateFrom, false);
+  const toMs = parseFlexibleDateBoundaryMs(options.dateTo, true);
+  if (fromMs !== null || toMs !== null) {
+    const recDate = parseDateDDMMYYYY(rec.operationDate) || (rec.createdAt ? new Date(rec.createdAt) : null);
+    if (!recDate || Number.isNaN(recDate.getTime())) {
+      return false;
+    }
+    const recDayMs = new Date(
+      recDate.getFullYear(),
+      recDate.getMonth(),
+      recDate.getDate(),
+      12,
+      0,
+      0,
+      0
+    ).getTime();
+    if (fromMs !== null && recDayMs < fromMs) return false;
+    if (toMs !== null && recDayMs > toMs) return false;
   }
   return true;
 }

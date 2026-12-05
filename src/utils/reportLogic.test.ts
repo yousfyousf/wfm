@@ -805,5 +805,66 @@ test('filterColumnsForCompactView collapses non-essential columns cleanly and gu
   assert.equal(forceEmpty.visibleColumns.length, 4);
 });
 
+test('filterReports and matchesReportAttributes support custom dateFrom and dateTo boundaries', () => {
+  const sample = [
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'd1',
+      operationDate: '01-12-2026',
+      createdAt: '2026-12-01T08:00:00.000Z',
+      monthYear: '12-2026',
+    },
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'd2',
+      operationDate: '15-12-2026',
+      createdAt: '2026-12-15T12:00:00.000Z',
+      monthYear: '12-2026',
+    },
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'd3',
+      operationDate: '',
+      createdAt: '2026-12-28T15:30:00.000Z',
+      monthYear: '12-2026',
+    },
+  ];
+
+  // Inclusive both bounds using YYYY-MM-DD
+  const midOnly = filterReports(sample, 'ALL', '', {
+    dateFrom: '2026-12-10',
+    dateTo: '2026-12-20',
+  });
+  assert.deepEqual(
+    midOnly.map((r) => r.id),
+    ['d2']
+  );
+
+  // Inclusive boundary match + createdAt fallback when operationDate is empty
+  const fromMid = filterReports(sample, 'ALL', '', {
+    dateFrom: '15-12-2026',
+  });
+  assert.deepEqual(
+    fromMid.map((r) => r.id),
+    ['d2', 'd3']
+  );
+
+  // Open end to 2026-12-15 includes d1 and d2, excludes d3
+  const upToMid = filterReports(sample, 'ALL', '', {
+    dateTo: '2026-12-15',
+  });
+  assert.deepEqual(
+    upToMid.map((r) => r.id),
+    ['d1', 'd2']
+  );
+
+  // Empty strings act as cleared filters
+  const allUnfiltered = filterReports(sample, 'ALL', '', {
+    dateFrom: '',
+    dateTo: '',
+  });
+  assert.equal(allUnfiltered.length, 3);
+});
+
 
 

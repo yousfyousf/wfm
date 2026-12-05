@@ -4,7 +4,7 @@
  * Utility for tracking application version and verifying against remote version.json on GitHub.
  */
 
-export const CURRENT_APP_VERSION = '1.3.4';
+export const CURRENT_APP_VERSION = '2.0.0';
 export const LOCKED_UPDATE_REPO = 'yousfyousf/wfm';
 
 export interface VersionManifest {
@@ -38,14 +38,14 @@ export interface VersionNotificationPayload {
 }
 
 /**
- * Returns the active codebase version string (e.g. '1.2.6').
+ * Returns the active codebase version string (e.g. '2.0.0').
  */
 export function getCurrentVersion(): string {
   return extractSemver(CURRENT_APP_VERSION) || CURRENT_APP_VERSION;
 }
 
 /**
- * Normalizes and formats a version string with a 'v' prefix (e.g. '1.2.7' -> 'v1.2.7').
+ * Normalizes and formats a version string with a 'v' prefix (e.g. '2.0.0' -> 'v2.0.0').
  */
 export function formatVersion(version?: string): string {
   const clean = extractSemver(version);
@@ -281,4 +281,4 @@ export function notifyUserOfUpdateVersion(payload: {
 /**
  * Tracks the current build count.
  */
-export const buildCount = 1;
+export const buildCount = 2;

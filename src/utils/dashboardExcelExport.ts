@@ -49,10 +49,12 @@ const ACTION_CATEGORY_LABELS: Record<string, string> = {
   LOGIN: 'تسجيل دخول',
   EXPORT: 'استيراد / تصدير',
   SETTINGS: 'تحديث إعدادات',
+  SECURITY: 'حظر / فك حظر',
 };
 
 export function resolveDashboardActionLabel(actionType: string): string {
   const raw = (actionType || '').toLowerCase();
+  if (raw.includes('ban') || raw.includes('unban')) return ACTION_CATEGORY_LABELS.SECURITY;
   if (raw.includes('delete') || raw.includes('remove')) return ACTION_CATEGORY_LABELS.DELETE;
   if (raw.includes('create') || raw === 'add' || raw.includes('report_add')) {
     return ACTION_CATEGORY_LABELS.CREATE;

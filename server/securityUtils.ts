@@ -57,6 +57,45 @@ export function extractBearerToken(authHeader: unknown): string {
   return authHeader.slice(7).trim();
 }
 
+export function parseCookieValue(cookieHeader: unknown, name: string): string {
+  if (typeof cookieHeader !== 'string' || !cookieHeader || !name) return '';
+  const pairs = cookieHeader.split(';');
+  for (const part of pairs) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key === name) {
+      const rawVal = part.slice(eqIdx + 1).trim();
+      try {
+        return decodeURIComponent(rawVal);
+      } catch {
+        return rawVal;
+      }
+    }
+  }
+  return '';
+}
+
+export function hasValidCsrfGuard(params: {
+  method: string;
+  authSource: 'bearer' | 'cookie' | 'none';
+  xRequestedWith?: unknown;
+  origin?: unknown;
+  isAllowedOrigin?: (origin: string) => boolean;
+}): boolean {
+  const m = String(params.method || 'GET').toUpperCase();
+  if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return true;
+  if (params.authSource !== 'cookie') return true;
+  const xrw = typeof params.xRequestedWith === 'string' ? params.xRequestedWith.trim().toLowerCase() : '';
+  if (xrw === 'xmlhttprequest') {
+    if (typeof params.origin === 'string' && params.origin && params.isAllowedOrigin) {
+      return params.isAllowedOrigin(params.origin);
+    }
+    return true;
+  }
+  return false;
+}
+
 export interface RateLimitBucket {
   count: number;
   resetAt: number;
@@ -99,7 +138,11 @@ interface StoredOwnerSessionHash {
   hash: string;
   email: string;
   createdAt: string;
+  expiresAt: string;
+  lastSeenAt?: string;
 }
+
+const DEFAULT_OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 function hashSessionToken(token: string): string {
   return crypto.createHash('sha256').update(token, 'utf8').digest('hex');
@@ -108,10 +151,24 @@ function hashSessionToken(token: string): string {
 export function createOwnerSessionStore(options?: {
   persistFilePath?: string;
   maxSessions?: number;
+  ttlMs?: number;
 }) {
   const persistFilePath = options?.persistFilePath;
   const maxSessions = options?.maxSessions ?? 50;
+  const ttlMs =
+    typeof options?.ttlMs === 'number' && options.ttlMs > 0
+      ? options.ttlMs
+      : DEFAULT_OWNER_SESSION_TTL_MS;
   let sessions: StoredOwnerSessionHash[] = [];
+
+  const pruneExpired = (nowMs: number = Date.now()): boolean => {
+    const prevLen = sessions.length;
+    sessions = sessions.filter((entry) => {
+      const expMs = Date.parse(entry.expiresAt);
+      return Number.isFinite(expMs) && expMs > nowMs;
+    });
+    return sessions.length !== prevLen;
+  };
 
   const loadFromDisk = () => {
     if (!persistFilePath) return;
@@ -121,17 +178,41 @@ export function createOwnerSessionStore(options?: {
       if (!raw) return;
       const parsed = JSON.parse(raw) as unknown;
       if (Array.isArray(parsed)) {
+        const nowMs = Date.now();
         sessions = parsed
           .filter(
-            (item): item is StoredOwnerSessionHash =>
+            (item): item is Record<string, unknown> =>
               Boolean(
                 item &&
                   typeof item === 'object' &&
-                  typeof (item as StoredOwnerSessionHash).hash === 'string' &&
-                  /^[0-9a-f]{64}$/i.test((item as StoredOwnerSessionHash).hash) &&
-                  typeof (item as StoredOwnerSessionHash).email === 'string'
+                  typeof (item as Record<string, unknown>).hash === 'string' &&
+                  /^[0-9a-f]{64}$/i.test(String((item as Record<string, unknown>).hash)) &&
+                  typeof (item as Record<string, unknown>).email === 'string'
               )
           )
+          .map((item) => {
+            const createdIso =
+              typeof item.createdAt === 'string' && !Number.isNaN(Date.parse(item.createdAt))
+                ? new Date(item.createdAt).toISOString()
+                : new Date(nowMs).toISOString();
+            const parsedExp =
+              typeof item.expiresAt === 'string' ? Date.parse(item.expiresAt) : NaN;
+            const expiresIso = Number.isFinite(parsedExp)
+              ? new Date(parsedExp).toISOString()
+              : new Date(Date.parse(createdIso) + ttlMs).toISOString();
+            const lastSeenIso =
+              typeof item.lastSeenAt === 'string' && !Number.isNaN(Date.parse(item.lastSeenAt))
+                ? new Date(item.lastSeenAt).toISOString()
+                : createdIso;
+            return {
+              hash: String(item.hash),
+              email: String(item.email).trim().toLowerCase(),
+              createdAt: createdIso,
+              expiresAt: expiresIso,
+              lastSeenAt: lastSeenIso,
+            };
+          })
+          .filter((entry) => Date.parse(entry.expiresAt) > nowMs)
           .slice(-maxSessions);
       }
     } catch {
@@ -156,12 +237,18 @@ export function createOwnerSessionStore(options?: {
   loadFromDisk();
 
   const createSession = (email: string): string => {
+    const nowMs = Date.now();
+    pruneExpired(nowMs);
     const token = `sess_${crypto.randomBytes(32).toString('hex')}`;
     const hash = hashSessionToken(token);
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + ttlMs).toISOString();
     sessions.push({
       hash,
       email: email.trim().toLowerCase(),
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
+      expiresAt,
+      lastSeenAt: nowIso,
     });
     if (sessions.length > maxSessions) {
       sessions = sessions.slice(-maxSessions);
@@ -170,8 +257,15 @@ export function createOwnerSessionStore(options?: {
     return token;
   };
 
-  const getSession = (token: string): { email: string; createdAt: string } | null => {
+  const getSession = (
+    token: string,
+    opts?: { touch?: boolean }
+  ): { email: string; createdAt: string; expiresAt: string } | null => {
     if (!token || token.length < 16) return null;
+    const nowMs = Date.now();
+    if (pruneExpired(nowMs)) {
+      saveToDisk();
+    }
     const candidateBuf = Buffer.from(hashSessionToken(token), 'utf8');
     for (const entry of sessions) {
       const storedBuf = Buffer.from(entry.hash, 'utf8');
@@ -179,7 +273,20 @@ export function createOwnerSessionStore(options?: {
         storedBuf.length === candidateBuf.length &&
         crypto.timingSafeEqual(storedBuf, candidateBuf)
       ) {
-        return { email: entry.email, createdAt: entry.createdAt };
+        const expMs = Date.parse(entry.expiresAt);
+        if (!Number.isFinite(expMs) || expMs <= nowMs) {
+          pruneExpired(nowMs);
+          saveToDisk();
+          return null;
+        }
+        if (opts?.touch) {
+          entry.lastSeenAt = new Date(nowMs).toISOString();
+          if (expMs - nowMs < ttlMs / 2) {
+            entry.expiresAt = new Date(nowMs + ttlMs).toISOString();
+          }
+          saveToDisk();
+        }
+        return { email: entry.email, createdAt: entry.createdAt, expiresAt: entry.expiresAt };
       }
     }
     return null;
@@ -203,11 +310,31 @@ export function createOwnerSessionStore(options?: {
     return false;
   };
 
+  const rotateSession = (
+    oldToken: string
+  ): { token: string; email: string; createdAt: string; expiresAt: string } | null => {
+    const current = getSession(oldToken);
+    if (!current) return null;
+    revokeSession(oldToken);
+    const nextToken = createSession(current.email);
+    const nextInfo = getSession(nextToken);
+    if (!nextInfo) return null;
+    return {
+      token: nextToken,
+      email: nextInfo.email,
+      createdAt: nextInfo.createdAt,
+      expiresAt: nextInfo.expiresAt,
+    };
+  };
+
   return {
     createSession,
     getSession,
     revokeSession,
-    size: () => sessions.length,
+    rotateSession,
+    size: () => {
+      pruneExpired();
+      return sessions.length;
+    },
   };
 }
-

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CURRENT_APP_VERSION,
+  buildCount,
   compareVersions,
   extractSemver,
   formatVersion,
@@ -12,10 +13,12 @@ import {
   fetchRemoteVersionJson,
 } from './versionTracker';
 
-test('getCurrentVersion returns current tracked app version', () => {
+test('getCurrentVersion returns current tracked Version 2 (2.0.0)', () => {
   const ver = getCurrentVersion();
   assert.match(ver, /^\d+\.\d+\.\d+$/);
   assert.equal(ver, CURRENT_APP_VERSION);
+  assert.equal(CURRENT_APP_VERSION, '2.0.0');
+  assert.equal(buildCount, 2);
 });
 
 test('formatVersion adds v prefix and handles already formatted or arbitrary text', () => {

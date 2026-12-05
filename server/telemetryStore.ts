@@ -81,7 +81,7 @@ const MAX_DELETED_TOMBSTONES = 500;
 export function sanitizeChangesList(raw: unknown): TelemetryFieldChange[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const cleaned: TelemetryFieldChange[] = [];
-  for (const item of raw.slice(0, 30)) {
+  for (const item of raw.slice(0, 50)) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const rec = item as Record<string, unknown>;
     const field = sanitizeTextField(rec.field, 64);
@@ -429,6 +429,30 @@ export function createTelemetryStore(options?: { persistFilePath?: string }) {
 
     if (!target) return null;
 
+    const prevSnapshot: Record<string, string> = {
+      operatorName: target.operatorName || '',
+      operatorPhone: target.operatorPhone || '',
+      actionSummary: target.actionSummary || '',
+      actionType: target.actionType || '',
+      workOrder: target.workOrder || '',
+      ownerNotes: target.ownerNotes || '',
+      contractor: target.report?.contractor || '',
+      reportType: target.report?.reportType || '',
+      location: target.report?.location || '',
+      reportWorkOrder: target.report?.workOrder || '',
+      operationDate: target.report?.operationDate || '',
+      operationStartTime: target.report?.operationStartTime || '',
+      whatsappReceivedTime: target.report?.whatsappReceivedTime || '',
+      assignmentDate: target.report?.assignmentDate || '',
+      assignmentTime: target.report?.assignmentTime || '',
+      assignmentDelayMinutes:
+        typeof target.report?.assignmentDelayMinutes === 'number'
+          ? String(target.report.assignmentDelayMinutes)
+          : '',
+      reportIssue: target.report?.reportIssue || '',
+      assignmentIssue: target.report?.assignmentIssue || '',
+    };
+
     if (patch.operatorName !== undefined) {
       const nextName = sanitizeTextField(patch.operatorName, 100);
       if (nextName) target.operatorName = nextName;
@@ -492,6 +516,68 @@ export function createTelemetryStore(options?: { persistFilePath?: string }) {
         mergedReport.workOrder = target.workOrder;
       }
       target.report = Object.keys(mergedReport).length > 0 ? mergedReport : undefined;
+    }
+
+    const nextSnapshot: Record<string, string> = {
+      operatorName: target.operatorName || '',
+      operatorPhone: target.operatorPhone || '',
+      actionSummary: target.actionSummary || '',
+      actionType: target.actionType || '',
+      workOrder: target.workOrder || '',
+      ownerNotes: target.ownerNotes || '',
+      contractor: target.report?.contractor || '',
+      reportType: target.report?.reportType || '',
+      location: target.report?.location || '',
+      reportWorkOrder: target.report?.workOrder || '',
+      operationDate: target.report?.operationDate || '',
+      operationStartTime: target.report?.operationStartTime || '',
+      whatsappReceivedTime: target.report?.whatsappReceivedTime || '',
+      assignmentDate: target.report?.assignmentDate || '',
+      assignmentTime: target.report?.assignmentTime || '',
+      assignmentDelayMinutes:
+        typeof target.report?.assignmentDelayMinutes === 'number'
+          ? String(target.report.assignmentDelayMinutes)
+          : '',
+      reportIssue: target.report?.reportIssue || '',
+      assignmentIssue: target.report?.assignmentIssue || '',
+    };
+
+    const diffFields: Array<[keyof typeof prevSnapshot, string, string]> = [
+      ['operatorName', 'operatorName', 'اسم المشغل'],
+      ['operatorPhone', 'operatorPhone', 'رقم الجوال'],
+      ['actionType', 'actionType', 'نوع الإجراء'],
+      ['actionSummary', 'actionSummary', 'ملخص الحركة'],
+      ['workOrder', 'workOrder', 'رقم أمر العمل'],
+      ['ownerNotes', 'ownerNotes', 'ملاحظات المالك'],
+      ['contractor', 'report.contractor', 'المقاول'],
+      ['reportType', 'report.reportType', 'نوع البلاغ'],
+      ['location', 'report.location', 'الموقع'],
+      ['operationDate', 'report.operationDate', 'تاريخ العملية'],
+      ['operationStartTime', 'report.operationStartTime', 'وقت بدء العملية'],
+      ['whatsappReceivedTime', 'report.whatsappReceivedTime', 'وقت الاستلام بالواتساب'],
+      ['assignmentDate', 'report.assignmentDate', 'تاريخ الإسناد'],
+      ['assignmentTime', 'report.assignmentTime', 'وقت الإسناد'],
+      ['assignmentDelayMinutes', 'report.assignmentDelayMinutes', 'مدة التأخير'],
+      ['reportIssue', 'report.reportIssue', 'مشكلة البلاغ'],
+      ['assignmentIssue', 'report.assignmentIssue', 'مشكلة الإسناد'],
+    ];
+
+    const autoDiffs: TelemetryFieldChange[] = [];
+    for (const [snapKey, fieldName, label] of diffFields) {
+      const oldVal = prevSnapshot[snapKey];
+      const newVal = nextSnapshot[snapKey];
+      if (oldVal !== newVal) {
+        autoDiffs.push({
+          field: fieldName,
+          label,
+          oldValue: oldVal || '—',
+          newValue: newVal || '—',
+        });
+      }
+    }
+
+    if (autoDiffs.length > 0) {
+      target.changes = [...(target.changes || []), ...autoDiffs].slice(-50);
     }
 
     target.editedAt = new Date().toISOString();
@@ -922,6 +1008,186 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     listSummaries,
     getWorkspace,
     deleteWorkspace,
+  };
+}
+
+export interface StoredBanEntry {
+  userKey: string;
+  deviceId?: string;
+  operatorName?: string;
+  operatorPhone?: string;
+  uid?: string;
+  reason: string;
+  bannedBy: string;
+  bannedAt: string;
+}
+
+const MAX_BANNED_USERS = 500;
+
+function normalizePhoneDigits(raw?: unknown): string {
+  const clean = sanitizePhoneField(raw, 30).replace(/\D/g, '');
+  return clean.length >= 6 ? clean : '';
+}
+
+export function createBannedUsersStore(options?: { persistFilePath?: string }) {
+  const persistFilePath = options?.persistFilePath;
+  const bans = new Map<string, StoredBanEntry>();
+
+  const loadFromDisk = () => {
+    if (!persistFilePath) return;
+    try {
+      if (!fs.existsSync(persistFilePath)) return;
+      const raw = fs.readFileSync(persistFilePath, 'utf-8');
+      if (!raw) return;
+      const parsed = JSON.parse(raw, (key, value) =>
+        DISALLOWED_OBJECT_KEYS.has(key) ? undefined : value
+      ) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed.slice(0, MAX_BANNED_USERS)) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+          const b = item as Record<string, unknown>;
+          const userKey = sanitizeTextField(b.userKey, 80);
+          if (!userKey) continue;
+          bans.set(userKey, {
+            userKey,
+            ...(b.deviceId ? { deviceId: sanitizeTextField(b.deviceId, 64) } : {}),
+            ...(b.operatorName ? { operatorName: sanitizeTextField(b.operatorName, 100) } : {}),
+            ...(b.operatorPhone ? { operatorPhone: sanitizePhoneField(b.operatorPhone, 30) } : {}),
+            ...(b.uid ? { uid: sanitizeTextField(b.uid, 128) } : {}),
+            reason: sanitizeTextField(b.reason, 300) || 'تم الحظر بواسطة مالك النظام',
+            bannedBy: sanitizeTextField(b.bannedBy, 120) || 'owner',
+            bannedAt:
+              typeof b.bannedAt === 'string' && !Number.isNaN(Date.parse(b.bannedAt))
+                ? new Date(b.bannedAt).toISOString()
+                : new Date().toISOString(),
+          });
+        }
+      }
+    } catch {
+      // ignore disk read failures
+    }
+  };
+
+  const saveToDisk = () => {
+    if (!persistFilePath) return;
+    try {
+      fs.mkdirSync(path.dirname(persistFilePath), { recursive: true });
+      const list = Array.from(bans.values()).slice(0, MAX_BANNED_USERS);
+      fs.writeFileSync(persistFilePath, JSON.stringify(list, null, 2), 'utf-8');
+    } catch {
+      // ignore disk persistence failures
+    }
+  };
+
+  loadFromDisk();
+
+  const banUser = (params: {
+    userKey: string;
+    deviceId?: string;
+    operatorName?: string;
+    operatorPhone?: string;
+    uid?: string;
+    reason?: string;
+    bannedBy?: string;
+  }): StoredBanEntry => {
+    const cleanKey = sanitizeTextField(params.userKey, 80) || sanitizeTextField(params.deviceId, 64) || 'unknown';
+    const cleanDeviceId = sanitizeTextField(params.deviceId || cleanKey, 64);
+    const cleanName = sanitizeTextField(params.operatorName, 100);
+    const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
+    const cleanUid = sanitizeTextField(params.uid, 128);
+    const entry: StoredBanEntry = {
+      userKey: cleanKey,
+      ...(cleanDeviceId ? { deviceId: cleanDeviceId } : {}),
+      ...(cleanName ? { operatorName: cleanName } : {}),
+      ...(cleanPhone ? { operatorPhone: cleanPhone } : {}),
+      ...(cleanUid ? { uid: cleanUid } : {}),
+      reason: sanitizeTextField(params.reason, 300) || 'تم الحظر بواسطة مالك النظام',
+      bannedBy: sanitizeTextField(params.bannedBy, 120) || 'owner',
+      bannedAt: new Date().toISOString(),
+    };
+    bans.set(cleanKey, entry);
+    if (bans.size > MAX_BANNED_USERS) {
+      const oldestKey = bans.keys().next().value;
+      if (oldestKey && oldestKey !== cleanKey) bans.delete(oldestKey);
+    }
+    saveToDisk();
+    return entry;
+  };
+
+  const unbanUser = (rawUserKey: string): StoredBanEntry | null => {
+    const key = sanitizeTextField(rawUserKey, 80);
+    if (!key) return null;
+    const direct = bans.get(key);
+    if (direct) {
+      bans.delete(key);
+      saveToDisk();
+      return direct;
+    }
+    const lowerKey = key.toLowerCase();
+    for (const [k, entry] of bans.entries()) {
+      if (
+        k.toLowerCase() === lowerKey ||
+        entry.deviceId?.toLowerCase() === lowerKey ||
+        entry.uid?.toLowerCase() === lowerKey
+      ) {
+        bans.delete(k);
+        saveToDisk();
+        return entry;
+      }
+    }
+    return null;
+  };
+
+  const getBan = (rawUserKey: string): StoredBanEntry | null => {
+    const key = sanitizeTextField(rawUserKey, 80);
+    if (!key) return null;
+    return bans.get(key) || null;
+  };
+
+  const isBanned = (params: {
+    userKey?: unknown;
+    deviceId?: unknown;
+    operatorPhone?: unknown;
+    uid?: unknown;
+  }): StoredBanEntry | null => {
+    const key = sanitizeTextField(params.userKey, 80).toLowerCase();
+    const device = sanitizeTextField(params.deviceId, 64).toLowerCase();
+    const uid = sanitizeTextField(params.uid, 128).toLowerCase();
+    const phoneDigits = normalizePhoneDigits(params.operatorPhone);
+
+    for (const entry of bans.values()) {
+      const entryKey = entry.userKey.toLowerCase();
+      const entryDevice = (entry.deviceId || '').toLowerCase();
+      const entryUid = (entry.uid || '').toLowerCase();
+      const entryPhone = normalizePhoneDigits(entry.operatorPhone);
+
+      if (key && (entryKey === key || entryDevice === key || entryUid === key)) {
+        return entry;
+      }
+      if (device && device !== 'unknown_device' && (entryDevice === device || entryKey === device)) {
+        return entry;
+      }
+      if (uid && (entryUid === uid || entryKey === uid || entryKey === `fb_${uid}`)) {
+        return entry;
+      }
+      if (phoneDigits && entryPhone && entryPhone === phoneDigits) {
+        return entry;
+      }
+    }
+    return null;
+  };
+
+  const listBans = (): StoredBanEntry[] =>
+    Array.from(bans.values()).sort(
+      (a, b) => new Date(b.bannedAt).getTime() - new Date(a.bannedAt).getTime()
+    );
+
+  return {
+    banUser,
+    unbanUser,
+    getBan,
+    isBanned,
+    listBans,
   };
 }
 

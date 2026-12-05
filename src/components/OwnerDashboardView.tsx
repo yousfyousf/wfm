@@ -1,5 +1,6 @@
 import { buildCount } from '../utils/versionTracker';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   Shield,
   Mail,
@@ -30,6 +31,11 @@ import {
   ArrowDownToLine,
   Layers,
   Replace,
+  Calendar,
+  Ban,
+  Clock,
+  ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
 import { CURRENT_APP_VERSION, loadOperatorProfile } from '../utils/operatorProfile';
 import { loadActivityLogs } from '../utils/activityLog';
@@ -46,6 +52,7 @@ import {
   postJsonToBackendEndpoints,
   sanitizeTelHref,
 } from '../utils/telemetrySync';
+import { banDashboardUser, unbanDashboardUser } from '../utils/accessControl';
 import {
   exportDashboardEventsToExcelBlob,
   exportSingleDashboardEventToExcelBlob,
@@ -103,6 +110,10 @@ export interface UserWorkspaceSummaryItem {
   reportsCount: number;
   customColumnsCount: number;
   activityLogsCount: number;
+  isBanned?: boolean;
+  bannedAt?: string;
+  bannedReason?: string;
+  bannedBy?: string;
 }
 
 export interface StoredUserWorkspaceClient extends UserWorkspaceSummaryItem {
@@ -135,30 +146,50 @@ const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
 const LEGACY_STORAGE_SESSION_KEY = 'balaghat_owner_session_token_v1';
 const VERIFIED_SESSION_STORAGE_KEY = 'balaghat_owner_dashboard_session_v2';
 
-function loadVerifiedDashboardSession(): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const token = localStorage.getItem(VERIFIED_SESSION_STORAGE_KEY);
-    return token && token.startsWith('sess_') ? token : null;
-  } catch {
-    return null;
-  }
-}
-
-function saveVerifiedDashboardSession(token: string | null): void {
+function purgeLegacyClientSessionStorage(): void {
   if (typeof window === 'undefined') return;
-  try {
-    if (token) {
-      localStorage.setItem(VERIFIED_SESSION_STORAGE_KEY, token);
-    } else {
-      localStorage.removeItem(VERIFIED_SESSION_STORAGE_KEY);
+  for (const storage of [window.localStorage, window.sessionStorage]) {
+    try {
+      storage.removeItem(LEGACY_STORAGE_SESSION_KEY);
+      storage.removeItem(VERIFIED_SESSION_STORAGE_KEY);
+    } catch {
+      // ignore storage access issues
     }
-  } catch {
-    // ignore storage errors
   }
 }
 
-type ActionCategory = 'ALL' | 'CREATE' | 'UPDATE' | 'DELETE' | 'LOGIN' | 'EXPORT' | 'SETTINGS';
+type ActionCategory =
+  | 'ALL'
+  | 'CREATE'
+  | 'UPDATE'
+  | 'DELETE'
+  | 'LOGIN'
+  | 'EXPORT'
+  | 'SETTINGS'
+  | 'SECURITY';
+
+function formatLocalDatetimeInput(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+    date.getHours()
+  )}:${pad(date.getMinutes())}`;
+}
+
+function parseDateTimeFilterMs(value: string, bound: 'from' | 'to'): number | null {
+  const clean = value.trim();
+  if (!clean) return null;
+  if (clean.includes('T')) {
+    const ms = new Date(clean).getTime();
+    if (!Number.isFinite(ms)) return null;
+    if (bound === 'to' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(clean)) {
+      return ms + 59_999;
+    }
+    return ms;
+  }
+  const suffix = bound === 'from' ? 'T00:00:00' : 'T23:59:59.999';
+  const ms = new Date(`${clean}${suffix}`).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
 
 /** يحدد ما إذا كان المستخدم متصلاً بناءً على آخر مزامنة (خلال آخر 10 دقائق) */
 function isUserOnline(lastSyncedAt: string): boolean {
@@ -169,6 +200,7 @@ function isUserOnline(lastSyncedAt: string): boolean {
 
 function resolveActionCategory(actionType: string): Exclude<ActionCategory, 'ALL'> {
   const raw = (actionType || '').toLowerCase();
+  if (raw.includes('ban') || raw.includes('unban')) return 'SECURITY';
   if (raw.includes('delete') || raw.includes('remove')) return 'DELETE';
   if (raw.includes('create') || raw === 'add' || raw.includes('report_add')) return 'CREATE';
   if (
@@ -226,6 +258,12 @@ function getActionCategoryMeta(actionType: string): {
         badgeClass:
           'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30',
       };
+    case 'SECURITY':
+      return {
+        label: 'حظر / فك حظر',
+        badgeClass:
+          'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
+      };
   }
 }
 
@@ -268,8 +306,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   onPullUserWorkspace,
   onPushCurrentDeviceSnapshot,
 }) => {
-  // Authentication Guard: requires OTP verification first; once verified, stays unlocked until explicit logout.
-  const [sessionToken, setSessionToken] = useState<string | null>(() => loadVerifiedDashboardSession());
+  // Authentication Guard: server-verified HttpOnly cookie + optional in-memory Bearer token for packaged apps.
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [isCheckingSession, setIsCheckingSession] = useState<boolean>(true);
 
   // Login form state
   const [step, setStep] = useState<'email' | 'otp'>('email');
@@ -288,6 +328,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [uniqueDevices, setUniqueDevices] = useState(0);
   const [userWorkspaces, setUserWorkspaces] = useState<UserWorkspaceSummaryItem[]>([]);
   const [userSearchFilter, setUserSearchFilter] = useState('');
+  const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'banned'>('all');
+  const [banModalTarget, setBanModalTarget] = useState<UserWorkspaceSummaryItem | null>(null);
+  const [banReasonInput, setBanReasonInput] = useState('');
+  const [banBusy, setBanBusy] = useState(false);
   const [dateFilterFrom, setDateFilterFrom] = useState('');
   const [dateFilterTo, setDateFilterTo] = useState('');
   const [exportingEventKey, setExportingEventKey] = useState<string | null>(null);
@@ -323,20 +367,45 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
   const fetchInFlightRef = useRef(false);
   const isModalOpenRef = useRef(false);
+  const sessionTokenRef = useRef<string | null>(sessionToken);
+  sessionTokenRef.current = sessionToken;
+  const isAuthenticatedRef = useRef<boolean>(isAuthenticated);
+  isAuthenticatedRef.current = isAuthenticated;
   const localDeviceId = useMemo(() => getOrCreateDeviceId(), []);
 
   useEffect(() => {
-    isModalOpenRef.current = Boolean(selectedEvent || selectedUserWorkspace || pullConfirmTarget);
-  }, [selectedEvent, selectedUserWorkspace, pullConfirmTarget]);
+    isModalOpenRef.current = Boolean(
+      selectedEvent || selectedUserWorkspace || pullConfirmTarget || banModalTarget
+    );
+  }, [selectedEvent, selectedUserWorkspace, pullConfirmTarget, banModalTarget]);
 
-  // Clear any legacy token from earlier pre-OTP builds on mount
+  // Purge any legacy client-side session tokens and verify server-managed HttpOnly cookie session on mount
   useEffect(() => {
-    try {
-      localStorage.removeItem(LEGACY_STORAGE_SESSION_KEY);
-      sessionStorage.removeItem(LEGACY_STORAGE_SESSION_KEY);
-    } catch {
-      // ignore storage errors
-    }
+    purgeLegacyClientSessionStorage();
+    let cancelled = false;
+    (async () => {
+      try {
+        const outcome = await getJsonFromBackendEndpoints<{
+          ok?: boolean;
+          authenticated?: boolean;
+          email?: string;
+          expiresAt?: number;
+        }>('/api/dashboard/session', { timeoutMs: 8_000 });
+        if (!cancelled && outcome.ok && outcome.data?.authenticated) {
+          isAuthenticatedRef.current = true;
+          setIsAuthenticated(true);
+        }
+      } catch {
+        // stay on login guard if no active server cookie session
+      } finally {
+        if (!cancelled) {
+          setIsCheckingSession(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Resend cooldown timer
@@ -413,15 +482,18 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         { timeoutMs: 15_000 }
       );
 
-      const token = outcome.data?.sessionToken || outcome.data?.token;
-      if (!outcome.ok || !token) {
+      const token = outcome.data?.sessionToken || outcome.data?.token || null;
+      if (!outcome.ok) {
         throw new Error(outcome.error || 'كود التحقق غير صحيح أو انتهت صلاحيته.');
       }
 
+      purgeLegacyClientSessionStorage();
       setOtpCode('');
       setInfoMsg(null);
-      saveVerifiedDashboardSession(token);
+      sessionTokenRef.current = token;
+      isAuthenticatedRef.current = true;
       setSessionToken(token);
+      setIsAuthenticated(true);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'فشل التحقق من الكود.');
     } finally {
@@ -429,12 +501,37 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     }
   };
 
+  const buildAuthHeaders = (tokenOverride?: string | null): Record<string, string> | undefined => {
+    const activeToken = tokenOverride !== undefined ? tokenOverride : sessionTokenRef.current;
+    return activeToken ? { Authorization: `Bearer ${activeToken}` } : undefined;
+  };
+
+  const resetAuthToLoginGuard = (message: string) => {
+    purgeLegacyClientSessionStorage();
+    sessionTokenRef.current = null;
+    isAuthenticatedRef.current = false;
+    setSessionToken(null);
+    setIsAuthenticated(false);
+    setEvents([]);
+    setUserWorkspaces([]);
+    setSelectedUserWorkspace(null);
+    setPullConfirmTarget(null);
+    setBanModalTarget(null);
+    setTotalActions(0);
+    setUniqueDevices(0);
+    setSelectedEvent(null);
+    setStep('email');
+    setErrorMsg(message);
+  };
+
   // Flush pending syncQueue events then fetch live Dashboard data
   const fetchDashboardData = async (
-    token = sessionToken,
-    options?: { silent?: boolean }
+    token = sessionTokenRef.current,
+    options?: { silent?: boolean; forceAuth?: boolean }
   ) => {
-    if (!token || fetchInFlightRef.current) return;
+    if ((!isAuthenticatedRef.current && !options?.forceAuth && !token) || fetchInFlightRef.current) {
+      return;
+    }
     fetchInFlightRef.current = true;
     if (!options?.silent) {
       setIsLoadingData(true);
@@ -455,6 +552,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         }
       }
 
+      const authHeaders = buildAuthHeaders(token);
       const [outcome, usersOutcome] = await Promise.all([
         getJsonFromBackendEndpoints<{
           ok?: boolean;
@@ -463,9 +561,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           uniqueDevicesCount?: number;
           error?: string;
         }>('/api/dashboard/data', {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
+          headers: authHeaders,
           timeoutMs: 15_000,
         }),
         getJsonFromBackendEndpoints<{
@@ -473,25 +569,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           users?: UserWorkspaceSummaryItem[];
           error?: string;
         }>('/api/dashboard/users', {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
+          headers: authHeaders,
           timeoutMs: 15_000,
         }),
       ]);
 
       if (outcome.statusCode === 401 || usersOutcome.statusCode === 401) {
-        saveVerifiedDashboardSession(null);
-        setSessionToken(null);
-        setEvents([]);
-        setUserWorkspaces([]);
-        setSelectedUserWorkspace(null);
-        setPullConfirmTarget(null);
-        setTotalActions(0);
-        setUniqueDevices(0);
-        setSelectedEvent(null);
-        setStep('email');
-        setErrorMsg('يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
         return;
       }
 
@@ -518,6 +602,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         setUserWorkspaces(usersOutcome.data.users);
       }
     } catch (err) {
+      if (!options?.silent) {
+        setSyncStatusBanner('تعذر الوصول إلى الخادم مؤقتاً؛ جاري الاحتفاظ بالجلسة الحالية.');
+      }
       console.warn('Dashboard fetch error:', err);
     } finally {
       fetchInFlightRef.current = false;
@@ -527,15 +614,15 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
   // Initial fetch & real-time polling ONLY after OTP session is verified
   useEffect(() => {
-    if (!sessionToken) return;
-    void fetchDashboardData(sessionToken);
+    if (!isAuthenticated) return;
+    void fetchDashboardData(sessionTokenRef.current, { forceAuth: true });
     const interval = window.setInterval(() => {
       if (!isModalOpenRef.current) {
-        void fetchDashboardData(sessionToken, { silent: true });
+        void fetchDashboardData(sessionTokenRef.current, { silent: true, forceAuth: true });
       }
     }, 5000);
     return () => window.clearInterval(interval);
-  }, [sessionToken]);
+  }, [isAuthenticated]);
 
   useEffect(() => {
     if (!syncStatusBanner) return;
@@ -562,7 +649,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   }, [events]);
 
   const handlePushLocalLogs = async () => {
-    if (!sessionToken || unsyncedLocalLogs.length === 0 || isPushingLocalLogs) return;
+    if (!isAuthenticated || unsyncedLocalLogs.length === 0 || isPushingLocalLogs) return;
     setIsPushingLocalLogs(true);
     try {
       const deviceId = getOrCreateDeviceId();
@@ -610,7 +697,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
       if (pushed > 0) {
         setSyncStatusBanner(`تمت مزامنة ${pushed} حركة من سجل هذا الجهاز إلى لوحة التحكم.`);
-        await fetchDashboardData(sessionToken);
+        await fetchDashboardData(sessionToken, { forceAuth: true });
       } else {
         setSyncStatusBanner('تعذر رفع السجل المحلي حالياً، يرجى المحاولة لاحقاً.');
       }
@@ -620,13 +707,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   };
 
   const handleLogout = () => {
-    const activeToken = sessionToken;
-    saveVerifiedDashboardSession(null);
+    const activeToken = sessionTokenRef.current;
+    purgeLegacyClientSessionStorage();
+    sessionTokenRef.current = null;
+    isAuthenticatedRef.current = false;
     setSessionToken(null);
+    setIsAuthenticated(false);
     setEvents([]);
     setUserWorkspaces([]);
     setSelectedUserWorkspace(null);
     setPullConfirmTarget(null);
+    setBanModalTarget(null);
     setTotalActions(0);
     setUniqueDevices(0);
     setSelectedEvent(null);
@@ -636,34 +727,172 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     setOtpCode('');
     setInfoMsg(null);
     setErrorMsg(null);
-    if (activeToken) {
-      void postJsonToBackendEndpoints(
-        '/api/dashboard/logout',
-        {},
-        {
-          headers: { Authorization: `Bearer ${activeToken}` },
-          timeoutMs: 8_000,
-        }
-      ).catch(() => undefined);
-    }
+    void postJsonToBackendEndpoints(
+      '/api/dashboard/logout',
+      {},
+      {
+        headers: activeToken ? { Authorization: `Bearer ${activeToken}` } : undefined,
+        timeoutMs: 8_000,
+      }
+    ).catch(() => undefined);
   };
+
+  const userCounts = useMemo(() => {
+    let banned = 0;
+    let active = 0;
+    for (const u of userWorkspaces) {
+      if (u.isBanned) banned += 1;
+      else active += 1;
+    }
+    return { all: userWorkspaces.length, active, banned };
+  }, [userWorkspaces]);
 
   const filteredUsers = useMemo(() => {
     const q = userSearchFilter.trim().toLowerCase();
-    if (!q) return userWorkspaces;
-    return userWorkspaces.filter(
-      (u) =>
+    return userWorkspaces.filter((u) => {
+      if (userStatusFilter === 'active' && u.isBanned) return false;
+      if (userStatusFilter === 'banned' && !u.isBanned) return false;
+      if (!q) return true;
+      return (
         (u.operatorName || '').toLowerCase().includes(q) ||
         (u.operatorPhone || '').toLowerCase().includes(q) ||
         (u.deviceId || '').toLowerCase().includes(q) ||
         (u.userKey || '').toLowerCase().includes(q)
-    );
-  }, [userWorkspaces, userSearchFilter]);
+      );
+    });
+  }, [userWorkspaces, userSearchFilter, userStatusFilter]);
+
+  const openBanModal = (user: UserWorkspaceSummaryItem) => {
+    setBanModalTarget(user);
+    setBanReasonInput(user.bannedReason || '');
+  };
+
+  const handleConfirmBanUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!banModalTarget || banBusy || !isAuthenticatedRef.current) return;
+    setBanBusy(true);
+    try {
+      const outcome = await banDashboardUser(
+        banModalTarget.userKey,
+        {
+          reason: banReasonInput.trim() || 'مخالفة سياسة التشغيل الميداني',
+          deviceId: banModalTarget.deviceId,
+          operatorName: banModalTarget.operatorName,
+          operatorPhone: banModalTarget.operatorPhone,
+        },
+        buildAuthHeaders()
+      );
+      if (outcome.statusCode === 401) {
+        resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        return;
+      }
+      if (!outcome.ok) {
+        setSyncStatusBanner(outcome.error || 'تعذر حظر المستخدم المحدد.');
+        return;
+      }
+      const label = banModalTarget.operatorName || banModalTarget.deviceId;
+      const reasonSaved = outcome.data?.ban?.reason || banReasonInput.trim() || 'حظر من المالك';
+      setUserWorkspaces((prev) =>
+        prev.map((u) =>
+          u.userKey === banModalTarget.userKey
+            ? {
+                ...u,
+                isBanned: true,
+                bannedAt: outcome.data?.ban?.bannedAt || new Date().toISOString(),
+                bannedReason: reasonSaved,
+                bannedBy: outcome.data?.ban?.bannedBy || OWNER_EMAIL,
+              }
+            : u
+        )
+      );
+      setSelectedUserWorkspace((prev) =>
+        prev && prev.userKey === banModalTarget.userKey
+          ? {
+              ...prev,
+              isBanned: true,
+              bannedAt: outcome.data?.ban?.bannedAt || new Date().toISOString(),
+              bannedReason: reasonSaved,
+            }
+          : prev
+      );
+      setBanModalTarget(null);
+      setBanReasonInput('');
+      setSyncStatusBanner(`تم حظر حساب/جهاز (${label}) وإيقاف مزامنته بنجاح.`);
+      void fetchDashboardData(sessionTokenRef.current, { silent: true, forceAuth: true });
+    } finally {
+      setBanBusy(false);
+    }
+  };
+
+  const handleUnbanUser = async (user: UserWorkspaceSummaryItem) => {
+    if (banBusy || !isAuthenticatedRef.current) return;
+    setBanBusy(true);
+    setLoadingUserKey(user.userKey);
+    try {
+      const outcome = await unbanDashboardUser(user.userKey, buildAuthHeaders());
+      if (outcome.statusCode === 401) {
+        resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        return;
+      }
+      if (!outcome.ok) {
+        setSyncStatusBanner(outcome.error || 'تعذر فك الحظر عن المستخدم المحدد.');
+        return;
+      }
+      const label = user.operatorName || user.deviceId;
+      setUserWorkspaces((prev) =>
+        prev.map((u) =>
+          u.userKey === user.userKey
+            ? { ...u, isBanned: false, bannedAt: undefined, bannedReason: undefined, bannedBy: undefined }
+            : u
+        )
+      );
+      setSelectedUserWorkspace((prev) =>
+        prev && prev.userKey === user.userKey
+          ? { ...prev, isBanned: false, bannedAt: undefined, bannedReason: undefined, bannedBy: undefined }
+          : prev
+      );
+      setSyncStatusBanner(`تم فك الحظر عن (${label}) واستعادة صلاحية المزامنة.`);
+      void fetchDashboardData(sessionTokenRef.current, { silent: true, forceAuth: true });
+    } finally {
+      setBanBusy(false);
+      setLoadingUserKey(null);
+    }
+  };
+
+  const applyDatePreset = (preset: 'today' | '24h' | '7d' | 'month' | 'clear') => {
+    if (preset === 'clear') {
+      setDateFilterFrom('');
+      setDateFilterTo('');
+      return;
+    }
+    const now = new Date();
+    if (preset === 'today') {
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0);
+      setDateFilterFrom(formatLocalDatetimeInput(start));
+      setDateFilterTo(formatLocalDatetimeInput(now));
+      return;
+    }
+    if (preset === '24h') {
+      const start = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+      setDateFilterFrom(formatLocalDatetimeInput(start));
+      setDateFilterTo(formatLocalDatetimeInput(now));
+      return;
+    }
+    if (preset === '7d') {
+      const start = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+      setDateFilterFrom(formatLocalDatetimeInput(start));
+      setDateFilterTo(formatLocalDatetimeInput(now));
+      return;
+    }
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0);
+    setDateFilterFrom(formatLocalDatetimeInput(monthStart));
+    setDateFilterTo(formatLocalDatetimeInput(now));
+  };
 
   const fetchSingleUserWorkspace = async (
     userKey: string
   ): Promise<StoredUserWorkspaceClient | null> => {
-    if (!sessionToken) return null;
+    if (!isAuthenticated) return null;
     if (selectedUserWorkspace && selectedUserWorkspace.userKey === userKey) {
       return selectedUserWorkspace;
     }
@@ -674,15 +903,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         workspace?: StoredUserWorkspaceClient;
         error?: string;
       }>(`/api/dashboard/users/${encodeURIComponent(userKey)}`, {
-        headers: { Authorization: `Bearer ${sessionToken}` },
+        headers: buildAuthHeaders(),
         timeoutMs: 15_000,
       });
 
       if (outcome.statusCode === 401) {
-        saveVerifiedDashboardSession(null);
+        purgeLegacyClientSessionStorage();
         setSessionToken(null);
+        setIsAuthenticated(false);
         setStep('email');
-        setErrorMsg('يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        setErrorMsg('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
         return null;
       }
 
@@ -866,21 +1096,22 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   };
 
   const handleDeleteUserWorkspace = async (userKey: string) => {
-    if (!sessionToken) return;
+    if (!isAuthenticated) return;
     setLoadingUserKey(userKey);
     try {
       const outcome = await deleteJsonFromBackendEndpoints<{ ok?: boolean; error?: string }>(
         `/api/dashboard/users/${encodeURIComponent(userKey)}`,
         {
-          headers: { Authorization: `Bearer ${sessionToken}` },
+          headers: buildAuthHeaders(),
           timeoutMs: 15_000,
         }
       );
       if (outcome.statusCode === 401) {
-        saveVerifiedDashboardSession(null);
+        purgeLegacyClientSessionStorage();
         setSessionToken(null);
+        setIsAuthenticated(false);
         setStep('email');
-        setErrorMsg('يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        setErrorMsg('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
         return;
       }
       if (!outcome.ok) {
@@ -905,7 +1136,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       const ok = await onPushCurrentDeviceSnapshot();
       if (ok) {
         setSyncStatusBanner('تم رفع أحدث بيانات وبلاغات هذا الجهاز إلى سجل المستخدمين.');
-        await fetchDashboardData(sessionToken, { silent: true });
+        await fetchDashboardData(sessionToken, { silent: true, forceAuth: true });
       } else {
         setSyncStatusBanner('تعذر رفع بيانات الجهاز حالياً، تأكد من الاتصال.');
       }
@@ -923,6 +1154,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       LOGIN: 0,
       EXPORT: 0,
       SETTINGS: 0,
+      SECURITY: 0,
     };
     for (const ev of events) {
       counts[resolveActionCategory(ev.actionType)] += 1;
@@ -932,9 +1164,18 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
   const filteredEvents = useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
+    const fromMs = parseDateTimeFilterMs(dateFilterFrom, 'from');
+    const toMs = parseDateTimeFilterMs(dateFilterTo, 'to');
+
     return events.filter((ev) => {
       if (typeFilter !== 'ALL' && resolveActionCategory(ev.actionType) !== typeFilter) {
         return false;
+      }
+      if (fromMs !== null || toMs !== null) {
+        const evMs = new Date(ev.timestamp).getTime();
+        if (!Number.isFinite(evMs)) return false;
+        if (fromMs !== null && evMs < fromMs) return false;
+        if (toMs !== null && evMs > toMs) return false;
       }
       if (!q) return true;
       return (
@@ -949,7 +1190,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         (ev.ownerNotes || '').toLowerCase().includes(q)
       );
     });
-  }, [events, searchFilter, typeFilter]);
+  }, [events, searchFilter, typeFilter, dateFilterFrom, dateFilterTo]);
 
   const openEventDetailsModal = (
     ev: TelemetryEventItem,
@@ -972,7 +1213,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
   const handleSaveEventEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!sessionToken || !selectedEvent || !editDraft) return;
+    if (!isAuthenticated || !selectedEvent || !editDraft) return;
     const targetId = resolveEventKeyId(selectedEvent);
     if (!targetId) {
       setModalFeedback({ type: 'error', text: 'لا يوجد معرّف صالح لهذا السجل.' });
@@ -1018,16 +1259,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         event?: TelemetryEventItem;
         error?: string;
       }>(`/api/dashboard/events/${encodeURIComponent(targetId)}`, payload, {
-        headers: { Authorization: `Bearer ${sessionToken}` },
+        headers: buildAuthHeaders(),
         timeoutMs: 15_000,
       });
 
       if (outcome.statusCode === 401) {
         closeEventDetailsModal();
-        saveVerifiedDashboardSession(null);
+        purgeLegacyClientSessionStorage();
         setSessionToken(null);
+        setIsAuthenticated(false);
         setStep('email');
-        setErrorMsg('يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        setErrorMsg('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
         return;
       }
 
@@ -1055,7 +1297,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   };
 
   const handleDeleteEvent = async (ev: TelemetryEventItem) => {
-    if (!sessionToken) return;
+    if (!isAuthenticated) return;
     const targetId = resolveEventKeyId(ev);
     if (!targetId) return;
 
@@ -1068,16 +1310,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         deletedId?: string;
         error?: string;
       }>(`/api/dashboard/events/${encodeURIComponent(targetId)}`, {
-        headers: { Authorization: `Bearer ${sessionToken}` },
+        headers: buildAuthHeaders(),
         timeoutMs: 15_000,
       });
 
       if (outcome.statusCode === 401) {
         closeEventDetailsModal();
-        saveVerifiedDashboardSession(null);
+        purgeLegacyClientSessionStorage();
         setSessionToken(null);
+        setIsAuthenticated(false);
         setStep('email');
-        setErrorMsg('يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        setErrorMsg('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
         return;
       }
 
@@ -1137,6 +1380,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         blob,
         `action_details_${wo || 'event'}_${stamp}.xlsx`
       );
+      setSyncStatusBanner(
+        `تم تصدير تفاصيل الحركة${wo ? ` (${wo})` : ''} إلى ملف Excel (.xlsx) بنجاح.`
+      );
     } catch (err) {
       setModalFeedback({
         type: 'error',
@@ -1178,6 +1424,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       blob,
       `owner_dashboard_events_${new Date().toISOString().slice(0, 10)}.csv`
     );
+    setSyncStatusBanner(`تم تصدير ${filteredEvents.length} حركة إلى ملف CSV بنجاح.`);
   };
 
   const handleDownloadEventJson = (ev: TelemetryEventItem) => {
@@ -1187,18 +1434,44 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     triggerBlobDownload(blob, `event_${stamp}.json`);
   };
 
-  // Authentication Guard: ALWAYS shown first and alone until OTP succeeds
-  if (!sessionToken) {
+  if (isCheckingSession) {
     return (
-      <div
-        className="min-h-dvh bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-center px-4 py-6 sm:p-6 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-x-hidden selection:bg-emerald-500 selection:text-white transition-colors"
-        dir="rtl"
-      >
+      <MotionConfig reducedMotion="user">
         <div
-          data-testid="owner-dashboard-login-guard"
-          className="w-full max-w-md mx-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-8 shadow-xl relative overflow-hidden"
+          className="min-h-dvh bg-slate-50 dark:bg-slate-950 bg-[radial-gradient(ellipse_at_top_right,rgba(16,185,129,0.12),transparent_55%),radial-gradient(ellipse_at_bottom_left,rgba(14,165,233,0.10),transparent_55%)] text-slate-900 dark:text-slate-100 flex items-center justify-center p-6"
+          dir="rtl"
         >
-          <div className="absolute top-0 right-0 left-0 h-1.5 bg-gradient-to-r from-[#1E3A5F] via-emerald-500 to-sky-500" />
+          <motion.div
+            initial={{ opacity: 0, scale: 0.97 }}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: 0.2 }}
+            className="w-full max-w-sm rounded-2xl glass-surface p-6 text-center space-y-3"
+          >
+            <RefreshCw className="w-6 h-6 text-emerald-500 animate-spin mx-auto" />
+            <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+              جارِ التحقق من الجلسة النشطة...
+            </p>
+          </motion.div>
+        </div>
+      </MotionConfig>
+    );
+  }
+
+  // Authentication Guard: ALWAYS shown first and alone until OTP succeeds
+  if (!isAuthenticated) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <div
+          className="min-h-dvh bg-slate-50 dark:bg-slate-950 bg-[radial-gradient(ellipse_at_top_right,rgba(16,185,129,0.14),transparent_55%),radial-gradient(ellipse_at_bottom_left,rgba(14,165,233,0.12),transparent_55%)] text-slate-900 dark:text-slate-100 flex flex-col justify-center px-4 py-6 sm:p-6 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-x-hidden selection:bg-emerald-500 selection:text-white transition-colors"
+          dir="rtl"
+        >
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+            data-testid="owner-dashboard-login-guard"
+            className="w-full max-w-md mx-auto rounded-2xl glass-surface p-5 sm:p-8 relative overflow-hidden"
+          >
 
           <div className="flex items-center justify-between gap-2 mb-4 pt-1">
             <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1.5">
@@ -1373,12 +1646,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             </form>
           )}
 
-          <div className="mt-6 pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-            <span className="font-mono">v{CURRENT_APP_VERSION} ({buildCount})</span>
+          <div className="mt-6 pt-4 border-t border-slate-200/70 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+            <span className="font-mono font-semibold">v{CURRENT_APP_VERSION} ({buildCount})</span>
             <span>نظام متابعة البلاغات · جلسة محمية</span>
           </div>
-        </div>
+        </motion.div>
       </div>
+      </MotionConfig>
     );
   }
 
@@ -1390,25 +1664,32 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     { key: 'EXPORT', label: 'تصدير / استيراد' },
     { key: 'LOGIN', label: 'دخول' },
     { key: 'SETTINGS', label: 'إعدادات' },
+    { key: 'SECURITY', label: 'حظر / فك حظر' },
   ];
 
   // Authenticated Dashboard View (strictly mobile + APK responsive)
   return (
+    <MotionConfig reducedMotion="user">
     <div
-      className="min-h-dvh bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 px-3 py-4 sm:p-6 lg:p-8 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-x-hidden transition-colors"
+      className="min-h-dvh bg-slate-50 dark:bg-slate-950 bg-[radial-gradient(ellipse_at_top_right,rgba(16,185,129,0.10),transparent_50%),radial-gradient(ellipse_at_bottom_left,rgba(14,165,233,0.09),transparent_50%)] text-slate-900 dark:text-slate-100 px-3 py-4 sm:p-6 lg:p-8 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-x-hidden transition-colors"
       dir="rtl"
     >
       <div className="max-w-7xl mx-auto space-y-4 sm:space-y-6">
         {/* Top Navbar */}
-        <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:px-6 sm:py-4 shadow-sm">
+        <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 glass-surface rounded-2xl p-4 sm:px-6 sm:py-4">
           <div className="flex items-start sm:items-center gap-3 min-w-0">
-            <div className="flex items-center justify-center w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 shrink-0">
+            <div className="flex items-center justify-center w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 shrink-0">
               <Shield className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
-                لوحة التحكم والمتابعة المركزية
-              </h1>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
+                  لوحة التحكم والمتابعة المركزية
+                </h1>
+                <span className="rounded-md glass-subtle px-2 py-0.5 text-[11px] font-mono font-bold text-emerald-700 dark:text-emerald-300 shrink-0">
+                  v{CURRENT_APP_VERSION} ({buildCount})
+                </span>
+              </div>
               <p className="text-xs text-slate-600 dark:text-slate-400 truncate mt-0.5">
                 المالك المعتمد:{' '}
                 <span className="font-mono text-slate-800 dark:text-slate-300" dir="ltr">
@@ -1443,17 +1724,21 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               title="تصدير الحركات المعروضة إلى ملف إكسل منسق (.xlsx)"
             >
               <FileSpreadsheet className="w-4 h-4 shrink-0" />
-              <span>{isExportingExcel ? 'جاري التصدير...' : 'تصدير Excel'}</span>
+              <span>
+                {isExportingExcel
+                  ? 'جاري التصدير...'
+                  : `تصدير Excel (${filteredEvents.length})`}
+              </span>
             </button>
 
             <button
               type="button"
               onClick={handleExportCsv}
               disabled={filteredEvents.length === 0}
-              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors disabled:opacity-45"
+              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl glass-subtle px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80 transition-colors disabled:opacity-45"
             >
               <Download className="w-4 h-4 shrink-0" />
-              <span>CSV</span>
+              <span>CSV ({filteredEvents.length})</span>
             </button>
 
             {unsyncedLocalLogs.length > 0 && (
@@ -1511,9 +1796,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
         {/* Metric Cards */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-5 shadow-sm">
+          <div className="rounded-2xl glass-surface p-3.5 sm:p-5">
             <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+              <span className="text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300">
                 الأجهزة المتصلة
               </span>
               <Smartphone className="w-4 h-4 text-emerald-500 shrink-0" />
@@ -1521,14 +1806,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
               {uniqueDevices}
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-500 mt-1 truncate">
+            <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 truncate">
               أجهزة ميدانية نشطة
             </div>
           </div>
 
-          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-5 shadow-sm">
+          <div className="rounded-2xl glass-surface p-3.5 sm:p-5">
             <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+              <span className="text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300">
                 إجمالي الحركات
               </span>
               <Activity className="w-4 h-4 text-sky-500 shrink-0" />
@@ -1536,30 +1821,30 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
               {totalActions}
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-500 mt-1 truncate">
+            <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 truncate">
               إضافات وتعديلات وحذف
             </div>
           </div>
 
-          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-5 shadow-sm">
+          <div className="rounded-2xl glass-surface p-3.5 sm:p-5">
             <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+              <span className="text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300">
                 حالة القاعدة المركزية
               </span>
               <Database className="w-4 h-4 text-indigo-500 shrink-0" />
             </div>
-            <div className="text-sm sm:text-base font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+            <div className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
               <span className="truncate">متصل ومستقر</span>
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-500 mt-1 truncate">
+            <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 truncate">
               تحديث تلقائي كل 5 ثوانٍ
             </div>
           </div>
 
-          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 sm:p-5 shadow-sm">
+          <div className="rounded-2xl glass-surface p-3.5 sm:p-5">
             <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+              <span className="text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300">
                 إصدار النظام
               </span>
               <Shield className="w-4 h-4 text-amber-500 shrink-0" />
@@ -1567,7 +1852,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-300">
               v{CURRENT_APP_VERSION}
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-500 mt-1 truncate font-mono tabular-nums">
+            <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 truncate font-mono tabular-nums">
               {lastUpdated ? lastUpdated.toLocaleTimeString('ar-SA') : 'الآن'}
             </div>
           </div>
@@ -1576,7 +1861,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         {/* View Mode Switcher: Telemetry Events vs Per-User Data Pull */}
         <div
           data-testid="dashboard-view-switcher"
-          className="flex flex-wrap items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-2 shadow-sm"
+          className="flex flex-wrap items-center gap-2 glass-surface rounded-2xl p-2"
         >
           <button
             type="button"
@@ -1585,7 +1870,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
               activeView === 'events'
                 ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 shadow-sm'
-                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
             }`}
           >
             <ClipboardList className="w-4 h-4 shrink-0" />
@@ -1602,7 +1887,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
               activeView === 'users'
                 ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 shadow-sm'
-                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
             }`}
           >
             <Users className="w-4 h-4 shrink-0" />
@@ -1616,7 +1901,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         {activeView === 'users' ? (
           <section
             data-testid="dashboard-users-section"
-            className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-sm space-y-4"
+            className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4"
           >
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
               <div>
@@ -1669,10 +1954,44 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               </div>
             </div>
 
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: 'all', label: 'الكل', count: userCounts.all },
+                  { id: 'active', label: 'النشطون', count: userCounts.active },
+                  { id: 'banned', label: 'المحظورون', count: userCounts.banned },
+                ] as const
+              ).map((tab) => {
+                const isActive = userStatusFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    data-testid={`users-status-filter-${tab.id}`}
+                    onClick={() => setUserStatusFilter(tab.id)}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors border ${
+                      isActive
+                        ? tab.id === 'banned'
+                          ? 'bg-rose-600 text-white border-rose-600'
+                          : 'bg-[#1E3A5F] text-white border-[#1E3A5F] dark:bg-emerald-600 dark:border-emerald-600'
+                        : 'glass-subtle text-slate-700 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
             {filteredUsers.length === 0 ? (
               <div className="py-12 px-4 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-800 text-slate-500 dark:text-slate-400 space-y-2">
                 <p className="font-semibold text-sm text-slate-700 dark:text-slate-300">
-                  لا توجد بيانات مستخدمين متزامنة بعد
+                  {userStatusFilter === 'banned'
+                    ? 'لا يوجد مستخدمون محظورون حالياً'
+                    : 'لا توجد بيانات مستخدمين متزامنة بعد'}
                 </p>
                 <p className="text-xs">
                   بمجرد إضافة أو تعديل بلاغ على أي جهاز، يتم حفظ لقطة بيانات المستخدم تلقائياً هنا لسحبها عند الحاجة.
@@ -1682,24 +2001,36 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                 {filteredUsers.map((user) => {
                   const isOwnDevice = user.deviceId === localDeviceId;
-                  const isBusyUser = loadingUserKey === user.userKey;
+                  const isBusyUser = loadingUserKey === user.userKey || banBusy;
                   const safeTel = user.operatorPhone ? sanitizeTelHref(user.operatorPhone) : '';
+                  const isBanned = Boolean(user.isBanned);
                   return (
                     <article
-                                          key={user.userKey}
-                                          data-testid={`dashboard-user-card-${user.userKey}`}
-                                          className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 p-4 space-y-3 flex flex-col justify-between min-w-0"
-                                        >
-                                          <div className="space-y-2">
-                                            <div className="flex items-start justify-between gap-2">
-                                              <div className="min-w-0 max-w-[calc(100%-80px)]">
-                                                <div className="flex flex-wrap items-center gap-1.5">
-                                                  <h3 className="font-bold text-sm text-slate-900 dark:text-white truncate">
-                                                    {user.operatorName || 'مستخدم_عام'}
-                                                  </h3>
+                      key={user.userKey}
+                      data-testid={`dashboard-user-card-${user.userKey}`}
+                      className={`rounded-2xl glass-subtle p-4 space-y-3 flex flex-col justify-between min-w-0 transition-colors ${
+                        isBanned ? 'border-rose-400/60 dark:border-rose-700/60' : ''
+                      }`}
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 max-w-[calc(100%-80px)]">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <h3 className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                                {user.operatorName || 'مستخدم_عام'}
+                              </h3>
                               {isOwnDevice && (
                                 <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30">
                                   هذا الجهاز
+                                </span>
+                              )}
+                              {isBanned && (
+                                <span
+                                  data-testid={`user-banned-badge-${user.userKey}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30"
+                                >
+                                  <Ban className="w-3 h-3 shrink-0" />
+                                  محظور
                                 </span>
                               )}
                             </div>
@@ -1713,38 +2044,44 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                 <span>{user.operatorPhone}</span>
                               </a>
                             ) : (
-                              <span className="text-[11px] text-slate-400 block mt-0.5">
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">
                                 بدون رقم جوال مسجل
                               </span>
                             )}
                           </div>
-                          <span className="px-2 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-[10px] font-mono text-slate-600 dark:text-slate-300 shrink-0">
+                          <span className="px-2 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-[10px] font-mono text-slate-700 dark:text-slate-300 shrink-0">
                             v{user.version || CURRENT_APP_VERSION}
                           </span>
                         </div>
 
+                        {isBanned && user.bannedReason && (
+                          <div className="rounded-lg border border-rose-300/60 dark:border-rose-800/60 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-800 dark:text-rose-200">
+                            السبب: {user.bannedReason}
+                          </div>
+                        )}
+
                         <div className="grid grid-cols-3 gap-2 text-center pt-1">
-                          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 py-2 px-1">
+                          <div className="rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-200/70 dark:border-white/10 py-2 px-1">
                             <div className="text-base font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
                               {user.reportsCount}
                             </div>
-                            <div className="text-[10px] text-slate-500">بلاغ</div>
+                            <div className="text-[10px] text-slate-600 dark:text-slate-400">بلاغ</div>
                           </div>
-                          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 py-2 px-1">
+                          <div className="rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-200/70 dark:border-white/10 py-2 px-1">
                             <div className="text-base font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400">
                               {user.activityLogsCount}
                             </div>
-                            <div className="text-[10px] text-slate-500">سجل حركة</div>
+                            <div className="text-[10px] text-slate-600 dark:text-slate-400">سجل حركة</div>
                           </div>
-                          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 py-2 px-1">
+                          <div className="rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-200/70 dark:border-white/10 py-2 px-1">
                             <div className="text-base font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
                               {user.customColumnsCount}
                             </div>
-                            <div className="text-[10px] text-slate-500">أعمدة مخصصة</div>
+                            <div className="text-[10px] text-slate-600 dark:text-slate-400">أعمدة مخصصة</div>
                           </div>
                         </div>
 
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2 font-mono">
+                        <div className="text-[11px] text-slate-600 dark:text-slate-400 flex items-center justify-between gap-2 font-mono">
                           <span className="truncate" title={user.deviceId}>
                             {user.deviceId.slice(0, 18)}
                           </span>
@@ -1759,14 +2096,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         </div>
                       </div>
 
-                      <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                      <div className="pt-2 border-t border-slate-200/70 dark:border-white/10 space-y-2">
                         <div className="grid grid-cols-2 gap-2">
                           <button
                             type="button"
                             disabled={isBusyUser}
                             onClick={() => void handleInspectUser(user.userKey)}
                             data-testid={`inspect-user-btn-${user.userKey}`}
-                            className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 px-2.5 py-2 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
+                            className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-white/90 dark:bg-slate-900/80 border border-slate-300/80 dark:border-white/10 px-2.5 py-2 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
                           >
                             <Eye className="w-3.5 h-3.5 shrink-0" />
                             <span>عرض البلاغات</span>
@@ -1806,6 +2143,31 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                               <Download className="w-3.5 h-3.5" />
                               <span>JSON</span>
                             </button>
+                            {isBanned ? (
+                              <button
+                                type="button"
+                                disabled={isBusyUser}
+                                data-testid={`unban-user-btn-${user.userKey}`}
+                                onClick={() => void handleUnbanUser(user)}
+                                className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-emerald-400 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 px-2.5 py-1 text-[11px] font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/50 disabled:opacity-45"
+                              >
+                                <ShieldCheck className="w-3.5 h-3.5" />
+                                <span>فك الحظر</span>
+                              </button>
+                            ) : (
+                              !isOwnDevice && (
+                                <button
+                                  type="button"
+                                  disabled={isBusyUser}
+                                  data-testid={`ban-user-btn-${user.userKey}`}
+                                  onClick={() => openBanModal(user)}
+                                  className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-rose-300 dark:border-rose-700/70 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 px-2.5 py-1 text-[11px] font-bold hover:bg-rose-100 dark:hover:bg-rose-900/50 disabled:opacity-45"
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                  <span>حظر</span>
+                                </button>
+                              )
+                            )}
                           </div>
 
                           {confirmDeleteUserKey === user.userKey ? (
@@ -1847,7 +2209,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           </section>
         ) : (
           /* Live Operations Feed Section */
-          <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-sm space-y-4">
+          <section className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -1890,7 +2252,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
             {activeEventSubView === 'report_actions_table' ? (
               <div className="space-y-3">
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
                   <div className="relative flex-1">
                     <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
@@ -1900,6 +2262,69 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       placeholder="بحث في إجراءات البلاغات (أمر العمل، المقاول، الموقع، المشغل)..."
                       className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pr-9 pl-3 py-2 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
                     />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
+                      <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>من:</span>
+                      <input
+                        type="datetime-local"
+                        value={dateFilterFrom}
+                        onChange={(e) => setDateFilterFrom(e.target.value)}
+                        aria-label="من تاريخ ووقت"
+                        className="min-h-[40px] rounded-xl glass-subtle px-2.5 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-200 focus:border-emerald-500 focus:outline-none"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
+                      <span>إلى:</span>
+                      <input
+                        type="datetime-local"
+                        value={dateFilterTo}
+                        onChange={(e) => setDateFilterTo(e.target.value)}
+                        aria-label="إلى تاريخ ووقت"
+                        className="min-h-[40px] rounded-xl glass-subtle px-2.5 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-200 focus:border-emerald-500 focus:outline-none"
+                      />
+                    </label>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => applyDatePreset('today')}
+                        className="min-h-[34px] rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80"
+                      >
+                        اليوم
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyDatePreset('24h')}
+                        className="min-h-[34px] rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80"
+                      >
+                        آخر 24 ساعة
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyDatePreset('7d')}
+                        className="min-h-[34px] rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80"
+                      >
+                        آخر 7 أيام
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyDatePreset('month')}
+                        className="min-h-[34px] rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80"
+                      >
+                        هذا الشهر
+                      </button>
+                      {(dateFilterFrom || dateFilterTo) && (
+                        <button
+                          type="button"
+                          onClick={() => applyDatePreset('clear')}
+                          className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-rose-300/70 dark:border-rose-700/70 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300"
+                        >
+                          <X className="w-3 h-3" />
+                          <span>مسح الكل</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -1923,92 +2348,195 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   }
 
                   return (
-                    <div className="w-full max-w-full overflow-x-auto overscroll-x-contain scroll-smooth touch-pan-x [-webkit-overflow-scrolling:touch] rounded-xl border border-slate-200 dark:border-slate-800">
-                      <table className="w-full min-w-max text-right text-xs border-collapse">
-                        <thead className="bg-slate-100 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
-                          <tr>
-                            <th className="py-3 px-3.5 font-semibold">تصدير Excel</th>
-                            <th className="py-3 px-3.5 font-semibold">نوع الإجراء</th>
-                            <th className="py-3 px-3.5 font-semibold">أمر العمل</th>
-                            <th className="py-3 px-3.5 font-semibold">المقاول</th>
-                            <th className="py-3 px-3.5 font-semibold">الموقع</th>
-                            <th className="py-3 px-3.5 font-semibold">المشغل / الجوال</th>
-                            <th className="py-3 px-3.5 font-semibold">تفاصيل التعديل / الحركة</th>
-                            <th className="py-3 px-3.5 font-semibold">الوقت والتاريخ</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
-                          {reportActionEvents.map((ev, idx) => {
-                            const meta = getActionCategoryMeta(ev.actionType);
-                            const wo = ev.workOrder || ev.report?.workOrder || '—';
-                            const contractor = ev.report?.contractor || '—';
-                            const location = ev.report?.location || '—';
-                            const changesCount = ev.changes?.length || 0;
-                            return (
-                              <tr
-                                key={resolveEventKeyId(ev) || `rep-act-${idx}`}
-                                className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
-                              >
-                                <td className="py-3 px-3.5 whitespace-nowrap">
+                    <>
+                      {/* Mobile Cards View for Report Actions */}
+                      <div className="md:hidden space-y-3">
+                        {reportActionEvents.map((ev, idx) => {
+                          const meta = getActionCategoryMeta(ev.actionType);
+                          const wo = ev.workOrder || ev.report?.workOrder || '—';
+                          const contractor = ev.report?.contractor || '—';
+                          const location = ev.report?.location || '—';
+                          const evKey = resolveEventKeyId(ev) || `mob-rep-${idx}`;
+                          return (
+                            <article
+                              key={evKey}
+                              onClick={() => openEventDetailsModal(ev)}
+                              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 p-3.5 space-y-2.5 cursor-pointer hover:border-emerald-400 transition-colors"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="font-mono font-bold text-sm text-slate-900 dark:text-white" dir="ltr">
+                                    {wo}
+                                  </div>
+                                  <div className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                                    {contractor} · {location}
+                                  </div>
+                                </div>
+                                <span className={`shrink-0 px-2 py-0.5 rounded text-[11px] font-semibold border ${meta.badgeClass}`}>
+                                  {meta.label}
+                                </span>
+                              </div>
+
+                              <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed break-words">
+                                {ev.actionSummary}
+                              </p>
+
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800" onClick={(e) => e.stopPropagation()}>
+                                <span className="text-[11px] text-slate-500 font-mono">
+                                  {ev.operatorName || 'مستخدم عام'}
+                                </span>
+                                <div className="flex items-center gap-1.5">
                                   <button
                                     type="button"
+                                    onClick={() => openEventDetailsModal(ev)}
+                                    className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sky-700 dark:text-sky-300 font-semibold text-xs"
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                    <span>التفاصيل</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openEventDetailsModal(ev, { startInEditMode: true })}
+                                    className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-amber-700 dark:text-amber-300 font-semibold text-xs"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                    <span>تعديل</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={exportingEventKey === resolveEventKeyId(ev)}
                                     onClick={() => void handleExportSingleExcel(ev)}
-                                    className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 text-xs font-bold shadow-xs transition-colors"
-                                    title="تصدير بيانات هذا البلاغ والإجراء كملف Excel (.xlsx)"
+                                    className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-bold text-xs disabled:opacity-50"
                                   >
                                     <FileSpreadsheet className="w-3.5 h-3.5" />
-                                    <span>تصدير Excel البلاغ</span>
+                                    <span>Excel</span>
                                   </button>
-                                </td>
-                                <td className="py-3 px-3.5 whitespace-nowrap">
-                                  <span className={`inline-block px-2 py-0.5 rounded text-[11px] font-semibold border ${meta.badgeClass}`}>
-                                    {meta.label}
-                                  </span>
-                                </td>
-                                <td className="py-3 px-3.5 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                                  {wo}
-                                </td>
-                                <td className="py-3 px-3.5 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
-                                  {contractor}
-                                </td>
-                                <td className="py-3 px-3.5 text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                                  {location}
-                                </td>
-                                <td className="py-3 px-3.5 whitespace-nowrap">
-                                  <div className="font-semibold text-slate-900 dark:text-white">
-                                    {ev.operatorName || 'مستخدم عام'}
-                                  </div>
-                                  {ev.operatorPhone && (
-                                    <div className="font-mono text-[11px] text-slate-500" dir="ltr">
-                                      {ev.operatorPhone}
+                                </div>
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
+
+                      {/* Desktop Table View for Report Actions */}
+                      <div className="hidden md:block w-full max-w-full overflow-x-auto overscroll-x-contain scroll-smooth touch-pan-x [-webkit-overflow-scrolling:touch] rounded-xl border border-slate-200 dark:border-slate-800">
+                        <table className="w-full min-w-max text-right text-xs border-collapse">
+                          <thead className="bg-slate-100 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                            <tr>
+                              <th className="py-3 px-3.5 font-semibold">إجراءات البلاغ</th>
+                              <th className="py-3 px-3.5 font-semibold">نوع الإجراء</th>
+                              <th className="py-3 px-3.5 font-semibold">أمر العمل</th>
+                              <th className="py-3 px-3.5 font-semibold">المقاول</th>
+                              <th className="py-3 px-3.5 font-semibold">الموقع</th>
+                              <th className="py-3 px-3.5 font-semibold">المشغل / الجوال</th>
+                              <th className="py-3 px-3.5 font-semibold">تفاصيل التعديل / الحركة</th>
+                              <th className="py-3 px-3.5 font-semibold">الوقت والتاريخ</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
+                            {reportActionEvents.map((ev, idx) => {
+                              const meta = getActionCategoryMeta(ev.actionType);
+                              const wo = ev.workOrder || ev.report?.workOrder || '—';
+                              const contractor = ev.report?.contractor || '—';
+                              const location = ev.report?.location || '—';
+                              const changesCount = ev.changes?.length || 0;
+                              const isExportingRow = exportingEventKey === resolveEventKeyId(ev);
+                              return (
+                                <tr
+                                  key={resolveEventKeyId(ev) || `rep-act-${idx}`}
+                                  onClick={() => openEventDetailsModal(ev)}
+                                  className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
+                                >
+                                  <td
+                                    className="py-3 px-3.5 whitespace-nowrap"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => openEventDetailsModal(ev)}
+                                        className="min-h-[34px] inline-flex items-center gap-1 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-slate-800 px-2 py-1 rounded-lg font-semibold transition-colors"
+                                        title="فتح التفاصيل الكاملة"
+                                      >
+                                        <Eye className="w-3.5 h-3.5" />
+                                        <span>التفاصيل</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => openEventDetailsModal(ev, { startInEditMode: true })}
+                                        className="min-h-[34px] inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-slate-800 px-2 py-1 rounded-lg font-semibold transition-colors"
+                                        title="تعديل بيانات البلاغ أو الحركة"
+                                      >
+                                        <Pencil className="w-3.5 h-3.5" />
+                                        <span>تعديل</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={isExportingRow}
+                                        onClick={() => void handleExportSingleExcel(ev)}
+                                        className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1 text-xs font-bold shadow-xs transition-colors disabled:opacity-50"
+                                        title="تصدير بيانات هذا البلاغ والإجراء كملف Excel (.xlsx)"
+                                      >
+                                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                                        <span>{isExportingRow ? '...' : 'Excel'}</span>
+                                      </button>
                                     </div>
-                                  )}
-                                </td>
-                                <td className="py-3 px-3.5 text-slate-700 dark:text-slate-200 max-w-sm break-words">
-                                  <div>{ev.actionSummary}</div>
-                                  {changesCount > 0 && (
-                                    <div className="text-[10px] text-sky-600 dark:text-sky-400 mt-0.5">
-                                      {changesCount} حقول معدلة (اضغط للتفاصيل)
+                                  </td>
+                                  <td className="py-3 px-3.5 whitespace-nowrap">
+                                    <span className={`inline-block px-2 py-0.5 rounded text-[11px] font-semibold border ${meta.badgeClass}`}>
+                                      {meta.label}
+                                    </span>
+                                  </td>
+                                  <td className="py-3 px-3.5 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap" dir="ltr">
+                                    {wo}
+                                  </td>
+                                  <td className="py-3 px-3.5 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                                    {contractor}
+                                  </td>
+                                  <td className="py-3 px-3.5 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                                    {location}
+                                  </td>
+                                  <td className="py-3 px-3.5 whitespace-nowrap">
+                                    <div className="font-semibold text-slate-900 dark:text-white">
+                                      {ev.operatorName || 'مستخدم عام'}
                                     </div>
-                                  )}
-                                </td>
-                                <td className="py-3 px-3.5 font-mono tabular-nums text-[11px] text-slate-500 whitespace-nowrap">
-                                  {new Date(ev.timestamp).toLocaleString('ar-SA')}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
+                                    {ev.editedAt && (
+                                      <span className="inline-block mt-0.5 text-[10px] font-normal text-amber-700 dark:text-amber-300">
+                                        معدّل من المالك
+                                      </span>
+                                    )}
+                                    {ev.operatorPhone && (
+                                      <div className="font-mono text-[11px] text-slate-500" dir="ltr">
+                                        {ev.operatorPhone}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="py-3 px-3.5 text-slate-700 dark:text-slate-200 max-w-sm break-words">
+                                    <div>{ev.actionSummary}</div>
+                                    {changesCount > 0 && (
+                                      <div className="text-[10px] text-sky-600 dark:text-sky-400 mt-0.5">
+                                        {changesCount} حقول معدلة (اضغط للتفاصيل)
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="py-3 px-3.5 font-mono tabular-nums text-[11px] text-slate-500 whitespace-nowrap">
+                                    {new Date(ev.timestamp).toLocaleString('ar-SA')}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
                   );
                 })()}
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
                   <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1">
-                    <div className="relative flex-1 sm:min-w-[250px]">
+                    <div className="relative flex-1 sm:min-w-[240px]">
                       <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         type="text"
@@ -2023,7 +2551,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       value={typeFilter}
                       onChange={(e) => setTypeFilter(e.target.value as ActionCategory)}
                       aria-label="تصفية حسب نوع الإجراء"
-                      className="min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm sm:text-xs text-slate-800 dark:text-slate-200 focus:border-emerald-500 focus:outline-none"
+                      className="min-h-[44px] rounded-xl glass-subtle px-3 py-2 text-sm sm:text-xs text-slate-800 dark:text-slate-200 focus:border-emerald-500 focus:outline-none"
                     >
                       <option value="ALL">جميع الإجراءات ({categoryCounts.ALL})</option>
                       <option value="CREATE">إضافة بلاغ ({categoryCounts.CREATE})</option>
@@ -2032,7 +2560,72 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       <option value="EXPORT">استيراد / تصدير ({categoryCounts.EXPORT})</option>
                       <option value="LOGIN">تسجيل دخول ({categoryCounts.LOGIN})</option>
                       <option value="SETTINGS">تعديل إعدادات ({categoryCounts.SETTINGS})</option>
+                      <option value="SECURITY">حظر / فك حظر ({categoryCounts.SECURITY})</option>
                     </select>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
+                      <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>من:</span>
+                      <input
+                        type="datetime-local"
+                        value={dateFilterFrom}
+                        onChange={(e) => setDateFilterFrom(e.target.value)}
+                        aria-label="من تاريخ ووقت"
+                        className="min-h-[40px] rounded-xl glass-subtle px-2.5 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-200 focus:border-emerald-500 focus:outline-none"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
+                      <span>إلى:</span>
+                      <input
+                        type="datetime-local"
+                        value={dateFilterTo}
+                        onChange={(e) => setDateFilterTo(e.target.value)}
+                        aria-label="إلى تاريخ ووقت"
+                        className="min-h-[40px] rounded-xl glass-subtle px-2.5 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-200 focus:border-emerald-500 focus:outline-none"
+                      />
+                    </label>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => applyDatePreset('today')}
+                        className="min-h-[34px] rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80"
+                      >
+                        اليوم
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyDatePreset('24h')}
+                        className="min-h-[34px] rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80"
+                      >
+                        آخر 24 ساعة
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyDatePreset('7d')}
+                        className="min-h-[34px] rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80"
+                      >
+                        آخر 7 أيام
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyDatePreset('month')}
+                        className="min-h-[34px] rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80"
+                      >
+                        هذا الشهر
+                      </button>
+                      {(dateFilterFrom || dateFilterTo) && (
+                        <button
+                          type="button"
+                          onClick={() => applyDatePreset('clear')}
+                          className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-rose-300/70 dark:border-rose-700/70 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300"
+                        >
+                          <X className="w-3 h-3" />
+                          <span>مسح الكل</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -2352,19 +2945,29 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       </div>
 
       {/* Event Details & Edit Modal (Scrollable & Responsive) */}
+      <AnimatePresence>
       {selectedEvent && (
-        <div
+        <motion.div
+          key="event-details-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
           role="dialog"
           aria-modal="true"
           data-testid="dashboard-event-details-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-3 sm:p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-md p-3 sm:p-4"
           onClick={closeEventDetailsModal}
         >
-          <div
-            className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-2xl space-y-4"
+          <motion.div
+            initial={{ opacity: 0, scale: 0.97, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.97, y: 8 }}
+            transition={{ duration: 0.18 }}
+            className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-2xl glass-surface p-4 sm:p-6 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3 sticky top-0 bg-white dark:bg-slate-900 z-10">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200/70 dark:border-white/10 pb-3 sticky top-0 glass-subtle rounded-xl px-3 py-2 z-10">
               <div className="min-w-0">
                 <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
                   {isEditMode ? 'تعديل تفاصيل الحركة والسجل' : 'تفاصيل الحركة والإجراء المسجل'}
@@ -2464,6 +3067,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       <option value="EXPORT_DATA">استيراد / تصدير</option>
                       <option value="SETTINGS_CHANGE">تعديل إعدادات</option>
                       <option value="LOGIN">تسجيل دخول</option>
+                      <option value="BAN_USER">حظر مستخدم</option>
+                      <option value="UNBAN_USER">فك حظر مستخدم</option>
                     </select>
                   </div>
                   <div>
@@ -2856,34 +3461,76 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </div>
               </>
             )}
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Inspect Individual User Workspace Modal */}
+      <AnimatePresence>
       {selectedUserWorkspace && (
-        <div
+        <motion.div
+          key="user-workspace-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
           role="dialog"
           aria-modal="true"
           data-testid="dashboard-user-workspace-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-3 sm:p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-md p-3 sm:p-4"
           onClick={() => setSelectedUserWorkspace(null)}
         >
-          <div
-            className="w-full max-w-5xl max-h-[90dvh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-2xl space-y-4"
+          <motion.div
+            initial={{ opacity: 0, scale: 0.97, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.97, y: 8 }}
+            transition={{ duration: 0.18 }}
+            className="w-full max-w-5xl max-h-[90dvh] overflow-y-auto rounded-2xl glass-surface p-4 sm:p-6 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3 sticky top-0 bg-white dark:bg-slate-900 z-10">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 dark:border-white/10 pb-3 sticky top-0 glass-subtle rounded-xl px-3 py-2 z-10">
               <div className="min-w-0">
-                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                  بيانات وبلاغات المستخدم: {selectedUserWorkspace.operatorName || 'مستخدم_عام'}
-                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                    بيانات وبلاغات المستخدم: {selectedUserWorkspace.operatorName || 'مستخدم_عام'}
+                  </h3>
+                  {selectedUserWorkspace.isBanned && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30">
+                      <Ban className="w-3 h-3" />
+                      محظور
+                    </span>
+                  )}
+                </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
                   {selectedUserWorkspace.operatorPhone ? `${selectedUserWorkspace.operatorPhone} · ` : ''}
                   {selectedUserWorkspace.deviceId} · {selectedUserWorkspace.reports?.length || 0} بلاغ
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {selectedUserWorkspace.isBanned ? (
+                  <button
+                    type="button"
+                    disabled={banBusy}
+                    onClick={() => void handleUnbanUser(selectedUserWorkspace)}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-emerald-400 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 px-3 py-1.5 text-xs font-bold"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>فك الحظر</span>
+                  </button>
+                ) : (
+                  selectedUserWorkspace.deviceId !== localDeviceId && (
+                    <button
+                      type="button"
+                      disabled={banBusy}
+                      onClick={() => openBanModal(selectedUserWorkspace)}
+                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 px-3 py-1.5 text-xs font-bold"
+                    >
+                      <Ban className="w-3.5 h-3.5" />
+                      <span>حظر</span>
+                    </button>
+                  )
+                )}
                 {onPullUserWorkspace && (
                   <button
                     type="button"
@@ -3035,21 +3682,32 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </div>
               </div>
             )}
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Pull Mode Choice Modal (Merge vs Replace) */}
+      <AnimatePresence>
       {pullConfirmTarget && onPullUserWorkspace && (
-        <div
+        <motion.div
+          key="pull-mode-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
           role="dialog"
           aria-modal="true"
           data-testid="dashboard-pull-mode-modal"
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/70 backdrop-blur-md p-4"
           onClick={() => setPullConfirmTarget(null)}
         >
-          <div
-            className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-4"
+          <motion.div
+            initial={{ opacity: 0, scale: 0.97, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.97, y: 8 }}
+            transition={{ duration: 0.18 }}
+            className="w-full max-w-md rounded-2xl glass-surface p-5 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-2">
@@ -3080,7 +3738,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 type="button"
                 data-testid="pull-mode-merge-btn"
                 onClick={() => handleConfirmPullUser('merge')}
-                className="w-full text-right rounded-xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 p-3.5 transition-colors space-y-1"
+                className="w-full text-right rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 p-3.5 transition-colors space-y-1"
               >
                 <div className="flex items-center gap-2 font-bold text-xs sm:text-sm text-emerald-800 dark:text-emerald-300">
                   <Layers className="w-4 h-4 shrink-0" />
@@ -3095,7 +3753,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 type="button"
                 data-testid="pull-mode-replace-btn"
                 onClick={() => handleConfirmPullUser('replace')}
-                className="w-full text-right rounded-xl border border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-900/40 p-3.5 transition-colors space-y-1"
+                className="w-full text-right rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 p-3.5 transition-colors space-y-1"
               >
                 <div className="flex items-center gap-2 font-bold text-xs sm:text-sm text-amber-800 dark:text-amber-300">
                   <Replace className="w-4 h-4 shrink-0" />
@@ -3106,9 +3764,112 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </p>
               </button>
             </div>
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
+      </AnimatePresence>
+
+      {/* Ban User Confirmation Modal */}
+      <AnimatePresence>
+      {banModalTarget && (
+        <motion.div
+          key="ban-user-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          role="dialog"
+          aria-modal="true"
+          data-testid="dashboard-ban-user-modal"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/70 backdrop-blur-md p-4"
+          onClick={() => {
+            if (!banBusy) setBanModalTarget(null);
+          }}
+        >
+          <motion.form
+            onSubmit={handleConfirmBanUser}
+            initial={{ opacity: 0, scale: 0.97, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.97, y: 8 }}
+            transition={{ duration: 0.18 }}
+            className="w-full max-w-md rounded-2xl glass-surface p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-600 dark:text-rose-400 shrink-0">
+                  <ShieldAlert className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                    تأكيد حظر المستخدم / الجهاز
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                    {banModalTarget.operatorName || 'مستخدم_عام'} ({banModalTarget.deviceId})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={banBusy}
+                onClick={() => setBanModalTarget(null)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                aria-label="إغلاق نافذة الحظر"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              سيتم منع هذا الجهاز والمستخدم من إرسال الحركات أو مزامنة مساحة العمل مع الخادم فوراً، مع إمكانية فك الحظر لاحقاً في أي وقت.
+            </p>
+
+            <div>
+              <label
+                htmlFor="ban-reason-input"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+              >
+                سبب الحظر (اختياري)
+              </label>
+              <input
+                id="ban-reason-input"
+                data-testid="ban-reason-input"
+                type="text"
+                value={banReasonInput}
+                onChange={(e) => setBanReasonInput(e.target.value)}
+                placeholder="مثال: حساب غير مصرح له أو انتهاء فترة العمل"
+                className="w-full min-h-[42px] rounded-xl glass-subtle px-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:border-rose-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/70 dark:border-white/10">
+              <button
+                type="button"
+                disabled={banBusy}
+                onClick={() => setBanModalTarget(null)}
+                className="min-h-[40px] rounded-xl glass-subtle px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                disabled={banBusy}
+                data-testid="confirm-ban-user-btn"
+                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 text-xs font-bold disabled:opacity-50"
+              >
+                {banBusy ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Ban className="w-3.5 h-3.5" />
+                )}
+                <span>تأكيد الحظر الآن</span>
+              </button>
+            </div>
+          </motion.form>
+        </motion.div>
+      )}
+      </AnimatePresence>
     </div>
+    </MotionConfig>
   );
 };

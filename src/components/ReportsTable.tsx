@@ -77,9 +77,14 @@ interface ReportsTableProps {
   contractorFilter?: string;
   reportTypeFilter?: string;
   delayStatusFilter?: DelayStatusFilter;
+  dateFrom?: string;
+  dateTo?: string;
   onContractorFilterChange?: (contractor: string) => void;
   onReportTypeFilterChange?: (reportType: string) => void;
   onDelayStatusFilterChange?: (status: DelayStatusFilter) => void;
+  onDateFromChange?: (date: string) => void;
+  onDateToChange?: (date: string) => void;
+  onExportSingleReport?: (record: ReportRecord) => void;
   onClearAllFilters?: () => void;
 }
 
@@ -123,9 +128,14 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   contractorFilter = 'ALL',
   reportTypeFilter = 'ALL',
   delayStatusFilter = 'all',
+  dateFrom = '',
+  dateTo = '',
   onContractorFilterChange,
   onReportTypeFilterChange,
   onDelayStatusFilterChange,
+  onDateFromChange,
+  onDateToChange,
+  onExportSingleReport,
   onClearAllFilters,
 }) => {
   const excelInputRef = useRef<HTMLInputElement>(null);
@@ -227,7 +237,9 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   const hasActiveAttributeFilters =
     contractorFilter !== 'ALL' ||
     reportTypeFilter !== 'ALL' ||
-    delayStatusFilter !== 'all';
+    delayStatusFilter !== 'all' ||
+    Boolean(dateFrom) ||
+    Boolean(dateTo);
 
   const resolvedColumns = useMemo(
     () => resolveAllColumns(columnOrder, columnTitles, customColumns, hiddenColumns),
@@ -265,6 +277,8 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
     contractorFilter,
     reportTypeFilter,
     delayStatusFilter,
+    dateFrom,
+    dateTo,
   ]);
 
   const {
@@ -281,9 +295,9 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
     <section
       id="reports-table"
       aria-labelledby="table-heading"
-      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 transition-colors"
+      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 sm:p-5 transition-colors"
     >
-      <div className="flex flex-wrap items-center justify-between gap-4 pb-4 mb-4 border-b border-slate-100 dark:border-slate-800">
+      <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4 pb-3.5 sm:pb-4 mb-3.5 sm:mb-4 border-b border-slate-100 dark:border-slate-800">
         <div className="flex flex-wrap items-center gap-4">
           <h2 id="table-heading" className="text-base font-bold text-slate-900 dark:text-slate-100">
             جدول معاينة البلاغات المسجلة
@@ -376,7 +390,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             </select>
           </div>
 
-          <div className="relative min-w-[180px] sm:min-w-[240px]">
+          <div className="relative w-full sm:w-auto sm:min-w-[240px]">
             <Search
               className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
@@ -388,7 +402,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="بحث برقم أمر العمل أو المقاول..."
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 pr-9 pl-16 py-1.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
+              className="w-full min-h-[40px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 pr-9 pl-16 py-1.5 text-base sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
             />
             <div className="absolute left-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
               {searchQuery && (
@@ -608,7 +622,11 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
         </div>
       )}
 
-      {(onContractorFilterChange || onReportTypeFilterChange || onDelayStatusFilterChange) && (
+      {(onContractorFilterChange ||
+        onReportTypeFilterChange ||
+        onDelayStatusFilterChange ||
+        onDateFromChange ||
+        onDateToChange) && (
         <div
           data-testid="reports-attribute-filters-bar"
           className="flex flex-wrap items-center gap-3 mb-4 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/75 dark:bg-slate-800/50"
@@ -716,6 +734,37 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                   غير متجاوز (ضمن المدة)
                 </button>
               </div>
+            </div>
+          )}
+
+          {(onDateFromChange || onDateToChange) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {onDateFromChange && (
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                  <span>من تاريخ:</span>
+                  <input
+                    type="date"
+                    data-testid="filter-date-from"
+                    aria-label="من تاريخ"
+                    value={dateFrom}
+                    onChange={(e) => onDateFromChange(e.target.value)}
+                    className="font-mono-num rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-1 text-xs text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
+                  />
+                </label>
+              )}
+              {onDateToChange && (
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                  <span>إلى تاريخ:</span>
+                  <input
+                    type="date"
+                    data-testid="filter-date-to"
+                    aria-label="إلى تاريخ"
+                    value={dateTo}
+                    onChange={(e) => onDateToChange(e.target.value)}
+                    className="font-mono-num rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-1 text-xs text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
+                  />
+                </label>
+              )}
             </div>
           )}
 
@@ -844,8 +893,165 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
           </div>
         )
       ) : (
-        <div className="space-y-2">
-          {/* Mobile / APK Column Folding & Smooth Scroll Controls */}
+        <div className="space-y-3">
+          {/* Dedicated Mobile / Android APK Cards View */}
+          <div
+            data-testid="reports-mobile-cards-container"
+            className="md:hidden space-y-3"
+          >
+            {visibleReports.map((rec, idx) => {
+              const isExceeded =
+                alertSettings.alertsEnabled &&
+                alertSettings.maxDelayMinutesThreshold > 0 &&
+                rec.assignmentDelayMinutes > alertSettings.maxDelayMinutesThreshold;
+              const isHighlighted = highlightedReportId === rec.id;
+
+              return (
+                <article
+                  key={`mobile-${rec.id}`}
+                  className={`rounded-xl border p-3.5 space-y-2.5 transition-colors ${
+                    isHighlighted
+                      ? 'bg-amber-50/90 dark:bg-amber-950/40 border-amber-500 ring-2 ring-amber-500/40'
+                      : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700/80'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center justify-center rounded-md bg-[#1E3A5F] text-white px-1.5 py-0.5 text-[10px] font-mono-num font-bold">
+                          #{idx + 1}
+                        </span>
+                        <span
+                          dir="ltr"
+                          className="font-mono-num text-sm font-bold text-slate-900 dark:text-white"
+                        >
+                          {rec.workOrder || '—'}
+                        </span>
+                      </div>
+                      <div className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                        {rec.contractor} · {rec.reportType}
+                      </div>
+                      {rec.location && (
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                          الموقع: {rec.location}
+                        </div>
+                      )}
+                    </div>
+
+                    <span
+                      className={`shrink-0 px-2 py-0.5 rounded-md text-[11px] font-bold font-mono-num border ${
+                        isExceeded
+                          ? 'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30'
+                          : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                      }`}
+                    >
+                      {rec.assignmentDelayMinutes} د {isExceeded ? '· تجاوز' : ''}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-white dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/60 p-2 text-[11px]">
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400">تاريخ العملية: </span>
+                      <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                        {rec.operationDate || '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400">البدء: </span>
+                      <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                        {rec.operationStartTime || '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400">تاريخ الإسناد: </span>
+                      <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                        {rec.assignmentDate || '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400">وقت الإسناد: </span>
+                      <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
+                        {rec.assignmentTime || '—'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {(rec.reportIssue || rec.assignmentIssue) && (
+                    <div className="text-[11px] text-slate-700 dark:text-slate-300 space-y-1">
+                      {rec.reportIssue && (
+                        <div className="truncate">
+                          <span className="font-semibold text-slate-500">مشكلة البلاغ: </span>
+                          {rec.reportIssue}
+                        </div>
+                      )}
+                      {rec.assignmentIssue && (
+                        <div className="truncate">
+                          <span className="font-semibold text-slate-500">مشكلة الإسناد: </span>
+                          {rec.assignmentIssue}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {(rec.beforeImageDataUrl || rec.afterImageDataUrl) && (
+                    <div className="flex items-center gap-2 pt-0.5">
+                      {rec.beforeImageDataUrl && (
+                        <img
+                          src={rec.beforeImageDataUrl}
+                          alt={`صورة قبل للبلاغ ${rec.workOrder}`}
+                          className="w-12 h-9 object-cover rounded border border-slate-200 dark:border-slate-700"
+                        />
+                      )}
+                      {rec.afterImageDataUrl && (
+                        <img
+                          src={rec.afterImageDataUrl}
+                          alt={`صورة بعد للبلاغ ${rec.workOrder}`}
+                          className="w-12 h-9 object-cover rounded border border-slate-200 dark:border-slate-700"
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-700/70">
+                    {onExportSingleReport && (
+                      <button
+                        type="button"
+                        data-testid={`export-single-report-mobile-btn-${rec.id}`}
+                        aria-label={`تصدير البلاغ ${rec.workOrder} إلى Excel`}
+                        onClick={() => onExportSingleReport(rec)}
+                        className="min-h-[44px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 px-3 py-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>تصدير Excel</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`تعديل البلاغ ${rec.workOrder}`}
+                      onClick={() => onEdit(rec)}
+                      className="min-h-[44px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                    >
+                      <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>تعديل</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`حذف البلاغ ${rec.workOrder}`}
+                      onClick={() => onDelete(rec)}
+                      className="min-h-[44px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/60 px-3 py-1.5 text-xs font-bold text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>حذف</span>
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+
+          {/* Desktop & Tablet Dense Table View */}
+          <div className="hidden md:block space-y-2">
+          {/* Column Folding & Smooth Scroll Controls */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <div className="flex flex-wrap items-center gap-2 relative">
               <button
@@ -1174,6 +1380,19 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                   })}
                   <td className="px-2 py-2.5 whitespace-nowrap">
                     <div className="inline-flex items-center gap-1">
+                      {onExportSingleReport && (
+                        <button
+                          type="button"
+                          data-testid={`export-single-report-btn-${rec.id}`}
+                          aria-label={`تصدير البلاغ ${rec.workOrder} إلى Excel`}
+                          title="تصدير التقرير الفردي إلى Excel (.xlsx)"
+                          onClick={() => onExportSingleReport(rec)}
+                          className="inline-flex items-center gap-1 rounded border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 px-2 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
+                        >
+                          <FileSpreadsheet className="w-3 h-3" aria-hidden="true" />
+                          تصدير Excel
+                        </button>
+                      )}
                       <button
                         type="button"
                         aria-label={`تعديل البلاغ ${rec.workOrder}`}
@@ -1198,6 +1417,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               ))}
             </tbody>
           </table>
+        </div>
         </div>
         </div>
       )}

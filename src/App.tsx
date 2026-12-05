@@ -73,7 +73,9 @@ import { DelayReasonPromptModal } from './components/DelayReasonPromptModal';
 import {
   flushTelemetryQueue,
   sendTelemetryAction,
+  subscribeDeviceBanned,
   syncUserWorkspaceSnapshot,
+  type DeviceBanEventPayload,
 } from './utils/telemetrySync.ts';
 import { OwnerDashboardView } from './components/OwnerDashboardView.tsx';
 import { CustomColumnsModal } from './components/CustomColumnsModal';
@@ -336,7 +338,16 @@ export default function App() {
   const [contractorFilter, setContractorFilter] = useState<string>('ALL');
   const [reportTypeFilter, setReportTypeFilter] = useState<string>('ALL');
   const [delayStatusFilter, setDelayStatusFilter] = useState<DelayStatusFilter>('all');
+  const [reportDateFrom, setReportDateFrom] = useState<string>('');
+  const [reportDateTo, setReportDateTo] = useState<string>('');
+  const [deviceBanNotice, setDeviceBanNotice] = useState<DeviceBanEventPayload | null>(null);
   const [exportMode, setExportMode] = useState<ExportGroupingMode>('selected_month');
+
+  useEffect(() => {
+    return subscribeDeviceBanned((payload) => {
+      setDeviceBanNotice(payload);
+    });
+  }, []);
 
   const [operatorProfile, setOperatorProfile] = useState<OperatorProfile>(() =>
     loadOperatorProfile()
@@ -787,6 +798,14 @@ export default function App() {
         actionType: entry.action,
         operatorName: entry.operatorName,
         operatorPhone: entry.operatorPhone,
+        timestamp: entry.timestamp,
+        workOrder: entry.workOrder,
+        reportId: entry.reportId,
+        contractor: entry.contractor,
+        location: entry.location,
+        reportType: entry.reportType,
+        monthYear: entry.monthYear,
+        changes: entry.changes,
       });
     } catch {
       // ignore network errors on telemetry relay
@@ -1648,6 +1667,8 @@ export default function App() {
       reportType: reportTypeFilter,
       delayStatus: delayStatusFilter,
       maxDelayThreshold: threshold,
+      dateFrom: reportDateFrom,
+      dateTo: reportDateTo,
     };
 
     if (quickFilterMode === 'today') {
@@ -1700,6 +1721,8 @@ export default function App() {
     contractorFilter,
     reportTypeFilter,
     delayStatusFilter,
+    reportDateFrom,
+    reportDateTo,
     dailyNotifPayload.stats.todayDDMMYYYY,
     dailyNotifPayload.stats.todayISO,
     settings.maxDelayMinutesThreshold,
@@ -2470,6 +2493,36 @@ export default function App() {
     });
   };
 
+  const handleExportSingleReport = async (rec: ReportRecord) => {
+    try {
+      const blob = await exportReportsToExcelBlob([rec], customColumns, {
+        mode: 'all_single_sheet',
+        exportFormat: 'detailed',
+        columnOrder,
+        columnTitles,
+        hiddenColumns,
+      });
+      const safeWorkOrder = (rec.workOrder || rec.id || 'report').replace(/[^\w\u0600-\u06FF-]/g, '_');
+      const finalFilename = `بلاغ_${safeWorkOrder}.xlsx`;
+      triggerBlobDownload(blob, finalFilename);
+      setImportFeedback({
+        type: 'success',
+        message: `تم تصدير البلاغ (${rec.workOrder}) إلى ملف Excel (${finalFilename}) بنجاح.`,
+      });
+      trackExportActivity({
+        format: 'excel',
+        filename: finalFilename,
+        details: `بتصدير البلاغ الفردي رقم (${rec.workOrder}) إلى ملف إكسيل (${finalFilename})`,
+        recordsCount: 1,
+      });
+    } catch {
+      setImportFeedback({
+        type: 'error',
+        message: `تعذر تصدير البلاغ (${rec.workOrder}) إلى ملف Excel.`,
+      });
+    }
+  };
+
   const buildSelectedMonthExcelBlob = async (
     format: 'detailed' | 'summary' = shareExportFormat
   ): Promise<Blob> => {
@@ -2987,23 +3040,23 @@ export default function App() {
           isAppLocked ? 'invisible pointer-events-none select-none overflow-hidden max-h-screen' : ''
         }`}
       >
-        {/* Top Bar Contract: 3 zones separated by gap-8 */}
+        {/* Top Bar Contract: clean 2-row stack on mobile/APK, 3 zones on desktop */}
         <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-30 transition-colors">
-        <div className="max-w-[1380px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
-          <div className="flex items-center gap-2.5 shrink-0">
+        <div className="max-w-[1380px] mx-auto px-3 sm:px-6 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 md:py-0 md:min-h-16 flex flex-wrap md:flex-nowrap items-center justify-between gap-2.5 md:gap-8">
+          <div className="order-1 flex items-center gap-2 shrink-0 min-w-0">
             <a
               href="#top"
               onClick={(e) => {
                 e.preventDefault();
                 setActiveTab('workspace');
               }}
-              className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap"
+              className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate"
             >
               نظام متابعة البلاغات
             </a>
             <span
               data-testid="app-header-version-badge"
-              className="rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2 py-0.5 text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300"
+              className="rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2 py-0.5 text-[10px] sm:text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300 shrink-0"
             >
               v{CURRENT_APP_VERSION}
             </span>
@@ -3011,7 +3064,7 @@ export default function App() {
 
           <nav
             aria-label="التنقل الرئيسي"
-            className="flex items-center gap-5 text-sm font-medium text-slate-600 dark:text-slate-300 overflow-x-auto"
+            className="order-3 md:order-2 w-full md:w-auto flex items-center justify-start gap-4 sm:gap-5 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 overflow-x-auto border-t border-slate-100 dark:border-slate-800/80 md:border-t-0 pt-1.5 md:pt-0"
           >
             {(
               [
@@ -3027,7 +3080,7 @@ export default function App() {
                   type="button"
                   data-testid={tab.testId}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`relative whitespace-nowrap shrink-0 py-2 transition-colors ${
+                  className={`relative whitespace-nowrap shrink-0 py-2 min-h-[38px] transition-colors ${
                     isActive
                       ? 'text-slate-900 dark:text-white font-semibold'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -3046,7 +3099,7 @@ export default function App() {
             })}
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="order-2 md:order-3 flex items-center gap-2 sm:gap-3 shrink-0">
             <button
               type="button"
               role="status"
@@ -3068,7 +3121,7 @@ export default function App() {
                   ? `${syncIssueMessage || 'توجد تغييرات في انتظار المزامنة'} · اضغط لإعادة المحاولة`
                   : syncIssueMessage || 'متصل وجاهز للمزامنة الفورية'
               }
-              className="hidden sm:inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700/80 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 sm:gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700/80 px-2.5 sm:px-3 py-1.5 min-h-[36px] text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
             >
               <span className="relative flex h-2.5 w-2.5">
                 <span
@@ -3189,7 +3242,34 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 py-6 space-y-5">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-4 sm:space-y-5">
+        {deviceBanNotice && (
+          <div
+            role="alert"
+            data-testid="device-banned-banner"
+            className="rounded-xl border border-rose-300 dark:border-rose-700/80 bg-rose-50 dark:bg-rose-950/70 px-4 py-3 shadow-sm flex items-start sm:items-center justify-between gap-3 text-rose-900 dark:text-rose-200"
+          >
+            <div className="flex items-start gap-2.5 text-xs sm:text-sm font-semibold">
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <p>{deviceBanNotice.message}</p>
+                {deviceBanNotice.reason && (
+                  <p className="text-xs font-normal text-rose-700 dark:text-rose-300 mt-0.5">
+                    السبب المسجل: {deviceBanNotice.reason}
+                  </p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-label="إغلاق تنبيه الحظر"
+              onClick={() => setDeviceBanNotice(null)}
+              className="p-1.5 rounded-lg hover:bg-rose-200/60 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 shrink-0"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+        )}
         <AnimatePresence mode="wait">
           {activeTab === 'workspace' && (
             <motion.div
@@ -3198,7 +3278,7 @@ export default function App() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-              className="space-y-5"
+              className="space-y-4 sm:space-y-5"
             >
               {/* Daily Backup Schedule Reminder Alert */}
               <AnimatePresence>
@@ -3266,7 +3346,7 @@ export default function App() {
               </AnimatePresence>
 
               {/* Workspace Operator & Theme Toolbar */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 transition-colors">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3 transition-colors">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <motion.button
                     whileTap={{ scale: 0.97 }}
@@ -3588,6 +3668,8 @@ export default function App() {
                 contractorFilter={contractorFilter}
                 reportTypeFilter={reportTypeFilter}
                 delayStatusFilter={delayStatusFilter}
+                dateFrom={reportDateFrom}
+                dateTo={reportDateTo}
                 onContractorFilterChange={setContractorFilter}
                 onReportTypeFilterChange={setReportTypeFilter}
                 onDelayStatusFilterChange={(status) => {
@@ -3596,10 +3678,15 @@ export default function App() {
                     setQuickFilterMode('all');
                   }
                 }}
+                onDateFromChange={setReportDateFrom}
+                onDateToChange={setReportDateTo}
+                onExportSingleReport={handleExportSingleReport}
                 onClearAllFilters={() => {
                   setContractorFilter('ALL');
                   setReportTypeFilter('ALL');
                   setDelayStatusFilter('all');
+                  setReportDateFrom('');
+                  setReportDateTo('');
                   setSearchQuery('');
                   setQuickFilterMode('all');
                 }}

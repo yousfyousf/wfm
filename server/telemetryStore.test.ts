@@ -4,11 +4,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
-import { createTelemetryStore, createUserWorkspacesStore } from './telemetryStore.js';
+import {
+  createTelemetryStore,
+  createUserWorkspacesStore,
+  createBannedUsersStore,
+} from './telemetryStore.js';
 import { createOwnerSessionStore } from './securityUtils.js';
 import {
   exportDashboardEventsToExcelBlob,
   exportSingleDashboardEventToExcelBlob,
+  resolveDashboardActionLabel,
 } from '../src/utils/dashboardExcelExport.ts';
 
 test('telemetryStore records rich report details & field changes, strips secrets/IP, and persists edits & deletes across reloads', () => {
@@ -306,6 +311,105 @@ test('createUserWorkspacesStore stores, sanitizes, lists, retrieves, and deletes
     assert.equal(reloaded.deleteWorkspace('dev_user_2'), true);
     assert.equal(reloaded.listSummaries().length, 1);
     assert.equal(reloaded.getWorkspace('dev_user_2'), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('createOwnerSessionStore supports TTL expiration and rotateSession invalidating old tokens', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-sess-ttl-'));
+  const sessionPath = path.join(tmpDir, 'sessions.json');
+
+  try {
+    const store = createOwnerSessionStore({ persistFilePath: sessionPath, ttlMs: 80 });
+    const token1 = store.createSession('owner@example.com');
+    const rotated = store.rotateSession(token1);
+    assert.ok(rotated);
+    assert.notEqual(rotated.token, token1);
+    assert.equal(store.getSession(token1), null);
+    assert.equal(store.getSession(rotated.token, { touch: true })?.email, 'owner@example.com');
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(store.getSession(rotated.token), null);
+    assert.equal(store.size(), 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('createBannedUsersStore persists bans across reloads and matches by userKey, deviceId, and normalized phone', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-bans-'));
+  const banPath = path.join(tmpDir, 'banned-users.json');
+
+  try {
+    const store1 = createBannedUsersStore({ persistFilePath: banPath });
+    const entry = store1.banUser({
+      userKey: 'dev_banned_9',
+      deviceId: 'dev_banned_9',
+      operatorName: 'مشغل محظور',
+      operatorPhone: '+966 55 444 3322',
+      uid: 'uid_999',
+      reason: 'مخالفة سياسات التشغيل',
+      bannedBy: 'youssef.i.ahmed.dev@gmail.com',
+    });
+
+    assert.equal(entry.userKey, 'dev_banned_9');
+    assert.equal(store1.listBans().length, 1);
+
+    const store2 = createBannedUsersStore({ persistFilePath: banPath });
+    assert.ok(store2.isBanned({ userKey: 'dev_banned_9' }));
+    assert.ok(store2.isBanned({ deviceId: 'dev_banned_9' }));
+    assert.ok(store2.isBanned({ operatorPhone: '966554443322' }));
+    assert.ok(store2.isBanned({ uid: 'uid_999' }));
+    assert.equal(store2.isBanned({ deviceId: 'dev_clean_1', operatorPhone: '0500000000' }), null);
+
+    const removed = store2.unbanUser('dev_banned_9');
+    assert.ok(removed);
+    assert.equal(store2.listBans().length, 0);
+
+    const store3 = createBannedUsersStore({ persistFilePath: banPath });
+    assert.equal(store3.isBanned({ deviceId: 'dev_banned_9' }), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('updateEvent generates Arabic auto-diffs for changed fields and resolveDashboardActionLabel classifies BAN/UNBAN', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-autodiff-'));
+  const storePath = path.join(tmpDir, 'telemetry.json');
+
+  try {
+    const store = createTelemetryStore({ persistFilePath: storePath });
+    store.recordEvent({
+      eventId: 'ev-diff-1',
+      deviceId: 'dev_1',
+      operatorName: 'فني أول',
+      operatorPhone: '0500000000',
+      actionSummary: 'إضافة بلاغ',
+      actionType: 'CREATE_REPORT',
+      version: '2.0.0',
+      workOrder: 'WO-55',
+      report: {
+        contractor: 'الخريف',
+        location: 'الشرق',
+      },
+    });
+
+    const updated = store.updateEvent('ev-diff-1', {
+      ownerNotes: 'ملاحظة مدققة',
+      report: {
+        contractor: 'اليمامة',
+        location: 'الغرب',
+      },
+    });
+
+    assert.ok(updated?.changes && updated.changes.length >= 3);
+    assert.ok(updated.changes.some((c) => c.label === 'ملاحظات المالك' && c.newValue === 'ملاحظة مدققة'));
+    assert.ok(updated.changes.some((c) => c.label === 'المقاول' && c.oldValue === 'الخريف' && c.newValue === 'اليمامة'));
+    assert.ok(updated.changes.some((c) => c.label === 'الموقع' && c.oldValue === 'الشرق' && c.newValue === 'الغرب'));
+
+    assert.equal(resolveDashboardActionLabel('BAN_USER'), 'حظر / فك حظر');
+    assert.equal(resolveDashboardActionLabel('UNBAN_USER'), 'حظر / فك حظر');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

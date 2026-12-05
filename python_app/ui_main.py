@@ -39,7 +39,7 @@ from calculations import (
     try_calculate_assignment_minutes,
     validate_report_payload,
 )
-from config import SettingsManager
+from config import APP_VERSION, SettingsManager
 from database import DatabaseManager, ReportRecord
 from excel_exporter import export_excel_atomic
 from onedrive_sync import (
@@ -54,7 +54,7 @@ from ui_settings import SettingsDialog
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("نظام إدارة ومتابعة البلاغات — المزامنة التلقائية مع OneDrive")
+        self.setWindowTitle(f"نظام إدارة ومتابعة البلاغات v{APP_VERSION} — المزامنة التلقائية مع OneDrive")
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.resize(1380, 880)
 
@@ -93,7 +93,7 @@ class MainWindow(QMainWindow):
         header_layout.setContentsMargins(16, 10, 16, 10)
 
         title_col = QVBoxLayout()
-        title_lbl = QLabel("نظام إدارة ومتابعة البلاغات")
+        title_lbl = QLabel(f"نظام إدارة ومتابعة البلاغات — v{APP_VERSION}")
         title_lbl.setObjectName("AppTitle")
         sub_lbl = QLabel("تسجيل البلاغات الميدانية • حساب مدة الإسناد • التصدير والمزامنة الفورية مع OneDrive")
         sub_lbl.setObjectName("AppSubtitle")
