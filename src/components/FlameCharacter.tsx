@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { motion } from 'motion/react';
+import { motion, type Variants } from 'motion/react';
 
 export type FlameCharacterState = 'idle' | 'hover' | 'thinking' | 'guiding' | 'success';
 
@@ -130,11 +130,11 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
   }, [prefersReduced, state]);
 
   // Dynamic animation variants based on state
-  const flameVariants = {
-    idle: {
+  const flameVariants: Variants = {
+  idle: {
       y: [0, -3, 0],
       rotate: [-1.5, 1.5, -1.5],
-      scaleY: [1, 1.03, 1],
+      scale: [1, 1.03, 1],
       transition: prefersReduced
         ? { duration: 0.1 }
         : { repeat: Infinity, duration: 2.8, ease: 'easeInOut' },

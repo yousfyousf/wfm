@@ -5,7 +5,7 @@ import { ReportRecord } from './reportLogic';
 import {
   getStoredAssistantName,
   setStoredAssistantName,
-  DEFAULT_ASSISTANT_NAME,
+  DEFAULT_ASSISTANT_NAME_AR,
 } from '../components/InAppAssistant';
 
 const mockReports: ReportRecord[] = [
@@ -101,6 +101,6 @@ test('custom assistant name stores, retrieves, and validates correctly', () => {
   setStoredAssistantName('   ');
   assert.equal(getStoredAssistantName(), 'مساعد البلاغات الميداني');
 
-  setStoredAssistantName(DEFAULT_ASSISTANT_NAME);
-  assert.equal(getStoredAssistantName(), DEFAULT_ASSISTANT_NAME);
+  setStoredAssistantName(DEFAULT_ASSISTANT_NAME_AR);
+  assert.equal(getStoredAssistantName(), DEFAULT_ASSISTANT_NAME_AR);
 });
