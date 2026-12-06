@@ -524,9 +524,10 @@ test('all five mini-games and both quick interactions work identically for every
     }
 
     click(q('minigame-tab-rps'));
-    const rpsButtons = Array.from(m.container.querySelectorAll('button')).filter((b) => /حجرة|ورقة|مقص/.test(b.textContent || '') && !b.getAttribute('data-testid'));
-    assert.ok(rpsButtons.length >= 3, `${shape}: rock/paper/scissors`);
-    click(rpsButtons[0]);
+    for (const move of ['rock', 'paper', 'scissors']) {
+      assert.ok(q(`rps-move-${move}`), `${shape}: rps move ${move}`);
+    }
+    click(q('rps-move-rock'));
     assert.ok(events.includes('win') || events.includes('round'), `${shape}: round completed`);
 
     click(q('minigame-tab-peekaboo'));

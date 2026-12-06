@@ -3,12 +3,9 @@ import assert from 'node:assert/strict';
 import {
   processAssistantQuery,
   AssistantContext,
-  clampFlamePosition,
-  getDefaultFlamePosition,
   computeAssistantPanelPosition,
   computeGuideNearRectPosition,
   computeSmartFlamePosition,
-  computeAutonomousWanderPosition,
   getCompanionLivingBubble,
   formatGreetingWithNickname,
 } from './inAppAssistantLogic';
