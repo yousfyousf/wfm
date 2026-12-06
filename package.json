@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "2.0.01",
+  "version": "2.0.02",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -15,7 +15,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "bump": "node scripts/bump-version.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "prepare": "git config core.hooksPath .githooks || true"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
