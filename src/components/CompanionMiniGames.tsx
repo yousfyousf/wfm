@@ -1,13 +1,17 @@
-import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Gamepad2, Hand, Heart, Sparkles, Trophy, RefreshCw } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, Gamepad2, Hand, Heart, Music2, Sparkles, Trophy, RefreshCw } from 'lucide-react';
 import { SupportedLanguage } from '../utils/i18n';
 import {
+  CompanionMiniGameId,
+  CompanionMood,
   DAILY_COMPANION_TASKS,
   DailyCompanionTaskId,
 } from '../utils/companionConfig';
 import { cleanNickname } from '../utils/inAppAssistantLogic';
 
-export type MiniGameId = 'rps' | 'which_hand' | 'catch_sparks' | 'peekaboo';
+export type MiniGameId = CompanionMiniGameId;
+
+const DANCE_DURATION_MS = 4200;
 
 interface CompanionMiniGamesProps {
   language: SupportedLanguage;
@@ -18,6 +22,8 @@ interface CompanionMiniGamesProps {
   onPet: () => void;
   onHighFive: () => void;
   onGameRoundComplete: (won: boolean) => void;
+  /** Lets a game briefly drive the companion's mood (hiding, dancing...). Works for every avatar shape. */
+  onMood?: (mood: CompanionMood, durationMs?: number) => void;
 }
 
 type RpsMove = 'rock' | 'paper' | 'scissors';
@@ -49,6 +55,7 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
   onPet,
   onHighFive,
   onGameRoundComplete,
+  onMood,
 }) => {
   const isEn = language === 'en';
   const nick = cleanNickname(userNickname);
@@ -145,19 +152,50 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
   const pickPeekaboo = (idx: number) => {
     if (peekPick !== null) return;
     setPeekPick(idx);
+    onMood?.(idx === peekSpot ? 'success' : 'playing', 1800);
     onGameRoundComplete(idx === peekSpot);
   };
 
   const resetPeekaboo = () => {
     setPeekSpot(Math.floor(Math.random() * 3));
     setPeekPick(null);
+    onMood?.('hiding', 4200);
   };
+
+  // Dance: the companion dances with music notes for a short round, then the round counts as played.
+  const [danceRunning, setDanceRunning] = useState(false);
+  const [danceRounds, setDanceRounds] = useState(0);
+  const roundDoneRef = useRef(onGameRoundComplete);
+  roundDoneRef.current = onGameRoundComplete;
+
+  const startDance = () => {
+    if (danceRunning) return;
+    setDanceRunning(true);
+    onMood?.('dancing', DANCE_DURATION_MS);
+  };
+
+  useEffect(() => {
+    if (!danceRunning) return;
+    const timer = setTimeout(() => {
+      setDanceRunning(false);
+      setDanceRounds((n) => n + 1);
+      roundDoneRef.current(true);
+    }, DANCE_DURATION_MS);
+    return () => clearTimeout(timer);
+  }, [danceRunning]);
+
+  // Opening the Peekaboo game sends the companion to peek near the edge.
+  useEffect(() => {
+    if (activeGame === 'peekaboo') onMood?.('hiding', 4200);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeGame]);
 
   const gameTabs: Array<{ id: MiniGameId; label: string }> = [
     { id: 'rps', label: isEn ? 'Rock·Paper' : 'حجرة·ورقة' },
     { id: 'which_hand', label: isEn ? 'Which Hand' : 'أي يد؟' },
     { id: 'catch_sparks', label: isEn ? 'Sparks' : 'الشرارات' },
     { id: 'peekaboo', label: isEn ? 'Peekaboo' : 'غميضة' },
+    { id: 'dance', label: isEn ? 'Dance' : 'رقصة' },
   ];
 
   return (
@@ -201,7 +239,7 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
           )}
         </div>
 
-        <div className="grid grid-cols-4 gap-1">
+        <div className="grid grid-cols-5 gap-1">
           {gameTabs.map((tab) => {
             const active = activeGame === tab.id;
             return (
@@ -449,6 +487,44 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
                   <span>{isEn ? 'Hide Again' : 'اختبئ مجدداً'}</span>
                 </button>
               </div>
+            )}
+          </div>
+        )}
+
+        {activeGame === 'dance' && (
+          <div className="space-y-2.5 text-center" data-testid="dance-game">
+            <p className="text-[11px] text-slate-600 dark:text-slate-300">
+              {isEn
+                ? `Let ${companionName} dance for a few seconds.`
+                : `خلّ ${companionName} يرقص لثواني قليلة.`}
+            </p>
+            <button
+              type="button"
+              data-testid="start-dance-btn"
+              onClick={startDance}
+              disabled={danceRunning}
+              className="min-h-[42px] w-full rounded-xl font-bold text-white text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-70"
+              style={{ backgroundColor: accentColor }}
+            >
+              <Music2 className="w-4 h-4" />
+              <span>
+                {danceRunning
+                  ? isEn
+                    ? 'Dancing...'
+                    : 'يرقص الآن...'
+                  : danceRounds > 0
+                  ? isEn
+                    ? 'Another Round'
+                    : 'جولة أخرى'
+                  : isEn
+                  ? 'Start Dance'
+                  : 'ابدأ الرقصة'}
+              </span>
+            </button>
+            {danceRounds > 0 && !danceRunning && (
+              <p className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                {isEn ? `Dance rounds: ${danceRounds}` : `جولات الرقص: ${danceRounds}`}
+              </p>
             )}
           </div>
         )}

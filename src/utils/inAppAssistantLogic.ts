@@ -79,23 +79,55 @@ export interface AssistantPanelPlacement {
   height: number;
 }
 
+export interface SafeAreaInsets {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export const ZERO_SAFE_AREA: SafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+
+function cleanInset(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.min(n, 160) : 0;
+}
+
+export function normalizeSafeAreaInsets(raw?: Partial<SafeAreaInsets> | null): SafeAreaInsets {
+  return {
+    top: cleanInset(raw?.top),
+    right: cleanInset(raw?.right),
+    bottom: cleanInset(raw?.bottom),
+    left: cleanInset(raw?.left),
+  };
+}
+
+/**
+ * Keeps the companion fully inside the viewport and inside the device Safe Area
+ * (notches, rounded corners, home indicator). Non-finite input falls back to the minimum corner
+ * so a corrupted saved position can never push the companion off-screen.
+ */
 export function clampFlamePosition(
   x: number,
   y: number,
   viewportWidth: number,
   viewportHeight: number,
-  flameSize = 62
+  flameSize = 62,
+  insets?: Partial<SafeAreaInsets> | null
 ): FlamePosition {
   const safeW = Math.max(320, viewportWidth || 1024);
   const safeH = Math.max(360, viewportHeight || 768);
-  const minX = 8;
-  const maxX = Math.max(minX, safeW - flameSize - 8);
-  const minY = 68; // Keep clear of top chrome
-  const maxY = Math.max(minY, safeH - flameSize - 8);
+  const inset = normalizeSafeAreaInsets(insets);
+  const minX = 8 + inset.left;
+  const maxX = Math.max(minX, safeW - flameSize - 8 - inset.right);
+  const minY = 68 + inset.top; // Keep clear of top chrome
+  const maxY = Math.max(minY, safeH - flameSize - 8 - inset.bottom);
+  const cleanX = Number.isFinite(x) ? x : minX;
+  const cleanY = Number.isFinite(y) ? y : maxY;
 
   return {
-    x: Math.round(Math.min(Math.max(x, minX), maxX)),
-    y: Math.round(Math.min(Math.max(y, minY), maxY)),
+    x: Math.round(Math.min(Math.max(cleanX, minX), maxX)),
+    y: Math.round(Math.min(Math.max(cleanY, minY), maxY)),
   };
 }
 
@@ -103,14 +135,15 @@ export function getDefaultFlamePosition(
   viewportWidth: number,
   viewportHeight: number,
   isRtl: boolean,
-  flameSize = 62
+  flameSize = 62,
+  insets?: Partial<SafeAreaInsets> | null
 ): FlamePosition {
   const safeW = Math.max(320, viewportWidth || 1024);
   const safeH = Math.max(360, viewportHeight || 768);
   // Start free in bottom corner but movable anywhere on screen
   const rawX = isRtl ? 22 : safeW - flameSize - 22;
   const rawY = safeH - flameSize - 24;
-  return clampFlamePosition(rawX, rawY, safeW, safeH, flameSize);
+  return clampFlamePosition(rawX, rawY, safeW, safeH, flameSize, insets);
 }
 
 export function computeAssistantPanelPosition(
@@ -161,7 +194,8 @@ export function computeGuideNearRectPosition(
   rect: { left: number; top: number; right: number; bottom: number; width: number; height: number },
   viewportWidth: number,
   viewportHeight: number,
-  flameSize = 62
+  flameSize = 62,
+  insets?: Partial<SafeAreaInsets> | null
 ): FlamePosition {
   const gap = 14;
   // Prefer placing Flame beside the element without overlapping its clickable area
@@ -173,7 +207,7 @@ export function computeGuideNearRectPosition(
   ];
 
   for (const cand of tryPositions) {
-    const clamped = clampFlamePosition(cand.x, cand.y, viewportWidth, viewportHeight, flameSize);
+    const clamped = clampFlamePosition(cand.x, cand.y, viewportWidth, viewportHeight, flameSize, insets);
     const overlapsHoriz = clamped.x < rect.right + 4 && clamped.x + flameSize > rect.left - 4;
     const overlapsVert = clamped.y < rect.bottom + 4 && clamped.y + flameSize > rect.top - 4;
     if (!(overlapsHoriz && overlapsVert)) {
@@ -181,7 +215,7 @@ export function computeGuideNearRectPosition(
     }
   }
 
-  return clampFlamePosition(rect.right + gap, rect.bottom + gap, viewportWidth, viewportHeight, flameSize);
+  return clampFlamePosition(rect.right + gap, rect.bottom + gap, viewportWidth, viewportHeight, flameSize, insets);
 }
 
 /**
@@ -198,6 +232,7 @@ export function computeSmartFlamePosition(params: {
   hasOpenModal?: boolean;
   activeInputRect?: { left: number; top: number; right: number; bottom: number } | null;
   isRtl?: boolean;
+  insets?: Partial<SafeAreaInsets> | null;
 }): { position: FlamePosition; isAvoidingOverlay: boolean } {
   const flameSize = params.flameSize ?? 62;
   const safeW = Math.max(320, params.viewportWidth || 1024);
@@ -207,7 +242,8 @@ export function computeSmartFlamePosition(params: {
     params.preferredPos.y,
     safeW,
     safeH,
-    flameSize
+    flameSize,
+    params.insets
   );
 
   if (!params.isInputFocused && !params.hasOpenModal) {
@@ -229,14 +265,14 @@ export function computeSmartFlamePosition(params: {
     if (overlapsCandidate) {
       const altX = preferLeftCorner ? safeW - flameSize - 12 : 12;
       return {
-        position: clampFlamePosition(altX, candidateY, safeW, safeH, flameSize),
+        position: clampFlamePosition(altX, candidateY, safeW, safeH, flameSize, params.insets),
         isAvoidingOverlay: true,
       };
     }
   }
 
   return {
-    position: clampFlamePosition(candidateX, candidateY, safeW, safeH, flameSize),
+    position: clampFlamePosition(candidateX, candidateY, safeW, safeH, flameSize, params.insets),
     isAvoidingOverlay: true,
   };
 }
@@ -273,8 +309,9 @@ export function computeAutonomousWanderPosition(params: {
   viewportWidth: number;
   viewportHeight: number;
   flameSize?: number;
-  mood?: 'idle' | 'playing' | 'bored';
+  mood?: 'idle' | 'playing' | 'bored' | 'dancing' | 'hiding';
   seed?: number;
+  insets?: Partial<SafeAreaInsets> | null;
 }): FlamePosition {
   const flameSize = params.flameSize ?? 62;
   const safeW = Math.max(320, params.viewportWidth || 1024);
@@ -287,7 +324,10 @@ export function computeAutonomousWanderPosition(params: {
   if (params.mood === 'playing') {
     nextX += stepUnit * 32;
     nextY += (stepUnit % 2 === 0 ? -1 : 1) * 26;
-  } else if (params.mood === 'bored') {
+  } else if (params.mood === 'dancing') {
+    nextX += stepUnit * 14;
+    nextY += (stepUnit % 2 === 0 ? -1 : 1) * 10;
+  } else if (params.mood === 'bored' || params.mood === 'hiding') {
     // Gently peek near left or right resting edge
     const goLeft = (params.seed ?? 0) % 2 === 0;
     nextX = goLeft ? 16 : safeW - flameSize - 16;
@@ -297,13 +337,13 @@ export function computeAutonomousWanderPosition(params: {
     nextY += (stepUnit >= 0 ? -1 : 1) * 12;
   }
 
-  return clampFlamePosition(nextX, nextY, safeW, safeH, flameSize);
+  return clampFlamePosition(nextX, nextY, safeW, safeH, flameSize, params.insets);
 }
 
 export function getCompanionLivingBubble(params: {
   lang: SupportedLanguage;
   way: InteractionWay;
-  mood: 'idle' | 'playing' | 'bored' | 'sleeping';
+  mood: 'idle' | 'playing' | 'bored' | 'sleeping' | 'greeting' | 'dancing' | 'hiding';
   userNickname?: string;
   programName?: string;
   isOnline?: boolean;
@@ -360,6 +400,26 @@ export function getCompanionLivingBubble(params: {
     return boredPhrases[Math.abs(seed) % boredPhrases.length];
   }
 
+  if (mood === 'dancing') {
+    const dancePhrases =
+      lang === 'en'
+        ? [nick ? `Watch my moves, ${nick}!` : 'Watch my moves!', 'Music in my head — just a quick dance!']
+        : [nick ? `شوف رقصتي يا ${nick}!` : 'شوف رقصتي الحلوة!', 'في موسيقى في بالي.. رقصة سريعة بس!'];
+    return dancePhrases[Math.abs(seed) % dancePhrases.length];
+  }
+
+  if (mood === 'hiding') {
+    const hidePhrases =
+      lang === 'en'
+        ? ['Psst... can you find me?', 'Peekaboo! Still here...']
+        : ['غميضة.. هل تقدر تلاقيني؟', 'أنا هنا.. بس مستخبي شوية!'];
+    return hidePhrases[Math.abs(seed) % hidePhrases.length];
+  }
+
+  if (mood === 'greeting') {
+    return getCompanionTimeGreeting(lang, params.userNickname, new Date().getHours());
+  }
+
   if (mood === 'playing') {
     const playPhrases =
       lang === 'en'
@@ -381,6 +441,69 @@ export function getCompanionLivingBubble(params: {
           'اسألني عن أي بلاغ أو مرّ في جولة سريعة!',
         ];
   return friendlyPhrases[Math.abs(seed) % friendlyPhrases.length];
+}
+
+/** Short, time-aware welcome line. Without a nickname it addresses nobody by name. */
+export function getCompanionTimeGreeting(
+  lang: SupportedLanguage,
+  userNickname?: string,
+  hour: number = new Date().getHours()
+): string {
+  const nick = cleanNickname(userNickname);
+  const h = Number.isFinite(hour) ? ((Math.floor(hour) % 24) + 24) % 24 : 12;
+  const slot: 'morning' | 'afternoon' | 'evening' | 'night' =
+    h >= 5 && h < 12 ? 'morning' : h >= 12 && h < 17 ? 'afternoon' : h >= 17 && h < 22 ? 'evening' : 'night';
+
+  if (lang === 'en') {
+    const base = {
+      morning: 'Good morning',
+      afternoon: 'Good afternoon',
+      evening: 'Good evening',
+      night: 'Still up',
+    }[slot];
+    return nick ? `${base}, ${nick}!` : `${base}!`;
+  }
+  const baseAr = {
+    morning: 'صباح الخير',
+    afternoon: 'نهارك سعيد',
+    evening: 'مساء الخير',
+    night: 'أهلاً بك في هذا الوقت',
+  }[slot];
+  return nick ? `${baseAr} يا ${nick}!` : `${baseAr}!`;
+}
+
+export function getDanceReactionSpeech(
+  lang: SupportedLanguage,
+  userNickname?: string,
+  turnCount = 0
+): string {
+  const nick = cleanNickname(userNickname);
+  const optionsAr = [
+    nick ? `رقصة على شرفك يا ${nick}!` : 'رقصة خفيفة لتغيير الجو!',
+    nick ? `يلا يا ${nick}، نرقص شوية!` : 'الموسيقى شغالة في خيالي!',
+  ];
+  const optionsEn = [
+    nick ? `A little dance for you, ${nick}!` : 'A quick dance to lift the mood!',
+    nick ? `Let's groove, ${nick}!` : 'The music is on in my head!',
+  ];
+  return (lang === 'en' ? optionsEn : optionsAr)[Math.abs(turnCount) % 2];
+}
+
+export function getHideReactionSpeech(
+  lang: SupportedLanguage,
+  userNickname?: string,
+  turnCount = 0
+): string {
+  const nick = cleanNickname(userNickname);
+  const optionsAr = [
+    nick ? `غميضة يا ${nick}.. شفتني؟` : 'غميضة.. شفتني؟',
+    'أنا مستخبي قرب الحافة.. تعال دور عليّ!',
+  ];
+  const optionsEn = [
+    nick ? `Peekaboo, ${nick}! Found me?` : 'Peekaboo! Found me?',
+    'Hiding near the edge — come find me!',
+  ];
+  return (lang === 'en' ? optionsEn : optionsAr)[Math.abs(turnCount) % 2];
 }
 
 export function getPetReactionSpeech(
@@ -769,12 +892,12 @@ export const FEATURE_KNOWLEDGE_BASE: KnowledgeBaseItem[] = [
     titleAr: 'الملف الشخصي واسترجاع البيانات',
     titleEn: 'Profile & Identity Restore',
     answerArVariants: [
-      'في تبويب الملف الشخصي تقدر ترفع صورتك (وتنضغط تلقائياً) وتكتب نبذة عنك، وكمان تقدر تسترجع سجلاتك من الداش بورد باستخدام اسمك ورقم تليفونك المسجل.',
+      'في تبويب الملف الشخصي تقدر ترفع صورتك (وتنضغط تلقائياً) وتكتب نبذة عنك، وكمان تقدر تسترجع سجلاتك المحفوظة باستخدام اسمك ورقم تليفونك المسجل.',
       'لو فتحت من جهاز جديد، استخدم زر استرجاع البيانات داخل الملف الشخصي — بيطابق الاسم ورقم التليفون بدقة عشان يرجع شغلك بأمان.',
     ],
     answerEnVariants: [
       'In Profile you can set a compressed photo and bio, and securely restore your synced records on any device by verifying your name and phone number.',
-      'Profile also houses identity-verified Dashboard Restore so your data follows you safely.',
+      'Profile also houses identity-verified record restore so your data follows you safely.',
     ],
     actionKey: 'open_profile',
     actionTitleAr: 'الانتقال للملف الشخصي',
@@ -872,7 +995,7 @@ export const FEATURE_KNOWLEDGE_BASE: KnowledgeBaseItem[] = [
       'تقدر تخصص شاشة التحليلات بالكامل (إظهار، إخفاء، أو تبديل ترتيب الكروت) ويحفظ النظام ذوقك تلقائياً.',
     ],
     answerEnVariants: [
-      'Comprehensive Analytics visualizes contractor SLAs, issue trends, and delay metrics—and now lets you hide, show, and reorder dashboard panels.',
+      'Comprehensive Analytics visualizes contractor SLAs, issue trends, and delay metrics—and now lets you hide, show, and reorder analytics panels.',
       'Customize which analytics cards matter most to your team and save your layout.',
     ],
     actionKey: 'view_analytics',
@@ -1102,7 +1225,7 @@ export function processAssistantQuery(
   if (isAskingAboutOwnerFeatures && !context.isOwner) {
     if (lang === 'en') {
       return {
-        text: `This governance control (operator bans, Dashboard-side deletions, and Dashboard Templates management) stays exclusive to the **Owner Dashboard**.\n\nIn your workspace you can freely add records, style Excel exports, customize your own program labels, message teammates, or restore your backup.`,
+        text: `This governance control (operator bans, central deletions, and shared-template management) is reserved for the account owner.\n\nIn your workspace you can freely add records, style Excel exports, customize your own program labels, message teammates, or restore your backup.`,
         suggestionChips: [
           'Customize Excel Table',
           'Program Name & Presets',
@@ -1113,7 +1236,7 @@ export function processAssistantQuery(
     }
 
     return {
-      text: `هذا الجزء (الحظر، خيارات الحذف من اللوحة، وإدارة القوالب في الداش بورد) مخصص حصرياً لصلاحيات الداش بورد.\n\nفي واجهتك الحالية يمكنك تسجيل السجلات وتصدير الإكسيل بتنسيقك الخاص وتخصيص اسم برنامجك وحقوله، والتواصل في البوستات والمحادثات.`,
+      text: `هذا الجزء (حظر المشغلين، الحذف المركزي، وإدارة القوالب المشتركة) مخصص لصلاحيات المالك فقط.\n\nفي واجهتك الحالية يمكنك تسجيل السجلات وتصدير الإكسيل بتنسيقك الخاص وتخصيص اسم برنامجك وحقوله، والتواصل في البوستات والمحادثات.`,
       suggestionChips: [
         'تخصيص شكل جدول الإكسيل',
         'تخصيص اسم البرنامج والحقول',

@@ -98,13 +98,16 @@ test('processAssistantQuery enforces owner-only firewall for Dashboard Templates
 
   const userDel = processAssistantQuery('ما هي طريقتا الحذف؟', mockUserContext);
   assert.ok(!userDel.text.includes('dashboard_only'));
-  assert.ok(userDel.text.includes('الداش بورد'));
+  // Regular users are never pointed to the dashboard
+  assert.ok(!userDel.text.includes('الداش بورد'));
+  assert.ok(userDel.text.includes('مخصص لصلاحيات المالك فقط'));
 
   const ownerTpl = processAssistantQuery('قسم القوالب', mockOwnerContext);
   assert.ok(ownerTpl.text.includes('القوالب'));
 
   const userTpl = processAssistantQuery('قسم القوالب', mockUserContext);
-  assert.ok(userTpl.text.includes('مخصص حصرياً لصلاحيات الداش بورد'));
+  assert.ok(userTpl.text.includes('مخصص لصلاحيات المالك فقط'));
+  assert.ok(!userTpl.text.includes('الداش بورد'));
   assert.ok(!userTpl.suggestionChips?.includes('إدارة القوالب في الداش بورد'));
 });
 
@@ -287,4 +290,77 @@ test('Companion personalization omits empty nickname, honors Interaction Ways, a
   });
   assert.ok(wanderPos.x >= 8 && wanderPos.x <= 390 - 62 - 8);
   assert.ok(wanderPos.y >= 68 && wanderPos.y <= 844 - 62 - 8);
+});
+
+import {
+  ZERO_SAFE_AREA,
+  clampFlamePosition,
+  computeAutonomousWanderPosition,
+  getCompanionTimeGreeting,
+  getDanceReactionSpeech,
+  getDefaultFlamePosition,
+  getHideReactionSpeech,
+  normalizeSafeAreaInsets,
+} from './inAppAssistantLogic';
+
+test('clampFlamePosition respects Safe Area insets and never lets a bad saved position escape the viewport', () => {
+  const insets = { top: 44, right: 12, bottom: 34, left: 12 };
+  const topLeft = clampFlamePosition(-500, -500, 390, 844, 62, insets);
+  assert.ok(topLeft.x >= 8 + insets.left);
+  assert.ok(topLeft.y >= 68 + insets.top);
+
+  const bottomRight = clampFlamePosition(99999, 99999, 390, 844, 62, insets);
+  assert.ok(bottomRight.x + 62 <= 390 - 8 - insets.right);
+  assert.ok(bottomRight.y + 62 <= 844 - 8 - insets.bottom);
+
+  const corrupted = clampFlamePosition(NaN, Infinity, 390, 844, 62, insets);
+  assert.ok(Number.isFinite(corrupted.x) && Number.isFinite(corrupted.y));
+  assert.ok(corrupted.x >= 0 && corrupted.y >= 0 && corrupted.x + 62 <= 390 && corrupted.y + 62 <= 844);
+
+  assert.deepEqual(normalizeSafeAreaInsets({ top: -5, left: NaN, bottom: 9999 }), {
+    top: 0,
+    right: 0,
+    bottom: 160,
+    left: 0,
+  });
+  assert.deepEqual(clampFlamePosition(10, 400, 800, 600, 62), clampFlamePosition(10, 400, 800, 600, 62, ZERO_SAFE_AREA));
+});
+
+test('default and wandering positions stay inside the Safe Area on RTL and LTR', () => {
+  const insets = { top: 30, right: 20, bottom: 30, left: 20 };
+  for (const rtl of [true, false]) {
+    const pos = getDefaultFlamePosition(360, 640, rtl, 62, insets);
+    assert.ok(pos.x >= 28 && pos.x + 62 <= 360 - 28);
+    assert.ok(pos.y + 62 <= 640 - 8 - insets.bottom);
+    for (const mood of ['idle', 'playing', 'bored', 'dancing', 'hiding'] as const) {
+      for (let seed = 0; seed < 14; seed += 1) {
+        const next = computeAutonomousWanderPosition({
+          currentPos: pos,
+          viewportWidth: 360,
+          viewportHeight: 640,
+          mood,
+          seed,
+          insets,
+        });
+        assert.ok(next.x >= 8 + insets.left && next.x + 62 <= 360 - 8 - insets.right, `${mood}/${seed} x`);
+        assert.ok(next.y >= 68 + insets.top && next.y + 62 <= 640 - 8 - insets.bottom, `${mood}/${seed} y`);
+      }
+    }
+  }
+});
+
+test('time greeting, dance and hide lines use the nickname only when set, in both languages', () => {
+  assert.equal(getCompanionTimeGreeting('ar', '', 8), 'صباح الخير!');
+  assert.equal(getCompanionTimeGreeting('ar', 'يوسف', 8), 'صباح الخير يا يوسف!');
+  assert.equal(getCompanionTimeGreeting('en', undefined, 14), 'Good afternoon!');
+  assert.equal(getCompanionTimeGreeting('en', 'Sam', 19), 'Good evening, Sam!');
+  assert.ok(getCompanionTimeGreeting('ar', '', 2).length > 0);
+  assert.ok(getCompanionTimeGreeting('ar', '', Number.NaN).length > 0);
+
+  for (let turn = 0; turn < 2; turn += 1) {
+    assert.ok(!getDanceReactionSpeech('ar', '', turn).includes('يا !'));
+    assert.ok(!getHideReactionSpeech('en', '', turn).includes(', !'));
+    assert.ok(getDanceReactionSpeech('ar', 'سالم', turn).length > 0);
+    assert.ok(getHideReactionSpeech('en', 'Sam', turn).includes('Peekaboo') || getHideReactionSpeech('en', 'Sam', turn).includes('Hiding'));
+  }
 });

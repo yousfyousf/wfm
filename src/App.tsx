@@ -3422,6 +3422,7 @@ export default function App() {
         language={language}
         programName={programName}
         columnTitles={columnTitles}
+        lowSpecMode={appearance.lowSpecMode}
         onTriggerAction={handleAssistantAction}
       />
     </>
@@ -4961,6 +4962,7 @@ export default function App() {
         language={language}
         programName={programName}
         columnTitles={columnTitles}
+        lowSpecMode={appearance.lowSpecMode}
         onOpenReportDetails={(rep) => handleEditRecord(rep)}
         onTriggerAction={handleAssistantAction}
       />

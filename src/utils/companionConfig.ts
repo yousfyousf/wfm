@@ -1,6 +1,49 @@
 import { SupportedLanguage } from './i18n';
 
-export type BuiltInCharacterId = 'wameed' | 'rased' | 'sharara' | 'sukoon';
+export type BuiltInCharacterId = 'wameed' | 'rased' | 'sharara' | 'sukoon' | 'midani';
+
+/** Every avatar silhouette available. All of them share the exact same capabilities. */
+export const COMPANION_SHAPE_IDS: readonly BuiltInCharacterId[] = [
+  'wameed',
+  'rased',
+  'sharara',
+  'sukoon',
+  'midani',
+] as const;
+
+/**
+ * Moods/expressions every avatar shape can show. Shape is purely a body silhouette;
+ * the mood layer (face, particles, motion) is shared so no shape ever lacks a capability.
+ */
+export const COMPANION_MOODS = [
+  'idle',
+  'greeting',
+  'hover',
+  'thinking',
+  'guiding',
+  'success',
+  'playing',
+  'dancing',
+  'hiding',
+  'bored',
+  'sleeping',
+] as const;
+export type CompanionMood = (typeof COMPANION_MOODS)[number];
+
+export const COMPANION_MINI_GAME_IDS = [
+  'rps',
+  'which_hand',
+  'catch_sparks',
+  'peekaboo',
+  'dance',
+] as const;
+export type CompanionMiniGameId = (typeof COMPANION_MINI_GAME_IDS)[number];
+
+export const COMPANION_INTERACTION_IDS = ['pet', 'high_five'] as const;
+
+export function isBuiltInShape(value: unknown): value is BuiltInCharacterId {
+  return typeof value === 'string' && (COMPANION_SHAPE_IDS as readonly string[]).includes(value);
+}
 export type CompanionColorMode = 'theme' | 'preset' | 'custom';
 export type InteractionWay = 'friendly_fun' | 'practical_ops' | 'quiet_edge';
 export type DailyCompanionTaskId = 'pet' | 'high_five' | 'play_game' | 'ask_report';
@@ -36,12 +79,18 @@ export interface CompanionPreferences {
   speaks: boolean;
   soundEnabled: boolean;
   showNameTag: boolean;
+  /** Companion is visible by default; only an explicit user choice in Settings hides it. */
+  isVisible: boolean;
+  /** Per-character avatar silhouette override (characterId -> shape). */
+  shapeOverrides: Record<string, BuiltInCharacterId>;
   customCharacters: CustomCompanionCharacter[];
   dailyTasksDate: string;
   dailyTasksDone: DailyCompanionTaskId[];
 }
 
 export const COMPANION_PREFS_STORAGE_KEY = 'balaghat_companion_prefs_v3';
+export const COMPANION_POSITION_STORAGE_KEY = 'balaghat_flame_pos_v2';
+export const COMPANION_RESET_POSITION_EVENT = 'balaghat:companion-reset-position';
 
 export const BUILT_IN_CHARACTERS: CompanionCharacterDefinition[] = [
   {
@@ -79,6 +128,15 @@ export const BUILT_IN_CHARACTERS: CompanionCharacterDefinition[] = [
     taglineAr: 'هادئ ولطيف · حركة ناعمة وتركيز بلا ضوضاء',
     taglineEn: 'Calm & gentle · Peaceful low-motion companion',
     defaultColor: '#10b981',
+  },
+  {
+    id: 'midani',
+    baseShape: 'midani',
+    nameAr: 'ميداني',
+    nameEn: 'Midani',
+    taglineAr: 'مدمج وواضح · تباين عالٍ مناسب للعمل السريع',
+    taglineEn: 'Compact & crisp · High-contrast quick-work buddy',
+    defaultColor: '#f97316',
   },
 ];
 
@@ -120,13 +178,36 @@ export const DEFAULT_COMPANION_PREFERENCES: CompanionPreferences = {
   autonomousMove: true,
   speaks: true,
   soundEnabled: false,
-  showNameTag: true,
+  showNameTag: false,
+  isVisible: true,
+  shapeOverrides: {},
   customCharacters: [],
   dailyTasksDate: getTodayDateIso(),
   dailyTasksDone: [],
 };
 
 const companionPrefsMemory = new Map<string, CompanionPreferences>();
+const companionPrefsListeners = new Set<(prefs: CompanionPreferences) => void>();
+
+/** Lets Settings and the floating companion stay in sync inside one page. */
+export function subscribeCompanionPreferences(
+  listener: (prefs: CompanionPreferences) => void
+): () => void {
+  companionPrefsListeners.add(listener);
+  return () => {
+    companionPrefsListeners.delete(listener);
+  };
+}
+
+function notifyCompanionPreferences(prefs: CompanionPreferences): void {
+  companionPrefsListeners.forEach((listener) => {
+    try {
+      listener(prefs);
+    } catch {
+      // a broken subscriber must never block saving
+    }
+  });
+}
 
 export function normalizeHexColor(raw: unknown, fallback = '#0ea5e9'): string {
   if (typeof raw !== 'string') return fallback;
@@ -150,9 +231,7 @@ function sanitizeCustomCharacter(raw: unknown): CustomCompanionCharacter | null 
   const id = sanitizeCompanionLabel(obj.id, 40);
   const nameAr = sanitizeCompanionLabel(obj.nameAr, 24);
   const nameEn = sanitizeCompanionLabel(obj.nameEn, 24) || nameAr;
-  const rawShape = String(obj.baseShape || 'wameed');
-  const baseShape: BuiltInCharacterId =
-    rawShape === 'rased' || rawShape === 'sharara' || rawShape === 'sukoon' ? rawShape : 'wameed';
+  const baseShape: BuiltInCharacterId = isBuiltInShape(obj.baseShape) ? obj.baseShape : 'wameed';
   if (!id || !nameAr) return null;
   return {
     id,
@@ -197,6 +276,17 @@ export function mergeWithDefaultPreferences(
     BUILT_IN_CHARACTERS.some((c) => c.id === candidateCharId) ||
     customCharacters.some((c) => c.id === candidateCharId);
 
+  const shapeOverrides: Record<string, BuiltInCharacterId> = {};
+  if (obj.shapeOverrides && typeof obj.shapeOverrides === 'object' && !Array.isArray(obj.shapeOverrides)) {
+    for (const [key, value] of Object.entries(obj.shapeOverrides as Record<string, unknown>).slice(0, 16)) {
+      const cleanKey = sanitizeCompanionLabel(key, 40);
+      const known =
+        BUILT_IN_CHARACTERS.some((c) => c.id === cleanKey) ||
+        customCharacters.some((c) => c.id === cleanKey);
+      if (cleanKey && known && isBuiltInShape(value)) shapeOverrides[cleanKey] = value;
+    }
+  }
+
   return {
     selectedCharacterId: charExists ? candidateCharId : 'wameed',
     companionName: sanitizeCompanionLabel(obj.companionName, 26),
@@ -208,7 +298,10 @@ export function mergeWithDefaultPreferences(
     autonomousMove: typeof obj.autonomousMove === 'boolean' ? obj.autonomousMove : true,
     speaks: typeof obj.speaks === 'boolean' ? obj.speaks : true,
     soundEnabled: typeof obj.soundEnabled === 'boolean' ? obj.soundEnabled : false,
-    showNameTag: typeof obj.showNameTag === 'boolean' ? obj.showNameTag : true,
+    showNameTag: typeof obj.showNameTag === 'boolean' ? obj.showNameTag : false,
+    // Anti-hidden: visible unless the user explicitly saved isVisible === false.
+    isVisible: obj.isVisible === false ? false : true,
+    shapeOverrides,
     customCharacters,
     dailyTasksDate: todayIso,
     dailyTasksDone,
@@ -241,6 +334,7 @@ export function saveCompanionPreferences(prefs: CompanionPreferences): Companion
   } catch {
     // ignore storage quota errors
   }
+  notifyCompanionPreferences(clean);
   return clean;
 }
 
@@ -254,20 +348,24 @@ export function resetCompanionPreferences(): CompanionPreferences {
   } catch {
     // ignore
   }
+  notifyCompanionPreferences(clean);
   return clean;
 }
 
 export function resolveActiveCharacterDefinition(
   prefs: CompanionPreferences
 ): CompanionCharacterDefinition {
+  const override = prefs.shapeOverrides?.[prefs.selectedCharacterId];
   const builtIn = BUILT_IN_CHARACTERS.find((c) => c.id === prefs.selectedCharacterId);
-  if (builtIn) return builtIn;
+  if (builtIn) {
+    return override && override !== builtIn.baseShape ? { ...builtIn, baseShape: override } : builtIn;
+  }
 
   const custom = prefs.customCharacters.find((c) => c.id === prefs.selectedCharacterId);
   if (custom) {
     return {
       id: custom.id,
-      baseShape: custom.baseShape,
+      baseShape: override || custom.baseShape,
       nameAr: custom.nameAr,
       nameEn: custom.nameEn || custom.nameAr,
       taglineAr: 'شخصية مخصصة من تصميمك',
@@ -278,6 +376,31 @@ export function resolveActiveCharacterDefinition(
   }
 
   return BUILT_IN_CHARACTERS[0];
+}
+
+/** Avatar silhouette currently drawn for the selected character. */
+export function resolveActiveShape(prefs: CompanionPreferences): BuiltInCharacterId {
+  return resolveActiveCharacterDefinition(prefs).baseShape;
+}
+
+/** Change the avatar silhouette tied to one character; picking its own default clears the override. */
+export function setCharacterShape(
+  prefs: CompanionPreferences,
+  characterId: string,
+  shape: BuiltInCharacterId
+): CompanionPreferences {
+  if (!isBuiltInShape(shape)) return prefs;
+  const builtIn = BUILT_IN_CHARACTERS.find((c) => c.id === characterId);
+  const custom = prefs.customCharacters.find((c) => c.id === characterId);
+  if (!builtIn && !custom) return prefs;
+  const ownShape = builtIn ? builtIn.baseShape : custom!.baseShape;
+  const nextOverrides = { ...prefs.shapeOverrides };
+  if (shape === ownShape) {
+    delete nextOverrides[characterId];
+  } else {
+    nextOverrides[characterId] = shape;
+  }
+  return saveCompanionPreferences({ ...prefs, shapeOverrides: nextOverrides });
 }
 
 export function resolveActiveCompanionName(
@@ -356,6 +479,39 @@ export function markDailyCompanionTaskDone(
     dailyTasksDate: today,
     dailyTasksDone: [...baseDone, taskId],
   });
+}
+
+/** Forget the stored position and tell the live companion to jump back to a safe spot. */
+export function requestCompanionPositionReset(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(COMPANION_POSITION_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new Event(COMPANION_RESET_POSITION_EVENT));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/** Explicitly show or hide the companion (only this setting may ever hide it). */
+export function setCompanionVisibility(
+  prefs: CompanionPreferences,
+  isVisible: boolean
+): CompanionPreferences {
+  return saveCompanionPreferences({ ...prefs, isVisible });
+}
+
+/** "Show and restore default position": visible again, back inside the safe viewport area. */
+export function showAndRestoreCompanion(prefs: CompanionPreferences): CompanionPreferences {
+  const next = saveCompanionPreferences({ ...prefs, isVisible: true });
+  requestCompanionPositionReset();
+  return next;
 }
 
 /**

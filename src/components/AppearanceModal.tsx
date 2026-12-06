@@ -10,7 +10,7 @@ import {
   type ThemePresetId,
 } from '../utils/appearance';
 import { BrandLogoIcon } from './BrandLogoIcon';
-
+import { CompanionSettingsSection } from './CompanionSettingsSection';
 import { useLanguage } from '../utils/i18n';
 
 interface AppearanceTriggerButtonProps {
@@ -77,6 +77,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   onClose,
   onNotify,
 }) => {
+  const { language } = useLanguage();
   if (!isOpen) return null;
 
   return (
@@ -313,6 +314,19 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
               />
             </button>
           </div>
+
+          {/* Interactive companion: the single home for editing / hiding / restoring it */}
+          <CompanionSettingsSection
+            language={language}
+            isDark={isDarkMode}
+            accentColor={appearance.accentColor}
+            lowSpecMode={appearance.lowSpecMode}
+            onToggleLowSpec={(next) => {
+              onUpdateAppearance({ lowSpecMode: next });
+              onNotify?.(next ? 'تم تفعيل وضع الأجهزة الضعيفة (Lite Mode)' : 'تم إيقاف وضع الأجهزة الضعيفة');
+            }}
+            onNotify={onNotify}
+          />
 
           {/* Brand App Icon Picker */}
           <div className="space-y-2.5">

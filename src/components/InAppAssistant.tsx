@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, MotionConfig } from 'motion/react';
 import {
   X,
@@ -10,19 +11,13 @@ import {
   HelpCircle,
   ChevronLeft,
   ChevronRight,
-  Sliders,
-  RotateCcw,
   Zap,
   Navigation,
   Layers,
   MessageSquare,
   Gamepad2,
-  Plus,
-  Trash2,
   Heart,
   Hand,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { ReportRecord } from '../utils/reportLogic';
 import {
@@ -39,29 +34,29 @@ import {
   computeSmartFlamePosition,
   computeAutonomousWanderPosition,
   getCompanionLivingBubble,
+  getCompanionTimeGreeting,
+  getDanceReactionSpeech,
   getPetReactionSpeech,
   getHighFiveReactionSpeech,
+  SafeAreaInsets,
+  ZERO_SAFE_AREA,
 } from '../utils/inAppAssistantLogic';
+import { readSafeAreaInsets } from '../utils/safeArea';
 import { FlameCharacter, FlameCharacterState } from './FlameCharacter';
 import { CompanionMiniGames } from './CompanionMiniGames';
 import {
-  BUILT_IN_CHARACTERS,
-  BuiltInCharacterId,
-  COMPANION_PRESET_COLORS,
-  CompanionColorMode,
-  CompanionPreferences,
-  InteractionWay,
-  addCustomCharacter,
+  COMPANION_POSITION_STORAGE_KEY,
+  COMPANION_RESET_POSITION_EVENT,
+  CompanionMood,
   loadCompanionPreferences,
   markDailyCompanionTaskDone,
   playCompanionChime,
-  removeCustomCharacter,
-  resetCompanionPreferences,
   resolveActiveCharacterDefinition,
   resolveActiveCompanionName,
   resolveEffectiveCompanionColor,
   saveCompanionPreferences,
 } from '../utils/companionConfig';
+import { useCompanionPreferences } from '../utils/useCompanionPreferences';
 import { SupportedLanguage, useLanguage, getTranslation } from '../utils/i18n';
 
 interface InAppAssistantProps {
@@ -74,12 +69,14 @@ interface InAppAssistantProps {
   language?: SupportedLanguage;
   programName?: string;
   columnTitles?: Record<string, string>;
+  /** Lite / Low-Spec mode: lighter effects and fewer endless loops. Never hides the companion. */
+  lowSpecMode?: boolean;
   onOpenReportDetails?: (report: ReportRecord) => void;
   onTriggerAction?: (actionKey: string) => void;
 }
 
 export const ASSISTANT_NAME_STORAGE_KEY = 'balaghat_assistant_name_v1';
-export const FLAME_POSITION_STORAGE_KEY = 'balaghat_flame_pos_v2';
+export const FLAME_POSITION_STORAGE_KEY = COMPANION_POSITION_STORAGE_KEY;
 export const DEFAULT_ASSISTANT_NAME_AR = 'وميض';
 export const DEFAULT_ASSISTANT_NAME_EN = 'Wameed';
 
@@ -114,7 +111,7 @@ export function setStoredAssistantName(name: string): void {
   }
 }
 
-function loadSavedFlamePosition(isRtl: boolean): FlamePosition {
+function loadSavedFlamePosition(isRtl: boolean, insets: SafeAreaInsets): FlamePosition {
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
   try {
@@ -122,15 +119,16 @@ function loadSavedFlamePosition(isRtl: boolean): FlamePosition {
       const raw = localStorage.getItem(FLAME_POSITION_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (typeof parsed?.x === 'number' && typeof parsed?.y === 'number') {
-          return clampFlamePosition(parsed.x, parsed.y, vw, vh, FLAME_SIZE);
+        if (Number.isFinite(parsed?.x) && Number.isFinite(parsed?.y)) {
+          // Auto-check on load: a stale/off-screen saved spot is pulled back inside the viewport + Safe Area.
+          return clampFlamePosition(parsed.x, parsed.y, vw, vh, FLAME_SIZE, insets);
         }
       }
     }
   } catch {
     // ignore
   }
-  return getDefaultFlamePosition(vw, vh, isRtl, FLAME_SIZE);
+  return getDefaultFlamePosition(vw, vh, isRtl, FLAME_SIZE, insets);
 }
 
 function saveFlamePosition(pos: FlamePosition): void {
@@ -143,7 +141,18 @@ function saveFlamePosition(pos: FlamePosition): void {
   }
 }
 
-type AssistantTabId = 'chat' | 'play' | 'customize';
+/** Main-screen tabs are guidance + play only. Editing the companion lives in the top Settings. */
+type AssistantTabId = 'chat' | 'play';
+
+/** Moods that a random wander tick must never overwrite. */
+const PROTECTED_MOODS: ReadonlySet<CompanionMood> = new Set<CompanionMood>([
+  'guiding',
+  'thinking',
+  'success',
+  'greeting',
+  'dancing',
+  'hiding',
+]);
 
 export const InAppAssistant: React.FC<InAppAssistantProps> = ({
   reports,
@@ -155,6 +164,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
   language: propLanguage,
   programName,
   columnTitles,
+  lowSpecMode = false,
   onOpenReportDetails,
   onTriggerAction,
 }) => {
@@ -164,7 +174,8 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
 
   const [isOpen, setIsOpen] = useState(false);
   const [panelTab, setPanelTab] = useState<AssistantTabId>('chat');
-  const [prefs, setPrefs] = useState<CompanionPreferences>(() => loadCompanionPreferences());
+  const [prefs, updatePrefs] = useCompanionPreferences();
+  const isCompanionVisible = prefs.isVisible !== false;
 
   const activeCharDef = useMemo(() => resolveActiveCharacterDefinition(prefs), [prefs]);
   const assistantName = useMemo(
@@ -176,18 +187,17 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
     [prefs, accentColor]
   );
 
-  // Custom Character builder state
-  const [showCustomForm, setShowCustomForm] = useState(false);
-  const [customNameInput, setCustomNameInput] = useState('');
-  const [customShapeInput, setCustomShapeInput] = useState<BuiltInCharacterId>('wameed');
-  const [customColorInput, setCustomColorInput] = useState('#0ea5e9');
-
   // Viewport + free position + drag
   const [viewport, setViewport] = useState(() => ({
     w: typeof window !== 'undefined' ? window.innerWidth : 1280,
     h: typeof window !== 'undefined' ? window.innerHeight : 800,
   }));
-  const [flamePos, setFlamePos] = useState<FlamePosition>(() => loadSavedFlamePosition(isRtl));
+  const [safeInsets, setSafeInsets] = useState<SafeAreaInsets>(() => readSafeAreaInsets());
+  const safeInsetsRef = useRef<SafeAreaInsets>(safeInsets);
+  safeInsetsRef.current = safeInsets;
+  const [flamePos, setFlamePos] = useState<FlamePosition>(() =>
+    loadSavedFlamePosition(isRtl, safeInsets)
+  );
   const [isDragging, setIsDragging] = useState(false);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
 
@@ -227,16 +237,6 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
   } | null>(null);
   const [hasOpenModal, setHasOpenModal] = useState(false);
 
-  const updatePrefs = useCallback(
-    (updater: CompanionPreferences | ((prev: CompanionPreferences) => CompanionPreferences)) => {
-      setPrefs((prev) => {
-        const next = typeof updater === 'function' ? updater(prev) : updater;
-        return saveCompanionPreferences(next);
-      });
-    },
-    []
-  );
-
   // Track reduced-motion setting
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -252,14 +252,21 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
     }
   }, []);
 
-  // Re-clamp inside viewport on resize and orientation changes
+  // Auto-check the position on load and re-clamp inside viewport + Safe Area on resize / rotation
   useEffect(() => {
     const handleViewportUpdate = () => {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
+      const insets = readSafeAreaInsets();
+      setSafeInsets(insets);
       setViewport({ w: vw, h: vh });
-      setFlamePos((prev) => clampFlamePosition(prev.x, prev.y, vw, vh, FLAME_SIZE));
+      setFlamePos((prev) => {
+        const next = clampFlamePosition(prev.x, prev.y, vw, vh, FLAME_SIZE, insets);
+        if (next.x !== prev.x || next.y !== prev.y) saveFlamePosition(next);
+        return next;
+      });
     };
+    handleViewportUpdate();
     window.addEventListener('resize', handleViewportUpdate);
     window.addEventListener('orientationchange', handleViewportUpdate);
     return () => {
@@ -267,6 +274,72 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       window.removeEventListener('orientationchange', handleViewportUpdate);
     };
   }, []);
+
+  // "Show & restore default position" from Settings jumps the companion to a safe default spot
+  useEffect(() => {
+    const onReset = () => {
+      const next = getDefaultFlamePosition(
+        window.innerWidth,
+        window.innerHeight,
+        isRtl,
+        FLAME_SIZE,
+        safeInsetsRef.current
+      );
+      setFlamePos(next);
+      saveFlamePosition(next);
+      setIsDragging(false);
+      setCharacterState('idle');
+    };
+    window.addEventListener(COMPANION_RESET_POSITION_EVENT, onReset);
+    return () => window.removeEventListener(COMPANION_RESET_POSITION_EVENT, onReset);
+  }, [isRtl]);
+
+  // A hidden companion has no open panel
+  useEffect(() => {
+    if (!isCompanionVisible) setIsOpen(false);
+  }, [isCompanionVisible]);
+
+  // Greets once when the companion first appears (time-aware, uses the nickname only if set)
+  const greetedRef = useRef(false);
+  useEffect(() => {
+    if (greetedRef.current || !isCompanionVisible) return;
+    greetedRef.current = true;
+    setCharacterState('greeting');
+    if (prefs.speaks && prefs.interactionWay !== 'quiet_edge') {
+      setCharacterSpeech(getCompanionTimeGreeting(activeLang, prefs.userNickname));
+    }
+    const timer = setTimeout(() => {
+      setCharacterState((prev) => (prev === 'greeting' ? 'idle' : prev));
+      setCharacterSpeech((prev) => (prev ? '' : prev));
+    }, 3200);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isCompanionVisible]);
+
+  // Lets the mini-games drive the companion's mood (dance, hide, win...) for every avatar shape
+  const moodResetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handleCompanionMood = useCallback(
+    (mood: CompanionMood, durationMs = 2000) => {
+      lastActivityRef.current = Date.now();
+      setCharacterState(mood);
+      if (mood === 'dancing') {
+        playCompanionChime('high_five', prefs.soundEnabled);
+        setCharacterSpeech(getDanceReactionSpeech(activeLang, prefs.userNickname, turnCount));
+      }
+      if (moodResetRef.current) clearTimeout(moodResetRef.current);
+      moodResetRef.current = setTimeout(() => {
+        setCharacterState((prev) => (prev === mood ? 'idle' : prev));
+        setCharacterSpeech('');
+      }, durationMs);
+    },
+    [activeLang, prefs.soundEnabled, prefs.userNickname, turnCount]
+  );
+  useEffect(
+    () => () => {
+      if (moodResetRef.current) clearTimeout(moodResetRef.current);
+    },
+    []
+  );
 
   // Track user interaction time for sleeping/calm wakeup
   const markInteraction = useCallback(() => {
@@ -393,9 +466,17 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
 
       // Friendly companions occasionally shift between idle, bored, and playing
       if (prefs.interactionWay === 'friendly_fun') {
-        const nextMood: 'idle' | 'playing' | 'bored' =
-          tick % 5 === 0 ? 'bored' : tick % 3 === 0 ? 'playing' : 'idle';
-        setCharacterState(nextMood);
+        const nextMood: 'idle' | 'playing' | 'bored' | 'hiding' | 'dancing' =
+          tick % 7 === 0
+            ? 'hiding'
+            : tick % 11 === 0
+            ? 'dancing'
+            : tick % 5 === 0
+            ? 'bored'
+            : tick % 3 === 0
+            ? 'playing'
+            : 'idle';
+        setCharacterState((prev) => (PROTECTED_MOODS.has(prev) ? prev : nextMood));
         setFlamePos((prev) => {
           const next = computeAutonomousWanderPosition({
             currentPos: prev,
@@ -404,6 +485,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
             flameSize: FLAME_SIZE,
             mood: nextMood,
             seed: tick,
+            insets: safeInsetsRef.current,
           });
           saveFlamePosition(next);
           return next;
@@ -418,6 +500,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
             flameSize: FLAME_SIZE,
             mood: 'idle',
             seed: tick,
+            insets: safeInsetsRef.current,
           });
           saveFlamePosition(next);
           return next;
@@ -443,8 +526,12 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       return;
     }
 
-    const moodForBubble: 'idle' | 'playing' | 'bored' | 'sleeping' =
-      characterState === 'playing' || characterState === 'bored' || characterState === 'sleeping'
+    const moodForBubble: 'idle' | 'playing' | 'bored' | 'sleeping' | 'dancing' | 'hiding' =
+      characterState === 'playing' ||
+      characterState === 'bored' ||
+      characterState === 'sleeping' ||
+      characterState === 'dancing' ||
+      characterState === 'hiding'
         ? characterState
         : 'idle';
 
@@ -547,7 +634,8 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
         meta.originY + dy,
         window.innerWidth,
         window.innerHeight,
-        FLAME_SIZE
+        FLAME_SIZE,
+        safeInsetsRef.current
       );
       setFlamePos(next);
     }
@@ -571,7 +659,8 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
           meta.originY + (e.clientY - meta.startClientY),
           window.innerWidth,
           window.innerHeight,
-          FLAME_SIZE
+          FLAME_SIZE,
+          safeInsetsRef.current
         )
       );
     } else {
@@ -714,23 +803,6 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
     [markInteraction, prefs.soundEnabled, updatePrefs]
   );
 
-  const handleResetDefaults = useCallback(() => {
-    const clean = resetCompanionPreferences();
-    setPrefs(clean);
-    const defaultPos = getDefaultFlamePosition(
-      window.innerWidth,
-      window.innerHeight,
-      isRtl,
-      FLAME_SIZE
-    );
-    setFlamePos(defaultPos);
-    saveFlamePosition(defaultPos);
-    setCharacterState('idle');
-    setShowCustomForm(false);
-    setCustomNameInput('');
-    playCompanionChime('switch', clean.soundEnabled);
-  }, [isRtl]);
-
   const handleExecuteAction = useCallback(
     (action: AssistantServiceAction) => {
       markInteraction();
@@ -785,7 +857,8 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
               rect,
               window.innerWidth,
               window.innerHeight,
-              FLAME_SIZE
+              FLAME_SIZE,
+              safeInsetsRef.current
             );
             setFlamePos(nextPos);
             saveFlamePosition(nextPos);
@@ -887,8 +960,9 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
         hasOpenModal: hasOpenModal && !isOpen,
         activeInputRect,
         isRtl,
+        insets: safeInsets,
       }),
-    [flamePos, viewport, isInputFocused, hasOpenModal, isOpen, activeInputRect, isRtl]
+    [flamePos, viewport, isInputFocused, hasOpenModal, isOpen, activeInputRect, isRtl, safeInsets]
   );
 
   const effectivePos = isDragging ? flamePos : smartFlame.position;
@@ -933,14 +1007,36 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       ? isEn
         ? 'Guiding'
         : 'يرشدك'
+      : characterState === 'dancing'
+      ? isEn
+        ? 'Dancing'
+        : 'يرقص'
+      : characterState === 'hiding'
+      ? isEn
+        ? 'Hiding'
+        : 'يختبئ'
+      : characterState === 'greeting'
+      ? isEn
+        ? 'Welcome'
+        : 'يرحب'
+      : characterState === 'success'
+      ? isEn
+        ? 'Happy'
+        : 'سعيد'
       : isEn
       ? 'Calm'
       : 'هادئ';
 
-  return (
+  const portalTarget = typeof document !== 'undefined' ? document.body : null;
+  if (!portalTarget) return null;
+
+  const companionTree = (
     <MotionConfig reducedMotion="user">
       {/* Freely Draggable Companion Mascot (Zero Enclosing Circle, Smart Avoidance) */}
+      {isCompanionVisible && (
       <div
+        data-companion-root="true"
+        data-companion-lite={lowSpecMode ? 'true' : 'false'}
         role="button"
         tabIndex={0}
         aria-label={`${getTranslation('assistantAriaOpen', activeLang)}: ${assistantName}`}
@@ -997,12 +1093,14 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
           }
           speechText={characterSpeech}
           bubbleAlign={bubbleAlign}
+          lite={lowSpecMode}
         />
       </div>
+      )}
 
       {/* Interactive Companion Panel */}
       <AnimatePresence>
-        {isOpen && (
+        {isOpen && isCompanionVisible && (
           <motion.div
             key="in-app-assistant-panel"
             initial={{ opacity: 0, y: 20, scale: 0.95 }}
@@ -1040,7 +1138,9 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
                     size={40}
                     accentColor={effectiveCompanionColor}
                     isDark={isDark}
+                    lite={lowSpecMode}
                     language={activeLang}
+                    testId="companion-panel-avatar"
                   />
                 </div>
                 <div className="min-w-0 flex-1">
@@ -1066,21 +1166,6 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  onClick={() =>
-                    updatePrefs((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }))
-                  }
-                  aria-label={isEn ? 'Toggle gentle companion sounds' : 'تبديل أصوات الرفيق اللطيفة'}
-                  title={isEn ? 'Gentle Sounds' : 'الأصوات اللطيفة'}
-                  className="p-1.5 rounded-xl text-white/80 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-                >
-                  {prefs.soundEnabled ? (
-                    <Volume2 className="w-4 h-4 text-emerald-300" />
-                  ) : (
-                    <VolumeX className="w-4 h-4" />
-                  )}
-                </button>
-                <button
-                  type="button"
                   onClick={() => setIsOpen(false)}
                   aria-label="Close"
                   className="p-1.5 rounded-xl text-white/80 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
@@ -1091,12 +1176,11 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
             </div>
 
             {/* Panel Mode Tabs */}
-            <div className="grid grid-cols-3 gap-1 px-3 py-2 bg-slate-100/80 dark:bg-slate-900/90 border-b border-slate-200/70 dark:border-slate-800 shrink-0">
+            <div className="grid grid-cols-2 gap-1 px-3 py-2 bg-slate-100/80 dark:bg-slate-900/90 border-b border-slate-200/70 dark:border-slate-800 shrink-0">
               {(
                 [
                   { id: 'chat', label: isEn ? 'Chat' : 'المحادثة', Icon: MessageSquare },
                   { id: 'play', label: isEn ? 'Games & Fun' : 'الألعاب', Icon: Gamepad2 },
-                  { id: 'customize', label: isEn ? 'Characters' : 'الشخصيات', Icon: Sliders },
                 ] as const
               ).map(({ id, label, Icon }) => {
                 const isTabActive = panelTab === id;
@@ -1353,456 +1437,15 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
                 onPet={handlePetCompanion}
                 onHighFive={handleHighFiveCompanion}
                 onGameRoundComplete={handleGameRoundComplete}
+                onMood={handleCompanionMood}
               />
-            )}
-
-            {/* Tab 3: Companion World (Characters, Ways, Colors, Moods, Names, Reset) */}
-            {panelTab === 'customize' && (
-              <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5 bg-slate-50/55 dark:bg-slate-950/45 text-xs">
-                {/* Character Gallery */}
-                <div className="rounded-2xl glass-surface p-3 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="font-bold text-slate-800 dark:text-slate-100">
-                      {isEn ? 'Companion Characters' : 'عالم الشخصيات'}
-                    </h4>
-                    <button
-                      type="button"
-                      data-testid="toggle-custom-character-form-btn"
-                      onClick={() => setShowCustomForm((s) => !s)}
-                      className="inline-flex items-center gap-1 rounded-xl glass-subtle px-2.5 py-1 text-[11px] font-bold text-sky-600 dark:text-sky-300 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{isEn ? 'Create Custom' : 'شخصية مخصصة'}</span>
-                    </button>
-                  </div>
-
-                  {showCustomForm && (
-                    <div className="rounded-xl bg-slate-100/80 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 p-2.5 space-y-2">
-                      <input
-                        type="text"
-                        value={customNameInput}
-                        onChange={(e) => setCustomNameInput(e.target.value)}
-                        maxLength={24}
-                        data-testid="custom-character-name-input"
-                        placeholder={isEn ? 'Custom character name...' : 'اسم شخصيتك المخصصة...'}
-                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                      />
-                      <div className="flex items-center gap-2">
-                        <select
-                          value={customShapeInput}
-                          onChange={(e) => setCustomShapeInput(e.target.value as BuiltInCharacterId)}
-                          className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                        >
-                          {BUILT_IN_CHARACTERS.map((c) => (
-                            <option key={c.id} value={c.baseShape}>
-                              {isEn ? c.nameEn : c.nameAr}
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          type="color"
-                          value={customColorInput}
-                          onChange={(e) => setCustomColorInput(e.target.value)}
-                          aria-label={isEn ? 'Character color' : 'لون الشخصية'}
-                          className="w-9 h-8 rounded border border-slate-300 dark:border-slate-700 cursor-pointer bg-transparent"
-                        />
-                        <button
-                          type="button"
-                          data-testid="save-custom-character-btn"
-                          onClick={() => {
-                            if (!customNameInput.trim()) return;
-                            const next = addCustomCharacter(prefs, {
-                              name: customNameInput,
-                              baseShape: customShapeInput,
-                              color: customColorInput,
-                            });
-                            setPrefs(next);
-                            setCustomNameInput('');
-                            setShowCustomForm(false);
-                            playCompanionChime('switch', prefs.soundEnabled);
-                          }}
-                          className="rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3 py-1.5 text-[11px] cursor-pointer"
-                        >
-                          {isEn ? 'Add' : 'حفظ'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-2 gap-2">
-                    {BUILT_IN_CHARACTERS.map((char) => {
-                      const active = prefs.selectedCharacterId === char.id;
-                      return (
-                        <button
-                          key={char.id}
-                          type="button"
-                          data-testid={`select-character-${char.id}`}
-                          onClick={() => {
-                            updatePrefs((prev) => ({
-                              ...prev,
-                              selectedCharacterId: char.id,
-                            }));
-                            playCompanionChime('switch', prefs.soundEnabled);
-                          }}
-                          className={`rounded-xl p-2 border text-start transition-all cursor-pointer flex items-center gap-2 ${
-                            active
-                              ? 'border-sky-500 bg-sky-50/70 dark:bg-sky-950/40 shadow-xs'
-                              : 'glass-subtle border-slate-200/70 dark:border-white/10 hover:opacity-90'
-                          }`}
-                        >
-                          <FlameCharacter
-                            state="idle"
-                            archetype={char.baseShape}
-                            size={34}
-                            accentColor={
-                              prefs.colorMode === 'theme' ? char.defaultColor : effectiveCompanionColor
-                            }
-                            isDark={isDark}
-                            reducedMotion={prefersReducedMotion}
-                            language={activeLang}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <p className="font-bold text-slate-900 dark:text-slate-100 truncate">
-                              {isEn ? char.nameEn : char.nameAr}
-                            </p>
-                            <p className="text-[10px] text-slate-500 dark:text-slate-400 line-clamp-2 leading-tight">
-                              {isEn ? char.taglineEn : char.taglineAr}
-                            </p>
-                          </div>
-                        </button>
-                      );
-                    })}
-
-                    {prefs.customCharacters.map((customChar) => {
-                      const active = prefs.selectedCharacterId === customChar.id;
-                      return (
-                        <div
-                          key={customChar.id}
-                          className={`rounded-xl p-2 border flex items-center gap-1.5 ${
-                            active
-                              ? 'border-sky-500 bg-sky-50/70 dark:bg-sky-950/40'
-                              : 'glass-subtle border-slate-200/70 dark:border-white/10'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              updatePrefs((prev) => ({
-                                ...prev,
-                                selectedCharacterId: customChar.id,
-                              }));
-                              playCompanionChime('switch', prefs.soundEnabled);
-                            }}
-                            className="flex items-center gap-2 min-w-0 flex-1 text-start cursor-pointer"
-                          >
-                            <FlameCharacter
-                              state="idle"
-                              archetype={customChar.baseShape}
-                              size={32}
-                              accentColor={customChar.color}
-                              isDark={isDark}
-                              reducedMotion={prefersReducedMotion}
-                              language={activeLang}
-                            />
-                            <span className="font-bold text-slate-900 dark:text-slate-100 truncate">
-                              {isEn ? customChar.nameEn : customChar.nameAr}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPrefs((prev) => removeCustomCharacter(prev, customChar.id))}
-                            aria-label={isEn ? 'Remove custom character' : 'حذف الشخصية'}
-                            className="p-1 rounded-lg text-rose-500 hover:bg-rose-500/10 cursor-pointer shrink-0"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Names & Identity */}
-                <div className="rounded-2xl glass-surface p-3 space-y-2.5">
-                  <h4 className="font-bold text-slate-800 dark:text-slate-100">
-                    {isEn ? 'Names & Personal Greeting' : 'الأسماء والنداء الشخصي'}
-                  </h4>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                        {isEn ? 'Character Name' : 'اسم الشخصية'}
-                      </label>
-                      <input
-                        type="text"
-                        value={prefs.companionName}
-                        onChange={(e) =>
-                          updatePrefs((prev) => ({ ...prev, companionName: e.target.value.slice(0, 26) }))
-                        }
-                        maxLength={26}
-                        data-testid="companion-name-custom-input"
-                        placeholder={isEn ? activeCharDef.nameEn : activeCharDef.nameAr}
-                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                        {isEn ? 'Your Name to Companion' : 'اسمك عنده (اختياري)'}
-                      </label>
-                      <input
-                        type="text"
-                        value={prefs.userNickname}
-                        onChange={(e) =>
-                          updatePrefs((prev) => ({ ...prev, userNickname: e.target.value.slice(0, 24) }))
-                        }
-                        maxLength={24}
-                        data-testid="companion-user-nickname-input"
-                        placeholder={isEn ? 'Leave empty to omit' : 'اتركه فارغاً لعدم ذكر اسم'}
-                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Interaction Ways */}
-                <div className="rounded-2xl glass-surface p-3 space-y-2">
-                  <h4 className="font-bold text-slate-800 dark:text-slate-100">
-                    {isEn ? 'Interaction Ways' : 'الطُرُق (أسلوب التفاعل)'}
-                  </h4>
-                  <div className="space-y-1.5">
-                    {(
-                      [
-                        {
-                          id: 'friendly_fun' as InteractionWay,
-                          titleAr: 'ودود ومرح',
-                          descAr: 'كلام متنوع، ألعاب خفيفة، طبطبة وكفّك وردود لطيفة لحالة الاتصال',
-                          titleEn: 'Friendly & Playful',
-                          descEn: 'Playful chat, mini-games, pet/high-five, and connection reactions',
-                        },
-                        {
-                          id: 'practical_ops' as InteractionWay,
-                          titleAr: 'عملي / ميدان وتقارير',
-                          descAr: 'إجابات مختصرة مباشرة وتنفيذ سريع بدون إطالة',
-                          titleEn: 'Practical & Ops',
-                          descEn: 'Direct report & workflow assistance with zero idle chatter',
-                        },
-                        {
-                          id: 'quiet_edge' as InteractionWay,
-                          titleAr: 'هادئ على الحافة',
-                          descAr: 'حضور ساكن بحركة خفيفة جداً دون إزعاج أو فقاعات متكررة',
-                          titleEn: 'Quiet Edge',
-                          descEn: 'Minimal tranquil edge companion with smart input avoidance',
-                        },
-                      ] as const
-                    ).map((way) => {
-                      const active = prefs.interactionWay === way.id;
-                      return (
-                        <button
-                          key={way.id}
-                          type="button"
-                          data-testid={`interaction-way-${way.id}`}
-                          onClick={() =>
-                            updatePrefs((prev) => ({
-                              ...prev,
-                              interactionWay: way.id,
-                              autonomousMove: way.id === 'quiet_edge' ? false : prev.autonomousMove,
-                            }))
-                          }
-                          className={`w-full rounded-xl p-2 border text-start transition-colors cursor-pointer ${
-                            active
-                              ? 'border-sky-500 bg-sky-50/70 dark:bg-sky-950/40'
-                              : 'glass-subtle border-slate-200/70 dark:border-white/10 hover:opacity-90'
-                          }`}
-                        >
-                          <p className="font-bold text-slate-900 dark:text-slate-100">
-                            {isEn ? way.titleEn : way.titleAr}
-                          </p>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
-                            {isEn ? way.descEn : way.descAr}
-                          </p>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Color Modes */}
-                <div className="rounded-2xl glass-surface p-3 space-y-2">
-                  <h4 className="font-bold text-slate-800 dark:text-slate-100">
-                    {isEn ? 'Color Style' : 'لون الشخصية'}
-                  </h4>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(
-                      [
-                        { id: 'theme' as CompanionColorMode, ar: 'يتبع الثيم', en: 'Follow Theme' },
-                        { id: 'preset' as CompanionColorMode, ar: 'لون ثابت', en: 'Preset Color' },
-                        { id: 'custom' as CompanionColorMode, ar: 'مخصص', en: 'Custom Hex' },
-                      ] as const
-                    ).map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        data-testid={`color-mode-${m.id}`}
-                        onClick={() => updatePrefs((prev) => ({ ...prev, colorMode: m.id }))}
-                        className={`py-1.5 px-2 rounded-xl text-[10px] font-bold cursor-pointer ${
-                          prefs.colorMode === m.id
-                            ? 'text-white'
-                            : 'glass-subtle text-slate-700 dark:text-slate-300'
-                        }`}
-                        style={
-                          prefs.colorMode === m.id
-                            ? { backgroundColor: effectiveCompanionColor }
-                            : undefined
-                        }
-                      >
-                        {isEn ? m.en : m.ar}
-                      </button>
-                    ))}
-                  </div>
-
-                  {prefs.colorMode === 'preset' && (
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {COMPANION_PRESET_COLORS.map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => updatePrefs((prev) => ({ ...prev, presetColor: c.hex }))}
-                          title={isEn ? c.labelEn : c.labelAr}
-                          aria-label={isEn ? c.labelEn : c.labelAr}
-                          style={{ backgroundColor: c.hex }}
-                          className={`w-7 h-7 rounded-full border-2 cursor-pointer transition-transform ${
-                            prefs.presetColor.toLowerCase() === c.hex
-                              ? 'border-white dark:border-slate-900 scale-110 ring-2 ring-sky-500'
-                              : 'border-transparent'
-                          }`}
-                        />
-                      ))}
-                    </div>
-                  )}
-
-                  {prefs.colorMode === 'custom' && (
-                    <div className="flex items-center gap-2 pt-1">
-                      <input
-                        type="color"
-                        value={prefs.customColor}
-                        onChange={(e) =>
-                          updatePrefs((prev) => ({ ...prev, customColor: e.target.value }))
-                        }
-                        aria-label={isEn ? 'Pick custom hex color' : 'اختر لوناً مخصصاً'}
-                        className="w-10 h-8 rounded cursor-pointer border border-slate-300 dark:border-slate-700 bg-transparent"
-                      />
-                      <input
-                        type="text"
-                        value={prefs.customColor}
-                        onChange={(e) =>
-                          updatePrefs((prev) => ({ ...prev, customColor: e.target.value }))
-                        }
-                        maxLength={7}
-                        className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:text-slate-100"
-                      />
-                    </div>
-                  )}
-                </div>
-
-                {/* Behavior & Mood Preview & Reset */}
-                <div className="rounded-2xl glass-surface p-3 space-y-2.5">
-                  <div className="flex flex-wrap gap-1.5">
-                    {(
-                      [
-                        { id: 'idle' as FlameCharacterState, ar: 'هادئ', en: 'Calm' },
-                        { id: 'playing' as FlameCharacterState, ar: 'يلعب', en: 'Playing' },
-                        { id: 'bored' as FlameCharacterState, ar: 'ملل', en: 'Bored' },
-                        { id: 'sleeping' as FlameCharacterState, ar: 'نائم', en: 'Sleeping' },
-                      ] as const
-                    ).map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => {
-                          lastActivityRef.current = Date.now();
-                          setCharacterState(m.id);
-                        }}
-                        className={`px-2.5 py-1 rounded-xl text-[10px] font-bold cursor-pointer ${
-                          characterState === m.id
-                            ? 'text-white'
-                            : 'glass-subtle text-slate-700 dark:text-slate-300'
-                        }`}
-                        style={
-                          characterState === m.id
-                            ? { backgroundColor: effectiveCompanionColor }
-                            : undefined
-                        }
-                      >
-                        {isEn ? m.en : m.ar}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2 pt-1">
-                    {(
-                      [
-                        {
-                          key: 'speaks' as const,
-                          labelAr: 'يتكلم',
-                          labelEn: 'Speaks',
-                          val: prefs.speaks,
-                        },
-                        {
-                          key: 'autonomousMove' as const,
-                          labelAr: 'يتحرك وحده',
-                          labelEn: 'Auto-Move',
-                          val: prefs.autonomousMove,
-                        },
-                        {
-                          key: 'soundEnabled' as const,
-                          labelAr: 'أصوات لطيفة',
-                          labelEn: 'Gentle Sound',
-                          val: prefs.soundEnabled,
-                        },
-                        {
-                          key: 'showNameTag' as const,
-                          labelAr: 'اسم أسفل الرفيق',
-                          labelEn: 'Show Name Tag',
-                          val: prefs.showNameTag,
-                        },
-                      ] as const
-                    ).map((toggle) => (
-                      <button
-                        key={toggle.key}
-                        type="button"
-                        data-testid={`toggle-${toggle.key}`}
-                        onClick={() =>
-                          updatePrefs((prev) => ({
-                            ...prev,
-                            [toggle.key]: !prev[toggle.key],
-                          }))
-                        }
-                        className={`rounded-xl px-2.5 py-2 border text-[11px] font-bold flex items-center justify-between cursor-pointer ${
-                          toggle.val
-                            ? 'border-emerald-500/60 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                            : 'glass-subtle text-slate-600 dark:text-slate-400'
-                        }`}
-                      >
-                        <span className="truncate">{isEn ? toggle.labelEn : toggle.labelAr}</span>
-                        <span>{toggle.val ? '✓' : '—'}</span>
-                      </button>
-                    ))}
-                  </div>
-
-                  <button
-                    type="button"
-                    data-testid="reset-companion-defaults-btn"
-                    onClick={handleResetDefaults}
-                    className="w-full min-h-[40px] rounded-xl border border-rose-300 dark:border-rose-800/70 bg-rose-50/70 dark:bg-rose-950/35 text-rose-700 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 hover:opacity-90 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>{isEn ? 'Reset Default Settings' : 'إعادة الإعدادات الافتراضية'}</span>
-                  </button>
-                </div>
-              </div>
             )}
           </motion.div>
         )}
       </AnimatePresence>
     </MotionConfig>
   );
+
+  // Portal to <body>: no parent overflow / clip / transform can ever hide or offset the companion.
+  return createPortal(companionTree, portalTarget);
 };

@@ -198,3 +198,12 @@ html.dark .glass-surface {
   }
 }
 
+
+/* Companion safety net: motion level / Lite mode may lighten effects but can never hide the companion. */
+[data-companion-root] {
+  visibility: visible !important;
+  opacity: 1 !important;
+}
+.low-spec-mode [data-companion-root] svg {
+  filter: none !important;
+}

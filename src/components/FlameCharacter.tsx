@@ -1,17 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { AnimatePresence, motion, type Variants } from 'motion/react';
+import { motion, type Variants } from 'motion/react';
 import { SupportedLanguage } from '../utils/i18n';
-import { BuiltInCharacterId } from '../utils/companionConfig';
+import { BuiltInCharacterId, CompanionMood } from '../utils/companionConfig';
 
-export type FlameCharacterState =
-  | 'idle'
-  | 'hover'
-  | 'thinking'
-  | 'guiding'
-  | 'success'
-  | 'sleeping'
-  | 'playing'
-  | 'bored';
+/** Every mood is available to every avatar shape (shape = silhouette only). */
+export type FlameCharacterState = CompanionMood;
+
+export const COMPANION_AVATAR_TEST_ID = 'companion-avatar';
 
 export interface FlameCharacterProps {
   state?: FlameCharacterState;
@@ -22,14 +17,19 @@ export interface FlameCharacterProps {
   isDragging?: boolean;
   isAvoidingOverlay?: boolean;
   language?: SupportedLanguage;
+  /** Motion level only. Never affects whether the avatar is visible. */
   reducedMotion?: boolean;
+  /** Lite / Low-Spec mode: no heavy filters or endless loops. Never affects visibility. */
+  lite?: boolean;
   className?: string;
   onClick?: () => void;
   showSpeechBubble?: boolean;
   speechText?: string;
   bubbleAlign?: 'left' | 'right' | 'center';
+  bubblePlacement?: 'top' | 'bottom';
   characterName?: string;
   showNameTag?: boolean;
+  testId?: string;
 }
 
 export interface FlameColorPalette {
@@ -203,23 +203,25 @@ function CharacterFace({
   cxRight?: number;
   cy?: number;
 }) {
+  const mid = (cxLeft + cxRight) / 2;
+
   if (state === 'sleeping') {
     return (
       <g stroke="#0f172a" strokeWidth="2.6" strokeLinecap="round" fill="none">
         <path d={`M ${cxLeft - 5} ${cy} Q ${cxLeft} ${cy + 5} ${cxLeft + 5} ${cy}`} />
         <path d={`M ${cxRight - 5} ${cy} Q ${cxRight} ${cy + 5} ${cxRight + 5} ${cy}`} />
-        <circle cx={(cxLeft + cxRight) / 2} cy={cy + 9} r="2.1" fill="#0f172a" />
+        <circle cx={mid} cy={cy + 9} r="2.1" fill="#0f172a" />
       </g>
     );
   }
 
-  if (state === 'success' || state === 'playing') {
+  if (state === 'success' || state === 'playing' || state === 'dancing') {
     return (
       <g stroke="#0f172a" strokeWidth="2.8" strokeLinecap="round" fill="none">
         <path d={`M ${cxLeft - 5.5} ${cy} Q ${cxLeft} ${cy - 7} ${cxLeft + 5.5} ${cy}`} />
         <path d={`M ${cxRight - 5.5} ${cy} Q ${cxRight} ${cy - 7} ${cxRight + 5.5} ${cy}`} />
         <path
-          d={`M ${(cxLeft + cxRight) / 2 - 7.5} ${cy + 7} Q ${(cxLeft + cxRight) / 2} ${cy + 16} ${(cxLeft + cxRight) / 2 + 7.5} ${cy + 7} Z`}
+          d={`M ${mid - 7.5} ${cy + 7} Q ${mid} ${cy + 16} ${mid + 7.5} ${cy + 7} Z`}
           fill="#e11d48"
           stroke="#0f172a"
           strokeWidth="1.4"
@@ -252,14 +254,27 @@ function CharacterFace({
           strokeLinecap="round"
         />
         <line
-          x1={(cxLeft + cxRight) / 2 - 5}
+          x1={mid - 5}
           y1={cy + 9}
-          x2={(cxLeft + cxRight) / 2 + 5}
+          x2={mid + 5}
           y2={cy + 9.8}
           stroke="#0f172a"
           strokeWidth="2.2"
           strokeLinecap="round"
         />
+      </g>
+    );
+  }
+
+  if (state === 'hiding') {
+    // Wide eyes peeking sideways + tiny "o" mouth, as if playing peekaboo
+    return (
+      <g>
+        <ellipse cx={cxLeft + 3} cy={cy} rx="5.2" ry="6.6" fill="#ffffff" stroke="#0f172a" strokeWidth="1.6" />
+        <circle cx={cxLeft + 5} cy={cy + 0.5} r="2.6" fill="#0f172a" />
+        <ellipse cx={cxRight + 3} cy={cy} rx="5.2" ry="6.6" fill="#ffffff" stroke="#0f172a" strokeWidth="1.6" />
+        <circle cx={cxRight + 5} cy={cy + 0.5} r="2.6" fill="#0f172a" />
+        <ellipse cx={mid + 3} cy={cy + 12} rx="2.8" ry="3.2" fill="#0f172a" />
       </g>
     );
   }
@@ -294,10 +309,10 @@ function CharacterFace({
       </g>
 
       {state === 'thinking' ? (
-        <circle cx={(cxLeft + cxRight) / 2} cy={cy + 10} r="2.7" fill="#0f172a" />
-      ) : state === 'hover' ? (
+        <circle cx={mid} cy={cy + 10} r="2.7" fill="#0f172a" />
+      ) : state === 'hover' || state === 'greeting' ? (
         <path
-          d={`M ${(cxLeft + cxRight) / 2 - 7.5} ${cy + 7} Q ${(cxLeft + cxRight) / 2} ${cy + 14.5} ${(cxLeft + cxRight) / 2 + 7.5} ${cy + 7}`}
+          d={`M ${mid - 7.5} ${cy + 7} Q ${mid} ${cy + 14.5} ${mid + 7.5} ${cy + 7}`}
           fill="none"
           stroke="#0f172a"
           strokeWidth="2.4"
@@ -305,7 +320,7 @@ function CharacterFace({
         />
       ) : state === 'guiding' ? (
         <path
-          d={`M ${(cxLeft + cxRight) / 2 - 6.5} ${cy + 8} Q ${(cxLeft + cxRight) / 2 + 1} ${cy + 13} ${(cxLeft + cxRight) / 2 + 7.5} ${cy + 7}`}
+          d={`M ${mid - 6.5} ${cy + 8} Q ${mid + 1} ${cy + 13} ${mid + 7.5} ${cy + 7}`}
           fill="none"
           stroke="#0f172a"
           strokeWidth="2.2"
@@ -313,7 +328,7 @@ function CharacterFace({
         />
       ) : (
         <path
-          d={`M ${(cxLeft + cxRight) / 2 - 5.5} ${cy + 8} Q ${(cxLeft + cxRight) / 2} ${cy + 12} ${(cxLeft + cxRight) / 2 + 5.5} ${cy + 8}`}
+          d={`M ${mid - 5.5} ${cy + 8} Q ${mid} ${cy + 12} ${mid + 5.5} ${cy + 8}`}
           fill="none"
           stroke="#0f172a"
           strokeWidth="2"
@@ -322,6 +337,254 @@ function CharacterFace({
       )}
     </g>
   );
+}
+
+function buildStarPoints(cx: number, cy: number, outer: number, inner: number, points: number): string {
+  const coords: string[] = [];
+  for (let i = 0; i < points * 2; i += 1) {
+    const radius = i % 2 === 0 ? outer : inner;
+    const angle = -Math.PI / 2 + (i * Math.PI) / points;
+    coords.push(`${(cx + radius * Math.cos(angle)).toFixed(2)},${(cy + radius * Math.sin(angle)).toFixed(2)}`);
+  }
+  return coords.join(' ');
+}
+
+const SHARARA_STAR_POINTS = buildStarPoints(60, 63, 54, 31, 5);
+const SHARARA_TIPS: Array<[number, number]> = Array.from({ length: 5 }, (_, i) => {
+  const angle = -Math.PI / 2 + (i * 2 * Math.PI) / 5;
+  return [60 + 54 * Math.cos(angle), 63 + 54 * Math.sin(angle)] as [number, number];
+});
+
+interface ShapeBodyProps {
+  state: FlameCharacterState;
+  isBlinking: boolean;
+  palette: FlameColorPalette;
+  uid: string;
+  calm: boolean;
+  lite: boolean;
+  isDark: boolean;
+}
+
+function WameedBody({ state, isBlinking, palette, uid, calm }: ShapeBodyProps) {
+  return (
+    <g>
+      {/* Glowing base */}
+      <ellipse cx="60" cy="106" rx="27" ry="5" fill={palette.sparkColor} opacity="0.34" />
+      {/* Organic flame / glowing drop silhouette */}
+      <path
+        d="M 60 8
+           C 65 22 78 31 84 44
+           C 91 54 96 63 95 77
+           C 94 94 79 108 60 108
+           C 41 108 26 94 25 77
+           C 24 62 31 51 39 42
+           C 46 33 55 21 60 8 Z"
+        fill={`url(#charOuter-${uid})`}
+      />
+      {/* Top highlight */}
+      <path
+        d="M 60 10
+           C 66 26 81 39 83 56
+           C 78 52 71 54 67 50
+           C 61 38 64 23 60 10 Z"
+        fill={palette.flameInner}
+        opacity="0.82"
+      />
+      <path
+        d="M 60 36
+           C 63 47 76 56 76 76
+           C 76 88 68 97 60 97
+           C 52 97 44 88 44 76
+           C 44 56 57 47 60 36 Z"
+        fill={`url(#charCore-${uid})`}
+      />
+      {/* Glowing cheeks */}
+      <ellipse cx="43" cy="74" rx="4.2" ry="2.4" fill={palette.blushColor} />
+      <ellipse cx="77" cy="74" rx="4.2" ry="2.4" fill={palette.blushColor} />
+      <CharacterFace state={state} isBlinking={isBlinking} cxLeft={50} cxRight={70} cy={68} />
+      {/* Tiny embers around the flame (static dots stay visible even in calm mode) */}
+      <circle cx="22" cy="40" r="2.2" fill={palette.sparkColor} opacity={calm ? 0.7 : 0.9} />
+      <circle cx="100" cy="34" r="1.8" fill={palette.flameInner} opacity={calm ? 0.6 : 0.85} />
+    </g>
+  );
+}
+
+function RasedBody({ state, isBlinking, palette, uid, calm, lite }: ShapeBodyProps) {
+  const ticks = [0, 90, 180, 270];
+  return (
+    <g>
+      {/* Lens / smart-radar casing */}
+      <circle cx="60" cy="62" r="46" fill={`url(#charOuter-${uid})`} />
+      <circle
+        cx="60"
+        cy="62"
+        r="39"
+        fill="none"
+        stroke={palette.flameInner}
+        strokeWidth="2"
+        strokeOpacity="0.6"
+        strokeDasharray="2 6"
+        strokeLinecap="round"
+      />
+      {ticks.map((deg) => (
+        <line
+          key={deg}
+          x1="60"
+          y1="12"
+          x2="60"
+          y2="19"
+          stroke={palette.flameCore}
+          strokeWidth="3"
+          strokeLinecap="round"
+          transform={`rotate(${deg} 60 62)`}
+        />
+      ))}
+      {/* Glass lens */}
+      <circle cx="60" cy="62" r="32" fill={`url(#charCore-${uid})`} />
+      <circle cx="60" cy="62" r="32" fill="none" stroke={palette.flameCore} strokeOpacity="0.55" strokeWidth="1.6" />
+      {/* Calm scan sweep (static wedge when motion is reduced / lite) */}
+      {calm ? (
+        <path d="M 60 62 L 60 30 A 32 32 0 0 1 82.6 39.4 Z" fill={palette.sparkColor} opacity="0.28" />
+      ) : (
+        <motion.g
+          animate={{ rotate: 360 }}
+          transition={{ repeat: Infinity, duration: 5.5, ease: 'linear' }}
+          style={{ transformOrigin: '60px 62px' }}
+        >
+          <path d="M 60 62 L 60 30 A 32 32 0 0 1 82.6 39.4 Z" fill={palette.sparkColor} opacity="0.3" />
+        </motion.g>
+      )}
+      <ellipse cx="42" cy="73" rx="3.8" ry="2.1" fill={palette.blushColor} />
+      <ellipse cx="78" cy="73" rx="3.8" ry="2.1" fill={palette.blushColor} />
+      <CharacterFace state={state} isBlinking={isBlinking} cxLeft={50} cxRight={70} cy={62} />
+      {/* Focus indicator */}
+      <circle cx="96" cy="28" r="4.2" fill={palette.sparkColor} />
+      {!lite && <circle cx="96" cy="28" r="7" fill="none" stroke={palette.sparkColor} strokeOpacity="0.45" strokeWidth="1.4" />}
+    </g>
+  );
+}
+
+function ShararaBody({ state, isBlinking, palette, uid, calm, lite }: ShapeBodyProps) {
+  return (
+    <g>
+      {/* Blinking star with glowing tips */}
+      <polygon
+        points={SHARARA_STAR_POINTS}
+        fill={`url(#charOuter-${uid})`}
+        stroke={`url(#charOuter-${uid})`}
+        strokeWidth="9"
+        strokeLinejoin="round"
+      />
+      <circle cx="60" cy="64" r="26" fill={`url(#charCore-${uid})`} />
+      {SHARARA_TIPS.map(([tx, ty], i) =>
+        calm ? (
+          <circle key={i} cx={tx} cy={ty} r="3.4" fill={palette.flameCore} opacity="0.95" />
+        ) : (
+          <motion.circle
+            key={i}
+            cx={tx}
+            cy={ty}
+            r="3.4"
+            fill={palette.flameCore}
+            animate={{ opacity: [0.35, 1, 0.35], r: [2.4, 4.2, 2.4] }}
+            transition={{ repeat: Infinity, duration: 1.2, delay: i * 0.18, ease: 'easeInOut' }}
+            filter={lite ? undefined : `url(#charGlow-${uid})`}
+          />
+        )
+      )}
+      <ellipse cx="42" cy="74" rx="4" ry="2.3" fill={palette.blushColor} />
+      <ellipse cx="78" cy="74" rx="4" ry="2.3" fill={palette.blushColor} />
+      <CharacterFace state={state} isBlinking={isBlinking} cxLeft={50} cxRight={70} cy={64} />
+    </g>
+  );
+}
+
+function SukoonBody({ state, isBlinking, palette, uid }: ShapeBodyProps) {
+  return (
+    <g>
+      {/* Soft calm cloud silhouette */}
+      <path
+        d="M 34 98
+           C 16 98 10 78 26 70
+           C 20 50 44 38 58 48
+           C 66 30 96 34 96 58
+           C 114 58 118 84 98 92
+           C 96 97 90 98 86 98
+           Z"
+        fill={`url(#charOuter-${uid})`}
+      />
+      <path
+        d="M 30 74 C 28 62 40 54 50 58"
+        fill="none"
+        stroke={palette.flameCore}
+        strokeOpacity="0.6"
+        strokeWidth="3"
+        strokeLinecap="round"
+      />
+      <ellipse cx="60" cy="75" rx="31" ry="20" fill={`url(#charCore-${uid})`} />
+      <ellipse cx="41" cy="80" rx="4.5" ry="2.5" fill={palette.blushColor} />
+      <ellipse cx="79" cy="80" rx="4.5" ry="2.5" fill={palette.blushColor} />
+      <CharacterFace state={state} isBlinking={isBlinking} cxLeft={50} cxRight={70} cy={72} />
+    </g>
+  );
+}
+
+function MidaniBody({ state, isBlinking, palette, uid, isDark }: ShapeBodyProps) {
+  // High-contrast outline keeps the compact buddy crisp on any background.
+  const outline = isDark ? '#f1f5f9' : '#0f172a';
+  return (
+    <g>
+      {/* Compact body */}
+      <rect
+        x="22"
+        y="42"
+        width="76"
+        height="62"
+        rx="22"
+        fill={`url(#charOuter-${uid})`}
+        stroke={outline}
+        strokeWidth="3.5"
+      />
+      {/* Little hands */}
+      <circle cx="17" cy="78" r="8" fill={palette.flameInner} stroke={outline} strokeWidth="3" />
+      <circle cx="103" cy="78" r="8" fill={palette.flameInner} stroke={outline} strokeWidth="3" />
+      {/* Field helmet */}
+      <path
+        d="M 28 48 C 28 20 92 20 92 48 Z"
+        fill={palette.flameInner}
+        stroke={outline}
+        strokeWidth="3.5"
+        strokeLinejoin="round"
+      />
+      <rect x="56" y="24" width="8" height="18" rx="3" fill={palette.flameCore} opacity="0.95" />
+      <rect x="23" y="46" width="74" height="8" rx="4" fill={palette.flameMid} stroke={outline} strokeWidth="3" />
+      {/* Face panel */}
+      <rect x="34" y="58" width="52" height="38" rx="14" fill={`url(#charCore-${uid})`} />
+      <ellipse cx="42" cy="84" rx="3.6" ry="2" fill={palette.blushColor} />
+      <ellipse cx="78" cy="84" rx="3.6" ry="2" fill={palette.blushColor} />
+      <CharacterFace state={state} isBlinking={isBlinking} cxLeft={50} cxRight={70} cy={74} />
+    </g>
+  );
+}
+
+function fillVariant(partial: {
+  x?: number | number[];
+  y?: number | number[];
+  rotate?: number | number[];
+  scale?: number | number[];
+  transition?: Record<string, unknown>;
+}) {
+  // Every variant sets every channel (incl. opacity: 1) so switching moods can never leave
+  // the avatar half-faded, shifted or hidden.
+  return {
+    x: 0,
+    y: 0,
+    rotate: 0,
+    scale: 1,
+    opacity: 1,
+    transition: { duration: 0.2 },
+    ...partial,
+  } as never;
 }
 
 export const FlameCharacter: React.FC<FlameCharacterProps> = ({
@@ -334,19 +597,23 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
   isAvoidingOverlay = false,
   language = 'ar',
   reducedMotion: controlledReducedMotion,
+  lite = false,
   className = '',
   onClick,
   showSpeechBubble = false,
   speechText = '',
   bubbleAlign = 'right',
+  bubblePlacement = 'top',
   characterName,
   showNameTag = false,
+  testId = COMPANION_AVATAR_TEST_ID,
 }) => {
   const [isBlinking, setIsBlinking] = useState(false);
   const [sysReducedMotion, setSysReducedMotion] = useState(false);
+  const uid = React.useId().replace(/[^a-zA-Z0-9_-]/g, '');
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
     const media = window.matchMedia('(prefers-reduced-motion: reduce)');
     setSysReducedMotion(media.matches);
     const handler = (e: MediaQueryListEvent) => setSysReducedMotion(e.matches);
@@ -360,15 +627,18 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
   }, []);
 
   const prefersReduced = controlledReducedMotion ?? sysReducedMotion;
+  // Motion level only: visibility is independent of both flags.
+  const calm = Boolean(prefersReduced || lite);
   const palette = resolveFlamePalette(accentColor, isDark);
 
   useEffect(() => {
     if (
-      prefersReduced ||
+      calm ||
       state === 'thinking' ||
       state === 'success' ||
       state === 'sleeping' ||
-      state === 'bored'
+      state === 'bored' ||
+      state === 'hiding'
     ) {
       return;
     }
@@ -381,16 +651,17 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
       clearInterval(interval);
       if (blinkTimeout) clearTimeout(blinkTimeout);
     };
-  }, [prefersReduced, state]);
+  }, [calm, state]);
 
   const calmScale = isAvoidingOverlay ? 0.86 : archetype === 'sukoon' ? 0.96 : 1;
+  const loop = (duration: number) => ({ repeat: Infinity, duration, ease: 'easeInOut' as const });
 
-  const characterVariants: Variants = {
-    idle: {
-      y: isAvoidingOverlay || prefersReduced ? 0 : archetype === 'sukoon' ? [0, -2.5, 0] : [0, -4, 0],
+  const characterVariants = {
+    idle: fillVariant({
+      y: isAvoidingOverlay || calm ? 0 : archetype === 'sukoon' ? [0, -2.5, 0] : [0, -4, 0],
       rotate: isDragging
         ? [7, 11, 7]
-        : isAvoidingOverlay || prefersReduced
+        : isAvoidingOverlay || calm
         ? 0
         : archetype === 'sharara'
         ? [-3.5, 3.5, -3.5]
@@ -399,135 +670,165 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
         : [-1.8, 1.8, -1.8],
       scale: isDragging ? 1.08 : calmScale,
       transition:
-        prefersReduced || isAvoidingOverlay
+        calm || isAvoidingOverlay
           ? { duration: 0.2 }
-          : {
-              repeat: Infinity,
-              duration: archetype === 'sharara' ? 1.9 : archetype === 'sukoon' ? 3.8 : 2.8,
-              ease: 'easeInOut',
-            },
-    },
-    hover: {
+          : loop(archetype === 'sharara' ? 1.9 : archetype === 'sukoon' ? 3.8 : 2.8),
+    }),
+    greeting: fillVariant({
+      y: calm ? 0 : [0, -3, 0],
+      rotate: calm ? 0 : [-2, 2, -2],
+      scale: 1.05,
+      transition: calm ? { duration: 0.2 } : loop(1.6),
+    }),
+    hover: fillVariant({
       scale: isDragging ? 1.1 : 1.08,
       rotate: isDragging ? 9 : 3,
       y: -4,
       transition: { duration: 0.18, ease: 'easeOut' },
-    },
-    thinking: {
-      rotate: prefersReduced ? 0 : [-4, 4, -4],
-      y: prefersReduced ? 0 : [-2, 2, -2],
+    }),
+    thinking: fillVariant({
+      rotate: calm ? 0 : [-4, 4, -4],
+      y: calm ? 0 : [-2, 2, -2],
       scale: 1.04,
-      transition: prefersReduced
-        ? { duration: 0.1 }
-        : { repeat: Infinity, duration: 1.3, ease: 'easeInOut' },
-    },
-    guiding: {
-      rotate: prefersReduced ? -4 : [-8, -3, -8],
-      x: prefersReduced ? 0 : [0, 3, 0],
+      transition: calm ? { duration: 0.1 } : loop(1.3),
+    }),
+    guiding: fillVariant({
+      rotate: calm ? -4 : [-8, -3, -8],
+      x: calm ? 0 : [0, 3, 0],
       scale: 1.06,
-      transition: prefersReduced
-        ? { duration: 0.1 }
-        : { repeat: Infinity, duration: 1.4, ease: 'easeInOut' },
-    },
-    success: {
-      y: prefersReduced ? 0 : [0, -10, 0, -4, 0],
-      scale: prefersReduced ? 1.05 : [1, 1.12, 1.04, 1.08, 1],
-      rotate: prefersReduced ? 0 : [0, -6, 6, -3, 0],
+      transition: calm ? { duration: 0.1 } : loop(1.4),
+    }),
+    success: fillVariant({
+      y: calm ? 0 : [0, -10, 0, -4, 0],
+      scale: calm ? 1.05 : [1, 1.12, 1.04, 1.08, 1],
+      rotate: calm ? 0 : [0, -6, 6, -3, 0],
       transition: { duration: 0.75, ease: 'easeOut' },
-    },
-    playing: {
-      y: prefersReduced ? 0 : [0, -8, 0, -5, 0],
-      rotate: prefersReduced ? 0 : [-5, 5, -5],
+    }),
+    playing: fillVariant({
+      y: calm ? 0 : [0, -8, 0, -5, 0],
+      rotate: calm ? 0 : [-5, 5, -5],
       scale: 1.06,
-      transition: prefersReduced
-        ? { duration: 0.1 }
-        : { repeat: Infinity, duration: 1.4, ease: 'easeInOut' },
-    },
-    bored: {
-      y: prefersReduced ? 0 : [0, 2, 0],
-      rotate: prefersReduced ? 0 : [-2.5, 0, -2.5],
+      transition: calm ? { duration: 0.1 } : loop(1.4),
+    }),
+    dancing: fillVariant({
+      y: calm ? 0 : [0, -7, 0, -7, 0],
+      rotate: calm ? 0 : [-9, 9, -9],
+      scale: 1.06,
+      transition: calm ? { duration: 0.1 } : loop(1.1),
+    }),
+    hiding: fillVariant({
+      x: calm ? 0 : [0, 3, 0],
+      rotate: 10,
+      scale: 0.9,
+      transition: calm ? { duration: 0.1 } : loop(2.2),
+    }),
+    bored: fillVariant({
+      y: calm ? 0 : [0, 2, 0],
+      rotate: calm ? 0 : [-2.5, 0, -2.5],
       scale: 0.96,
-      transition: prefersReduced
-        ? { duration: 0.1 }
-        : { repeat: Infinity, duration: 4.2, ease: 'easeInOut' },
-    },
-    sleeping: {
-      y: prefersReduced ? 0 : [0, 2.5, 0],
-      rotate: isAvoidingOverlay || prefersReduced ? 0 : [-1, 1, -1],
+      transition: calm ? { duration: 0.1 } : loop(4.2),
+    }),
+    sleeping: fillVariant({
+      y: calm ? 0 : [0, 2.5, 0],
+      rotate: isAvoidingOverlay || calm ? 0 : [-1, 1, -1],
       scale: 0.94,
-      transition: prefersReduced
-        ? { duration: 0.2 }
-        : { repeat: Infinity, duration: 4.6, ease: 'easeInOut' },
-    },
-  };
+      transition: calm ? { duration: 0.2 } : loop(4.6),
+    }),
+  } as unknown as Variants;
 
-  const uniqueId = React.useId().replace(/:/g, '');
   const bubblePosClass =
     bubbleAlign === 'left'
       ? 'left-0'
       : bubbleAlign === 'center'
       ? 'left-1/2 -translate-x-1/2'
       : 'right-0';
+  const bubbleVerticalClass = bubblePlacement === 'bottom' ? 'top-[calc(100%+22px)]' : '-top-11';
 
   const ariaLabel =
     language === 'en'
       ? `${characterName || 'Companion'} (${archetype}, ${state})`
       : `${characterName || 'الرفيق التفاعلي'} (${archetype}, ${state})`;
 
+  const bodyProps: ShapeBodyProps = {
+    state,
+    isBlinking,
+    palette,
+    uid,
+    calm,
+    lite,
+    isDark,
+  };
+  const questionMark = language === 'en' ? '?' : '؟';
+
   return (
     <div
       onClick={onClick}
+      data-testid={testId}
+      data-companion-shape={archetype}
+      data-companion-state={state}
+      data-companion-visible="true"
+      data-companion-lite={lite ? 'true' : 'false'}
       className={`relative inline-flex items-center justify-center select-none transition-opacity duration-300 ${
         isAvoidingOverlay ? 'opacity-70' : 'opacity-100'
       } ${className}`}
-      style={{ width: size, height: size }}
+      style={{ width: size, height: size, minWidth: size, minHeight: size }}
       role="img"
       aria-label={ariaLabel}
     >
       {/* Contextual Viewport-Safe Speech Bubble */}
       {showSpeechBubble && speechText && !isAvoidingOverlay && (
-        <motion.div
-          initial={{ opacity: 0, y: 6, scale: 0.94 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: 4, scale: 0.95 }}
-          className={`absolute -top-11 ${bubblePosClass} max-w-[235px] whitespace-nowrap truncate bg-white/95 dark:bg-slate-800/95 backdrop-blur-md text-slate-800 dark:text-slate-100 text-[11px] font-bold px-3 py-1.5 rounded-2xl shadow-xl border border-slate-200/80 dark:border-slate-700/80 pointer-events-none z-30 flex items-center gap-1`}
+        <div
+          data-testid="companion-speech-bubble"
+          className={`absolute ${bubbleVerticalClass} ${bubblePosClass} max-w-[235px] whitespace-nowrap truncate bg-white/95 dark:bg-slate-800/95 text-slate-800 dark:text-slate-100 text-[11px] font-bold px-3 py-1.5 rounded-2xl shadow-xl border border-slate-200/80 dark:border-slate-700/80 pointer-events-none z-30 flex items-center gap-1 ${
+            lite ? '' : 'backdrop-blur-md'
+          }`}
         >
           <span className="truncate">{speechText}</span>
-        </motion.div>
+        </div>
       )}
 
       {/* Ground Contact Shadow */}
       <div
-        className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-7 h-1.5 rounded-full blur-[4px] opacity-45 pointer-events-none"
+        className={`absolute -bottom-1 left-1/2 -translate-x-1/2 w-7 h-1.5 rounded-full opacity-45 pointer-events-none ${
+          lite ? '' : 'blur-[4px]'
+        }`}
         style={{ backgroundColor: palette.outerGlow }}
       />
 
       {/* Sleeping Zzz particles */}
-      {!prefersReduced && state === 'sleeping' && !isAvoidingOverlay && (
+      {state === 'sleeping' && !isAvoidingOverlay && (
         <div className="absolute -top-2 right-0 pointer-events-none">
-          <motion.span
-            animate={{ y: [2, -16], opacity: [0, 0.95, 0], x: [0, 4] }}
-            transition={{ repeat: Infinity, duration: 2.8, ease: 'easeOut' }}
-            className="text-[11px] font-extrabold font-mono"
-            style={{ color: palette.flameInner }}
-          >
-            Z
-          </motion.span>
-          <motion.span
-            animate={{ y: [0, -12], opacity: [0, 0.85, 0], x: [-5, 0] }}
-            transition={{ repeat: Infinity, duration: 2.8, delay: 1.2, ease: 'easeOut' }}
-            className="text-[9px] font-bold font-mono ml-1"
-            style={{ color: palette.sparkColor }}
-          >
-            z
-          </motion.span>
+          {calm ? (
+            <span className="text-[11px] font-extrabold font-mono" style={{ color: palette.flameInner }}>
+              Zz
+            </span>
+          ) : (
+            <>
+              <motion.span
+                animate={{ y: [2, -16], opacity: [0, 0.95, 0], x: [0, 4] }}
+                transition={{ repeat: Infinity, duration: 2.8, ease: 'easeOut' }}
+                className="text-[11px] font-extrabold font-mono"
+                style={{ color: palette.flameInner }}
+              >
+                Z
+              </motion.span>
+              <motion.span
+                animate={{ y: [0, -12], opacity: [0, 0.85, 0], x: [-5, 0] }}
+                transition={{ repeat: Infinity, duration: 2.8, delay: 1.2, ease: 'easeOut' }}
+                className="text-[9px] font-bold font-mono ml-1"
+                style={{ color: palette.sparkColor }}
+              >
+                z
+              </motion.span>
+            </>
+          )}
         </div>
       )}
 
-      {/* Subtle Energy Particles */}
-      {!prefersReduced &&
+      {/* Subtle Energy Particles (skipped in calm / lite mode) */}
+      {!calm &&
         !isAvoidingOverlay &&
-        (state === 'idle' || state === 'thinking' || state === 'playing' || isDragging) && (
+        (state === 'idle' || state === 'thinking' || state === 'playing' || state === 'greeting' || isDragging) && (
           <div className="absolute inset-0 pointer-events-none overflow-visible">
             <motion.div
               animate={{ y: [-2, -24], opacity: [0, 0.85, 0], x: [0, 4, 7] }}
@@ -544,180 +845,204 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
           </div>
         )}
 
-      {/* Guiding Light Tip */}
-      {!prefersReduced && state === 'guiding' && (
-        <motion.div
-          animate={{ scale: [1, 1.55, 1], opacity: [0.35, 0.85, 0.35] }}
-          transition={{ repeat: Infinity, duration: 1.1 }}
-          className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full blur-[2px] pointer-events-none"
-          style={{ backgroundColor: palette.sparkColor }}
-        />
-      )}
-
-      {/* Success Sparkles */}
-      {!prefersReduced && state === 'success' && (
-        <div className="absolute -inset-2 pointer-events-none flex items-center justify-center">
-          <motion.span
-            animate={{ scale: [0, 1.3, 0], rotate: [0, 90], y: [-5, -22] }}
-            transition={{ duration: 0.9, ease: 'easeOut' }}
-            className="absolute font-bold text-sm"
-            style={{ color: palette.flameInner }}
-          >
-            ✦
-          </motion.span>
-          <motion.span
-            animate={{ scale: [0, 1.2, 0], rotate: [0, -90], x: [-15, -24], y: [-2, -10] }}
-            transition={{ duration: 0.8, delay: 0.1, ease: 'easeOut' }}
-            className="absolute font-bold text-xs"
-            style={{ color: palette.sparkColor }}
-          >
-            ★
-          </motion.span>
+      {/* Dancing music notes */}
+      {state === 'dancing' && !isAvoidingOverlay && (
+        <div className="absolute -inset-2 pointer-events-none" data-testid="companion-music-notes">
+          {calm ? (
+            <>
+              <span className="absolute -top-3 left-0 text-sm font-bold" style={{ color: palette.flameInner }}>
+                ♪
+              </span>
+              <span className="absolute -top-4 right-0 text-xs font-bold" style={{ color: palette.sparkColor }}>
+                ♫
+              </span>
+            </>
+          ) : (
+            <>
+              <motion.span
+                animate={{ y: [0, -18], x: [0, -5], opacity: [0, 1, 0], rotate: [-10, 10] }}
+                transition={{ repeat: Infinity, duration: 1.6, ease: 'easeOut' }}
+                className="absolute top-0 left-0 text-sm font-bold"
+                style={{ color: palette.flameInner }}
+              >
+                ♪
+              </motion.span>
+              <motion.span
+                animate={{ y: [0, -22], x: [0, 6], opacity: [0, 1, 0], rotate: [10, -10] }}
+                transition={{ repeat: Infinity, duration: 1.8, delay: 0.5, ease: 'easeOut' }}
+                className="absolute top-0 right-0 text-xs font-bold"
+                style={{ color: palette.sparkColor }}
+              >
+                ♫
+              </motion.span>
+            </>
+          )}
         </div>
       )}
 
-      {/* Multi-Archetype Animated Companion SVG (Smooth Character Transition) */}
-      <AnimatePresence mode="wait">
-        <motion.svg
-          key={archetype}
-          width={size}
-          height={size}
-          viewBox="0 0 120 120"
-          className="w-full h-full overflow-visible shrink-0"
-          style={{ width: size, height: size, filter: `drop-shadow(0 6px 14px ${palette.outerGlow})` }}
-          initial={prefersReduced ? false : { opacity: 0, scale: 0.84 }}
-          variants={characterVariants}
-          animate={state}
-          exit={prefersReduced ? undefined : { opacity: 0, scale: 0.82, transition: { duration: 0.14 } }}
-        >
-          <defs>
-            <linearGradient id={`charOuter-${uniqueId}`} x1="0%" y1="100%" x2="0%" y2="0%">
-              <stop offset="0%" stopColor={palette.flameOuter} />
-              <stop offset="55%" stopColor={palette.flameMid} />
-              <stop offset="100%" stopColor={palette.flameInner} />
-            </linearGradient>
-            <radialGradient id={`charCore-${uniqueId}`} cx="50%" cy="62%" r="48%">
-              <stop offset="0%" stopColor={palette.flameCore} />
-              <stop offset="50%" stopColor={palette.flameInner} />
-              <stop offset="100%" stopColor={palette.flameMid} stopOpacity="0.86" />
-            </radialGradient>
-          </defs>
+      {/* Peekaboo question marks */}
+      {state === 'hiding' && !isAvoidingOverlay && (
+        <div className="absolute -inset-2 pointer-events-none" data-testid="companion-question-marks">
+          <span className="absolute -top-3 left-1 text-sm font-extrabold" style={{ color: palette.flameInner }}>
+            {questionMark}
+          </span>
+          <span className="absolute -top-4 right-1 text-xs font-extrabold" style={{ color: palette.sparkColor }}>
+            {questionMark}
+          </span>
+        </div>
+      )}
 
-          {archetype === 'rased' ? (
-            <g>
-              {/* Antenna */}
-              <line x1="60" y1="12" x2="60" y2="27" stroke={palette.flameInner} strokeWidth="4" strokeLinecap="round" />
-              <circle cx="60" cy="11" r="4.5" fill={palette.sparkColor} />
-              {/* Sleek Telemetry Bot Shell */}
-              <rect x="24" y="28" width="72" height="74" rx="24" fill={`url(#charOuter-${uniqueId})`} />
-              {/* Side Telemetry Ears */}
-              <rect x="16" y="54" width="10" height="22" rx="5" fill={palette.flameInner} />
-              <rect x="94" y="54" width="10" height="22" rx="5" fill={palette.flameInner} />
-              {/* Glowing Visor Screen */}
-              <rect x="33" y="42" width="54" height="44" rx="15" fill={`url(#charCore-${uniqueId})`} />
-              <ellipse cx="42" cy="73" rx="3.8" ry="2.1" fill={palette.blushColor} />
-              <ellipse cx="78" cy="73" rx="3.8" ry="2.1" fill={palette.blushColor} />
-              <CharacterFace state={state} isBlinking={isBlinking} cxLeft={49} cxRight={71} cy={62} />
-            </g>
-          ) : archetype === 'sharara' ? (
-            <g>
-              {/* Twin Electric Ears / Bolts */}
-              <path d="M 35 45 L 22 14 L 50 34 Z" fill={palette.flameInner} />
-              <path d="M 85 45 L 98 14 L 70 34 Z" fill={palette.sparkColor} />
-              {/* Dynamic Spark Body */}
-              <path
-                d="M 60 16
-                   C 76 26 95 44 95 68
-                   C 95 92 78 106 60 106
-                   C 42 106 25 92 25 68
-                   C 25 44 44 26 60 16 Z"
-                fill={`url(#charOuter-${uniqueId})`}
-              />
-              <ellipse cx="60" cy="70" rx="22" ry="26" fill={`url(#charCore-${uniqueId})`} />
-              <ellipse cx="43" cy="74" rx="4.2" ry="2.4" fill={palette.blushColor} />
-              <ellipse cx="77" cy="74" rx="4.2" ry="2.4" fill={palette.blushColor} />
-              <CharacterFace state={state} isBlinking={isBlinking} cxLeft={50} cxRight={70} cy={67} />
-            </g>
-          ) : archetype === 'sukoon' ? (
-            <g>
-              {/* Serene Floating Halo */}
-              <ellipse
-                cx="60"
-                cy="20"
-                rx="22"
-                ry="5.5"
-                fill="none"
-                stroke={palette.flameInner}
-                strokeWidth="3.5"
-                opacity="0.88"
-              />
-              {/* Soft Pebble Cloud Body */}
-              <path
-                d="M 60 30
-                   C 84 30 96 48 96 70
-                   C 96 92 80 106 60 106
-                   C 40 106 24 92 24 70
-                   C 24 48 36 30 60 30 Z"
-                fill={`url(#charOuter-${uniqueId})`}
-              />
-              <ellipse cx="60" cy="72" rx="24" ry="25" fill={`url(#charCore-${uniqueId})`} />
-              <ellipse cx="42" cy="76" rx="4.5" ry="2.5" fill={palette.blushColor} />
-              <ellipse cx="78" cy="76" rx="4.5" ry="2.5" fill={palette.blushColor} />
-              <CharacterFace state={state} isBlinking={isBlinking} cxLeft={50} cxRight={70} cy={69} />
-            </g>
-          ) : (
-            <g>
-              {/* Primary Organic Flame Silhouette (Wameed) */}
-              <path
-                d="M 60 8
-                   C 65 22 78 31 84 44
-                   C 91 54 96 63 95 77
-                   C 94 94 79 108 60 108
-                   C 41 108 26 94 25 77
-                   C 24 62 31 51 39 42
-                   C 46 33 55 21 60 8 Z"
-                fill={`url(#charOuter-${uniqueId})`}
-              />
-              <path
-                d="M 60 10
-                   C 66 26 81 39 83 56
-                   C 78 52 71 54 67 50
-                   C 61 38 64 23 60 10 Z"
-                fill={palette.flameInner}
-                opacity="0.82"
-              />
-              <path
-                d="M 60 36
-                   C 63 47 76 56 76 76
-                   C 76 88 68 97 60 97
-                   C 52 97 44 88 44 76
-                   C 44 56 57 47 60 36 Z"
-                fill={`url(#charCore-${uniqueId})`}
-              />
-              <ellipse cx="43" cy="74" rx="4.2" ry="2.4" fill={palette.blushColor} />
-              <ellipse cx="77" cy="74" rx="4.2" ry="2.4" fill={palette.blushColor} />
-              <CharacterFace state={state} isBlinking={isBlinking} cxLeft={50} cxRight={70} cy={68} />
-            </g>
-          )}
+      {/* Guiding Light Tip */}
+      {state === 'guiding' &&
+        (calm ? (
+          <div
+            className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full pointer-events-none opacity-70"
+            style={{ backgroundColor: palette.sparkColor }}
+          />
+        ) : (
+          <motion.div
+            animate={{ scale: [1, 1.55, 1], opacity: [0.35, 0.85, 0.35] }}
+            transition={{ repeat: Infinity, duration: 1.1 }}
+            className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full blur-[2px] pointer-events-none"
+            style={{ backgroundColor: palette.sparkColor }}
+          />
+        ))}
 
-          {state === 'guiding' && (
-            <g>
-              <path
-                d="M 84 76 C 96 72 106 64 112 56"
-                fill="none"
-                stroke={palette.flameInner}
-                strokeWidth="4.5"
-                strokeLinecap="round"
-              />
-              <circle cx="112" cy="56" r="3" fill="#ffffff" />
-            </g>
-          )}
-        </motion.svg>
-      </AnimatePresence>
+      {/* Success Sparkles */}
+      {state === 'success' &&
+        (calm ? (
+          <div className="absolute -inset-2 pointer-events-none flex items-center justify-center">
+            <span className="absolute -top-2 text-sm font-bold" style={{ color: palette.flameInner }}>
+              ✦
+            </span>
+          </div>
+        ) : (
+          <div className="absolute -inset-2 pointer-events-none flex items-center justify-center">
+            <motion.span
+              animate={{ scale: [0, 1.3, 0], rotate: [0, 90], y: [-5, -22] }}
+              transition={{ duration: 0.9, ease: 'easeOut' }}
+              className="absolute font-bold text-sm"
+              style={{ color: palette.flameInner }}
+            >
+              ✦
+            </motion.span>
+            <motion.span
+              animate={{ scale: [0, 1.2, 0], rotate: [0, -90], x: [-15, -24], y: [-2, -10] }}
+              transition={{ duration: 0.8, delay: 0.1, ease: 'easeOut' }}
+              className="absolute font-bold text-xs"
+              style={{ color: palette.sparkColor }}
+            >
+              ★
+            </motion.span>
+          </div>
+        ))}
 
-      {/* Clean Optional Name Tag Under Companion (No Circle Cage) */}
+      {/* Avatar SVG: one shared mood system, five distinct silhouettes */}
+      <motion.svg
+        key={archetype}
+        data-testid={`${testId}-svg`}
+        width={size}
+        height={size}
+        viewBox="0 0 120 120"
+        className="overflow-visible shrink-0 block"
+        style={{
+          width: size,
+          height: size,
+          minWidth: size,
+          minHeight: size,
+          opacity: 1,
+          // Heavy drop-shadow is skipped in Lite mode; the avatar stays fully visible.
+          filter: lite ? undefined : `drop-shadow(0 6px 14px ${palette.outerGlow})`,
+        }}
+        initial={calm ? false : { scale: 0.9 }}
+        variants={characterVariants}
+        animate={state}
+      >
+        <defs>
+          <linearGradient id={`charOuter-${uid}`} x1="0%" y1="100%" x2="0%" y2="0%">
+            <stop offset="0%" stopColor={palette.flameOuter} />
+            <stop offset="55%" stopColor={palette.flameMid} />
+            <stop offset="100%" stopColor={palette.flameInner} />
+          </linearGradient>
+          <radialGradient id={`charCore-${uid}`} cx="50%" cy="62%" r="48%">
+            <stop offset="0%" stopColor={palette.flameCore} />
+            <stop offset="50%" stopColor={palette.flameInner} />
+            <stop offset="100%" stopColor={palette.flameMid} stopOpacity="0.86" />
+          </radialGradient>
+          <filter id={`charGlow-${uid}`} x="-60%" y="-60%" width="220%" height="220%">
+            <feGaussianBlur stdDeviation="2.2" result="blur" />
+            <feMerge>
+              <feMergeNode in="blur" />
+              <feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
+        </defs>
+
+        {archetype === 'rased' ? (
+          <RasedBody {...bodyProps} />
+        ) : archetype === 'sharara' ? (
+          <ShararaBody {...bodyProps} />
+        ) : archetype === 'sukoon' ? (
+          <SukoonBody {...bodyProps} />
+        ) : archetype === 'midani' ? (
+          <MidaniBody {...bodyProps} />
+        ) : (
+          <WameedBody {...bodyProps} />
+        )}
+
+        {state === 'guiding' && (
+          <g>
+            <path
+              d="M 84 76 C 96 72 106 64 112 56"
+              fill="none"
+              stroke={palette.flameInner}
+              strokeWidth="4.5"
+              strokeLinecap="round"
+            />
+            <circle cx="112" cy="56" r="3" fill="#ffffff" />
+          </g>
+        )}
+
+        {state === 'greeting' && (
+          <g data-testid="companion-wave-arm">
+            <path
+              d="M 90 80 C 100 76 106 68 108 58"
+              fill="none"
+              stroke={palette.flameInner}
+              strokeWidth="5"
+              strokeLinecap="round"
+            />
+            {calm ? (
+              <circle cx="108" cy="54" r="5.5" fill={palette.flameCore} stroke={palette.flameOuter} strokeWidth="1.4" />
+            ) : (
+              <motion.circle
+                cx="108"
+                cy="54"
+                r="5.5"
+                fill={palette.flameCore}
+                stroke={palette.flameOuter}
+                strokeWidth="1.4"
+                animate={{ cx: [104, 114, 104], cy: [56, 50, 56] }}
+                transition={{ repeat: Infinity, duration: 0.8, ease: 'easeInOut' }}
+              />
+            )}
+          </g>
+        )}
+
+        {state === 'hiding' && (
+          <g>
+            <circle cx="40" cy="84" r="8" fill={palette.flameInner} stroke={palette.flameOuter} strokeWidth="1.4" />
+            <circle cx="80" cy="84" r="8" fill={palette.flameInner} stroke={palette.flameOuter} strokeWidth="1.4" />
+          </g>
+        )}
+      </motion.svg>
+
+      {/* Clean Optional Name Tag Under Companion (always paired with a visible avatar) */}
       {showNameTag && characterName && !isAvoidingOverlay && (
-        <div className="pointer-events-none absolute -bottom-5 left-1/2 -translate-x-1/2 max-w-[100px] truncate rounded-lg bg-white/85 dark:bg-slate-900/85 backdrop-blur-md border border-slate-200/70 dark:border-white/15 px-1.5 py-0.5 text-[9px] font-bold text-slate-700 dark:text-slate-200 shadow-xs">
+        <div
+          data-testid="companion-name-tag"
+          className="pointer-events-none absolute -bottom-5 left-1/2 -translate-x-1/2 max-w-[100px] truncate rounded-lg bg-white/85 dark:bg-slate-900/85 border border-slate-200/70 dark:border-white/15 px-1.5 py-0.5 text-[9px] font-bold text-slate-700 dark:text-slate-200 shadow-xs"
+        >
           {characterName}
         </div>
       )}
