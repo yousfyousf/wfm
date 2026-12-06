@@ -107,6 +107,7 @@ interface ReportsTableProps {
   onExportSingleReport?: (record: ReportRecord) => void;
   onClearAllFilters?: () => void;
   onNotify?: (type: 'success' | 'info' | 'error', message: string) => void;
+  lowSpecMode?: boolean;
 }
 
 function parseRecordTimestamp(rec: ReportRecord): number {
@@ -179,6 +180,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   onExportSingleReport,
   onClearAllFilters,
   onNotify,
+  lowSpecMode = false,
 }) => {
   const excelInputRef = useRef<HTMLInputElement>(null);
   const [visibleLimit, setVisibleLimit] = useState<number>(5);
@@ -445,8 +447,11 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
     <section
       id="reports-table"
       data-action="reports-table"
+      data-low-spec={String(lowSpecMode)}
       aria-labelledby="table-heading"
-      className="glass-surface rounded-2xl p-3.5 sm:p-5 transition-colors max-w-full min-w-0 overflow-hidden"
+      className={`glass-surface rounded-2xl p-3.5 sm:p-5 max-w-full min-w-0 overflow-hidden ${
+        lowSpecMode ? '' : 'transition-colors'
+      }`}
     >
       {/* Top Header & Actions Toolbar — Mobile-First Grid/Flex with zero clipping */}
       <div className="flex flex-col gap-3.5 pb-3.5 sm:pb-4 mb-3.5 sm:mb-4 border-b border-slate-200/70 dark:border-white/10 min-w-0">
@@ -1182,7 +1187,9 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               return (
                 <article
                   key={`mobile-${rec.id}`}
-                  className={`glass-subtle rounded-xl p-3.5 space-y-2.5 transition-all ${
+                  className={`glass-subtle rounded-xl p-3.5 space-y-2.5 ${
+                    lowSpecMode ? '' : 'transition-all'
+                  } ${
                     isHighlighted
                       ? 'ring-2 ring-amber-500 border-amber-500'
                       : isSelected
@@ -1469,21 +1476,28 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 <tbody className="divide-y divide-slate-200/70 dark:divide-white/10">
                   {visibleReports.map((rec, idx) => {
                     const isSelected = selectedIds.has(rec.id);
+                    const rowClassName = `${lowSpecMode ? '' : 'transition-colors'} ${
+                      highlightedReportId === rec.id
+                        ? 'bg-amber-500/20 ring-2 ring-inset ring-amber-500'
+                        : isSelected
+                        ? 'bg-sky-500/15'
+                        : 'hover:bg-black/5 dark:hover:bg-white/5'
+                    }`;
+                    const RowTag = lowSpecMode ? 'tr' : motion.tr;
+                    const rowMotionProps = lowSpecMode
+                      ? {}
+                      : {
+                          initial: { opacity: 0, y: 4 },
+                          animate: { opacity: 1, y: 0 },
+                          transition: { duration: 0.16, delay: Math.min(idx * 0.015, 0.2) },
+                        };
                     return (
-                      <motion.tr
+                      <RowTag
                         key={rec.id}
                         id={`report-row-${rec.id}`}
-                        initial={{ opacity: 0, y: 4 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ duration: 0.16, delay: Math.min(idx * 0.015, 0.2) }}
+                        {...rowMotionProps}
                         data-highlighted={highlightedReportId === rec.id ? 'true' : undefined}
-                        className={`transition-colors ${
-                          highlightedReportId === rec.id
-                            ? 'bg-amber-500/20 ring-2 ring-inset ring-amber-500'
-                            : isSelected
-                            ? 'bg-sky-500/15'
-                            : 'hover:bg-black/5 dark:hover:bg-white/5'
-                        }`}
+                        className={rowClassName}
                       >
                         <td className="px-2.5 py-2.5 text-center">
                           <input
@@ -1753,7 +1767,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                             </button>
                           </div>
                         </td>
-                      </motion.tr>
+                      </RowTag>
                     );
                   })}
                 </tbody>

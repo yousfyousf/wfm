@@ -33,20 +33,26 @@ const versionTrackerPath = path.join(rootDir, 'src', 'utils', 'versionTracker.ts
 const publicVersionPath = path.join(rootDir, 'public', 'version.json');
 const serverGithubPath = path.join(rootDir, 'server', 'githubUpdates.ts');
 
+const serverPath = path.join(rootDir, 'server.ts');
+
 function parseVersion(v) {
   const m = String(v || '1.0.0').trim().match(/^(\d+)\.(\d+)\.(\d+)$/);
   if (!m) throw new Error(`Invalid version "${v}". Use semver like 1.2.3.`);
-  return [Number(m[1]), Number(m[2]), Number(m[3])];
+  const rawPatch = m[3];
+  const padLength = rawPatch.length > 1 && rawPatch.startsWith('0') ? rawPatch.length : 1;
+  return [Number(m[1]), Number(m[2]), Number(m[3]), padLength];
 }
 
-function renderVersion(major, minor, patch) {
-  return `${major}.${minor}.${patch}`;
+function renderVersion(major, minor, patch, padLength = 1) {
+  const patchStr = padLength > 1 ? String(patch).padStart(padLength, '0') : String(patch);
+  return `${major}.${minor}.${patchStr}`;
 }
 
 function bump(part, current) {
-  if (part === 'patch') return [current[0], current[1], current[2] + 1];
-  if (part === 'minor') return [current[0], current[1] + 1, 0];
-  if (part === 'major') return [current[0] + 1, 0, 0];
+  const pad = current[3] || 1;
+  if (part === 'patch') return [current[0], current[1], current[2] + 1, pad];
+  if (part === 'minor') return [current[0], current[1] + 1, 0, 1];
+  if (part === 'major') return [current[0] + 1, 0, 0, 1];
   return current;
 }
 
@@ -108,7 +114,21 @@ function main() {
     }
   }
 
-  // 3) Update server/githubUpdates.ts fallback currentVersion default
+  // 3) Update server.ts APP_VERSION
+  if (fs.existsSync(serverPath)) {
+    const serverCode = fs.readFileSync(serverPath, 'utf8');
+    const srvRe = /const\s+APP_VERSION\s*=\s*['"][^'"]+['"]/g;
+    if (srvRe.test(serverCode)) {
+      fs.writeFileSync(
+        serverPath,
+        serverCode.replace(srvRe, `const APP_VERSION = '${nextVersion}'`),
+        'utf8'
+      );
+      console.log(`[bump-version] UPDATED  ${path.relative(rootDir, serverPath)} -> ${nextVersion}`);
+    }
+  }
+
+  // 4) Update server/githubUpdates.ts fallback currentVersion default
   if (fs.existsSync(serverGithubPath)) {
     const serverSrc = fs.readFileSync(serverGithubPath, 'utf8');
     const fallbackRe =
@@ -123,7 +143,7 @@ function main() {
     }
   }
 
-  // 4) Update public/version.json (version, releaseTitle, publishedDate, optional releaseNotes)
+  // 5) Update public/version.json (version, releaseTitle, publishedDate, optional releaseNotes)
   if (fs.existsSync(publicVersionPath)) {
     const pv = readJson(publicVersionPath);
     pv.version = nextVersion;

@@ -65,6 +65,7 @@ export interface AssistantIntentResult {
   suggestionChips?: string[];
   serviceAction?: AssistantServiceAction;
   workflowDiagram?: WorkflowStep[];
+  autoGuide?: boolean;
 }
 
 export interface FlamePosition {
@@ -131,6 +132,13 @@ export function clampFlamePosition(
   };
 }
 
+export function computeFlameBubblePlacement(
+  y: number,
+  topThreshold = 132
+): 'top' | 'bottom' {
+  return y < topThreshold ? 'bottom' : 'top';
+}
+
 export function getDefaultFlamePosition(
   viewportWidth: number,
   viewportHeight: number,
@@ -138,20 +146,45 @@ export function getDefaultFlamePosition(
   flameSize = 62,
   insets?: Partial<SafeAreaInsets> | null
 ): FlamePosition {
-  const safeW = Math.max(320, viewportWidth || 1024);
-  const safeH = Math.max(360, viewportHeight || 768);
+  const safeW = Math.max(320, Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1024);
+  const safeH = Math.max(360, Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 768);
   // Start free in bottom corner but movable anywhere on screen
   const rawX = isRtl ? 22 : safeW - flameSize - 22;
   const rawY = safeH - flameSize - 24;
   return clampFlamePosition(rawX, rawY, safeW, safeH, flameSize, insets);
 }
 
+export function resolveValidSavedPosition(
+  raw: unknown,
+  viewportWidth: number,
+  viewportHeight: number,
+  isRtl: boolean,
+  flameSize = 62
+): { position: FlamePosition; wasCorrected: boolean } {
+  const fallback = getDefaultFlamePosition(viewportWidth, viewportHeight, isRtl, flameSize);
+  if (!raw || typeof raw !== 'object') {
+    return { position: fallback, wasCorrected: true };
+  }
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.x !== 'number' ||
+    typeof obj.y !== 'number' ||
+    !Number.isFinite(obj.x) ||
+    !Number.isFinite(obj.y)
+  ) {
+    return { position: fallback, wasCorrected: true };
+  }
+  const clamped = clampFlamePosition(obj.x, obj.y, viewportWidth, viewportHeight, flameSize);
+  const wasCorrected = clamped.x !== Math.round(obj.x) || clamped.y !== Math.round(obj.y);
+  return { position: clamped, wasCorrected };
+}
+
 export function computeAssistantPanelPosition(
   flamePos: FlamePosition,
   viewportWidth: number,
   viewportHeight: number,
-  desiredWidth = 420,
-  desiredHeight = 550,
+  desiredWidth = 330,
+  desiredHeight = 400,
   flameSize = 62
 ): AssistantPanelPlacement {
   const safeW = Math.max(320, viewportWidth || 1024);
@@ -159,7 +192,7 @@ export function computeAssistantPanelPosition(
   const margin = 12;
 
   const width = Math.min(desiredWidth, safeW - margin * 2);
-  const height = Math.min(desiredHeight, Math.round(safeH * 0.8));
+  const height = Math.min(desiredHeight, Math.round(safeH * 0.62));
 
   const flameCenterX = flamePos.x + flameSize / 2;
   const preferRightOfFlame = flameCenterX < safeW / 2;
@@ -290,6 +323,22 @@ export function cleanNickname(raw?: string): string {
   return (raw || '').replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 24);
 }
 
+export function getTimeOfDayGreeting(
+  lang: SupportedLanguage = 'ar',
+  nickname?: string,
+  hour: number = new Date().getHours()
+): string {
+  const nick = cleanNickname(nickname);
+  const isMorning = hour >= 5 && hour < 12;
+  const isEvening = hour >= 17 || hour < 5;
+  if (lang === 'en') {
+    const period = isMorning ? 'Good morning' : isEvening ? 'Good evening' : 'Hello';
+    return nick ? `${period}, ${nick}!` : `${period}!`;
+  }
+  const periodAr = isMorning ? 'صباح الخير' : isEvening ? 'مساء الخير' : 'أهلاً بك';
+  return nick ? `${periodAr} يا ${nick}!` : `${periodAr}!`;
+}
+
 export function formatGreetingWithNickname(
   nickname: string | undefined,
   lang: SupportedLanguage = 'ar'
@@ -321,12 +370,9 @@ export function computeAutonomousWanderPosition(params: {
   let nextX = params.currentPos.x;
   let nextY = params.currentPos.y;
 
-  if (params.mood === 'playing') {
+  if (params.mood === 'playing' || params.mood === 'dancing') {
     nextX += stepUnit * 32;
     nextY += (stepUnit % 2 === 0 ? -1 : 1) * 26;
-  } else if (params.mood === 'dancing') {
-    nextX += stepUnit * 14;
-    nextY += (stepUnit % 2 === 0 ? -1 : 1) * 10;
   } else if (params.mood === 'bored' || params.mood === 'hiding') {
     // Gently peek near left or right resting edge
     const goLeft = (params.seed ?? 0) % 2 === 0;
@@ -390,12 +436,12 @@ export function getCompanionLivingBubble(params: {
     const boredPhrases =
       lang === 'en'
         ? [
-            nick ? `Quiet here, ${nick}... fancy a quick round?` : 'Getting a bit sleepy... want a quick mini-game?',
+            nick ? `Nothing happening here, ${nick}... fancy a quick round?` : 'Nothing happening here... want a quick mini-game?',
             'A tiny round of Rock-Paper-Scissors wakes me right up!',
           ]
         : [
-            nick ? `هدوء شوية يا ${nick}.. تحب نلعب جولة سريعة؟` : 'أشعر ببعض الملل.. ما رأيك في جولة خفيفة؟',
-            'لعبة سريعة أو لمسة لطيفة ترجّع لي النشاط!',
+            nick ? `لا شيء يحدث هنا يا ${nick}.. تحب نلعب جولة سريعة؟` : 'لا شيء يحدث هنا... ما رأيك في جولة خفيفة؟',
+            'أشعر ببعض الملل.. لمسة لطيفة أو رقصة ترجّع النشاط!',
           ];
     return boredPhrases[Math.abs(seed) % boredPhrases.length];
   }
@@ -428,14 +474,17 @@ export function getCompanionLivingBubble(params: {
     return playPhrases[Math.abs(seed) % playPhrases.length];
   }
 
+  const timeGreet = getTimeOfDayGreeting(lang, nick);
   const friendlyPhrases =
     lang === 'en'
       ? [
+          timeGreet,
           nick ? `With you, ${nick}! Drag me anywhere` : 'Drag me freely anywhere on screen',
           programName ? `Cruising inside ${programName}` : 'Always happy to help or play a round',
           'Say hi or grab a quick report lookup anytime',
         ]
       : [
+          timeGreet,
           nick ? `معك يا ${nick}! تقدر تسحبني لأي مكان` : 'تقدر تسحبني بحرية لأي ركن على الشاشة',
           programName ? `نشتغل معاً الآن داخل ${programName}` : 'جاهز للمساعدة أو لجولة لعب خفيفة',
           'اسألني عن أي بلاغ أو مرّ في جولة سريعة!',
@@ -548,6 +597,48 @@ export function getHighFiveReactionSpeech(
   return (lang === 'en' ? optionsEn : optionsAr)[turnCount % 2];
 }
 
+export function getWaterReactionSpeech(
+  lang: SupportedLanguage,
+  way: InteractionWay,
+  userNickname?: string,
+  turnCount = 0
+): string {
+  const nick = cleanNickname(userNickname);
+  if (way === 'practical_ops') {
+    return lang === 'en' ? 'Refreshed and ready to continue!' : 'انتعاش سريع — جاهز للمتابعة!';
+  }
+  const optionsAr = [
+    nick ? `رشة ماء منعشة يا ${nick}! 💧` : 'يا سلام على الانتعاش والقطرات الباردة! 💧',
+    nick ? `انتعشت طاقتي بقطرات الماء يا ${nick}! 💧` : 'قطرات الماء المنعشة أعادت كامل الحيوية! 💧',
+  ];
+  const optionsEn = [
+    nick ? `Refreshing splash, ${nick}! 💧` : 'So refreshing! Cool water splash! 💧',
+    nick ? `Cool water droplets feel awesome, ${nick}! 💧` : 'Bubbly water energy restored! 💧',
+  ];
+  return (lang === 'en' ? optionsEn : optionsAr)[turnCount % 2];
+}
+
+export function getHidingReactionSpeech(
+  lang: SupportedLanguage,
+  way: InteractionWay,
+  userNickname?: string,
+  turnCount = 0
+): string {
+  const nick = cleanNickname(userNickname);
+  if (way === 'practical_ops') {
+    return lang === 'en' ? 'Standing by quietly near the edge.' : 'متمركز بهدوء عند الحافة.';
+  }
+  const optionsAr = [
+    nick ? `غميضة يا ${nick}! هل تعرف أين اختبأت؟ ؟` : 'غميضة! هل تعرف أين اختبأت الآن؟ ؟',
+    nick ? `تسللت للحافة يا ${nick}.. حاول إيجادي!` : 'اختبأت خلف الغيمة.. جرّب أن تجدني! ؟',
+  ];
+  const optionsEn = [
+    nick ? `Peekaboo, ${nick}! Guess where I am hiding?` : 'Peekaboo! Can you guess where I hid?',
+    nick ? `Sneaking near the edge, ${nick}...` : 'Hiding behind a cloud... find me!',
+  ];
+  return (lang === 'en' ? optionsEn : optionsAr)[turnCount % 2];
+}
+
 export function formatReportSummary(rep: ReportRecord, lang: SupportedLanguage = 'ar'): string {
   const isDelayed = (rep.assignmentDelayMinutes || 0) > 15;
 
@@ -599,9 +690,9 @@ export const SYSTEM_WORKFLOW_STEPS_AR: WorkflowStep[] = [
   },
   {
     number: 4,
-    title: 'الرقابة المركزية للداش بورد',
-    description: 'متابعة السجلات والوحدات، استرجاع البيانات عند تغيير الجهاز، وإدارة القوالب والصلاحيات.',
-    badge: 'التحكم المركزي',
+    title: 'المتابعة والتعاون والنسخ الشخصي',
+    description: 'مراجعة التحليلات، إدارة القوالب المسموح بها من الشريط، التواصل بالبوستات والمحادثات، واسترجاع بياناتك عند تغيير الجهاز.',
+    badge: 'التعاون والأمان',
   },
 ];
 
@@ -626,11 +717,32 @@ export const SYSTEM_WORKFLOW_STEPS_EN: WorkflowStep[] = [
   },
   {
     number: 4,
-    title: 'Central Dashboard Oversight',
-    description: 'Inspect records, verify identity for multi-device restore, and manage workspace governance.',
-    badge: 'Central Control',
+    title: 'Analytics, Collaboration & Backup',
+    description: 'Inspect charts, switch approved header templates, share posts & private messages, and restore your personal backup across devices.',
+    badge: 'Collaboration',
   },
 ];
+
+export function getSystemWorkflowSteps(lang: SupportedLanguage, isOwner: boolean): WorkflowStep[] {
+  const base = lang === 'en' ? [...SYSTEM_WORKFLOW_STEPS_EN] : [...SYSTEM_WORKFLOW_STEPS_AR];
+  if (isOwner) {
+    base[3] =
+      lang === 'en'
+        ? {
+            number: 4,
+            title: 'Central Dashboard Oversight',
+            description: 'Inspect records, verify identity for multi-device restore, and manage workspace governance.',
+            badge: 'Central Control',
+          }
+        : {
+            number: 4,
+            title: 'الرقابة المركزية للداش بورد',
+            description: 'متابعة السجلات والوحدات، استرجاع البيانات عند تغيير الجهاز، وإدارة القوالب والصلاحيات.',
+            badge: 'التحكم المركزي',
+          };
+  }
+  return base;
+}
 
 interface KnowledgeBaseItem {
   keywords: string[];
@@ -822,30 +934,54 @@ export const FEATURE_KNOWLEDGE_BASE: KnowledgeBaseItem[] = [
     chipsEn: ['Export Excel', 'Comprehensive Analytics'],
   },
   {
-    keywords: ['سمات', 'ألوان', 'الثيم', 'المظهر', 'ثيم', 'appearance', 'theme', 'dark', 'light', 'colors', 'ظلام', 'داكن', 'فاتح'],
-    titleAr: 'تخصيص المظهر والثيمات',
-    titleEn: 'Appearance & Themes',
+    keywords: [
+      'إعدادات',
+      'الإعدادات',
+      'سمات',
+      'ألوان',
+      'الثيم',
+      'المظهر',
+      'ثيم',
+      'الصديق',
+      'اللغة',
+      'قفل',
+      'نسخ',
+      'settings',
+      'appearance',
+      'theme',
+      'dark',
+      'light',
+      'colors',
+      'language',
+      'friend',
+      'lock',
+      'ظلام',
+      'داكن',
+      'فاتح',
+    ],
+    titleAr: 'الإعدادات، المظهر، اللغة، والصديق',
+    titleEn: 'Settings, Appearance, Language & Friend',
     answerArVariants: [
-      'من إعدادات المظهر تقدر تبدّل بين الوضع الداكن والنهاري والثيم الملكي والزمردي، وكمان تختار درجة شفافية الزجاج ولون الأكسنت.',
-      'لو حابب تغير الألوان أو الثيم، أنا والشعلة والجدول كله بنتلون أوتوماتيك حسب الثيم اللي تختاره.',
+      'من زر «الإعدادات» بأيقونة الترس في الشريط العلوي تقدر تغيّر الثيمات والألوان واللغة (AR / EN) ووضع الأجهزة الضعيفة، وتلعب وتخصص «الصديق»، وتصل لقفل البيانات والنسخ الاحتياطي.',
+      'كل الإعدادات والمظهر واللغة وتخصيص «الصديق» والتفاعل معه موجودة داخل زر «الإعدادات» العلوي.',
     ],
     answerEnVariants: [
-      'Switch between Dark, Light, Royal Blue, and Emerald glass themes, plus tune accent colors and glass intensity.',
-      'The entire UI—including tables and my own flame aura—adapts seamlessly to your active theme.',
+      'From the top Settings gear button you can switch themes, AR/EN language, Low-Spec mode, open the Friend stage & mini-games, and manage Data Lock & Backups.',
+      'Everything for themes, language, tools, and customizing or playing with Friend lives inside the top Settings button.',
     ],
     actionKey: 'change_theme',
-    actionTitleAr: 'فتح إعدادات المظهر',
-    actionTitleEn: 'Open Appearance Panel',
-    doItLabelAr: 'افتح إعدادات المظهر',
-    doItLabelEn: 'Open appearance',
-    showMeLabelAr: 'شاورلي على أيقونة الثيم',
-    showMeLabelEn: 'Highlight icon',
+    actionTitleAr: 'فتح الإعدادات',
+    actionTitleEn: 'Open Settings',
+    doItLabelAr: 'افتح الإعدادات',
+    doItLabelEn: 'Open settings',
+    showMeLabelAr: 'شاورلي على زر الإعدادات',
+    showMeLabelEn: 'Point to Settings',
     targetSelector: '[data-action="theme-settings"]',
-    targetNameAr: 'زر المظهر والألوان في الشريط العلوي',
-    targetNameEn: 'Appearance Settings Button',
+    targetNameAr: 'زر الإعدادات (أيقونة الترس) في الشريط العلوي',
+    targetNameEn: 'Settings Gear Button (Top Bar)',
     promptArVariants: [
-      'نفتح قائمة الألوان والثيمات مباشرة، ولا أظهرلك زرها في الأعلى؟',
-      'اختر تحب نبدأ التخصيص حالاً ولا تشوف مكانه الأول.',
+      'نفتح الإعدادات مباشرة، ولا أشاورلك على مكانها في الأعلى؟',
+      'اختر تفتح الإعدادات فوراً أو أشير لك لزر الترس العلوي.',
     ],
     promptEnVariants: [
       'Want me to open the theme picker now or point to its button?',
@@ -892,12 +1028,12 @@ export const FEATURE_KNOWLEDGE_BASE: KnowledgeBaseItem[] = [
     titleAr: 'الملف الشخصي واسترجاع البيانات',
     titleEn: 'Profile & Identity Restore',
     answerArVariants: [
-      'في تبويب الملف الشخصي تقدر ترفع صورتك (وتنضغط تلقائياً) وتكتب نبذة عنك، وكمان تقدر تسترجع سجلاتك المحفوظة باستخدام اسمك ورقم تليفونك المسجل.',
+      'في تبويب الملف الشخصي تقدر ترفع صورتك (وتنضغط تلقائياً) وتكتب نبذة عنك، وكمان تقدر تسترجع سجلاتك عند تغيير الجهاز باستخدام اسمك ورقم تليفونك المسجل.',
       'لو فتحت من جهاز جديد، استخدم زر استرجاع البيانات داخل الملف الشخصي — بيطابق الاسم ورقم التليفون بدقة عشان يرجع شغلك بأمان.',
     ],
     answerEnVariants: [
       'In Profile you can set a compressed photo and bio, and securely restore your synced records on any device by verifying your name and phone number.',
-      'Profile also houses identity-verified record restore so your data follows you safely.',
+      'Profile also houses identity-verified device restore so your saved work follows you safely.',
     ],
     actionKey: 'open_profile',
     actionTitleAr: 'الانتقال للملف الشخصي',
@@ -1140,10 +1276,10 @@ export function processAssistantQuery(
 
       const welcomeText =
         way === 'practical_ops'
-          ? `${greeting} I'm ${aName} (${activeProgram}). Ask for a report ID, delay check, or jump directly to any module below.`
+          ? `${greeting} I'm ${aName} (${activeProgram}). Ask for a report or ask me to point to any button.`
           : way === 'quiet_edge'
-          ? `${greeting} ${aName} is quietly available whenever you need a quick answer.`
-          : `${greeting} I'm ${aName} inside "${activeProgram}". Drag me freely, chat with me, customize my look, or jump into a quick mini-game anytime!`;
+          ? `${greeting} ${aName} is quietly ready whenever you need quick guidance.`
+          : `${greeting} I'm ${aName} inside "${activeProgram}". Ask me about any record or button location!`;
 
       return {
         text: welcomeText,
@@ -1167,10 +1303,10 @@ export function processAssistantQuery(
 
     const welcomeTextAr =
       way === 'practical_ops'
-        ? `${greeting} معك ${aName} في "${activeProgram}". اكتب رقم بلاغ أو اسم أداة للتنفيذ السريع مباشرة.`
+        ? `${greeting} معك ${aName} في "${activeProgram}". اكتب رقم بلاغ أو اطلب دلّك على أي أداة.`
         : way === 'quiet_edge'
         ? `${greeting} ${aName} معك بهدوء على الطرف وقتما احتجت أي معلومة.`
-        : `${greeting} أنا ${aName} داخل "${activeProgram}". تقدر تسحبني بحرية، نسولف معاً، تغير شخصيتي وألواني، أو نلعب جولة سريعة في أي وقت!`;
+        : `${greeting} أنا ${aName} داخل "${activeProgram}". اسألني عن أي بلاغ أو مكان أي زر، وللألعاب افتح قسم «الصديق» في الإعدادات!`;
 
     return {
       text: welcomeTextAr,
@@ -1192,14 +1328,14 @@ export function processAssistantQuery(
     if (lang === 'en') {
       return {
         text: `Here is how **${activeProgram}** (v${context.currentVersion}) flows end-to-end:`,
-        workflowDiagram: SYSTEM_WORKFLOW_STEPS_EN,
+        workflowDiagram: getSystemWorkflowSteps('en', context.isOwner),
         suggestionChips: ['Customize Excel Table', 'Program Name & Presets', 'Profile & Restore'],
       };
     }
 
     return {
       text: `إليك دورة العمل المتكاملة داخل **${activeProgram}** (v${context.currentVersion}):`,
-      workflowDiagram: SYSTEM_WORKFLOW_STEPS_AR,
+      workflowDiagram: getSystemWorkflowSteps('ar', context.isOwner),
       suggestionChips: ['تخصيص شكل جدول الإكسيل', 'تخصيص اسم البرنامج والحقول', 'الملف الشخصي والاسترجاع'],
     };
   }
@@ -1280,10 +1416,16 @@ export function processAssistantQuery(
         promptText += `\n\n${actionPrompt}`;
       }
 
+      const wantsLocationGuide =
+        /(أين|فين|وين|مكان|شاور|دلني|دلّني|وريني|ورّيني|where is|show me|point to|locate)/i.test(
+          query
+        );
+
       return {
         text: promptText,
         serviceAction,
         suggestionChips: lang === 'en' ? kb.chipsEn : kb.chipsAr,
+        autoGuide: Boolean(wantsLocationGuide && serviceAction?.targetSelector),
       };
     }
   }

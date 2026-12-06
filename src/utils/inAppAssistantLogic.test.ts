@@ -6,8 +6,13 @@ import {
   computeAssistantPanelPosition,
   computeGuideNearRectPosition,
   computeSmartFlamePosition,
+  resolveValidSavedPosition,
   getCompanionLivingBubble,
   formatGreetingWithNickname,
+  computeFlameBubblePlacement,
+  getHidingReactionSpeech,
+  getWaterReactionSpeech,
+  getTimeOfDayGreeting,
 } from './inAppAssistantLogic';
 import { ReportRecord } from './reportLogic';
 import {
@@ -361,3 +366,76 @@ test('time greeting, dance and hide lines use the nickname only when set, in bot
     assert.ok(getHideReactionSpeech('en', 'Sam', turn).includes('Peekaboo') || getHideReactionSpeech('en', 'Sam', turn).includes('Hiding'));
   }
 });
+test('non-owner workflow never promotes Owner Dashboard, and new mood bubbles render naturally', () => {
+  const userWorkflow = processAssistantQuery('طريقة عمل النظام', mockUserContext);
+  assert.ok(userWorkflow.workflowDiagram && userWorkflow.workflowDiagram.length === 4);
+  assert.ok(
+    !userWorkflow.workflowDiagram!.some(
+      (s) => s.title.includes('داش بورد') || s.description.includes('داش بورد')
+    )
+  );
+
+  const ownerWorkflow = processAssistantQuery('طريقة عمل النظام', mockOwnerContext);
+  assert.ok(ownerWorkflow.workflowDiagram!.some((s) => s.title.includes('داش بورد')));
+
+  const boredBubble = getCompanionLivingBubble({
+    lang: 'ar',
+    way: 'friendly_fun',
+    mood: 'bored',
+    userNickname: '',
+    isOnline: true,
+    seed: 0,
+  });
+  assert.ok(boredBubble.includes('لا شيء يحدث هنا'));
+
+  const danceBubble = getDanceReactionSpeech('ar', 'أحمد', 0);
+  assert.ok(danceBubble.includes('أحمد'));
+  assert.ok(danceBubble.includes('أحمد'));
+
+  const hidingBubble = getHidingReactionSpeech('en', 'friendly_fun', '', 0);
+  assert.ok(hidingBubble.includes('Peekaboo'));
+
+  assert.ok(getTimeOfDayGreeting('ar', 'خالد', 9).includes('صباح الخير'));
+  assert.ok(getTimeOfDayGreeting('en', 'Sam', 20).includes('Good evening'));
+
+  assert.equal(computeFlameBubblePlacement(90), 'bottom');
+  assert.equal(computeFlameBubblePlacement(300), 'top');
+
+  // Auto-correction of corrupt / NaN / off-screen LocalStorage saved positions
+  const badNan = resolveValidSavedPosition({ x: Number.NaN, y: 200 }, 1280, 800, true, 62);
+  assert.equal(badNan.wasCorrected, true);
+  assert.ok(Number.isFinite(badNan.position.x) && badNan.position.x >= 8);
+  assert.ok(Number.isFinite(badNan.position.y) && badNan.position.y >= 68);
+
+  const offscreen = resolveValidSavedPosition({ x: 9999, y: -50 }, 390, 844, false, 62);
+  assert.equal(offscreen.wasCorrected, true);
+  assert.ok(offscreen.position.x <= 390 - 62 - 8);
+  assert.ok(offscreen.position.y >= 68);
+
+  const valid = resolveValidSavedPosition({ x: 120, y: 220 }, 1280, 800, true, 62);
+  assert.equal(valid.wasCorrected, false);
+  assert.deepEqual(valid.position, { x: 120, y: 220 });
+});
+
+test('autoGuide triggers on location questions, panel stays compact, and water speech reacts cleanly', () => {
+  const arLoc = processAssistantQuery('أين زر تصدير إكسيل؟', mockUserContext);
+  assert.equal(arLoc.serviceAction?.actionKey, 'export_excel');
+  assert.equal(arLoc.autoGuide, true);
+
+  const enLoc = processAssistantQuery('where is settings button', {
+    ...mockUserContext,
+    language: 'en',
+  });
+  assert.equal(enLoc.serviceAction?.actionKey, 'change_theme');
+  assert.equal(enLoc.autoGuide, true);
+
+  const compactPanel = computeAssistantPanelPosition({ x: 40, y: 500 }, 1280, 800);
+  assert.ok(compactPanel.width <= 340, 'Default external assistant width must remain compact');
+  assert.ok(compactPanel.height <= Math.round(800 * 0.65), 'Default external assistant height must remain compact');
+
+  const arWater = getWaterReactionSpeech('ar', 'friendly_fun', '', 0);
+  assert.ok(arWater.length > 0 && !arWater.includes('undefined'));
+  const enWater = getWaterReactionSpeech('en', 'friendly_fun', 'Youssef', 1);
+  assert.ok(enWater.includes('Youssef'));
+});
+

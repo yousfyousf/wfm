@@ -48,6 +48,20 @@ import {
   Edit3,
 } from 'lucide-react';
 import { CURRENT_APP_VERSION, loadOperatorProfile } from '../utils/operatorProfile';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+  PieChart,
+  Pie,
+} from 'recharts';
+import { FlameCharacter, type FlameCharacterState } from './FlameCharacter';
 import { loadActivityLogs } from '../utils/activityLog';
 import {
   flushSyncQueue,
@@ -379,12 +393,48 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [resendCooldownSec, setResendCooldownSec] = useState(0);
 
   // Dashboard navigation & live data state
-  const [activeView, setActiveView] = useState<'events' | 'users' | 'templates'>('events');
+  const [activeView, setActiveView] = useState<'events' | 'users' | 'templates' | 'analytics'>('events');
   const [activeEventSubView, setActiveEventSubView] = useState<'all_events' | 'report_actions_table'>('all_events');
   const [events, setEvents] = useState<TelemetryEventItem[]>([]);
   const [totalActions, setTotalActions] = useState(0);
   const [uniqueDevices, setUniqueDevices] = useState(0);
   const [userWorkspaces, setUserWorkspaces] = useState<UserWorkspaceSummaryItem[]>([]);
+
+  const allAggregatedReports = useMemo(() => {
+    const map = new Map<string, { id: string; contractor: string; monthYear: string }>();
+    for (const ev of events) {
+      if (ev.report && ev.report.id) {
+        map.set(ev.report.id, {
+          id: ev.report.id,
+          contractor: ev.report.contractor || 'غير محدد',
+          monthYear: ev.report.monthYear || new Date().toISOString().slice(0, 7),
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [events]);
+
+  const contractorChartData = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of allAggregatedReports) {
+      const c = r.contractor.trim() || 'غير محدد';
+      counts.set(c, (counts.get(c) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([name, value]) => ({ name, value }))
+      .sort((a, b) => b.value - a.value);
+  }, [allAggregatedReports]);
+
+  const monthlyChartData = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of allAggregatedReports) {
+      const m = r.monthYear.trim() || new Date().toISOString().slice(0, 7);
+      counts.set(m, (counts.get(m) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([name, value]) => ({ name, value }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [allAggregatedReports]);
   const [userSearchFilter, setUserSearchFilter] = useState('');
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'banned'>('all');
   const [userProgramFilter, setUserProgramFilter] = useState<string>('ALL');
@@ -745,7 +795,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   // Initial fetch & real-time polling ONLY after OTP session is verified
   useEffect(() => {
     if (!isAuthenticated) return;
-    void fetchDashboardData(sessionTokenRef.current, { forceAuth: true });
+    (async () => {
+      if (onPushCurrentDeviceSnapshot) {
+        try {
+          await onPushCurrentDeviceSnapshot();
+        } catch {
+          // ignore
+        }
+      }
+      void fetchDashboardData(sessionTokenRef.current, { forceAuth: true });
+    })();
     const interval = window.setInterval(() => {
       if (!isModalOpenRef.current) {
         void fetchDashboardData(sessionTokenRef.current, { silent: true, forceAuth: true });
@@ -2139,11 +2198,21 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         {/* Top Navbar */}
         <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 glass-surface rounded-2xl p-4 sm:px-6 sm:py-4">
           <div className="flex items-start sm:items-center gap-3 min-w-0">
-            <BrandLogoIcon
-              iconId={appearance.brandIcon}
-              accentColor={appearance.accentColor}
-              size="md"
-            />
+            <div className="flex items-center gap-2">
+              <BrandLogoIcon
+                iconId={appearance.brandIcon}
+                accentColor={appearance.accentColor}
+                size="md"
+              />
+              <div className="hidden sm:flex items-center gap-1.5 px-2 py-1 rounded-xl glass-subtle border border-emerald-500/25 shadow-sm" title="الشخصية التفاعلية «وميض» نشطة">
+                <FlameCharacter
+                  archetype="wameed"
+                  state="idle"
+                  size={36}
+                  lite={appearance.lowSpecMode}
+                />
+              </div>
+            </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
@@ -2384,9 +2453,101 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               {templates.length}
             </span>
           </button>
+
+          <button
+            type="button"
+            data-testid="dashboard-tab-analytics"
+            onClick={() => setActiveView('analytics')}
+            className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
+              activeView === 'analytics'
+                ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 shadow-sm'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
+            }`}
+          >
+            <Activity className="w-4 h-4 shrink-0" />
+            <span>التحليلات والرسوم البيانية</span>
+            <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
+              {allAggregatedReports.length}
+            </span>
+          </button>
         </div>
 
-        {activeView === 'templates' ? (
+        {activeView === 'analytics' ? (
+          <section
+            data-testid="dashboard-analytics-section"
+            className="rounded-2xl glass-surface p-4 sm:p-6 space-y-6"
+          >
+            <div>
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Activity className="w-4 h-4 text-emerald-500 shrink-0" />
+                <span>تحليلات أداء البلاغات والرسوم البيانية (Recharts)</span>
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                توزيع البلاغات والعمليات حسب المقاول وحسب الشهر لتحليل الأداء الإداري والتشغيلي بدقة.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Contractor Distribution Chart */}
+              <div className="rounded-2xl glass-subtle p-4 sm:p-5 border border-slate-200/80 dark:border-white/10 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
+                    توزيع البلاغات حسب المقاول
+                  </h3>
+                  <span className="text-[11px] font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+                    {contractorChartData.length} مقاول
+                  </span>
+                </div>
+                <div className="w-full h-72" dir="ltr">
+                  {contractorChartData.length === 0 ? (
+                    <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                      لا توجد بيانات بلاغات متاحة للرسم البياني
+                    </div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={contractorChartData} margin={{ top: 10, right: 10, left: -20, bottom: 25 }}>
+                        <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                        <XAxis dataKey="name" tick={{ fontSize: 11 }} angle={-25} textAnchor="end" interval={0} />
+                        <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
+                        <Tooltip />
+                        <Bar dataKey="value" fill="#0F766E" radius={[6, 6, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  )}
+                </div>
+              </div>
+
+              {/* Monthly Distribution Chart */}
+              <div className="rounded-2xl glass-subtle p-4 sm:p-5 border border-slate-200/80 dark:border-white/10 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
+                    توزيع البلاغات حسب الشهر
+                  </h3>
+                  <span className="text-[11px] font-mono font-semibold text-sky-700 dark:text-sky-300">
+                    {monthlyChartData.length} شهر
+                  </span>
+                </div>
+                <div className="w-full h-72" dir="ltr">
+                  {monthlyChartData.length === 0 ? (
+                    <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                      لا توجد بيانات شهرية متاحة للرسم البياني
+                    </div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={monthlyChartData} margin={{ top: 10, right: 10, left: -20, bottom: 25 }}>
+                        <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                        <XAxis dataKey="name" tick={{ fontSize: 11 }} angle={-25} textAnchor="end" interval={0} />
+                        <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
+                        <Tooltip />
+                        <Bar dataKey="value" fill="#1E3A5F" radius={[6, 6, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  )}
+                </div>
+              </div>
+            </div>
+          </section>
+        ) : activeView === 'templates' ? (
           <section
             data-testid="dashboard-templates-section"
             className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4"

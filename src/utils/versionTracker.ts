@@ -4,7 +4,7 @@
  * Utility for tracking application version and verifying against remote version.json on GitHub.
  */
 
-export const CURRENT_APP_VERSION = '2.0.0';
+export const CURRENT_APP_VERSION = '2.0.01';
 export const LOCKED_UPDATE_REPO = 'yousfyousf/wfm';
 
 export interface VersionManifest {

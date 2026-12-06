@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { sanitizePhoneField, sanitizeTextField } from './securityUtils.js';
+import { containsProfanity } from '../src/utils/profanityFilter.ts';
 
 const DISALLOWED_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_PROFILES = 600;
@@ -325,6 +326,9 @@ export function createSocialStore(options?: {
     if (!cleanText && !cleanImage) {
       throw new Error('لا يمكن نشر بوست فارغ. أضف نصاً أو صورة.');
     }
+    if (cleanText && containsProfanity(cleanText)) {
+      throw new Error('تم رفض المنشور لاحتوائه على ألفاظ مسيئة أو غير لائقة تخالف معايير النظام.');
+    }
     const cleanDeviceId = sanitizeTextField(params.deviceId, 64) || 'unknown_device';
     const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
     const cleanName = sanitizeTextField(params.operatorName, 100) || 'مستخدم_عام';
@@ -379,6 +383,9 @@ export function createSocialStore(options?: {
 
     const nextText =
       params.text !== undefined ? sanitizeTextField(params.text, 1500) : target.text;
+    if (nextText && containsProfanity(nextText)) {
+      return { ok: false, status: 400, error: 'تم رفض التعديل لاحتوائه على ألفاظ مسيئة.' };
+    }
     const nextImage = params.removeImage
       ? undefined
       : params.imageDataUrl !== undefined
@@ -495,6 +502,9 @@ export function createSocialStore(options?: {
     if (senderKey === recipientKey) {
       throw new Error('لا يمكن إرسال رسالة لنفس الحساب.');
     }
+    if (containsProfanity(text)) {
+      throw new Error('تعذر إرسال الرسالة لاحتوائها على ألفاظ مسيئة أو غير لائقة تخالف قواعد النظام.');
+    }
 
     const cleanTempId = sanitizeTextField(params.clientTempId, 64);
     if (cleanTempId) {
@@ -530,6 +540,23 @@ export function createSocialStore(options?: {
     return msg;
   };
 
+  const listAllChatMessages = (): StoredChatMessage[] => {
+    return [...chatMessages].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  };
+
+  const deleteChatMessage = (messageId: string): boolean => {
+    const cleanId = sanitizeTextField(messageId, 80);
+    const beforeLen = chatMessages.length;
+    chatMessages = chatMessages.filter((m) => m.id !== cleanId);
+    if (chatMessages.length !== beforeLen) {
+      writeJsonArray(chatsFilePath, chatMessages);
+      return true;
+    }
+    return false;
+  };
+
   const markThreadRead = (callerKey: string, peerKey: string): number => {
     const now = new Date().toISOString();
     let count = 0;
@@ -554,6 +581,8 @@ export function createSocialStore(options?: {
     deletePost,
     listThreadsForCaller,
     getThreadMessages,
+    listAllChatMessages,
+    deleteChatMessage,
     sendMessage,
     markThreadRead,
   };
