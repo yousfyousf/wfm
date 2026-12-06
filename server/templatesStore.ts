@@ -1,0 +1,466 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { sanitizePhoneField, sanitizeTextField } from './securityUtils.js';
+
+export type TemplateCategory =
+  | 'complaints'
+  | 'pumping'
+  | 'levels'
+  | 'excel_style'
+  | 'custom';
+
+export interface TemplateCustomColumnSchema {
+  id: string;
+  name: string;
+  type: 'text' | 'number' | 'date' | 'time' | 'image';
+}
+
+export interface TemplateExcelStyleSchema {
+  presetId?: 'formal' | 'zebra' | 'summary_totals' | 'clean_minimal';
+  headerColor?: string;
+  syncHeaderWithTheme?: boolean;
+  showGridlines?: boolean;
+  zebraStriping?: boolean;
+  freezeHeader?: boolean;
+  autoColumnWidth?: boolean;
+  includeSummaryRow?: boolean;
+}
+
+export interface TemplateAnalyticsPanelItem {
+  id: string;
+  visible: boolean;
+  order: number;
+}
+
+export interface TemplateAnalyticsLayoutSchema {
+  panels?: TemplateAnalyticsPanelItem[];
+}
+
+export interface TemplateTrialUser {
+  deviceId: string;
+  operatorName: string;
+  operatorPhone: string;
+  triedAt: string;
+}
+
+export interface StoredTemplate {
+  id: string;
+  name: string;
+  description: string;
+  category: TemplateCategory;
+  programName: string;
+  columnTitles: Record<string, string>;
+  customColumns: TemplateCustomColumnSchema[];
+  excelStyle?: TemplateExcelStyleSchema;
+  analyticsLayout?: TemplateAnalyticsLayoutSchema;
+  createdByName: string;
+  createdByPhone: string;
+  createdByDeviceId: string;
+  createdAt: string;
+  updatedAt: string;
+  isActive: boolean;
+  trialsCount: number;
+  triedBy: TemplateTrialUser[];
+}
+
+export type PublicSharedTemplate = Omit<
+  StoredTemplate,
+  'createdByPhone' | 'createdByDeviceId' | 'triedBy'
+>;
+
+const DISALLOWED_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_TEMPLATES = 250;
+const MAX_TRIED_BY = 300;
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function sanitizeColumnTitles(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const clean: Record<string, string> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 40) break;
+    if (DISALLOWED_OBJECT_KEYS.has(k)) continue;
+    const cleanKey = sanitizeTextField(k, 60);
+    const cleanVal = sanitizeTextField(v, 60);
+    if (cleanKey && cleanVal) {
+      clean[cleanKey] = cleanVal;
+      count += 1;
+    }
+  }
+  return clean;
+}
+
+function sanitizeCustomColumnsSchema(raw: unknown): TemplateCustomColumnSchema[] {
+  if (!Array.isArray(raw)) return [];
+  const out: TemplateCustomColumnSchema[] = [];
+  for (const item of raw.slice(0, 40)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const col = item as Record<string, unknown>;
+    const id = sanitizeTextField(col.id, 60);
+    const name = sanitizeTextField(col.name, 60);
+    if (!id || !name) continue;
+    const t = col.type;
+    const safeType =
+      t === 'image' || t === 'date' || t === 'number' || t === 'time' || t === 'text'
+        ? t
+        : 'text';
+    out.push({ id, name, type: safeType });
+  }
+  return out;
+}
+
+function sanitizeExcelStyleSchema(raw: unknown): TemplateExcelStyleSchema | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const s = raw as Record<string, unknown>;
+  const presetRaw = s.presetId;
+  const presetId =
+    presetRaw === 'formal' ||
+    presetRaw === 'zebra' ||
+    presetRaw === 'summary_totals' ||
+    presetRaw === 'clean_minimal'
+      ? presetRaw
+      : 'formal';
+  const rawColor = typeof s.headerColor === 'string' ? s.headerColor.trim() : '';
+  const headerColor = HEX_COLOR_RE.test(rawColor) ? rawColor : '#1E3A5F';
+  return {
+    presetId,
+    headerColor,
+    syncHeaderWithTheme: typeof s.syncHeaderWithTheme === 'boolean' ? s.syncHeaderWithTheme : false,
+    showGridlines: typeof s.showGridlines === 'boolean' ? s.showGridlines : true,
+    zebraStriping: typeof s.zebraStriping === 'boolean' ? s.zebraStriping : true,
+    freezeHeader: typeof s.freezeHeader === 'boolean' ? s.freezeHeader : true,
+    autoColumnWidth: typeof s.autoColumnWidth === 'boolean' ? s.autoColumnWidth : true,
+    includeSummaryRow: typeof s.includeSummaryRow === 'boolean' ? s.includeSummaryRow : false,
+  };
+}
+
+function sanitizeAnalyticsLayoutSchema(raw: unknown): TemplateAnalyticsLayoutSchema | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const l = raw as Record<string, unknown>;
+  if (!Array.isArray(l.panels)) return undefined;
+  const panels: TemplateAnalyticsPanelItem[] = [];
+  const allowedIds = new Set([
+    'contractor_inspector',
+    'by_type',
+    'by_contractor',
+    'yearly_sla',
+  ]);
+  for (const item of l.panels.slice(0, 10)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const p = item as Record<string, unknown>;
+    const id = sanitizeTextField(p.id, 40);
+    if (!id || !allowedIds.has(id)) continue;
+    panels.push({
+      id,
+      visible: typeof p.visible === 'boolean' ? p.visible : true,
+      order: typeof p.order === 'number' && Number.isFinite(p.order) ? Math.round(p.order) : panels.length,
+    });
+  }
+  return panels.length > 0 ? { panels } : undefined;
+}
+
+function sanitizeCategory(raw: unknown): TemplateCategory {
+  if (
+    raw === 'complaints' ||
+    raw === 'pumping' ||
+    raw === 'levels' ||
+    raw === 'excel_style' ||
+    raw === 'custom'
+  ) {
+    return raw;
+  }
+  return 'custom';
+}
+
+function sanitizeTriedBy(raw: unknown): TemplateTrialUser[] {
+  if (!Array.isArray(raw)) return [];
+  const list: TemplateTrialUser[] = [];
+  for (const item of raw.slice(0, MAX_TRIED_BY)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const u = item as Record<string, unknown>;
+    const deviceId = sanitizeTextField(u.deviceId, 64);
+    if (!deviceId) continue;
+    list.push({
+      deviceId,
+      operatorName: sanitizeTextField(u.operatorName, 100) || 'مستخدم_عام',
+      operatorPhone: sanitizePhoneField(u.operatorPhone, 30),
+      triedAt:
+        typeof u.triedAt === 'string' && !Number.isNaN(Date.parse(u.triedAt))
+          ? new Date(u.triedAt).toISOString()
+          : new Date().toISOString(),
+    });
+  }
+  return list;
+}
+
+export function toPublicSharedTemplate(tpl: StoredTemplate): PublicSharedTemplate {
+  const {
+    createdByPhone: _omitPhone,
+    createdByDeviceId: _omitDev,
+    triedBy: _omitTried,
+    ...publicFields
+  } = tpl;
+  return publicFields;
+}
+
+export function createTemplatesStore(options?: { persistFilePath?: string }) {
+  const persistFilePath = options?.persistFilePath;
+  const templates = new Map<string, StoredTemplate>();
+
+  const loadFromDisk = () => {
+    if (!persistFilePath) return;
+    try {
+      if (!fs.existsSync(persistFilePath)) return;
+      const raw = fs.readFileSync(persistFilePath, 'utf-8');
+      if (!raw) return;
+      const parsed = JSON.parse(raw, (key, value) =>
+        DISALLOWED_OBJECT_KEYS.has(key) ? undefined : value
+      ) as unknown;
+      if (!Array.isArray(parsed)) return;
+      for (const item of parsed.slice(0, MAX_TEMPLATES)) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const t = item as Record<string, unknown>;
+        const id = sanitizeTextField(t.id, 64);
+        const name = sanitizeTextField(t.name, 90);
+        if (!id || !name) continue;
+        const triedBy = sanitizeTriedBy(t.triedBy);
+        templates.set(id, {
+          id,
+          name,
+          description: sanitizeTextField(t.description, 300),
+          category: sanitizeCategory(t.category),
+          programName: sanitizeTextField(t.programName, 80) || 'نظام متابعة البلاغات',
+          columnTitles: sanitizeColumnTitles(t.columnTitles),
+          customColumns: sanitizeCustomColumnsSchema(t.customColumns),
+          ...(sanitizeExcelStyleSchema(t.excelStyle)
+            ? { excelStyle: sanitizeExcelStyleSchema(t.excelStyle) }
+            : {}),
+          ...(sanitizeAnalyticsLayoutSchema(t.analyticsLayout)
+            ? { analyticsLayout: sanitizeAnalyticsLayoutSchema(t.analyticsLayout) }
+            : {}),
+          createdByName: sanitizeTextField(t.createdByName, 100) || 'مستخدم_عام',
+          createdByPhone: sanitizePhoneField(t.createdByPhone, 30),
+          createdByDeviceId: sanitizeTextField(t.createdByDeviceId, 64) || 'unknown_device',
+          createdAt:
+            typeof t.createdAt === 'string' && !Number.isNaN(Date.parse(t.createdAt))
+              ? new Date(t.createdAt).toISOString()
+              : new Date().toISOString(),
+          updatedAt:
+            typeof t.updatedAt === 'string' && !Number.isNaN(Date.parse(t.updatedAt))
+              ? new Date(t.updatedAt).toISOString()
+              : new Date().toISOString(),
+          isActive: typeof t.isActive === 'boolean' ? t.isActive : true,
+          trialsCount:
+            typeof t.trialsCount === 'number' && Number.isFinite(t.trialsCount)
+              ? Math.max(triedBy.length, Math.round(t.trialsCount))
+              : triedBy.length,
+          triedBy,
+        });
+      }
+    } catch {
+      // ignore disk read errors
+    }
+  };
+
+  const saveToDisk = () => {
+    if (!persistFilePath) return;
+    try {
+      fs.mkdirSync(path.dirname(persistFilePath), { recursive: true });
+      const list = Array.from(templates.values()).slice(0, MAX_TEMPLATES);
+      fs.writeFileSync(persistFilePath, JSON.stringify(list, null, 2), 'utf-8');
+    } catch {
+      // ignore disk write errors
+    }
+  };
+
+  loadFromDisk();
+
+  const createTemplate = (params: {
+    name?: unknown;
+    description?: unknown;
+    category?: unknown;
+    programName?: unknown;
+    columnTitles?: unknown;
+    customColumns?: unknown;
+    excelStyle?: unknown;
+    analyticsLayout?: unknown;
+    createdByName?: unknown;
+    createdByPhone?: unknown;
+    createdByDeviceId?: unknown;
+  }): StoredTemplate => {
+    const cleanName = sanitizeTextField(params.name, 90);
+    if (!cleanName) {
+      throw new Error('اسم القالب مطلوب.');
+    }
+    const now = new Date().toISOString();
+    const id = `tpl_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const excelStyle = sanitizeExcelStyleSchema(params.excelStyle);
+    const analyticsLayout = sanitizeAnalyticsLayoutSchema(params.analyticsLayout);
+
+    // Guarantee strict isolation: UI schema & style fields ONLY — never reports, bios, avatars, posts, chats.
+    const created: StoredTemplate = {
+      id,
+      name: cleanName,
+      description: sanitizeTextField(params.description, 300),
+      category: sanitizeCategory(params.category),
+      programName: sanitizeTextField(params.programName, 80) || 'نظام متابعة البلاغات',
+      columnTitles: sanitizeColumnTitles(params.columnTitles),
+      customColumns: sanitizeCustomColumnsSchema(params.customColumns),
+      ...(excelStyle ? { excelStyle } : {}),
+      ...(analyticsLayout ? { analyticsLayout } : {}),
+      createdByName: sanitizeTextField(params.createdByName, 100) || 'مستخدم_عام',
+      createdByPhone: sanitizePhoneField(params.createdByPhone, 30),
+      createdByDeviceId: sanitizeTextField(params.createdByDeviceId, 64) || 'unknown_device',
+      createdAt: now,
+      updatedAt: now,
+      isActive: true,
+      trialsCount: 0,
+      triedBy: [],
+    };
+
+    templates.set(id, created);
+    if (templates.size > MAX_TEMPLATES) {
+      const oldest = Array.from(templates.values()).sort(
+        (a, b) => new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime()
+      )[0];
+      if (oldest && oldest.id !== id) {
+        templates.delete(oldest.id);
+      }
+    }
+    saveToDisk();
+    return created;
+  };
+
+  const listPublicTemplates = (): PublicSharedTemplate[] => {
+    return Array.from(templates.values())
+      .filter((t) => t.isActive)
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+      .map(toPublicSharedTemplate);
+  };
+
+  const listOwnerTemplates = (): StoredTemplate[] => {
+    return Array.from(templates.values()).sort(
+      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    );
+  };
+
+  const getTemplate = (id: string): StoredTemplate | null => {
+    const cleanId = sanitizeTextField(id, 64);
+    if (!cleanId) return null;
+    return templates.get(cleanId) || null;
+  };
+
+  const recordTrial = (
+    templateId: string,
+    actor: { deviceId?: unknown; operatorName?: unknown; operatorPhone?: unknown }
+  ): StoredTemplate | null => {
+    const tpl = getTemplate(templateId);
+    if (!tpl || !tpl.isActive) return null;
+    const deviceId = sanitizeTextField(actor.deviceId, 64) || 'unknown_device';
+    const operatorName = sanitizeTextField(actor.operatorName, 100) || 'مستخدم_عام';
+    const operatorPhone = sanitizePhoneField(actor.operatorPhone, 30);
+    const now = new Date().toISOString();
+
+    const existingIdx = tpl.triedBy.findIndex(
+      (u) => u.deviceId === deviceId || (operatorPhone && u.operatorPhone === operatorPhone)
+    );
+    const entry: TemplateTrialUser = {
+      deviceId,
+      operatorName,
+      operatorPhone,
+      triedAt: now,
+    };
+    const nextTriedBy = [...tpl.triedBy];
+    if (existingIdx >= 0) {
+      nextTriedBy[existingIdx] = entry;
+    } else {
+      nextTriedBy.unshift(entry);
+    }
+
+    const updated: StoredTemplate = {
+      ...tpl,
+      trialsCount: tpl.trialsCount + 1,
+      triedBy: nextTriedBy.slice(0, MAX_TRIED_BY),
+      updatedAt: tpl.updatedAt,
+    };
+    templates.set(tpl.id, updated);
+    saveToDisk();
+    return updated;
+  };
+
+  const updateTemplate = (
+    templateId: string,
+    patch: {
+      name?: unknown;
+      description?: unknown;
+      category?: unknown;
+      programName?: unknown;
+      columnTitles?: unknown;
+      customColumns?: unknown;
+      excelStyle?: unknown;
+      analyticsLayout?: unknown;
+      isActive?: unknown;
+    }
+  ): StoredTemplate | null => {
+    const existing = getTemplate(templateId);
+    if (!existing) return null;
+
+    const cleanName =
+      patch.name !== undefined ? sanitizeTextField(patch.name, 90) : existing.name;
+    const next: StoredTemplate = {
+      ...existing,
+      name: cleanName || existing.name,
+      description:
+        patch.description !== undefined
+          ? sanitizeTextField(patch.description, 300)
+          : existing.description,
+      category:
+        patch.category !== undefined ? sanitizeCategory(patch.category) : existing.category,
+      programName:
+        patch.programName !== undefined
+          ? sanitizeTextField(patch.programName, 80) || existing.programName
+          : existing.programName,
+      columnTitles:
+        patch.columnTitles !== undefined
+          ? sanitizeColumnTitles(patch.columnTitles)
+          : existing.columnTitles,
+      customColumns:
+        patch.customColumns !== undefined
+          ? sanitizeCustomColumnsSchema(patch.customColumns)
+          : existing.customColumns,
+      excelStyle:
+        patch.excelStyle !== undefined
+          ? sanitizeExcelStyleSchema(patch.excelStyle)
+          : existing.excelStyle,
+      analyticsLayout:
+        patch.analyticsLayout !== undefined
+          ? sanitizeAnalyticsLayoutSchema(patch.analyticsLayout)
+          : existing.analyticsLayout,
+      isActive: typeof patch.isActive === 'boolean' ? patch.isActive : existing.isActive,
+      updatedAt: new Date().toISOString(),
+    };
+
+    templates.set(existing.id, next);
+    saveToDisk();
+    return next;
+  };
+
+  const deleteTemplate = (templateId: string): boolean => {
+    const cleanId = sanitizeTextField(templateId, 64);
+    if (!cleanId) return false;
+    const deleted = templates.delete(cleanId);
+    if (deleted) saveToDisk();
+    return deleted;
+  };
+
+  return {
+    createTemplate,
+    listPublicTemplates,
+    listOwnerTemplates,
+    getTemplate,
+    recordTrial,
+    updateTemplate,
+    deleteTemplate,
+  };
+}

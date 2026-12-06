@@ -777,6 +777,8 @@ export interface StoredUserWorkspace {
   reports: StoredWorkspaceReport[];
   customColumns: StoredWorkspaceCustomColumn[];
   activityLogs: StoredWorkspaceActivityLog[];
+  ownerDeletedReportIds?: string[];
+  pendingDualDeleteIds?: string[];
 }
 
 export interface PublicUserWorkspaceSummary {
@@ -948,6 +950,60 @@ function sanitizeWorkspaceActivityLogs(raw: unknown): StoredWorkspaceActivityLog
   return logs;
 }
 
+function sanitizeIdList(raw: unknown, limit = 1000): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw.slice(0, limit)) {
+    const clean = sanitizeTextField(item, 80);
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function sanitizeColumnTitlesMap(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const titlesMap: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (DISALLOWED_OBJECT_KEYS.has(k)) continue;
+    if (typeof v === 'string') {
+      const cleanK = sanitizeTextField(k, 60);
+      const cleanT = sanitizeTextField(v, 60);
+      if (cleanK && cleanT) titlesMap[cleanK] = cleanT;
+    }
+  }
+  return Object.keys(titlesMap).length > 0 ? titlesMap : undefined;
+}
+
+export function normalizeIdentityName(raw?: unknown): string {
+  return sanitizeTextField(raw, 100).replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function normalizeDigitScript(value: string): string {
+  return value
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+}
+
+export function normalizeCanonicalPhoneForMatch(raw?: unknown): string {
+  const preNormalized = typeof raw === 'string' ? normalizeDigitScript(raw) : raw;
+  const digits = sanitizePhoneField(preNormalized, 30).replace(/\D/g, '');
+  if (digits.length < 7) return '';
+  if (digits.startsWith('00966') && digits.length >= 14) {
+    return `966${digits.slice(5)}`;
+  }
+  if (digits.startsWith('05') && digits.length === 10) {
+    return `966${digits.slice(1)}`;
+  }
+  if (digits.startsWith('5') && digits.length === 9) {
+    return `966${digits}`;
+  }
+  return digits;
+}
+
 export function createUserWorkspacesStore(options?: { persistFilePath?: string }) {
   const persistFilePath = options?.persistFilePath;
   const workspaces = new Map<string, StoredUserWorkspace>();
@@ -974,16 +1030,24 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
                 .map(sanitizeWorkspaceReport)
                 .filter((item): item is StoredWorkspaceReport => item !== null)
             : [];
+          const cleanProgramName = sanitizeTextField(w.programName, 80);
+          const cleanColumnTitles = sanitizeColumnTitlesMap(w.columnTitles);
+          const ownerDeletedReportIds = sanitizeIdList(w.ownerDeletedReportIds);
+          const pendingDualDeleteIds = sanitizeIdList(w.pendingDualDeleteIds);
           workspaces.set(userKey, {
             userKey,
             deviceId,
             operatorName: sanitizeTextField(w.operatorName, 100) || 'مستخدم_عام',
             operatorPhone: sanitizePhoneField(w.operatorPhone, 30),
             version: sanitizeTextField(w.version, 24) || '1.0.0',
+            ...(cleanProgramName ? { programName: cleanProgramName } : {}),
+            ...(cleanColumnTitles ? { columnTitles: cleanColumnTitles } : {}),
             lastSyncedAt: sanitizeTextField(w.lastSyncedAt, 40) || new Date().toISOString(),
             reports,
             customColumns: sanitizeWorkspaceCustomColumns(w.customColumns),
             activityLogs: sanitizeWorkspaceActivityLogs(w.activityLogs),
+            ...(ownerDeletedReportIds.length > 0 ? { ownerDeletedReportIds } : {}),
+            ...(pendingDualDeleteIds.length > 0 ? { pendingDualDeleteIds } : {}),
           });
         }
       }
@@ -1015,42 +1079,65 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     reports?: unknown;
     customColumns?: unknown;
     activityLogs?: unknown;
-  }): PublicUserWorkspaceSummary => {
+  }): PublicUserWorkspaceSummary & { pendingDualDeleteIds?: string[] } => {
     const cleanDeviceId = sanitizeTextField(params.deviceId, 64) || 'unknown_device';
     const cleanName = sanitizeTextField(params.operatorName, 100) || 'مستخدم_عام';
     const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
     const cleanVersion = sanitizeTextField(params.version, 24) || '1.0.0';
-    const cleanProgramName = sanitizeTextField(params.programName, 80) || 'نظام متابعة البلاغات';
     const userKey = cleanDeviceId;
+    const existing = workspaces.get(userKey);
 
-    let cleanColumnTitles: Record<string, string> | undefined;
-    if (params.columnTitles && typeof params.columnTitles === 'object' && !Array.isArray(params.columnTitles)) {
-      const titlesMap: Record<string, string> = {};
-      for (const [k, v] of Object.entries(params.columnTitles as Record<string, unknown>)) {
-        if (typeof v === 'string') {
-          const cleanT = sanitizeTextField(v, 60);
-          if (cleanT) titlesMap[k] = cleanT;
-        }
-      }
-      if (Object.keys(titlesMap).length > 0) cleanColumnTitles = titlesMap;
-    }
+    const cleanProgramName =
+      sanitizeTextField(params.programName, 80) ||
+      existing?.programName ||
+      'نظام متابعة البلاغات';
 
-    const reports = Array.isArray(params.reports)
+    const cleanColumnTitles =
+      sanitizeColumnTitlesMap(params.columnTitles) || existing?.columnTitles;
+
+    const ownerDeletedSet = new Set(existing?.ownerDeletedReportIds || []);
+    const incomingReports = Array.isArray(params.reports)
       ? params.reports
           .slice(0, MAX_REPORTS_PER_WORKSPACE)
           .map(sanitizeWorkspaceReport)
           .filter((item): item is StoredWorkspaceReport => item !== null)
       : [];
 
-    const customColumns = sanitizeWorkspaceCustomColumns(params.customColumns);
-    const activityLogs = sanitizeWorkspaceActivityLogs(params.activityLogs);
+    // CRITICAL PERMISSION RULE: Main-app user snapshots NEVER delete existing records
+    // from the Owner Dashboard. Only Owner actions (`deleteWorkspaceReport`) can remove them.
+    const mergedReportsMap = new Map<string, StoredWorkspaceReport>();
+    for (const prevRep of existing?.reports || []) {
+      if (!ownerDeletedSet.has(prevRep.id)) {
+        mergedReportsMap.set(prevRep.id, prevRep);
+      }
+    }
+    for (const rep of incomingReports) {
+      if (ownerDeletedSet.has(rep.id)) continue;
+      mergedReportsMap.set(rep.id, rep);
+    }
+    const reports = Array.from(mergedReportsMap.values()).slice(0, MAX_REPORTS_PER_WORKSPACE);
+
+    const incomingCols = sanitizeWorkspaceCustomColumns(params.customColumns);
+    const mergedColsMap = new Map<string, StoredWorkspaceCustomColumn>();
+    for (const col of existing?.customColumns || []) mergedColsMap.set(col.id, col);
+    for (const col of incomingCols) mergedColsMap.set(col.id, col);
+    const customColumns = Array.from(mergedColsMap.values()).slice(0, MAX_CUSTOM_COLS_PER_WORKSPACE);
+
+    const incomingLogs = sanitizeWorkspaceActivityLogs(params.activityLogs);
+    const mergedLogsMap = new Map<string, StoredWorkspaceActivityLog>();
+    for (const l of incomingLogs) mergedLogsMap.set(l.id, l);
+    for (const l of existing?.activityLogs || []) {
+      if (!mergedLogsMap.has(l.id)) mergedLogsMap.set(l.id, l);
+    }
+    const activityLogs = Array.from(mergedLogsMap.values()).slice(0, MAX_ACTIVITY_LOGS_PER_WORKSPACE);
+
     const lastSyncedAt = new Date().toISOString();
 
     const record: StoredUserWorkspace = {
       userKey,
       deviceId: cleanDeviceId,
       operatorName: cleanName,
-      operatorPhone: cleanPhone,
+      operatorPhone: cleanPhone || existing?.operatorPhone || '',
       version: cleanVersion,
       programName: cleanProgramName,
       ...(cleanColumnTitles ? { columnTitles: cleanColumnTitles } : {}),
@@ -1058,6 +1145,12 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
       reports,
       customColumns,
       activityLogs,
+      ...(existing?.ownerDeletedReportIds?.length
+        ? { ownerDeletedReportIds: existing.ownerDeletedReportIds }
+        : {}),
+      ...(existing?.pendingDualDeleteIds?.length
+        ? { pendingDualDeleteIds: existing.pendingDualDeleteIds }
+        : {}),
     };
 
     workspaces.set(userKey, record);
@@ -1085,6 +1178,9 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
       reportsCount: record.reports.length,
       customColumnsCount: record.customColumns.length,
       activityLogsCount: record.activityLogs.length,
+      ...(record.pendingDualDeleteIds?.length
+        ? { pendingDualDeleteIds: record.pendingDualDeleteIds }
+        : {}),
     };
   };
 
@@ -1120,11 +1216,175 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     return deleted;
   };
 
+  const deleteWorkspaceReport = (params: {
+    userKey: string;
+    reportId: string;
+    mode: 'dashboard_only' | 'dashboard_and_user';
+  }): { ok: boolean; removed: boolean; workspace: StoredUserWorkspace | null } => {
+    const userKey = sanitizeTextField(params.userKey, 80);
+    const reportId = sanitizeTextField(params.reportId, 80);
+    if (!userKey || !reportId) {
+      return { ok: false, removed: false, workspace: null };
+    }
+    const ws = workspaces.get(userKey);
+    if (!ws) {
+      return { ok: false, removed: false, workspace: null };
+    }
+
+    const beforeLen = ws.reports.length;
+    const nextReports = ws.reports.filter((r) => r.id !== reportId);
+    const deletedSet = new Set(ws.ownerDeletedReportIds || []);
+    deletedSet.add(reportId);
+
+    const pendingDualSet = new Set(ws.pendingDualDeleteIds || []);
+    if (params.mode === 'dashboard_and_user') {
+      pendingDualSet.add(reportId);
+    }
+
+    const updated: StoredUserWorkspace = {
+      ...ws,
+      reports: nextReports,
+      ownerDeletedReportIds: Array.from(deletedSet).slice(-MAX_DELETED_TOMBSTONES),
+      ...(pendingDualSet.size > 0
+        ? { pendingDualDeleteIds: Array.from(pendingDualSet).slice(-MAX_DELETED_TOMBSTONES) }
+        : {}),
+    };
+
+    workspaces.set(userKey, updated);
+    saveToDisk();
+    return {
+      ok: true,
+      removed: nextReports.length < beforeLen,
+      workspace: updated,
+    };
+  };
+
+  const ackDualDeletes = (userKey: string, ids: string[]): boolean => {
+    const cleanKey = sanitizeTextField(userKey, 80);
+    const ws = workspaces.get(cleanKey);
+    if (!ws || !ws.pendingDualDeleteIds?.length) return false;
+    const ackSet = new Set(ids.map((id) => sanitizeTextField(id, 80)).filter(Boolean));
+    if (ackSet.size === 0) return false;
+    const remaining = ws.pendingDualDeleteIds.filter((id) => !ackSet.has(id));
+    workspaces.set(cleanKey, {
+      ...ws,
+      ...(remaining.length > 0 ? { pendingDualDeleteIds: remaining } : {}),
+    });
+    if (remaining.length === 0) {
+      const updated = workspaces.get(cleanKey);
+      if (updated) delete updated.pendingDualDeleteIds;
+    }
+    saveToDisk();
+    return true;
+  };
+
+  const restoreByIdentity = (params: {
+    operatorName?: unknown;
+    operatorPhone?: unknown;
+  }): {
+    matched: boolean;
+    operatorName: string;
+    operatorPhone: string;
+    programName: string;
+    columnTitles: Record<string, string>;
+    reports: StoredWorkspaceReport[];
+    customColumns: StoredWorkspaceCustomColumn[];
+    pendingDualDeleteIds: string[];
+    matchedWorkspacesCount: number;
+  } => {
+    const cleanNameNorm = normalizeIdentityName(params.operatorName);
+    const cleanPhoneNorm = normalizeCanonicalPhoneForMatch(params.operatorPhone);
+
+    if (!cleanNameNorm || !cleanPhoneNorm) {
+      return {
+        matched: false,
+        operatorName: sanitizeTextField(params.operatorName, 100),
+        operatorPhone: sanitizePhoneField(params.operatorPhone, 30),
+        programName: 'نظام متابعة البلاغات',
+        columnTitles: {},
+        reports: [],
+        customColumns: [],
+        pendingDualDeleteIds: [],
+        matchedWorkspacesCount: 0,
+      };
+    }
+
+    const matchingWorkspaces = Array.from(workspaces.values())
+      .filter(
+        (w) =>
+          normalizeIdentityName(w.operatorName) === cleanNameNorm &&
+          normalizeCanonicalPhoneForMatch(w.operatorPhone) === cleanPhoneNorm
+      )
+      .sort((a, b) => new Date(b.lastSyncedAt).getTime() - new Date(a.lastSyncedAt).getTime());
+
+    if (matchingWorkspaces.length === 0) {
+      return {
+        matched: false,
+        operatorName: sanitizeTextField(params.operatorName, 100),
+        operatorPhone: sanitizePhoneField(params.operatorPhone, 30),
+        programName: 'نظام متابعة البلاغات',
+        columnTitles: {},
+        reports: [],
+        customColumns: [],
+        pendingDualDeleteIds: [],
+        matchedWorkspacesCount: 0,
+      };
+    }
+
+    const deletedTombstones = new Set<string>();
+    const pendingDualSet = new Set<string>();
+    for (const w of matchingWorkspaces) {
+      for (const id of w.ownerDeletedReportIds || []) deletedTombstones.add(id);
+      for (const id of w.pendingDualDeleteIds || []) pendingDualSet.add(id);
+    }
+
+    const reportsById = new Map<string, StoredWorkspaceReport>();
+    const colsById = new Map<string, StoredWorkspaceCustomColumn>();
+    let latestProgramName = matchingWorkspaces[0].programName || 'نظام متابعة البلاغات';
+    let latestColumnTitles: Record<string, string> = matchingWorkspaces[0].columnTitles || {};
+
+    // Iterate newest -> oldest so newest updates win per report id
+    for (const w of matchingWorkspaces) {
+      if (w.programName && !latestProgramName) latestProgramName = w.programName;
+      if (w.columnTitles && Object.keys(latestColumnTitles).length === 0) {
+        latestColumnTitles = w.columnTitles;
+      }
+      for (const rep of w.reports) {
+        if (deletedTombstones.has(rep.id)) continue;
+        if (!reportsById.has(rep.id)) {
+          reportsById.set(rep.id, {
+            ...rep,
+            ...(rep.programName ? {} : w.programName ? { programName: w.programName } : {}),
+            ...(rep.columnTitles ? {} : w.columnTitles ? { columnTitles: w.columnTitles } : {}),
+          });
+        }
+      }
+      for (const col of w.customColumns) {
+        if (!colsById.has(col.id)) colsById.set(col.id, col);
+      }
+    }
+
+    return {
+      matched: true,
+      operatorName: matchingWorkspaces[0].operatorName,
+      operatorPhone: matchingWorkspaces[0].operatorPhone,
+      programName: latestProgramName,
+      columnTitles: latestColumnTitles,
+      reports: Array.from(reportsById.values()),
+      customColumns: Array.from(colsById.values()),
+      pendingDualDeleteIds: Array.from(pendingDualSet),
+      matchedWorkspacesCount: matchingWorkspaces.length,
+    };
+  };
+
   return {
     upsertWorkspace,
     listSummaries,
     getWorkspace,
     deleteWorkspace,
+    deleteWorkspaceReport,
+    ackDualDeletes,
+    restoreByIdentity,
   };
 }
 

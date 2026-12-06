@@ -19,6 +19,8 @@ import {
   Lock,
   ShieldCheck,
   RotateCcw,
+  FileSpreadsheet,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   CUSTOM_COLUMN_TYPE_LABELS,
@@ -71,11 +73,14 @@ import { WhatsAppShareModal } from './components/WhatsAppShareModal';
 import { ActivityLogModal } from './components/ActivityLogModal';
 import { DelayReasonPromptModal } from './components/DelayReasonPromptModal';
 import {
+  ackPendingDualDeletes,
   flushTelemetryQueue,
+  mergeRestoredReportsSafely,
   sendTelemetryAction,
   subscribeDeviceBanned,
   syncUserWorkspaceSnapshot,
   type DeviceBanEventPayload,
+  type WorkspaceRestoreResult,
 } from './utils/telemetrySync.ts';
 import { OwnerDashboardView } from './components/OwnerDashboardView.tsx';
 import { InAppAssistant } from './components/InAppAssistant';
@@ -180,6 +185,35 @@ import { useAppearance } from './utils/appearance';
 import { AppearanceModal, AppearanceTriggerButton } from './components/AppearanceModal';
 import { BrandLogoIcon } from './components/BrandLogoIcon';
 import { triggerDownloadFromBlob } from './utils/bulkExport';
+import {
+  DEFAULT_PROGRAM_NAME_AR,
+  DEFAULT_PROGRAM_NAME_EN,
+  getStoredColumnTitles,
+  getStoredProgramName,
+  PROGRAM_PROFILE_EVENT,
+  setStoredColumnTitles,
+  setStoredProgramName,
+} from './utils/programProfile';
+import {
+  DEFAULT_EXCEL_STYLE_CONFIG,
+  loadExcelStyleConfig,
+  resetExcelStyleConfig,
+  saveExcelStyleConfig,
+  type ExcelTableStyleConfig,
+} from './utils/excelStyleConfig';
+import {
+  loadAnalyticsPanelsConfig,
+  normalizeAnalyticsPanels,
+  saveAnalyticsPanelsConfig,
+  type AnalyticsPanelConfigItem,
+} from './utils/analyticsConfig';
+import type { PublicSharedTemplate } from './utils/templatesClient';
+import { ExcelStyleCustomizerModal } from './components/ExcelStyleCustomizerModal';
+import { ProgramCustomizerModal } from './components/ProgramCustomizerModal';
+import { ProfileView } from './components/ProfileView';
+import { PostsFeedView } from './components/PostsFeedView';
+import { InternalChatView } from './components/InternalChatView';
+import { ActiveTemplateInspectionView } from './components/ActiveTemplateInspectionView';
 
 const STORAGE_REPORTS_KEY = 'balaghat_reports_v1';
 const STORAGE_SETTINGS_KEY = 'balaghat_onedrive_settings_v2';
@@ -199,7 +233,7 @@ const STORAGE_HIDDEN_EXCEL_COLUMNS_KEY = 'balaghat_hidden_excel_columns_v1';
 const IDB_HIDDEN_EXCEL_COLUMNS_KEY = 'balaghat_idb_hidden_excel_columns_v1';
 const STORAGE_READ_ALERTS_KEY = 'balaghat_read_alert_ids_v1';
 
-type ActiveTab = 'workspace' | 'analytics' | 'excel';
+type ActiveTab = 'workspace' | 'analytics' | 'excel' | 'profile' | 'posts' | 'chat' | string;
 
 function makeInitialDraft(): ReportDraft {
   const today = getTodayDDMMYYYY();
@@ -271,6 +305,58 @@ export default function App() {
   } = useAppearance();
   const { language, t, isRtl } = useLanguage();
   const [appearanceModalOpen, setAppearanceModalOpen] = useState<boolean>(false);
+  const [programName, setProgramName] = useState<string>(() => getStoredProgramName(language));
+  const [excelStyleConfig, setExcelStyleConfig] = useState<ExcelTableStyleConfig>(() =>
+    loadExcelStyleConfig()
+  );
+  const [excelStyleModalOpen, setExcelStyleModalOpen] = useState<boolean>(false);
+  const [programCustomizerOpen, setProgramCustomizerOpen] = useState<boolean>(false);
+  const [analyticsPanels, setAnalyticsPanels] = useState<AnalyticsPanelConfigItem[]>(() =>
+    loadAnalyticsPanelsConfig()
+  );
+  const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
+  const [appliedTemplateTabs, setAppliedTemplateTabs] = useState<Array<{ id: string; name: string; template: PublicSharedTemplate }>>(() => {
+    try {
+      const raw = localStorage.getItem('balaghat_applied_template_tabs_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('balaghat_applied_template_tabs_v1', JSON.stringify(appliedTemplateTabs));
+    } catch {}
+  }, [appliedTemplateTabs]);
+
+  useEffect(() => {
+    const resolved = getStoredProgramName(language);
+    if (resolved !== DEFAULT_PROGRAM_NAME_AR && resolved !== DEFAULT_PROGRAM_NAME_EN) {
+      setProgramName(resolved);
+    } else {
+      setProgramName(language === 'en' ? DEFAULT_PROGRAM_NAME_EN : DEFAULT_PROGRAM_NAME_AR);
+    }
+  }, [language]);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined' && programName.trim()) {
+      document.title = programName.trim();
+    }
+  }, [programName]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleProgramProfileChange = () => {
+      setProgramName(getStoredProgramName(language));
+    };
+    window.addEventListener(PROGRAM_PROFILE_EVENT, handleProgramProfileChange);
+    return () => {
+      window.removeEventListener(PROGRAM_PROFILE_EVENT, handleProgramProfileChange);
+    };
+  }, [language]);
 
   const [hasManualThemeOverride, setHasManualThemeOverride] = useState<boolean>(() => {
     try {
@@ -928,16 +1014,19 @@ export default function App() {
   });
 
   const [columnTitles, setColumnTitles] = useState<Record<string, string>>(() => {
+    const storedProfileTitles = getStoredColumnTitles();
     try {
       const raw = localStorage.getItem(STORAGE_COLUMN_TITLES_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') return parsed;
+        if (parsed && typeof parsed === 'object') {
+          return { ...storedProfileTitles, ...parsed };
+        }
       }
     } catch {
       // ignore
     }
-    return {};
+    return storedProfileTitles;
   });
 
   const [hiddenColumns, setHiddenColumns] = useState<string[]>(() => {
@@ -972,6 +1061,7 @@ export default function App() {
     } catch {
       // ignore
     }
+    setStoredColumnTitles(columnTitles);
     void saveIdbValue(IDB_COLUMN_TITLES_KEY, columnTitles);
   }, [columnTitles, storageHydrated]);
 
@@ -1320,9 +1410,12 @@ export default function App() {
       void syncUserWorkspaceSnapshot({
         operatorName: operatorProfileRef.current.name.trim() || undefined,
         operatorPhone: operatorProfileRef.current.phone.trim() || undefined,
+        programName,
+        columnTitles,
         reports,
         customColumns,
         activityLogs,
+        onPendingDualDeleteIds: handlePendingDualDeletes,
       });
     }, 1200);
     return () => window.clearTimeout(timer);
@@ -1330,6 +1423,8 @@ export default function App() {
     reports,
     customColumns,
     activityLogs,
+    programName,
+    columnTitles,
     operatorProfile.name,
     operatorProfile.phone,
     operatorProfile.hasCompletedOnboarding,
@@ -1784,10 +1879,141 @@ export default function App() {
   customColumnsRef.current = customColumns;
   const columnOrderRef = useRef<string[]>(columnOrder);
   columnOrderRef.current = columnOrder;
+  const programNameRef = useRef<string>(programName);
+  programNameRef.current = programName;
+  const columnTitlesRef = useRef<Record<string, string>>(columnTitles);
+  columnTitlesRef.current = columnTitles;
   const flushPromiseRef = useRef<Promise<void> | null>(null);
   const pendingFlushRequestedRef = useRef<boolean>(false);
   const initialLoginSyncedRef = useRef<boolean>(false);
   const initialLoginBackupSentRef = useRef<boolean>(false);
+
+  const handlePendingDualDeletes = useCallback((ids: string[]) => {
+    if (!Array.isArray(ids) || ids.length === 0) return;
+    const idSet = new Set(ids);
+    setReports((prev) => prev.filter((r) => !idSet.has(r.id)));
+    void ackPendingDualDeletes(ids);
+  }, []);
+
+  const handleWorkspaceRestored = useCallback(
+    (result: WorkspaceRestoreResult): { addedCount: number; totalCount: number } => {
+      const blockedIds = Array.isArray(result.pendingDualDeleteIds)
+        ? result.pendingDualDeleteIds
+        : [];
+      const incomingReports = Array.isArray(result.reports)
+        ? (result.reports as unknown as ReportRecord[])
+        : [];
+      const { merged, addedCount } = mergeRestoredReportsSafely(
+        reportsRef.current,
+        incomingReports,
+        blockedIds
+      );
+      setReports(merged);
+      if (Array.isArray(result.customColumns) && result.customColumns.length > 0) {
+        const normalizedCols: CustomColumn[] = result.customColumns.map((c) => ({
+          id: c.id,
+          name: c.name,
+          type: normalizeCustomColumnType(c.type),
+        }));
+        setCustomColumns((prev) => mergePreservedCustomColumns(prev, normalizedCols));
+      }
+      if (
+        result.programName &&
+        result.programName.trim() &&
+        (programNameRef.current === DEFAULT_PROGRAM_NAME_AR ||
+          programNameRef.current === DEFAULT_PROGRAM_NAME_EN)
+      ) {
+        const cleanName = result.programName.trim();
+        setProgramName(cleanName);
+        setStoredProgramName(cleanName);
+      }
+      if (result.columnTitles && Object.keys(result.columnTitles).length > 0) {
+        setColumnTitles((prev) => ({ ...result.columnTitles, ...prev }));
+      }
+      if (blockedIds.length > 0) {
+        void ackPendingDualDeletes(blockedIds);
+      }
+      return { addedCount, totalCount: merged.length };
+    },
+    []
+  );
+
+  const handleApplySharedTemplate = useCallback((tpl: PublicSharedTemplate) => {
+    setAppliedTemplateTabs((prev) => {
+      if (prev.some((item) => item.template.id === tpl.id || item.name === tpl.name)) {
+        return prev;
+      }
+      return [...prev, { id: `tpl_${tpl.id || Date.now()}`, name: tpl.name || 'قالب مخصص', template: tpl }];
+    });
+    if (tpl.columnTitles && Object.keys(tpl.columnTitles).length > 0) {
+      setColumnTitles((prev) => {
+        const next = { ...prev, ...tpl.columnTitles };
+        setStoredColumnTitles(next);
+        return next;
+      });
+    }
+    if (Array.isArray(tpl.customColumns) && tpl.customColumns.length > 0) {
+      const normalizedCols: CustomColumn[] = tpl.customColumns.map((c) => ({
+        id: c.id,
+        name: c.name,
+        type: normalizeCustomColumnType(c.type),
+      }));
+      setCustomColumns((prev) => mergePreservedCustomColumns(prev, normalizedCols));
+    }
+    if (tpl.excelStyle) {
+      const mergedExcelStyle: ExcelTableStyleConfig = {
+        ...DEFAULT_EXCEL_STYLE_CONFIG,
+        ...tpl.excelStyle,
+      };
+      setExcelStyleConfig(mergedExcelStyle);
+      saveExcelStyleConfig(mergedExcelStyle);
+    }
+    if (tpl.analyticsLayout && Array.isArray(tpl.analyticsLayout.panels)) {
+      const normalizedPanels = normalizeAnalyticsPanels(tpl.analyticsLayout.panels);
+      setAnalyticsPanels(normalizedPanels);
+      saveAnalyticsPanelsConfig(normalizedPanels);
+    }
+    setDriveBackupToast({
+      type: 'success',
+      message: `تمت إضافة قالب "${tpl.name}" إلى الشريط وتطبيقه بنجاح دون المساس بسجلاتك.`,
+    });
+  }, []);
+
+  const handleRestorePreviousTemplate = useCallback(
+    (snap: {
+      programName: string;
+      columnTitles: Record<string, string>;
+      customColumns: CustomColumn[];
+      excelStyle: ExcelTableStyleConfig;
+      analyticsPanels: AnalyticsPanelConfigItem[];
+    }) => {
+      const cleanName = snap.programName.trim();
+      if (cleanName) {
+        setProgramName(cleanName);
+        setStoredProgramName(cleanName);
+      }
+      const restoredTitles = { ...(snap.columnTitles || {}) };
+      setColumnTitles(restoredTitles);
+      setStoredColumnTitles(restoredTitles);
+      if (Array.isArray(snap.customColumns)) {
+        setCustomColumns((prev) => mergePreservedCustomColumns(prev, snap.customColumns));
+      }
+      if (snap.excelStyle) {
+        setExcelStyleConfig(snap.excelStyle);
+        saveExcelStyleConfig(snap.excelStyle);
+      }
+      if (Array.isArray(snap.analyticsPanels)) {
+        const normalized = normalizeAnalyticsPanels(snap.analyticsPanels);
+        setAnalyticsPanels(normalized);
+        saveAnalyticsPanelsConfig(normalized);
+      }
+      setDriveBackupToast({
+        type: 'success',
+        message: `تمت استعادة الإعداد السابق (${cleanName || 'النظام'}) بنجاح دون تعديل السجلات.`,
+      });
+    },
+    []
+  );
 
   useEffect(() => {
     saveSyncQueue(syncQueue);
@@ -1996,9 +2222,12 @@ export default function App() {
         void syncUserWorkspaceSnapshot({
           operatorName: operatorProfileRef.current.name,
           operatorPhone: operatorProfileRef.current.phone,
+          programName: programNameRef.current,
+          columnTitles: columnTitlesRef.current,
           reports: reportsRef.current,
           customColumns: customColumnsRef.current,
           activityLogs,
+          onPendingDualDeleteIds: handlePendingDualDeletes,
         });
       }
     };
@@ -2471,6 +2700,10 @@ export default function App() {
           columnOrder,
           columnTitles,
           hiddenColumns,
+          styleConfig: excelStyleConfig,
+          activeAccentColor: appearance.accentColor,
+          language,
+          programName,
         });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -2509,6 +2742,10 @@ export default function App() {
           columnOrder,
           columnTitles,
           hiddenColumns,
+          styleConfig: excelStyleConfig,
+          activeAccentColor: appearance.accentColor,
+          language,
+          programName,
         });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -2536,6 +2773,10 @@ export default function App() {
         columnOrder,
         columnTitles,
         hiddenColumns,
+        styleConfig: excelStyleConfig,
+        activeAccentColor: appearance.accentColor,
+        language,
+        programName,
       });
       const safeWorkOrder = (rec.workOrder || rec.id || 'report').replace(/[^\w\u0600-\u06FF-]/g, '_');
       const finalFilename = `بلاغ_${safeWorkOrder}.xlsx`;
@@ -2567,6 +2808,10 @@ export default function App() {
         columnOrder,
         columnTitles,
         hiddenColumns,
+        styleConfig: excelStyleConfig,
+        activeAccentColor: appearance.accentColor,
+        language,
+        programName,
       });
       const stamp = new Date().toISOString().slice(0, 10);
       const filename = `بلاغات_محددة_${targetRecords.length}_${stamp}.xlsx`;
@@ -2600,6 +2845,21 @@ export default function App() {
               document.getElementById('field-location')) as HTMLInputElement | null;
             input?.focus();
           }, 120);
+          break;
+        case 'excel_style':
+          setExcelStyleModalOpen(true);
+          break;
+        case 'program_customizer':
+          setProgramCustomizerOpen(true);
+          break;
+        case 'open_profile':
+          setActiveTab('profile');
+          break;
+        case 'open_posts':
+          setActiveTab('posts');
+          break;
+        case 'open_chat':
+          setActiveTab('chat');
           break;
         case 'export_excel':
           setActiveTab('workspace');
@@ -2649,6 +2909,10 @@ export default function App() {
       columnOrder,
       columnTitles,
       hiddenColumns,
+      styleConfig: excelStyleConfig,
+      activeAccentColor: appearance.accentColor,
+      language,
+      programName,
     });
     setPreparedMonthBlobState({ format, blob });
     return blob;
@@ -3089,9 +3353,12 @@ export default function App() {
           return syncUserWorkspaceSnapshot({
             operatorName: operatorProfileRef.current.name.trim() || undefined,
             operatorPhone: operatorProfileRef.current.phone.trim() || undefined,
+            programName: programNameRef.current,
+            columnTitles: columnTitlesRef.current,
             reports,
             customColumns,
             activityLogs,
+            onPendingDualDeleteIds: handlePendingDualDeletes,
           });
         }}
         onPullUserWorkspace={(workspace, mode) => {
@@ -3151,7 +3418,10 @@ export default function App() {
         currentVersion={CURRENT_APP_VERSION}
         accentColor={appearance.accentColor}
         isDark={isDarkMode}
+        isOnline={isOnline}
         language={language}
+        programName={programName}
+        columnTitles={columnTitles}
         onTriggerAction={handleAssistantAction}
       />
     </>
@@ -3163,14 +3433,14 @@ export default function App() {
       <SplashScreen visible={!storageHydrated} />
       <div
         aria-hidden={isAppLocked}
-        className={`no-print min-h-screen app-ambient-canvas text-slate-900 dark:text-slate-100 flex flex-col transition-colors ${
+        className={`no-print min-h-screen overflow-x-hidden app-ambient-canvas text-slate-900 dark:text-slate-100 flex flex-col transition-colors ${
           isAppLocked ? 'invisible pointer-events-none select-none overflow-hidden max-h-screen' : ''
         }`}
       >
-        {/* Top Bar Contract: clean 2-row stack on mobile/APK, 3 zones on desktop */}
+        {/* Top Bar Contract: clean 2-row stack below xl, disciplined 3-zone flex row on xl desktop */}
         <header className="glass-surface border-x-0 border-t-0 sticky top-0 z-30 transition-colors">
-        <div className="max-w-[1380px] mx-auto px-3 sm:px-6 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 md:py-0 md:min-h-16 flex flex-wrap md:flex-nowrap items-center justify-between gap-2.5 md:gap-8">
-          <div className="order-1 flex items-center gap-2.5 shrink-0 min-w-0">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 xl:py-0 xl:min-h-16 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 sm:gap-3 xl:gap-4">
+          <div className="order-1 flex items-center gap-2 shrink-0 min-w-0">
             <BrandLogoIcon
               iconId={appearance.brandIcon}
               accentColor={appearance.accentColor}
@@ -3182,27 +3452,54 @@ export default function App() {
                 e.preventDefault();
                 setActiveTab('workspace');
               }}
-              className="text-sm sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate"
+              className="text-sm sm:text-base xl:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate max-w-[145px] sm:max-w-[220px] xl:max-w-[205px] 2xl:max-w-[240px]"
+              title={programName || t('appTitle')}
             >
-              {t('appTitle')}
+              {programName || t('appTitle')}
             </a>
-            <span
-              data-testid="app-header-version-badge"
-              className="rounded-full glass-subtle px-2 py-0.5 text-[10px] sm:text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 shrink-0"
+            <button
+              type="button"
+              data-action="program-customizer"
+              data-testid="header-program-customizer-btn"
+              onClick={() => setProgramCustomizerOpen(true)}
+              title={t('btnCustomizeProgram')}
+              aria-label={t('btnCustomizeProgram')}
+              className="inline-flex items-center justify-center w-8 h-8 rounded-xl glass-subtle text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors shrink-0 cursor-pointer"
             >
-              v{CURRENT_APP_VERSION}
-            </span>
+              <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              data-action="update-modal"
+              data-testid="app-header-version-badge"
+              onClick={() => setUpdateModalOpen(true)}
+              title={t('btnUpdates')}
+              aria-label={t('btnUpdates')}
+              className={`inline-flex items-center gap-1 rounded-xl glass-subtle hover:opacity-90 px-2 py-1 text-[10px] sm:text-[11px] font-mono font-semibold shrink-0 cursor-pointer transition-opacity whitespace-nowrap ${
+                updateCheckResult?.hasUpdate
+                  ? 'text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
+                  : 'text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              <span>v{CURRENT_APP_VERSION}</span>
+              {updateCheckResult?.hasUpdate && (
+                <span className="text-[10px] font-bold">↑</span>
+              )}
+            </button>
           </div>
 
           <nav
-            aria-label="التنقل الرئيسي"
-            className="order-3 md:order-2 w-full md:w-auto flex items-center justify-start gap-4 sm:gap-5 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 overflow-x-auto border-t border-slate-200/60 dark:border-white/10 md:border-t-0 pt-1.5 md:pt-0"
+            aria-label={language === 'en' ? 'Primary navigation' : 'التنقل الرئيسي'}
+            className="order-3 xl:order-2 w-full xl:w-auto xl:flex-1 xl:min-w-0 flex items-center justify-start xl:justify-center gap-4 sm:gap-5 xl:gap-4 2xl:gap-5 px-1 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 overflow-x-auto no-scrollbar scroll-smooth border-t border-slate-200/60 dark:border-white/10 xl:border-t-0 pt-1.5 xl:pt-0"
           >
             {(
               [
-                { id: 'workspace', label: t('tabWorkspace'), testId: 'nav-workspace-btn' },
-                { id: 'analytics', label: t('tabAnalytics'), testId: 'nav-comprehensive-analytics-btn' },
-                { id: 'excel', label: t('tabExcel'), testId: 'nav-excel-spec-btn' },
+                { id: 'workspace', label: t('tabWorkspace'), testId: 'nav-workspace-btn', actionAttr: 'tab-workspace', badge: 0 },
+                { id: 'analytics', label: t('tabAnalytics'), testId: 'nav-comprehensive-analytics-btn', actionAttr: 'tab-analytics', badge: 0 },
+                { id: 'excel', label: t('tabExcel'), testId: 'nav-excel-spec-btn', actionAttr: 'tab-excel', badge: 0 },
+                { id: 'profile', label: t('tabProfile'), testId: 'nav-profile-btn', actionAttr: 'tab-profile', badge: 0 },
+                { id: 'posts', label: t('tabPosts'), testId: 'nav-posts-btn', actionAttr: 'tab-posts', badge: 0 },
+                { id: 'chat', label: t('tabChat'), testId: 'nav-chat-btn', actionAttr: 'tab-chat', badge: unreadChatCount },
               ] as const
             ).map((tab) => {
               const isActive = activeTab === tab.id;
@@ -3210,15 +3507,21 @@ export default function App() {
                 <button
                   key={tab.id}
                   type="button"
+                  data-action={tab.actionAttr}
                   data-testid={tab.testId}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`relative whitespace-nowrap shrink-0 py-2 min-h-[38px] transition-colors ${
+                  className={`relative whitespace-nowrap shrink-0 py-2 min-h-[40px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                     isActive
                       ? 'text-slate-900 dark:text-white font-semibold'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   <span>{tab.label}</span>
+                  {tab.badge > 0 && (
+                    <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-num">
+                      {tab.badge}
+                    </span>
+                  )}
                   {isActive && (
                     <motion.span
                       layoutId="active-nav-tab-indicator"
@@ -3232,7 +3535,7 @@ export default function App() {
             })}
           </nav>
 
-          <div className="order-2 md:order-3 flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          <div className="order-2 xl:order-3 flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               role="status"
@@ -3254,31 +3557,42 @@ export default function App() {
                   ? `${syncIssueMessage || 'توجد تغييرات في انتظار المزامنة'} · اضغط لإعادة المحاولة`
                   : syncIssueMessage || t('onlineStatus')
               }
-              className="inline-flex items-center gap-1.5 sm:gap-2 rounded-xl glass-subtle hover:opacity-95 px-2.5 sm:px-3 py-1.5 min-h-[38px] text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl glass-subtle hover:opacity-95 px-2.5 sm:px-3 min-h-[40px] text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              <span className="relative flex h-2.5 w-2.5">
-                <span
-                  className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
-                    !isOnline
-                      ? 'bg-red-600'
-                      : isSyncFlushing || syncQueue.length > 0
-                      ? 'bg-amber-500'
-                      : 'bg-emerald-600'
-                  }`}
-                />
-              </span>
+              <span
+                className={`inline-flex rounded-full h-2 w-2 shrink-0 ${
+                  !isOnline
+                    ? 'bg-red-600'
+                    : isSyncFlushing || syncQueue.length > 0
+                    ? 'bg-amber-500'
+                    : 'bg-emerald-600'
+                }`}
+              />
               <span className="font-mono-num">
                 {!isOnline
-                  ? t('offlineStatus')
+                  ? t('offlineCompact')
                   : isSyncFlushing
                   ? t('syncingStatus')
                   : syncQueue.length > 0
                   ? `${t('retrySync')} (${syncQueue.length})`
-                  : t('onlineStatus')}
+                  : t('onlineCompact')}
               </span>
             </button>
 
             <LanguageSwitchButton />
+
+            <motion.button
+              whileTap={{ scale: 0.94 }}
+              type="button"
+              data-action="excel-style"
+              data-testid="header-excel-style-btn"
+              onClick={() => setExcelStyleModalOpen(true)}
+              title={t('btnCustomizeExcelStyle')}
+              aria-label={t('btnCustomizeExcelStyle')}
+              className="inline-flex items-center justify-center w-10 h-10 rounded-xl glass-subtle text-emerald-700 dark:text-emerald-300 hover:opacity-95 transition-colors cursor-pointer shrink-0"
+            >
+              <FileSpreadsheet className="w-4.5 h-4.5" aria-hidden="true" />
+            </motion.button>
 
             <AppearanceTriggerButton
               appearance={appearance}
@@ -3286,35 +3600,32 @@ export default function App() {
               testId="header-appearance-btn"
             />
 
-            <div className="relative" ref={notificationsContainerRef}>
+            <div className="relative shrink-0" ref={notificationsContainerRef}>
               <motion.button
                 whileTap={{ scale: 0.94 }}
                 type="button"
                 data-testid="header-notifications-bell"
-                aria-label="تنبيهات تاخر الاسناد"
+                aria-label={t('notificationsAria')}
                 aria-expanded={notificationsOpen}
                 aria-haspopup="dialog"
                 onClick={() => setNotificationsOpen((prev) => !prev)}
-                className={`relative inline-flex items-center justify-center w-10 h-10 rounded-xl border transition-colors ${
+                className={`inline-flex items-center justify-center gap-1 min-w-[40px] h-10 px-2 rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
                   notificationsOpen
                     ? 'border-[#1E3A5F] dark:border-sky-400 bg-sky-50 dark:bg-sky-950/60 text-[#1E3A5F] dark:text-sky-300'
                     : visibleAlerts.length > 0
                     ? 'border-red-300 dark:border-red-800/70 bg-red-50/80 dark:bg-red-950/40 text-red-700 dark:text-red-300 hover:bg-red-100/80 dark:hover:bg-red-950/60'
                     : 'glass-subtle text-slate-700 dark:text-slate-200 hover:opacity-95'
                 }`}
-                title="تنبيهات تاخر الاسناد"
+                title={t('notificationsAria')}
               >
-                <Bell className="w-4.5 h-4.5" aria-hidden="true" />
+                <Bell className="w-4.5 h-4.5 shrink-0" aria-hidden="true" />
                 {visibleAlerts.length > 0 && (
-                  <motion.span
-                    key={visibleAlerts.length}
-                    initial={{ scale: 0.7 }}
-                    animate={{ scale: 1 }}
+                  <span
                     data-testid="header-notifications-badge"
-                    className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 inline-flex items-center justify-center rounded-full bg-red-600 text-white text-[10px] font-bold font-mono-num shadow-xs ring-2 ring-white dark:ring-slate-900"
+                    className="min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center rounded-full bg-red-600 text-white text-[10px] font-bold font-mono-num"
                   >
                     {visibleAlerts.length}
-                  </motion.span>
+                  </span>
                 )}
               </motion.button>
 
@@ -3327,7 +3638,7 @@ export default function App() {
                     exit={{ opacity: 0, y: 6, scale: 0.97 }}
                     transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                     data-testid="notifications-dropdown-panel"
-                    className="absolute left-0 mt-2.5 w-[min(92vw,390px)] rounded-2xl glass-surface shadow-2xl z-50 overflow-hidden"
+                    className={`absolute ${language === 'ar' ? 'left-0' : 'right-0'} mt-2.5 w-[min(92vw,390px)] rounded-2xl glass-surface shadow-2xl z-50 overflow-hidden`}
                   >
                     <AlertsBanner
                       alerts={visibleAlerts}
@@ -3861,6 +4172,11 @@ export default function App() {
                 maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
                 isDarkMode={isDarkMode}
                 onRequestSaveFile={setPendingSaveFileRequest}
+                analyticsPanels={analyticsPanels}
+                onAnalyticsPanelsChange={(nextPanels) => {
+                  setAnalyticsPanels(nextPanels);
+                  saveAnalyticsPanelsConfig(nextPanels);
+                }}
               />
             </motion.div>
           )}
@@ -3887,6 +4203,76 @@ export default function App() {
                 onRenameCustomColumn={handleRenameCustomColumn}
                 onChangeCustomColumnType={handleChangeCustomColumnType}
                 onDeleteCustomColumn={handleDeleteCustomColumn}
+              />
+            </motion.div>
+          )}
+
+          {activeTab === 'profile' && (
+            <motion.div
+              key="tab-profile"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <ProfileView
+                operatorProfile={operatorProfile}
+                reportsCount={reports.length}
+                onUpdateProfile={(nextProfile) => {
+                  setOperatorProfile(nextProfile);
+                  operatorProfileRef.current = nextProfile;
+                  saveOperatorProfile(nextProfile);
+                }}
+                onWorkspaceRestored={handleWorkspaceRestored}
+              />
+            </motion.div>
+          )}
+
+          {activeTab === 'posts' && (
+            <motion.div
+              key="tab-posts"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <PostsFeedView
+                operatorProfile={operatorProfile}
+                isOwner={isDashboardView}
+              />
+            </motion.div>
+          )}
+
+          {activeTab === 'chat' && (
+            <motion.div
+              key="tab-chat"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <InternalChatView
+                operatorProfile={operatorProfile}
+                onUnreadChange={setUnreadChatCount}
+              />
+            </motion.div>
+          )}
+
+          {appliedTemplateTabs.some((t) => t.id === activeTab) && (
+            <motion.div
+              key={`tab-tpl-${activeTab}`}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <ActiveTemplateInspectionView
+                templateTab={appliedTemplateTabs.find((t) => t.id === activeTab)!}
+                onRemoveTab={(id) => {
+                  setAppliedTemplateTabs((prev) => prev.filter((p) => p.id !== id));
+                  setActiveTab('workspace');
+                }}
+                onSwitchToWorkspace={() => setActiveTab('workspace')}
               />
             </motion.div>
           )}
@@ -4269,6 +4655,7 @@ export default function App() {
           !operatorProfile.name.trim() ||
           !operatorProfile.phone.trim()
         }
+        onRestoreFromDashboard={handleWorkspaceRestored}
         onSave={(nextProfile) => {
           setOperatorProfile(nextProfile);
           operatorProfileRef.current = nextProfile;
@@ -4341,6 +4728,52 @@ export default function App() {
         updatingInApp={inAppUpdating}
         updateProgress={inAppUpdateProgress}
         updateError={inAppUpdateError}
+      />
+
+      <ExcelStyleCustomizerModal
+        isOpen={excelStyleModalOpen}
+        config={excelStyleConfig}
+        activeAccentColor={appearance.accentColor}
+        programName={programName}
+        columnTitles={columnTitles}
+        customColumns={customColumns}
+        analyticsPanels={analyticsPanels}
+        onChange={(nextStyle) => {
+          setExcelStyleConfig(nextStyle);
+          saveExcelStyleConfig(nextStyle);
+        }}
+        onReset={() => {
+          const resetConfig = resetExcelStyleConfig();
+          setExcelStyleConfig(resetConfig);
+        }}
+        onClose={() => setExcelStyleModalOpen(false)}
+      />
+
+      <ProgramCustomizerModal
+        isOpen={programCustomizerOpen}
+        programName={programName}
+        columnTitles={columnTitles}
+        customColumns={customColumns}
+        excelStyle={excelStyleConfig}
+        analyticsPanels={analyticsPanels}
+        onSaveProgramConfig={({ programName: nextName, columnTitles: nextTitles }) => {
+          const cleanName = nextName.trim() || (language === 'en' ? DEFAULT_PROGRAM_NAME_EN : DEFAULT_PROGRAM_NAME_AR);
+          setProgramName(cleanName);
+          setStoredProgramName(cleanName);
+          if (Object.keys(nextTitles).length === 0) {
+            setColumnTitles({});
+            setStoredColumnTitles({});
+          } else {
+            setColumnTitles((prev) => {
+              const merged = { ...prev, ...nextTitles };
+              setStoredColumnTitles(merged);
+              return merged;
+            });
+          }
+        }}
+        onApplySharedTemplate={handleApplySharedTemplate}
+        onRestorePreviousTemplate={handleRestorePreviousTemplate}
+        onClose={() => setProgramCustomizerOpen(false)}
       />
 
       <ComposioModal
@@ -4524,7 +4957,10 @@ export default function App() {
         currentVersion={CURRENT_APP_VERSION}
         accentColor={appearance.accentColor}
         isDark={isDarkMode}
+        isOnline={isOnline}
         language={language}
+        programName={programName}
+        columnTitles={columnTitles}
         onOpenReportDetails={(rep) => handleEditRecord(rep)}
         onTriggerAction={handleAssistantAction}
       />

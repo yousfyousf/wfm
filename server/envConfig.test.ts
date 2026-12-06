@@ -1,0 +1,97 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  getOptionalIntegrationsStatus,
+  parseBooleanEnv,
+  parseCsvEnvList,
+  parsePortEnv,
+  resolveServerEnvConfig,
+} from './envConfig';
+
+test('resolveServerEnvConfig supplies safe defaults when optional env vars are unset', () => {
+  const cfg = resolveServerEnvConfig({});
+
+  assert.equal(cfg.port, 3000);
+  assert.equal(cfg.isProduction, false);
+  assert.equal(cfg.isDashboardSecretConfigured, false);
+  assert.equal(cfg.isDashboardSecretEphemeral, true);
+  assert.ok(cfg.dashboardSigningSecret.length >= 32);
+
+  assert.deepEqual(cfg.allowedOrigins, []);
+  assert.deepEqual(cfg.allowedSummaryRecipients, ['youssef.i.ahmed.dev@gmail.com']);
+  assert.equal(cfg.syncAllowClientWebhooks, false);
+  assert.equal(cfg.emailConfigured, false);
+  assert.equal(cfg.composioConfigured, false);
+  assert.equal(cfg.sqlConfigured, false);
+  assert.equal(cfg.githubTokenConfigured, false);
+  assert.equal(cfg.geminiConfigured, false);
+  assert.equal(cfg.appUrl, '');
+  assert.equal(cfg.githubRepo, 'yousfyousf/wfm');
+});
+
+test('resolveServerEnvConfig honors explicit DASHBOARD_SECRET_KEY and merges CSV aliases cleanly', () => {
+  const cfg = resolveServerEnvConfig({
+    NODE_ENV: 'production',
+    PORT: '8080',
+    DASHBOARD_SECRET_KEY: 'super_secret_key_for_test_only',
+    ALLOWED_ORIGINS: 'https://example.com, https://app.example.com',
+    ALLOWED_ORIGIN: 'https://example.com,https://legacy.example.com',
+    ALLOWED_SUMMARY_RECIPIENTS: 'Ops@Example.com, youssef.i.ahmed.dev@gmail.com',
+    SYNC_ALLOW_CLIENT_WEBHOOKS: 'true',
+    RESEND_API_KEY: 're_test_123',
+    SQL_HOST: '10.0.0.5',
+    COMPOSIO_API_KEY: 'cmp_test',
+    GEMINI_API_KEY: 'MY_GEMINI_API_KEY',
+  });
+
+  assert.equal(cfg.isProduction, true);
+  assert.equal(cfg.port, 8080);
+  assert.equal(cfg.isDashboardSecretConfigured, true);
+  assert.equal(cfg.isDashboardSecretEphemeral, false);
+  assert.equal(cfg.dashboardSigningSecret, 'super_secret_key_for_test_only');
+
+  assert.deepEqual(cfg.allowedOrigins, [
+    'https://example.com',
+    'https://app.example.com',
+    'https://legacy.example.com',
+  ]);
+  assert.deepEqual(cfg.allowedSummaryRecipients, [
+    'youssef.i.ahmed.dev@gmail.com',
+    'ops@example.com',
+  ]);
+  assert.equal(cfg.syncAllowClientWebhooks, true);
+  assert.equal(cfg.emailConfigured, true);
+  assert.equal(cfg.sqlConfigured, true);
+  assert.equal(cfg.composioConfigured, true);
+  // Default placeholder must not be treated as a configured secret
+  assert.equal(cfg.geminiConfigured, false);
+});
+
+test('getOptionalIntegrationsStatus exposes only booleans and never leaks secret strings', () => {
+  const status = getOptionalIntegrationsStatus({
+    DASHBOARD_SECRET_KEY: 'secret_val_123456',
+    SMTP_HOST: 'smtp.example.com',
+    SMTP_USER: 'mailer',
+    SMTP_PASS: 'pass_value',
+    COMPOSIO_API_KEY: 'cmp_secret_xyz',
+  });
+
+  assert.equal(status.dashboardSecretConfigured, true);
+  assert.equal(status.emailConfigured, true);
+  assert.equal(status.smtpConfigured, true);
+  assert.equal(status.composioConfigured, true);
+
+  const serialized = JSON.stringify(status);
+  assert.ok(!serialized.includes('secret_val_123456'));
+  assert.ok(!serialized.includes('pass_value'));
+  assert.ok(!serialized.includes('cmp_secret_xyz'));
+});
+
+test('env parser utilities handle edge values gracefully', () => {
+  assert.equal(parsePortEnv('invalid', 3000), 3000);
+  assert.equal(parsePortEnv('-5', 3000), 3000);
+  assert.equal(parsePortEnv('4500', 3000), 4500);
+  assert.equal(parseBooleanEnv([undefined, '', 'false'], true), false);
+  assert.equal(parseBooleanEnv([undefined, 'true'], false), true);
+  assert.deepEqual(parseCsvEnvList([' a , b ', 'b, c']), ['a', 'b', 'c']);
+});

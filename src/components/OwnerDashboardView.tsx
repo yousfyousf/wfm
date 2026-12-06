@@ -41,6 +41,11 @@ import {
   CheckSquare,
   Copy,
   Square,
+  LayoutTemplate,
+  ToggleLeft,
+  ToggleRight,
+  SlidersHorizontal,
+  Edit3,
 } from 'lucide-react';
 import { CURRENT_APP_VERSION, loadOperatorProfile } from '../utils/operatorProfile';
 import { loadActivityLogs } from '../utils/activityLog';
@@ -58,6 +63,13 @@ import {
   sanitizeTelHref,
 } from '../utils/telemetrySync';
 import { banDashboardUser, unbanDashboardUser } from '../utils/accessControl';
+import {
+  fetchOwnerDashboardTemplates,
+  updateOwnerDashboardTemplate,
+  deleteOwnerDashboardTemplate,
+  type OwnerManagedTemplate,
+  type SharedTemplateCategory,
+} from '../utils/templatesClient';
 import {
   exportDashboardEventsToExcelBlob,
   exportSingleDashboardEventToExcelBlob,
@@ -120,6 +132,8 @@ export interface UserWorkspaceSummaryItem {
   deviceId: string;
   operatorName: string;
   operatorPhone: string;
+  programName?: string;
+  columnTitles?: Record<string, string>;
   version: string;
   lastSyncedAt: string;
   reportsCount: number;
@@ -365,7 +379,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [resendCooldownSec, setResendCooldownSec] = useState(0);
 
   // Dashboard navigation & live data state
-  const [activeView, setActiveView] = useState<'events' | 'users'>('events');
+  const [activeView, setActiveView] = useState<'events' | 'users' | 'templates'>('events');
   const [activeEventSubView, setActiveEventSubView] = useState<'all_events' | 'report_actions_table'>('all_events');
   const [events, setEvents] = useState<TelemetryEventItem[]>([]);
   const [totalActions, setTotalActions] = useState(0);
@@ -373,6 +387,27 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [userWorkspaces, setUserWorkspaces] = useState<UserWorkspaceSummaryItem[]>([]);
   const [userSearchFilter, setUserSearchFilter] = useState('');
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'banned'>('all');
+  const [userProgramFilter, setUserProgramFilter] = useState<string>('ALL');
+  const [templates, setTemplates] = useState<OwnerManagedTemplate[]>([]);
+  const [templateSearch, setTemplateSearch] = useState('');
+  const [editingTemplate, setEditingTemplate] = useState<OwnerManagedTemplate | null>(null);
+  const [editTemplateDraft, setEditTemplateDraft] = useState<{
+    name: string;
+    description: string;
+    programName: string;
+    category: SharedTemplateCategory;
+    isActive: boolean;
+  } | null>(null);
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [confirmDeleteTplId, setConfirmDeleteTplId] = useState<string | null>(null);
+  const [expandedTriedById, setExpandedTriedById] = useState<string | null>(null);
+  const [pendingReportDelete, setPendingReportDelete] = useState<{
+    userKey: string;
+    reportId: string;
+    workOrder?: string;
+    mode: 'dashboard_only' | 'dashboard_and_user';
+  } | null>(null);
+  const [deletingReportBusy, setDeletingReportBusy] = useState(false);
   const [banModalTarget, setBanModalTarget] = useState<UserWorkspaceSummaryItem | null>(null);
   const [banReasonInput, setBanReasonInput] = useState('');
   const [banBusy, setBanBusy] = useState(false);
@@ -640,7 +675,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       }
 
       const authHeaders = buildAuthHeaders(token);
-      const [outcome, usersOutcome] = await Promise.all([
+      const [outcome, usersOutcome, templatesOutcome] = await Promise.all([
         getJsonFromBackendEndpoints<{
           ok?: boolean;
           events?: TelemetryEventItem[];
@@ -659,9 +694,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
+        fetchOwnerDashboardTemplates(authHeaders || {}),
       ]);
 
-      if (outcome.statusCode === 401 || usersOutcome.statusCode === 401) {
+      if (
+        outcome.statusCode === 401 ||
+        usersOutcome.statusCode === 401 ||
+        templatesOutcome.statusCode === 401
+      ) {
         resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
         return;
       }
@@ -687,6 +727,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
       if (usersOutcome.ok && usersOutcome.data && Array.isArray(usersOutcome.data.users)) {
         setUserWorkspaces(usersOutcome.data.users);
+      }
+      if (templatesOutcome.ok) {
+        setTemplates(templatesOutcome.templates);
       }
     } catch (err) {
       if (!options?.silent) {
@@ -824,6 +867,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     ).catch(() => undefined);
   };
 
+  const availablePrograms = useMemo(() => {
+    const set = new Set<string>();
+    for (const u of userWorkspaces) {
+      set.add((u.programName || '').trim() || 'نظام متابعة البلاغات');
+    }
+    return Array.from(set);
+  }, [userWorkspaces]);
+
   const userCounts = useMemo(() => {
     let banned = 0;
     let active = 0;
@@ -839,15 +890,143 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     return userWorkspaces.filter((u) => {
       if (userStatusFilter === 'active' && u.isBanned) return false;
       if (userStatusFilter === 'banned' && !u.isBanned) return false;
+      const prog = (u.programName || '').trim() || 'نظام متابعة البلاغات';
+      if (userProgramFilter !== 'ALL' && prog !== userProgramFilter) return false;
       if (!q) return true;
       return (
         (u.operatorName || '').toLowerCase().includes(q) ||
         (u.operatorPhone || '').toLowerCase().includes(q) ||
         (u.deviceId || '').toLowerCase().includes(q) ||
-        (u.userKey || '').toLowerCase().includes(q)
+        (u.userKey || '').toLowerCase().includes(q) ||
+        prog.toLowerCase().includes(q)
       );
     });
-  }, [userWorkspaces, userSearchFilter, userStatusFilter]);
+  }, [userWorkspaces, userSearchFilter, userStatusFilter, userProgramFilter]);
+
+  const filteredTemplates = useMemo(() => {
+    const q = templateSearch.trim().toLowerCase();
+    if (!q) return templates;
+    return templates.filter(
+      (t) =>
+        t.name.toLowerCase().includes(q) ||
+        (t.description || '').toLowerCase().includes(q) ||
+        (t.programName || '').toLowerCase().includes(q) ||
+        (t.createdByName || '').toLowerCase().includes(q)
+    );
+  }, [templates, templateSearch]);
+
+  const handleToggleTemplateActive = async (tpl: OwnerManagedTemplate) => {
+    const res = await updateOwnerDashboardTemplate(
+      tpl.id,
+      { isActive: !tpl.isActive },
+      buildAuthHeaders() || {}
+    );
+    if (res.ok && res.template) {
+      setTemplates((prev) => prev.map((t) => (t.id === tpl.id ? res.template! : t)));
+      showToast(
+        'success',
+        res.template.isActive ? `تم تفعيل القالب "${tpl.name}".` : `تم تعطيل القالب "${tpl.name}".`
+      );
+    } else {
+      showToast('error', res.error || 'تعذر تحديث حالة القالب.');
+    }
+  };
+
+  const handleSaveTemplateEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTemplate || !editTemplateDraft || savingTemplate) return;
+    setSavingTemplate(true);
+    try {
+      const res = await updateOwnerDashboardTemplate(
+        editingTemplate.id,
+        {
+          name: editTemplateDraft.name.trim(),
+          description: editTemplateDraft.description.trim(),
+          programName: editTemplateDraft.programName.trim(),
+          category: editTemplateDraft.category,
+          isActive: editTemplateDraft.isActive,
+        },
+        buildAuthHeaders() || {}
+      );
+      if (res.ok && res.template) {
+        setTemplates((prev) => prev.map((t) => (t.id === res.template!.id ? res.template! : t)));
+        setEditingTemplate(null);
+        setEditTemplateDraft(null);
+        showToast('success', 'تم حفظ تعديلات القالب بنجاح.');
+      } else {
+        showToast('error', res.error || 'تعذر حفظ تعديلات القالب.');
+      }
+    } finally {
+      setSavingTemplate(false);
+    }
+  };
+
+  const handleConfirmDeleteTemplate = async (tplId: string) => {
+    const res = await deleteOwnerDashboardTemplate(tplId, buildAuthHeaders() || {});
+    if (res.ok) {
+      setTemplates((prev) => prev.filter((t) => t.id !== tplId));
+      setConfirmDeleteTplId(null);
+      showToast('success', 'تم حذف القالب من النظام.');
+    } else {
+      showToast('error', res.error || 'تعذر حذف القالب.');
+    }
+  };
+
+  const handleConfirmOwnerReportDelete = async () => {
+    if (!pendingReportDelete || deletingReportBusy || !isAuthenticatedRef.current) return;
+    setDeletingReportBusy(true);
+    try {
+      const { userKey, reportId, mode } = pendingReportDelete;
+      const outcome = await deleteJsonFromBackendEndpoints<{
+        ok?: boolean;
+        workspace?: StoredUserWorkspaceClient;
+        error?: string;
+      }>(
+        `/api/dashboard/users/${encodeURIComponent(userKey)}/reports/${encodeURIComponent(reportId)}?mode=${encodeURIComponent(mode)}`,
+        {
+          headers: buildAuthHeaders(),
+          timeoutMs: 15_000,
+        }
+      );
+
+      if (outcome.statusCode === 401) {
+        resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        return;
+      }
+
+      if (!outcome.ok) {
+        showToast('error', outcome.error || 'تعذر تنفيذ الحذف.');
+        return;
+      }
+
+      setSelectedUserWorkspace((prev) =>
+        prev && prev.userKey === userKey
+          ? {
+              ...prev,
+              reports: (prev.reports || []).filter((r) => r.id !== reportId),
+              reportsCount: Math.max(0, (prev.reports?.length || 1) - 1),
+            }
+          : prev
+      );
+      setUserWorkspaces((prev) =>
+        prev.map((u) =>
+          u.userKey === userKey
+            ? { ...u, reportsCount: Math.max(0, u.reportsCount - 1) }
+            : u
+        )
+      );
+      setPendingReportDelete(null);
+      showToast(
+        'success',
+        mode === 'dashboard_and_user'
+          ? 'تم حذف السجل من الداش بورد وجدولة حذفه من جهاز المستخدم فوراً.'
+          : 'تم حذف السجل من الداش بورد فقط مع بقائه على جهاز المستخدم.'
+      );
+      void fetchDashboardData(sessionTokenRef.current, { silent: true, forceAuth: true });
+    } finally {
+      setDeletingReportBusy(false);
+    }
+  };
 
   const openBanModal = (user: UserWorkspaceSummaryItem) => {
     setBanModalTarget(user);
@@ -1053,6 +1232,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         : [];
       const blob = await exportReportsToExcelBlob(ws.reports || [], cols, {
         mode: 'all_single_sheet',
+        columnTitles: ws.columnTitles || {},
+        programName: ws.programName,
       });
       const safeName = (ws.operatorName || ws.deviceId || 'user')
         .replace(/[^\w\u0600-\u06FF-]/g, '_')
@@ -2171,6 +2352,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           <button
             type="button"
             data-testid="dashboard-tab-users"
+            data-action="users-management"
             onClick={() => setActiveView('users')}
             className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
               activeView === 'users'
@@ -2184,9 +2366,220 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               {userWorkspaces.length}
             </span>
           </button>
+
+          <button
+            type="button"
+            data-testid="dashboard-tab-templates"
+            data-action="dashboard-templates"
+            onClick={() => setActiveView('templates')}
+            className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
+              activeView === 'templates'
+                ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 shadow-sm'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
+            }`}
+          >
+            <LayoutTemplate className="w-4 h-4 shrink-0" />
+            <span>القوالب</span>
+            <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
+              {templates.length}
+            </span>
+          </button>
         </div>
 
-        {activeView === 'users' ? (
+        {activeView === 'templates' ? (
+          <section
+            data-testid="dashboard-templates-section"
+            className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4"
+          >
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <LayoutTemplate className="w-4 h-4 text-sky-500 shrink-0" />
+                  <span>إدارة القوالب المشتركة للنظام</span>
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  استعراض وتعديل وتفعيل/تعطيل القوالب التي أنشأها المستخدمون ومتابعة عدد ومن قام بتجربتها (بدون أي سجلات تشغيلية أو بيانات شخصية).
+                </p>
+              </div>
+
+              <div className="relative sm:min-w-[260px]">
+                <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={templateSearch}
+                  onChange={(e) => setTemplateSearch(e.target.value)}
+                  placeholder="بحث باسم القالب، المنشئ، أو نوع البرنامج..."
+                  className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pr-9 pl-3 py-2 text-xs text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {filteredTemplates.length === 0 ? (
+              <div className="py-12 px-4 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-800 text-slate-500 dark:text-slate-400 space-y-1.5">
+                <p className="font-semibold text-sm text-slate-700 dark:text-slate-300">
+                  لا توجد قوالب مشتركة مسجلة بعد
+                </p>
+                <p className="text-xs">
+                  عند قيام المستخدمين بمشاركة قالب شكل أو تنسيق جدول إكسيل أو مسميات برنامج، سيظهر هنا فوراً للمتابعة والتحكم.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {filteredTemplates.map((tpl) => (
+                  <article
+                    key={tpl.id}
+                    data-testid={`dashboard-template-card-${tpl.id}`}
+                    className={`rounded-2xl glass-subtle p-4 space-y-3 flex flex-col justify-between border ${
+                      tpl.isActive
+                        ? 'border-emerald-500/30 dark:border-emerald-700/40'
+                        : 'border-slate-300/60 dark:border-slate-700/60 opacity-80'
+                    }`}
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                            {tpl.name}
+                          </h3>
+                          <p className="text-[11px] text-sky-700 dark:text-sky-300 font-semibold truncate mt-0.5">
+                            {tpl.programName || 'نظام متابعة البلاغات'}
+                          </p>
+                        </div>
+
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                            tpl.isActive
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                              : 'bg-slate-500/15 text-slate-600 dark:text-slate-400 border border-slate-400/30'
+                          }`}
+                        >
+                          {tpl.isActive ? 'مفعل' : 'معطل'}
+                        </span>
+                      </div>
+
+                      {tpl.description && (
+                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-2">
+                          {tpl.description}
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap gap-1.5 text-[10px]">
+                        <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300">
+                          المنشئ: <strong>{tpl.createdByName}</strong>
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-800 dark:text-amber-200 border border-amber-500/25 font-mono-num">
+                          التجارب: <strong>{tpl.trialsCount || 0}</strong>
+                        </span>
+                        {tpl.excelStyle?.headerColor && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full inline-block"
+                              style={{ backgroundColor: tpl.excelStyle.headerColor }}
+                            />
+                            <span className="font-mono">{tpl.excelStyle.presetId || 'custom'}</span>
+                          </span>
+                        )}
+                      </div>
+
+                      {tpl.triedBy && tpl.triedBy.length > 0 && (
+                        <div className="pt-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedTriedById((cur) => (cur === tpl.id ? null : tpl.id))
+                            }
+                            className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:underline"
+                          >
+                            {expandedTriedById === tpl.id
+                              ? 'إخفاء من جربوا القالب'
+                              : `عرض من جربوا القالب (${tpl.triedBy.length})`}
+                          </button>
+                          {expandedTriedById === tpl.id && (
+                            <div className="mt-1.5 max-h-28 overflow-y-auto space-y-1 text-[10px] rounded-lg bg-white/75 dark:bg-slate-900/75 p-2 border border-slate-200 dark:border-slate-800">
+                              {tpl.triedBy.map((tb, i) => (
+                                <div key={`${tb.deviceId}-${i}`} className="flex justify-between gap-2">
+                                  <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                    {tb.operatorName}
+                                  </span>
+                                  <span className="text-slate-400 font-mono shrink-0">
+                                    {new Date(tb.triedAt).toLocaleDateString('ar-SA')}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-200/70 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingTemplate(tpl);
+                            setEditTemplateDraft({
+                              name: tpl.name,
+                              description: tpl.description || '',
+                              programName: tpl.programName || '',
+                              category: tpl.category,
+                              isActive: tpl.isActive,
+                            });
+                          }}
+                          className="min-h-[34px] inline-flex items-center gap-1 rounded-lg bg-white/90 dark:bg-slate-900/80 border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>تعديل</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleTemplateActive(tpl)}
+                          className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white/90 dark:bg-slate-900/80 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100"
+                        >
+                          {tpl.isActive ? (
+                            <ToggleRight className="w-4 h-4 text-emerald-500" />
+                          ) : (
+                            <ToggleLeft className="w-4 h-4 text-slate-400" />
+                          )}
+                          <span>{tpl.isActive ? 'تعطيل' : 'تفعيل'}</span>
+                        </button>
+                      </div>
+
+                      {confirmDeleteTplId === tpl.id ? (
+                        <div className="inline-flex items-center gap-1 text-[11px] bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-700 px-2 py-1 rounded-lg">
+                          <button
+                            type="button"
+                            onClick={() => void handleConfirmDeleteTemplate(tpl.id)}
+                            className="font-bold text-rose-700 dark:text-rose-300"
+                          >
+                            حذف نهائي
+                          </button>
+                          <span>|</span>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteTplId(null)}
+                            className="text-slate-500"
+                          >
+                            إلغاء
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteTplId(tpl.id)}
+                          className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-rose-300 dark:border-rose-700/60 px-2 py-1 text-[11px] text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                          title="حذف القالب"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        ) : activeView === 'users' ? (
           <section
             data-testid="dashboard-users-section"
             className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4"
@@ -2198,21 +2591,37 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   <span>سحب وعرض بيانات كل مستخدم على حدة</span>
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  تستطيع استعراض بلاغات وتعديلات أي مستخدم منفرداً (بما في ذلك حسابك الشخصي) وتصديرها Excel أو سحبها لمساحة عملك.
+                  تستطيع استعراض بلاغات وتعديلات أي مستخدم منفرداً (بما في ذلك حسابك الشخصي) وفرزهم حسب البرنامج وتصديرها Excel أو حذف أي سجل بوضعين.
                 </p>
               </div>
 
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-                <div className="relative flex-1 sm:min-w-[240px]">
+                <div className="relative flex-1 sm:min-w-[220px]">
                   <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={userSearchFilter}
                     onChange={(e) => setUserSearchFilter(e.target.value)}
-                    placeholder="بحث باسم اليوزر، الجوال، أو الجهاز..."
+                    placeholder="بحث باسم اليوزر، الجوال، أو البرنامج..."
                     className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pr-9 pl-3 py-2 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
                   />
                 </div>
+
+                {availablePrograms.length > 0 && (
+                  <select
+                    value={userProgramFilter}
+                    onChange={(e) => setUserProgramFilter(e.target.value)}
+                    aria-label="تصفية حسب اسم البرنامج"
+                    className="min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-semibold text-slate-900 dark:text-white"
+                  >
+                    <option value="ALL">جميع البرامج ({userWorkspaces.length})</option>
+                    {availablePrograms.map((p) => (
+                      <option key={p} value={p}>
+                        {p}
+                      </option>
+                    ))}
+                  </select>
+                )}
 
                 {onPushCurrentDeviceSnapshot && (
                   <button
@@ -2321,6 +2730,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                   محظور
                                 </span>
                               )}
+                            </div>
+                            <div className="mt-1">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20 max-w-full truncate">
+                                <SlidersHorizontal className="w-2.5 h-2.5 shrink-0" />
+                                <span className="truncate">
+                                  {user.programName || 'نظام متابعة البلاغات'}
+                                </span>
+                              </span>
                             </div>
                             {safeTel ? (
                               <a
@@ -4343,21 +4760,30 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 );
               }
 
+              const colMap = selectedUserWorkspace.columnTitles || {};
+              const lblContractor = colMap['المقاول'] || 'المقاول';
+              const lblType = colMap['نوع البلاغ'] || 'نوع البلاغ';
+              const lblLocation = colMap['الموقع'] || 'الموقع';
+              const lblWorkOrder = colMap['أمر العمل \\ العملية'] || 'أمر العمل';
+              const lblIssue = colMap['مشكلة البلاغ'] || 'مشكلة البلاغ';
+              const lblAssign = colMap['مشكلة الإسناد'] || 'مشكلة الإسناد';
+
               return (
                 <div className="w-full max-w-full overflow-x-auto overscroll-x-contain scroll-smooth touch-pan-x [-webkit-overflow-scrolling:touch] rounded-xl border border-slate-200 dark:border-slate-800">
                   <table className="w-full min-w-max text-right text-xs border-collapse">
                     <thead className="bg-slate-100 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
                       <tr>
                         <th className="py-2.5 px-3 font-semibold">#</th>
-                        <th className="py-2.5 px-3 font-semibold">المقاول</th>
-                        <th className="py-2.5 px-3 font-semibold">نوع البلاغ</th>
-                        <th className="py-2.5 px-3 font-semibold">الموقع</th>
-                        <th className="py-2.5 px-3 font-semibold">أمر العمل</th>
+                        <th className="py-2.5 px-3 font-semibold">{lblContractor}</th>
+                        <th className="py-2.5 px-3 font-semibold">{lblType}</th>
+                        <th className="py-2.5 px-3 font-semibold">{lblLocation}</th>
+                        <th className="py-2.5 px-3 font-semibold">{lblWorkOrder}</th>
                         <th className="py-2.5 px-3 font-semibold">تاريخ العملية</th>
                         <th className="py-2.5 px-3 font-semibold">تاريخ الإسناد</th>
                         <th className="py-2.5 px-3 font-semibold">التأخير (د)</th>
-                        <th className="py-2.5 px-3 font-semibold">مشكلة البلاغ</th>
-                        <th className="py-2.5 px-3 font-semibold">مشكلة الإسناد</th>
+                        <th className="py-2.5 px-3 font-semibold">{lblIssue}</th>
+                        <th className="py-2.5 px-3 font-semibold">{lblAssign}</th>
+                        <th className="py-2.5 px-3 font-semibold">إدارة الداش بورد</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
@@ -4395,6 +4821,40 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           </td>
                           <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300 max-w-xs break-words">
                             {rep.assignmentIssue || '—'}
+                          </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPendingReportDelete({
+                                    userKey: selectedUserWorkspace.userKey,
+                                    reportId: rep.id,
+                                    workOrder: rep.workOrder,
+                                    mode: 'dashboard_only',
+                                  })
+                                }
+                                title="حذف من الداش بورد فقط دون المساس بجهاز المستخدم"
+                                className="px-2 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 border border-amber-500/30 text-[10px] font-bold"
+                              >
+                                حذف هنا فقط
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPendingReportDelete({
+                                    userKey: selectedUserWorkspace.userKey,
+                                    reportId: rep.id,
+                                    workOrder: rep.workOrder,
+                                    mode: 'dashboard_and_user',
+                                  })
+                                }
+                                title="حذف من الداش بورد ومن جهاز المستخدم معاً"
+                                className="px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 text-[10px] font-bold"
+                              >
+                                حذف من الجهتين
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -4704,6 +5164,178 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           </motion.div>
         </motion.div>
       )}
+      </AnimatePresence>
+
+      {/* Edit Shared Template Modal */}
+      <AnimatePresence>
+        {editingTemplate && editTemplateDraft && (
+          <motion.div
+            key="edit-tpl-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/70 backdrop-blur-md p-4"
+            onClick={() => !savingTemplate && setEditingTemplate(null)}
+          >
+            <motion.form
+              onSubmit={handleSaveTemplateEdit}
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              className="w-full max-w-md rounded-2xl glass-surface p-5 space-y-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  تعديل القالب المشترك
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setEditingTemplate(null)}
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-bold mb-1">اسم القالب</label>
+                  <input
+                    type="text"
+                    required
+                    value={editTemplateDraft.name}
+                    onChange={(e) =>
+                      setEditTemplateDraft({ ...editTemplateDraft, name: e.target.value })
+                    }
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">اسم البرنامج المرتبط</label>
+                  <input
+                    type="text"
+                    value={editTemplateDraft.programName}
+                    onChange={(e) =>
+                      setEditTemplateDraft({ ...editTemplateDraft, programName: e.target.value })
+                    }
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">الوصف</label>
+                  <textarea
+                    rows={2}
+                    value={editTemplateDraft.description}
+                    onChange={(e) =>
+                      setEditTemplateDraft({ ...editTemplateDraft, description: e.target.value })
+                    }
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 text-xs resize-none"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editTemplateDraft.isActive}
+                    onChange={(e) =>
+                      setEditTemplateDraft({ ...editTemplateDraft, isActive: e.target.checked })
+                    }
+                    className="w-4 h-4 rounded"
+                  />
+                  <span>القالب مفعل ومتاح للاستخدام</span>
+                </label>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setEditingTemplate(null)}
+                  className="px-4 py-2 rounded-xl glass-subtle text-xs font-semibold"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingTemplate}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50"
+                >
+                  {savingTemplate ? 'جاري الحفظ...' : 'حفظ التعديلات'}
+                </button>
+              </div>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Owner Two-Mode Report Delete Confirmation Modal */}
+      <AnimatePresence>
+        {pendingReportDelete && (
+          <motion.div
+            key="owner-report-del-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/70 backdrop-blur-md p-4"
+            onClick={() => !deletingReportBusy && setPendingReportDelete(null)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              className="w-full max-w-md rounded-2xl glass-surface p-5 space-y-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  {pendingReportDelete.mode === 'dashboard_and_user'
+                    ? 'تأكيد الحذف من الداش بورد وجهاز المستخدم'
+                    : 'تأكيد الحذف من الداش بورد فقط'}
+                </h3>
+                <button
+                  type="button"
+                  disabled={deletingReportBusy}
+                  onClick={() => setPendingReportDelete(null)}
+                  className="p-1 rounded-lg text-slate-500"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                {pendingReportDelete.mode === 'dashboard_and_user'
+                  ? `سيتم حذف السجل (${pendingReportDelete.workOrder || pendingReportDelete.reportId}) من لوحة التحكم، وإرسال أمر حذف فوري لجهاز المستخدم في المزامنة القادمة.`
+                  : `سيتم حذف السجل (${pendingReportDelete.workOrder || pendingReportDelete.reportId}) من الداش بورد فقط ولن يُحذف من جهاز المستخدم.`}
+              </p>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  disabled={deletingReportBusy}
+                  onClick={() => setPendingReportDelete(null)}
+                  className="px-4 py-2 rounded-xl glass-subtle text-xs font-semibold"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingReportBusy}
+                  onClick={() => void handleConfirmOwnerReportDelete()}
+                  className={`px-4 py-2 rounded-xl text-white text-xs font-bold disabled:opacity-50 ${
+                    pendingReportDelete.mode === 'dashboard_and_user'
+                      ? 'bg-rose-600 hover:bg-rose-500'
+                      : 'bg-amber-600 hover:bg-amber-500'
+                  }`}
+                >
+                  {deletingReportBusy ? 'جاري التنفيذ...' : 'تأكيد الحذف'}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
       </AnimatePresence>
 
       <AppearanceModal

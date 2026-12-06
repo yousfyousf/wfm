@@ -1,5 +1,6 @@
 import { ReportRecord } from './reportLogic';
 import { SupportedLanguage } from './i18n';
+import type { InteractionWay } from './companionConfig';
 
 export interface AssistantServiceAction {
   actionKey:
@@ -12,7 +13,12 @@ export interface AssistantServiceAction {
     | 'view_analytics'
     | 'system_workflow'
     | 'manage_users'
-    | 'history_table';
+    | 'history_table'
+    | 'excel_style'
+    | 'program_customizer'
+    | 'open_profile'
+    | 'open_posts'
+    | 'open_chat';
   actionTitle: string;
   doItLabel: string;
   showMeLabel: string;
@@ -44,7 +50,13 @@ export interface AssistantContext {
   isOwner: boolean;
   currentVersion: string;
   assistantName?: string;
+  userNickname?: string;
+  interactionWay?: InteractionWay;
+  isOnline?: boolean;
   language?: SupportedLanguage;
+  programName?: string;
+  columnTitles?: Record<string, string>;
+  turnCount?: number;
 }
 
 export interface AssistantIntentResult {
@@ -53,6 +65,364 @@ export interface AssistantIntentResult {
   suggestionChips?: string[];
   serviceAction?: AssistantServiceAction;
   workflowDiagram?: WorkflowStep[];
+}
+
+export interface FlamePosition {
+  x: number;
+  y: number;
+}
+
+export interface AssistantPanelPlacement {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export function clampFlamePosition(
+  x: number,
+  y: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  flameSize = 62
+): FlamePosition {
+  const safeW = Math.max(320, viewportWidth || 1024);
+  const safeH = Math.max(360, viewportHeight || 768);
+  const minX = 8;
+  const maxX = Math.max(minX, safeW - flameSize - 8);
+  const minY = 68; // Keep clear of top chrome
+  const maxY = Math.max(minY, safeH - flameSize - 8);
+
+  return {
+    x: Math.round(Math.min(Math.max(x, minX), maxX)),
+    y: Math.round(Math.min(Math.max(y, minY), maxY)),
+  };
+}
+
+export function getDefaultFlamePosition(
+  viewportWidth: number,
+  viewportHeight: number,
+  isRtl: boolean,
+  flameSize = 62
+): FlamePosition {
+  const safeW = Math.max(320, viewportWidth || 1024);
+  const safeH = Math.max(360, viewportHeight || 768);
+  // Start free in bottom corner but movable anywhere on screen
+  const rawX = isRtl ? 22 : safeW - flameSize - 22;
+  const rawY = safeH - flameSize - 24;
+  return clampFlamePosition(rawX, rawY, safeW, safeH, flameSize);
+}
+
+export function computeAssistantPanelPosition(
+  flamePos: FlamePosition,
+  viewportWidth: number,
+  viewportHeight: number,
+  desiredWidth = 420,
+  desiredHeight = 550,
+  flameSize = 62
+): AssistantPanelPlacement {
+  const safeW = Math.max(320, viewportWidth || 1024);
+  const safeH = Math.max(420, viewportHeight || 768);
+  const margin = 12;
+
+  const width = Math.min(desiredWidth, safeW - margin * 2);
+  const height = Math.min(desiredHeight, Math.round(safeH * 0.8));
+
+  const flameCenterX = flamePos.x + flameSize / 2;
+  const preferRightOfFlame = flameCenterX < safeW / 2;
+
+  let left = preferRightOfFlame
+    ? flamePos.x + flameSize + 12
+    : flamePos.x - width - 12;
+
+  // If horizontal room is tight (e.g., mobile), align neatly within viewport
+  if (left < margin || left + width > safeW - margin) {
+    left = Math.min(
+      Math.max(margin, flameCenterX - width / 2),
+      safeW - width - margin
+    );
+  }
+
+  let top = flamePos.y + flameSize - height;
+  if (top < 64) {
+    top = Math.min(flamePos.y, safeH - height - margin);
+  }
+  top = Math.min(Math.max(64, top), Math.max(64, safeH - height - margin));
+
+  return {
+    left: Math.round(left),
+    top: Math.round(top),
+    width: Math.round(width),
+    height: Math.round(height),
+  };
+}
+
+export function computeGuideNearRectPosition(
+  rect: { left: number; top: number; right: number; bottom: number; width: number; height: number },
+  viewportWidth: number,
+  viewportHeight: number,
+  flameSize = 62
+): FlamePosition {
+  const gap = 14;
+  // Prefer placing Flame beside the element without overlapping its clickable area
+  const tryPositions: FlamePosition[] = [
+    { x: rect.left - flameSize - gap, y: rect.top + rect.height / 2 - flameSize / 2 },
+    { x: rect.right + gap, y: rect.top + rect.height / 2 - flameSize / 2 },
+    { x: rect.left + rect.width / 2 - flameSize / 2, y: rect.bottom + gap },
+    { x: rect.left + rect.width / 2 - flameSize / 2, y: rect.top - flameSize - gap },
+  ];
+
+  for (const cand of tryPositions) {
+    const clamped = clampFlamePosition(cand.x, cand.y, viewportWidth, viewportHeight, flameSize);
+    const overlapsHoriz = clamped.x < rect.right + 4 && clamped.x + flameSize > rect.left - 4;
+    const overlapsVert = clamped.y < rect.bottom + 4 && clamped.y + flameSize > rect.top - 4;
+    if (!(overlapsHoriz && overlapsVert)) {
+      return clamped;
+    }
+  }
+
+  return clampFlamePosition(rect.right + gap, rect.bottom + gap, viewportWidth, viewportHeight, flameSize);
+}
+
+/**
+ * Gently parks the floating Flame companion at an unobtrusive upper edge whenever
+ * an input is actively focused (e.g. typing in chat/forms/mobile keyboard) or a modal dialog
+ * is open, without mutating the user's saved drag position.
+ */
+export function computeSmartFlamePosition(params: {
+  preferredPos: FlamePosition;
+  viewportWidth: number;
+  viewportHeight: number;
+  flameSize?: number;
+  isInputFocused?: boolean;
+  hasOpenModal?: boolean;
+  activeInputRect?: { left: number; top: number; right: number; bottom: number } | null;
+  isRtl?: boolean;
+}): { position: FlamePosition; isAvoidingOverlay: boolean } {
+  const flameSize = params.flameSize ?? 62;
+  const safeW = Math.max(320, params.viewportWidth || 1024);
+  const safeH = Math.max(360, params.viewportHeight || 768);
+  const clampedPref = clampFlamePosition(
+    params.preferredPos.x,
+    params.preferredPos.y,
+    safeW,
+    safeH,
+    flameSize
+  );
+
+  if (!params.isInputFocused && !params.hasOpenModal) {
+    return { position: clampedPref, isAvoidingOverlay: false };
+  }
+
+  // Park neatly in upper edge clear of header buttons (top 76) and modal footers / mobile keyboards
+  const preferLeftCorner = Boolean(params.isRtl);
+  const candidateX = preferLeftCorner ? 12 : safeW - flameSize - 12;
+  let candidateY = 76;
+
+  if (params.activeInputRect) {
+    const overlapsCandidate =
+      candidateX < params.activeInputRect.right + 16 &&
+      candidateX + flameSize > params.activeInputRect.left - 16 &&
+      candidateY < params.activeInputRect.bottom + 16 &&
+      candidateY + flameSize > params.activeInputRect.top - 16;
+
+    if (overlapsCandidate) {
+      const altX = preferLeftCorner ? safeW - flameSize - 12 : 12;
+      return {
+        position: clampFlamePosition(altX, candidateY, safeW, safeH, flameSize),
+        isAvoidingOverlay: true,
+      };
+    }
+  }
+
+  return {
+    position: clampFlamePosition(candidateX, candidateY, safeW, safeH, flameSize),
+    isAvoidingOverlay: true,
+  };
+}
+
+export function pickNaturalPhrase(seedInput: string, options: string[], turnCount = 0): string {
+  if (!options.length) return '';
+  let hash = turnCount * 31;
+  for (let i = 0; i < seedInput.length; i += 1) {
+    hash = (hash * 33 + seedInput.charCodeAt(i)) >>> 0;
+  }
+  return options[hash % options.length];
+}
+
+export function cleanNickname(raw?: string): string {
+  return (raw || '').replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 24);
+}
+
+export function formatGreetingWithNickname(
+  nickname: string | undefined,
+  lang: SupportedLanguage = 'ar'
+): string {
+  const clean = cleanNickname(nickname);
+  if (!clean) {
+    return lang === 'en' ? 'Hey there!' : 'أهلاً بك!';
+  }
+  return lang === 'en' ? `Hey ${clean}!` : `أهلاً يا ${clean}!`;
+}
+
+/**
+ * Computes a gentle autonomous stroll/peek target within strict viewport Safe Area bounds.
+ */
+export function computeAutonomousWanderPosition(params: {
+  currentPos: FlamePosition;
+  viewportWidth: number;
+  viewportHeight: number;
+  flameSize?: number;
+  mood?: 'idle' | 'playing' | 'bored';
+  seed?: number;
+}): FlamePosition {
+  const flameSize = params.flameSize ?? 62;
+  const safeW = Math.max(320, params.viewportWidth || 1024);
+  const safeH = Math.max(360, params.viewportHeight || 768);
+  const stepUnit = ((params.seed ?? 1) % 7) - 3; // -3..+3
+
+  let nextX = params.currentPos.x;
+  let nextY = params.currentPos.y;
+
+  if (params.mood === 'playing') {
+    nextX += stepUnit * 32;
+    nextY += (stepUnit % 2 === 0 ? -1 : 1) * 26;
+  } else if (params.mood === 'bored') {
+    // Gently peek near left or right resting edge
+    const goLeft = (params.seed ?? 0) % 2 === 0;
+    nextX = goLeft ? 16 : safeW - flameSize - 16;
+    nextY = Math.max(96, Math.min(safeH - flameSize - 32, params.currentPos.y + stepUnit * 14));
+  } else {
+    nextX += stepUnit * 18;
+    nextY += (stepUnit >= 0 ? -1 : 1) * 12;
+  }
+
+  return clampFlamePosition(nextX, nextY, safeW, safeH, flameSize);
+}
+
+export function getCompanionLivingBubble(params: {
+  lang: SupportedLanguage;
+  way: InteractionWay;
+  mood: 'idle' | 'playing' | 'bored' | 'sleeping';
+  userNickname?: string;
+  programName?: string;
+  isOnline?: boolean;
+  seed?: number;
+}): string {
+  const { lang, way, mood, programName, isOnline = true, seed = 0 } = params;
+  const nick = cleanNickname(params.userNickname);
+
+  if (way === 'quiet_edge' || mood === 'sleeping') {
+    return '';
+  }
+
+  if (!isOnline) {
+    if (way === 'practical_ops') {
+      return lang === 'en'
+        ? 'Local mode active · saving offline safely'
+        : 'الوضع المحلي نشط · يتم الحفظ بأمان';
+    }
+    return lang === 'en'
+      ? nick
+        ? `${nick}, offline mode is safe — I'll sync later`
+        : 'Offline mode active — data stays safe here'
+      : nick
+      ? `يا ${nick}، نحن في الوضع المحلي الآن وكل شيء محفوظ`
+      : 'الوضع المحلي شغال — كل سجلاتك محفوظة لحين عودة الشبكة';
+  }
+
+  if (way === 'practical_ops') {
+    const opsPhrases =
+      lang === 'en'
+        ? [
+            programName ? `${programName} · Ready for lookup` : 'Ready for quick report lookup',
+            'Ask for delayed reports or Excel styling anytime',
+          ]
+        : [
+            programName ? `${programName} · جاهز للاستعلام` : 'جاهز للبحث السريع عن أي سجل',
+            'اسألني عن البلاغات المتأخرة أو تنسيق الجدول',
+          ];
+    return opsPhrases[Math.abs(seed) % opsPhrases.length];
+  }
+
+  // friendly_fun
+  if (mood === 'bored') {
+    const boredPhrases =
+      lang === 'en'
+        ? [
+            nick ? `Quiet here, ${nick}... fancy a quick round?` : 'Getting a bit sleepy... want a quick mini-game?',
+            'A tiny round of Rock-Paper-Scissors wakes me right up!',
+          ]
+        : [
+            nick ? `هدوء شوية يا ${nick}.. تحب نلعب جولة سريعة؟` : 'أشعر ببعض الملل.. ما رأيك في جولة خفيفة؟',
+            'لعبة سريعة أو لمسة لطيفة ترجّع لي النشاط!',
+          ];
+    return boredPhrases[Math.abs(seed) % boredPhrases.length];
+  }
+
+  if (mood === 'playing') {
+    const playPhrases =
+      lang === 'en'
+        ? ['Ooh! Full energy right now!', 'Catch the sparks when you are ready!']
+        : ['نشاط عالي وطاقة حلوة الآن!', 'تحدّاني في صيد الشرارات أو أي يد؟'];
+    return playPhrases[Math.abs(seed) % playPhrases.length];
+  }
+
+  const friendlyPhrases =
+    lang === 'en'
+      ? [
+          nick ? `With you, ${nick}! Drag me anywhere` : 'Drag me freely anywhere on screen',
+          programName ? `Cruising inside ${programName}` : 'Always happy to help or play a round',
+          'Say hi or grab a quick report lookup anytime',
+        ]
+      : [
+          nick ? `معك يا ${nick}! تقدر تسحبني لأي مكان` : 'تقدر تسحبني بحرية لأي ركن على الشاشة',
+          programName ? `نشتغل معاً الآن داخل ${programName}` : 'جاهز للمساعدة أو لجولة لعب خفيفة',
+          'اسألني عن أي بلاغ أو مرّ في جولة سريعة!',
+        ];
+  return friendlyPhrases[Math.abs(seed) % friendlyPhrases.length];
+}
+
+export function getPetReactionSpeech(
+  lang: SupportedLanguage,
+  way: InteractionWay,
+  userNickname?: string,
+  turnCount = 0
+): string {
+  const nick = cleanNickname(userNickname);
+  if (way === 'practical_ops') {
+    return lang === 'en' ? 'Ready to assist whenever needed.' : 'جاهز لمساعدتك في العمل في أي وقت.';
+  }
+  const optionsAr = [
+    nick ? `شكراً يا ${nick}! هذا لطيف جداً` : 'هذا لطيف جداً! ارتفعت طاقتي',
+    nick ? `يا ${nick} وجودك يفرّحني دايماً` : 'شكراً على الطبطبة! أنا بأفضل مزاج',
+  ];
+  const optionsEn = [
+    nick ? `Aww, thanks ${nick}! Energy restored!` : 'So cozy! Mood boosted to 100%',
+    nick ? `You're awesome, ${nick}!` : 'Feeling super cheerful now!',
+  ];
+  return (lang === 'en' ? optionsEn : optionsAr)[turnCount % 2];
+}
+
+export function getHighFiveReactionSpeech(
+  lang: SupportedLanguage,
+  way: InteractionWay,
+  userNickname?: string,
+  turnCount = 0
+): string {
+  const nick = cleanNickname(userNickname);
+  if (way === 'practical_ops') {
+    return lang === 'en' ? 'Synced and ready!' : 'تم! مستعدون للمتابعة.';
+  }
+  const optionsAr = [
+    nick ? `كفّك يا ${nick}! فريق واحد قوي` : 'كفّك! إحنا فريق رائع النهارده',
+    nick ? `أحلى كفّك يا ${nick}!` : 'كفّك يا بطل! طاقة كاملة للمهام',
+  ];
+  const optionsEn = [
+    nick ? `High-five, ${nick}! Unstoppable team!` : 'High-five! Awesome teamwork today!',
+    nick ? `Crisp high-five, ${nick}!` : 'Boom! Full energy boost!',
+  ];
+  return (lang === 'en' ? optionsEn : optionsAr)[turnCount % 2];
 }
 
 export function formatReportSummary(rep: ReportRecord, lang: SupportedLanguage = 'ar'): string {
@@ -88,26 +458,26 @@ export function formatReportSummary(rep: ReportRecord, lang: SupportedLanguage =
 export const SYSTEM_WORKFLOW_STEPS_AR: WorkflowStep[] = [
   {
     number: 1,
-    title: 'تسجيل البلاغ الميداني',
-    description: 'إدخال رقم أمر العمل، المقاول، تاريخ ووقت البدء والاستلام مع صور ما قبل وما بعد العمل.',
+    title: 'تسجيل البيانات الميدانية',
+    description: 'إدخال رقم أمر العمل والمقاول والوقت والموقع أو تخصيص المسميات حسب طبيعة العمل (بلاغات، ضخ، ليفل).',
     badge: 'المدخلات',
   },
   {
     number: 2,
     title: 'احتساب سرعة الإسناد الذكي',
-    description: 'حساب الفارق الزمني تلقائياً بالدقائق. إذا زاد عن 15 دقيقة يُصنف كمتأخر ويلزم المشغل بإدخال سبب التأخير.',
+    description: 'حساب الفارق الزمني تلقائياً بالدقائق، وعند تجاوز 15 دقيقة يطلب توثيق سبب التأخير.',
     badge: 'المعيار > 15 د',
   },
   {
     number: 3,
-    title: 'التخزين المحلي والمزامنة',
-    description: 'حفظ فوري في التخزين المحلي للعمل بدون إنترنت، مع إمكانية المزامنة السحابية وتصدير تقارير Excel و PDF.',
+    title: 'الحفظ المحلي والمزامنة الآمنة',
+    description: 'تخزين فوري على جهازك بدون إنترنت مع مزامنة مستمرة وتصدير Excel و PDF بتنسيقات قابلة للتخصيص.',
     badge: 'الأمان والاستقرار',
   },
   {
     number: 4,
-    title: 'لوحة المالك والرقابة المركزية',
-    description: 'متابعة إحصائيات الإسناد والتأخير، إدارة وحظر المستخدمين، وخيارات الحذف من اللوحة أو من جهاز المستخدم.',
+    title: 'الرقابة المركزية للداش بورد',
+    description: 'متابعة السجلات والوحدات، استرجاع البيانات عند تغيير الجهاز، وإدارة القوالب والصلاحيات.',
     badge: 'التحكم المركزي',
   },
 ];
@@ -115,26 +485,26 @@ export const SYSTEM_WORKFLOW_STEPS_AR: WorkflowStep[] = [
 export const SYSTEM_WORKFLOW_STEPS_EN: WorkflowStep[] = [
   {
     number: 1,
-    title: 'Field Report Registration',
-    description: 'Enter work order #, assigned contractor, operation start and receipt timestamps with before/after photos.',
+    title: 'Field Record Registration',
+    description: 'Enter work order #, contractor, timestamps, and location—or tailor field labels for reports, pumping, or levels.',
     badge: 'Inputs',
   },
   {
     number: 2,
     title: 'Smart Velocity Calculation',
-    description: 'Automatic time delta in minutes. Over 15 minutes is flagged as delayed, requiring a justification reason.',
+    description: 'Automatic time delta in minutes; over 15 minutes flags delayed handling and asks for a reason.',
     badge: 'Benchmark > 15m',
   },
   {
     number: 3,
-    title: 'Local Storage & Cloud Sync',
-    description: 'Instant offline local persistence, seamless background cloud sync, and multi-month Excel/PDF export.',
+    title: 'Local Persistence & Sync',
+    description: 'Instant offline local storage with continuous cloud sync and customizable styled Excel/PDF export.',
     badge: 'Reliability',
   },
   {
     number: 4,
-    title: 'Owner Central Governance',
-    description: 'Monitor contractor performance, ban/unban field operators, and choose flexible local or user-wide deletion.',
+    title: 'Central Dashboard Oversight',
+    description: 'Inspect records, verify identity for multi-device restore, and manage workspace governance.',
     badge: 'Central Control',
   },
 ];
@@ -143,169 +513,476 @@ interface KnowledgeBaseItem {
   keywords: string[];
   titleAr: string;
   titleEn: string;
-  answerAr: string;
-  answerEn: string;
+  answerArVariants: string[];
+  answerEnVariants: string[];
   isOwnerOnly?: boolean;
   actionKey?: AssistantServiceAction['actionKey'];
   actionTitleAr?: string;
   actionTitleEn?: string;
+  doItLabelAr?: string;
+  doItLabelEn?: string;
+  showMeLabelAr?: string;
+  showMeLabelEn?: string;
   targetSelector?: string;
   targetNameAr?: string;
   targetNameEn?: string;
-  promptAr?: string;
-  promptEn?: string;
+  promptArVariants?: string[];
+  promptEnVariants?: string[];
   chipsAr?: string[];
   chipsEn?: string[];
 }
 
 export const FEATURE_KNOWLEDGE_BASE: KnowledgeBaseItem[] = [
   {
-    keywords: ['إضافة بلاغ', 'بلاغ جديد', 'تسجيل بلاغ', 'تسجيل', 'إدخال بلاغ', 'new report', 'add report', 'create report', 'order'],
-    titleAr: 'تسجيل بلاغ جديد',
-    titleEn: 'Register New Report',
-    answerAr: 'يمكنك تسجيل بلاغ جديد عبر نموذج الإدخال السريع. يقوم النظام بحساب وقت الإسناد فورياً، وإذا تجاوز 15 دقيقة يطلب سبب التأخير لضمان الشفافية.',
-    answerEn: 'You can register a new report via the quick entry form. Assignment duration is calculated automatically, prompting for a delay reason if it exceeds 15 minutes.',
+    keywords: ['إضافة بلاغ', 'بلاغ جديد', 'تسجيل بلاغ', 'إدخال بلاغ', 'new report', 'add report', 'create report'],
+    titleAr: 'تسجيل سجل جديد',
+    titleEn: 'Register New Record',
+    answerArVariants: [
+      'أقدر أفتح لك نموذج التسجيل فوراً، وبمجرد إدخال الوقت سيحسب النظام زمن الإسناد تلقائياً ولو تعدى 15 دقيقة بيطلب السبب.',
+      'لإضافة سجل جديد، نستخدم نموذج الإدخال السريع — وهو يحسب الدقائق من لحظة الاستلام للإسناد أوتوماتيك لتسهيل المتابعة.',
+    ],
+    answerEnVariants: [
+      'I can open the quick entry form right away. It computes assignment duration automatically and prompts for a reason if over 15 minutes.',
+      'To add a new record, open the quick entry panel—timestamps and delay minutes calculate live as you type.',
+    ],
     actionKey: 'new_report',
-    actionTitleAr: 'إضافة بلاغ جديد',
-    actionTitleEn: 'Register New Report',
+    actionTitleAr: 'فتح نموذج التسجيل',
+    actionTitleEn: 'Open Entry Form',
+    doItLabelAr: 'افتحه لي الآن',
+    doItLabelEn: 'Open form now',
+    showMeLabelAr: 'شاورلي على مكانه',
+    showMeLabelEn: 'Point to it',
     targetSelector: '[data-action="new-report"]',
-    targetNameAr: 'زر إضافة بلاغ / نموذج الإدخال السريع',
-    targetNameEn: 'New Report Button / Quick Entry Form',
-    promptAr: 'تحب **أعملهالك الآن** وأفتح لك نموذج إضافة البلاغ مباشرة، ولا **أوريها لك فين** على الشاشة والزرار بتاعها؟',
-    promptEn: 'Would you like me to **do it now** and open the new report form directly, or **show you where it is** on the screen?',
-    chipsAr: ['أعملهالك الآن', 'أوريها لك فين', 'كيف يحسب التأخير؟'],
-    chipsEn: ['Do it for me now', 'Show me where it is', 'How is delay calculated?'],
+    targetNameAr: 'نموذج تسجيل السجل الجديد',
+    targetNameEn: 'New Record Entry Form',
+    promptArVariants: [
+      'حابب أجهز لك النموذج مباشرة، ولا أنورلك مكانه على الشاشة الأول؟',
+      'تقدر تملأ النموذج من فوق مباشرة، أو تخليني أفتحه لك حالاً.',
+    ],
+    promptEnVariants: [
+      'Want me to jump straight to the form or highlight it smoothly on screen?',
+      'I can take you directly to the entry panel or spotlight it briefly.',
+    ],
+    chipsAr: ['طريقة عمل النظام', 'تخصيص شكل جدول الإكسيل', 'كيف يحسب التأخير؟'],
+    chipsEn: ['System Workflow Diagram', 'Customize Excel Table', 'How is delay calculated?'],
+  },
+  {
+    keywords: ['تنسيق الإكسيل', 'شكل الجدول', 'شكل جدول الإكسيل', 'تخصيص شكل جدول الإكسيل', 'ستايل الإكسيل', 'تخصيص الجدول', 'excel style', 'table style', 'excel format'],
+    titleAr: 'تخصيص شكل جدول الإكسيل',
+    titleEn: 'Excel Table Style Customizer',
+    answerArVariants: [
+      'من أيقونة تنسيق الإكسيل في الشريط العلوي، تقدر تختار قوالب جاهزة زي الرسمي أو الصفوف المتبادلة، وتغيّر لون الترويسة وتجميد أول صف والتجميع النهائي.',
+      'صار عندك تحكم كامل في شكل ملف الإكسيل المُصدّر: الألوان، الشبكة، تظليل الصفوف، عرض الأعمدة التلقائي، مع حفظها أو مشاركتها كتصميم.',
+    ],
+    answerEnVariants: [
+      'Use the Excel Format icon in the top toolbar to pick presets (Formal, Zebra, Summary, Clean), change header colors, toggle gridlines, and freeze the top row.',
+      'You can style exported spreadsheets dynamically with header color sync, auto column widths, and optional totals rows.',
+    ],
+    actionKey: 'excel_style',
+    actionTitleAr: 'فتح تخصيص شكل الإكسيل',
+    actionTitleEn: 'Open Excel Style Customizer',
+    doItLabelAr: 'افتح نافذة التنسيق',
+    doItLabelEn: 'Open customizer',
+    showMeLabelAr: 'ورّيني مكان الأيقونة',
+    showMeLabelEn: 'Highlight icon',
+    targetSelector: '[data-action="excel-style"]',
+    targetNameAr: 'أيقونة تنسيق الإكسيل / شكل الجدول في الشريط العلوي',
+    targetNameEn: 'Excel Format / Table Style Icon',
+    promptArVariants: [
+      'نفتح معاً نافذة تصميم جدول الإكسيل دلوقتي، ولا أظهرلك الأيقونة في الشريط العلوي؟',
+      'أقدر أفتح لك قائمة الأنماط حالاً لتجربتها بالمعاينة الحية.',
+    ],
+    promptEnVariants: [
+      'Shall I open the live Excel style preview modal or point out its toolbar icon?',
+      'You can customize spreadsheet aesthetics live right now.',
+    ],
+    chipsAr: ['تصدير Excel', 'تخصيص اسم البرنامج والحقول', 'التحليلات الشاملة'],
+    chipsEn: ['Export Excel File', 'Program Name & Fields', 'Comprehensive Analytics'],
+  },
+  {
+    keywords: ['اسم البرنامج', 'كميات الضخ', 'الليفل', 'تغيير المسميات', 'الأعمدة', 'استيراد قالب', 'تصدير قالب', 'استيراد القالب', 'program name', 'preset', 'pumping', 'level', 'columns', 'import template', 'export template'],
+    titleAr: 'تخصيص اسم البرنامج والحقول واستيراد القوالب',
+    titleEn: 'Program Name, Fields & Template Import',
+    answerArVariants: [
+      'من نافذة تخصيص البرنامج، تقدر تعدّل اسم النظام الظاهر وتبدّل المسميات فوراً لنشاط متابعة البلاغات أو كميات الضخ أو الليفل بدون ما يضيع ولا سجل قديم.',
+      'لو حابب تشتغل على الضخ أو الليفل أو تغير عناوين الجدول، افتح تخصيص البرنامج وعدّل المسمى في ثوانٍ والبيانات القديمة تظل محفوظة كما هي.',
+    ],
+    answerEnVariants: [
+      'In Program Customizer, rename the workspace and switch domain presets (Complaints, Pumping Quantities, Levels) or adjust column headers without losing any existing records.',
+      'You can rebrand the header name and customize table columns freely while keeping every record intact.',
+    ],
+    actionKey: 'program_customizer',
+    actionTitleAr: 'تخصيص البرنامج والحقول',
+    actionTitleEn: 'Customize Program & Fields',
+    doItLabelAr: 'افتح نافذة التخصيص',
+    doItLabelEn: 'Customize now',
+    showMeLabelAr: 'ورّيني فين تتعدل',
+    showMeLabelEn: 'Show location',
+    targetSelector: '[data-action="program-customizer"]',
+    targetNameAr: 'زر تخصيص اسم البرنامج في الشريط العلوي',
+    targetNameEn: 'Program Name & Customizer Button',
+    promptArVariants: [
+      'تحب نفتح تخصيص الاسم والأوضاع الجاهزة حالاً، ولا أنوّرلك الزرار في الأعلى؟',
+      'ممكن نبدّل وضع الحقول من هنا مباشرة دون التأثير على أي بيانات مسجلة.',
+    ],
+    promptEnVariants: [
+      'Would you like me to open Program Customizer now or spotlight it at the top?',
+      'Switch presets anytime without risking saved data.',
+    ],
+    chipsAr: ['تنسيق الإكسيل', 'تصدير Excel', 'الملف الشخصي'],
+    chipsEn: ['Customize Excel Style', 'Export Excel File', 'Profile & Restore'],
   },
   {
     keywords: ['تصدير', 'اكسيل', 'excel', 'csv', 'اكسل', 'شيت', 'ملف اكسل', 'export excel', 'spreadsheet'],
     titleAr: 'تصدير التقارير إلى Excel',
     titleEn: 'Export Reports to Excel',
-    answerAr: 'يمكنك تصدير تقارير Excel متقدمة ومقسمة حسب الشهور أو تقرير شامل لجميع السجلات، بالإضافة لدعم التصدير الفردي للبلاغ.',
-    answerEn: 'You can export advanced multi-sheet Excel reports partitioned by month or a consolidated master sheet, with single report export support.',
+    answerArVariants: [
+      'تقدر تصدّر ملف Excel منسق تلقائياً حسب الشهور أو ملف واحد شامل، وبيطبق الألوان وشكل الجدول اللي اخترته من أيقونة تنسيق الإكسيل.',
+      'التصدير يطلع ملف `.xlsx` مرتب وجاهز للطباعة بالألوان وتجميد الصف الأول وعرض الأعمدة التلقائي.',
+    ],
+    answerEnVariants: [
+      'Export cleanly structured multi-sheet Excel workbooks that carry over your chosen Excel style colors, zebra rows, and freeze-pane settings.',
+      'Your generated .xlsx file preserves Arabic/English numerals, proper work-order text formatting, and custom table styling.',
+    ],
     actionKey: 'export_excel',
     actionTitleAr: 'تصدير ملف Excel',
     actionTitleEn: 'Export Excel File',
+    doItLabelAr: 'ابدأ التصدير الآن',
+    doItLabelEn: 'Export now',
+    showMeLabelAr: 'ورّيني زر التصدير',
+    showMeLabelEn: 'Show export button',
     targetSelector: '[data-action="export-excel"]',
-    targetNameAr: 'زر تصدير Excel في شريط العمليات',
-    targetNameEn: 'Excel Export Button in the Toolbar',
-    promptAr: 'تحب **أعملهالك الآن** وأبدأ تصدير ملف الـ Excel مباشرة، ولا **أوريها لك فين** على الشاشة والزرار بتاعه؟',
-    promptEn: 'Would you like me to **do it now** and start the Excel export directly, or **show you where it is** on the screen?',
-    chipsAr: ['أعملهالك الآن', 'أوريها لك فين', 'طباعة تقرير PDF'],
-    chipsEn: ['Do it for me now', 'Show me where it is', 'Print PDF Report'],
+    targetNameAr: 'زر تصدير Excel في شريط الجدول',
+    targetNameEn: 'Excel Export Button',
+    promptArVariants: [
+      'تحب أبدأ تجهيز ملف الإكسيل بالتنسيق الحالي أو أوريّك مكانه في الجدول؟',
+      'أقدر أنفذ التصدير فوراً أو أشاورلك على زر الإكسيل.',
+    ],
+    promptEnVariants: [
+      'Ready to export with your active style, or want me to highlight the export button?',
+      'I can launch the Excel export directly or show where it sits.',
+    ],
+    chipsAr: ['تنسيق الإكسيل', 'طباعة تقرير PDF', 'البحث في السجل'],
+    chipsEn: ['Customize Excel Style', 'Print PDF Report', 'Search Table'],
   },
   {
     keywords: ['pdf', 'بي دي اف', 'طباعة', 'تقرير pdf', 'طباعه', 'print', 'export pdf'],
     titleAr: 'تصدير وطباعة تقرير PDF',
     titleEn: 'Print & Export PDF Report',
-    answerAr: 'يوفر النظام نافذة معاينة وطباعة تقارير PDF احترافية مع فلترة مخصصة للشهر ونطاق التاريخ والتصميم الزجاجي المعتمد.',
-    answerEn: 'The system provides a professional PDF print and preview modal with custom month and date range filtering.',
+    answerArVariants: [
+      'نافذة الطباعة بتجهز لك تقرير PDF مرتب مع فلترة بالشهر أو الفترة الزمنية وتنسيق مناسب للطباعة.',
+      'تقدر تستعرض تقرير PDF قابل للطباعة فوراً وتختار الشهر أو النطاق قبل الحفظ.',
+    ],
+    answerEnVariants: [
+      'Open the PDF preview dialog to filter by month or date range and export a clean print-ready document.',
+      'Generate crisp landscape PDF summaries filtered to any timeframe.',
+    ],
     actionKey: 'export_pdf',
-    actionTitleAr: 'طباعة تقرير PDF',
-    actionTitleEn: 'Print PDF Report',
+    actionTitleAr: 'معاينة وطباعة PDF',
+    actionTitleEn: 'Open PDF Preview',
+    doItLabelAr: 'افتح معاينة PDF',
+    doItLabelEn: 'Open PDF preview',
+    showMeLabelAr: 'شاورلي على الزر',
+    showMeLabelEn: 'Point to button',
     targetSelector: '[data-action="export-pdf"]',
-    targetNameAr: 'زر طباعة / تصدير PDF',
+    targetNameAr: 'زر تصدير وطباعة PDF',
     targetNameEn: 'Print / Export PDF Button',
-    promptAr: 'تحب **أعملهالك الآن** وأفتح لك نافذة تجهيز وطباعة تقرير الـ PDF، ولا **أوريها لك فين** على الشاشة والزرار بتاعها؟',
-    promptEn: 'Would you like me to **do it now** and open the PDF preview window, or **show you where it is** on the screen?',
-    chipsAr: ['أعملهالك الآن', 'أوريها لك فين', 'تصدير Excel'],
-    chipsEn: ['Do it for me now', 'Show me where it is', 'Export Excel'],
+    promptArVariants: [
+      'تحب أفتح لك نافذة المعاينة دلوقتي ولا أشاورلك على مكانها؟',
+      'لو جاهز للطباعة أقدر أفتح المعاينة فوراً.',
+    ],
+    promptEnVariants: [
+      'Shall I open the PDF print modal or highlight its button?',
+      'We can jump straight to the preview if you are ready.',
+    ],
+    chipsAr: ['تصدير Excel', 'التحليلات الشاملة'],
+    chipsEn: ['Export Excel', 'Comprehensive Analytics'],
   },
   {
     keywords: ['سمات', 'ألوان', 'الثيم', 'المظهر', 'ثيم', 'appearance', 'theme', 'dark', 'light', 'colors', 'ظلام', 'داكن', 'فاتح'],
     titleAr: 'تخصيص المظهر والثيمات',
     titleEn: 'Appearance & Themes',
-    answerAr: 'يمكنك التبديل بين الثيم الزجاجي الداكن والفاتح والأزرق الملكي والزمردي، مع التحكم في لون التمييز وأيقونة الشعار وتأثير الزجاج.',
-    answerEn: 'You can switch between Dark Glass, Light Glass, Royal Blue, and Emerald themes, customizing accent colors and glass intensity.',
+    answerArVariants: [
+      'من إعدادات المظهر تقدر تبدّل بين الوضع الداكن والنهاري والثيم الملكي والزمردي، وكمان تختار درجة شفافية الزجاج ولون الأكسنت.',
+      'لو حابب تغير الألوان أو الثيم، أنا والشعلة والجدول كله بنتلون أوتوماتيك حسب الثيم اللي تختاره.',
+    ],
+    answerEnVariants: [
+      'Switch between Dark, Light, Royal Blue, and Emerald glass themes, plus tune accent colors and glass intensity.',
+      'The entire UI—including tables and my own flame aura—adapts seamlessly to your active theme.',
+    ],
     actionKey: 'change_theme',
-    actionTitleAr: 'تغيير المظهر والثيم',
-    actionTitleEn: 'Change Theme & Appearance',
+    actionTitleAr: 'فتح إعدادات المظهر',
+    actionTitleEn: 'Open Appearance Panel',
+    doItLabelAr: 'افتح إعدادات المظهر',
+    doItLabelEn: 'Open appearance',
+    showMeLabelAr: 'شاورلي على أيقونة الثيم',
+    showMeLabelEn: 'Highlight icon',
     targetSelector: '[data-action="theme-settings"]',
-    targetNameAr: 'زر إعدادات المظهر في أعلى الشاشة',
-    targetNameEn: 'Appearance Settings Button in the Top Bar',
-    promptAr: 'تحب **أعملهالك الآن** وأفتح لك إعدادات المظهر والألوان، ولا **أوريها لك فين** على الشاشة والزرار بتاعها؟',
-    promptEn: 'Would you like me to **do it now** and open the appearance panel, or **show you where it is** on the screen?',
-    chipsAr: ['أعملهالك الآن', 'أوريها لك فين', 'ما هي السمات المتاحة؟'],
-    chipsEn: ['Do it for me now', 'Show me where it is', 'Available Themes'],
+    targetNameAr: 'زر المظهر والألوان في الشريط العلوي',
+    targetNameEn: 'Appearance Settings Button',
+    promptArVariants: [
+      'نفتح قائمة الألوان والثيمات مباشرة، ولا أظهرلك زرها في الأعلى؟',
+      'اختر تحب نبدأ التخصيص حالاً ولا تشوف مكانه الأول.',
+    ],
+    promptEnVariants: [
+      'Want me to open the theme picker now or point to its button?',
+      'Happy to open Appearance settings whenever you want.',
+    ],
+    chipsAr: ['تنسيق الإكسيل', 'تحديثات التطبيق'],
+    chipsEn: ['Customize Excel Style', 'Check Updates'],
   },
   {
     keywords: ['تحديث', 'إصدار', 'نسخة', 'update', 'github', 'v2.0.0', 'version', 'check update'],
-    titleAr: 'فحص التحديثات والإصدار',
-    titleEn: 'Check for Updates & Release',
-    answerAr: 'البرنامج يعمل بالإصدار الثاني (v2.0.0). يمكنك فحص توفر إصدارات جديدة مع دعم التثبيت المباشر على ويندوز وأندرويد وإمكانية تخطي أي إصدار.',
-    answerEn: 'Running Version 2 (v2.0.0). Check for newer GitHub releases with direct downloads for Windows and Android, and the ability to skip versions.',
+    titleAr: 'التحقق من التحديثات',
+    titleEn: 'Updates & Release Info',
+    answerArVariants: [
+      `أنت على الإصدار v${'2.0.0'} حالياً. نافذة التحديث بتعرض الحجم الفعلي للملف على منصتك وتاريخ النشر من GitHub بدقة مع خيار التخطي.`,
+      'تقدر تفحص التحديثات الجديدة من الشريط العلوي وتشوف رقم الإصدار والحجم الفعلي وتاريخ الإصدار الرسمي.',
+    ],
+    answerEnVariants: [
+      'Open the Updates modal to verify the latest GitHub release version, exact platform package size, and release date.',
+      'You can check for new Windows/Android/Web updates with full size and date details without infinite loops.',
+    ],
     actionKey: 'check_updates',
     actionTitleAr: 'فحص التحديثات',
-    actionTitleEn: 'Check for Updates',
+    actionTitleEn: 'Check Updates',
+    doItLabelAr: 'افحص التحديثات الآن',
+    doItLabelEn: 'Check now',
+    showMeLabelAr: 'ورّيني زر التحديث',
+    showMeLabelEn: 'Show button',
     targetSelector: '[data-action="update-modal"]',
-    targetNameAr: 'زر فحص التحديثات في القائمة العلوية',
-    targetNameEn: 'Check Updates Button in Top Bar',
-    promptAr: 'تحب **أعملهالك الآن** وأفتح لك نافذة فحص التحديثات، ولا **أوريها لك فين** على الشاشة والزرار بتاعها؟',
-    promptEn: 'Would you like me to **do it now** and check for updates, or **show you where it is** on the screen?',
-    chipsAr: ['أعملهالك الآن', 'أوريها لك فين', 'كيف أتخطي إصداراً؟'],
-    chipsEn: ['Do it for me now', 'Show me where it is', 'How to skip a version?'],
+    targetNameAr: 'زر تحديثات التطبيق',
+    targetNameEn: 'App Updates Button',
+    promptArVariants: [
+      'تحب أفتح لك نافذة التحديث تشوف التفاصيل أو أنورلك زرها؟',
+      'أقدر أشيك لك على الإصدار الجديد دلوقتي.',
+    ],
+    promptEnVariants: [
+      'Should I open the update checker or highlight it in the top bar?',
+      'Let me know if you want to check for a new version right now.',
+    ],
+    chipsAr: ['طريقة عمل النظام', 'الملف الشخصي'],
+    chipsEn: ['System Workflow', 'Profile & Restore'],
+  },
+  {
+    keywords: ['الملف الشخصي', 'بروفايل', 'صورتي', 'النبذة', 'استرجاع', 'استعادة', 'بياناتي', 'profile', 'bio', 'avatar', 'restore'],
+    titleAr: 'الملف الشخصي واسترجاع البيانات',
+    titleEn: 'Profile & Identity Restore',
+    answerArVariants: [
+      'في تبويب الملف الشخصي تقدر ترفع صورتك (وتنضغط تلقائياً) وتكتب نبذة عنك، وكمان تقدر تسترجع سجلاتك من الداش بورد باستخدام اسمك ورقم تليفونك المسجل.',
+      'لو فتحت من جهاز جديد، استخدم زر استرجاع البيانات داخل الملف الشخصي — بيطابق الاسم ورقم التليفون بدقة عشان يرجع شغلك بأمان.',
+    ],
+    answerEnVariants: [
+      'In Profile you can set a compressed photo and bio, and securely restore your synced records on any device by verifying your name and phone number.',
+      'Profile also houses identity-verified Dashboard Restore so your data follows you safely.',
+    ],
+    actionKey: 'open_profile',
+    actionTitleAr: 'الانتقال للملف الشخصي',
+    actionTitleEn: 'Open Profile Tab',
+    doItLabelAr: 'افتح الملف الشخصي',
+    doItLabelEn: 'Open Profile',
+    showMeLabelAr: 'ورّيني التبويب فين',
+    showMeLabelEn: 'Highlight tab',
+    targetSelector: '[data-action="tab-profile"]',
+    targetNameAr: 'تبويب الملف الشخصي',
+    targetNameEn: 'Profile Tab',
+    promptArVariants: [
+      'تحب نروح لصفحة الملف الشخصي دلوقتي، ولا أشاورلك على التبويب بتاعها؟',
+      'أقدر أنقلك لصفحة البروفايل والاسترجاع فوراً.',
+    ],
+    promptEnVariants: [
+      'Want to switch to your Profile page now or highlight the tab?',
+      'I can take you straight to Profile & Restore.',
+    ],
+    chipsAr: ['البوستات', 'المحادثات', 'طريقة عمل النظام'],
+    chipsEn: ['Posts Feed', 'Messages', 'System Workflow'],
+  },
+  {
+    keywords: ['البوستات', 'منشور', 'بوست', 'تحديثات الفريق', 'posts', 'feed', 'post'],
+    titleAr: 'صفحة البوستات',
+    titleEn: 'Team Posts Feed',
+    answerArVariants: [
+      'في صفحة البوستات تقدر تنشر تحديثات يومية أو صور ميدانية للفريق، وكل واحد يقدر يعدل أو يحذف بوستاته فقط.',
+      'البوستات مساحة مشتركة لأخبار العمل الميداني بالصور والنصوص، ومنفصلة تماماً عن قوالب النظام.',
+    ],
+    answerEnVariants: [
+      'Share updates and field photos in the Posts Feed—complete with compressed image uploads and strict author edit/delete permissions.',
+      'Team updates live cleanly in Posts Feed without mixing with shared templates.',
+    ],
+    actionKey: 'open_posts',
+    actionTitleAr: 'فتح صفحة البوستات',
+    actionTitleEn: 'Open Posts Feed',
+    doItLabelAr: 'افتح البوستات الآن',
+    doItLabelEn: 'Open Posts Feed',
+    showMeLabelAr: 'ورّيني تبويب البوستات',
+    showMeLabelEn: 'Highlight tab',
+    targetSelector: '[data-action="tab-posts"]',
+    targetNameAr: 'تبويب البوستات',
+    targetNameEn: 'Posts Feed Tab',
+    promptArVariants: [
+      'تحب أفتح لك البوستات حالاً ولا أنورلك تبويبها؟',
+      'نقدر نشوف آخر التحديثات في البوستات الآن.',
+    ],
+    promptEnVariants: [
+      'Shall I jump to Posts Feed or highlight its navigation tab?',
+      'Open Posts Feed anytime to share updates with your team.',
+    ],
+    chipsAr: ['المحادثات', 'الملف الشخصي'],
+    chipsEn: ['Messages', 'Profile'],
+  },
+  {
+    keywords: ['المحادثات', 'محادثة', 'شات', 'رسائل', 'دردشة', 'chat', 'messages', 'inbox'],
+    titleAr: 'المحادثات الداخلية',
+    titleEn: 'Private Internal Chat',
+    answerArVariants: [
+      'من تبويب المحادثات تقدر تراسل أي زميل بشكل خاص ومعزول تماماً بينكما، ولو الإنترنت فصل بتتحفظ الرسالة مؤقتاً وتتبعت تلقائياً لما يرجع.',
+      'الشات الداخلي مصمم بخصوصية عالية: رسائلك بينك وبين الطرف الآخر فقط مع عداد للرسائل غير المقروءة.',
+    ],
+    answerEnVariants: [
+      'Exchange private 1-to-1 messages with colleagues in Messages. Unsent messages queue offline and sync automatically when reconnected.',
+      'Your conversations stay strictly isolated between the two participants.',
+    ],
+    actionKey: 'open_chat',
+    actionTitleAr: 'فتح المحادثات',
+    actionTitleEn: 'Open Messages',
+    doItLabelAr: 'افتح المحادثات الآن',
+    doItLabelEn: 'Open Messages',
+    showMeLabelAr: 'ورّيني تبويب المحادثات',
+    showMeLabelEn: 'Highlight tab',
+    targetSelector: '[data-action="tab-chat"]',
+    targetNameAr: 'تبويب المحادثات',
+    targetNameEn: 'Messages Tab',
+    promptArVariants: [
+      'حابب تفتح المحادثات دلوقتي ولا أشاورلك على مكانها في القائمة؟',
+      'أقدر أفتح لك صندوق المحادثات في ثانية.',
+    ],
+    promptEnVariants: [
+      'Want me to switch to Messages or highlight its tab?',
+      'Jump right into your conversations whenever ready.',
+    ],
+    chipsAr: ['البوستات', 'الملف الشخصي'],
+    chipsEn: ['Posts Feed', 'Profile'],
+  },
+  {
+    keywords: ['التحليلات', 'إحصائيات', 'رسوم', 'شارت', 'تقرير شامل', 'analytics', 'charts', 'statistics'],
+    titleAr: 'التحليلات الشاملة وتخصيصها',
+    titleEn: 'Comprehensive Analytics & Layout',
+    answerArVariants: [
+      'في تبويب التحليلات الشاملة بتلاقي أداء المقاولين وأنواع البلاغات وتطور التأخير، وتقدر دلوقتي ترتب الكروت أو تخفي وتظهر اللي يهمك فقط.',
+      'تقدر تخصص شاشة التحليلات بالكامل (إظهار، إخفاء، أو تبديل ترتيب الكروت) ويحفظ النظام ذوقك تلقائياً.',
+    ],
+    answerEnVariants: [
+      'Comprehensive Analytics visualizes contractor SLAs, issue trends, and delay metrics—and now lets you hide, show, and reorder dashboard panels.',
+      'Customize which analytics cards matter most to your team and save your layout.',
+    ],
+    actionKey: 'view_analytics',
+    actionTitleAr: 'فتح التحليلات الشاملة',
+    actionTitleEn: 'Open Analytics',
+    doItLabelAr: 'اعرض التحليلات الآن',
+    doItLabelEn: 'View Analytics',
+    showMeLabelAr: 'شاورلي على تبويب التحليلات',
+    showMeLabelEn: 'Highlight tab',
+    targetSelector: '[data-action="tab-analytics"]',
+    targetNameAr: 'تبويب التحليلات الشاملة',
+    targetNameEn: 'Comprehensive Analytics Tab',
+    promptArVariants: [
+      'تحب أعرض لك صفحة التحليلات الآن، ولا أشاورلك على تبويبها؟',
+      'خلينا نشوف الأرقام والمؤشرات مباشرة أو نحدد مكانها.',
+    ],
+    promptEnVariants: [
+      'Switch to Analytics right away or highlight the tab?',
+      'Let me open Analytics or show you its tab.',
+    ],
+    chipsAr: ['تنسيق الإكسيل', 'تصدير Excel'],
+    chipsEn: ['Customize Excel Style', 'Export Excel'],
   },
   {
     keywords: ['بحث في الجدول', 'فلتر', 'تصفية', 'ابحث', 'بحث السجل', 'search', 'filter', 'query'],
     titleAr: 'البحث وتصفية السجل',
     titleEn: 'Search & Table Filtering',
-    answerAr: 'يمكنك كتابة رقم البلاغ أو اسم المقاول أو أمر العمل للبحث الفوري، أو تصفية الحالات (متأخر/في الوقت) وتحديد نطاق التاريخ.',
-    answerEn: 'Search instantly by work order, contractor name, or location, with quick filters for delayed reports and date ranges.',
+    answerArVariants: [
+      'اكتب أي كلمة أو رقم أمر عمل أو اسم مقاول في خانة البحث أو استخدم أزرار التصفية (الكل / اليوم / المتأخرة).',
+      'البحث الفوري بيجيب لك البلاغات حسب المقاول أو الموقع أو رقم أمر العمل في نفس اللحظة.',
+    ],
+    answerEnVariants: [
+      'Type any work order #, contractor, or site in the quick search box, or toggle Delayed / Today chips.',
+      'Instant filtering updates both your preview table and exports.',
+    ],
     actionKey: 'search_table',
-    actionTitleAr: 'البحث في السجل',
-    actionTitleEn: 'Search Reports Table',
+    actionTitleAr: 'التركيز على البحث',
+    actionTitleEn: 'Focus Quick Search',
+    doItLabelAr: 'وجّهني للبحث الآن',
+    doItLabelEn: 'Focus search box',
+    showMeLabelAr: 'شاورلي على خانة البحث',
+    showMeLabelEn: 'Point to search',
     targetSelector: '[data-action="search-input"]',
-    targetNameAr: 'حقل البحث السريع في جدول السجل',
-    targetNameEn: 'Quick Search Input in Reports Table',
-    promptAr: 'تحب **أعملهالك الآن** وأركز لك المؤشر داخل حقل البحث، ولا **أوريها لك فين** على الشاشة؟',
-    promptEn: 'Would you like me to **do it now** and focus the search input, or **show you where it is** on the screen?',
-    chipsAr: ['أعملهالك الآن', 'أوريها لك فين', 'عرض البلاغات المتأخرة'],
-    chipsEn: ['Do it for me now', 'Show me where it is', 'Show delayed reports'],
+    targetNameAr: 'مربع البحث السريع في الجدول',
+    targetNameEn: 'Quick Search Box',
+    promptArVariants: [
+      'تحب أضع المؤشر في البحث حالاً ولا أنورلك مكانه؟',
+      'تقدر كمان تكتب لي رقم البلاغ أو اسم المقاول هنا وأنا أدورلك عليه فوراً!',
+    ],
+    promptEnVariants: [
+      'Focus the search field directly, or just type your query to me here!',
+      'I can focus the filter bar or look it up for you myself.',
+    ],
+    chipsAr: ['عرض البلاغات المتأخرة', 'تصدير Excel'],
+    chipsEn: ['Show delayed reports', 'Export Excel'],
+  },
+  // Owner Dashboard ONLY items
+  {
+    keywords: ['القوالب', 'إدارة القوالب', 'قوالب الداش بورد', 'قسم القوالب', 'templates', 'manage templates'],
+    titleAr: 'إدارة القوالب في الداش بورد',
+    titleEn: 'Dashboard Templates Management',
+    answerArVariants: [
+      'من تبويب «القوالب» في الداش بورد تقدر تراجع القوالب المشتركة، تعدّل اسمها أو وصفها، تعطلها أو تفعلها، وتشوف عدد التجارب ومين جرب كل قالب بدون أي سجلات أو بيانات شخصية.',
+    ],
+    answerEnVariants: [
+      'In the Owner Dashboard Templates tab, inspect shared templates, see trial counts and who tried them, edit names, toggle active visibility, or delete them.',
+    ],
+    isOwnerOnly: true,
+    chipsAr: ['حظر مستخدم', 'طريقتا الحذف'],
+    chipsEn: ['Ban user', 'Deletion modes'],
   },
   {
-    keywords: ['تحديد متعدد', 'تحديد', 'bulk', 'multi-select', 'select all', 'multiple'],
-    titleAr: 'التحديد المتعدد والعمليات الجماعية',
-    titleEn: 'Multi-Select & Bulk Actions',
-    answerAr: 'يتيح لك التحديد المتعدد عبر مربعات الاختيار في الجدول تحديد مجموعة بلاغات دفعة واحدة لتصديرها أو حذفها بنقرة واحدة.',
-    answerEn: 'Multi-select checkboxes allow you to batch-select multiple reports to export or delete them together in one click.',
-    actionKey: 'history_table',
-    actionTitleAr: 'الانتقال لجدول البلاغات',
-    actionTitleEn: 'Go to Reports Table',
-    targetSelector: '[data-action="reports-table"]',
-    targetNameAr: 'مربعات الاختيار وجدول السجل',
-    targetNameEn: 'Checkboxes & Reports Table',
-    promptAr: 'تحب **أعملهالك الآن** وأنقلك لجدول البلاغات، ولا **أوريها لك فين** على الشاشة؟',
-    promptEn: 'Would you like me to **do it now** and scroll to the reports table, or **show you where it is** on the screen?',
-    chipsAr: ['أعملهالك الآن', 'أوريها لك فين', 'كيف أحذف عدة بلاغات؟'],
-    chipsEn: ['Do it for me now', 'Show me where it is', 'Bulk delete reports'],
-  },
-  // Owner Dashboard specific items
-  {
-    keywords: ['حظر', 'فك حظر', 'مستخدم محظور', 'ban', 'block', 'unban', 'المستخدمين', 'operators', 'users'],
+    keywords: ['حظر', 'فك حظر', 'مستخدم محظور', 'ban', 'block', 'unban', 'operators', 'users'],
     titleAr: 'حظر وفك حظر المستخدمين',
     titleEn: 'Ban & Unban Operators',
-    answerAr: 'من لوحة تحكم المالك، يمكنك حظر أي مشغل ميداني بنقرة واحدة لمنعه فوراً من تسجيل الدخول أو إرسال المزامنة، وتظهر له شاشة قفل الحظر حتى فك الحظر.',
-    answerEn: 'From the Owner Dashboard, you can ban any field operator in one click to revoke login and sync access, displaying a locked screen until unbanned.',
+    answerArVariants: [
+      'من تبويب المستخدمين في الداش بورد، تقدر تحظر أي مشغل ميداني أو تفك الحظر عنه مع ظهور شاشة قفل فورية لدى المحظور.',
+    ],
+    answerEnVariants: [
+      'From the Owner Dashboard Users tab, ban or unban any field operator in one click with immediate access lockout.',
+    ],
     isOwnerOnly: true,
     actionKey: 'manage_users',
-    actionTitleAr: 'إدارة المستخدمين والحظر',
-    actionTitleEn: 'Manage Users & Banning',
+    actionTitleAr: 'إدارة المستخدمين',
+    actionTitleEn: 'Manage Users',
+    doItLabelAr: 'افتح إدارة المستخدمين',
+    doItLabelEn: 'Open Users tab',
+    showMeLabelAr: 'شاورلي على مكانها',
+    showMeLabelEn: 'Highlight tab',
     targetSelector: '[data-action="users-management"]',
-    targetNameAr: 'تبويب المستخدمين في لوحة تحكم المالك',
-    targetNameEn: 'Users Tab in Owner Dashboard',
-    promptAr: 'تحب **أعملهالك الآن** وأفتح لك تبويب إدارة المستخدمين والحظر، ولا **أوريها لك فين** في اللوحة؟',
-    promptEn: 'Would you like me to **do it now** and open the user management tab, or **show you where it is** in the dashboard?',
-    chipsAr: ['أعملهالك الآن', 'أوريها لك فين', 'طريقتا الحذف'],
-    chipsEn: ['Do it for me now', 'Show me where it is', 'Deletion modes'],
+    targetNameAr: 'تبويب المستخدمين في الداش بورد',
+    targetNameEn: 'Users Tab in Dashboard',
+    promptArVariants: ['تحب أفتح لك تبويب المستخدمين الآن ولا أشاورلك على مكانه؟'],
+    promptEnVariants: ['Want me to jump to Users management or point to it?'],
+    chipsAr: ['القوالب في الداش بورد', 'طريقتا الحذف'],
+    chipsEn: ['Dashboard Templates', 'Deletion modes'],
   },
   {
     keywords: ['حذف', 'مسح', 'delete', 'dashboard_only', 'dashboard_and_user', 'من عندي فقط', 'من عندي ومن عند المستخدم'],
-    titleAr: 'طريقتان للحذف في لوحة التحكم',
-    titleEn: 'Two Deletion Modes in Dashboard',
-    answerAr: 'يوفر النظام طريقتين للحذف في لوحة المالك:\n1. من عندي فقط (dashboard_only): يحذف البلاغ من اللوحة المركزية فقط دون المساس بجهاز المستخدم.\n2. من عندي ومن عند المستخدم (dashboard_and_user): يحذف البلاغ من اللوحة المركزية مع إرسال أمر فوري لحذفه نهائياً من جهاز المستخدم.',
-    answerEn: 'The Owner Dashboard offers two deletion modes:\n1. Dashboard Only (dashboard_only): Removes report from central dashboard only.\n2. Dashboard & User (dashboard_and_user): Removes report from dashboard and pushes an immediate command to delete it permanently from the user device.',
+    titleAr: 'طريقتا الحذف وعزل بيانات المستخدم',
+    titleEn: 'Owner Deletion Modes & Isolation',
+    answerArVariants: [
+      'حذف المستخدم العادي يظل محلياً عنده فقط ولا يمس الداش بورد أبداً. أما من الداش بورد فلديك خياران:\n1. من الداش بورد فقط (dashboard_only): يختفي من الداش بورد ولا يُمس عند المستخدم.\n2. من الداش بورد وجهاز المستخدم (dashboard_and_user): يزيله من الجهتين فوراً.',
+    ],
+    answerEnVariants: [
+      'User deletions never remove records from Dashboard. In Dashboard you control both modes:\n1. Dashboard Only: Removes only from Dashboard.\n2. Dashboard & User: Deletes from Dashboard and queues remote removal on the operator device.',
+    ],
     isOwnerOnly: true,
-    chipsAr: ['كيف أحذف بلاغاً من جهاز المستخدم؟', 'حظر مستخدم'],
-    chipsEn: ['Delete from user device', 'Ban user'],
+    chipsAr: ['حظر مستخدم', 'إدارة القوالب'],
+    chipsEn: ['Ban user', 'Manage Templates'],
   },
 ];
 
@@ -315,27 +992,38 @@ export function processAssistantQuery(
 ): AssistantIntentResult {
   const query = queryRaw.trim().toLowerCase();
   const lang: SupportedLanguage = context.language || 'ar';
-  const aName = context.assistantName || (lang === 'en' ? 'Smart Reports Assistant' : 'المساعد الذكي');
+  const aName = context.assistantName || (lang === 'en' ? 'Wameed' : 'وميض');
+  const activeProgram =
+    context.programName || (lang === 'en' ? 'Work Order Reports System' : 'نظام متابعة البلاغات');
+  const turn = context.turnCount || 0;
+  const way: InteractionWay = context.interactionWay || 'friendly_fun';
+  const greeting = formatGreetingWithNickname(context.userNickname, lang);
 
-  // Empty query -> Welcome
   if (!query) {
     if (lang === 'en') {
       const welcomeChips = context.isOwner
         ? [
             'System Workflow Diagram',
-            'Two deletion modes',
-            'How to ban a user?',
-            'Export Excel report',
+            'Dashboard Templates',
+            'Deletion isolation rules',
+            'Customize Excel Table',
           ]
         : [
             'System Workflow Diagram',
-            'How to add a new report?',
-            'Export Excel report',
-            'Change theme & appearance',
+            'Customize Excel Table',
+            'Program Name & Presets',
+            'Profile & Restore',
           ];
 
+      const welcomeText =
+        way === 'practical_ops'
+          ? `${greeting} I'm ${aName} (${activeProgram}). Ask for a report ID, delay check, or jump directly to any module below.`
+          : way === 'quiet_edge'
+          ? `${greeting} ${aName} is quietly available whenever you need a quick answer.`
+          : `${greeting} I'm ${aName} inside "${activeProgram}". Drag me freely, chat with me, customize my look, or jump into a quick mini-game anytime!`;
+
       return {
-        text: `Welcome! I am ${aName}, your integrated companion in the Work Order Reports System. How can I help you today? You can query a report, ask about any feature, or view the system workflow.`,
+        text: welcomeText,
         suggestionChips: welcomeChips,
       };
     }
@@ -343,24 +1031,31 @@ export function processAssistantQuery(
     const welcomeChips = context.isOwner
       ? [
           'طريقة عمل النظام',
-          'ما هي طريقتا الحذف؟',
-          'كيف أحظر مستخدماً؟',
-          'كيف أصدّر ملف Excel؟',
+          'إدارة القوالب في الداش بورد',
+          'طريقتا الحذف وعزل البيانات',
+          'تخصيص شكل جدول الإكسيل',
         ]
       : [
           'طريقة عمل النظام',
-          'كيف أضيف بلاغاً جديداً؟',
-          'كيف أصدّر ملف Excel؟',
-          'كيف أغير مظهر التطبيق؟',
+          'تخصيص شكل جدول الإكسيل',
+          'تخصيص اسم البرنامج والحقول',
+          'الملف الشخصي والاسترجاع',
         ];
 
+    const welcomeTextAr =
+      way === 'practical_ops'
+        ? `${greeting} معك ${aName} في "${activeProgram}". اكتب رقم بلاغ أو اسم أداة للتنفيذ السريع مباشرة.`
+        : way === 'quiet_edge'
+        ? `${greeting} ${aName} معك بهدوء على الطرف وقتما احتجت أي معلومة.`
+        : `${greeting} أنا ${aName} داخل "${activeProgram}". تقدر تسحبني بحرية، نسولف معاً، تغير شخصيتي وألواني، أو نلعب جولة سريعة في أي وقت!`;
+
     return {
-      text: `أهلاً بك! أنا ${aName} المدمج في نظام متابعة البلاغات. كيف يمكنني خدمتك اليوم؟ يمكنك سؤالي عن أماكن ومميزات النظام، أو البحث عن بلاغ برقم أو مقاول.`,
+      text: welcomeTextAr,
       suggestionChips: welcomeChips,
     };
   }
 
-  // Check System Architecture / Workflow Diagram request
+  // System workflow diagram check
   if (
     query.includes('طريقة عمل النظام') ||
     query.includes('مخطط النظام') ||
@@ -373,53 +1068,62 @@ export function processAssistantQuery(
   ) {
     if (lang === 'en') {
       return {
-        text: `**System Architecture & Workflow Diagram (v2.0.0):**\nHere are the 4 integrated stages ensuring velocity, accuracy, and compliance:`,
+        text: `Here is how **${activeProgram}** (v${context.currentVersion}) flows end-to-end:`,
         workflowDiagram: SYSTEM_WORKFLOW_STEPS_EN,
-        suggestionChips: ['How is delay calculated?', 'Register new report', 'Export Excel report'],
+        suggestionChips: ['Customize Excel Table', 'Program Name & Presets', 'Profile & Restore'],
       };
     }
 
     return {
-      text: `**مخطط وسير عمل نظام متابعة البلاغات v2:**\nإليك المراحل الأربع المتكاملة التي يعمل بها النظام لضمان دقة وسرعة إدارة البلاغات الميدانية:`,
+      text: `إليك دورة العمل المتكاملة داخل **${activeProgram}** (v${context.currentVersion}):`,
       workflowDiagram: SYSTEM_WORKFLOW_STEPS_AR,
-      suggestionChips: ['كيف يحسب وقت التأخير؟', 'كيف أضيف بلاغاً جديداً؟', 'تصدير تقرير Excel'],
+      suggestionChips: ['تخصيص شكل جدول الإكسيل', 'تخصيص اسم البرنامج والحقول', 'الملف الشخصي والاسترجاع'],
     };
   }
 
-  // Handle Owner-Only features requested from non-owner workstation
+  // Owner-only Firewall (bans, dual deletion, Dashboard Templates tab)
+  const asksAboutDashboardTemplates =
+    query.includes('القوالب') ||
+    query.includes('قسم القوالب') ||
+    query.includes('إدارة القوالب') ||
+    query.includes('templates') ||
+    query.includes('template manager');
+
   const isAskingAboutOwnerFeatures =
     query.includes('حظر') ||
     query.includes('ban') ||
-    query.includes('block') ||
+    query.includes('block user') ||
+    query.includes('طريقتا الحذف') ||
     query.includes('من عندي ومن عند المستخدم') ||
     query.includes('dashboard_only') ||
-    query.includes('dashboard_and_user');
+    query.includes('dashboard_and_user') ||
+    (asksAboutDashboardTemplates && !query.includes('اسم البرنامج'));
 
   if (isAskingAboutOwnerFeatures && !context.isOwner) {
     if (lang === 'en') {
       return {
-        text: `⚠️ This capability is reserved exclusively for the **Owner Dashboard** and is not available in the field operator workstation.\n\nIn your current interface, you can register reports, search records, and export reports.`,
+        text: `This governance control (operator bans, Dashboard-side deletions, and Dashboard Templates management) stays exclusive to the **Owner Dashboard**.\n\nIn your workspace you can freely add records, style Excel exports, customize your own program labels, message teammates, or restore your backup.`,
         suggestionChips: [
+          'Customize Excel Table',
+          'Program Name & Presets',
+          'Profile & Restore',
           'System Workflow Diagram',
-          'Register new report',
-          'Export Excel file',
-          'Search reports',
         ],
       };
     }
 
     return {
-      text: `⚠️ هذه الميزة مخصصة حصرياً لـ **لوحة تحكم المالك المركزية (Dashboard)** وليست متوفرة داخل واجهة المشغل الميداني.\n\nداخل واجهتك الحالية، يمكنك تسجيل البلاغات، البحث في السجل، ومتابعة حالات التأخير وتصدير التقارير.`,
+      text: `هذا الجزء (الحظر، خيارات الحذف من اللوحة، وإدارة القوالب في الداش بورد) مخصص حصرياً لصلاحيات الداش بورد.\n\nفي واجهتك الحالية يمكنك تسجيل السجلات وتصدير الإكسيل بتنسيقك الخاص وتخصيص اسم برنامجك وحقوله، والتواصل في البوستات والمحادثات.`,
       suggestionChips: [
+        'تخصيص شكل جدول الإكسيل',
+        'تخصيص اسم البرنامج والحقول',
+        'الملف الشخصي والاسترجاع',
         'طريقة عمل النظام',
-        'كيف أضيف بلاغاً جديداً؟',
-        'تصدير تقارير Excel',
-        'البحث عن بلاغ',
       ],
     };
   }
 
-  // Check Knowledge Base
+  // Search Knowledge Base
   for (const kb of FEATURE_KNOWLEDGE_BASE) {
     if (kb.isOwnerOnly && !context.isOwner) {
       continue;
@@ -427,21 +1131,30 @@ export function processAssistantQuery(
 
     if (kb.keywords.some((kw) => query.includes(kw))) {
       const title = lang === 'en' ? kb.titleEn : kb.titleAr;
-      const answer = lang === 'en' ? kb.answerEn : kb.answerAr;
+      const answer = pickNaturalPhrase(
+        query,
+        lang === 'en' ? kb.answerEnVariants : kb.answerArVariants,
+        turn
+      );
       let promptText = `**${title}**\n\n${answer}`;
 
       let serviceAction: AssistantServiceAction | undefined;
       if (kb.actionKey) {
+        const actionPrompt = pickNaturalPhrase(
+          query + '_prompt',
+          lang === 'en' ? kb.promptEnVariants || ['How should we proceed?'] : kb.promptArVariants || ['تحب نبدأ دلوقتي؟'],
+          turn
+        );
         serviceAction = {
           actionKey: kb.actionKey,
           actionTitle: lang === 'en' ? kb.actionTitleEn! : kb.actionTitleAr!,
-          doItLabel: lang === 'en' ? 'Do it for me now' : 'أعملهالك الآن',
-          showMeLabel: lang === 'en' ? 'Show me where it is' : 'أوريها لك فين',
+          doItLabel: lang === 'en' ? kb.doItLabelEn || 'Open now' : kb.doItLabelAr || 'افتحها الآن',
+          showMeLabel: lang === 'en' ? kb.showMeLabelEn || 'Point to it' : kb.showMeLabelAr || 'شاورلي فين',
           targetSelector: kb.targetSelector || '',
           targetName: lang === 'en' ? kb.targetNameEn! : kb.targetNameAr!,
-          actionPrompt: lang === 'en' ? kb.promptEn! : kb.promptAr!,
+          actionPrompt,
         };
-        promptText += `\n\n${serviceAction.actionPrompt}`;
+        promptText += `\n\n${actionPrompt}`;
       }
 
       return {
@@ -452,11 +1165,10 @@ export function processAssistantQuery(
     }
   }
 
-  // Check Report Search (by ID, work order, contractor, location, issues)
+  // Search Reports
   const cleanTerm = query
     .replace(/بحث عن بلاغ|بلاغ رقم|رقم البلاغ|بلاغ|أمر عمل|المقاول|تقرير رقم|search report|report #|report id|wo #/gi, '')
     .trim();
-
   const searchKeyword = cleanTerm.length >= 2 ? cleanTerm : query;
 
   const matchedReports = context.reports.filter((r) => {
@@ -475,52 +1187,70 @@ export function processAssistantQuery(
     const rep = matchedReports[0];
     if (lang === 'en') {
       return {
-        text: `Found matching report for "${queryRaw}":\n${formatReportSummary(rep, 'en')}`,
+        text: `Found a match for "${queryRaw}":\n${formatReportSummary(rep, 'en')}`,
         reportCards: [rep],
-        suggestionChips: ['Open Report Details', 'Search another report', 'Export this report'],
+        suggestionChips: ['Open Report Details', 'Search another record', 'Customize Excel Table'],
       };
     }
 
     return {
-      text: `وجدت بلاغاً مطابقاً لـ "${queryRaw}":\n${formatReportSummary(rep, 'ar')}`,
+      text: `لقيت سجل مطابق لـ "${queryRaw}":\n${formatReportSummary(rep, 'ar')}`,
       reportCards: [rep],
-      suggestionChips: ['فتح تفاصيل البلاغ', 'بحث عن بلاغ آخر', 'تصدير هذا البلاغ'],
+      suggestionChips: ['فتح تفاصيل البلاغ', 'بحث عن سجل آخر', 'تخصيص شكل جدول الإكسيل'],
     };
   } else if (matchedReports.length > 1) {
     const topMatches = matchedReports.slice(0, 5);
     if (lang === 'en') {
       return {
-        text: `Found ${matchedReports.length} reports matching "${queryRaw}". Showing top ${topMatches.length} results:`,
+        text: `Found ${matchedReports.length} records matching "${queryRaw}". Here are the first ${topMatches.length}:`,
         reportCards: topMatches,
-        suggestionChips: ['Filter results', 'Search by Work Order #'],
+        suggestionChips: ['Focus quick search', 'Export Excel'],
       };
     }
 
     return {
-      text: `وجدت ${matchedReports.length} بلاغات مطابقة لـ "${queryRaw}". إليك النتائج (أعرض أول ${topMatches.length}):`,
+      text: `فيه ${matchedReports.length} سجلات تطابق "${queryRaw}" — أعرض لك أول ${topMatches.length}:`,
       reportCards: topMatches,
-      suggestionChips: ['تصفية النتائج', 'البحث برقم أمر العمل'],
+      suggestionChips: ['التركيز على البحث', 'تصدير Excel'],
     };
   }
 
-  // Ambiguous / Not found fallback with smart clarification
+  // Fallback
   if (lang === 'en') {
     const fallbackChips = context.isOwner
-      ? ['System Workflow Diagram', 'Two deletion modes', 'How to ban a user?', 'Export Excel report']
-      : ['System Workflow Diagram', 'How to add a new report?', 'Export Excel file', 'Change appearance & theme'];
+      ? ['System Workflow Diagram', 'Dashboard Templates', 'Deletion isolation rules', 'Customize Excel Table']
+      : ['System Workflow Diagram', 'Customize Excel Table', 'Program Name & Presets', 'Profile & Restore'];
+
+    const opener = pickNaturalPhrase(
+      query,
+      [
+        `Hmm, I couldn't spot a record or tool matching "${queryRaw}".`,
+        `Nothing popped up for "${queryRaw}" just yet.`,
+      ],
+      turn
+    );
 
     return {
-      text: `Could not find any report or feature matching "${queryRaw}".\nDid you mean to search by another report ID, or learn about tools like report registration, Excel exports, or system workflow?`,
+      text: `${opener}\nTry typing a work order number, contractor name, or pick one of these shortcuts:`,
       suggestionChips: fallbackChips,
     };
   }
 
   const fallbackChips = context.isOwner
-    ? ['طريقة عمل النظام', 'طريقتا الحذف', 'كيف أحظر مستخدماً؟', 'تصدير تقرير Excel']
-    : ['طريقة عمل النظام', 'كيف أضيف بلاغاً جديداً؟', 'تصدير ملف Excel', 'تغيير المظهر والثيم'];
+    ? ['طريقة عمل النظام', 'إدارة القوالب في الداش بورد', 'طريقتا الحذف وعزل البيانات', 'تخصيص شكل جدول الإكسيل']
+    : ['طريقة عمل النظام', 'تخصيص شكل جدول الإكسيل', 'تخصيص اسم البرنامج والحقول', 'الملف الشخصي والاسترجاع'];
+
+  const openerAr = pickNaturalPhrase(
+    query,
+    [
+      `ما وصلت لشيء يطابق "${queryRaw}" بالضبط.`,
+      `لم أجد بلاغاً أو أداة بهذا الاسم "${queryRaw}".`,
+    ],
+    turn
+  );
 
   return {
-    text: `لم أجد أي بلاغ أو ميزة تطابق "${queryRaw}".\nهل تقصد الاستعلام عن بلاغ برقم آخر، أم شرح إحدى أدوات التطبيق مثل تسجيل البلاغات، التصدير، أو مخطط عمل النظام؟`,
+    text: `${openerAr}\nجرّب تكتب رقم أمر العمل أو اسم المقاول، أو اسألني عن أي ميزة من الاختصارات تحت:`,
     suggestionChips: fallbackChips,
   };
 }

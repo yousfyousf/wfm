@@ -1,0 +1,204 @@
+import {
+  deleteJsonFromBackendEndpoints,
+  getJsonFromBackendEndpoints,
+  getOrCreateDeviceId,
+  patchJsonToBackendEndpoints,
+  postJsonToBackendEndpoints,
+} from './telemetrySync';
+import { loadOperatorProfile } from './operatorProfile';
+import type { CustomColumn } from './reportLogic';
+import type { ExcelTableStyleConfig } from './excelStyleConfig';
+import type { AnalyticsPanelConfigItem } from './analyticsConfig';
+
+export type SharedTemplateCategory =
+  | 'complaints'
+  | 'pumping'
+  | 'levels'
+  | 'excel_style'
+  | 'custom';
+
+export interface PublicSharedTemplate {
+  id: string;
+  name: string;
+  description: string;
+  category: SharedTemplateCategory;
+  programName: string;
+  columnTitles: Record<string, string>;
+  customColumns: Array<{
+    id: string;
+    name: string;
+    type: 'text' | 'number' | 'date' | 'time' | 'image';
+  }>;
+  excelStyle?: Partial<ExcelTableStyleConfig>;
+  analyticsLayout?: {
+    panels?: AnalyticsPanelConfigItem[];
+  };
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+  isActive: boolean;
+  trialsCount: number;
+}
+
+export interface OwnerManagedTemplate extends PublicSharedTemplate {
+  createdByPhone: string;
+  createdByDeviceId: string;
+  triedBy: Array<{
+    deviceId: string;
+    operatorName: string;
+    operatorPhone: string;
+    triedAt: string;
+  }>;
+}
+
+function buildCallerHeaders(): Record<string, string> {
+  const profile = loadOperatorProfile();
+  const deviceId = getOrCreateDeviceId();
+  return {
+    'X-Device-Id': deviceId,
+    ...(profile.phone ? { 'X-Operator-Phone': profile.phone } : {}),
+  };
+}
+
+export async function fetchPublicTemplates(): Promise<{
+  ok: boolean;
+  templates: PublicSharedTemplate[];
+  error?: string;
+}> {
+  const outcome = await getJsonFromBackendEndpoints<{
+    ok: boolean;
+    templates?: PublicSharedTemplate[];
+  }>('/api/templates', { headers: buildCallerHeaders() });
+  return {
+    ok: outcome.ok,
+    templates: outcome.data?.templates || [],
+    error: outcome.error,
+  };
+}
+
+/**
+ * Publishes strictly UI/program/Excel/analytics schema as a shared system template.
+ * Never attaches operational reports, bios, avatars, posts, or chat messages.
+ */
+export async function publishUiTemplate(params: {
+  name: string;
+  description?: string;
+  category: SharedTemplateCategory;
+  programName: string;
+  columnTitles: Record<string, string>;
+  customColumns: CustomColumn[];
+  excelStyle?: ExcelTableStyleConfig;
+  analyticsLayout?: { panels: AnalyticsPanelConfigItem[] };
+}): Promise<{ ok: boolean; template?: PublicSharedTemplate; error?: string }> {
+  const profile = loadOperatorProfile();
+  const deviceId = getOrCreateDeviceId();
+
+  const cleanSchemaCols = (params.customColumns || []).map((c) => ({
+    id: c.id,
+    name: c.name,
+    type: c.type || 'text',
+  }));
+
+  const payload = {
+    name: params.name,
+    description: params.description || '',
+    category: params.category,
+    programName: params.programName,
+    columnTitles: { ...(params.columnTitles || {}) },
+    customColumns: cleanSchemaCols,
+    ...(params.excelStyle ? { excelStyle: { ...params.excelStyle } } : {}),
+    ...(params.analyticsLayout ? { analyticsLayout: params.analyticsLayout } : {}),
+    createdByName: profile.name || 'مستخدم_عام',
+    createdByPhone: profile.phone || '',
+    createdByDeviceId: deviceId,
+  };
+
+  const outcome = await postJsonToBackendEndpoints<{
+    ok: boolean;
+    template?: PublicSharedTemplate;
+  }>('/api/templates', payload, { headers: buildCallerHeaders() });
+
+  return {
+    ok: outcome.ok,
+    template: outcome.data?.template,
+    error: outcome.error,
+  };
+}
+
+export async function recordTemplateTrial(
+  templateId: string
+): Promise<{ ok: boolean; template?: PublicSharedTemplate; error?: string }> {
+  const profile = loadOperatorProfile();
+  const deviceId = getOrCreateDeviceId();
+  const outcome = await postJsonToBackendEndpoints<{
+    ok: boolean;
+    template?: PublicSharedTemplate;
+  }>(
+    `/api/templates/${encodeURIComponent(templateId)}/try`,
+    {
+      deviceId,
+      operatorName: profile.name || 'مستخدم_عام',
+      operatorPhone: profile.phone || '',
+    },
+    { headers: buildCallerHeaders() }
+  );
+  return {
+    ok: outcome.ok,
+    template: outcome.data?.template,
+    error: outcome.error,
+  };
+}
+
+export async function fetchOwnerDashboardTemplates(
+  ownerHeaders: Record<string, string>
+): Promise<{ ok: boolean; statusCode?: number; templates: OwnerManagedTemplate[]; error?: string }> {
+  const outcome = await getJsonFromBackendEndpoints<{
+    ok: boolean;
+    templates?: OwnerManagedTemplate[];
+  }>('/api/dashboard/templates', { headers: ownerHeaders });
+  return {
+    ok: outcome.ok,
+    statusCode: outcome.statusCode,
+    templates: outcome.data?.templates || [],
+    error: outcome.error,
+  };
+}
+
+export async function updateOwnerDashboardTemplate(
+  templateId: string,
+  patch: Partial<{
+    name: string;
+    description: string;
+    category: SharedTemplateCategory;
+    programName: string;
+    columnTitles: Record<string, string>;
+    isActive: boolean;
+  }>,
+  ownerHeaders: Record<string, string>
+): Promise<{ ok: boolean; template?: OwnerManagedTemplate; error?: string }> {
+  const outcome = await patchJsonToBackendEndpoints<{
+    ok: boolean;
+    template?: OwnerManagedTemplate;
+  }>(`/api/dashboard/templates/${encodeURIComponent(templateId)}`, patch, {
+    headers: ownerHeaders,
+  });
+  return {
+    ok: outcome.ok,
+    template: outcome.data?.template,
+    error: outcome.error,
+  };
+}
+
+export async function deleteOwnerDashboardTemplate(
+  templateId: string,
+  ownerHeaders: Record<string, string>
+): Promise<{ ok: boolean; error?: string }> {
+  const outcome = await deleteJsonFromBackendEndpoints(
+    `/api/dashboard/templates/${encodeURIComponent(templateId)}`,
+    { headers: ownerHeaders }
+  );
+  return {
+    ok: outcome.ok,
+    error: outcome.error,
+  };
+}

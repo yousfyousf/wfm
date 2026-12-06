@@ -4,7 +4,9 @@ import {
   CheckCircle2,
   Clock,
   Cloud,
+  CloudDownload,
   FileSpreadsheet,
+  Loader2,
   Phone,
   ShieldCheck,
   User,
@@ -16,12 +18,20 @@ import {
   validateOperatorProfile,
   type OperatorProfile,
 } from '../utils/operatorProfile';
+import {
+  ackPendingDualDeletes,
+  restoreUserWorkspaceFromDashboard,
+  WorkspaceRestoreResult,
+} from '../utils/telemetrySync';
 
 interface UserRegistrationModalProps {
   isOpen: boolean;
   profile: OperatorProfile;
   isFirstTime?: boolean;
   onSave: (nextProfile: OperatorProfile) => void;
+  onRestoreFromDashboard?: (
+    result: WorkspaceRestoreResult
+  ) => { addedCount: number; totalCount: number };
   onClose: () => void;
 }
 
@@ -30,6 +40,7 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
   profile,
   isFirstTime = false,
   onSave,
+  onRestoreFromDashboard,
   onClose,
 }) => {
   const [name, setName] = useState(profile.name || '');
@@ -38,6 +49,8 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
     profile.autoCheckUpdates ?? true
   );
   const [errorMessage, setErrorMessage] = useState('');
+  const [isRestoring, setIsRestoring] = useState(false);
+  const [restoreStatus, setRestoreStatus] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -45,6 +58,7 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
       setPhone(profile.phone || '');
       setAutoCheckUpdates(profile.autoCheckUpdates ?? true);
       setErrorMessage('');
+      setRestoreStatus(null);
     }
   }, [isOpen, profile]);
 
@@ -64,6 +78,53 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
       hideSplashOnStartup: profile.hideSplashOnStartup ?? false,
     });
     onClose();
+  };
+
+  const handleRestoreClick = async () => {
+    setErrorMessage('');
+    setRestoreStatus(null);
+    const validation = validateOperatorProfile({ name, phone });
+    if (!validation.isValid) {
+      setErrorMessage(validation.error || 'أدخل نفس الاسم ورقم الهاتف المسجلين لاسترجاع بياناتك.');
+      return;
+    }
+
+    setIsRestoring(true);
+    try {
+      const result = await restoreUserWorkspaceFromDashboard({
+        operatorName: name.trim(),
+        operatorPhone: phone.trim(),
+      });
+      if (!result.ok || !result.matched) {
+        setErrorMessage(
+          result.error || 'لم يتم العثور على بيانات مطابقة لهذا الاسم ورقم الهاتف في الداش بورد.'
+        );
+        return;
+      }
+
+      const mergeSummary = onRestoreFromDashboard
+        ? onRestoreFromDashboard(result)
+        : { addedCount: result.reports.length, totalCount: result.reports.length };
+
+      if (result.pendingDualDeleteIds.length > 0) {
+        void ackPendingDualDeletes(result.pendingDualDeleteIds);
+      }
+
+      onSave({
+        name: name.trim(),
+        phone: phone.trim(),
+        hasCompletedOnboarding: true,
+        autoCheckUpdates,
+        hideSplashOnStartup: profile.hideSplashOnStartup ?? false,
+      });
+
+      setRestoreStatus(`تم استرجاع ${mergeSummary.addedCount} سجل بنجاح!`);
+      setTimeout(() => {
+        onClose();
+      }, 900);
+    } finally {
+      setIsRestoring(false);
+    }
   };
 
   return (
@@ -137,8 +198,8 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                   </h3>
                 </div>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                  عند إضافة أي بلاغ جديد أو تعديل سجل قائم أو استيراد ملف، سيُسجَّل اسمك ورقم هاتفك تلقائياً
-                  داخل السجل وفي سجل النشاطات لضمان تتبع المسؤولية بدقة.
+                  عند إضافة أي بلاغ جديد أو تعديل سجل قائم، يُوثّق اسمك ورقم هاتفك تلقائياً وتُزامَن
+                  بياناتك بأمان بحيث يمكنك استرجاعها لاحقاً بنفس الاسم والرقم.
                 </p>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
@@ -203,6 +264,30 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                   >
                     {errorMessage}
                   </p>
+                )}
+
+                {restoreStatus && (
+                  <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 pt-1">
+                    {restoreStatus}
+                  </p>
+                )}
+
+                {onRestoreFromDashboard && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={handleRestoreClick}
+                      disabled={isRestoring}
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-700 dark:text-sky-300 hover:underline disabled:opacity-50"
+                    >
+                      {isRestoring ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CloudDownload className="w-3.5 h-3.5" />
+                      )}
+                      <span>سبق استخدام النظام؟ استرجاع بياناتي من الداش بورد</span>
+                    </button>
+                  </div>
                 )}
               </div>
 

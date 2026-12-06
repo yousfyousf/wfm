@@ -1,12 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { processAssistantQuery, AssistantContext } from './inAppAssistantLogic';
+import {
+  processAssistantQuery,
+  AssistantContext,
+  clampFlamePosition,
+  getDefaultFlamePosition,
+  computeAssistantPanelPosition,
+  computeGuideNearRectPosition,
+  computeSmartFlamePosition,
+  computeAutonomousWanderPosition,
+  getCompanionLivingBubble,
+  formatGreetingWithNickname,
+} from './inAppAssistantLogic';
 import { ReportRecord } from './reportLogic';
 import {
   getStoredAssistantName,
   setStoredAssistantName,
   DEFAULT_ASSISTANT_NAME_AR,
 } from '../components/InAppAssistant';
+import { resolveFlamePalette } from '../components/FlameCharacter';
 
 const mockReports: ReportRecord[] = [
   {
@@ -53,45 +65,114 @@ const mockReports: ReportRecord[] = [
   },
 ];
 
-const mockContext: AssistantContext = {
+const mockOwnerContext: AssistantContext = {
   reports: mockReports,
   isOwner: true,
   currentVersion: '2.0.0',
+  programName: 'نظام متابعة البلاغات',
 };
 
-test('processAssistantQuery handles empty query with helpful welcome and suggestions', () => {
-  const res = processAssistantQuery('', mockContext);
-  assert.ok(res.text.includes('المساعد الذكي'));
+const mockUserContext: AssistantContext = {
+  reports: mockReports,
+  isOwner: false,
+  currentVersion: '2.0.0',
+  programName: 'نظام مراقبة كميات الضخ',
+};
+
+test('processAssistantQuery handles empty query with dynamic programName and suggestions', () => {
+  const res = processAssistantQuery('', mockOwnerContext);
+  assert.ok(res.text.includes('نظام متابعة البلاغات'));
   assert.ok(Array.isArray(res.suggestionChips));
   assert.ok(res.suggestionChips!.length > 0);
+  assert.ok(!res.text.includes('اضغط هنا'));
+
+  const userRes = processAssistantQuery('', mockUserContext);
+  assert.ok(userRes.text.includes('نظام مراقبة كميات الضخ'));
+  assert.ok(!userRes.suggestionChips!.some((c) => c.includes('القوالب في الداش بورد')));
 });
 
-test('processAssistantQuery explains feature knowledge base items like delete modes and multi-select', () => {
-  const delRes = processAssistantQuery('ما هي طريقتا الحذف؟', mockContext);
-  assert.ok(delRes.text.includes('طريقتان للحذف'));
-  assert.ok(delRes.text.includes('dashboard_only'));
+test('processAssistantQuery enforces owner-only firewall for Dashboard Templates, bans, and dual delete', () => {
+  const ownerDel = processAssistantQuery('ما هي طريقتا الحذف؟', mockOwnerContext);
+  assert.ok(ownerDel.text.includes('dashboard_only'));
+  assert.ok(ownerDel.text.includes('dashboard_and_user'));
 
-  const multiRes = processAssistantQuery('تحديد متعدد', mockContext);
-  assert.ok(multiRes.text.includes('التحديد المتعدد'));
+  const userDel = processAssistantQuery('ما هي طريقتا الحذف؟', mockUserContext);
+  assert.ok(!userDel.text.includes('dashboard_only'));
+  assert.ok(userDel.text.includes('الداش بورد'));
+
+  const ownerTpl = processAssistantQuery('قسم القوالب', mockOwnerContext);
+  assert.ok(ownerTpl.text.includes('القوالب'));
+
+  const userTpl = processAssistantQuery('قسم القوالب', mockUserContext);
+  assert.ok(userTpl.text.includes('مخصص حصرياً لصلاحيات الداش بورد'));
+  assert.ok(!userTpl.suggestionChips?.includes('إدارة القوالب في الداش بورد'));
+});
+
+test('processAssistantQuery returns varied natural speech and avoids repetitive click-here phrasing', () => {
+  const r1 = processAssistantQuery('تصدير إكسيل', { ...mockUserContext, turnCount: 0 });
+  const r2 = processAssistantQuery('تصدير إكسيل', { ...mockUserContext, turnCount: 1 });
+  assert.equal(r1.serviceAction?.actionKey, 'export_excel');
+  assert.ok(!r1.text.includes('اضغط هنا'));
+  assert.ok(!r2.text.includes('اضغط هنا'));
+  assert.notEqual(r1.serviceAction?.actionPrompt, r2.serviceAction?.actionPrompt);
+
+  const styleRes = processAssistantQuery('تخصيص شكل جدول الإكسيل', mockUserContext);
+  assert.equal(styleRes.serviceAction?.actionKey, 'excel_style');
+
+  const profileRes = processAssistantQuery('الملف الشخصي', mockUserContext);
+  assert.equal(profileRes.serviceAction?.actionKey, 'open_profile');
+
+  const chatRes = processAssistantQuery('المحادثات', mockUserContext);
+  assert.equal(chatRes.serviceAction?.actionKey, 'open_chat');
 });
 
 test('processAssistantQuery searches and finds matching reports by ID, work order, or contractor', () => {
-  const idRes = processAssistantQuery('بلاغ 1001', mockContext);
+  const idRes = processAssistantQuery('بلاغ 1001', mockOwnerContext);
   assert.ok(idRes.text.includes('1001'));
   assert.ok(idRes.reportCards);
   assert.equal(idRes.reportCards!.length, 1);
   assert.equal(idRes.reportCards![0].workOrder, 'WO-5544');
 
-  const contractorRes = processAssistantQuery('المياه', mockContext);
+  const contractorRes = processAssistantQuery('المياه', mockOwnerContext);
   assert.ok(contractorRes.text.includes('1002'));
   assert.ok(contractorRes.reportCards);
   assert.equal(contractorRes.reportCards![0].contractor, 'مؤسسة المياه السريعة');
 });
 
 test('processAssistantQuery handles unmatched report searches gracefully', () => {
-  const res = processAssistantQuery('بلاغ 99999', mockContext);
-  assert.ok(res.text.includes('لم أجد أي بلاغ'));
-  assert.ok(res.suggestionChips);
+  const res = processAssistantQuery('بلاغ 99999', mockOwnerContext);
+  assert.ok(res.text.includes('99999'));
+  assert.ok(Array.isArray(res.suggestionChips) && res.suggestionChips.length > 0);
+});
+
+test('Flame drag positioning helpers clamp within viewport bounds on desktop and mobile', () => {
+  const clampedNegative = clampFlamePosition(-100, 10, 390, 844, 62);
+  assert.ok(clampedNegative.x >= 8);
+  assert.ok(clampedNegative.y >= 68);
+
+  const clampedOverflow = clampFlamePosition(2000, 2000, 390, 844, 62);
+  assert.ok(clampedOverflow.x <= 390 - 62 - 8);
+  assert.ok(clampedOverflow.y <= 844 - 62 - 8);
+
+  const defaultRtl = getDefaultFlamePosition(1280, 800, true, 62);
+  const defaultLtr = getDefaultFlamePosition(1280, 800, false, 62);
+  assert.ok(defaultRtl.x < defaultLtr.x);
+
+  const panel = computeAssistantPanelPosition({ x: 1180, y: 700 }, 1280, 800, 420, 550, 62);
+  assert.ok(panel.left >= 10);
+  assert.ok(panel.left + panel.width <= 1270);
+  assert.ok(panel.top >= 68);
+  assert.ok(panel.top + panel.height <= 790);
+
+  const guidePos = computeGuideNearRectPosition(
+    { left: 600, top: 20, right: 648, bottom: 60, width: 48, height: 40 },
+    1280,
+    800,
+    62
+  );
+  // Must stay within viewport and avoid overlapping the target button header area tightly
+  assert.ok(guidePos.x >= 8 && guidePos.x <= 1280 - 62 - 8);
+  assert.ok(guidePos.y >= 68);
 });
 
 test('custom assistant name stores, retrieves, and validates correctly', () => {
@@ -103,4 +184,107 @@ test('custom assistant name stores, retrieves, and validates correctly', () => {
 
   setStoredAssistantName(DEFAULT_ASSISTANT_NAME_AR);
   assert.equal(getStoredAssistantName(), DEFAULT_ASSISTANT_NAME_AR);
+});
+
+test('computeSmartFlamePosition avoids active inputs and open modals without mutating saved position', () => {
+  const saved = { x: 40, y: 680 };
+
+  const idle = computeSmartFlamePosition({
+    preferredPos: saved,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    isInputFocused: false,
+    hasOpenModal: false,
+    isRtl: true,
+  });
+  assert.equal(idle.isAvoidingOverlay, false);
+  assert.deepEqual(idle.position, saved);
+
+  const modalOpen = computeSmartFlamePosition({
+    preferredPos: saved,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    hasOpenModal: true,
+    isRtl: true,
+  });
+  assert.equal(modalOpen.isAvoidingOverlay, true);
+  assert.ok(modalOpen.position.y < 150);
+
+  // If focused input sits right in upper-left corner, Flame parks on opposite upper-right corner
+  const inputInLeftCorner = computeSmartFlamePosition({
+    preferredPos: saved,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    isInputFocused: true,
+    activeInputRect: { left: 8, top: 68, right: 200, bottom: 150 },
+    isRtl: true,
+  });
+  assert.equal(inputInLeftCorner.isAvoidingOverlay, true);
+  assert.ok(inputInLeftCorner.position.x > 1000);
+});
+
+test('resolveFlamePalette harmonizes dark mode with cyan/blue electric palette while respecting explicit accents', () => {
+  const darkDefault = resolveFlamePalette(undefined, true);
+  assert.equal(darkDefault.flameOuter, '#0369a1');
+  assert.equal(darkDefault.flameMid, '#0ea5e9');
+  assert.equal(darkDefault.flameInner, '#7dd3fc');
+  assert.equal(darkDefault.flameCore, '#f0f9ff');
+
+  const emeraldTheme = resolveFlamePalette('#10b981', true);
+  assert.equal(emeraldTheme.flameMid, '#10b981');
+
+  const importRes = processAssistantQuery('استيراد قالب إكسيل', mockUserContext);
+  assert.equal(importRes.serviceAction?.actionKey, 'program_customizer');
+});
+
+test('Companion personalization omits empty nickname, honors Interaction Ways, and bounds autonomous moves', () => {
+  assert.equal(formatGreetingWithNickname('', 'ar'), 'أهلاً بك!');
+  assert.equal(formatGreetingWithNickname('   ', 'en'), 'Hey there!');
+  assert.equal(formatGreetingWithNickname('يوسف', 'ar'), 'أهلاً يا يوسف!');
+
+  const practicalRes = processAssistantQuery('', {
+    ...mockUserContext,
+    userNickname: 'يوسف',
+    interactionWay: 'practical_ops',
+  });
+  assert.ok(practicalRes.text.includes('يوسف'));
+  assert.ok(!practicalRes.text.includes('اضغط هنا'));
+
+  const quietBubble = getCompanionLivingBubble({
+    lang: 'ar',
+    way: 'quiet_edge',
+    mood: 'idle',
+    userNickname: 'يوسف',
+    isOnline: true,
+  });
+  assert.equal(quietBubble, '');
+
+  const sleepingBubble = getCompanionLivingBubble({
+    lang: 'en',
+    way: 'friendly_fun',
+    mood: 'sleeping',
+    userNickname: 'Youssef',
+    isOnline: true,
+  });
+  assert.equal(sleepingBubble, '');
+
+  const offlineBubble = getCompanionLivingBubble({
+    lang: 'ar',
+    way: 'friendly_fun',
+    mood: 'idle',
+    userNickname: '',
+    isOnline: false,
+  });
+  assert.ok(offlineBubble.includes('الوضع المحلي'));
+  assert.ok(!offlineBubble.includes('undefined'));
+
+  const wanderPos = computeAutonomousWanderPosition({
+    currentPos: { x: 10, y: 70 },
+    viewportWidth: 390,
+    viewportHeight: 844,
+    mood: 'playing',
+    seed: 5,
+  });
+  assert.ok(wanderPos.x >= 8 && wanderPos.x <= 390 - 62 - 8);
+  assert.ok(wanderPos.y >= 68 && wanderPos.y <= 844 - 62 - 8);
 });

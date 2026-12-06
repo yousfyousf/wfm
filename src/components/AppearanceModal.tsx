@@ -11,6 +11,8 @@ import {
 } from '../utils/appearance';
 import { BrandLogoIcon } from './BrandLogoIcon';
 
+import { useLanguage } from '../utils/i18n';
+
 interface AppearanceTriggerButtonProps {
   appearance: AppearancePreferences;
   onClick: () => void;
@@ -24,14 +26,16 @@ export const AppearanceTriggerButton: React.FC<AppearanceTriggerButtonProps> = (
   compact = false,
   testId = 'open-appearance-modal-btn',
 }) => {
+  const { t } = useLanguage();
   return (
     <button
       type="button"
       data-testid={testId}
       data-action="theme-settings"
       onClick={onClick}
-      title="تخصيص المظهر والألوان والأيقونة والشفافية الزجاجية"
-      className="glass-subtle inline-flex items-center justify-center gap-1.5 rounded-xl px-2.5 sm:px-3 min-h-[40px] text-xs font-semibold text-slate-800 dark:text-slate-100 hover:opacity-95 transition-all cursor-pointer shrink-0"
+      title={t('appearanceBtn')}
+      aria-label={t('appearanceBtn')}
+      className="glass-subtle inline-flex items-center justify-center gap-1.5 rounded-xl px-2.5 sm:px-3 min-h-[40px] text-xs font-semibold text-slate-800 dark:text-slate-100 hover:opacity-95 transition-all cursor-pointer whitespace-nowrap shrink-0"
     >
       <span
         className="w-3 h-3 rounded-full ring-2 ring-white/70 dark:ring-slate-900/70 shrink-0"
@@ -39,7 +43,7 @@ export const AppearanceTriggerButton: React.FC<AppearanceTriggerButtonProps> = (
         aria-hidden="true"
       />
       <Palette className="w-4 h-4 shrink-0" style={{ color: appearance.accentColor }} aria-hidden="true" />
-      {!compact && <span className="hidden sm:inline">المظهر والألوان</span>}
+      {!compact && <span className="hidden 2xl:inline whitespace-nowrap">{t('appearanceBtn')}</span>}
     </button>
   );
 };
@@ -276,6 +280,38 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                 );
               })}
             </div>
+          </div>
+
+          {/* Low-Spec / Lite Mode Toggle */}
+          <div className="glass-subtle rounded-2xl p-4 flex items-center justify-between gap-4 border border-slate-200/70 dark:border-white/10">
+            <div>
+              <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                وضع الأجهزة الضعيفة (Lite / Low-Spec Mode)
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                تخفيف المؤثرات الثقيلة والضبابية مع ضمان استقرار الأداء وظهور الشخصية التفاعلية بوضوح فائق.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={appearance.lowSpecMode}
+              data-testid="appearance-low-spec-toggle"
+              onClick={() => {
+                const next = !appearance.lowSpecMode;
+                onUpdateAppearance({ lowSpecMode: next });
+                onNotify?.(next ? 'تم تفعيل وضع الأجهزة الضعيفة (Lite Mode)' : 'تم إيقاف وضع الأجهزة الضعيفة');
+              }}
+              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                appearance.lowSpecMode ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                  appearance.lowSpecMode ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
           </div>
 
           {/* Brand App Icon Picker */}

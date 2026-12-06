@@ -14,12 +14,18 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  ArrowDown,
+  ArrowUp,
   BarChart3,
   CheckCircle2,
   Clock,
   Download,
+  Eye,
+  EyeOff,
   FileCheck2,
   PieChart as PieChartIcon,
+  RotateCcw,
+  SlidersHorizontal,
   UserCheck,
 } from 'lucide-react';
 import {
@@ -32,6 +38,17 @@ import {
   renderChartElementToDataUrl,
   type ChartImageFormat,
 } from '../utils/chartExport';
+import {
+  ANALYTICS_PANEL_LABELS,
+  DEFAULT_ANALYTICS_PANELS,
+  loadAnalyticsPanelsConfig,
+  moveAnalyticsPanel,
+  resetAnalyticsPanelsConfig,
+  saveAnalyticsPanelsConfig,
+  type AnalyticsPanelConfigItem,
+  type AnalyticsPanelId,
+} from '../utils/analyticsConfig';
+import { useLanguage } from '../utils/i18n';
 import type { PendingSaveFileRequest } from './SaveFileAsModal';
 
 interface ComprehensiveAnalyticsViewProps {
@@ -40,6 +57,8 @@ interface ComprehensiveAnalyticsViewProps {
   maxDelayThreshold?: number;
   isDarkMode?: boolean;
   onRequestSaveFile?: (request: PendingSaveFileRequest) => void;
+  analyticsPanels?: AnalyticsPanelConfigItem[];
+  onAnalyticsPanelsChange?: (panels: AnalyticsPanelConfigItem[]) => void;
 }
 
 const PALETTE_LIGHT = [
@@ -70,7 +89,11 @@ export const ComprehensiveAnalyticsView: React.FC<
   maxDelayThreshold = 15,
   isDarkMode = false,
   onRequestSaveFile,
+  analyticsPanels: controlledPanels,
+  onAnalyticsPanelsChange,
 }) => {
+  const { language, t } = useLanguage();
+  const isEn = language === 'en';
   const effectiveThreshold = maxDelayThreshold > 0 ? maxDelayThreshold : 15;
   const [scope, setScope] = useState<'all' | 'month'>('all');
   const [selectedContractor, setSelectedContractor] = useState<string>('');
@@ -78,6 +101,40 @@ export const ComprehensiveAnalyticsView: React.FC<
     String(new Date().getFullYear())
   );
   const [exportingPanel, setExportingPanel] = useState<string | null>(null);
+  const [customizerOpen, setCustomizerOpen] = useState<boolean>(false);
+  const [localPanels, setLocalPanels] = useState<AnalyticsPanelConfigItem[]>(() =>
+    loadAnalyticsPanelsConfig()
+  );
+  const panels = controlledPanels ?? localPanels;
+
+  const updatePanels = (next: AnalyticsPanelConfigItem[]) => {
+    const saved = saveAnalyticsPanelsConfig(next);
+    setLocalPanels(saved);
+    onAnalyticsPanelsChange?.(saved);
+  };
+
+  const handleTogglePanel = (id: AnalyticsPanelId) => {
+    updatePanels(
+      panels.map((p) => (p.id === id ? { ...p, visible: !p.visible } : p))
+    );
+  };
+
+  const handleMovePanel = (id: AnalyticsPanelId, direction: 'up' | 'down') => {
+    updatePanels(moveAnalyticsPanel(panels, id, direction));
+  };
+
+  const handleResetPanels = () => {
+    const defaults = resetAnalyticsPanelsConfig();
+    setLocalPanels(defaults);
+    onAnalyticsPanelsChange?.(defaults);
+  };
+
+  const isCustomLayout = useMemo(() => {
+    return DEFAULT_ANALYTICS_PANELS.some((def) => {
+      const curr = panels.find((p) => p.id === def.id);
+      return !curr || curr.visible !== def.visible || curr.order !== def.order;
+    });
+  }, [panels]);
 
   const typePanelRef = useRef<HTMLDivElement | null>(null);
   const contractorPanelRef = useRef<HTMLDivElement | null>(null);
@@ -242,7 +299,7 @@ export const ComprehensiveAnalyticsView: React.FC<
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-      className="space-y-6"
+      className="flex flex-col gap-6"
     >
       {/* Page Header & Scope Switch */}
       <div className="glass-surface rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
@@ -259,41 +316,144 @@ export const ComprehensiveAnalyticsView: React.FC<
           </p>
         </div>
 
-        <div
-          role="group"
-          aria-label="نطاق التحليلات الشاملة"
-          className="inline-flex items-center p-1 glass-subtle rounded-xl"
-        >
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            data-testid="analytics-scope-all-btn"
-            onClick={() => setScope('all')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-              scope === 'all'
-                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-            }`}
+            data-testid="toggle-analytics-customizer-btn"
+            onClick={() => setCustomizerOpen((v) => !v)}
+            className="glass-subtle inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-sky-500 transition-colors whitespace-nowrap shrink-0"
           >
-            جميع الأشهر ({reports.length})
+            <SlidersHorizontal className="w-3.5 h-3.5 text-sky-500" />
+            <span>{t('customizeAnalytics')}</span>
           </button>
+
           <button
             type="button"
-            data-testid="analytics-scope-month-btn"
-            onClick={() => setScope('month')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-              scope === 'month'
-                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            data-testid="reset-analytics-default-header-btn"
+            onClick={handleResetPanels}
+            disabled={!isCustomLayout}
+            title={isEn ? 'Restore default analytics cards order' : 'استعادة الترتيب والظهور الافتراضي للتحليلات'}
+            className={`glass-subtle inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+              isCustomLayout
+                ? 'text-amber-700 dark:text-amber-300 border-amber-400/50 hover:brightness-95'
+                : 'text-slate-400 dark:text-slate-500 opacity-70 cursor-default'
             }`}
           >
-            شهر {selectedMonth}
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>{t('resetLayout')}</span>
           </button>
+
+          <div
+            role="group"
+            aria-label="نطاق التحليلات الشاملة"
+            className="inline-flex items-center p-1 glass-subtle rounded-xl"
+          >
+            <button
+              type="button"
+              data-testid="analytics-scope-all-btn"
+              onClick={() => setScope('all')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                scope === 'all'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              {isEn ? `All Months (${reports.length})` : `جميع الأشهر (${reports.length})`}
+            </button>
+            <button
+              type="button"
+              data-testid="analytics-scope-month-btn"
+              onClick={() => setScope('month')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                scope === 'month'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              {isEn ? `Month ${selectedMonth}` : `شهر ${selectedMonth}`}
+            </button>
+          </div>
         </div>
       </div>
 
+      {customizerOpen && (
+        <div
+          data-testid="analytics-customizer-drawer"
+          className="glass-surface rounded-2xl p-4 space-y-3 border border-sky-500/30"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+              {isEn
+                ? 'Show, Hide, or Reorder Analytics Cards'
+                : 'إظهار / إخفاء وإعادة ترتيب بطاقات التحليلات'}
+            </h2>
+            <button
+              type="button"
+              onClick={handleResetPanels}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-sky-500"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>{t('resetLayout')}</span>
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {[...panels]
+              .sort((a, b) => a.order - b.order)
+              .map((panel, idx, arr) => {
+                const label = ANALYTICS_PANEL_LABELS[panel.id];
+                return (
+                  <div
+                    key={panel.id}
+                    className="flex items-center justify-between gap-2 glass-subtle rounded-xl px-3 py-2 text-xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleTogglePanel(panel.id)}
+                      className="flex items-center gap-2 text-start font-semibold text-slate-800 dark:text-slate-200"
+                    >
+                      {panel.visible ? (
+                        <Eye className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      ) : (
+                        <EyeOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      )}
+                      <span className={panel.visible ? '' : 'line-through opacity-60'}>
+                        {isEn ? label.en : label.ar}
+                      </span>
+                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => handleMovePanel(panel.id, 'up')}
+                        aria-label={isEn ? 'Move up' : 'أعلى'}
+                        className="p-1 rounded hover:bg-white/20 disabled:opacity-30"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === arr.length - 1}
+                        onClick={() => handleMovePanel(panel.id, 'down')}
+                        aria-label={isEn ? 'Move down' : 'أسفل'}
+                        className="p-1 rounded hover:bg-white/20 disabled:opacity-30"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        </div>
+      )}
+
       {/* Interactive Supervisor Contractor Inspector */}
+      {panels.find((p) => p.id === 'contractor_inspector')?.visible !== false && (
       <div
         data-testid="contractor-inspector-panel"
+        style={{
+          order: panels.find((p) => p.id === 'contractor_inspector')?.order ?? 0,
+        }}
         className="glass-surface rounded-2xl p-4 sm:p-5 space-y-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-slate-100 dark:border-slate-800">
@@ -446,10 +606,15 @@ export const ComprehensiveAnalyticsView: React.FC<
           </div>
         )}
       </div>
+      )}
 
       {/* Panel 1: Distribution by Report Type (Pie + Bar) */}
+      {panels.find((p) => p.id === 'by_type')?.visible !== false && (
       <div
         data-testid="analytics-by-type-panel"
+        style={{
+          order: panels.find((p) => p.id === 'by_type')?.order ?? 1,
+        }}
         className="glass-surface rounded-2xl p-4 sm:p-5 space-y-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/70 dark:border-white/10">
@@ -581,10 +746,15 @@ export const ComprehensiveAnalyticsView: React.FC<
           </div>
         )}
       </div>
+      )}
 
       {/* Panel 2: Distribution by Contractor (Pie + Bar) */}
+      {panels.find((p) => p.id === 'by_contractor')?.visible !== false && (
       <div
         data-testid="analytics-by-contractor-panel"
+        style={{
+          order: panels.find((p) => p.id === 'by_contractor')?.order ?? 2,
+        }}
         className="glass-surface rounded-2xl p-4 sm:p-5 space-y-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/70 dark:border-white/10">
@@ -732,10 +902,15 @@ export const ComprehensiveAnalyticsView: React.FC<
           </div>
         )}
       </div>
+      )}
 
       {/* Panel 3: Yearly Completed On-Time vs Delayed Comparison */}
+      {panels.find((p) => p.id === 'yearly_sla')?.visible !== false && (
       <div
         data-testid="analytics-yearly-sla-panel"
+        style={{
+          order: panels.find((p) => p.id === 'yearly_sla')?.order ?? 3,
+        }}
         className="glass-surface rounded-2xl p-4 sm:p-5 space-y-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/70 dark:border-white/10">
@@ -844,6 +1019,7 @@ export const ComprehensiveAnalyticsView: React.FC<
           </ResponsiveContainer>
         </div>
       </div>
+      )}
     </motion.section>
   );
 };

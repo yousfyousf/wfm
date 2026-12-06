@@ -9,14 +9,19 @@ import {
   X,
   RefreshCw,
   AlertTriangle,
+  CalendarDays,
+  HardDrive,
 } from 'lucide-react';
 import {
+  formatReleaseAssetSize,
+  formatReleaseDate,
   performInAppUpdate,
   skipAppUpdateVersion,
   type AppUpdateCheckResult,
   type InAppUpdateProgress,
 } from '../utils/operatorProfile';
 import { getAppDownloadLinks } from '../utils/runtimeEnv';
+import { useLanguage } from '../utils/i18n';
 
 interface AppUpdateModalProps {
   isOpen: boolean;
@@ -37,6 +42,8 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
   updateProgress: externalProgress,
   updateError: externalError,
 }) => {
+  const { language, isRtl } = useLanguage();
+  const isEn = language === 'en';
   const [localUpdating, setLocalUpdating] = useState(false);
   const [localProgress, setLocalProgress] = useState<InAppUpdateProgress | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -73,6 +80,18 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
       ? { target: '_blank', rel: 'noopener noreferrer' }
       : {};
 
+  const isAndroidRuntime =
+    typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
+  const exeSizeText = formatReleaseAssetSize(updateInfo?.exeSizeBytes, language);
+  const apkSizeText = formatReleaseAssetSize(updateInfo?.apkSizeBytes, language);
+  const primaryPlatformSizeText = isAndroidRuntime
+    ? apkSizeText || exeSizeText
+    : exeSizeText || apkSizeText;
+  const formattedPublishedDate = formatReleaseDate(updateInfo?.publishedDate, language);
+  const formattedLocalDate = updateInfo?.localPublishedDate
+    ? formatReleaseDate(updateInfo.localPublishedDate, language)
+    : null;
+
   const handleInstallClick = async () => {
     if (isUpdating) return;
     if (onRunInAppUpdate) {
@@ -91,7 +110,11 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
       }
     } catch (err) {
       setLocalError(
-        err instanceof Error ? err.message : 'تعذر تنفيذ التحديث داخل البرنامج.'
+        err instanceof Error
+          ? err.message
+          : isEn
+          ? 'Failed to execute in-app update.'
+          : 'تعذر تنفيذ التحديث داخل البرنامج.'
       );
       setLocalUpdating(false);
     }
@@ -106,6 +129,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
+          dir={isRtl ? 'rtl' : 'ltr'}
           role="dialog"
           aria-modal="true"
           aria-labelledby="app-update-modal-title"
@@ -117,7 +141,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 10 }}
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+            className="w-full max-w-lg rounded-2xl glass-surface border border-slate-200 dark:border-slate-700/80 shadow-2xl overflow-hidden"
           >
             <div
               className={`px-5 py-4 text-white flex items-center justify-between ${
@@ -137,19 +161,25 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                 <div>
                   <h2 id="app-update-modal-title" className="text-base font-bold text-white">
                     {updateInfo.hasUpdate
-                      ? 'يتوفر إصدار جديد من البرنامج!'
+                      ? isEn
+                        ? 'New Software Update Available!'
+                        : 'يتوفر إصدار جديد من البرنامج!'
+                      : isEn
+                      ? 'Up to Date — No Pending Updates'
                       : 'البرنامج محدث — لا توجد تحديثات جديدة'}
                   </h2>
                   <p className="text-xs text-sky-100 mt-0.5 font-mono-num">
                     {updateInfo.hasUpdate
-                      ? `v${updateInfo.currentVersion} ← v${updateInfo.latestVersion}`
+                      ? `v${updateInfo.currentVersion} -> v${updateInfo.latestVersion}`
+                      : isEn
+                      ? `Current: v${updateInfo.currentVersion} · GitHub: v${updateInfo.latestVersion}`
                       : `النسخة الحالية: v${updateInfo.currentVersion} · على GitHub: v${updateInfo.latestVersion}`}
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                aria-label="إغلاق نافذة التحديث"
+                aria-label={isEn ? 'Close update modal' : 'إغلاق نافذة التحديث'}
                 disabled={isUpdating}
                 onClick={onClose}
                 className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-white/10 transition-colors disabled:opacity-40"
@@ -160,15 +190,15 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
 
             <div className="p-5 space-y-4">
               <div
-                className={`rounded-xl border p-3.5 space-y-2 ${
+                className={`rounded-xl border p-3.5 space-y-2.5 ${
                   updateInfo.hasUpdate
                     ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40'
                 }`}
               >
                 <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
                   <CheckCircle2
-                    className={`w-4 h-4 ${
+                    className={`w-4 h-4 shrink-0 ${
                       updateInfo.hasUpdate ? 'text-amber-500' : 'text-emerald-500'
                     }`}
                   />
@@ -178,21 +208,30 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                   {updateInfo.releaseNotes}
                 </p>
 
-                <div className="pt-2 border-t border-slate-200 dark:border-slate-700/60 grid grid-cols-2 gap-2 text-[11px] font-mono-num">
-                  <div className="bg-white dark:bg-slate-900 p-2 rounded border border-slate-200 dark:border-slate-700">
-                    <span className="text-slate-500 block text-[10px]">الإصدار الحالي في جهازك:</span>
-                    <strong className="text-slate-800 dark:text-slate-200 text-xs block">
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-700/60 grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] font-mono-num">
+                  <div className="bg-white/90 dark:bg-slate-900/90 p-2 rounded-lg border border-slate-200 dark:border-slate-700">
+                    <span className="text-slate-500 block text-[10px]">
+                      {isEn ? 'Installed Version' : 'الإصدار المثبت:'}
+                    </span>
+                    <strong
+                      data-testid="update-modal-current-version"
+                      className="text-slate-800 dark:text-slate-200 text-xs block"
+                    >
                       v{updateInfo.currentVersion}
                     </strong>
-                    {updateInfo.localPublishedDate && (
+                    {formattedLocalDate && (
                       <span className="text-[10px] text-slate-400 block mt-0.5">
-                        تاريخ: {updateInfo.localPublishedDate}
+                        {formattedLocalDate}
                       </span>
                     )}
                   </div>
-                  <div className="bg-white dark:bg-slate-900 p-2 rounded border border-slate-200 dark:border-slate-700">
-                    <span className="text-slate-500 block text-[10px]">المنشور على مستودع GitHub:</span>
+
+                  <div className="bg-white/90 dark:bg-slate-900/90 p-2 rounded-lg border border-slate-200 dark:border-slate-700">
+                    <span className="text-slate-500 block text-[10px]">
+                      {isEn ? 'GitHub Release' : 'الإصدار المتاح:'}
+                    </span>
                     <strong
+                      data-testid="update-modal-latest-version"
                       className={`text-xs block ${
                         updateInfo.hasUpdate
                           ? 'text-amber-600 dark:text-amber-400'
@@ -201,14 +240,41 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                     >
                       v{updateInfo.latestVersion}
                     </strong>
-                    <span className="text-[10px] text-slate-400 block mt-0.5">
-                      تاريخ: {updateInfo.publishedDate || '—'}
+                    <span
+                      data-testid="update-modal-release-date"
+                      className="inline-flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 mt-0.5"
+                    >
+                      <CalendarDays className="w-3 h-3 opacity-75" />
+                      {formattedPublishedDate}
                     </span>
+                  </div>
+
+                  <div className="col-span-2 sm:col-span-1 bg-white/90 dark:bg-slate-900/90 p-2 rounded-lg border border-slate-200 dark:border-slate-700">
+                    <span className="text-slate-500 block text-[10px]">
+                      {isEn ? 'Package Size' : 'حجم التحديث:'}
+                    </span>
+                    <strong
+                      data-testid="update-modal-package-size"
+                      className="inline-flex items-center gap-1 text-slate-800 dark:text-slate-200 text-xs mt-0.5"
+                    >
+                      <HardDrive className="w-3 h-3 opacity-75" />
+                      {primaryPlatformSizeText ||
+                        (isEn ? 'Unavailable' : 'غير متوفر من المستودع')}
+                    </strong>
+                    {(exeSizeText || apkSizeText) && (
+                      <span className="block text-[10px] text-slate-400 mt-0.5 truncate">
+                        {exeSizeText ? `EXE: ${exeSizeText}` : ''}
+                        {exeSizeText && apkSizeText ? ' · ' : ''}
+                        {apkSizeText ? `APK: ${apkSizeText}` : ''}
+                      </span>
+                    )}
                   </div>
                 </div>
 
                 <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono-num flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <span>آخر فحص: {updateInfo.checkedAt}</span>
+                  <span>
+                    {isEn ? 'Last checked:' : 'آخر فحص:'} {updateInfo.checkedAt}
+                  </span>
                   {updateInfo.commitSha && <span>#{updateInfo.commitSha}</span>}
                 </div>
               </div>
@@ -230,7 +296,11 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                     />
                     <span>
                       {isUpdating
-                        ? 'جاري التحديث داخل البرنامج...'
+                        ? isEn
+                          ? 'Installing Update...'
+                          : 'جاري التحديث داخل البرنامج...'
+                        : isEn
+                        ? `Install Update (v${updateInfo.latestVersion})`
                         : `تثبيت التحديث الجديد (v${updateInfo.latestVersion}) داخل البرنامج`}
                     </span>
                   </button>
@@ -267,7 +337,9 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                 <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/30 p-3 flex items-center gap-2.5 text-xs text-emerald-900 dark:text-emerald-200 font-semibold">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span>
-                    البرنامج محدث بالكامل لديك ولا توجد أي إصدارات أحدث منشورة على المستودع لتثبيتها.
+                    {isEn
+                      ? 'You are running the latest release from GitHub.'
+                      : 'البرنامج محدث بالكامل لديك ولا توجد أي إصدارات أحدث منشورة على المستودع لتثبيتها.'}
                   </span>
                 </div>
               )}
@@ -275,7 +347,9 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
               {updateInfo.hasUpdate && (
                 <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
                   <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-2">
-                    أو تحميل الحزم يدوياً للأجهزة الأخرى:
+                    {isEn
+                      ? 'Or download standalone installers:'
+                      : 'أو تحميل الحزم يدوياً للأجهزة الأخرى:'}
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <a
@@ -285,7 +359,10 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                       className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
                     >
                       <Monitor className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>تنزيل ويندوز (EXE)</span>
+                      <span>
+                        {isEn ? 'Windows (EXE)' : 'تنزيل ويندوز (EXE)'}
+                        {exeSizeText ? ` · ${exeSizeText}` : ''}
+                      </span>
                       <ArrowDownToLine className="w-3 h-3 opacity-70" />
                     </a>
 
@@ -296,7 +373,10 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                       className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
                     >
                       <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>تنزيل أندرويد (APK)</span>
+                      <span>
+                        {isEn ? 'Android (APK)' : 'تنزيل أندرويد (APK)'}
+                        {apkSizeText ? ` · ${apkSizeText}` : ''}
+                      </span>
                       <ArrowDownToLine className="w-3 h-3 opacity-70" />
                     </a>
                   </div>
@@ -316,7 +396,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                     }}
                     className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
                   >
-                    تخطي هذا الإصدار
+                    {isEn ? 'Skip Version' : 'تخطي هذا الإصدار'}
                   </button>
                 )}
                 <button
@@ -325,7 +405,13 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                   onClick={onClose}
                   className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
                 >
-                  {updateInfo.hasUpdate ? 'لاحقاً' : 'إغلاق'}
+                  {updateInfo.hasUpdate
+                    ? isEn
+                      ? 'Later'
+                      : 'لاحقاً'
+                    : isEn
+                    ? 'Close'
+                    : 'إغلاق'}
                 </button>
               </div>
             </div>

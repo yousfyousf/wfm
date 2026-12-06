@@ -144,7 +144,10 @@ interface StoredOwnerSessionHash {
 
 const DEFAULT_OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-function hashSessionToken(token: string): string {
+function hashSessionToken(token: string, signingSecret?: string): string {
+  if (signingSecret && signingSecret.trim()) {
+    return crypto.createHmac('sha256', signingSecret).update(token, 'utf8').digest('hex');
+  }
   return crypto.createHash('sha256').update(token, 'utf8').digest('hex');
 }
 
@@ -152,6 +155,7 @@ export function createOwnerSessionStore(options?: {
   persistFilePath?: string;
   maxSessions?: number;
   ttlMs?: number;
+  signingSecret?: string;
 }) {
   const persistFilePath = options?.persistFilePath;
   const maxSessions = options?.maxSessions ?? 50;
@@ -159,6 +163,7 @@ export function createOwnerSessionStore(options?: {
     typeof options?.ttlMs === 'number' && options.ttlMs > 0
       ? options.ttlMs
       : DEFAULT_OWNER_SESSION_TTL_MS;
+  const signingSecret = options?.signingSecret?.trim() || '';
   let sessions: StoredOwnerSessionHash[] = [];
 
   const pruneExpired = (nowMs: number = Date.now()): boolean => {
@@ -240,7 +245,7 @@ export function createOwnerSessionStore(options?: {
     const nowMs = Date.now();
     pruneExpired(nowMs);
     const token = `sess_${crypto.randomBytes(32).toString('hex')}`;
-    const hash = hashSessionToken(token);
+    const hash = hashSessionToken(token, signingSecret);
     const nowIso = new Date(nowMs).toISOString();
     const expiresAt = new Date(nowMs + ttlMs).toISOString();
     sessions.push({
@@ -257,6 +262,14 @@ export function createOwnerSessionStore(options?: {
     return token;
   };
 
+  const getTokenCandidateHashes = (token: string): Buffer[] => {
+    const out = [Buffer.from(hashSessionToken(token, signingSecret), 'utf8')];
+    if (signingSecret) {
+      out.push(Buffer.from(hashSessionToken(token), 'utf8'));
+    }
+    return out;
+  };
+
   const getSession = (
     token: string,
     opts?: { touch?: boolean }
@@ -266,13 +279,13 @@ export function createOwnerSessionStore(options?: {
     if (pruneExpired(nowMs)) {
       saveToDisk();
     }
-    const candidateBuf = Buffer.from(hashSessionToken(token), 'utf8');
+    const candidates = getTokenCandidateHashes(token);
     for (const entry of sessions) {
       const storedBuf = Buffer.from(entry.hash, 'utf8');
-      if (
-        storedBuf.length === candidateBuf.length &&
-        crypto.timingSafeEqual(storedBuf, candidateBuf)
-      ) {
+      const matches = candidates.some(
+        (cand) => storedBuf.length === cand.length && crypto.timingSafeEqual(storedBuf, cand)
+      );
+      if (matches) {
         const expMs = Date.parse(entry.expiresAt);
         if (!Number.isFinite(expMs) || expMs <= nowMs) {
           pruneExpired(nowMs);
@@ -294,13 +307,12 @@ export function createOwnerSessionStore(options?: {
 
   const revokeSession = (token: string): boolean => {
     if (!token) return false;
-    const candidateBuf = Buffer.from(hashSessionToken(token), 'utf8');
+    const candidates = getTokenCandidateHashes(token);
     const prevLen = sessions.length;
     sessions = sessions.filter((entry) => {
       const storedBuf = Buffer.from(entry.hash, 'utf8');
-      return !(
-        storedBuf.length === candidateBuf.length &&
-        crypto.timingSafeEqual(storedBuf, candidateBuf)
+      return !candidates.some(
+        (cand) => storedBuf.length === cand.length && crypto.timingSafeEqual(storedBuf, cand)
       );
     });
     if (sessions.length !== prevLen) {

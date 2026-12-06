@@ -25,6 +25,7 @@ export interface AppearancePreferences {
   accentColor: string;
   brandIcon: BrandIconId;
   glassIntensity: GlassIntensity;
+  lowSpecMode: boolean;
 }
 
 export interface ThemePresetDefinition {
@@ -146,6 +147,7 @@ export const DEFAULT_APPEARANCE: AppearancePreferences = {
   accentColor: '#0ea5e9',
   brandIcon: 'shield',
   glassIntensity: 'balanced',
+  lowSpecMode: false,
 };
 
 export function sanitizeHexColor(input: unknown, fallback = '#0ea5e9'): string {
@@ -209,6 +211,7 @@ export function normalizeAppearance(
     accentColor: sanitizeHexColor(raw?.accentColor, presetDef.defaultAccent),
     brandIcon: validIcon,
     glassIntensity: validGlass,
+    lowSpecMode: Boolean(raw?.lowSpecMode),
   };
 }
 
@@ -291,8 +294,15 @@ export function applyAppearanceToDocument(prefs: AppearancePreferences): void {
     root.classList.remove('dark');
   }
 
+  if (prefs.lowSpecMode) {
+    root.classList.add('low-spec-mode');
+  } else {
+    root.classList.remove('low-spec-mode');
+  }
+
   root.dataset.themePreset = prefs.preset;
   root.dataset.glassIntensity = prefs.glassIntensity;
+  root.dataset.lowSpecMode = String(prefs.lowSpecMode);
 
   const glassAlpha =
     prefs.glassIntensity === 'vivid'
@@ -320,12 +330,13 @@ export function applyAppearanceToDocument(prefs: AppearancePreferences): void {
       ? 0.44
       : 0.66;
 
-  const blurPx =
-    prefs.glassIntensity === 'vivid'
-      ? '24px'
-      : prefs.glassIntensity === 'subtle'
-      ? '10px'
-      : '18px';
+  const blurPx = prefs.lowSpecMode
+    ? '0px'
+    : prefs.glassIntensity === 'vivid'
+    ? '24px'
+    : prefs.glassIntensity === 'subtle'
+    ? '10px'
+    : '18px';
 
   root.style.setProperty('--app-accent', accent);
   root.style.setProperty('--app-accent-strong', darkenHex(accent, 0.18));

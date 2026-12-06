@@ -14,6 +14,10 @@ export interface GitHubUpdateResponse {
   releaseNotes: string;
   exeDownloadUrl: string;
   apkDownloadUrl: string;
+  exeSizeBytes?: number;
+  apkSizeBytes?: number;
+  exeAssetName?: string;
+  apkAssetName?: string;
   publishedDate: string;
   publishedAt?: string;
   commitSha?: string;
@@ -330,14 +334,20 @@ export function createGitHubUpdatesClient(deps?: {
 
       let exeDownloadUrl = '/api/download-exe';
       let apkDownloadUrl = '/api/download-apk';
+      let exeSizeBytes: number | undefined;
+      let apkSizeBytes: number | undefined;
+      let exeAssetName: string | undefined;
+      let apkAssetName: string | undefined;
       if (Array.isArray(releaseData?.assets)) {
         const assets = releaseData.assets as Array<{
           name?: string;
+          size?: number;
           browser_download_url?: string;
         }>;
-        const setupExe = assets.find((a) =>
-          (a.name || '').toLowerCase().includes('setup') &&
-          (a.name || '').toLowerCase().endsWith('.exe')
+        const setupExe = assets.find(
+          (a) =>
+            (a.name || '').toLowerCase().includes('setup') &&
+            (a.name || '').toLowerCase().endsWith('.exe')
         );
         const anyExe =
           setupExe ||
@@ -347,9 +357,17 @@ export function createGitHubUpdatesClient(deps?: {
         );
         if (isTrustedGitHubDownloadUrl(anyExe?.browser_download_url, repo)) {
           exeDownloadUrl = anyExe!.browser_download_url!;
+          exeAssetName = anyExe!.name;
+          if (typeof anyExe?.size === 'number' && Number.isFinite(anyExe.size) && anyExe.size > 0) {
+            exeSizeBytes = anyExe.size;
+          }
         }
         if (isTrustedGitHubDownloadUrl(apkAsset?.browser_download_url, repo)) {
           apkDownloadUrl = apkAsset!.browser_download_url!;
+          apkAssetName = apkAsset!.name;
+          if (typeof apkAsset?.size === 'number' && Number.isFinite(apkAsset.size) && apkAsset.size > 0) {
+            apkSizeBytes = apkAsset.size;
+          }
         }
       }
 
@@ -387,6 +405,10 @@ export function createGitHubUpdatesClient(deps?: {
         releaseNotes,
         exeDownloadUrl,
         apkDownloadUrl,
+        ...(exeSizeBytes ? { exeSizeBytes } : {}),
+        ...(apkSizeBytes ? { apkSizeBytes } : {}),
+        ...(exeAssetName ? { exeAssetName } : {}),
+        ...(apkAssetName ? { apkAssetName } : {}),
         publishedDate,
         publishedAt: relPublishedAt || latestCommitDate || undefined,
         commitSha: latestCommitSha || undefined,

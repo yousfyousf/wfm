@@ -574,10 +574,13 @@ const MAX_SNAPSHOT_IMAGE_LEN = 32_768;
 export async function syncUserWorkspaceSnapshot(params: {
   operatorName?: string;
   operatorPhone?: string;
+  programName?: string;
+  columnTitles?: Record<string, string>;
   reports: unknown[];
   customColumns?: unknown[];
   activityLogs?: unknown[];
   version?: string;
+  onPendingDualDeleteIds?: (ids: string[]) => void;
 }): Promise<boolean> {
   if (typeof window === 'undefined') return false;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
@@ -630,15 +633,135 @@ export async function syncUserWorkspaceSnapshot(params: {
     operatorName,
     operatorPhone,
     version: params.version || CURRENT_APP_VERSION,
+    ...(params.programName ? { programName: params.programName } : {}),
+    ...(params.columnTitles ? { columnTitles: params.columnTitles } : {}),
     reports: lightReports,
     customColumns: Array.isArray(params.customColumns) ? params.customColumns.slice(0, 60) : [],
     activityLogs: Array.isArray(params.activityLogs) ? params.activityLogs.slice(0, 500) : [],
   };
 
-  const outcome = await postJsonToBackendEndpoints('/api/telemetry/snapshot', payload, {
+  const outcome = await postJsonToBackendEndpoints<{
+    ok?: boolean;
+    pendingDualDeleteIds?: string[];
+  }>('/api/telemetry/snapshot', payload, {
     timeoutMs: 15_000,
+  });
+
+  if (
+    outcome.ok &&
+    Array.isArray(outcome.data?.pendingDualDeleteIds) &&
+    outcome.data.pendingDualDeleteIds.length > 0
+  ) {
+    params.onPendingDualDeleteIds?.(outcome.data.pendingDualDeleteIds);
+  }
+  return outcome.ok;
+}
+
+export async function ackPendingDualDeletes(ids: string[]): Promise<boolean> {
+  if (typeof window === 'undefined' || !Array.isArray(ids) || ids.length === 0) {
+    return false;
+  }
+  const deviceId = getOrCreateDeviceId();
+  const outcome = await postJsonToBackendEndpoints('/api/workspace/ack-dual-deletes', {
+    deviceId,
+    ids,
   });
   return outcome.ok;
 }
+
+export interface WorkspaceRestoreResult {
+  ok: boolean;
+  matched: boolean;
+  operatorName?: string;
+  operatorPhone?: string;
+  programName?: string;
+  columnTitles?: Record<string, string>;
+  reports: Array<Record<string, unknown> & { id: string }>;
+  customColumns: Array<{ id: string; name: string; type?: string }>;
+  pendingDualDeleteIds: string[];
+  matchedWorkspacesCount: number;
+  error?: string;
+}
+
+export async function restoreUserWorkspaceFromDashboard(params: {
+  operatorName: string;
+  operatorPhone: string;
+}): Promise<WorkspaceRestoreResult> {
+  const deviceId = getOrCreateDeviceId();
+  const outcome = await postJsonToBackendEndpoints<{
+    ok?: boolean;
+    matched?: boolean;
+    operatorName?: string;
+    operatorPhone?: string;
+    programName?: string;
+    columnTitles?: Record<string, string>;
+    reports?: Array<Record<string, unknown> & { id: string }>;
+    customColumns?: Array<{ id: string; name: string; type?: string }>;
+    pendingDualDeleteIds?: string[];
+    matchedWorkspacesCount?: number;
+  }>('/api/workspace/restore', {
+    deviceId,
+    operatorName: params.operatorName,
+    operatorPhone: params.operatorPhone,
+  });
+
+  if (!outcome.ok || !outcome.data?.matched) {
+    return {
+      ok: false,
+      matched: false,
+      reports: [],
+      customColumns: [],
+      pendingDualDeleteIds: [],
+      matchedWorkspacesCount: 0,
+      error: outcome.error || 'لم يتم العثور على بيانات مطابقة لهذا الاسم ورقم التليفون.',
+    };
+  }
+
+  return {
+    ok: true,
+    matched: true,
+    operatorName: outcome.data.operatorName,
+    operatorPhone: outcome.data.operatorPhone,
+    programName: outcome.data.programName,
+    columnTitles: outcome.data.columnTitles,
+    reports: Array.isArray(outcome.data.reports) ? outcome.data.reports : [],
+    customColumns: Array.isArray(outcome.data.customColumns) ? outcome.data.customColumns : [],
+    pendingDualDeleteIds: Array.isArray(outcome.data.pendingDualDeleteIds)
+      ? outcome.data.pendingDualDeleteIds
+      : [],
+    matchedWorkspacesCount: outcome.data.matchedWorkspacesCount || 1,
+  };
+}
+
+/**
+ * Merges restored records into existing local records without deleting any local record,
+ * skipping any records flagged in owner pendingDualDeleteIds.
+ */
+export function mergeRestoredReportsSafely<T extends { id: string }>(
+  localReports: T[],
+  restoredReports: T[],
+  blockedIds: string[] = []
+): { merged: T[]; addedCount: number } {
+  const blocked = new Set(blockedIds);
+  const byId = new Map<string, T>();
+  for (const item of localReports) {
+    if (!blocked.has(item.id)) {
+      byId.set(item.id, item);
+    }
+  }
+  let addedCount = 0;
+  for (const remote of restoredReports) {
+    if (blocked.has(remote.id)) continue;
+    if (!byId.has(remote.id)) {
+      byId.set(remote.id, remote);
+      addedCount += 1;
+    }
+  }
+  return {
+    merged: Array.from(byId.values()),
+    addedCount,
+  };
+}
+
 
 

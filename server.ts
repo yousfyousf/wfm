@@ -34,6 +34,19 @@ import {
   createUserWorkspacesStore,
   toPublicTelemetryEvent,
 } from './server/telemetryStore.js';
+import {
+  createTemplatesStore,
+  toPublicSharedTemplate,
+} from './server/templatesStore.js';
+import {
+  createSocialStore,
+  resolveCanonicalUserKey,
+  toPublicPost,
+} from './server/socialStore.js';
+import {
+  getOptionalIntegrationsStatus,
+  resolveServerEnvConfig,
+} from './server/envConfig.js';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { getUsers, getOrCreateUser } from './src/db/users.ts';
@@ -106,6 +119,7 @@ function collectPythonFiles(dir: string, baseDir: string = dir): PythonFileEntry
 }
 
 async function startServer() {
+  const serverEnv = resolveServerEnvConfig(process.env, OWNER_EMAIL);
   const app = express();
 
   app.disable('x-powered-by');
@@ -128,14 +142,7 @@ async function startServer() {
   };
 
   const staticAllowedOrigins = new Set<string>([
-    ...(
-      (process.env.ALLOWED_ORIGIN || '') +
-      ',' +
-      (process.env.ALLOWED_ORIGINS || '')
-    )
-      .split(',')
-      .map((v) => v.trim())
-      .filter(Boolean),
+    ...serverEnv.allowedOrigins,
     'http://localhost:3000',
     'https://localhost:3000',
     'http://127.0.0.1:3000',
@@ -167,8 +174,7 @@ async function startServer() {
       return false;
     }
 
-    const appUrlOrigin = (process.env.APP_URL || '').trim();
-    if (appUrlOrigin && origin === appUrlOrigin) return true;
+    if (serverEnv.appUrl && origin === serverEnv.appUrl) return true;
 
     const rawHost = (
       typeof req.headers['x-forwarded-host'] === 'string'
@@ -219,7 +225,10 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Requested-With, X-Device-Id, X-Operator-Phone'
+      );
       res.setHeader('Access-Control-Max-Age', '600');
     }
 
@@ -234,6 +243,7 @@ async function startServer() {
   const ownerSessionStore = createOwnerSessionStore({
     persistFilePath: path.resolve(__dirname, '.data/owner-sessions.json'),
     maxSessions: 50,
+    signingSecret: serverEnv.dashboardSigningSecret,
   });
   const telemetryStore = createTelemetryStore({
     persistFilePath: path.resolve(__dirname, '.data/telemetry-events.json'),
@@ -243,6 +253,14 @@ async function startServer() {
   });
   const bannedUsersStore = createBannedUsersStore({
     persistFilePath: path.resolve(__dirname, '.data/banned-users.json'),
+  });
+  const templatesStore = createTemplatesStore({
+    persistFilePath: path.resolve(__dirname, '.data/templates.json'),
+  });
+  const socialStore = createSocialStore({
+    profilesFilePath: path.resolve(__dirname, '.data/social-profiles.json'),
+    postsFilePath: path.resolve(__dirname, '.data/social-posts.json'),
+    chatsFilePath: path.resolve(__dirname, '.data/social-chats.json'),
   });
 
   const isHttpsRequest = (req: express.Request): boolean => {
@@ -731,13 +749,15 @@ async function startServer() {
   });
 
   const emailSummarySender = createEmailSummarySender();
-  const allowedSummaryRecipients = new Set<string>([
-    OWNER_EMAIL,
-    ...(process.env.ALLOWED_SUMMARY_RECIPIENTS || '')
-      .split(',')
-      .map((v) => v.trim().toLowerCase())
-      .filter(Boolean),
-  ]);
+  const allowedSummaryRecipients = new Set<string>(serverEnv.allowedSummaryRecipients);
+
+  app.get('/api/dashboard/integrations-status', (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    res.json({
+      ok: true,
+      integrations: getOptionalIntegrationsStatus(process.env),
+    });
+  });
 
   app.post('/api/send-email-summary', async (req, res) => {
     try {
@@ -1160,12 +1180,18 @@ async function startServer() {
         operatorName: body.operatorName,
         operatorPhone: body.operatorPhone,
         version: body.version || APP_VERSION,
+        programName: body.programName,
+        columnTitles: body.columnTitles,
         reports: body.reports,
         customColumns: body.customColumns,
         activityLogs: body.activityLogs,
       });
 
-      res.json({ ok: true, summary });
+      res.json({
+        ok: true,
+        summary,
+        pendingDualDeleteIds: summary.pendingDualDeleteIds || [],
+      });
     } catch (err) {
       console.error('Telemetry snapshot error:', err);
       res.status(500).json({ ok: false, error: 'تعذر حفظ لقطة بيانات المستخدم.' });
@@ -1185,10 +1211,11 @@ async function startServer() {
         return res.status(403).json({ error: 'Forbidden' });
       }
       const selfRecord = await getOrCreateUser(req.user.uid, req.user.email || '');
-      return res.json(selfRecord ? [selfRecord] : []);
-    } catch (error: any) {
-      console.error('Failed to fetch users:', error);
-      res.status(500).json({ error: error.message || 'Failed to fetch users' });
+      return res.json(selfRecord ? [selfRecord] : [{ uid: req.user.uid, email: req.user.email || '' }]);
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Failed to fetch users';
+      console.warn('User list fallback:', msg);
+      res.status(503).json({ error: msg });
     }
   });
 
@@ -1217,10 +1244,15 @@ async function startServer() {
         }
       }
       const user = await getOrCreateUser(req.user.uid, req.user.email);
-      res.json({ ok: true, user });
-    } catch (error: any) {
-      console.error('Failed to sync user:', error);
-      res.status(500).json({ error: error.message || 'Failed to sync user' });
+      res.json({
+        ok: true,
+        sqlConfigured: Boolean(user),
+        user: user || { uid: req.user.uid, email: req.user.email },
+      });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Failed to sync user';
+      console.warn('User sync fallback:', msg);
+      res.status(503).json({ error: msg });
     }
   });
 
@@ -1515,6 +1547,535 @@ async function startServer() {
       return;
     }
     res.json({ ok: true, deletedKey: req.params.userKey });
+  });
+
+  app.delete('/api/dashboard/users/:userKey/reports/:reportId', (req, res) => {
+    const owner = requireOwnerSession(req, res);
+    if (!owner) return;
+
+    const rawMode =
+      (req.body && typeof (req.body as { mode?: unknown }).mode === 'string'
+        ? (req.body as { mode: string }).mode
+        : undefined) ||
+      (typeof req.query.mode === 'string' ? req.query.mode : undefined);
+    const mode: 'dashboard_only' | 'dashboard_and_user' =
+      rawMode === 'dashboard_and_user' ? 'dashboard_and_user' : 'dashboard_only';
+
+    const outcome = userWorkspacesStore.deleteWorkspaceReport({
+      userKey: req.params.userKey,
+      reportId: req.params.reportId,
+      mode,
+    });
+    if (!outcome.ok || !outcome.workspace) {
+      res.status(404).json({ ok: false, error: 'ملف المستخدم أو السجل غير موجود.' });
+      return;
+    }
+
+    telemetryStore.recordEvent({
+      deviceId: outcome.workspace.deviceId,
+      operatorName: outcome.workspace.operatorName,
+      operatorPhone: outcome.workspace.operatorPhone,
+      actionType: 'OWNER_DELETE_REPORT',
+      actionSummary:
+        mode === 'dashboard_and_user'
+          ? `حذف المالك (${owner.email}) سجلاً من الداش بورد وجهاز المستخدم (${req.params.reportId})`
+          : `حذف المالك (${owner.email}) سجلاً من الداش بورد فقط (${req.params.reportId})`,
+      version: APP_VERSION,
+      reportId: sanitizeTextField(req.params.reportId, 80),
+      metadata: {
+        mode,
+        targetUserKey: outcome.workspace.userKey,
+      },
+    });
+
+    res.json({
+      ok: true,
+      mode,
+      removed: outcome.removed,
+      workspace: outcome.workspace,
+    });
+  });
+
+  const enforceBanForDeviceOrPhone = (
+    req: express.Request,
+    res: express.Response,
+    params: { deviceId?: unknown; operatorPhone?: unknown }
+  ): boolean => {
+    const ownerAuth = resolveOwnerAuth(req);
+    if (ownerAuth.session) return true;
+    const cleanDevice = sanitizeTextField(params.deviceId, 64);
+    const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
+    if (!cleanDevice && !cleanPhone) return true;
+    const ban = bannedUsersStore.isBanned({
+      userKey: cleanDevice || undefined,
+      deviceId: cleanDevice || undefined,
+      operatorPhone: cleanPhone || undefined,
+    });
+    if (ban) {
+      res.status(403).json({
+        ok: false,
+        banned: true,
+        reason: ban.reason,
+        error: 'تم حظر هذا الحساب أو الجهاز من المزامنة والخدمات.',
+      });
+      return false;
+    }
+    return true;
+  };
+
+  app.post('/api/workspace/restore', (req, res) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const operatorName = sanitizeTextField(body.operatorName, 100);
+      const operatorPhone = sanitizePhoneField(body.operatorPhone, 30);
+      const deviceId = sanitizeTextField(body.deviceId, 64) || 'unknown_device';
+
+      if (
+        !takeRateLimitSlot(
+          `workspace-restore:${getRequestIp(req)}:${deviceId}`,
+          20,
+          10 * 60 * 1000
+        )
+      ) {
+        res.status(429).json({
+          ok: false,
+          error: 'تم تجاوز عدد محاولات استرجاع البيانات مؤقتاً. حاول بعد دقائق.',
+        });
+        return;
+      }
+
+      if (!operatorName || !operatorPhone) {
+        res.status(400).json({
+          ok: false,
+          error: 'يرجى إدخال اسم المستخدم ورقم التليفون بدقة للاسترجاع.',
+        });
+        return;
+      }
+
+      if (!enforceBanForDeviceOrPhone(req, res, { deviceId, operatorPhone })) {
+        return;
+      }
+
+      const restored = userWorkspacesStore.restoreByIdentity({
+        operatorName,
+        operatorPhone,
+      });
+
+      if (!restored.matched) {
+        res.status(404).json({
+          ok: false,
+          matched: false,
+          error: 'لم يتم العثور على بيانات متطابقة لهذا الاسم ورقم التليفون في الداش بورد.',
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        ...restored,
+      });
+    } catch (err) {
+      console.error('Workspace restore error:', err);
+      res.status(500).json({ ok: false, error: 'تعذر استرجاع بيانات الحساب من الداش بورد.' });
+    }
+  });
+
+  app.post('/api/workspace/ack-dual-deletes', (req, res) => {
+    try {
+      const body = (req.body || {}) as { deviceId?: unknown; ids?: unknown };
+      const deviceId = sanitizeTextField(body.deviceId, 64);
+      const ids = Array.isArray(body.ids) ? body.ids.map((v) => String(v)) : [];
+      if (!deviceId || ids.length === 0) {
+        res.status(400).json({ ok: false });
+        return;
+      }
+      const acknowledged = userWorkspacesStore.ackDualDeletes(deviceId, ids);
+      res.json({ ok: true, acknowledged });
+    } catch {
+      res.status(500).json({ ok: false });
+    }
+  });
+
+  // ---------------- Shared Templates (Owner-managed, strictly UI/style schema) ----------------
+  app.get('/api/templates', (req, res) => {
+    const deviceId =
+      req.headers['x-device-id'] || (typeof req.query.deviceId === 'string' ? req.query.deviceId : undefined);
+    const operatorPhone =
+      req.headers['x-operator-phone'] ||
+      (typeof req.query.operatorPhone === 'string' ? req.query.operatorPhone : undefined);
+    if (!enforceBanForDeviceOrPhone(req, res, { deviceId, operatorPhone })) return;
+
+    res.json({
+      ok: true,
+      templates: templatesStore.listPublicTemplates(),
+    });
+  });
+
+  app.post('/api/templates', (req, res) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      if (
+        !takeRateLimitSlot(
+          `templates-create:${getRequestIp(req)}`,
+          25,
+          15 * 60 * 1000
+        )
+      ) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز عدد محاولات حفظ القوالب.' });
+        return;
+      }
+      if (
+        !enforceBanForDeviceOrPhone(req, res, {
+          deviceId: body.createdByDeviceId || body.deviceId,
+          operatorPhone: body.createdByPhone || body.operatorPhone,
+        })
+      ) {
+        return;
+      }
+
+      const created = templatesStore.createTemplate({
+        name: body.name,
+        description: body.description,
+        category: body.category,
+        programName: body.programName,
+        columnTitles: body.columnTitles,
+        customColumns: body.customColumns,
+        excelStyle: body.excelStyle,
+        analyticsLayout: body.analyticsLayout,
+        createdByName: body.createdByName || body.operatorName,
+        createdByPhone: body.createdByPhone || body.operatorPhone,
+        createdByDeviceId: body.createdByDeviceId || body.deviceId,
+      });
+
+      res.json({
+        ok: true,
+        template: toPublicSharedTemplate(created),
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'تعذر حفظ القالب.',
+      });
+    }
+  });
+
+  app.post('/api/templates/:id/try', (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    if (
+      !enforceBanForDeviceOrPhone(req, res, {
+        deviceId: body.deviceId,
+        operatorPhone: body.operatorPhone,
+      })
+    ) {
+      return;
+    }
+
+    const updated = templatesStore.recordTrial(req.params.id, {
+      deviceId: body.deviceId,
+      operatorName: body.operatorName,
+      operatorPhone: body.operatorPhone,
+    });
+    if (!updated) {
+      res.status(404).json({ ok: false, error: 'القالب المطلوب غير متاح أو غير نشط.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      template: toPublicSharedTemplate(updated),
+    });
+  });
+
+  app.get('/api/dashboard/templates', (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    res.json({
+      ok: true,
+      templates: templatesStore.listOwnerTemplates(),
+    });
+  });
+
+  app.patch('/api/dashboard/templates/:id', (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const updated = templatesStore.updateTemplate(req.params.id, {
+      name: body.name,
+      description: body.description,
+      category: body.category,
+      programName: body.programName,
+      columnTitles: body.columnTitles,
+      customColumns: body.customColumns,
+      excelStyle: body.excelStyle,
+      analyticsLayout: body.analyticsLayout,
+      isActive: body.isActive,
+    });
+    if (!updated) {
+      res.status(404).json({ ok: false, error: 'القالب غير موجود.' });
+      return;
+    }
+    res.json({ ok: true, template: updated });
+  });
+
+  app.delete('/api/dashboard/templates/:id', (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const deleted = templatesStore.deleteTemplate(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ ok: false, error: 'القالب غير موجود.' });
+      return;
+    }
+    res.json({ ok: true, deletedId: req.params.id });
+  });
+
+  // ---------------- User Profiles, Posts Feed, & Participant-Isolated Chat ----------------
+  const extractSocialActor = (req: express.Request) => {
+    const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+      ? req.body
+      : {}) as Record<string, unknown>;
+    const deviceId =
+      body.deviceId ||
+      req.headers['x-device-id'] ||
+      (typeof req.query.deviceId === 'string' ? req.query.deviceId : '');
+    const operatorPhone =
+      body.operatorPhone ||
+      req.headers['x-operator-phone'] ||
+      (typeof req.query.operatorPhone === 'string' ? req.query.operatorPhone : '');
+    const operatorName =
+      body.operatorName ||
+      (typeof req.query.operatorName === 'string' ? req.query.operatorName : '');
+    const callerKey = resolveCanonicalUserKey({ operatorPhone, deviceId });
+    return { body, deviceId, operatorPhone, operatorName, callerKey };
+  };
+
+  app.get('/api/profile', (req, res) => {
+    const actor = extractSocialActor(req);
+    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+    const targetKey = typeof req.query.userKey === 'string' ? req.query.userKey : undefined;
+    const profile = socialStore.getProfile({
+      userKey: targetKey,
+      operatorPhone: actor.operatorPhone,
+      deviceId: actor.deviceId,
+    });
+    if (!profile) {
+      res.json({
+        ok: true,
+        profile: {
+          userKey: actor.callerKey,
+          deviceId: sanitizeTextField(actor.deviceId, 64) || 'unknown_device',
+          operatorName: sanitizeTextField(actor.operatorName, 100) || '',
+          operatorPhone: sanitizePhoneField(actor.operatorPhone, 30),
+          bio: '',
+        },
+      });
+      return;
+    }
+    res.json({ ok: true, profile });
+  });
+
+  app.put('/api/profile', (req, res) => {
+    try {
+      const actor = extractSocialActor(req);
+      if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+      if (
+        !takeRateLimitSlot(
+          `profile-put:${getRequestIp(req)}:${actor.callerKey}`,
+          40,
+          10 * 60 * 1000
+        )
+      ) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز عدد محاولات تحديث الملف الشخصي.' });
+        return;
+      }
+
+      const saved = socialStore.upsertProfile({
+        deviceId: actor.deviceId,
+        operatorName: actor.operatorName,
+        operatorPhone: actor.operatorPhone,
+        bio: actor.body.bio,
+        avatarDataUrl: actor.body.avatarDataUrl,
+        removeAvatar: actor.body.removeAvatar === true,
+      });
+      res.json({ ok: true, profile: saved });
+    } catch {
+      res.status(500).json({ ok: false, error: 'تعذر حفظ الملف الشخصي.' });
+    }
+  });
+
+  app.get('/api/directory/profiles', (req, res) => {
+    const actor = extractSocialActor(req);
+    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+    // Also merge known workspace names as reachable directory entries without exposing private reports/phones
+    const dir = socialStore.listDirectoryProfiles();
+    const seen = new Set(dir.map((d) => d.userKey));
+    for (const ws of userWorkspacesStore.listSummaries()) {
+      const wsKey = resolveCanonicalUserKey({
+        operatorPhone: ws.operatorPhone,
+        deviceId: ws.deviceId,
+      });
+      if (!seen.has(wsKey) && ws.operatorName) {
+        seen.add(wsKey);
+        dir.push({
+          userKey: wsKey,
+          operatorName: ws.operatorName,
+          bio: '',
+          updatedAt: ws.lastSyncedAt,
+        });
+      }
+    }
+    res.json({ ok: true, profiles: dir });
+  });
+
+  app.get('/api/posts', (req, res) => {
+    const actor = extractSocialActor(req);
+    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+    res.json({ ok: true, posts: socialStore.listPosts() });
+  });
+
+  app.post('/api/posts', (req, res) => {
+    try {
+      const actor = extractSocialActor(req);
+      if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+      if (
+        !takeRateLimitSlot(
+          `posts-create:${getRequestIp(req)}:${actor.callerKey}`,
+          30,
+          10 * 60 * 1000
+        )
+      ) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز حد النشر المؤقت.' });
+        return;
+      }
+
+      const created = socialStore.createPost({
+        deviceId: actor.deviceId,
+        operatorName: actor.operatorName,
+        operatorPhone: actor.operatorPhone,
+        text: actor.body.text,
+        imageDataUrl: actor.body.imageDataUrl,
+      });
+      res.json({ ok: true, post: toPublicPost(created) });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'تعذر نشر البوست.',
+      });
+    }
+  });
+
+  app.patch('/api/posts/:id', (req, res) => {
+    const actor = extractSocialActor(req);
+    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+    const ownerAuth = resolveOwnerAuth(req);
+    const outcome = socialStore.updatePost({
+      postId: req.params.id,
+      callerKey: actor.callerKey,
+      callerDeviceId: sanitizeTextField(actor.deviceId, 64),
+      isOwner: Boolean(ownerAuth.session),
+      text: actor.body.text,
+      imageDataUrl: actor.body.imageDataUrl,
+      removeImage: actor.body.removeImage === true,
+    });
+    if (!outcome.ok || !outcome.post) {
+      res.status(outcome.status).json({ ok: false, error: outcome.error });
+      return;
+    }
+    res.json({ ok: true, post: toPublicPost(outcome.post) });
+  });
+
+  app.delete('/api/posts/:id', (req, res) => {
+    const actor = extractSocialActor(req);
+    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+    const ownerAuth = resolveOwnerAuth(req);
+    const outcome = socialStore.deletePost({
+      postId: req.params.id,
+      callerKey: actor.callerKey,
+      callerDeviceId: sanitizeTextField(actor.deviceId, 64),
+      isOwner: Boolean(ownerAuth.session),
+    });
+    if (!outcome.ok) {
+      res.status(outcome.status).json({ ok: false, error: outcome.error });
+      return;
+    }
+    res.json({ ok: true, deletedId: req.params.id });
+  });
+
+  app.get('/api/chat/threads', (req, res) => {
+    const actor = extractSocialActor(req);
+    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+    if (actor.callerKey === 'unknown_user') {
+      res.status(400).json({ ok: false, error: 'هوية المستخدم مطلوبة لعرض المحادثات.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      callerKey: actor.callerKey,
+      threads: socialStore.listThreadsForCaller(actor.callerKey),
+    });
+  });
+
+  app.get('/api/chat/messages', (req, res) => {
+    const actor = extractSocialActor(req);
+    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+    const peerKey = typeof req.query.peerKey === 'string' ? req.query.peerKey : '';
+    if (actor.callerKey === 'unknown_user' || !peerKey.trim()) {
+      res.status(400).json({ ok: false, error: 'يرجى تحديد الطرفين لعرض المحادثة.' });
+      return;
+    }
+    // Participant isolation: server restricts exclusively to messages between callerKey and peerKey
+    res.json({
+      ok: true,
+      callerKey: actor.callerKey,
+      peerKey: sanitizeTextField(peerKey, 80),
+      messages: socialStore.getThreadMessages({
+        callerKey: actor.callerKey,
+        peerKey,
+      }),
+    });
+  });
+
+  app.post('/api/chat/messages', (req, res) => {
+    try {
+      const actor = extractSocialActor(req);
+      if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+      if (actor.callerKey === 'unknown_user') {
+        res.status(400).json({ ok: false, error: 'أكمل تسجيل بياناتك قبل إرسال الرسائل.' });
+        return;
+      }
+      if (
+        !takeRateLimitSlot(
+          `chat-send:${getRequestIp(req)}:${actor.callerKey}`,
+          90,
+          5 * 60 * 1000
+        )
+      ) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز عدد الرسائل المسموح بها مؤقتاً.' });
+        return;
+      }
+
+      const message = socialStore.sendMessage({
+        callerKey: actor.callerKey,
+        senderName: actor.operatorName,
+        recipientKey: actor.body.recipientKey,
+        recipientName: actor.body.recipientName,
+        text: actor.body.text,
+        clientTempId: actor.body.clientTempId,
+      });
+      res.json({ ok: true, message });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'تعذر إرسال الرسالة.',
+      });
+    }
+  });
+
+  app.post('/api/chat/read', (req, res) => {
+    const actor = extractSocialActor(req);
+    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+    const peerKey = sanitizeTextField(actor.body.peerKey, 80);
+    if (actor.callerKey === 'unknown_user' || !peerKey) {
+      res.status(400).json({ ok: false });
+      return;
+    }
+    const updatedCount = socialStore.markThreadRead(actor.callerKey, peerKey);
+    res.json({ ok: true, updatedCount });
   });
 
   app.get(['/api/dashboard/:key', '/api/dashboard/:key/'], (_req, res) => {
@@ -1949,7 +2510,7 @@ async function startServer() {
     }
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  if (!serverEnv.isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -1964,7 +2525,7 @@ async function startServer() {
     });
   }
 
-  const port = Number(process.env.PORT || 3000);
+  const port = serverEnv.port;
   app.listen(port, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${port}`);
   });

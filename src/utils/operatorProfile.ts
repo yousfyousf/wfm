@@ -146,6 +146,10 @@ export interface AppUpdateCheckResult {
   releaseNotes: string;
   exeDownloadUrl: string;
   apkDownloadUrl: string;
+  exeSizeBytes?: number;
+  apkSizeBytes?: number;
+  exeAssetName?: string;
+  apkAssetName?: string;
   publishedDate: string;
   localPublishedDate?: string;
   dateComparison?: 'remote_newer' | 'same' | 'local_newer';
@@ -158,6 +162,50 @@ export interface AppUpdateCheckResult {
     | 'mock';
   commitSha?: string;
   noticeMessage?: string;
+}
+
+export function formatReleaseAssetSize(
+  bytes: number | undefined,
+  lang: 'ar' | 'en' = 'ar'
+): string | null {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) {
+    return null;
+  }
+  const kb = 1024;
+  const mb = kb * 1024;
+  const gb = mb * 1024;
+  if (bytes >= gb) {
+    const val = (bytes / gb).toFixed(2);
+    return lang === 'en' ? `${val} GB` : `${val} جيجابايت`;
+  }
+  if (bytes >= mb) {
+    const val = (bytes / mb).toFixed(1);
+    return lang === 'en' ? `${val} MB` : `${val} ميجابايت`;
+  }
+  const val = Math.max(1, Math.round(bytes / kb));
+  return lang === 'en' ? `${val} KB` : `${val} كيلوبايت`;
+}
+
+export function formatReleaseDate(
+  dateStr: string | undefined,
+  lang: 'ar' | 'en' = 'ar'
+): string {
+  if (!dateStr || !dateStr.trim()) {
+    return lang === 'en' ? 'Unspecified' : 'غير متوفر';
+  }
+  const parsed = new Date(dateStr);
+  if (Number.isNaN(parsed.getTime())) {
+    return dateStr.slice(0, 10);
+  }
+  try {
+    return parsed.toLocaleDateString(lang === 'en' ? 'en-US' : 'ar-SA', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    });
+  } catch {
+    return dateStr.slice(0, 10);
+  }
 }
 
 export function compareSemver(current: string, target: string): number {
@@ -261,6 +309,10 @@ export async function checkAppUpdates(
           releaseNotes?: string;
           exeDownloadUrl?: string;
           apkDownloadUrl?: string;
+          exeSizeBytes?: number;
+          apkSizeBytes?: number;
+          exeAssetName?: string;
+          apkAssetName?: string;
           publishedDate?: string;
           commitSha?: string;
           dateComparison?: 'remote_newer' | 'same' | 'local_newer';
@@ -285,6 +337,10 @@ export async function checkAppUpdates(
               gh.releaseNotes || 'تم فحص التحديثات بنجاح.',
             exeDownloadUrl: gh.exeDownloadUrl || '/api/download-exe',
             apkDownloadUrl: gh.apkDownloadUrl || '/api/download-apk',
+            ...(typeof gh.exeSizeBytes === 'number' ? { exeSizeBytes: gh.exeSizeBytes } : {}),
+            ...(typeof gh.apkSizeBytes === 'number' ? { apkSizeBytes: gh.apkSizeBytes } : {}),
+            ...(gh.exeAssetName ? { exeAssetName: gh.exeAssetName } : {}),
+            ...(gh.apkAssetName ? { apkAssetName: gh.apkAssetName } : {}),
             publishedDate: gh.publishedDate || now.toISOString().slice(0, 10),
             localPublishedDate: localVersionMeta?.publishedDate,
             dateComparison: gh.dateComparison,
@@ -417,10 +473,15 @@ export async function checkAppUpdates(
 
       let exeUrl = '/api/download-exe';
       let apkUrl = '/api/download-apk';
+      let exeSizeBytes: number | undefined;
+      let apkSizeBytes: number | undefined;
+      let exeAssetName: string | undefined;
+      let apkAssetName: string | undefined;
       if (Array.isArray(releaseData?.assets)) {
         const assets = releaseData.assets as Array<{
           name?: string;
           browser_download_url?: string;
+          size?: number;
         }>;
         const exeAsset =
           assets.find(
@@ -433,6 +494,10 @@ export async function checkAppUpdates(
         );
         if (exeAsset?.browser_download_url) exeUrl = exeAsset.browser_download_url;
         if (apkAsset?.browser_download_url) apkUrl = apkAsset.browser_download_url;
+        if (typeof exeAsset?.size === 'number' && exeAsset.size > 0) exeSizeBytes = exeAsset.size;
+        if (typeof apkAsset?.size === 'number' && apkAsset.size > 0) apkSizeBytes = apkAsset.size;
+        if (exeAsset?.name) exeAssetName = exeAsset.name;
+        if (apkAsset?.name) apkAssetName = apkAsset.name;
       }
 
       const releaseTitle = newerSemver
@@ -463,6 +528,10 @@ export async function checkAppUpdates(
         releaseNotes,
         exeDownloadUrl: exeUrl,
         apkDownloadUrl: apkUrl,
+        ...(exeSizeBytes !== undefined ? { exeSizeBytes } : {}),
+        ...(apkSizeBytes !== undefined ? { apkSizeBytes } : {}),
+        ...(exeAssetName ? { exeAssetName } : {}),
+        ...(apkAssetName ? { apkAssetName } : {}),
         publishedDate: relDate,
         localPublishedDate: localVersionMeta?.publishedDate,
         checkedAt,

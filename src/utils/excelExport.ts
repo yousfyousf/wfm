@@ -8,6 +8,12 @@ import {
   type ExportGroupingMode,
   type ReportRecord,
 } from './reportLogic';
+import {
+  DEFAULT_EXCEL_STYLE_CONFIG,
+  resolveEffectiveExcelHeaderColor,
+  type ExcelTableStyleConfig,
+} from './excelStyleConfig';
+import type { SupportedLanguage } from './i18n';
 
 const COLUMN_WIDTHS = [6, 14, 22, 16, 20, 15, 15, 19, 15, 16, 22, 16, 28, 19, 19];
 
@@ -38,6 +44,10 @@ export interface ExcelExportOptions {
   columnOrder?: string[];
   columnTitles?: Record<string, string>;
   hiddenColumns?: string[];
+  styleConfig?: ExcelTableStyleConfig;
+  activeAccentColor?: string;
+  language?: SupportedLanguage;
+  programName?: string;
 }
 
 export const SUMMARY_EXCEL_COLUMNS = [
@@ -58,15 +68,23 @@ export async function exportReportsToExcelBlob(
   targetMonthOrOptions?: string | ExcelExportOptions
 ): Promise<Blob> {
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'نظام متابعة البلاغات';
-  workbook.created = new Date();
-
   const options: ExcelExportOptions =
     typeof targetMonthOrOptions === 'string'
       ? { mode: 'selected_month', selectedMonth: targetMonthOrOptions }
       : targetMonthOrOptions ?? { mode: 'all_by_month' };
 
+  workbook.creator = options.programName || 'نظام متابعة البلاغات';
+  workbook.created = new Date();
+
   const isSummary = options.exportFormat === 'summary';
+  const effStyle: ExcelTableStyleConfig = options.styleConfig ?? DEFAULT_EXCEL_STYLE_CONFIG;
+  const headerHex = resolveEffectiveExcelHeaderColor(
+    effStyle,
+    options.activeAccentColor
+  )
+    .replace('#', '')
+    .toUpperCase();
+  const rightToLeft = options.language !== 'en';
 
   const sheetEntries = groupReportsByExportMode(
     reports,
@@ -99,16 +117,43 @@ export async function exportReportsToExcelBlob(
     usedSheetNames.add(safeName);
 
     const ws = workbook.addWorksheet(safeName, {
-      views: [{ rightToLeft: true, state: 'frozen', ySplit: 1 }],
+      views: [
+        {
+          rightToLeft,
+          ...(effStyle.freezeHeader ? { state: 'frozen', ySplit: 1 } : {}),
+          showGridLines: effStyle.showGridlines,
+        },
+      ],
     });
 
     const headerRow = ws.addRow(allHeaders);
     headerRow.height = 30;
+    const summaryWidths = [6, 14, 16, 20, 15, 16, 21, 15, 17];
+    const measuredColWidths = allHeaders.map((hdr, idx) => {
+      const base = isSummary
+        ? (summaryWidths[idx] ?? 16)
+        : (COLUMN_WIDTHS[idx] ?? 18);
+      return effStyle.autoColumnWidth
+        ? Math.max(base, Math.min(36, String(hdr || '').length + 5))
+        : base;
+    });
+
+    const cellBorders: Partial<ExcelJS.Borders> = effStyle.showGridlines
+      ? {
+          top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        }
+      : {
+          bottom: { style: 'hair', color: { argb: 'FFE2E8F0' } },
+        };
+
     headerRow.eachCell((cell, colNum) => {
       cell.fill = {
         type: 'pattern',
         pattern: 'solid',
-        fgColor: { argb: 'FF1E3A5F' },
+        fgColor: { argb: `FF${headerHex}` },
       };
       cell.font = {
         name: 'Cairo',
@@ -121,16 +166,17 @@ export async function exportReportsToExcelBlob(
         vertical: 'middle',
         wrapText: true,
       };
-      cell.border = {
-        top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-      };
-      const summaryWidths = [6, 14, 16, 20, 15, 16, 21, 15, 17];
-      ws.getColumn(colNum).width = isSummary
-        ? (summaryWidths[colNum - 1] ?? 16)
-        : (COLUMN_WIDTHS[colNum - 1] ?? 18);
+      cell.border = effStyle.showGridlines
+        ? {
+            top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+            bottom: { style: 'medium', color: { argb: 'FF94A3B8' } },
+            left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+            right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          }
+        : {
+            bottom: { style: 'medium', color: { argb: `FF${headerHex}` } },
+          };
+      ws.getColumn(colNum).width = measuredColWidths[colNum - 1] ?? 18;
     });
 
     rows.forEach((rec, index) => {
@@ -214,6 +260,18 @@ export async function exportReportsToExcelBlob(
               }
             }
           });
+
+      if (effStyle.autoColumnWidth) {
+        rowValues.forEach((val, colIdx) => {
+          if (val !== null && val !== undefined && typeof val !== 'object') {
+            const len = String(val).length + 4;
+            if (len > measuredColWidths[colIdx]) {
+              measuredColWidths[colIdx] = Math.min(44, len);
+            }
+          }
+        });
+      }
+
       const row = ws.addRow(rowValues);
 
       const hasCustomImage =
@@ -243,13 +301,8 @@ export async function exportReportsToExcelBlob(
           vertical: 'middle',
           wrapText: true,
         };
-        cell.border = {
-          top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-          bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-          left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-          right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        };
-        if (seq % 2 === 0) {
+        cell.border = cellBorders;
+        if (effStyle.zebraStriping && seq % 2 === 0) {
           cell.fill = {
             type: 'pattern',
             pattern: 'solid',
@@ -316,6 +369,59 @@ export async function exportReportsToExcelBlob(
         });
       }
     });
+
+    if (effStyle.autoColumnWidth) {
+      measuredColWidths.forEach((w, idx) => {
+        ws.getColumn(idx + 1).width = w;
+      });
+    }
+
+    if (effStyle.includeSummaryRow && rows.length > 0) {
+      const avgDelay = Math.round(
+        rows.reduce((sum, r) => sum + (Number(r.assignmentDelayMinutes) || 0), 0) /
+          rows.length
+      );
+      const delayColIdx = !isSummary
+        ? resolvedColumns.findIndex((c) => c.key === 'التسجيل&للاسناد')
+        : -1;
+      const totalsValues = allHeaders.map((_, colIdx) => {
+        if (colIdx === 0) return options.language === 'en' ? 'Total' : 'الإجمالي';
+        if (colIdx === 1)
+          return options.language === 'en'
+            ? `${rows.length} records`
+            : `${rows.length} سجل`;
+        if (colIdx === delayColIdx)
+          return options.language === 'en'
+            ? `Avg: ${avgDelay}m`
+            : `متوسط: ${avgDelay} د`;
+        return '';
+      });
+      const totalsRow = ws.addRow(totalsValues);
+      totalsRow.height = 26;
+      totalsRow.eachCell((cell) => {
+        cell.font = {
+          name: 'Cairo',
+          size: 10,
+          bold: true,
+          color: { argb: `FF${headerHex}` },
+        };
+        cell.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: 'FFE2E8F0' },
+        };
+        cell.alignment = {
+          horizontal: 'center',
+          vertical: 'middle',
+        };
+        cell.border = {
+          top: { style: 'medium', color: { argb: `FF${headerHex}` } },
+          bottom: { style: 'double', color: { argb: `FF${headerHex}` } },
+          left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        };
+      });
+    }
 
     const lastRow = Math.max(1, rows.length + 1);
     ws.autoFilter = `A1:${lastColLetter}${lastRow}`;
