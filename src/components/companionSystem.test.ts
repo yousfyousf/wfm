@@ -1,0 +1,435 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import React from 'react';
+import { renderToString } from 'react-dom/server';
+import { FlameCharacter, type FlameCharacterState } from './FlameCharacter';
+import { InAppAssistant } from './InAppAssistant';
+import { AppearanceModal, AppearanceTriggerButton } from './AppearanceModal';
+import { CompanionMiniGames } from './CompanionMiniGames';
+import { ReportsTable } from './ReportsTable';
+import {
+  AVATAR_SHAPES,
+  DAILY_COMPANION_TASKS,
+  DEFAULT_COMPANION_PREFERENCES,
+  resetCompanionPreferences,
+  saveCompanionPreferences,
+} from '../utils/companionConfig';
+import { DEFAULT_APPEARANCE } from '../utils/appearance';
+import {
+  getFixedSystemBrandTitle,
+  upsertAppliedTemplateTab,
+} from '../utils/programProfile';
+
+const ALL_MOODS: FlameCharacterState[] = [
+  'idle',
+  'hover',
+  'thinking',
+  'guiding',
+  'success',
+  'sleeping',
+  'playing',
+  'dancing',
+  'hiding',
+  'bored',
+  'petting',
+  'watering',
+];
+
+test('FlameCharacter renders living flame body, articulated animated hands across ALL 5 shapes, and unique defs IDs', () => {
+  for (const shape of AVATAR_SHAPES) {
+    const html = renderToString(
+      React.createElement(FlameCharacter, {
+        archetype: shape.id,
+        state: 'idle',
+        size: 62,
+        accentColor: '#0ea5e9',
+        isDark: true,
+        language: 'ar',
+      })
+    );
+
+    assert.ok(html.includes('data-testid="companion-avatar-svg"'), `Missing SVG for ${shape.id}`);
+    assert.ok(html.includes('data-testid="companion-hands"'), `Missing animated hands for ${shape.id}`);
+    assert.ok(html.includes(`data-hands-archetype="${shape.id}"`), `Missing hands parity archetype for ${shape.id}`);
+    assert.ok(html.includes(`data-archetype="${shape.id}"`), `Missing archetype marker for ${shape.id}`);
+    assert.ok(html.includes('width="62" height="62"'), `Zero dimensions for ${shape.id}`);
+    assert.ok(html.includes('opacity:1'), `Hidden opacity for ${shape.id}`);
+    assert.match(html, /id="charOuter-[^"]+"/);
+
+    if (shape.id === 'wameed') {
+      assert.ok(html.includes('data-testid="companion-flame-body"'), 'Wameed must render multi-layered flame body');
+    }
+  }
+
+  // Multiple avatars rendered together must have distinct <defs> IDs via useId()
+  const dualHtml = renderToString(
+    React.createElement(
+      'div',
+      null,
+      React.createElement(FlameCharacter, { archetype: 'wameed', size: 62 }),
+      React.createElement(FlameCharacter, { archetype: 'rased', size: 40 })
+    )
+  );
+  const ids = [...dualHtml.matchAll(/id="(charOuter-[^"]+)"/g)].map((m) => m[1]);
+  assert.equal(ids.length, 2);
+  assert.notEqual(ids[0], ids[1]);
+});
+
+test('FlameCharacter renders rising hearts on petting and animated droplets on watering across normal and Low-Spec modes', () => {
+  for (const lowSpecMode of [false, true]) {
+    const petHtml = renderToString(
+      React.createElement(FlameCharacter, {
+        archetype: 'wameed',
+        state: 'petting',
+        size: 86,
+        accentColor: '#0ea5e9',
+        isDark: true,
+        lowSpecMode,
+        language: 'ar',
+      })
+    );
+    assert.ok(petHtml.includes('data-testid="companion-pet-hearts"'));
+    assert.ok(petHtml.includes('♥'));
+
+    const waterHtml = renderToString(
+      React.createElement(FlameCharacter, {
+        archetype: 'rased',
+        state: 'watering',
+        size: 86,
+        accentColor: '#0ea5e9',
+        isDark: false,
+        lowSpecMode,
+        language: 'ar',
+      })
+    );
+    assert.ok(waterHtml.includes('data-testid="companion-water-drops"'));
+    assert.ok(waterHtml.includes('💧'));
+  }
+});
+
+test('FlameCharacter speech bubble is transparent / background-free without solid card boxes', () => {
+  for (const isDark of [true, false]) {
+    const html = renderToString(
+      React.createElement(FlameCharacter, {
+        archetype: 'wameed',
+        state: 'idle',
+        size: 62,
+        isDark,
+        language: 'ar',
+        showSpeechBubble: true,
+        speechText: 'أهلاً بك يا بطل!',
+      })
+    );
+    assert.ok(html.includes('data-testid="companion-speech-bubble"'));
+    assert.ok(html.includes('data-bubble-style="transparent"'));
+    assert.ok(html.includes('bg-transparent border-0 shadow-none'));
+    assert.ok(!html.includes('bg-white/95'), 'Speech bubble must never render an opaque card box');
+    assert.ok(!html.includes('backdrop-blur-md'), 'Speech bubble must stay background-free');
+  }
+});
+
+test('FlameCharacter keeps visibility, articulated hands, and dimensions in Low-Spec Mode across ALL moods & shapes', () => {
+  for (const shape of AVATAR_SHAPES) {
+    for (const mood of ALL_MOODS) {
+      const html = renderToString(
+        React.createElement(FlameCharacter, {
+          archetype: shape.id,
+          state: mood,
+          size: 62,
+          lowSpecMode: true,
+          isDark: true,
+          language: 'ar',
+        })
+      );
+
+      assert.ok(html.includes('data-testid="companion-avatar-svg"'));
+      assert.ok(html.includes('data-testid="companion-hands"'));
+      assert.ok(html.includes(`data-hands-state="${mood}"`));
+      assert.ok(html.includes('data-low-spec="true"'));
+      assert.ok(html.includes('width="62" height="62"'));
+      assert.ok(html.includes('opacity:1'));
+    }
+  }
+
+  const danceHtml = renderToString(
+    React.createElement(FlameCharacter, { archetype: 'sharara', state: 'dancing', size: 62, lowSpecMode: true })
+  );
+  assert.ok(danceHtml.includes('♪'));
+
+  const hideHtml = renderToString(
+    React.createElement(FlameCharacter, { archetype: 'sukoon', state: 'hiding', size: 62, lowSpecMode: true })
+  );
+  assert.ok(hideHtml.includes('؟'));
+
+  const sleepHtml = renderToString(
+    React.createElement(FlameCharacter, { archetype: 'maidani', state: 'sleeping', size: 62, lowSpecMode: true })
+  );
+  assert.ok(sleepHtml.includes('Zzz'));
+});
+
+test('InAppAssistant renders visible companion strictly for guiding/chat (no external games) below modals and hides cleanly when isVisible=false', () => {
+  resetCompanionPreferences();
+  const visibleHtml = renderToString(
+    React.createElement(InAppAssistant, {
+      reports: [],
+      isOwner: false,
+      currentVersion: '2.0.0',
+      language: 'ar',
+      lowSpecMode: false,
+    })
+  );
+  assert.ok(visibleHtml.includes('data-testid="in-app-assistant-toggle-btn"'));
+  assert.ok(visibleHtml.includes('data-portal-mounted="true"'));
+  assert.ok(visibleHtml.includes('data-testid="companion-avatar-svg"'));
+  assert.ok(visibleHtml.includes('width:62px;height:62px'));
+  // Disciplined z-index: above header (30) and strictly below open modals (50)
+  assert.ok(visibleHtml.includes('z-index:44'), 'Floating companion must sit at z-index:44 below z-50 modals');
+  assert.ok(!visibleHtml.includes('z-index:9999'));
+  // External assistant must NEVER expose play/games/customize tabs or quick game buttons
+  assert.ok(!visibleHtml.includes('assistant-tab-customize'));
+  assert.ok(!visibleHtml.includes('assistant-tab-play'));
+  assert.ok(!visibleHtml.includes('companion-pet-btn'));
+  assert.ok(!visibleHtml.includes('minigame-tab-rps'));
+
+  // Low-Spec mode still renders visibly
+  const lowSpecHtml = renderToString(
+    React.createElement(InAppAssistant, {
+      reports: [],
+      isOwner: false,
+      currentVersion: '2.0.0',
+      language: 'ar',
+      lowSpecMode: true,
+    })
+  );
+  assert.ok(lowSpecHtml.includes('data-testid="companion-avatar-svg"'));
+  assert.ok(lowSpecHtml.includes('data-low-spec="true"'));
+
+  // Explicit hide turns off rendering cleanly without orphaned badge
+  saveCompanionPreferences({ ...DEFAULT_COMPANION_PREFERENCES, isVisible: false });
+  const hiddenHtml = renderToString(
+    React.createElement(InAppAssistant, {
+      reports: [],
+      isOwner: false,
+      currentVersion: '2.0.0',
+      language: 'ar',
+    })
+  );
+  assert.equal(hiddenHtml, '');
+
+  resetCompanionPreferences();
+});
+
+test('CompanionMiniGames exposes all six interactions/mini-games including water play inside Friend stage', () => {
+  assert.equal(DAILY_COMPANION_TASKS.length, 5);
+  assert.ok(DAILY_COMPANION_TASKS.some((t) => t.id === 'water'));
+
+  const html = renderToString(
+    React.createElement(CompanionMiniGames, {
+      language: 'ar',
+      companionName: 'راصد',
+      userNickname: 'يوسف',
+      accentColor: '#0ea5e9',
+      dailyTasksDone: ['water'],
+      onPet: () => {},
+      onHighFive: () => {},
+      onDance: () => {},
+      onWater: () => {},
+      onGameRoundComplete: () => {},
+    })
+  );
+
+  assert.ok(html.includes('data-testid="companion-pet-btn"'));
+  assert.ok(html.includes('data-testid="companion-highfive-btn"'));
+  assert.ok(html.includes('data-testid="companion-dance-btn"'));
+  assert.ok(html.includes('data-testid="companion-water-btn"'));
+  assert.ok(html.includes('data-testid="minigame-tab-rps"'));
+  assert.ok(html.includes('data-testid="minigame-tab-which_hand"'));
+  assert.ok(html.includes('data-testid="minigame-tab-catch_sparks"'));
+  assert.ok(html.includes('data-testid="minigame-tab-peekaboo"'));
+  assert.ok(html.includes('data-testid="minigame-tab-dance"'));
+  assert.ok(html.includes('data-testid="minigame-tab-water"'));
+});
+
+test('Top Settings trigger uses gear icon, Appearance tab holds Language & System Sync, and الصديق tab hosts live stage + mini-games', () => {
+  resetCompanionPreferences();
+
+  const triggerHtml = renderToString(
+    React.createElement(AppearanceTriggerButton, {
+      appearance: DEFAULT_APPEARANCE,
+      onClick: () => {},
+      testId: 'header-appearance-btn',
+    })
+  );
+  assert.ok(triggerHtml.includes('data-testid="header-appearance-btn"'));
+  assert.ok(triggerHtml.includes('الإعدادات'));
+
+  const appearanceTabHtml = renderToString(
+    React.createElement(AppearanceModal, {
+      isOpen: true,
+      appearance: DEFAULT_APPEARANCE,
+      isDarkMode: true,
+      initialTab: 'appearance',
+      onSelectPreset: () => {},
+      onUpdateAppearance: () => {},
+      onToggleLightDark: () => {},
+      onReset: () => {},
+      onResetThemeToSystem: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(appearanceTabHtml.includes('data-testid="settings-language-section"'));
+  assert.ok(appearanceTabHtml.includes('data-testid="settings-language-ar-btn"'));
+  assert.ok(appearanceTabHtml.includes('data-testid="settings-language-en-btn"'));
+  assert.ok(appearanceTabHtml.includes('data-testid="settings-reset-theme-system-btn"'));
+  assert.ok(appearanceTabHtml.includes('الصديق'));
+
+  const companionTabHtml = renderToString(
+    React.createElement(AppearanceModal, {
+      isOpen: true,
+      appearance: DEFAULT_APPEARANCE,
+      isDarkMode: true,
+      initialTab: 'companion',
+      onSelectPreset: () => {},
+      onUpdateAppearance: () => {},
+      onToggleLightDark: () => {},
+      onReset: () => {},
+      onClose: () => {},
+      onOpenAlertsBackupSettings: () => {},
+      onOpenComposio: () => {},
+      onOpenDataProtection: () => {},
+      onOpenActivityLog: () => {},
+    })
+  );
+
+  assert.ok(companionTabHtml.includes('data-testid="companion-settings-panel"'));
+  assert.ok(companionTabHtml.includes('data-testid="friend-live-stage"'));
+  assert.ok(companionTabHtml.includes('data-testid="friend-interactions-section"'));
+  assert.ok(companionTabHtml.includes('data-testid="companion-pet-btn"'));
+  assert.ok(companionTabHtml.includes('data-testid="companion-water-btn"'));
+  assert.ok(companionTabHtml.includes('data-testid="minigame-tab-rps"'));
+  assert.ok(companionTabHtml.includes('data-testid="minigame-tab-water"'));
+  assert.ok(companionTabHtml.includes('data-testid="preview-mood-petting"'));
+  assert.ok(companionTabHtml.includes('data-testid="preview-mood-watering"'));
+  assert.ok(companionTabHtml.includes('data-testid="companion-visible-toggle"'));
+  assert.ok(companionTabHtml.includes('data-testid="companion-restore-default-pos-btn"'));
+  assert.ok(companionTabHtml.includes('data-testid="toggle-custom-character-form-btn"'));
+  assert.ok(companionTabHtml.includes('data-testid="companion-low-spec-quick-toggle"'));
+  assert.ok(companionTabHtml.includes('data-testid="settings-tab-tools"'));
+  for (const shape of AVATAR_SHAPES) {
+    assert.ok(companionTabHtml.includes(`data-testid="select-character-${shape.id}"`));
+    assert.ok(companionTabHtml.includes(`data-testid="select-avatar-shape-${shape.id}"`));
+  }
+
+  // Tools tab consolidates Alerts/Backup Settings, Composio, Data Protection, and Activity Log
+  const toolsTabHtml = renderToString(
+    React.createElement(AppearanceModal, {
+      isOpen: true,
+      appearance: DEFAULT_APPEARANCE,
+      isDarkMode: true,
+      initialTab: 'tools',
+      onSelectPreset: () => {},
+      onUpdateAppearance: () => {},
+      onToggleLightDark: () => {},
+      onReset: () => {},
+      onClose: () => {},
+      onOpenAlertsBackupSettings: () => {},
+      onOpenComposio: () => {},
+      onOpenDataProtection: () => {},
+      onOpenActivityLog: () => {},
+      onLockAppNow: () => {},
+      isAppLockEnabled: true,
+      activityLogsCount: 3,
+    })
+  );
+
+  assert.ok(toolsTabHtml.includes('data-testid="settings-tools-panel"'));
+  assert.ok(toolsTabHtml.includes('data-testid="settings-modal-open-alerts-backup-btn"'));
+  assert.ok(toolsTabHtml.includes('data-testid="settings-modal-open-composio-btn"'));
+  assert.ok(toolsTabHtml.includes('data-testid="settings-modal-open-data-lock-btn"'));
+  assert.ok(toolsTabHtml.includes('data-testid="settings-modal-open-activity-log-btn"'));
+  assert.ok(toolsTabHtml.includes('data-testid="settings-modal-lock-now-btn"'));
+
+  // Scattered controls must stay consolidated cleanly out of App header & workspace toolbar
+  const appSource = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(!appSource.includes('data-testid="open-data-lock-btn"'));
+  assert.ok(!appSource.includes('data-testid="open-composio-btn"'));
+  assert.ok(!appSource.includes('data-testid="open-settings-btn"'));
+  assert.ok(!appSource.includes('data-testid="activity-log-btn"'));
+  assert.ok(!appSource.includes('<LanguageSwitchButton'));
+  assert.ok(!appSource.includes('data-testid="theme-toggle-btn"'));
+  assert.ok(!appSource.includes('data-testid="lock-app-now-btn"'));
+});
+
+test('Top system brand stays permanently fixed on «نظام المتابعة» and added templates appear beside «لوحة البلاغات» in lower nav bar', () => {
+  assert.equal(getFixedSystemBrandTitle('ar'), 'نظام المتابعة');
+  assert.equal(getFixedSystemBrandTitle('en'), 'Follow-Up System');
+
+  // Adding a new template appends it safely as a navigation tab without duplicates
+  const firstAdd = upsertAppliedTemplateTab([], {
+    id: 'pumping_1',
+    name: 'نظام مراقبة كميات الضخ والتشغيل',
+    programName: 'نظام مراقبة كميات الضخ والتشغيل',
+  });
+  assert.equal(firstAdd.tabs.length, 1);
+  assert.equal(firstAdd.tabs[0].name, 'نظام مراقبة كميات الضخ والتشغيل');
+
+  // Adding another template preserves the first alongside it; updating same template updates in place
+  const duplicateAdd = upsertAppliedTemplateTab(firstAdd.tabs, {
+    id: 'pumping_1',
+    name: 'نظام مراقبة كميات الضخ والتشغيل',
+    programName: 'نظام مراقبة كميات الضخ والتشغيل',
+  });
+  assert.equal(duplicateAdd.tabs.length, 1);
+
+  const secondAdd = upsertAppliedTemplateTab(duplicateAdd.tabs, {
+    id: 'levels_1',
+    name: 'نظام مراقبة المناسيب والليفل',
+    programName: 'نظام مراقبة المناسيب والليفل',
+  });
+  assert.equal(secondAdd.tabs.length, 2);
+
+  // Verify App.tsx renders fixed header brand AND renders appliedTemplateTabs immediately beside nav-workspace-btn inside bottom-nav-bar
+  const appSource = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(appSource.includes('data-testid="header-system-brand-title"'));
+  assert.ok(appSource.includes('getFixedSystemBrandTitle(language)'));
+  assert.ok(appSource.includes('data-testid="bottom-nav-bar"'));
+
+  const workspaceIdx = appSource.indexOf('data-testid="nav-workspace-btn"');
+  const templateTabsIdx = appSource.indexOf('appliedTemplateTabs.map(');
+  const analyticsIdx = appSource.indexOf("id: 'analytics'");
+  assert.ok(workspaceIdx > 0 && templateTabsIdx > workspaceIdx && analyticsIdx > templateTabsIdx,
+    'Added template tabs must render in the lower nav bar directly beside «لوحة البلاغات»');
+});
+
+test('ReportsTable supports Low-Spec Mode without animation stutter', () => {
+  const tableHtml = renderToString(
+    React.createElement(ReportsTable, {
+      reports: [],
+      alertSettings: {
+        alertsEnabled: true,
+        maxDelayMinutesThreshold: 15,
+        approachingMinutesWindow: 5,
+      },
+      months: ['2026-12'],
+      selectedMonth: '2026-12',
+      searchQuery: '',
+      exportMode: 'selected_month',
+      onMonthChange: () => {},
+      onSearchChange: () => {},
+      onExportModeChange: () => {},
+      onEdit: () => {},
+      onDelete: () => {},
+      onExportExcel: () => {},
+      onExportSummaryMonth: () => {},
+      onImportExcel: () => {},
+      onOpenPdfPreview: () => {},
+      onOpenWhatsAppShare: () => {},
+      onShareMonthExcel: () => {},
+      lowSpecMode: true,
+    })
+  );
+
+  assert.ok(tableHtml.includes('data-low-spec="true"'));
+});

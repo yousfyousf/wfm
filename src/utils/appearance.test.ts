@@ -31,6 +31,7 @@ test('normalizeAppearance handles valid presets, invalid fallbacks, and system t
     accentColor: '#10b981',
     brandIcon: 'wrench',
     glassIntensity: 'vivid',
+    lowSpecMode: false,
   });
 
   const lightFallback = normalizeAppearance(

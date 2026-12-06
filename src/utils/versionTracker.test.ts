@@ -13,11 +13,11 @@ import {
   fetchRemoteVersionJson,
 } from './versionTracker';
 
-test('getCurrentVersion returns current tracked Version 2 (2.0.0)', () => {
+test('getCurrentVersion returns current tracked Version 2 (2.0.0x)', () => {
   const ver = getCurrentVersion();
-  assert.match(ver, /^\d+\.\d+\.\d+$/);
+  assert.match(ver, /^2\.0\.\d+$/);
   assert.equal(ver, CURRENT_APP_VERSION);
-  assert.equal(CURRENT_APP_VERSION, '2.0.0');
+  assert.ok(CURRENT_APP_VERSION.startsWith('2.0.'));
   assert.equal(buildCount, 2);
 });
 

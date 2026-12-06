@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AVATAR_SHAPES,
   BUILT_IN_CHARACTERS,
   DEFAULT_COMPANION_PREFERENCES,
   addCustomCharacter,
@@ -8,32 +9,69 @@ import {
   mergeWithDefaultPreferences,
   normalizeHexColor,
   removeCustomCharacter,
+  requestRestoreCompanionDefaultPosition,
   resetCompanionPreferences,
   resolveActiveCharacterDefinition,
   resolveActiveCompanionName,
   resolveEffectiveCompanionColor,
   saveCompanionPreferences,
+  selectCompanionCharacter,
+  setCompanionAvatarShape,
   loadCompanionPreferences,
 } from './companionConfig';
 
-test('built-in Companion World offers four distinct characters with bilingual metadata', () => {
+test('built-in Companion World offers five distinct characters and avatar shapes with full parity', () => {
   const ids = BUILT_IN_CHARACTERS.map((c) => c.id);
-  assert.deepEqual(ids, ['wameed', 'rased', 'sharara', 'sukoon']);
+  assert.deepEqual(ids, ['wameed', 'rased', 'sharara', 'sukoon', 'maidani']);
+  assert.equal(AVATAR_SHAPES.length, 5);
   for (const c of BUILT_IN_CHARACTERS) {
     assert.ok(c.nameAr.length > 0 && c.nameEn.length > 0);
   }
+  for (const s of AVATAR_SHAPES) {
+    assert.ok(s.labelAr.length > 0 && s.labelEn.length > 0);
+  }
 });
 
-test('custom characters can be created, selected, resolved, and cleanly removed', () => {
+test('Anti-Hidden invariant keeps isVisible true by default and restore restores visibility', () => {
+  const fresh = mergeWithDefaultPreferences(null);
+  assert.equal(fresh.isVisible, true);
+  assert.equal(fresh.avatarShape, 'wameed');
+
+  const hidden = saveCompanionPreferences({
+    ...fresh,
+    isVisible: false,
+  });
+  assert.equal(hidden.isVisible, false);
+
+  const restored = requestRestoreCompanionDefaultPosition();
+  assert.equal(restored.isVisible, true);
+  assert.equal(loadCompanionPreferences().isVisible, true);
+});
+
+test('user can swap avatar shape independently for any selected character', () => {
+  let prefs = resetCompanionPreferences();
+  prefs = selectCompanionCharacter(prefs, 'rased');
+  assert.equal(resolveActiveCharacterDefinition(prefs).baseShape, 'rased');
+
+  prefs = setCompanionAvatarShape(prefs, 'sukoon');
+  assert.equal(prefs.selectedCharacterId, 'rased');
+  assert.equal(prefs.avatarShape, 'sukoon');
+  assert.equal(resolveActiveCharacterDefinition(prefs).baseShape, 'sukoon');
+});
+
+test('custom characters support shape, optional nickname, color mode, selection, and clean removal', () => {
   const base = resetCompanionPreferences();
   const afterAdd = addCustomCharacter(base, {
     name: 'نجم الميدان',
     baseShape: 'sharara',
+    colorMode: 'custom',
     color: '#EC4899',
+    userNickname: 'يوسف',
   });
 
   assert.equal(afterAdd.customCharacters.length, 1);
   assert.ok(afterAdd.selectedCharacterId.startsWith('custom_'));
+  assert.equal(afterAdd.userNickname, 'يوسف');
   assert.equal(resolveActiveCompanionName(afterAdd, 'ar'), 'نجم الميدان');
   assert.equal(resolveEffectiveCompanionColor(afterAdd, '#0ea5e9'), '#ec4899');
 
@@ -83,7 +121,9 @@ test('daily tasks reset cleanly on new date and resetCompanionPreferences restor
   assert.equal(loadCompanionPreferences().userNickname, 'يوسف');
 
   const restored = resetCompanionPreferences();
+  assert.equal(restored.isVisible, true);
   assert.equal(restored.selectedCharacterId, 'wameed');
+  assert.equal(restored.avatarShape, 'wameed');
   assert.equal(restored.userNickname, '');
   assert.equal(restored.soundEnabled, false);
   assert.equal(restored.interactionWay, 'friendly_fun');

@@ -1,13 +1,24 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Gamepad2, Hand, Heart, Sparkles, Trophy, RefreshCw } from 'lucide-react';
+import {
+  CheckCircle2,
+  Droplets,
+  Gamepad2,
+  Hand,
+  Heart,
+  Music,
+  RefreshCw,
+  Sparkles,
+  Trophy,
+} from 'lucide-react';
 import { SupportedLanguage } from '../utils/i18n';
 import {
   DAILY_COMPANION_TASKS,
   DailyCompanionTaskId,
 } from '../utils/companionConfig';
 import { cleanNickname } from '../utils/inAppAssistantLogic';
+import type { FlameCharacterState } from './FlameCharacter';
 
-export type MiniGameId = 'rps' | 'which_hand' | 'catch_sparks' | 'peekaboo';
+export type MiniGameId = 'rps' | 'which_hand' | 'catch_sparks' | 'peekaboo' | 'dance' | 'water';
 
 interface CompanionMiniGamesProps {
   language: SupportedLanguage;
@@ -17,6 +28,9 @@ interface CompanionMiniGamesProps {
   dailyTasksDone: DailyCompanionTaskId[];
   onPet: () => void;
   onHighFive: () => void;
+  onDance: () => void;
+  onWater: () => void;
+  onMoodTrigger?: (mood: FlameCharacterState) => void;
   onGameRoundComplete: (won: boolean) => void;
 }
 
@@ -48,6 +62,9 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
   dailyTasksDone,
   onPet,
   onHighFive,
+  onDance,
+  onWater,
+  onMoodTrigger,
   onGameRoundComplete,
 }) => {
   const isEn = language === 'en';
@@ -83,6 +100,14 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
   const [peekSpot, setPeekSpot] = useState<number>(() => Math.floor(Math.random() * 3));
   const [peekPick, setPeekPick] = useState<number | null>(null);
 
+  // 5. Dance celebration state
+  const [danceMovesCount, setDanceMovesCount] = useState(0);
+  const [danceStyle, setDanceStyle] = useState<'groove' | 'bounce' | 'spin'>('groove');
+
+  // 6. Water interactions state
+  const [waterSplashCount, setWaterSplashCount] = useState(0);
+  const [waterKind, setWaterKind] = useState<'drizzle' | 'splash' | 'bubbles'>('splash');
+
   useEffect(() => {
     if (!sparksActive) return;
     if (sparksTimeLeft <= 0) {
@@ -94,6 +119,19 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
     const timer = setTimeout(() => setSparksTimeLeft((t) => t - 1), 1000);
     return () => clearTimeout(timer);
   }, [sparksActive, sparksTimeLeft, sparksScore, onGameRoundComplete]);
+
+  const handleSelectGame = (id: MiniGameId) => {
+    setActiveGame(id);
+    if (id === 'peekaboo') {
+      onMoodTrigger?.('hiding');
+    } else if (id === 'dance') {
+      onMoodTrigger?.('dancing');
+    } else if (id === 'water') {
+      onMoodTrigger?.('watering');
+    } else {
+      onMoodTrigger?.('playing');
+    }
+  };
 
   const playRps = (move: RpsMove) => {
     const moves: RpsMove[] = ['rock', 'paper', 'scissors'];
@@ -108,6 +146,11 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
     onGameRoundComplete(outcome === 'win');
   };
 
+  const resetRpsRound = () => {
+    setRpsResult(null);
+    onMoodTrigger?.('playing');
+  };
+
   const guessHand = (choice: 'left' | 'right') => {
     if (handGuess) return;
     setHandGuess(choice);
@@ -117,12 +160,14 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
   const resetHand = () => {
     setHandSecret(Math.random() < 0.5 ? 'left' : 'right');
     setHandGuess(null);
+    onMoodTrigger?.('playing');
   };
 
   const startSparksGame = () => {
     setSparksScore(0);
     setSparksTimeLeft(10);
     setSparksActive(true);
+    onMoodTrigger?.('playing');
     setSparkTargets([
       { id: Date.now() + 1, x: 18 + Math.random() * 64, y: 18 + Math.random() * 60 },
       { id: Date.now() + 2, x: 18 + Math.random() * 64, y: 18 + Math.random() * 60 },
@@ -151,47 +196,82 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
   const resetPeekaboo = () => {
     setPeekSpot(Math.floor(Math.random() * 3));
     setPeekPick(null);
+    onMoodTrigger?.('hiding');
+  };
+
+  const triggerDanceStep = (style: 'groove' | 'bounce' | 'spin') => {
+    setDanceStyle(style);
+    setDanceMovesCount((c) => c + 1);
+    onDance();
+  };
+
+  const triggerWaterPlay = (kind: 'drizzle' | 'splash' | 'bubbles') => {
+    setWaterKind(kind);
+    setWaterSplashCount((c) => c + 1);
+    onWater();
   };
 
   const gameTabs: Array<{ id: MiniGameId; label: string }> = [
-    { id: 'rps', label: isEn ? 'Rock·Paper' : 'حجرة·ورقة' },
-    { id: 'which_hand', label: isEn ? 'Which Hand' : 'أي يد؟' },
+    { id: 'rps', label: isEn ? 'RPS' : 'حجرة·ورقة' },
+    { id: 'which_hand', label: isEn ? 'Hand' : 'أي يد؟' },
     { id: 'catch_sparks', label: isEn ? 'Sparks' : 'الشرارات' },
-    { id: 'peekaboo', label: isEn ? 'Peekaboo' : 'غميضة' },
+    { id: 'peekaboo', label: isEn ? 'Peek' : 'غميضة' },
+    { id: 'dance', label: isEn ? 'Dance' : 'رقصة' },
+    { id: 'water', label: isEn ? 'Water' : 'الماء' },
   ];
 
   return (
-    <div className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-slate-50/55 dark:bg-slate-950/45 text-xs">
-      {/* Quick Warm Interactions */}
-      <div className="grid grid-cols-2 gap-2">
+    <div className="space-y-3 text-xs">
+      {/* Quick Direct Interactions (Available for ALL shapes) */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
         <button
           type="button"
           data-testid="companion-pet-btn"
           onClick={onPet}
-          className="min-h-[42px] rounded-2xl glass-subtle px-3 py-2 flex items-center justify-center gap-1.5 font-bold text-rose-700 dark:text-rose-300 hover:bg-rose-50/80 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+          className="min-h-[42px] rounded-2xl glass-subtle px-2 py-2 flex items-center justify-center gap-1 font-bold text-rose-700 dark:text-rose-300 hover:bg-rose-50/80 dark:hover:bg-rose-950/40 transition-colors cursor-pointer whitespace-nowrap"
         >
-          <Heart className="w-4 h-4 shrink-0" />
-          <span>{isEn ? 'Pet Companion' : 'امسح عليه'}</span>
+          <Heart className="w-3.5 h-3.5 shrink-0" />
+          <span>{isEn ? 'Pet ♥' : 'امسح عليه ♥'}</span>
         </button>
 
         <button
           type="button"
           data-testid="companion-highfive-btn"
           onClick={onHighFive}
-          className="min-h-[42px] rounded-2xl glass-subtle px-3 py-2 flex items-center justify-center gap-1.5 font-bold text-sky-700 dark:text-sky-300 hover:bg-sky-50/80 dark:hover:bg-sky-950/40 transition-colors cursor-pointer"
+          className="min-h-[42px] rounded-2xl glass-subtle px-2 py-2 flex items-center justify-center gap-1 font-bold text-sky-700 dark:text-sky-300 hover:bg-sky-50/80 dark:hover:bg-sky-950/40 transition-colors cursor-pointer whitespace-nowrap"
         >
-          <Hand className="w-4 h-4 shrink-0" />
+          <Hand className="w-3.5 h-3.5 shrink-0" />
           <span>{isEn ? 'High-Five!' : 'كفّك!'}</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="companion-dance-btn"
+          onClick={onDance}
+          className="min-h-[42px] rounded-2xl glass-subtle px-2 py-2 flex items-center justify-center gap-1 font-bold text-violet-700 dark:text-violet-300 hover:bg-violet-50/80 dark:hover:bg-violet-950/40 transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <Music className="w-3.5 h-3.5 shrink-0" />
+          <span>{isEn ? 'Dance ♪' : 'رقص ♪'}</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="companion-water-btn"
+          onClick={() => triggerWaterPlay('splash')}
+          className="min-h-[42px] rounded-2xl glass-subtle px-2 py-2 flex items-center justify-center gap-1 font-bold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-50/80 dark:hover:bg-cyan-950/40 transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <Droplets className="w-3.5 h-3.5 shrink-0" />
+          <span>{isEn ? 'Water 💧' : 'الماء 💧'}</span>
         </button>
       </div>
 
       {/* Mini-Games Card */}
-      <div className="rounded-2xl glass-surface p-3 space-y-3">
+      <div className="rounded-2xl glass-subtle border border-slate-200/70 dark:border-white/10 p-3 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-100">
             <Gamepad2 className="w-4 h-4" style={{ color: accentColor }} />
             <span>
-              {isEn ? `Play with ${companionName}` : `العب مع ${companionName}`}
+              {isEn ? `Play with ${companionName}` : `ألعاب وتفاعلات ${companionName}`}
             </span>
           </div>
           {nick && (
@@ -201,7 +281,7 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
           )}
         </div>
 
-        <div className="grid grid-cols-4 gap-1">
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
           {gameTabs.map((tab) => {
             const active = activeGame === tab.id;
             return (
@@ -209,11 +289,11 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
                 key={tab.id}
                 type="button"
                 data-testid={`minigame-tab-${tab.id}`}
-                onClick={() => setActiveGame(tab.id)}
+                onClick={() => handleSelectGame(tab.id)}
                 className={`py-1.5 px-1 rounded-xl text-[10px] font-bold transition-colors cursor-pointer whitespace-nowrap truncate ${
                   active
                     ? 'text-white shadow-xs'
-                    : 'glass-subtle text-slate-700 dark:text-slate-300 hover:opacity-90'
+                    : 'bg-white/70 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 hover:opacity-90'
                 }`}
                 style={active ? { backgroundColor: accentColor } : undefined}
               >
@@ -243,7 +323,7 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
               ))}
             </div>
             {rpsResult && (
-              <div className="rounded-xl bg-slate-100/80 dark:bg-slate-800/80 p-2.5 text-center space-y-1">
+              <div className="rounded-xl bg-slate-100/80 dark:bg-slate-800/80 p-2.5 text-center space-y-1.5">
                 <p className="font-bold text-slate-800 dark:text-slate-100">
                   {RPS_LABELS[rpsResult.player].emoji} {isEn ? 'vs' : 'ضد'} {RPS_LABELS[rpsResult.bot].emoji}
                   {' · '}
@@ -269,11 +349,22 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
                       : `فاز ${companionName}!`}
                   </span>
                 </p>
-                <p className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
-                  {isEn
-                    ? `W:${rpsScore.wins} · D:${rpsScore.draws} · L:${rpsScore.losses}`
-                    : `فوز:${rpsScore.wins} · تعادل:${rpsScore.draws} · خسارة:${rpsScore.losses}`}
-                </p>
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <p className="text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
+                    {isEn
+                      ? `W:${rpsScore.wins} · D:${rpsScore.draws} · L:${rpsScore.losses}`
+                      : `فوز:${rpsScore.wins} · تعادل:${rpsScore.draws} · خسارة:${rpsScore.losses}`}
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="rps-another-round-btn"
+                    onClick={resetRpsRound}
+                    className="inline-flex items-center gap-1 rounded-lg glass-subtle px-2.5 py-1 text-[10px] font-bold text-sky-600 dark:text-sky-300 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>{isEn ? 'Another Round' : 'جولة أخرى'}</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -337,7 +428,7 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
                   className="inline-flex items-center gap-1 rounded-lg glass-subtle px-2.5 py-1 text-[10px] font-bold text-sky-600 dark:text-sky-300 cursor-pointer"
                 >
                   <RefreshCw className="w-3 h-3" />
-                  <span>{isEn ? 'Again' : 'جولة جديدة'}</span>
+                  <span>{isEn ? 'Another Round' : 'جولة أخرى'}</span>
                 </button>
               </div>
             )}
@@ -375,7 +466,7 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
                     className="rounded-xl px-4 py-2 text-xs font-bold text-white shadow-sm cursor-pointer"
                     style={{ backgroundColor: accentColor }}
                   >
-                    {sparksBest > 0 ? (isEn ? 'Play Again' : 'العب مرة أخرى') : isEn ? 'Start!' : 'ابدأ التحدي'}
+                    {sparksBest > 0 ? (isEn ? 'Another Round' : 'جولة أخرى') : isEn ? 'Start!' : 'ابدأ التحدي'}
                   </button>
                 </div>
               ) : (
@@ -401,7 +492,7 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
             <p className="text-[11px] text-slate-600 dark:text-slate-300 text-center">
               {isEn
                 ? `Where is ${companionName} hiding right now?`
-                : `أين يختبئ ${companionName} الآن؟`}
+                : `أين يختبئ ${companionName} الآن؟ ؟`}
             </p>
             <div className="grid grid-cols-3 gap-2">
               {[0, 1, 2].map((idx) => {
@@ -442,6 +533,7 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
                 </span>
                 <button
                   type="button"
+                  data-testid="peekaboo-again-btn"
                   onClick={resetPeekaboo}
                   className="inline-flex items-center gap-1 rounded-lg glass-subtle px-2.5 py-1 text-[10px] font-bold text-sky-600 dark:text-sky-300 cursor-pointer"
                 >
@@ -452,14 +544,96 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
             )}
           </div>
         )}
+
+        {activeGame === 'dance' && (
+          <div className="space-y-2.5">
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 text-center">
+              {isEn
+                ? `Pick a rhythm to make ${companionName} dance with music notes! ♪ ♫`
+                : `اختر إيقاعاً ليرقص ${companionName} مع النوتات الموسيقية! ♪ ♫`}
+            </p>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'groove' as const, ar: 'إيقاع مرح', en: 'Fun Groove', icon: '♪' },
+                  { id: 'bounce' as const, ar: 'قفزة نشاط', en: 'Energy Bounce', icon: '♫' },
+                  { id: 'spin' as const, ar: 'رقصة النصر', en: 'Victory Dance', icon: '🎶' },
+                ] as const
+              ).map((step) => (
+                <button
+                  key={step.id}
+                  type="button"
+                  data-testid={`dance-move-${step.id}`}
+                  onClick={() => triggerDanceStep(step.id)}
+                  className={`min-h-[46px] rounded-xl px-2 py-2 flex flex-col items-center justify-center gap-0.5 font-bold border transition-colors cursor-pointer ${
+                    danceStyle === step.id && danceMovesCount > 0
+                      ? 'border-violet-500 bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                      : 'glass-subtle text-slate-800 dark:text-slate-100'
+                  }`}
+                >
+                  <span className="text-sm">{step.icon}</span>
+                  <span className="text-[10px]">{isEn ? step.en : step.ar}</span>
+                </button>
+              ))}
+            </div>
+            {danceMovesCount > 0 && (
+              <div className="rounded-xl bg-violet-500/10 border border-violet-400/30 px-3 py-2 text-center text-[11px] font-bold text-violet-700 dark:text-violet-300">
+                {isEn
+                  ? `${companionName} danced ${danceMovesCount} times! ♪ ♫`
+                  : `رقص ${companionName} ${danceMovesCount} مرات بنشاط كامل! ♪ ♫`}
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeGame === 'water' && (
+          <div className="space-y-2.5" data-testid="water-interaction-panel">
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 text-center">
+              {isEn
+                ? `Play with cool refreshing water droplets together with ${companionName}! 💧`
+                : `تفاعل مع ${companionName} بقطرات الماء المنعشة والفقاعات! 💧`}
+            </p>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'drizzle' as const, ar: 'رذاذ لطيف', en: 'Gentle Mist', icon: '🌦️' },
+                  { id: 'splash' as const, ar: 'رشة منعشة', en: 'Cool Splash', icon: '💧' },
+                  { id: 'bubbles' as const, ar: 'فقاعات ماء', en: 'Water Bubbles', icon: '🫧' },
+                ] as const
+              ).map((step) => (
+                <button
+                  key={step.id}
+                  type="button"
+                  data-testid={`water-action-${step.id}`}
+                  onClick={() => triggerWaterPlay(step.id)}
+                  className={`min-h-[46px] rounded-xl px-2 py-2 flex flex-col items-center justify-center gap-0.5 font-bold border transition-colors cursor-pointer ${
+                    waterKind === step.id && waterSplashCount > 0
+                      ? 'border-cyan-500 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                      : 'glass-subtle text-slate-800 dark:text-slate-100'
+                  }`}
+                >
+                  <span className="text-sm">{step.icon}</span>
+                  <span className="text-[10px]">{isEn ? step.en : step.ar}</span>
+                </button>
+              ))}
+            </div>
+            {waterSplashCount > 0 && (
+              <div className="rounded-xl bg-cyan-500/10 border border-cyan-400/30 px-3 py-2 text-center text-[11px] font-bold text-cyan-700 dark:text-cyan-300">
+                {isEn
+                  ? `${companionName} enjoyed ${waterSplashCount} refreshing splashes! 💧`
+                  : `استمتع ${companionName} بـ ${waterSplashCount} رشّات ماء منعشة! 💧`}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Simple Daily Companion Quests */}
-      <div className="rounded-2xl glass-surface p-3 space-y-2">
+      <div className="rounded-2xl glass-subtle border border-slate-200/70 dark:border-white/10 p-3 space-y-2">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-100">
             <Trophy className="w-4 h-4 text-amber-500" />
-            <span>{isEn ? 'Daily Companion Quests' : 'مهام الرفيق اليومية'}</span>
+            <span>{isEn ? 'Daily Friend Quests' : 'مهام الصديق اليومية'}</span>
           </div>
           <span className="font-mono-num text-[10px] font-bold text-slate-500 dark:text-slate-400">
             {dailyTasksDone.length} / {DAILY_COMPANION_TASKS.length}
@@ -474,7 +648,7 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
                 className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-[11px] ${
                   done
                     ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                    : 'glass-subtle text-slate-700 dark:text-slate-300'
+                    : 'bg-white/60 dark:bg-slate-900/50 text-slate-700 dark:text-slate-300'
                 }`}
               >
                 <span className={done ? 'line-through font-semibold' : ''}>

@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.0.01",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -14,6 +14,7 @@
     "apk:build": "cd mobile-android && npm run cap:sync && npm run apk:debug",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
+    "bump": "node scripts/bump-version.js",
     "lint": "tsc --noEmit"
   },
   "dependencies": {

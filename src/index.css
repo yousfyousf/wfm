@@ -198,3 +198,24 @@ html.dark .glass-surface {
   }
 }
 
+/* Low-Spec Mode optimizes backdrop blur, radial meshes & heavy shadows while strictly preserving interactive companion visibility */
+.low-spec-mode.app-ambient-canvas,
+.low-spec-mode .app-ambient-canvas {
+  background-image: none !important;
+  background-attachment: scroll !important;
+}
+
+.low-spec-mode .glass-surface,
+.low-spec-mode .glass-subtle {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06) !important;
+}
+
+.low-spec-mode [data-testid="companion-character-root"],
+.low-spec-mode [data-testid="companion-avatar-svg"],
+[data-testid="companion-character-root"],
+[data-testid="companion-avatar-svg"] {
+  opacity: 1 !important;
+  visibility: visible !important;
+}

@@ -2078,6 +2078,36 @@ async function startServer() {
     res.json({ ok: true, updatedCount });
   });
 
+  // ---------------- Owner Dashboard: Posts, Chats, & Moderation ----------------
+  app.get('/api/dashboard/posts', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requireOwnerSession(req, res)) return;
+    res.json({
+      ok: true,
+      posts: socialStore.listPosts(),
+    });
+  });
+
+  app.get('/api/dashboard/chats', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requireOwnerSession(req, res)) return;
+    res.json({
+      ok: true,
+      messages: socialStore.listAllChatMessages(),
+    });
+  });
+
+  app.delete('/api/dashboard/chats/:id', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requireOwnerSession(req, res)) return;
+    const ok = socialStore.deleteChatMessage(req.params.id);
+    if (!ok) {
+      res.status(404).json({ ok: false, error: 'الرسالة غير موجودة.' });
+      return;
+    }
+    res.json({ ok: true, deletedId: req.params.id });
+  });
+
   app.get(['/api/dashboard/:key', '/api/dashboard/:key/'], (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.status(410).json({
@@ -2513,14 +2543,27 @@ async function startServer() {
   if (!serverEnv.isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, allowedHosts: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

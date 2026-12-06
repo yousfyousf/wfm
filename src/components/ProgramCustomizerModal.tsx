@@ -662,10 +662,12 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
                 )}
               </div>
 
-              {/* Program Name */}
+              {/* Template / Domain Title */}
               <div className="space-y-1.5">
                 <label className="block text-xs font-bold text-slate-800 dark:text-slate-200">
-                  {isEn ? 'Program Title (Displayed Header & Sync)' : 'اسم البرنامج المخصص:'}
+                  {isEn
+                    ? 'Template / Domain Name (added to navigation bar; keeps top system title fixed):'
+                    : 'اسم القالب / التخصص (يُضاف كتبويب في الشريط السفلي ولا يغيّر «نظام المتابعة» في الأعلى):'}
                 </label>
                 <input
                   type="text"

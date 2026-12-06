@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export type ThemePresetId =
   | 'dark-glass'
@@ -383,9 +383,20 @@ export function saveAppearancePreferences(prefs: AppearancePreferences): Appeara
       const isDark = getPresetById(normalized.preset).isDark;
       window.localStorage.setItem(THEME_STORAGE_KEY, isDark ? 'dark' : 'light');
       applyAppearanceToDocument(normalized);
-      window.dispatchEvent(
-        new CustomEvent<AppearancePreferences>(APPEARANCE_EVENT_NAME, { detail: normalized })
-      );
+      const emit = () => {
+        try {
+          window.dispatchEvent(
+            new CustomEvent<AppearancePreferences>(APPEARANCE_EVENT_NAME, { detail: normalized })
+          );
+        } catch {
+          // ignore
+        }
+      };
+      if (typeof queueMicrotask === 'function') {
+        queueMicrotask(emit);
+      } else {
+        emit();
+      }
     } catch {
       // ignore storage failure
     }
@@ -397,6 +408,8 @@ export function useAppearance() {
   const [appearance, setAppearanceState] = useState<AppearancePreferences>(() =>
     loadAppearancePreferences()
   );
+  const appearanceRef = useRef<AppearancePreferences>(appearance);
+  appearanceRef.current = appearance;
 
   useEffect(() => {
     applyAppearanceToDocument(appearance);
@@ -405,15 +418,17 @@ export function useAppearance() {
   useEffect(() => {
     const handleSyncEvent = (event: Event) => {
       const custom = event as CustomEvent<AppearancePreferences>;
-      if (custom.detail) {
-        setAppearanceState(normalizeAppearance(custom.detail));
-      } else {
-        setAppearanceState(loadAppearancePreferences());
-      }
+      const next = custom.detail
+        ? normalizeAppearance(custom.detail)
+        : loadAppearancePreferences();
+      appearanceRef.current = next;
+      setAppearanceState(next);
     };
     const handleStorage = (event: StorageEvent) => {
       if (event.key === APPEARANCE_STORAGE_KEY || event.key === THEME_STORAGE_KEY) {
-        setAppearanceState(loadAppearancePreferences());
+        const next = loadAppearancePreferences();
+        appearanceRef.current = next;
+        setAppearanceState(next);
       }
     };
     window.addEventListener(APPEARANCE_EVENT_NAME, handleSyncEvent);
@@ -425,40 +440,42 @@ export function useAppearance() {
   }, []);
 
   const updateAppearance = useCallback((patch: Partial<AppearancePreferences>) => {
-    setAppearanceState((prev) => {
-      const next = normalizeAppearance({ ...prev, ...patch });
-      return saveAppearancePreferences(next);
-    });
+    const next = normalizeAppearance({ ...appearanceRef.current, ...patch });
+    const saved = saveAppearancePreferences(next);
+    appearanceRef.current = saved;
+    setAppearanceState(saved);
   }, []);
 
   const selectPreset = useCallback((presetId: ThemePresetId) => {
     const presetDef = getPresetById(presetId);
-    setAppearanceState((prev) => {
-      const next = normalizeAppearance({
-        ...prev,
-        preset: presetId,
-        accentColor: presetDef.defaultAccent,
-      });
-      return saveAppearancePreferences(next);
+    const next = normalizeAppearance({
+      ...appearanceRef.current,
+      preset: presetId,
+      accentColor: presetDef.defaultAccent,
     });
+    const saved = saveAppearancePreferences(next);
+    appearanceRef.current = saved;
+    setAppearanceState(saved);
   }, []);
 
   const toggleLightDark = useCallback(() => {
-    setAppearanceState((prev) => {
-      const currentlyDark = getPresetById(prev.preset).isDark;
-      const nextPreset: ThemePresetId = currentlyDark ? 'light-glass' : 'dark-glass';
-      const nextAccent = currentlyDark ? '#1E3A5F' : '#0ea5e9';
-      const next = normalizeAppearance({
-        ...prev,
-        preset: nextPreset,
-        accentColor: nextAccent,
-      });
-      return saveAppearancePreferences(next);
+    const prev = appearanceRef.current;
+    const currentlyDark = getPresetById(prev.preset).isDark;
+    const nextPreset: ThemePresetId = currentlyDark ? 'light-glass' : 'dark-glass';
+    const nextAccent = currentlyDark ? '#1E3A5F' : '#0ea5e9';
+    const next = normalizeAppearance({
+      ...prev,
+      preset: nextPreset,
+      accentColor: nextAccent,
     });
+    const saved = saveAppearancePreferences(next);
+    appearanceRef.current = saved;
+    setAppearanceState(saved);
   }, []);
 
   const resetAppearance = useCallback(() => {
     saveAppearancePreferences(DEFAULT_APPEARANCE);
+    appearanceRef.current = DEFAULT_APPEARANCE;
     setAppearanceState(DEFAULT_APPEARANCE);
   }, []);
 

@@ -1,10 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
-  Settings,
-  Moon,
-  Sun,
-  History,
   X,
   User,
   Sparkles,
@@ -15,10 +11,7 @@ import {
   CloudUpload,
   CloudAlert,
   Save,
-  PlugZap,
-  Lock,
-  ShieldCheck,
-  RotateCcw,
+  Layers,
   FileSpreadsheet,
   SlidersHorizontal,
 } from 'lucide-react';
@@ -84,7 +77,6 @@ import {
 } from './utils/telemetrySync.ts';
 import { OwnerDashboardView } from './components/OwnerDashboardView.tsx';
 import { InAppAssistant } from './components/InAppAssistant';
-import { LanguageSwitchButton } from './components/LanguageSwitchButton';
 import { useLanguage } from './utils/i18n';
 import { CustomColumnsModal } from './components/CustomColumnsModal';
 import { ComprehensiveAnalyticsView } from './components/ComprehensiveAnalyticsView';
@@ -188,11 +180,15 @@ import { triggerDownloadFromBlob } from './utils/bulkExport';
 import {
   DEFAULT_PROGRAM_NAME_AR,
   DEFAULT_PROGRAM_NAME_EN,
+  FIXED_SYSTEM_BRAND_AR,
+  FIXED_SYSTEM_BRAND_EN,
+  getFixedSystemBrandTitle,
   getStoredColumnTitles,
   getStoredProgramName,
   PROGRAM_PROFILE_EVENT,
   setStoredColumnTitles,
   setStoredProgramName,
+  upsertAppliedTemplateTab,
 } from './utils/programProfile';
 import {
   DEFAULT_EXCEL_STYLE_CONFIG,
@@ -325,6 +321,8 @@ export default function App() {
     } catch {}
     return [];
   });
+  const appliedTemplateTabsRef = useRef(appliedTemplateTabs);
+  appliedTemplateTabsRef.current = appliedTemplateTabs;
 
   useEffect(() => {
     try {
@@ -342,10 +340,10 @@ export default function App() {
   }, [language]);
 
   useEffect(() => {
-    if (typeof document !== 'undefined' && programName.trim()) {
-      document.title = programName.trim();
+    if (typeof document !== 'undefined') {
+      document.title = getFixedSystemBrandTitle(language);
     }
-  }, [programName]);
+  }, [language]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -932,11 +930,6 @@ export default function App() {
       return () => (mediaQuery as any).removeListener(handleSystemThemeChange);
     }
   }, [selectPreset]);
-
-  const handleToggleTheme = () => {
-    toggleLightDark();
-    setHasManualThemeOverride(true);
-  };
 
   const handleResetThemeToSystem = () => {
     try {
@@ -1729,6 +1722,8 @@ export default function App() {
     return Array.from(set);
   }, [reports]);
 
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
   const filteredReports = useMemo(() => {
     const threshold = settings.maxDelayMinutesThreshold || 15;
     const attributeOptions = {
@@ -1741,7 +1736,7 @@ export default function App() {
     };
 
     if (quickFilterMode === 'today') {
-      const q = searchQuery.trim().toLowerCase();
+      const q = deferredSearchQuery.trim().toLowerCase();
       return reports.filter((r) => {
         const isToday = isReportRegisteredOnDate(
           r,
@@ -1761,7 +1756,7 @@ export default function App() {
       });
     }
     if (quickFilterMode === 'delayed') {
-      const q = searchQuery.trim().toLowerCase();
+      const q = deferredSearchQuery.trim().toLowerCase();
       return reports.filter((r) => {
         if (r.assignmentDelayMinutes <= threshold) return false;
         if (!matchesReportAttributes(r, attributeOptions)) return false;
@@ -1778,14 +1773,14 @@ export default function App() {
     return filterReports(
       reports,
       showAllMonths ? 'ALL' : selectedMonth,
-      searchQuery,
+      deferredSearchQuery,
       attributeOptions
     );
   }, [
     reports,
     selectedMonth,
     showAllMonths,
-    searchQuery,
+    deferredSearchQuery,
     quickFilterMode,
     contractorFilter,
     reportTypeFilter,
@@ -1939,12 +1934,10 @@ export default function App() {
   );
 
   const handleApplySharedTemplate = useCallback((tpl: PublicSharedTemplate) => {
-    setAppliedTemplateTabs((prev) => {
-      if (prev.some((item) => item.template.id === tpl.id || item.name === tpl.name)) {
-        return prev;
-      }
-      return [...prev, { id: `tpl_${tpl.id || Date.now()}`, name: tpl.name || 'قالب مخصص', template: tpl }];
-    });
+    const { tabs, targetTabId } = upsertAppliedTemplateTab(appliedTemplateTabsRef.current, tpl);
+    appliedTemplateTabsRef.current = tabs;
+    setAppliedTemplateTabs(tabs);
+    setActiveTab(targetTabId);
     if (tpl.columnTitles && Object.keys(tpl.columnTitles).length > 0) {
       setColumnTitles((prev) => {
         const next = { ...prev, ...tpl.columnTitles };
@@ -3419,6 +3412,7 @@ export default function App() {
         accentColor={appearance.accentColor}
         isDark={isDarkMode}
         isOnline={isOnline}
+        lowSpecMode={appearance.lowSpecMode}
         language={language}
         programName={programName}
         columnTitles={columnTitles}
@@ -3429,17 +3423,19 @@ export default function App() {
 }
 
   return (
-    <MotionConfig reducedMotion="user">
+    <MotionConfig reducedMotion={appearance.lowSpecMode ? 'always' : 'user'}>
       <SplashScreen visible={!storageHydrated} />
       <div
         aria-hidden={isAppLocked}
-        className={`no-print min-h-screen overflow-x-hidden app-ambient-canvas text-slate-900 dark:text-slate-100 flex flex-col transition-colors ${
+        className={`no-print min-h-screen overflow-x-hidden app-ambient-canvas text-slate-900 dark:text-slate-100 flex flex-col ${
+          appearance.lowSpecMode ? '' : 'transition-colors'
+        } ${
           isAppLocked ? 'invisible pointer-events-none select-none overflow-hidden max-h-screen' : ''
         }`}
       >
-        {/* Top Bar Contract: clean 2-row stack below xl, disciplined 3-zone flex row on xl desktop */}
+        {/* Top Bar Contract: clean fixed top system bar (نظام المتابعة) + lower navigation bar with template side tabs */}
         <header className="glass-surface border-x-0 border-t-0 sticky top-0 z-30 transition-colors">
-        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 xl:py-0 xl:min-h-16 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 sm:gap-3 xl:gap-4">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pt-[max(0.5rem,env(safe-area-inset-top))] pb-1.5 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
           <div className="order-1 flex items-center gap-2 shrink-0 min-w-0">
             <BrandLogoIcon
               iconId={appearance.brandIcon}
@@ -3448,14 +3444,15 @@ export default function App() {
             />
             <a
               href="#top"
+              data-testid="header-system-brand-title"
               onClick={(e) => {
                 e.preventDefault();
                 setActiveTab('workspace');
               }}
-              className="text-sm sm:text-base xl:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate max-w-[145px] sm:max-w-[220px] xl:max-w-[205px] 2xl:max-w-[240px]"
-              title={programName || t('appTitle')}
+              className="text-sm sm:text-base xl:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0"
+              title={getFixedSystemBrandTitle(language)}
             >
-              {programName || t('appTitle')}
+              {getFixedSystemBrandTitle(language)}
             </a>
             <button
               type="button"
@@ -3489,12 +3486,67 @@ export default function App() {
           </div>
 
           <nav
-            aria-label={language === 'en' ? 'Primary navigation' : 'التنقل الرئيسي'}
-            className="order-3 xl:order-2 w-full xl:w-auto xl:flex-1 xl:min-w-0 flex items-center justify-start xl:justify-center gap-4 sm:gap-5 xl:gap-4 2xl:gap-5 px-1 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 overflow-x-auto no-scrollbar scroll-smooth border-t border-slate-200/60 dark:border-white/10 xl:border-t-0 pt-1.5 xl:pt-0"
+            data-testid="bottom-nav-bar"
+            aria-label={language === 'en' ? 'Primary navigation' : 'شريط التنقل السفلي'}
+            className="order-3 w-full flex items-center justify-start gap-3 sm:gap-5 px-1 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 overflow-x-auto no-scrollbar scroll-smooth border-t border-slate-200/60 dark:border-white/10 pt-1.5"
           >
+            {/* Tab 1: Workspace (لوحة البلاغات) */}
+            <button
+              type="button"
+              data-action="tab-workspace"
+              data-testid="nav-workspace-btn"
+              onClick={() => setActiveTab('workspace')}
+              className={`relative whitespace-nowrap shrink-0 py-2 min-h-[40px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                activeTab === 'workspace'
+                  ? 'text-slate-900 dark:text-white font-semibold'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <span>{t('tabWorkspace')}</span>
+              {activeTab === 'workspace' && (
+                <motion.span
+                  layoutId="active-nav-tab-indicator"
+                  transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                  className="absolute inset-x-0 bottom-0 h-0.5 rounded-full"
+                  style={{ backgroundColor: appearance.accentColor }}
+                />
+              )}
+            </button>
+
+            {/* Added Templates Side Tabs right next to لوحة البلاغات */}
+            {appliedTemplateTabs.map((tplTab) => {
+              const isTplActive = activeTab === tplTab.id;
+              return (
+                <button
+                  key={tplTab.id}
+                  type="button"
+                  data-template-tab="true"
+                  data-testid={`nav-template-tab-${tplTab.id}`}
+                  onClick={() => setActiveTab(tplTab.id)}
+                  title={tplTab.name}
+                  className={`relative whitespace-nowrap shrink-0 py-2 px-1 min-h-[40px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    isTplActive
+                      ? 'text-slate-900 dark:text-white font-bold'
+                      : 'text-sky-700 dark:text-sky-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="max-w-[210px] truncate">{tplTab.name}</span>
+                  {isTplActive && (
+                    <motion.span
+                      layoutId="active-nav-tab-indicator"
+                      transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                      className="absolute inset-x-0 bottom-0 h-0.5 rounded-full"
+                      style={{ backgroundColor: appearance.accentColor }}
+                    />
+                  )}
+                </button>
+              );
+            })}
+
+            {/* Remaining Core Tabs */}
             {(
               [
-                { id: 'workspace', label: t('tabWorkspace'), testId: 'nav-workspace-btn', actionAttr: 'tab-workspace', badge: 0 },
                 { id: 'analytics', label: t('tabAnalytics'), testId: 'nav-comprehensive-analytics-btn', actionAttr: 'tab-analytics', badge: 0 },
                 { id: 'excel', label: t('tabExcel'), testId: 'nav-excel-spec-btn', actionAttr: 'tab-excel', badge: 0 },
                 { id: 'profile', label: t('tabProfile'), testId: 'nav-profile-btn', actionAttr: 'tab-profile', badge: 0 },
@@ -3535,7 +3587,7 @@ export default function App() {
             })}
           </nav>
 
-          <div className="order-2 xl:order-3 flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="order-2 flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               role="status"
@@ -3578,8 +3630,6 @@ export default function App() {
                   : t('onlineCompact')}
               </span>
             </button>
-
-            <LanguageSwitchButton />
 
             <motion.button
               whileTap={{ scale: 0.94 }}
@@ -3788,7 +3838,7 @@ export default function App() {
                 )}
               </AnimatePresence>
 
-              {/* Workspace Operator & Theme Toolbar */}
+              {/* Workspace Operator Bar (Theme/Language/Lock consolidated into Top Settings Modal) */}
               <div className="glass-surface rounded-2xl px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 transition-colors">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <motion.button
@@ -3800,124 +3850,7 @@ export default function App() {
                     title="تعديل بيانات المسؤول المسجلة في سجل النشاطات"
                   >
                     <User className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{operatorProfile.name || 'تسجيل المسؤول'}</span>
-                  </motion.button>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <div className="inline-flex items-center gap-1.5">
-                    <motion.button
-                      whileTap={{ scale: 0.97 }}
-                      type="button"
-                      data-testid="theme-toggle-btn"
-                      onClick={handleToggleTheme}
-                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-                      title={
-                        hasManualThemeOverride
-                          ? 'تفضيل يدوي محفوظ كأولوية في localStorage (انقر للتبديل)'
-                          : 'متزامن تلقائياً مع تفضيلات النظام (انقر للتبديل اليدوي)'
-                      }
-                    >
-                      {isDarkMode ? (
-                        <>
-                          <Sun className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
-                          الوضع النهاري
-                        </>
-                      ) : (
-                        <>
-                          <Moon className="w-3.5 h-3.5 text-[#1E3A5F]" aria-hidden="true" />
-                          الوضع الليلي
-                        </>
-                      )}
-                      {!hasManualThemeOverride && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 font-normal">
-                          تلقائي
-                        </span>
-                      )}
-                    </motion.button>
-                    {hasManualThemeOverride && (
-                      <button
-                        type="button"
-                        data-testid="reset-theme-system-btn"
-                        onClick={handleResetThemeToSystem}
-                        title="إلغاء التثبيت اليدوي واستعادة المزامنة التلقائية مع تفضيلات النظام"
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1.5 text-[11px] text-slate-600 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-                      >
-                        <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                        <span>مزامنة النظام</span>
-                      </button>
-                    )}
-                  </div>
-                  <motion.button
-                    whileTap={{ scale: 0.97 }}
-                    type="button"
-                    data-testid="activity-log-btn"
-                    onClick={() => setActivityLogOpen(true)}
-                    className="relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-                    title="سجل النشاطات والتعديلات السابقة للمساعدة في تتبع الأخطاء"
-                  >
-                    <History className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                    <span>سجل النشاطات</span>
-                    {activityLogs.length > 0 && (
-                      <span
-                        data-testid="activity-log-count-badge"
-                        className="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold font-mono-num rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700"
-                      >
-                        {activityLogs.length}
-                      </span>
-                    )}
-                  </motion.button>
-                  {appLockEnabled && (
-                    <motion.button
-                      whileTap={{ scale: 0.97 }}
-                      type="button"
-                      data-testid="lock-app-now-btn"
-                      onClick={() => {
-                        activeCryptoKeyRef.current = null;
-                        setReports([]);
-                        setIsAppLocked(true);
-                      }}
-                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 px-3 py-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors"
-                      title="قفل البرنامج فوراً وتأمين البلاغات"
-                    >
-                      <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>قفل الآن</span>
-                    </motion.button>
-                  )}
-                  <motion.button
-                    whileTap={{ scale: 0.97 }}
-                    type="button"
-                    data-testid="open-data-lock-btn"
-                    onClick={() => setAppLockModalOpen(true)}
-                    className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                      appLockEnabled
-                        ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
-                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
-                    }`}
-                    title="تشفير وحماية بيانات البرنامج برمز قفل"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{appLockEnabled ? 'البيانات مشفّرة' : 'حماية البيانات'}</span>
-                  </motion.button>
-                  <motion.button
-                    whileTap={{ scale: 0.97 }}
-                    type="button"
-                    data-testid="open-composio-btn"
-                    onClick={() => setComposioModalOpen(true)}
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/60 px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors"
-                  >
-                    <PlugZap className="w-3.5 h-3.5" aria-hidden="true" />
-                    تكاملات Composio
-                  </motion.button>
-                  <motion.button
-                    whileTap={{ scale: 0.97 }}
-                    type="button"
-                    data-testid="open-settings-btn"
-                    onClick={() => setSettingsOpen(true)}
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-                  >
-                    <Settings className="w-3.5 h-3.5" aria-hidden="true" />
-                    إعدادات التنبيهات والنسخ
+                    <span>{operatorProfile.name || t('btnRegisterOperator')}</span>
                   </motion.button>
                 </div>
               </div>
@@ -4145,6 +4078,7 @@ export default function App() {
                 onOpenDeleteContractor={() => setDeleteContractorModalOpen(true)}
                 isOnline={isOnline}
                 pendingSyncCount={syncQueue.length}
+                lowSpecMode={appearance.lowSpecMode}
               />
 
               <ReportsAnalyticsSection
@@ -4558,10 +4492,22 @@ export default function App() {
           setHasManualThemeOverride(true);
         }}
         onReset={() => {
-          handleResetThemeToSystem();
+          resetAppearance();
         }}
+        onResetThemeToSystem={handleResetThemeToSystem}
         onClose={() => setAppearanceModalOpen(false)}
         onNotify={(message) => setDriveBackupToast({ type: 'success', message })}
+        onOpenAlertsBackupSettings={() => setSettingsOpen(true)}
+        onOpenComposio={() => setComposioModalOpen(true)}
+        onOpenDataProtection={() => setAppLockModalOpen(true)}
+        onLockAppNow={() => {
+          activeCryptoKeyRef.current = null;
+          setReports([]);
+          setIsAppLocked(true);
+        }}
+        onOpenActivityLog={() => setActivityLogOpen(true)}
+        isAppLockEnabled={appLockEnabled}
+        activityLogsCount={activityLogs.length}
       />
 
       <CustomColumnsModal
@@ -4760,15 +4706,50 @@ export default function App() {
           const cleanName = nextName.trim() || (language === 'en' ? DEFAULT_PROGRAM_NAME_EN : DEFAULT_PROGRAM_NAME_AR);
           setProgramName(cleanName);
           setStoredProgramName(cleanName);
-          if (Object.keys(nextTitles).length === 0) {
-            setColumnTitles({});
-            setStoredColumnTitles({});
-          } else {
-            setColumnTitles((prev) => {
-              const merged = { ...prev, ...nextTitles };
-              setStoredColumnTitles(merged);
-              return merged;
-            });
+          const mergedTitles =
+            Object.keys(nextTitles).length === 0
+              ? {}
+              : { ...columnTitlesRef.current, ...nextTitles };
+          setColumnTitles(mergedTitles);
+          setStoredColumnTitles(mergedTitles);
+
+          // If user chose a domain preset or custom template name, add/switch it as a side tab beside لوحة البلاغات
+          if (
+            cleanName !== DEFAULT_PROGRAM_NAME_AR &&
+            cleanName !== DEFAULT_PROGRAM_NAME_EN &&
+            cleanName !== FIXED_SYSTEM_BRAND_AR &&
+            cleanName !== FIXED_SYSTEM_BRAND_EN
+          ) {
+            const generatedTpl: PublicSharedTemplate = {
+              id: `custom_preset_${cleanName.slice(0, 24)}`,
+              name: cleanName,
+              description:
+                language === 'en'
+                  ? `Workspace template for ${cleanName}`
+                  : `قالب مخصص لبيئة ${cleanName}`,
+              category: 'custom',
+              programName: cleanName,
+              columnTitles: mergedTitles,
+              customColumns: customColumns.map((c) => ({
+                id: c.id,
+                name: c.name,
+                type: c.type ?? 'text',
+              })),
+              excelStyle: excelStyleConfig,
+              analyticsLayout: { panels: analyticsPanels },
+              createdByName: operatorProfile.name || (language === 'en' ? 'Local' : 'محلي'),
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              isActive: true,
+              trialsCount: 1,
+            };
+            const { tabs, targetTabId } = upsertAppliedTemplateTab(
+              appliedTemplateTabsRef.current,
+              generatedTpl
+            );
+            appliedTemplateTabsRef.current = tabs;
+            setAppliedTemplateTabs(tabs);
+            setActiveTab(targetTabId);
           }
         }}
         onApplySharedTemplate={handleApplySharedTemplate}
@@ -4958,6 +4939,7 @@ export default function App() {
         accentColor={appearance.accentColor}
         isDark={isDarkMode}
         isOnline={isOnline}
+        lowSpecMode={appearance.lowSpecMode}
         language={language}
         programName={programName}
         columnTitles={columnTitles}

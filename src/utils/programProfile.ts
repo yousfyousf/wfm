@@ -221,3 +221,61 @@ export function applyDomainPreset(
 
   return { programName, columnTitles };
 }
+
+export const FIXED_SYSTEM_BRAND_AR = 'نظام المتابعة';
+export const FIXED_SYSTEM_BRAND_EN = 'Follow-Up System';
+
+export function getFixedSystemBrandTitle(lang: SupportedLanguage = 'ar'): string {
+  return lang === 'en' ? FIXED_SYSTEM_BRAND_EN : FIXED_SYSTEM_BRAND_AR;
+}
+
+export interface AppliedTemplateTabItem<TTemplate = Record<string, unknown>> {
+  id: string;
+  name: string;
+  template: TTemplate;
+}
+
+export function upsertAppliedTemplateTab<
+  TTemplate extends { id?: string; name?: string; programName?: string }
+>(
+  prev: Array<AppliedTemplateTabItem<TTemplate>>,
+  tpl: TTemplate
+): {
+  tabs: Array<AppliedTemplateTabItem<TTemplate>>;
+  targetTabId: string;
+} {
+  const displayName = (tpl.name || tpl.programName || 'قالب مخصص').trim();
+  const existing = prev.find(
+    (item) =>
+      (tpl.id && item.template?.id === tpl.id) ||
+      item.name.trim() === displayName
+  );
+  if (existing) {
+    return {
+      tabs: prev.map((item) =>
+        item.id === existing.id
+          ? { ...item, name: displayName, template: tpl }
+          : item
+      ),
+      targetTabId: existing.id,
+    };
+  }
+  const safeSuffix =
+    (tpl.id || displayName)
+      .replace(/[^\p{L}\p{N}_-]+/gu, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 40) || String(Date.now());
+  const targetTabId = `tpl_${safeSuffix}`;
+  return {
+    tabs: [
+      ...prev,
+      {
+        id: targetTabId,
+        name: displayName,
+        template: tpl,
+      },
+    ],
+    targetTabId,
+  };
+}
+
