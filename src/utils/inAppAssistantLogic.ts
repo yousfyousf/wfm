@@ -916,11 +916,11 @@ export const FEATURE_KNOWLEDGE_BASE: KnowledgeBaseItem[] = [
     chipsEn: ['Customize Excel Style', 'Check Updates'],
   },
   {
-    keywords: ['تحديث', 'إصدار', 'نسخة', 'update', 'github', 'v2.0.0', 'version', 'check update'],
+    keywords: ['تحديث', 'إصدار', 'نسخة', 'update', 'github', 'version', 'check update'],
     titleAr: 'التحقق من التحديثات',
     titleEn: 'Updates & Release Info',
     answerArVariants: [
-      `أنت على الإصدار v${'2.0.0'} حالياً. نافذة التحديث بتعرض الحجم الفعلي للملف على منصتك وتاريخ النشر من GitHub بدقة مع خيار التخطي.`,
+      'أنت على الإصدار v{version} حالياً. نافذة التحديث بتعرض الحجم الفعلي للملف على منصتك وتاريخ النشر من GitHub بدقة مع خيار التخطي.',
       'تقدر تفحص التحديثات الجديدة من الشريط العلوي وتشوف رقم الإصدار والحجم الفعلي وتاريخ الإصدار الرسمي.',
     ],
     answerEnVariants: [
@@ -1315,11 +1315,12 @@ export function processAssistantQuery(
 
     if (kb.keywords.some((kw) => query.includes(kw))) {
       const title = lang === 'en' ? kb.titleEn : kb.titleAr;
-      const answer = pickNaturalPhrase(
+      const rawAnswer = pickNaturalPhrase(
         query,
         lang === 'en' ? kb.answerEnVariants : kb.answerArVariants,
         turn
       );
+      const answer = rawAnswer.replace(/\{version\}/g, context.currentVersion || '2.0.12');
       let promptText = `**${title}**\n\n${answer}`;
 
       let serviceAction: AssistantServiceAction | undefined;

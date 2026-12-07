@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { CURRENT_APP_VERSION } from './versionTracker';
 
 export type SupportedLanguage = 'ar' | 'en';
 
@@ -43,13 +44,17 @@ export const TRANSLATIONS = {
   ar: {
     // App Header & Branding
     appTitle: 'نظام متابعة البلاغات',
-    appSubtitle: 'الإصدار الثاني v2.0.0 — إدارة البلاغات الميدانية وسرعة الإسناد',
+    appSubtitle: `الإصدار الثاني v${CURRENT_APP_VERSION} — إدارة البلاغات الميدانية وسرعة الإسناد`,
     tabWorkspace: 'لوحة البلاغات',
     tabAnalytics: 'التحليلات الشاملة',
     tabExcel: 'تنسيق Excel',
     tabProfile: 'الملف الشخصي',
     tabPosts: 'البوستات',
     tabChat: 'المحادثات',
+    tabNotes: 'الملاحظات',
+    communityLabel: 'المجتمع',
+    soundOnLabel: 'صوت الإشعارات: مُفعّل',
+    soundOffLabel: 'صوت الإشعارات: صامت',
     onlineStatus: 'متصل',
     onlineCompact: 'متصل',
     offlineStatus: 'غير متصل (الوضع المحلي)',
@@ -144,13 +149,17 @@ export const TRANSLATIONS = {
   en: {
     // App Header & Branding
     appTitle: 'Work Order Reports System',
-    appSubtitle: 'Version 2 (v2.0.0) — Field Operations & Assignment Velocity Management',
+    appSubtitle: `Version 2 (v${CURRENT_APP_VERSION}) — Field Operations & Assignment Velocity Management`,
     tabWorkspace: 'Reports Board',
     tabAnalytics: 'Comprehensive Analytics',
     tabExcel: 'Excel Specification',
     tabProfile: 'Profile',
     tabPosts: 'Posts Feed',
     tabChat: 'Messages',
+    tabNotes: 'Notes',
+    communityLabel: 'Community',
+    soundOnLabel: 'Notification Sound: On',
+    soundOffLabel: 'Notification Sound: Muted',
     onlineStatus: 'Online',
     onlineCompact: 'Online',
     offlineStatus: 'Offline (Local Storage)',

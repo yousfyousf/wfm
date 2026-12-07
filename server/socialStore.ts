@@ -360,10 +360,25 @@ export function createSocialStore(options?: {
     return post;
   };
 
+  const isMatchingPostAuthor = (
+    target: StoredPost,
+    params: { callerKey: string; callerDeviceId?: string; callerPhone?: string }
+  ): boolean => {
+    if (target.authorKey === params.callerKey) return true;
+    if (params.callerDeviceId && target.authorDeviceId === params.callerDeviceId) return true;
+    const callerCanonicalPhone = normalizeCanonicalPhoneDigits(params.callerPhone);
+    const targetCanonicalPhone = normalizeCanonicalPhoneDigits(target.authorPhone);
+    if (callerCanonicalPhone && targetCanonicalPhone && callerCanonicalPhone === targetCanonicalPhone) {
+      return true;
+    }
+    return false;
+  };
+
   const updatePost = (params: {
     postId: string;
     callerKey: string;
     callerDeviceId?: string;
+    callerPhone?: string;
     isOwner?: boolean;
     text?: unknown;
     imageDataUrl?: unknown;
@@ -374,9 +389,7 @@ export function createSocialStore(options?: {
     if (idx < 0) return { ok: false, status: 404, error: 'البوست غير موجود.' };
 
     const target = posts[idx];
-    const isAuthor =
-      target.authorKey === params.callerKey ||
-      Boolean(params.callerDeviceId && target.authorDeviceId === params.callerDeviceId);
+    const isAuthor = isMatchingPostAuthor(target, params);
     if (!isAuthor && !params.isOwner) {
       return { ok: false, status: 403, error: 'لا تملك صلاحية تعديل بوست لمستخدم آخر.' };
     }
@@ -413,6 +426,7 @@ export function createSocialStore(options?: {
     postId: string;
     callerKey: string;
     callerDeviceId?: string;
+    callerPhone?: string;
     isOwner?: boolean;
   }): { ok: boolean; status: 200 | 403 | 404; error?: string } => {
     const cleanId = sanitizeTextField(params.postId, 64);
@@ -420,9 +434,7 @@ export function createSocialStore(options?: {
     if (idx < 0) return { ok: false, status: 404, error: 'البوست غير موجود.' };
 
     const target = posts[idx];
-    const isAuthor =
-      target.authorKey === params.callerKey ||
-      Boolean(params.callerDeviceId && target.authorDeviceId === params.callerDeviceId);
+    const isAuthor = isMatchingPostAuthor(target, params);
     if (!isAuthor && !params.isOwner) {
       return { ok: false, status: 403, error: 'لا تملك صلاحية حذف بوست لمستخدم آخر.' };
     }
@@ -546,6 +558,29 @@ export function createSocialStore(options?: {
     );
   };
 
+  const updateChatMessage = (params: {
+    messageId: string;
+    text?: unknown;
+  }): { ok: boolean; status: 200 | 400 | 404; message?: StoredChatMessage; error?: string } => {
+    const cleanId = sanitizeTextField(params.messageId, 80);
+    const idx = chatMessages.findIndex((m) => m.id === cleanId);
+    if (idx < 0) return { ok: false, status: 404, error: 'الرسالة غير موجودة.' };
+
+    const nextText = sanitizeTextField(params.text, 1200);
+    if (!nextText) return { ok: false, status: 400, error: 'نص الرسالة مطلوب.' };
+    if (containsProfanity(nextText)) {
+      return { ok: false, status: 400, error: 'تعذر حفظ التعديل لاحتوائه على ألفاظ مسيئة.' };
+    }
+
+    const updated: StoredChatMessage = {
+      ...chatMessages[idx],
+      text: nextText,
+    };
+    chatMessages[idx] = updated;
+    writeJsonArray(chatsFilePath, chatMessages);
+    return { ok: true, status: 200, message: updated };
+  };
+
   const deleteChatMessage = (messageId: string): boolean => {
     const cleanId = sanitizeTextField(messageId, 80);
     const beforeLen = chatMessages.length;
@@ -582,6 +617,7 @@ export function createSocialStore(options?: {
     listThreadsForCaller,
     getThreadMessages,
     listAllChatMessages,
+    updateChatMessage,
     deleteChatMessage,
     sendMessage,
     markThreadRead,

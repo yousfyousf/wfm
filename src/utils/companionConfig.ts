@@ -6,14 +6,7 @@ export type BuiltInCharacterId =
   | 'rased'
   | 'sharara'
   | 'sukoon'
-  | 'maidani'
-  | 'penguin'
-  | 'bear'
-  | 'fox'
-  | 'owl'
-  | 'cat'
-  | 'rabbit'
-  | 'dragon';
+  | 'maidani';
 export type CompanionColorMode = 'theme' | 'preset' | 'custom';
 export type InteractionWay = 'friendly_fun' | 'practical_ops' | 'quiet_edge';
 export type DailyCompanionTaskId = 'pet' | 'high_five' | 'water' | 'play_game' | 'ask_report';
@@ -74,87 +67,38 @@ export const COMPANION_RESTORE_POS_EVENT = 'balaghat:companion-restore-position'
 export const AVATAR_SHAPES: AvatarShapeDefinition[] = [
   {
     id: 'wameed',
-    labelAr: 'شعلة مضيئة حية',
-    labelEn: 'Living Luminous Flame',
-    descAr: 'شعلة ثلاثية الألسنة متوهجة مع أيدٍ متحركة وملامح تفاعلية حية',
-    descEn: 'Multi-tongued luminous flame with animated hands and expressive moods',
+    labelAr: 'وميض الأصلي',
+    labelEn: 'Wameed Classic',
+    descAr: 'شعلة مضيئة ناعمة بقمة منحنية ونجمة داخلية وكرتين جانبيتين متوهجتين',
+    descEn: 'Soft teardrop flame with curved apex, inner star sparkle, and glowing side orbs',
   },
   {
     id: 'rased',
-    labelAr: 'عدسة / رادار ذكي',
-    labelEn: 'Smart Radar Lens',
-    descAr: 'تصميم هندسي دائري بلمسات تقنية ومؤشر مسح هادئ',
-    descEn: 'Smooth circular lens shell with calm precision reticle',
+    labelAr: 'وميض السماوي',
+    labelEn: 'Wameed Azure',
+    descAr: 'هيئة وميض المضيئة بلمعة سماوية هادئة وهالة ضوئية محيطة',
+    descEn: 'Wameed luminous flame form with calm azure aura and star gleam',
   },
   {
     id: 'sharara',
-    labelAr: 'شرارة / نجمة وامضة',
-    labelEn: 'Twinkling Spark Star',
-    descAr: 'هيئة نشطة بأطراف متوهجة ونبض خفيف سريع',
-    descEn: 'Energetic star-spark form with luminous facets',
+    labelAr: 'وميض الذهبي',
+    labelEn: 'Wameed Flare',
+    descAr: 'هيئة وميض المتوهجة بنبض شرارات ناعم وهالة مضيئة نشطة',
+    descEn: 'Radiant Wameed flame form with lively spark pulse and halo',
   },
   {
     id: 'sukoon',
-    labelAr: 'سحابة هادئة',
-    labelEn: 'Serene Cloud',
-    descAr: 'شكل انسيابي ناعم بحواف مريحة وحركة هادئة',
-    descEn: 'Pillowy fluid cloud silhouette with gentle motion',
+    labelAr: 'وميض الهادئ',
+    labelEn: 'Wameed Serene',
+    descAr: 'هيئة وميض الانسيابية بإضاءة ناعمة وحركة مريحة للعين',
+    descEn: 'Gentle Wameed flame form with soft calming glow',
   },
   {
     id: 'maidani',
-    labelAr: 'الرفيق المدمج',
-    labelEn: 'Compact Field Orb',
-    descAr: 'تصميم بسيط وعالي التباين مناسب للواجهة السريعة',
-    descEn: 'Clean high-contrast compact badge for rapid clarity',
-  },
-  {
-    id: 'penguin',
-    labelAr: 'البطريق اللطيف',
-    labelEn: 'Cute Penguin',
-    descAr: 'هيئة بطريق ودودة بأجنحة متحركة وحركة لطيفة',
-    descEn: 'Friendly penguin silhouette with animated flippers',
-  },
-  {
-    id: 'bear',
-    labelAr: 'الدب الدافئ',
-    labelEn: 'Warm Bear',
-    descAr: 'هيئة دب دافئة بأذنين مستديرتين وأيدٍ مرحة',
-    descEn: 'Cozy bear form with rounded ears and playful paws',
-  },
-  {
-    id: 'fox',
-    labelAr: 'الثعلب الذكي',
-    labelEn: 'Clever Fox',
-    descAr: 'هيئة ثعلب ذكي بأذنين مدببتين وذيل متوهج',
-    descEn: 'Alert fox silhouette with pointed ears',
-  },
-  {
-    id: 'owl',
-    labelAr: 'البومة الحكيمة',
-    labelEn: 'Wise Owl',
-    descAr: 'هيئة بومة حكيمة بعيون واسعة وأجنحة ناعمة',
-    descEn: 'Wise owl form with expressive wide eyes',
-  },
-  {
-    id: 'cat',
-    labelAr: 'القطة الأنيقة',
-    labelEn: 'Elegant Cat',
-    descAr: 'هيئة قطة مرحة بأذنين لطفتين وحركة سلسة',
-    descEn: 'Playful cat silhouette with cute ears',
-  },
-  {
-    id: 'rabbit',
-    labelAr: 'الأرنب السريع',
-    labelEn: 'Swift Rabbit',
-    descAr: 'هيئة أرنب نشط بأذنين طويلتين وحركات خفيفة',
-    descEn: 'Energetic rabbit form with long expressive ears',
-  },
-  {
-    id: 'dragon',
-    labelAr: 'التنين الصغير',
-    labelEn: 'Mini Dragon',
-    descAr: 'هيئة تننين صغير بقرون وأجنحة وامضة',
-    descEn: 'Mini dragon silhouette with gentle horns and wings',
+    labelAr: 'وميض الميداني',
+    labelEn: 'Wameed Field',
+    descAr: 'هيئة وميض عالية الوضوح مناسبة لمتابعة البلاغات السريعة',
+    descEn: 'High-clarity Wameed flame form tuned for rapid field follow-up',
   },
 ];
 
@@ -164,108 +108,45 @@ export const BUILT_IN_CHARACTERS: CompanionCharacterDefinition[] = [
     baseShape: 'wameed',
     nameAr: 'وميض',
     nameEn: 'Wameed',
-    taglineAr: 'شعلة مضيئة حية بأيدٍ متحركة · طاقة دافئة وتفاعل حي',
-    taglineEn: 'Living flame with animated hands · Warm balanced energy',
+    taglineAr: 'شعلة مضيئة حية بكرتين جانبيتين متوهجتين · طاقة دافئة وتفاعل حي',
+    taglineEn: 'Living teardrop flame with glowing side orbs · Warm balanced energy',
     defaultColor: '#0ea5e9',
   },
   {
     id: 'rased',
     baseShape: 'rased',
-    nameAr: 'راصد',
-    nameEn: 'Rased',
-    taglineAr: 'عدسة ورادار ذكي · قراءة دقيقة للبلاغات',
-    taglineEn: 'Smart lens · Sharp field report observer',
+    nameAr: 'وميض الراصد',
+    nameEn: 'Wameed Observer',
+    taglineAr: 'وميض بتركيز ذكي · متابعة دقيقة للبلاغات والتأخير',
+    taglineEn: 'Focused Wameed · Sharp field report observer',
     defaultColor: '#6366f1',
   },
   {
     id: 'sharara',
     baseShape: 'sharara',
-    nameAr: 'شرارة',
-    nameEn: 'Sharara',
-    taglineAr: 'نجمة وامضة نشطة · تعشق الألعاب والرقص',
-    taglineEn: 'Twinkling spark · Loves games and upbeat moves',
+    nameAr: 'وميض المتقد',
+    nameEn: 'Wameed Spark',
+    taglineAr: 'وميض النشيط · يعشق الكرة والشرارات والتشقلب',
+    taglineEn: 'Lively Wameed · Loves ball play, sparks, and flips',
     defaultColor: '#f59e0b',
   },
   {
     id: 'sukoon',
     baseShape: 'sukoon',
-    nameAr: 'سكون',
-    nameEn: 'Sukoon',
-    taglineAr: 'سحابة هادئة · حضور مريح وبسيط على الشاشة',
-    taglineEn: 'Serene cloud · Soft gentle presence',
+    nameAr: 'وميض الساكن',
+    nameEn: 'Wameed Calm',
+    taglineAr: 'وميض الهادئ · حضور مريح وبسيط على الشاشة',
+    taglineEn: 'Calm Wameed · Soft gentle presence',
     defaultColor: '#10b981',
   },
   {
     id: 'maidani',
     baseShape: 'maidani',
-    nameAr: 'ميداني',
-    nameEn: 'Maidani',
-    taglineAr: 'رفيق مدمج واضح التباين · مثالي للعمل السريع',
-    taglineEn: 'Compact companion · Crisp high-contrast clarity',
+    nameAr: 'وميض الميداني',
+    nameEn: 'Wameed Field',
+    taglineAr: 'وميض واضح التباين · مثالي للعمل الميداني السريع',
+    taglineEn: 'High-contrast Wameed · Built for fast field operations',
     defaultColor: '#14b8a6',
-  },
-  {
-    id: 'penguin',
-    baseShape: 'penguin',
-    nameAr: 'بطريق',
-    nameEn: 'Penguin',
-    taglineAr: 'بطريق لطيف بأجنحة متحركة · حركة مرحة ودودة',
-    taglineEn: 'Friendly penguin companion with lively flippers',
-    defaultColor: '#38bdf8',
-  },
-  {
-    id: 'bear',
-    baseShape: 'bear',
-    nameAr: 'دبدوب',
-    nameEn: 'Bear',
-    taglineAr: 'دب دافئ بأذنين مستديرتين · حضور مريح ومحبوب',
-    taglineEn: 'Cozy bear with rounded ears and warm presence',
-    defaultColor: '#d97706',
-  },
-  {
-    id: 'fox',
-    baseShape: 'fox',
-    nameAr: 'ثعلب',
-    nameEn: 'Fox',
-    taglineAr: 'ثعلب ذكي بأذنين مدببتين · طاقة حيوية ذكية',
-    taglineEn: 'Clever fox with alert ears and agile motion',
-    defaultColor: '#ea580c',
-  },
-  {
-    id: 'owl',
-    baseShape: 'owl',
-    nameAr: 'بومة',
-    nameEn: 'Owl',
-    taglineAr: 'بومة حكيمة بعيون واسعة · تركيز وإرشاد دقيق',
-    taglineEn: 'Wise owl with wide observant eyes',
-    defaultColor: '#6366f1',
-  },
-  {
-    id: 'cat',
-    baseShape: 'cat',
-    nameAr: 'قطقوطة',
-    nameEn: 'Cat',
-    taglineAr: 'قطة أنيقة مرحة · حركة ناعمة تفاعلية',
-    taglineEn: 'Playful cat with smooth elegant animation',
-    defaultColor: '#ec4899',
-  },
-  {
-    id: 'rabbit',
-    baseShape: 'rabbit',
-    nameAr: 'أرنوب',
-    nameEn: 'Rabbit',
-    taglineAr: 'أرنب نشط بأذنين طويلتين · خفة ونشاط مستمر',
-    taglineEn: 'Swift rabbit with expressive ears and nimble energy',
-    defaultColor: '#10b981',
-  },
-  {
-    id: 'dragon',
-    baseShape: 'dragon',
-    nameAr: 'تنين',
-    nameEn: 'Dragon',
-    taglineAr: 'تنين صغير أسطوري بأجنحة متوهجة · حضور ساحر ومبهر',
-    taglineEn: 'Mini dragon with glowing wings and majestic spark',
-    defaultColor: '#8b5cf6',
   },
 ];
 
@@ -325,14 +206,7 @@ export function isBuiltInAvatarShape(raw: unknown): raw is BuiltInCharacterId {
     raw === 'rased' ||
     raw === 'sharara' ||
     raw === 'sukoon' ||
-    raw === 'maidani' ||
-    raw === 'penguin' ||
-    raw === 'bear' ||
-    raw === 'fox' ||
-    raw === 'owl' ||
-    raw === 'cat' ||
-    raw === 'rabbit' ||
-    raw === 'dragon'
+    raw === 'maidani'
   );
 }
 
@@ -768,7 +642,7 @@ export function markDailyCompanionTaskDone(
  * Gentle soft synthesized Web Audio chimes — strictly respects user soundEnabled setting.
  */
 export function playCompanionChime(
-  kind: 'pet' | 'high_five' | 'win' | 'switch' | 'nudge' | 'dance' | 'water',
+  kind: 'pet' | 'high_five' | 'win' | 'switch' | 'nudge' | 'dance' | 'water' | 'angry' | 'sparks' | 'ball',
   enabled: boolean
 ): void {
   if (!enabled || typeof window === 'undefined') return;
@@ -788,6 +662,9 @@ export function playCompanionChime(
       nudge: [493.88],
       dance: [523.25, 587.33, 659.25, 783.99, 659.25],
       water: [392.0, 523.25, 659.25, 987.77],
+      angry: [220.0, 196.0],
+      sparks: [659.25, 880.0, 1174.66],
+      ball: [440.0, 587.33],
     };
 
     const notes = notesByKind[kind];

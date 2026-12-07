@@ -43,6 +43,7 @@ import {
   testDriveSyncConnection,
   type DriveSyncTestResult,
 } from '../utils/realtimeOneDriveSync';
+import { useLanguage } from '../utils/i18n';
 
 
 interface OneDriveSettingsModalProps {
@@ -109,6 +110,8 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
   isAppLockEnabled = false,
   onOpenAppLockSettings,
 }) => {
+  const { language, isRtl } = useLanguage();
+  const isEn = language === 'en';
   const appDownloadLinks = getAppDownloadLinks();
   const [draft, setDraft] = useState<OneDriveSettings>(settings);
   const [notifPermission, setNotifPermission] = useState<
@@ -170,11 +173,15 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
     const res = await requestBrowserNotificationPermission();
     setNotifPermission(res);
     if (res === 'granted') {
-      setNotifStatusMsg('تم منح إذن إشعارات المتصفح بنجاح.');
+      setNotifStatusMsg(isEn ? 'Browser notification permission granted.' : 'تم منح إذن إشعارات المتصفح بنجاح.');
     } else if (res === 'denied') {
-      setNotifStatusMsg('تم رفض إذن الإشعارات من المتصفح — يمكنك السماح به من إعدادات الموقع في المتصفح.');
+      setNotifStatusMsg(
+        isEn
+          ? 'Browser notifications blocked — enable notifications in browser site settings.'
+          : 'تم رفض إذن الإشعارات من المتصفح — يمكنك السماح به من إعدادات الموقع في المتصفح.'
+      );
     } else if (res === 'unsupported') {
-      setNotifStatusMsg('هذا المتصفح لا يدعم إشعارات الويب.');
+      setNotifStatusMsg(isEn ? 'This browser does not support Web Notifications.' : 'هذا المتصفح لا يدعم إشعارات الويب.');
     }
   };
 
@@ -184,7 +191,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
       const res = await requestBrowserNotificationPermission();
       setNotifPermission(res);
       if (res === 'granted') {
-        setNotifStatusMsg('تم تفعيل إذن الإشعارات اليومية في المتصفح.');
+        setNotifStatusMsg(isEn ? 'Daily browser notification permission enabled.' : 'تم تفعيل إذن الإشعارات اليومية في المتصفح.');
       }
     }
   };
@@ -207,7 +214,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
       const res = await requestBrowserNotificationPermission();
       setNotifPermission(res);
       if (res === 'granted') {
-        setExceededPushStatusMsg('تم منح إذن إشعارات نظام التشغيل (Push) بنجاح.');
+        setExceededPushStatusMsg(isEn ? 'OS push notification permission granted.' : 'تم منح إذن إشعارات نظام التشغيل (Push) بنجاح.');
       }
     }
   };
@@ -240,6 +247,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="onedrive-modal-title"
+      dir={isRtl ? 'rtl' : 'ltr'}
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4"
     >
       <form
@@ -251,11 +259,11 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
             id="onedrive-modal-title"
             className="text-base font-bold text-slate-900 dark:text-slate-100"
           >
-            إعدادات التنبيهات والنسخ الاحتياطي التلقائي
+            {isEn ? 'Alerts & Auto Backup Settings' : 'إعدادات التنبيهات والنسخ الاحتياطي التلقائي'}
           </h2>
           <button
             type="button"
-            aria-label="إغلاق نافذة الإعدادات"
+            aria-label={isEn ? 'Close settings modal' : 'إغلاق نافذة الإعدادات'}
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
           >
@@ -264,18 +272,17 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
-          {/* اسم ملف Excel عند التصدير */}
           <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-2">
             <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
               <FileSpreadsheet className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
-              تسمية ملف التصدير (Excel)
+              {isEn ? 'Excel Export Filename' : 'تسمية ملف التصدير (Excel)'}
             </div>
             <div>
               <label
                 htmlFor="excel-filename"
                 className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
               >
-                اسم ملف الإكسيل الافتراضي عند التنزيل أو المشاركة
+                {isEn ? 'Default Excel filename for download or sharing' : 'اسم ملف الإكسيل الافتراضي عند التنزيل أو المشاركة'}
               </label>
               <input
                 id="excel-filename"
@@ -288,7 +295,6 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
             </div>
           </div>
 
-          {/* النسخ الاحتياطي التلقائي لقاعدة بيانات SQLite */}
           <div
             data-testid="auto-backup-settings-section"
             className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-3"
@@ -296,7 +302,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
                 <Database className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
-                النسخ الاحتياطي التلقائي لقاعدة بيانات SQLite (يومياً عند الفتح)
+                {isEn ? 'Automatic SQLite Database Backup (Daily on Startup)' : 'النسخ الاحتياطي التلقائي لقاعدة بيانات SQLite (يومياً عند الفتح)'}
               </div>
               <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
                 <input
@@ -308,17 +314,17 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                   }
                   className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1E3A5F]"
                 />
-                تفعيل النسخ الاحتياطي اليومي التلقائي
+                {isEn ? 'Enable daily auto backup' : 'تفعيل النسخ الاحتياطي اليومي التلقائي'}
               </label>
             </div>
 
             <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5">
               <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
                 <HardDrive className="w-3.5 h-3.5 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
-                حفظ محلي على الجهاز + الذاكرة المحلية للمتصفح
+                {isEn ? 'Local device storage + browser persistence' : 'حفظ محلي على الجهاز + الذاكرة المحلية للمتصفح'}
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                حفظ نسخة يومية تلقائياً في المجلد المحلي مع تدوير آخر 14 نسخة
+                {isEn ? 'Saves a daily snapshot to the local folder with 14-day rotation' : 'حفظ نسخة يومية تلقائياً في المجلد المحلي مع تدوير آخر 14 نسخة'}
               </p>
             </div>
 
@@ -327,7 +333,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                 htmlFor="auto-backup-local-dir"
                 className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
               >
-                مجلد حفظ النسخ الاحتياطية المحلي
+                {isEn ? 'Local backup directory' : 'مجلد حفظ النسخ الاحتياطية المحلي'}
               </label>
               <input
                 id="auto-backup-local-dir"
@@ -337,16 +343,16 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                 onChange={(e) =>
                   setDraft({ ...draft, autoBackupLocalDir: e.target.value })
                 }
-                placeholder="backups/ (أو C:\Users\User\Documents\BalaghatBackups)"
+                placeholder={isEn ? 'backups/ (or C:\\Users\\User\\Documents\\ReportsBackups)' : 'backups/ (أو C:\\Users\\User\\Documents\\BalaghatBackups)'}
                 className="w-full font-mono-num text-left rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-50"
               />
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
               <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                آخر نسخة يومية:{' '}
+                {isEn ? 'Last daily backup: ' : 'آخر نسخة يومية: '}
                 <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
-                  {settings.lastAutoBackupDate || 'لم يتم بعد'}
+                  {settings.lastAutoBackupDate || (isEn ? 'Not yet' : 'لم يتم بعد')}
                 </span>
                 {settings.lastAutoBackupStatus ? (
                   <bdi className="inline-block ms-1">{`· ${settings.lastAutoBackupStatus}`}</bdi>
@@ -361,7 +367,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
                   >
                     <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                    تنزيل نسخة SQLite (.sql)
+                    {isEn ? 'Download SQLite (.sql)' : 'تنزيل نسخة SQLite (.sql)'}
                   </button>
                 )}
                 {onRunBackupNow && (
@@ -373,19 +379,24 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-emerald-700 bg-emerald-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-60"
                   >
                     <Database className="w-3.5 h-3.5" aria-hidden="true" />
-                    {backupBusy ? 'جاري النسخ...' : 'نسخ احتياطي الآن'}
+                    {backupBusy
+                      ? isEn
+                        ? 'Backing up...'
+                        : 'جاري النسخ...'
+                      : isEn
+                      ? 'Backup Now'
+                      : 'نسخ احتياطي الآن'}
                   </button>
                 )}
               </div>
             </div>
           </div>
 
-          {/* اختبار إرسال بيانات لـ Drive */}
           <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
                 <HardDrive className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
-                فحص واختبار مزامنة Google Drive
+                {isEn ? 'Test Google Drive Sync' : 'فحص واختبار مزامنة Google Drive'}
               </div>
               <button
                 type="button"
@@ -396,7 +407,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                   const activeUrl = resolveEffectiveDriveWebhookUrl(draft.googleDriveWebhookUrl);
                   try {
                     const res = await testDriveSyncConnection({
-                      username: operatorProfile?.name || 'مستخدم_عام',
+                      username: operatorProfile?.name || (isEn ? 'General_User' : 'مستخدم_عام'),
                       userPhone: operatorProfile?.phone || undefined,
                       googleDriveWebhookUrl: draft.googleDriveWebhookUrl,
                     });
@@ -405,7 +416,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     setDriveTestResult({
                       ok: false,
                       error: err instanceof Error ? err.message : 'network_error',
-                      targetUrl: activeUrl || 'غير محدد',
+                      targetUrl: activeUrl || (isEn ? 'Not set' : 'غير محدد'),
                       httpMethod: 'POST',
                       targetPath: `نظام متابعة البلاغات / ${operatorProfile?.name || 'مستخدم_عام'} / TEST_SYNC.json`,
                       timestamp: new Date().toLocaleString(),
@@ -418,7 +429,13 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#162D4A] disabled:opacity-50 transition-colors shadow-xs"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${driveTestBusy ? 'animate-spin' : ''}`} />
-                {driveTestBusy ? 'جاري إرسال الاختبار...' : 'اختبار إرسال بيانات لـ Drive'}
+                {driveTestBusy
+                  ? isEn
+                    ? 'Sending test...'
+                    : 'جاري إرسال الاختبار...'
+                  : isEn
+                  ? 'Test Drive Sync'
+                  : 'اختبار إرسال بيانات لـ Drive'}
               </button>
             </div>
 
@@ -428,7 +445,9 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                   htmlFor="google-drive-webhook-url"
                   className="text-[11px] font-semibold text-slate-700 dark:text-slate-300"
                 >
-                  رابط Google Apps Script الخاص بك (اختياري — اتركه فارغاً لتعطيل الإرسال التلقائي أو استخدم حسابك في Google مباشرة):
+                  {isEn
+                    ? 'Your Google Apps Script Webhook URL (optional — leave empty to disable auto-push or connect Google Drive directly):'
+                    : 'رابط Google Apps Script الخاص بك (اختياري — اتركه فارغاً لتعطيل الإرسال التلقائي أو استخدم حسابك في Google مباشرة):'}
                 </label>
                 <div className="flex items-center gap-1.5">
                   <button
@@ -438,7 +457,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     }
                     className="rounded border border-slate-300 dark:border-slate-600 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                   >
-                    إيقاف الرابط
+                    {isEn ? 'Clear URL' : 'إيقاف الرابط'}
                   </button>
                 </div>
               </div>
@@ -455,7 +474,9 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
               />
               <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400">
                 <span>
-                  كل مستخدم يمكنه إدخال رابط Apps Script الخاص به أو ربط حساب Google الشخصي مباشرة من التكامل السحابي.
+                  {isEn
+                    ? 'Each user can provide a custom Apps Script URL or connect their Google account in Cloud Integrations.'
+                    : 'كل مستخدم يمكنه إدخال رابط Apps Script الخاص به أو ربط حساب Google الشخصي مباشرة من التكامل السحابي.'}
                 </span>
                 {onOpenComposio && (
                   <button
@@ -463,14 +484,16 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     onClick={onOpenComposio}
                     className="font-bold text-[#1E3A5F] dark:text-sky-400 hover:underline"
                   >
-                    ربط حساب Google Drive الشخصي ←
+                    {isEn ? 'Connect Personal Google Drive →' : 'ربط حساب Google Drive الشخصي ←'}
                   </button>
                 )}
               </div>
             </div>
 
             <p className="text-[11px] text-slate-600 dark:text-slate-400">
-              يقوم بإرسال سجل تجريبي فوري يحمل الوسم <code className="font-mono bg-black/5 dark:bg-white/5 px-1 py-0.5 rounded">TEST_SYNC</code> والوقت الحالي للتحقق من وصول البيانات بالبنية المتوقعة لمجلد نظام متابعة البلاغات.
+              {isEn ? 'Sends an immediate test record tagged ' : 'يقوم بإرسال سجل تجريبي فوري يحمل الوسم '}
+              <code className="font-mono bg-black/5 dark:bg-white/5 px-1 py-0.5 rounded">TEST_SYNC</code>
+              {isEn ? ' to verify folder delivery in Google Drive.' : ' والوقت الحالي للتحقق من وصول البيانات بالبنية المتوقعة لمجلد نظام متابعة البلاغات.'}
             </p>
             {driveTestResult && (
               <div
@@ -483,29 +506,34 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
               >
                 <div className="font-bold flex items-center justify-between">
                   <span>
-                    {driveTestResult.ok ? '✅ نجح إرسال سجل الاختبار بنجاح' : '❌ فشل إرسال سجل الاختبار'}
+                    {driveTestResult.ok
+                      ? isEn
+                        ? '✅ Test payload delivered successfully'
+                        : '✅ نجح إرسال سجل الاختبار بنجاح'
+                      : isEn
+                      ? '❌ Test payload delivery failed'
+                      : '❌ فشل إرسال سجل الاختبار'}
                   </span>
                   <span className="font-mono-num text-[10px] opacity-80">{driveTestResult.timestamp}</span>
                 </div>
                 {driveTestResult.statusCode && (
                   <div className="font-mono-num">
-                    كود الاستجابة: <strong>HTTP {driveTestResult.statusCode}</strong>
+                    {isEn ? 'Status Code: ' : 'كود الاستجابة: '}
+                    <strong>HTTP {driveTestResult.statusCode}</strong>
                     {driveTestResult.error && ` (${driveTestResult.error})`}
                   </div>
                 )}
                 {!driveTestResult.ok && driveTestResult.error && (
                   <div className="text-rose-700 dark:text-rose-300">
-                    خطأ: {driveTestResult.error}
+                    {isEn ? 'Error: ' : 'خطأ: '}
+                    {driveTestResult.error}
                   </div>
                 )}
                 <div className="bg-black/5 dark:bg-white/5 rounded p-2 space-y-1 font-mono-num text-[10px] break-all">
-                  <div>الرابط المرسل إليه (Target URL): <strong className="text-slate-900 dark:text-white">{driveTestResult.targetUrl}</strong></div>
-                  <div>طريقة الإرسال (Method): <strong>{driveTestResult.httpMethod}</strong></div>
-                  <div>المسار المستهدف في Drive: <strong className="text-slate-900 dark:text-white">{driveTestResult.targetPath}</strong></div>
-                  <div>اسم الملف التجريبي: <strong>{driveTestResult.filename}</strong></div>
-                </div>
-                <div className="text-[10px] font-semibold text-slate-700 dark:text-slate-300 pt-1 border-t border-black/5 dark:border-white/5">
-                  💡 نصيحة للتحقق: افتح مجلد Google Drive (نظام متابعة البلاغات) ثم تحقق من ظهور السجل داخل مجلد المستخدم، ثم اضغط على زر <strong>"تحديث البيانات"</strong> في لوحة تحكم السجلات لتحديث الداشبورد.
+                  <div>Target URL: <strong className="text-slate-900 dark:text-white">{driveTestResult.targetUrl}</strong></div>
+                  <div>Method: <strong>{driveTestResult.httpMethod}</strong></div>
+                  <div>Target Path: <strong className="text-slate-900 dark:text-white">{driveTestResult.targetPath}</strong></div>
+                  <div>Filename: <strong>{driveTestResult.filename}</strong></div>
                 </div>
               </div>
             )}
@@ -519,7 +547,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
               <div className="space-y-1">
                 <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
                   <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
-                  <span>حماية وقفل بيانات البرنامج (AES-256-GCM)</span>
+                  <span>{isEn ? 'Data Protection & App Lock (AES-256-GCM)' : 'حماية وقفل بيانات البرنامج (AES-256-GCM)'}</span>
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
                       isAppLockEnabled
@@ -527,11 +555,11 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                         : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
                     }`}
                   >
-                    {isAppLockEnabled ? 'مفعّل' : 'غير مفعّل'}
+                    {isAppLockEnabled ? (isEn ? 'Enabled' : 'مفعّل') : (isEn ? 'Disabled' : 'غير مفعّل')}
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                  قم بتعيين رمز حماية لتشفير البلاغات المخزنة محلياً ومنع الاطلاع على بياناتك.
+                  {isEn ? 'Set a passcode to encrypt locally stored reports and prevent unauthorized access.' : 'قم بتعيين رمز حماية لتشفير البلاغات المخزنة محلياً ومنع الاطلاع على بياناتك.'}
                 </p>
               </div>
               <button
@@ -544,7 +572,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 shrink-0"
               >
                 <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{isAppLockEnabled ? 'إدارة رمز الحماية' : 'تفعيل قفل البيانات'}</span>
+                <span>{isAppLockEnabled ? (isEn ? 'Manage Passcode' : 'إدارة رمز الحماية') : (isEn ? 'Enable Data Lock' : 'تفعيل قفل البيانات')}</span>
               </button>
             </div>
           )}
@@ -557,10 +585,10 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
               <div className="space-y-1">
                 <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
                   <PlugZap className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
-                  <span>التكاملات السحابية عبر Composio (Gmail / Sheets / Drive / Slack / GitHub)</span>
+                  <span>{isEn ? 'Cloud Integrations via Composio (Gmail / Sheets / Drive / Slack / GitHub)' : 'التكاملات السحابية عبر Composio (Gmail / Sheets / Drive / Slack / GitHub)'}</span>
                 </div>
                 <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                  اربط حساباتك الخارجية عبر OAuth وأرسل ملخصات البلاغات الميدانية مباشرة من داخل التطبيق.
+                  {isEn ? 'Connect external accounts via OAuth and dispatch field report summaries directly.' : 'اربط حساباتك الخارجية عبر OAuth وأرسل ملخصات البلاغات الميدانية مباشرة من داخل التطبيق.'}
                 </p>
               </div>
               <button
@@ -570,18 +598,16 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] shrink-0"
               >
                 <PlugZap className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>إدارة تكاملات Composio</span>
+                <span>{isEn ? 'Manage Composio Integrations' : 'إدارة تكاملات Composio'}</span>
               </button>
             </div>
           )}
 
-
-          {/* إعدادات التنبيهات */}
           <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
                 <Bell className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
-                إعدادات تنبيهات وقت وتأخير الإسناد
+                {isEn ? 'Assignment Time & Delay Alerts' : 'إعدادات تنبيهات وقت وتأخير الإسناد'}
               </div>
               <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
                 <input
@@ -592,7 +618,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                   }
                   className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1E3A5F]"
                 />
-                تفعيل التنبيهات
+                {isEn ? 'Enable alerts' : 'تفعيل التنبيهات'}
               </label>
             </div>
 
@@ -606,7 +632,9 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                   }
                   className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1E3A5F]"
                 />
-                تفعيل التذكير اليومي (التنبيه عند فتح البرنامج إذا وجدت بلاغات في اليوم السابق لم يتم إدخال مشكلة البلاغ أو مشكلة الإسناد لها)
+                {isEn
+                  ? 'Enable daily startup reminder when previous-day reports miss issue or delay details'
+                  : 'تفعيل التذكير اليومي (التنبيه عند فتح البرنامج إذا وجدت بلاغات في اليوم السابق لم يتم إدخال مشكلة البلاغ أو مشكلة الإسناد لها)'}
               </label>
             </div>
 
@@ -616,7 +644,9 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                   htmlFor="max-delay-threshold"
                   className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
                 >
-                  مدة التنبيه الإلزامية عند تأخير الإسناد (بالدقائق — الافتراضي 15 دقيقة)
+                  {isEn
+                    ? 'Mandatory Assignment Delay Alert Threshold (minutes — default 15)'
+                    : 'مدة التنبيه الإلزامية عند تأخير الإسناد (بالدقائق — الافتراضي 15 دقيقة)'}
                 </label>
                 <input
                   id="max-delay-threshold"
@@ -637,12 +667,13 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                   className="w-full max-w-xs font-mono-num rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-50"
                 />
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  يظهر التنبيه فقط عند تجاوز المدة المحددة أعلاه (أكثر من {draft.maxDelayMinutesThreshold || 15} دقيقة) ويطلب كتابة إفادة التأخير. لا تظهر أي تنبيهات عند 14 أو {draft.maxDelayMinutesThreshold || 15} دقيقة فأقل.
+                  {isEn
+                    ? `Alert triggers only when exceeding ${draft.maxDelayMinutesThreshold || 15} minutes and requires a delay reason. Delays at or below ${draft.maxDelayMinutesThreshold || 15}m do not trigger alerts.`
+                    : `يظهر التنبيه فقط عند تجاوز المدة المحددة أعلاه (أكثر من ${draft.maxDelayMinutesThreshold || 15} دقيقة) ويطلب كتابة إفادة التأخير. لا تظهر أي تنبيهات عند 14 أو ${draft.maxDelayMinutesThreshold || 15} دقيقة فأقل.`}
                 </p>
               </div>
             </div>
 
-            {/* إشعارات Push على مستوى نظام التشغيل عند تجاوز سقف 15 دقيقة */}
             <div
               data-testid="os-push-settings-section"
               className="pt-3 border-t border-slate-200 dark:border-slate-700 space-y-2.5"
@@ -656,10 +687,12 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     onChange={(e) => void handleToggleOsPush(e.target.checked)}
                     className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1E3A5F]"
                   />
-                  إرسال إشعار على مستوى نظام التشغيل (Push Notification) فور تجاوز أي بلاغ سقف {draft.maxDelayMinutesThreshold || 15} دقيقة
+                  {isEn
+                    ? `Send OS Push Notification when any report exceeds ${draft.maxDelayMinutesThreshold || 15} minutes`
+                    : `إرسال إشعار على مستوى نظام التشغيل (Push Notification) فور تجاوز أي بلاغ سقف ${draft.maxDelayMinutesThreshold || 15} دقيقة`}
                 </label>
                 <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                  الحالة:{' '}
+                  {isEn ? 'Status: ' : 'الحالة: '}
                   <strong
                     className={
                       notifPermission === 'granted'
@@ -670,12 +703,12 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     }
                   >
                     {notifPermission === 'granted'
-                      ? 'مفعّل على النظام'
+                      ? isEn ? 'Enabled on OS' : 'مفعّل على النظام'
                       : notifPermission === 'denied'
-                      ? 'محظور'
+                      ? isEn ? 'Blocked' : 'محظور'
                       : notifPermission === 'unsupported'
-                      ? 'غير مدعوم'
-                      : 'بانتظار الإذن'}
+                      ? isEn ? 'Unsupported' : 'غير مدعوم'
+                      : isEn ? 'Awaiting permission' : 'بانتظار الإذن'}
                   </strong>
                 </span>
               </div>
@@ -683,7 +716,11 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200/80 dark:border-red-900/50 bg-red-50/60 dark:bg-red-950/20 px-3 py-2 text-[11px]">
                 <span className="text-slate-700 dark:text-slate-200">
                   {latestExceededReport
-                    ? `أحدث بلاغ متجاوز: أمر عمل ${latestExceededReport.workOrder} (${latestExceededReport.assignmentDelayMinutes} دقيقة)`
+                    ? isEn
+                      ? `Latest overdue report: Work Order ${latestExceededReport.workOrder} (${latestExceededReport.assignmentDelayMinutes} min)`
+                      : `أحدث بلاغ متجاوز: أمر عمل ${latestExceededReport.workOrder} (${latestExceededReport.assignmentDelayMinutes} دقيقة)`
+                    : isEn
+                    ? 'Clicking the notification opens the Tracking tab and loads the report directly for review.'
                     : 'الضغط على الإشعار يفتح تبويب المتابعة ويحمّل البلاغ مباشرة للتعديل والمراجعة.'}
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
@@ -701,7 +738,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                       }}
                       className="rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2.5 py-1 font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
                     >
-                      فتح البلاغ مباشرة
+                      {isEn ? 'Open Report Directly' : 'فتح البلاغ مباشرة'}
                     </button>
                   )}
                   {onSendTestExceededPushNotification && (
@@ -713,7 +750,9 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                       className="inline-flex items-center gap-1 rounded-md bg-red-700 px-2.5 py-1 font-semibold text-white hover:bg-red-800 disabled:opacity-50"
                     >
                       <BellRing className="w-3.5 h-3.5" aria-hidden="true" />
-                      اختبار إشعار تجاوز {draft.maxDelayMinutesThreshold || 15} د
+                      {isEn
+                        ? `Test > ${draft.maxDelayMinutesThreshold || 15}m Push`
+                        : `اختبار إشعار تجاوز ${draft.maxDelayMinutesThreshold || 15} د`}
                     </button>
                   )}
                 </div>
@@ -730,7 +769,6 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
             </div>
           </div>
 
-          {/* إشعار المتصفح اليومي لملخص البلاغات */}
           <div
             data-testid="browser-daily-notification-settings"
             className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-3"
@@ -738,7 +776,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
                 <BellRing className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
-                إشعار المتصفح اليومي لملخص البلاغات
+                {isEn ? 'Daily Browser Summary Notification' : 'إشعار المتصفح اليومي لملخص البلاغات'}
               </div>
               <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
                 <input
@@ -748,7 +786,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                   onChange={(e) => void handleToggleDailyNotif(e.target.checked)}
                   className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1E3A5F]"
                 />
-                تفعيل إشعار المتصفح اليومي
+                {isEn ? 'Enable daily browser notification' : 'تفعيل إشعار المتصفح اليومي'}
               </label>
             </div>
 
@@ -758,7 +796,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                   htmlFor="browser-daily-notif-time"
                   className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
                 >
-                  وقت إرسال الإشعار اليومي (24 ساعة)
+                  {isEn ? 'Daily dispatch time (24h)' : 'وقت إرسال الإشعار اليومي (24 ساعة)'}
                 </label>
                 <input
                   id="browser-daily-notif-time"
@@ -779,7 +817,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
 
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2">
                 <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                  إذن المتصفح:{' '}
+                  {isEn ? 'Browser Permission: ' : 'إذن المتصفح: '}
                   <strong
                     data-testid="browser-notif-permission-badge"
                     className={
@@ -791,12 +829,12 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     }
                   >
                     {notifPermission === 'granted'
-                      ? 'مسموح به'
+                      ? isEn ? 'Allowed' : 'مسموح به'
                       : notifPermission === 'denied'
-                      ? 'محظور'
+                      ? isEn ? 'Blocked' : 'محظور'
                       : notifPermission === 'unsupported'
-                      ? 'غير مدعوم'
-                      : 'بانتظار الموافقة'}
+                      ? isEn ? 'Unsupported' : 'غير مدعوم'
+                      : isEn ? 'Pending' : 'بانتظار الموافقة'}
                   </strong>
                 </span>
                 {notifPermission !== 'granted' && notifPermission !== 'unsupported' && (
@@ -806,13 +844,12 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     onClick={() => void handleRequestPermission()}
                     className="rounded-md bg-[#1E3A5F] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#162D4A]"
                   >
-                    طلب الإذن
+                    {isEn ? 'Request Permission' : 'طلب الإذن'}
                   </button>
                 )}
               </div>
             </div>
 
-            {/* معاينة الملخص والرابط المباشر */}
             <div
               data-testid="daily-notif-preview"
               className="rounded-lg border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/30 p-3 space-y-2 text-xs"
@@ -822,18 +859,18 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
               </div>
               <div className="flex flex-wrap items-center gap-3 text-slate-700 dark:text-slate-200">
                 <span>
-                  المسجلة اليوم:{' '}
+                  {isEn ? 'Registered today: ' : 'المسجلة اليوم: '}
                   <strong className="font-mono-num text-[#1E3A5F] dark:text-sky-300">
                     {dailyPreview.stats.todayCount}
                   </strong>
                 </span>
                 <span>·</span>
                 <span>
-                  المتأخرة اليوم:{' '}
+                  {isEn ? 'Delayed today: ' : 'المتأخرة اليوم: '}
                   <strong className="font-mono-num text-red-700 dark:text-red-400">
                     {dailyPreview.stats.todayDelayedCount}
                   </strong>{' '}
-                  (إجمالي المتأخرة:{' '}
+                  ({isEn ? 'Total delayed: ' : 'إجمالي المتأخرة: '}
                   <strong className="font-mono-num text-red-700 dark:text-red-400">
                     {dailyPreview.stats.totalDelayedCount}
                   </strong>
@@ -857,7 +894,9 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                   className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#1E3A5F] dark:text-sky-300 underline hover:opacity-80"
                 >
                   <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                  رابط مباشر للوصول إلى البلاغات ({dailyPreview.focus === 'delayed' ? 'المتأخرة' : 'مسجلة اليوم'})
+                  {isEn
+                    ? `Direct link to reports (${dailyPreview.focus === 'delayed' ? 'Delayed' : 'Registered today'})`
+                    : `رابط مباشر للوصول إلى البلاغات (${dailyPreview.focus === 'delayed' ? 'المتأخرة' : 'مسجلة اليوم'})`}
                 </a>
 
                 {onSendTestBrowserNotification && (
@@ -868,7 +907,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[#1E3A5F] dark:border-sky-500 bg-white dark:bg-slate-900 px-3 py-1.5 text-[11px] font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-slate-100 dark:hover:bg-slate-800"
                   >
                     <BellRing className="w-3.5 h-3.5" aria-hidden="true" />
-                    إرسال إشعار تجريبي الآن
+                    {isEn ? 'Send Test Notification' : 'إرسال إشعار تجريبي الآن'}
                   </button>
                 )}
               </div>
@@ -883,7 +922,6 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
             </div>
           </div>
 
-          {/* إرسال ملخص البلاغات المتأخرة عبر البريد الإلكتروني */}
           <div
             data-testid="email-summary-settings-section"
             className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-3"
@@ -891,7 +929,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
                 <Mail className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
-                إرسال ملخص يومي للبلاغات المتأخرة عبر البريد الإلكتروني
+                {isEn ? 'Daily Email Summary for Delayed Reports' : 'إرسال ملخص يومي للبلاغات المتأخرة عبر البريد الإلكتروني'}
               </div>
               <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
                 <input
@@ -903,7 +941,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                   }
                   className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1E3A5F]"
                 />
-                تفعيل الملخص البريدي اليومي
+                {isEn ? 'Enable daily email summary' : 'تفعيل الملخص البريدي اليومي'}
               </label>
             </div>
 
@@ -912,7 +950,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                 htmlFor="email-summary-recipient"
                 className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
               >
-                البريد الإلكتروني المستلم (Recipient Email)
+                {isEn ? 'Recipient Email' : 'البريد الإلكتروني المستلم (Recipient Email)'}
               </label>
               <input
                 id="email-summary-recipient"
@@ -931,9 +969,9 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
               <span className="text-[11px] text-slate-600 dark:text-slate-400">
-                آخر إرسال:{' '}
+                {isEn ? 'Last sent: ' : 'آخر إرسال: '}
                 <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
-                  {draft.lastEmailSummaryDate || settings.lastEmailSummaryDate || 'لم يتم بعد'}
+                  {draft.lastEmailSummaryDate || settings.lastEmailSummaryDate || (isEn ? 'Not yet' : 'لم يتم بعد')}
                 </span>
               </span>
               <div className="flex flex-wrap items-center gap-2">
@@ -956,7 +994,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                         className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] shadow-xs transition-colors"
                       >
                         <Mail className="w-4 h-4" aria-hidden="true" />
-                        <span>فتح في تطبيق البريد (جاهز للإرسال)</span>
+                        <span>{isEn ? 'Open in Mail App' : 'فتح في تطبيق البريد (جاهز للإرسال)'}</span>
                         <ExternalLink className="w-3.5 h-3.5 opacity-80" />
                       </a>
 
@@ -985,7 +1023,11 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                         ) : (
                           <Copy className="w-4 h-4" />
                         )}
-                        <span>{emailCopied ? 'تم نسخ نص الملخص بنجاح' : 'نسخ نص الملخص للحافظة'}</span>
+                        <span>
+                          {emailCopied
+                            ? isEn ? 'Summary copied!' : 'تم نسخ نص الملخص بنجاح'
+                            : isEn ? 'Copy Summary' : 'نسخ نص الملخص للحافظة'}
+                        </span>
                       </button>
                     </>
                   )}
@@ -993,7 +1035,6 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
             </div>
           </div>
 
-          {/* بيانات المستخدم والتوثيق + التحقق من التحديثات */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div
               data-testid="settings-operator-card"
@@ -1001,17 +1042,17 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
             >
               <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
                 <UserCheck className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
-                هوية المستخدم في سجل النشاطات
+                {isEn ? 'Operator Identity in Activity Log' : 'هوية المستخدم في سجل النشاطات'}
               </div>
               <div className="text-xs text-slate-700 dark:text-slate-300 space-y-1">
                 <div>
-                  الاسم:{' '}
+                  {isEn ? 'Name: ' : 'الاسم: '}
                   <strong className="text-slate-900 dark:text-white">
-                    {operatorProfile?.name || 'غير مسجل بعد'}
+                    {operatorProfile?.name || (isEn ? 'Not registered yet' : 'غير مسجل بعد')}
                   </strong>
                 </div>
                 <div>
-                  الهاتف:{' '}
+                  {isEn ? 'Phone: ' : 'الهاتف: '}
                   <strong dir="ltr" className="font-mono-num text-slate-900 dark:text-white">
                     {operatorProfile?.phone || '—'}
                   </strong>
@@ -1028,7 +1069,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     }}
                     className="rounded-lg border border-[#1E3A5F] dark:border-sky-500 bg-white dark:bg-slate-900 px-3 py-1.5 text-[11px] font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-slate-100 dark:hover:bg-slate-800"
                   >
-                    تعديل الاسم ورقم الهاتف
+                    {isEn ? 'Edit Name & Phone' : 'تعديل الاسم ورقم الهاتف'}
                   </button>
                 )}
                 {onOpenSplashScreen && (
@@ -1040,7 +1081,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     }}
                     className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
                   >
-                    عرض دليل الترحيب
+                    {isEn ? 'Show Welcome Guide' : 'عرض دليل الترحيب'}
                   </button>
                 )}
               </div>
@@ -1053,7 +1094,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
                   <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                  تحديثات التطبيق من مستودع GitHub
+                  {isEn ? 'GitHub App Updates' : 'تحديثات التطبيق من مستودع GitHub'}
                 </div>
                 <span className="font-mono-num text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                   v{CURRENT_APP_VERSION}
@@ -1062,7 +1103,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
 
               <div className="space-y-1.5 pt-0.5">
                 <span className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                  المستودع الرسمي المثبّت للتحديثات:
+                  {isEn ? 'Locked Official Update Repository:' : 'المستودع الرسمي المثبّت للتحديثات:'}
                 </span>
                 <div
                   data-testid="locked-github-repo-badge"
@@ -1072,11 +1113,13 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                   <span>{LOCKED_UPDATE_REPO}</span>
                   <span className="inline-flex items-center gap-1 text-[10px] font-sans font-semibold text-emerald-700 dark:text-emerald-300">
                     <Lock className="w-3 h-3" aria-hidden="true" />
-                    مثبّت
+                    {isEn ? 'Locked' : 'مثبّت'}
                   </span>
                 </div>
                 <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                  المستودع الرسمي مثبّت ولا يمكن تغييره أو استيراد تحديثات من مصدر خارجي. يتم قراءة توكن المستودعات الخاصة من بيئة الخادم فقط.
+                  {isEn
+                    ? 'The official repository is locked and cannot be changed. Private repo tokens are read server-side only.'
+                    : 'المستودع الرسمي مثبّت ولا يمكن تغييره أو استيراد تحديثات من مصدر خارجي. يتم قراءة توكن المستودعات الخاصة من بيئة الخادم فقط.'}
                 </p>
               </div>
 
@@ -1100,23 +1143,23 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                   </div>
                   <div className="flex items-center justify-between gap-2 font-mono-num text-[11px] bg-black/5 dark:bg-white/5 rounded px-2 py-1">
                     <div>
-                      <span>النسخة الحالية: <strong>v{updateCheckResult.currentVersion}</strong></span>
+                      <span>{isEn ? 'Current: ' : 'النسخة الحالية: '}<strong>v{updateCheckResult.currentVersion}</strong></span>
                       {updateCheckResult.localPublishedDate && (
                         <span className="block text-[9px] opacity-75">
-                          تاريخ: {updateCheckResult.localPublishedDate}
+                          {isEn ? 'Date: ' : 'تاريخ: '}{updateCheckResult.localPublishedDate}
                         </span>
                       )}
                     </div>
-                    <span>←</span>
+                    <span>{isEn ? '→' : '←'}</span>
                     <div className="text-left">
                       <span>
-                        على مستودع GitHub:{' '}
+                        {isEn ? 'On GitHub: ' : 'على مستودع GitHub: '}
                         <strong className={updateCheckResult.hasUpdate ? 'text-amber-700 dark:text-amber-400 font-bold' : 'text-slate-700 dark:text-slate-300 font-bold'}>
                           v{updateCheckResult.latestVersion}
                         </strong>
                       </span>
                       <span className="block text-[9px] opacity-75">
-                        تاريخ GitHub: {updateCheckResult.publishedDate || '—'}
+                        {isEn ? 'GitHub Date: ' : 'تاريخ GitHub: '}{updateCheckResult.publishedDate || '—'}
                       </span>
                     </div>
                   </div>
@@ -1124,12 +1167,12 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     {updateCheckResult.releaseNotes}
                   </div>
                   <div className="text-[10px] font-mono-num opacity-75 mt-1">
-                    آخر فحص: {updateCheckResult.checkedAt}
+                    {isEn ? 'Last checked: ' : 'آخر فحص: '}{updateCheckResult.checkedAt}
                   </div>
                 </div>
               ) : (
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  يفحص التطبيق أحدث إصدار متاح للبرنامج تلقائياً عند الضغط على التحقق.
+                  {isEn ? 'Checks for the latest available release when triggered.' : 'يفحص التطبيق أحدث إصدار متاح للبرنامج تلقائياً عند الضغط على التحقق.'}
                 </p>
               )}
 
@@ -1145,7 +1188,9 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#162D4A] disabled:opacity-50"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${updateChecking ? 'animate-spin' : ''}`} />
-                    {updateChecking ? 'جاري الفحص...' : 'التحقق من التحديثات الآن'}
+                    {updateChecking
+                      ? isEn ? 'Checking...' : 'جاري الفحص...'
+                      : isEn ? 'Check for Updates' : 'التحقق من التحديثات الآن'}
                   </button>
                 )}
                 {onInstallUpdateNow && updateCheckResult?.hasUpdate && (
@@ -1159,7 +1204,11 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${inAppUpdating ? 'animate-spin' : ''}`} />
-                    {inAppUpdating ? 'جاري التحديث...' : `تثبيت التحديث الجديد (v${updateCheckResult.latestVersion}) داخل البرنامج`}
+                    {inAppUpdating
+                      ? isEn ? 'Updating...' : 'جاري التحديث...'
+                      : isEn
+                      ? `Install Update (v${updateCheckResult.latestVersion}) In-App`
+                      : `تثبيت التحديث الجديد (v${updateCheckResult.latestVersion}) داخل البرنامج`}
                   </button>
                 )}
                 {updateCheckResult?.hasUpdate && (
@@ -1179,7 +1228,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                       className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-900"
                     >
                       <Monitor className="w-3 h-3" />
-                      تنزيل EXE
+                      {isEn ? 'Download EXE' : 'تنزيل EXE'}
                     </a>
                     <a
                       href={
@@ -1196,7 +1245,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                       className="inline-flex items-center gap-1 rounded-lg bg-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800"
                     >
                       <Smartphone className="w-3 h-3" />
-                      تنزيل APK
+                      {isEn ? 'Download APK' : 'تنزيل APK'}
                     </a>
                   </>
                 )}
@@ -1233,14 +1282,14 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
             onClick={onClose}
             className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
           >
-            إلغاء
+            {isEn ? 'Cancel' : 'إلغاء'}
           </button>
           <button
             type="submit"
             data-testid="save-settings-btn"
             className="rounded-lg bg-[#1E3A5F] px-5 py-2 text-xs font-semibold text-white hover:bg-[#162D4A]"
           >
-            حفظ الإعدادات
+            {isEn ? 'Save Settings' : 'حفظ الإعدادات'}
           </button>
         </div>
       </form>

@@ -23,3 +23,9 @@ backups/
 *.apk
 mobile-android/.gradle/
 .data/
+.aistudio/
+*.mp4
+*.webm
+release/
+*.tsbuildinfo
+.vite/

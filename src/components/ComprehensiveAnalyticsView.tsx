@@ -92,8 +92,9 @@ export const ComprehensiveAnalyticsView: React.FC<
   analyticsPanels: controlledPanels,
   onAnalyticsPanelsChange,
 }) => {
-  const { language, t } = useLanguage();
+  const { language, isRtl, t } = useLanguage();
   const isEn = language === 'en';
+  const unitMin = isEn ? 'm' : 'د';
   const effectiveThreshold = maxDelayThreshold > 0 ? maxDelayThreshold : 15;
   const [scope, setScope] = useState<'all' | 'month'>('all');
   const [selectedContractor, setSelectedContractor] = useState<string>('');
@@ -240,8 +241,8 @@ export const ComprehensiveAnalyticsView: React.FC<
   const axisLineStroke = isDarkMode ? '#475569' : '#CBD5E1';
 
   const tooltipContentStyle: React.CSSProperties = {
-    direction: 'rtl',
-    textAlign: 'right',
+    direction: isRtl ? 'rtl' : 'ltr',
+    textAlign: isRtl ? 'right' : 'left',
     borderRadius: '8px',
     backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
     border: isDarkMode ? '1px solid #334155' : '1px solid #CBD5E1',
@@ -309,10 +310,12 @@ export const ComprehensiveAnalyticsView: React.FC<
               className="w-5 h-5 text-[#1E3A5F] dark:text-sky-400"
               aria-hidden="true"
             />
-            لوحة التحليلات الشاملة للبلاغات والمقاولين
+            {isEn ? 'Comprehensive Reports & Contractors Analytics' : 'لوحة التحليلات الشاملة للبلاغات والمقاولين'}
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            رسوم بيانية تفاعلية (دائرية وعمودية) لتوزيع البلاغات حسب النوع والمقاول، مع ملخص أداء مخصص لكل مقاول وتصدير اللوحات كصور PNG.
+            {isEn
+              ? 'Interactive pie and bar charts by report type and contractor with a dedicated contractor SLA inspector and PNG export.'
+              : 'رسوم بيانية تفاعلية (دائرية وعمودية) لتوزيع البلاغات حسب النوع والمقاول، مع ملخص أداء مخصص لكل مقاول وتصدير اللوحات كصور PNG.'}
           </p>
         </div>
 
@@ -463,10 +466,12 @@ export const ComprehensiveAnalyticsView: React.FC<
             </div>
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                ملخص أداء المقاول المحدد (لوحة المسؤول)
+                {isEn ? 'Selected Contractor Performance Summary' : 'ملخص أداء المقاول المحدد (لوحة المسؤول)'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                اختر اسم المقاول لعرض متوسط وقت التأخير، إجمالي عدد البلاغات، ونسبة التزام المواعيد.
+                {isEn
+                  ? 'Choose a contractor to inspect average delay, total reports, and SLA compliance.'
+                  : 'اختر اسم المقاول لعرض متوسط وقت التأخير، إجمالي عدد البلاغات، ونسبة التزام المواعيد.'}
               </p>
             </div>
           </div>
@@ -476,7 +481,7 @@ export const ComprehensiveAnalyticsView: React.FC<
               htmlFor="contractor-inspector-select"
               className="text-xs font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap"
             >
-              اختر المقاول:
+              {isEn ? 'Contractor:' : 'اختر المقاول:'}
             </label>
             <select
               id="contractor-inspector-select"
@@ -486,7 +491,7 @@ export const ComprehensiveAnalyticsView: React.FC<
               className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-bold text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] focus:outline-none"
             >
               {contractorNames.length === 0 ? (
-                <option value="">لا يوجد مقاولون مسجلون</option>
+                <option value="">{isEn ? 'No contractors found' : 'لا يوجد مقاولون مسجلون'}</option>
               ) : (
                 contractorNames.map((name) => (
                   <option key={name} value={name}>
@@ -500,7 +505,7 @@ export const ComprehensiveAnalyticsView: React.FC<
 
         {!activeContractorSummary ? (
           <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-700 rounded-lg">
-            لا توجد بلاغات مسجلة لعرض ملخص المقاول في هذا النطاق.
+            {isEn ? 'No reports recorded for contractor inspection in this scope.' : 'لا توجد بلاغات مسجلة لعرض ملخص المقاول في هذا النطاق.'}
           </div>
         ) : (
           <div className="space-y-4">
@@ -514,7 +519,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                 </div>
                 <div>
                   <span className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    إجمالي عدد البلاغات
+                    {isEn ? 'Total Reports' : 'إجمالي عدد البلاغات'}
                   </span>
                   <strong
                     data-testid="inspector-total-reports"
@@ -531,7 +536,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                 </div>
                 <div>
                   <span className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    متوسط وقت التأخير
+                    {isEn ? 'Avg Assignment Delay' : 'متوسط وقت التأخير'}
                   </span>
                   <strong
                     data-testid="inspector-avg-delay"
@@ -541,7 +546,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                         : 'text-slate-900 dark:text-slate-100'
                     }`}
                   >
-                    {activeContractorSummary.avgDelayMinutes} دقيقة
+                    {activeContractorSummary.avgDelayMinutes} {isEn ? 'min' : 'دقيقة'}
                   </strong>
                 </div>
               </div>
@@ -552,7 +557,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                 </div>
                 <div>
                   <span className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    نسبة التزام المواعيد
+                    {isEn ? 'On-Time Rate' : 'نسبة التزام المواعيد'}
                   </span>
                   <strong
                     data-testid="inspector-on-time-rate"
@@ -565,19 +570,19 @@ export const ComprehensiveAnalyticsView: React.FC<
 
               <div className="glass-subtle rounded-xl p-4 space-y-1">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-500 dark:text-slate-400">منجزة ضمن الحد:</span>
+                  <span className="text-slate-500 dark:text-slate-400">{isEn ? 'Within Limit:' : 'منجزة ضمن الحد:'}</span>
                   <strong className="font-mono-num text-emerald-700 dark:text-emerald-400">
                     {activeContractorSummary.onTimeCount}
                   </strong>
                 </div>
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-500 dark:text-slate-400">متأخرة (&gt; {effectiveThreshold} د):</span>
+                  <span className="text-slate-500 dark:text-slate-400">{isEn ? `Delayed (> ${effectiveThreshold}m):` : `متأخرة (> ${effectiveThreshold} د):`}</span>
                   <strong className="font-mono-num text-red-700 dark:text-red-400">
                     {activeContractorSummary.delayedCount}
                   </strong>
                 </div>
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-500 dark:text-slate-400">توثيق الصور:</span>
+                  <span className="text-slate-500 dark:text-slate-400">{isEn ? 'Photo Docs:' : 'توثيق الصور:'}</span>
                   <strong className="font-mono-num text-slate-800 dark:text-slate-200">
                     {activeContractorSummary.documentationRate}%
                   </strong>
@@ -588,7 +593,7 @@ export const ComprehensiveAnalyticsView: React.FC<
             {activeContractorTypeBreakdown.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 text-[11px] pt-1">
                 <span className="font-semibold text-slate-600 dark:text-slate-400">
-                  توزيع بلاغات {activeContractorName}:
+                  {isEn ? `Breakdown for ${activeContractorName}:` : `توزيع بلاغات ${activeContractorName}:`}
                 </span>
                 {activeContractorTypeBreakdown.map((item) => (
                   <span
@@ -625,10 +630,10 @@ export const ComprehensiveAnalyticsView: React.FC<
             />
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                توزيع البلاغات حسب نوع البلاغ (دائري + عمودي)
+                {isEn ? 'Reports by Report Type (Pie + Bar)' : 'توزيع البلاغات حسب نوع البلاغ (دائري + عمودي)'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                نظرة تفصيلية لنسب وأعداد البلاغات لكل نوع بلاغ مسجل.
+                {isEn ? 'Detailed view of report shares and counts by category.' : 'نظرة تفصيلية لنسب وأعداد البلاغات لكل نوع بلاغ مسجل.'}
               </p>
             </div>
           </div>
@@ -641,20 +646,20 @@ export const ComprehensiveAnalyticsView: React.FC<
               void handleExportPanelPng(
                 'type',
                 typePanelRef,
-                `توزيع_حسب_نوع_البلاغ_${scopedMonth || 'الكل'}`,
-                'تصدير لوحة توزيع أنواع البلاغات'
+                isEn ? `by_report_type_${scopedMonth || 'all'}` : `توزيع_حسب_نوع_البلاغ_${scopedMonth || 'الكل'}`,
+                isEn ? 'Export Report Type Distribution Panel' : 'تصدير لوحة توزيع أنواع البلاغات'
               )
             }
             className="accent-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-45 transition-all"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            {exportingPanel === 'type' ? 'جاري التصدير...' : 'تصدير كصورة PNG'}
+            {exportingPanel === 'type' ? (isEn ? 'Exporting...' : 'جاري التصدير...') : (isEn ? 'Export as PNG' : 'تصدير كصورة PNG')}
           </button>
         </div>
 
         {reportTypeData.length === 0 ? (
           <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-700 rounded-lg">
-            لا توجد بيانات لعرض توزيع أنواع البلاغات.
+            {isEn ? 'No data available to display report type distribution.' : 'لا توجد بيانات لعرض توزيع أنواع البلاغات.'}
           </div>
         ) : (
           <div
@@ -678,7 +683,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                       </span>
                     )}
                     wrapperStyle={{
-                      direction: 'rtl',
+                      direction: isRtl ? 'rtl' : 'ltr',
                       fontSize: '12px',
                       color: tickColor,
                     }}
@@ -728,7 +733,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                   <Tooltip contentStyle={tooltipContentStyle} />
                   <Bar
                     dataKey="value"
-                    name="عدد البلاغات"
+                    name={isEn ? 'Reports Count' : 'عدد البلاغات'}
                     radius={[5, 5, 0, 0]}
                     maxBarSize={46}
                     isAnimationActive={false}
@@ -760,10 +765,12 @@ export const ComprehensiveAnalyticsView: React.FC<
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/70 dark:border-white/10">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              توزيع البلاغات حسب المقاول (دائري + عمودي)
+              {isEn ? 'Reports by Contractor (Pie + Bar)' : 'توزيع البلاغات حسب المقاول (دائري + عمودي)'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              مقارنة حصص المقاولين ونسب الالتزام بالحد ({effectiveThreshold} دقيقة) مقابل المتأخرة.
+              {isEn
+                ? `Compare contractor shares and SLA compliance (${effectiveThreshold}m limit) vs delays.`
+                : `مقارنة حصص المقاولين ونسب الالتزام بالحد (${effectiveThreshold} دقيقة) مقابل المتأخرة.`}
             </p>
           </div>
 
@@ -777,20 +784,20 @@ export const ComprehensiveAnalyticsView: React.FC<
               void handleExportPanelPng(
                 'contractor',
                 contractorPanelRef,
-                `توزيع_حسب_المقاول_${scopedMonth || 'الكل'}`,
-                'تصدير لوحة توزيع المقاولين'
+                isEn ? `by_contractor_${scopedMonth || 'all'}` : `توزيع_حسب_المقاول_${scopedMonth || 'الكل'}`,
+                isEn ? 'Export Contractor Distribution Panel' : 'تصدير لوحة توزيع المقاولين'
               )
             }
             className="accent-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-45 transition-all"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            {exportingPanel === 'contractor' ? 'جاري التصدير...' : 'تصدير كصورة PNG'}
+            {exportingPanel === 'contractor' ? (isEn ? 'Exporting...' : 'جاري التصدير...') : (isEn ? 'Export as PNG' : 'تصدير كصورة PNG')}
           </button>
         </div>
 
         {contractorPerformance.length === 0 ? (
           <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-700 rounded-lg">
-            لا توجد بيانات مقاولين في النطاق المختار.
+            {isEn ? 'No contractor data found in the selected scope.' : 'لا توجد بيانات مقاولين في النطاق المختار.'}
           </div>
         ) : (
           <div
@@ -882,7 +889,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                   />
                   <Bar
                     dataKey="onTimeCount"
-                    name={`ضمن الحد (≤ ${effectiveThreshold} د)`}
+                    name={isEn ? `Within Limit (≤ ${effectiveThreshold}${unitMin})` : `ضمن الحد (≤ ${effectiveThreshold} د)`}
                     fill="#10B981"
                     radius={[4, 4, 0, 0]}
                     maxBarSize={36}
@@ -890,7 +897,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                   />
                   <Bar
                     dataKey="delayedCount"
-                    name={`متأخرة (> ${effectiveThreshold} د)`}
+                    name={isEn ? `Delayed (> ${effectiveThreshold}${unitMin})` : `متأخرة (> ${effectiveThreshold} د)`}
                     fill="#EF4444"
                     radius={[4, 4, 0, 0]}
                     maxBarSize={36}
@@ -916,23 +923,23 @@ export const ComprehensiveAnalyticsView: React.FC<
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/70 dark:border-white/10">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              مقارنة البلاغات المنجزة والمتأخرة لجميع أشهر سنة {activeYear}
+              {isEn ? `Monthly On-Time vs Delayed Reports for ${activeYear}` : `مقارنة البلاغات المنجزة والمتأخرة لجميع أشهر سنة ${activeYear}`}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              متابعة شهرية دقيقة لمؤشر الإنجاز ضمن الموعد مقابل البلاغات المتأخرة.
+              {isEn ? 'Accurate monthly tracking of SLA completion versus delayed reports.' : 'متابعة شهرية دقيقة لمؤشر الإنجاز ضمن الموعد مقابل البلاغات المتأخرة.'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <select
-              aria-label="سنة مقارنة المنجزة والمتأخرة"
+              aria-label={isEn ? 'Comparison year' : 'سنة مقارنة المنجزة والمتأخرة'}
               value={activeYear}
               onChange={(e) => setSelectedYear(e.target.value)}
               className="font-mono-num rounded-xl glass-subtle px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none"
             >
               {availableYears.map((yr) => (
                 <option key={yr} value={yr}>
-                  سنة {yr}
+                  {isEn ? `Year ${yr}` : `سنة ${yr}`}
                 </option>
               ))}
             </select>
@@ -945,14 +952,14 @@ export const ComprehensiveAnalyticsView: React.FC<
                 void handleExportPanelPng(
                   'yearly',
                   yearlyPanelRef,
-                  `مقارنة_سنوية_المنجز_والمتأخر_${activeYear}`,
-                  'تصدير لوحة المقارنة السنوية'
+                  isEn ? `yearly_ontime_vs_delayed_${activeYear}` : `مقارنة_سنوية_المنجز_والمتأخر_${activeYear}`,
+                  isEn ? 'Export Yearly Comparison Panel' : 'تصدير لوحة المقارنة السنوية'
                 )
               }
               className="accent-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-45 transition-all"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              {exportingPanel === 'yearly' ? 'جاري التصدير...' : 'تصدير كصورة PNG'}
+              {exportingPanel === 'yearly' ? (isEn ? 'Exporting...' : 'جاري التصدير...') : (isEn ? 'Export as PNG' : 'تصدير كصورة PNG')}
             </button>
           </div>
         </div>
@@ -1001,7 +1008,7 @@ export const ComprehensiveAnalyticsView: React.FC<
               />
               <Bar
                 dataKey="onTimeCount"
-                name={`المنجزة ضمن الحد (≤ ${effectiveThreshold} د)`}
+                name={isEn ? `On Time (≤ ${effectiveThreshold}${unitMin})` : `المنجزة ضمن الحد (≤ ${effectiveThreshold} د)`}
                 fill="#10B981"
                 radius={[4, 4, 0, 0]}
                 maxBarSize={28}
@@ -1009,7 +1016,7 @@ export const ComprehensiveAnalyticsView: React.FC<
               />
               <Bar
                 dataKey="delayedCount"
-                name={`المتأخرة (> ${effectiveThreshold} د)`}
+                name={isEn ? `Delayed (> ${effectiveThreshold}${unitMin})` : `المتأخرة (> ${effectiveThreshold} د)`}
                 fill="#EF4444"
                 radius={[4, 4, 0, 0]}
                 maxBarSize={28}

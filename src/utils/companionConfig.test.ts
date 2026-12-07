@@ -20,16 +20,22 @@ import {
   loadCompanionPreferences,
 } from './companionConfig';
 
-test('built-in Companion World offers five distinct characters and avatar shapes with full parity', () => {
+test('built-in Companion World offers five pure flame characters/shapes with zero animal shapes and legacy fallback', () => {
   const ids = BUILT_IN_CHARACTERS.map((c) => c.id);
-  assert.deepEqual(ids, ['wameed', 'rased', 'sharara', 'sukoon', 'maidani', 'penguin', 'bear', 'fox', 'owl', 'cat', 'rabbit', 'dragon']);
-  assert.equal(AVATAR_SHAPES.length, 12);
+  assert.deepEqual(ids, ['wameed', 'rased', 'sharara', 'sukoon', 'maidani']);
+  assert.equal(AVATAR_SHAPES.length, 5);
   for (const c of BUILT_IN_CHARACTERS) {
     assert.ok(c.nameAr.length > 0 && c.nameEn.length > 0);
   }
   for (const s of AVATAR_SHAPES) {
     assert.ok(s.labelAr.length > 0 && s.labelEn.length > 0);
   }
+  const legacyAnimalMigrated = mergeWithDefaultPreferences({
+    selectedCharacterId: 'penguin',
+    avatarShape: 'bear' as never,
+  });
+  assert.equal(legacyAnimalMigrated.selectedCharacterId, 'wameed');
+  assert.equal(legacyAnimalMigrated.avatarShape, 'wameed');
 });
 
 test('Anti-Hidden invariant keeps isVisible true by default and restore restores visibility', () => {

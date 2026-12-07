@@ -4,8 +4,10 @@ import {
   getOrCreateDeviceId,
   patchJsonToBackendEndpoints,
   postJsonToBackendEndpoints,
+  putJsonToBackendEndpoints,
 } from './telemetrySync';
 import { loadOperatorProfile } from './operatorProfile';
+import { setCustomProfanityRules } from './profanityFilter';
 
 export interface SocialUserProfile {
   userKey: string;
@@ -216,52 +218,53 @@ export async function saveOwnSocialProfile(params: {
     updatedAt: new Date().toISOString(),
   });
 
-  const outcome = await fetchWithPutFallback<SocialUserProfile>('/api/profile', payload);
-  if (outcome.ok && outcome.profile) {
-    saveCachedOwnProfile(outcome.profile);
+  const outcome = await putJsonToBackendEndpoints<{
+    ok?: boolean;
+    profile?: SocialUserProfile;
+    error?: string;
+  }>('/api/profile', payload, { headers: buildActorHeaders() });
+
+  if (outcome.ok && outcome.data?.profile) {
+    saveCachedOwnProfile(outcome.data.profile);
   }
-  return outcome;
+  return {
+    ok: outcome.ok,
+    profile: outcome.data?.profile,
+    error: outcome.error,
+  };
 }
 
-async function fetchWithPutFallback<T>(
-  apiPath: string,
-  payload: unknown
-): Promise<{ ok: boolean; profile?: T; error?: string }> {
-  const { resolveApiEndpoints } = await import('./telemetrySync');
-  const endpoints = resolveApiEndpoints(apiPath);
-  const headers = {
-    'Content-Type': 'application/json',
-    'X-Requested-With': 'XMLHttpRequest',
-    ...buildActorHeaders(),
-  };
+let lastProfanitySyncAt = 0;
 
-  let lastErr = 'تعذر حفظ البيانات.';
-  for (const ep of endpoints) {
-    try {
-      const res = await fetch(ep, {
-        method: 'PUT',
-        credentials: 'include',
-        headers,
-        body: JSON.stringify(payload),
-        mode: 'cors',
-      });
-      const data = (await res.json().catch(() => null)) as {
-        ok?: boolean;
-        profile?: T;
-        error?: string;
-      } | null;
-      if (res.ok && data?.ok) {
-        return { ok: true, profile: data.profile };
-      }
-      if (data?.error) lastErr = data.error;
-      if (ep.startsWith('/') && res.status >= 400 && res.status < 500) {
-        return { ok: false, error: lastErr };
-      }
-    } catch (err) {
-      lastErr = err instanceof Error ? err.message : lastErr;
-    }
+export async function syncRemoteProfanityRules(force = false): Promise<{
+  ok: boolean;
+  blockedWords: string[];
+  allowedWords: string[];
+}> {
+  const now = Date.now();
+  if (!force && now - lastProfanitySyncAt < 8_000) {
+    const { getCustomProfanityRules } = await import('./profanityFilter');
+    return { ok: true, ...getCustomProfanityRules() };
   }
-  return { ok: false, error: lastErr };
+  try {
+    const outcome = await getJsonFromBackendEndpoints<{
+      ok?: boolean;
+      blockedWords?: string[];
+      allowedWords?: string[];
+    }>('/api/social/profanity-rules', { timeoutMs: 4_500 });
+    if (outcome.ok && outcome.data) {
+      lastProfanitySyncAt = Date.now();
+      const updated = setCustomProfanityRules({
+        blockedWords: Array.isArray(outcome.data.blockedWords) ? outcome.data.blockedWords : [],
+        allowedWords: Array.isArray(outcome.data.allowedWords) ? outcome.data.allowedWords : [],
+      });
+      return { ok: true, ...updated };
+    }
+  } catch {
+    // ignore offline errors
+  }
+  const { getCustomProfanityRules } = await import('./profanityFilter');
+  return { ok: false, ...getCustomProfanityRules() };
 }
 
 export async function fetchDirectoryProfiles(): Promise<{
@@ -287,6 +290,7 @@ export async function fetchPostsFeed(): Promise<{
   posts: SocialPostItem[];
   error?: string;
 }> {
+  void syncRemoteProfanityRules();
   const qs = buildActorQuery();
   const outcome = await getJsonFromBackendEndpoints<{
     ok: boolean;
@@ -303,6 +307,7 @@ export async function createSocialPost(params: {
   text: string;
   imageDataUrl?: string;
 }): Promise<{ ok: boolean; post?: SocialPostItem; error?: string }> {
+  await syncRemoteProfanityRules();
   const profile = loadOperatorProfile();
   const deviceId = getOrCreateDeviceId();
   const outcome = await postJsonToBackendEndpoints<{
@@ -414,6 +419,7 @@ export async function fetchChatThreads(): Promise<{
   threads: ChatThreadSummary[];
   error?: string;
 }> {
+  void syncRemoteProfanityRules();
   const qs = buildActorQuery();
   const outcome = await getJsonFromBackendEndpoints<{
     ok: boolean;
@@ -461,6 +467,7 @@ export async function sendChatMessage(params: {
   message?: InternalChatMessage;
   error?: string;
 }> {
+  await syncRemoteProfanityRules();
   const profile = loadOperatorProfile();
   const deviceId = getOrCreateDeviceId();
   const clientTempId =

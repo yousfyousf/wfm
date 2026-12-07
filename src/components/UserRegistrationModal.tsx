@@ -23,6 +23,7 @@ import {
   restoreUserWorkspaceFromDashboard,
   WorkspaceRestoreResult,
 } from '../utils/telemetrySync';
+import { useLanguage } from '../utils/i18n';
 
 interface UserRegistrationModalProps {
   isOpen: boolean;
@@ -43,6 +44,8 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
   onRestoreFromDashboard,
   onClose,
 }) => {
+  const { language, isRtl } = useLanguage();
+  const isEn = language === 'en';
   const [name, setName] = useState(profile.name || '');
   const [phone, setPhone] = useState(profile.phone || '');
   const [autoCheckUpdates, setAutoCheckUpdates] = useState(
@@ -66,7 +69,11 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
     e.preventDefault();
     const validation = validateOperatorProfile({ name, phone });
     if (!validation.isValid) {
-      setErrorMessage(validation.error || 'يرجى إدخال الاسم ورقم الهاتف بشكل صحيح.');
+      setErrorMessage(
+        isEn
+          ? 'Please enter a valid full name and phone number.'
+          : validation.error || 'يرجى إدخال الاسم ورقم الهاتف بشكل صحيح.'
+      );
       return;
     }
 
@@ -85,7 +92,11 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
     setRestoreStatus(null);
     const validation = validateOperatorProfile({ name, phone });
     if (!validation.isValid) {
-      setErrorMessage(validation.error || 'أدخل نفس الاسم ورقم الهاتف المسجلين لاسترجاع بياناتك.');
+      setErrorMessage(
+        isEn
+          ? 'Enter your registered name and phone number to restore your data.'
+          : validation.error || 'أدخل نفس الاسم ورقم الهاتف المسجلين لاسترجاع بياناتك.'
+      );
       return;
     }
 
@@ -97,7 +108,10 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
       });
       if (!result.ok || !result.matched) {
         setErrorMessage(
-          result.error || 'لم يتم العثور على بيانات مطابقة لهذا الاسم ورقم الهاتف في الداش بورد.'
+          result.error ||
+            (isEn
+              ? 'No matching workspace data was found on the dashboard for this name and phone.'
+              : 'لم يتم العثور على بيانات مطابقة لهذا الاسم ورقم الهاتف في الداش بورد.')
         );
         return;
       }
@@ -118,7 +132,11 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
         hideSplashOnStartup: profile.hideSplashOnStartup ?? false,
       });
 
-      setRestoreStatus(`تم استرجاع ${mergeSummary.addedCount} سجل بنجاح!`);
+      setRestoreStatus(
+        isEn
+          ? `Successfully restored ${mergeSummary.addedCount} record(s)!`
+          : `تم استرجاع ${mergeSummary.addedCount} سجل بنجاح!`
+      );
       setTimeout(() => {
         onClose();
       }, 900);
@@ -139,6 +157,7 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
           role="dialog"
           aria-modal="true"
           aria-labelledby="user-registration-title"
+          dir={isRtl ? 'rtl' : 'ltr'}
           data-testid="user-registration-modal"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/65 backdrop-blur-xs p-4 overflow-y-auto"
         >
@@ -161,7 +180,11 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                       className="text-base sm:text-lg font-bold text-white"
                     >
                       {isFirstTime
-                        ? 'مرحباً بك في نظام متابعة البلاغات'
+                        ? isEn
+                          ? 'Welcome to Work Order Reports System'
+                          : 'مرحباً بك في نظام متابعة البلاغات'
+                        : isEn
+                        ? 'Update User & Operator Profile'
                         : 'تحديث بيانات المستخدم والمسؤول'}
                     </h2>
                     <span className="text-[11px] font-mono-num font-semibold px-2 py-0.5 rounded-full bg-sky-500/25 border border-sky-400/30 text-sky-200">
@@ -169,7 +192,9 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                     </span>
                   </div>
                   <p className="text-xs text-sky-100/90 mt-0.5">
-                    يتم حفظ الاسم ورقم الهاتف محلياً لتوثيق جميع الإضافات والتعديلات في سجل النشاطات
+                    {isEn
+                      ? 'Your name and phone are saved locally to document additions and edits in the activity log.'
+                      : 'يتم حفظ الاسم ورقم الهاتف محلياً لتوثيق جميع الإضافات والتعديلات في سجل النشاطات'}
                   </p>
                 </div>
               </div>
@@ -177,7 +202,7 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
               {!isFirstTime && (
                 <button
                   type="button"
-                  aria-label="إغلاق نافذة تسجيل المستخدم"
+                  aria-label={isEn ? 'Close registration dialog' : 'إغلاق نافذة تسجيل المستخدم'}
                   onClick={onClose}
                   className="p-1.5 rounded-lg text-white/75 hover:text-white hover:bg-white/10 transition-colors"
                 >
@@ -194,12 +219,15 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" />
                   <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                    تسجيل هوية المستخدم (الاسم ورقم الهاتف)
+                    {isEn
+                      ? 'Operator Identity Registration (Name & Phone)'
+                      : 'تسجيل هوية المستخدم (الاسم ورقم الهاتف)'}
                   </h3>
                 </div>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                  عند إضافة أي بلاغ جديد أو تعديل سجل قائم، يُوثّق اسمك ورقم هاتفك تلقائياً وتُزامَن
-                  بياناتك بأمان بحيث يمكنك استرجاعها لاحقاً بنفس الاسم والرقم.
+                  {isEn
+                    ? 'Whenever you add or update a record, your identity is logged and synced safely so you can restore your workspace anytime using the same name and phone.'
+                    : 'عند إضافة أي بلاغ جديد أو تعديل سجل قائم، يُوثّق اسمك ورقم هاتفك تلقائياً وتُزامَن بياناتك بأمان بحيث يمكنك استرجاعها لاحقاً بنفس الاسم والرقم.'}
                 </p>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
@@ -208,10 +236,15 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                       htmlFor="user-reg-name-input"
                       className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
                     >
-                      الاسم الكامل <span className="text-rose-500">*</span>
+                      {isEn ? 'Full Name' : 'الاسم الكامل'}{' '}
+                      <span className="text-rose-500">*</span>
                     </label>
                     <div className="relative">
-                      <User className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <User
+                        className={`w-4 h-4 text-slate-400 absolute ${
+                          isRtl ? 'right-3' : 'left-3'
+                        } top-1/2 -translate-y-1/2 pointer-events-none`}
+                      />
                       <input
                         id="user-reg-name-input"
                         data-testid="user-reg-name-input"
@@ -221,8 +254,10 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                           setName(e.target.value);
                           if (errorMessage) setErrorMessage('');
                         }}
-                        placeholder="مثال: م. يوسف أحمد"
-                        className="w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pr-9 pl-3 py-2 text-base sm:text-xs text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
+                        placeholder={isEn ? 'e.g. Eng. Youssef Ahmed' : 'مثال: م. يوسف أحمد'}
+                        className={`w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 ${
+                          isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3'
+                        } py-2 text-base sm:text-xs text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none`}
                         required
                       />
                     </div>
@@ -233,10 +268,15 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                       htmlFor="user-reg-phone-input"
                       className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
                     >
-                      رقم الهاتف / الجوال <span className="text-rose-500">*</span>
+                      {isEn ? 'Phone / Mobile Number' : 'رقم الهاتف / الجوال'}{' '}
+                      <span className="text-rose-500">*</span>
                     </label>
                     <div className="relative">
-                      <Phone className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Phone
+                        className={`w-4 h-4 text-slate-400 absolute ${
+                          isRtl ? 'right-3' : 'left-3'
+                        } top-1/2 -translate-y-1/2 pointer-events-none`}
+                      />
                       <input
                         id="user-reg-phone-input"
                         data-testid="user-reg-phone-input"
@@ -249,7 +289,9 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                           if (errorMessage) setErrorMessage('');
                         }}
                         placeholder="05xxxxxxxx"
-                        className="w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pr-9 pl-3 py-2 text-base sm:text-xs font-mono-num text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none text-left"
+                        className={`w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 ${
+                          isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3'
+                        } py-2 text-base sm:text-xs font-mono-num text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none text-left`}
                         required
                       />
                     </div>
@@ -285,7 +327,11 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                       ) : (
                         <CloudDownload className="w-3.5 h-3.5" />
                       )}
-                      <span>سبق استخدام النظام؟ استرجاع بياناتي من الداش بورد</span>
+                      <span>
+                        {isEn
+                          ? 'Used the system before? Restore my data from Dashboard'
+                          : 'سبق استخدام النظام؟ استرجاع بياناتي من الداش بورد'}
+                      </span>
                     </button>
                   </div>
                 )}
@@ -297,10 +343,12 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                     <Clock className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                     <div className="text-[11px]">
                       <span className="font-bold text-slate-800 dark:text-slate-200 block">
-                        سقف الـ 15 دقيقة
+                        {isEn ? '15-Min SLA Threshold' : 'سقف الـ 15 دقيقة'}
                       </span>
                       <span className="text-slate-500 dark:text-slate-400">
-                        تنبيهات فورية وتوثيق أسباب التأخير.
+                        {isEn
+                          ? 'Instant alerts and delay reason documentation.'
+                          : 'تنبيهات فورية وتوثيق أسباب التأخير.'}
                       </span>
                     </div>
                   </div>
@@ -309,10 +357,12 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                     <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                     <div className="text-[11px]">
                       <span className="font-bold text-slate-800 dark:text-slate-200 block">
-                        قراءة كل صفحات الأشهر
+                        {isEn ? 'Multi-Month Excel Sheets' : 'قراءة كل صفحات الأشهر'}
                       </span>
                       <span className="text-slate-500 dark:text-slate-400">
-                        استيراد وعرض جميع الأشهر المرقمة تلقائياً.
+                        {isEn
+                          ? 'Automatically imports and displays numbered monthly sheets.'
+                          : 'استيراد وعرض جميع الأشهر المرقمة تلقائياً.'}
                       </span>
                     </div>
                   </div>
@@ -321,10 +371,12 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                     <Cloud className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400 shrink-0 mt-0.5" />
                     <div className="text-[11px]">
                       <span className="font-bold text-slate-800 dark:text-slate-200 block">
-                        النسخ الاحتياطي والتحديثات
+                        {isEn ? 'Backups & App Updates' : 'النسخ الاحتياطي والتحديثات'}
                       </span>
                       <span className="text-slate-500 dark:text-slate-400">
-                        فحص الإصدارات الجديدة لنسختي EXE و APK.
+                        {isEn
+                          ? 'Checks for new EXE and APK installer releases.'
+                          : 'فحص الإصدارات الجديدة لنسختي EXE و APK.'}
                       </span>
                     </div>
                   </div>
@@ -340,7 +392,9 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                     onChange={(e) => setAutoCheckUpdates(e.target.checked)}
                     className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1E3A5F]"
                   />
-                  التحقق التلقائي من وجود تحديثات جديدة للبرنامج (EXE / APK) عند البدء
+                  {isEn
+                    ? 'Automatically check for new app updates (EXE / APK) on startup'
+                    : 'التحقق التلقائي من وجود تحديثات جديدة للبرنامج (EXE / APK) عند البدء'}
                 </label>
               </div>
 
@@ -351,7 +405,7 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                     onClick={onClose}
                     className="min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
                   >
-                    إغلاق
+                    {isEn ? 'Close' : 'إغلاق'}
                   </button>
                 )}
                 <button
@@ -360,7 +414,13 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                   className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#1E3A5F] px-5 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] transition-colors shadow-xs"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  {isFirstTime ? 'حفظ والبدء في استخدام النظام' : 'حفظ البيانات'}
+                  {isFirstTime
+                    ? isEn
+                      ? 'Save & Start Using System'
+                      : 'حفظ والبدء في استخدام النظام'
+                    : isEn
+                    ? 'Save Profile'
+                    : 'حفظ البيانات'}
                 </button>
               </div>
             </form>

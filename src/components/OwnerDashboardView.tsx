@@ -1,4 +1,3 @@
-import { buildCount } from '../utils/versionTracker';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
@@ -46,6 +45,11 @@ import {
   ToggleRight,
   SlidersHorizontal,
   Edit3,
+  UserPlus,
+  Plus,
+  MessageSquare,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { CURRENT_APP_VERSION, loadOperatorProfile } from '../utils/operatorProfile';
 import {
@@ -74,6 +78,7 @@ import {
   neutralizeCsvCell,
   patchJsonToBackendEndpoints,
   postJsonToBackendEndpoints,
+  putJsonToBackendEndpoints,
   sanitizeTelHref,
 } from '../utils/telemetrySync';
 import { banDashboardUser, unbanDashboardUser } from '../utils/accessControl';
@@ -106,7 +111,18 @@ import {
   type TelemetryExportItem,
 } from '../utils/bulkExport';
 import { formatArabicRelativeTime } from '../utils/relativeTime';
-import { censorProfanity, containsProfanity } from '../utils/profanityFilter';
+import {
+  censorProfanity,
+  containsProfanity,
+  getCustomProfanityRules,
+  setCustomProfanityRules,
+} from '../utils/profanityFilter';
+import { useLanguage } from '../utils/i18n';
+import {
+  loadNotifSoundEnabled,
+  playCommunityNotificationChime,
+  saveNotifSoundEnabled,
+} from '../utils/communityNotifications';
 
 interface TelemetryEventItem {
   id?: string;
@@ -383,7 +399,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     toggleLightDark,
     resetAppearance,
   } = useAppearance();
+  const { isRtl } = useLanguage();
   const [appearanceModalOpen, setAppearanceModalOpen] = useState<boolean>(false);
+  const [notifSoundEnabled, setNotifSoundEnabled] = useState<boolean>(() =>
+    loadNotifSoundEnabled()
+  );
+  const seenDashPostIdsRef = useRef<Set<string> | null>(null);
+  const seenDashChatIdsRef = useRef<Set<string> | null>(null);
 
   // Authentication Guard: server-verified HttpOnly cookie + optional in-memory Bearer token for packaged apps.
   const [sessionToken, setSessionToken] = useState<string | null>(null);
@@ -392,6 +414,26 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
   // Login form state
   const [step, setStep] = useState<'email' | 'otp'>('email');
+  const [loginMode, setLoginMode] = useState<'otp' | 'request'>('otp');
+  const [reqName, setReqName] = useState('');
+  const [reqPhone, setReqPhone] = useState('');
+  const [reqBusy, setReqBusy] = useState(false);
+  const [reqStatusInfo, setReqStatusInfo] = useState<{
+    status: string;
+    message: string;
+  } | null>(null);
+  const [joinRequests, setJoinRequests] = useState<
+    Array<{
+      id: string;
+      name: string;
+      phone: string;
+      status: 'pending' | 'approved' | 'rejected';
+      createdAt: string;
+      reviewedAt?: string;
+    }>
+  >([]);
+  const [joinRequestBusyId, setJoinRequestBusyId] = useState<string | null>(null);
+
   const [emailInput, setEmailInput] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [busy, setBusy] = useState(false);
@@ -400,7 +442,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [resendCooldownSec, setResendCooldownSec] = useState(0);
 
   // Dashboard navigation & live data state
-  const [activeView, setActiveView] = useState<'events' | 'users' | 'templates' | 'analytics' | 'posts' | 'chats' | 'profanity'>('events');
+  const [activeView, setActiveView] = useState<
+    'events' | 'users' | 'templates' | 'analytics' | 'posts' | 'chats' | 'profanity' | 'requests'
+  >('events');
   const [activeEventSubView, setActiveEventSubView] = useState<'all_events' | 'report_actions_table'>('all_events');
   const [events, setEvents] = useState<TelemetryEventItem[]>([]);
   const [totalActions, setTotalActions] = useState(0);
@@ -522,13 +566,32 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     operatorName?: string;
     preview: string;
   } | null>(null);
+  const [editingChatTarget, setEditingChatTarget] = useState<{
+    id: string;
+    senderName?: string;
+    recipientKey?: string;
+    text: string;
+  } | null>(null);
+  const [editingChatDraft, setEditingChatDraft] = useState('');
   const [confirmDeleteChatTarget, setConfirmDeleteChatTarget] = useState<{
     id: string;
     senderName?: string;
     preview: string;
   } | null>(null);
+  const [postSearchFilter, setPostSearchFilter] = useState('');
+  const [chatSearchFilter, setChatSearchFilter] = useState('');
   const [moderationBusy, setModerationBusy] = useState(false);
   const [profanityTestInput, setProfanityTestInput] = useState('');
+  const [profanityBlockedWords, setProfanityBlockedWords] = useState<string[]>(
+    () => getCustomProfanityRules().blockedWords
+  );
+  const [profanityAllowedWords, setProfanityAllowedWords] = useState<string[]>(
+    () => getCustomProfanityRules().allowedWords
+  );
+  const [newBlockedWordInput, setNewBlockedWordInput] = useState('');
+  const [newAllowedWordInput, setNewAllowedWordInput] = useState('');
+  const [savingProfanityRules, setSavingProfanityRules] = useState(false);
+  const [directPullingKey, setDirectPullingKey] = useState<string | null>(null);
 
   const fetchInFlightRef = useRef(false);
   const isModalOpenRef = useRef(false);
@@ -570,6 +633,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         bulkDeleteConfirmOpen ||
         editingPostTarget ||
         confirmDeletePostTarget ||
+        editingChatTarget ||
         confirmDeleteChatTarget
     );
   }, [
@@ -581,6 +645,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     bulkDeleteConfirmOpen,
     editingPostTarget,
     confirmDeletePostTarget,
+    editingChatTarget,
     confirmDeleteChatTarget,
   ]);
 
@@ -706,6 +771,85 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     }
   };
 
+  const handleSubmitJoinRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = reqName.trim();
+    const cleanPhone = reqPhone.trim();
+    if (!cleanName || !cleanPhone) {
+      setErrorMsg('يرجى إدخال الاسم ورقم التليفون بدقة.');
+      return;
+    }
+    setReqBusy(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setReqStatusInfo(null);
+    try {
+      const outcome = await postJsonToBackendEndpoints<{
+        ok?: boolean;
+        status?: string;
+        message?: string;
+        error?: string;
+      }>(
+        '/api/dashboard/join-requests',
+        { name: cleanName, phone: cleanPhone },
+        { timeoutMs: 15_000 }
+      );
+      if (!outcome.ok) {
+        throw new Error(outcome.error || 'تعذر إرسال طلب الدخول.');
+      }
+      setReqStatusInfo({
+        status: outcome.data?.status || 'pending',
+        message:
+          outcome.data?.message ||
+          'تم إرسال طلب الدخول بنجاح. طلبك قيد المراجعة وعليه الانتظار لمدة 24 ساعة حتى اعتماد المالك.',
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'تعذر إرسال طلب الدخول.');
+    } finally {
+      setReqBusy(false);
+    }
+  };
+
+  const handleCheckJoinRequestStatus = async () => {
+    const cleanPhone = reqPhone.trim();
+    if (!cleanPhone) {
+      setErrorMsg('أدخل رقم التليفون أولاً للتحقق من حالة الطلب.');
+      return;
+    }
+    setReqBusy(true);
+    setErrorMsg(null);
+    try {
+      const outcome = await postJsonToBackendEndpoints<{
+        ok?: boolean;
+        found?: boolean;
+        status?: string;
+        sessionToken?: string;
+        message?: string;
+        error?: string;
+      }>('/api/dashboard/check-request-status', { phone: cleanPhone }, { timeoutMs: 15_000 });
+      if (!outcome.ok) {
+        throw new Error(outcome.error || 'تعذر فحص حالة الطلب.');
+      }
+      if (outcome.data?.status === 'approved' && outcome.data?.sessionToken) {
+        sessionTokenRef.current = outcome.data.sessionToken;
+        isAuthenticatedRef.current = true;
+        setSessionToken(outcome.data.sessionToken);
+        setIsAuthenticated(true);
+        return;
+      }
+      setReqStatusInfo({
+        status: outcome.data?.status || 'pending',
+        message:
+          outcome.data?.message ||
+          'الطلب ما زال قيد المراجعة — يرجى الانتظار خلال نافذة الـ 24 ساعة.',
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'تعذر التحقق من حالة الطلب.');
+    } finally {
+      setReqBusy(false);
+    }
+  };
+
   const buildAuthHeaders = (tokenOverride?: string | null): Record<string, string> | undefined => {
     const activeToken = tokenOverride !== undefined ? tokenOverride : sessionTokenRef.current;
     return activeToken ? { Authorization: `Bearer ${activeToken}` } : undefined;
@@ -758,7 +902,15 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       }
 
       const authHeaders = buildAuthHeaders(token);
-      const [outcome, usersOutcome, templatesOutcome, postsOutcome, chatsOutcome] = await Promise.all([
+      const [
+        outcome,
+        usersOutcome,
+        templatesOutcome,
+        postsOutcome,
+        chatsOutcome,
+        joinRequestsOutcome,
+        profanityOutcome,
+      ] = await Promise.all([
         getJsonFromBackendEndpoints<{
           ok?: boolean;
           events?: TelemetryEventItem[];
@@ -793,6 +945,21 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         }>('/api/dashboard/chats', {
           headers: authHeaders,
           timeoutMs: 20_000,
+        }),
+        getJsonFromBackendEndpoints<{
+          ok?: boolean;
+          requests?: any[];
+        }>('/api/dashboard/join-requests', {
+          headers: authHeaders,
+          timeoutMs: 15_000,
+        }),
+        getJsonFromBackendEndpoints<{
+          ok?: boolean;
+          blockedWords?: string[];
+          allowedWords?: string[];
+        }>('/api/dashboard/profanity-rules', {
+          headers: authHeaders,
+          timeoutMs: 15_000,
         }),
       ]);
 
@@ -831,10 +998,44 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         setTemplates(templatesOutcome.templates);
       }
       if (postsOutcome?.ok && postsOutcome?.data && Array.isArray(postsOutcome.data.posts)) {
-        setPosts(postsOutcome.data.posts);
+        const nextPosts = postsOutcome.data.posts;
+        if (seenDashPostIdsRef.current === null) {
+          seenDashPostIdsRef.current = new Set(nextPosts.map((p: any) => String(p.id)));
+        } else {
+          const hasNew = nextPosts.some((p: any) => !seenDashPostIdsRef.current!.has(String(p.id)));
+          nextPosts.forEach((p: any) => seenDashPostIdsRef.current!.add(String(p.id)));
+          if (hasNew) {
+            playCommunityNotificationChime('post', notifSoundEnabled);
+          }
+        }
+        setPosts(nextPosts);
       }
       if (chatsOutcome?.ok && chatsOutcome?.data && Array.isArray(chatsOutcome.data.messages)) {
-        setChats(chatsOutcome.data.messages);
+        const nextChats = chatsOutcome.data.messages;
+        if (seenDashChatIdsRef.current === null) {
+          seenDashChatIdsRef.current = new Set(nextChats.map((m: any) => String(m.id)));
+        } else {
+          const hasNew = nextChats.some((m: any) => !seenDashChatIdsRef.current!.has(String(m.id)));
+          nextChats.forEach((m: any) => seenDashChatIdsRef.current!.add(String(m.id)));
+          if (hasNew) {
+            playCommunityNotificationChime('message', notifSoundEnabled);
+          }
+        }
+        setChats(nextChats);
+      }
+      if (joinRequestsOutcome?.ok && Array.isArray(joinRequestsOutcome.data?.requests)) {
+        setJoinRequests(joinRequestsOutcome.data!.requests);
+      }
+      if (profanityOutcome?.ok && profanityOutcome.data) {
+        const nextBlocked = Array.isArray(profanityOutcome.data.blockedWords)
+          ? profanityOutcome.data.blockedWords
+          : [];
+        const nextAllowed = Array.isArray(profanityOutcome.data.allowedWords)
+          ? profanityOutcome.data.allowedWords
+          : [];
+        setProfanityBlockedWords(nextBlocked);
+        setProfanityAllowedWords(nextAllowed);
+        setCustomProfanityRules({ blockedWords: nextBlocked, allowedWords: nextAllowed });
       }
     } catch (err) {
       if (!options?.silent) {
@@ -1317,6 +1518,132 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     const ws = await fetchSingleUserWorkspace(userKey);
     if (!ws) return;
     setPullConfirmTarget(ws);
+  };
+
+  const handleDirectPullUser = async (userKey: string, openAfter = false) => {
+    if (!isAuthenticated || directPullingKey) return;
+    setDirectPullingKey(userKey);
+    try {
+      const outcome = await postJsonToBackendEndpoints<{
+        ok?: boolean;
+        pulledAt?: string;
+        workspace?: StoredUserWorkspaceClient;
+        error?: string;
+      }>(
+        `/api/dashboard/users/${encodeURIComponent(userKey)}/direct-pull`,
+        {},
+        { headers: buildAuthHeaders(), timeoutMs: 30_000 }
+      );
+      if (outcome.statusCode === 401) {
+        resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        return;
+      }
+      if (!outcome.ok || !outcome.data?.workspace) {
+        showToast('error', outcome.error || 'تعذر السحب المباشر لبيانات المستخدم.');
+        return;
+      }
+      const ws = outcome.data.workspace;
+      const count = Array.isArray(ws.reports) ? ws.reports.length : 0;
+      setUserWorkspaces((prev) =>
+        prev.map((u) =>
+          u.userKey === userKey
+            ? {
+                ...u,
+                reportsCount: count,
+                lastSyncedAt: ws.lastSyncedAt || outcome.data?.pulledAt || u.lastSyncedAt,
+              }
+            : u
+        )
+      );
+      if (openAfter || selectedUserWorkspace?.userKey === userKey) {
+        setSelectedUserWorkspace(ws);
+        setUserModalSearch('');
+      }
+      showToast('success', `تم السحب المباشر (${count} بلاغ) للمستخدم "${ws.operatorName || userKey}" بنجاح.`);
+    } finally {
+      setDirectPullingKey(null);
+    }
+  };
+
+  const handleApproveJoinRequest = async (id: string) => {
+    if (!isAuthenticated || joinRequestBusyId) return;
+    setJoinRequestBusyId(id);
+    try {
+      const res = await postJsonToBackendEndpoints<{ ok?: boolean; request?: any; error?: string }>(
+        `/api/dashboard/join-requests/${encodeURIComponent(id)}/approve`,
+        {},
+        { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+      );
+      if (res.statusCode === 401) {
+        resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
+        return;
+      }
+      if (res.ok && res.data?.request) {
+        setJoinRequests((prev) => prev.map((r) => (r.id === id ? res.data!.request : r)));
+        showToast('success', 'تم اعتماد طلب الدخول بنجاح.');
+      } else {
+        showToast('error', res.error || 'تعذر اعتماد الطلب.');
+      }
+    } finally {
+      setJoinRequestBusyId(null);
+    }
+  };
+
+  const handleRejectJoinRequest = async (id: string) => {
+    if (!isAuthenticated || joinRequestBusyId) return;
+    setJoinRequestBusyId(id);
+    try {
+      const res = await postJsonToBackendEndpoints<{ ok?: boolean; request?: any; error?: string }>(
+        `/api/dashboard/join-requests/${encodeURIComponent(id)}/reject`,
+        {},
+        { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+      );
+      if (res.statusCode === 401) {
+        resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
+        return;
+      }
+      if (res.ok && res.data?.request) {
+        setJoinRequests((prev) => prev.map((r) => (r.id === id ? res.data!.request : r)));
+        showToast('info', 'تم رفض طلب الدخول.');
+      } else {
+        showToast('error', res.error || 'تعذر رفض الطلب.');
+      }
+    } finally {
+      setJoinRequestBusyId(null);
+    }
+  };
+
+  const handleSaveProfanityRules = async (nextBlocked: string[], nextAllowed: string[]) => {
+    if (!isAuthenticated || savingProfanityRules) return;
+    setSavingProfanityRules(true);
+    try {
+      const res = await putJsonToBackendEndpoints<{
+        ok?: boolean;
+        blockedWords?: string[];
+        allowedWords?: string[];
+        error?: string;
+      }>(
+        '/api/dashboard/profanity-rules',
+        { blockedWords: nextBlocked, allowedWords: nextAllowed },
+        { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+      );
+      if (res.statusCode === 401) {
+        resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
+        return;
+      }
+      if (res.ok && res.data) {
+        const updatedBlocked = Array.isArray(res.data.blockedWords) ? res.data.blockedWords : nextBlocked;
+        const updatedAllowed = Array.isArray(res.data.allowedWords) ? res.data.allowedWords : nextAllowed;
+        setProfanityBlockedWords(updatedBlocked);
+        setProfanityAllowedWords(updatedAllowed);
+        setCustomProfanityRules({ blockedWords: updatedBlocked, allowedWords: updatedAllowed });
+        showToast('success', 'تم تحديث وحفظ قواعد الفلتر وتعميمها فوراً.');
+      } else {
+        showToast('error', res.error || 'تعذر حفظ قواعد الفلتر.');
+      }
+    } finally {
+      setSavingProfanityRules(false);
+    }
   };
 
   const handleConfirmPullUser = (mode: 'merge' | 'replace') => {
@@ -1990,7 +2317,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       <MotionConfig reducedMotion="user">
         <div
           className="min-h-dvh app-ambient-canvas text-slate-900 dark:text-slate-100 flex items-center justify-center p-6"
-          dir="rtl"
+          dir={isRtl ? 'rtl' : 'ltr'}
         >
           <motion.div
             initial={{ opacity: 0, scale: 0.97 }}
@@ -2014,7 +2341,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       <MotionConfig reducedMotion="user">
         <div
           className="min-h-dvh app-ambient-canvas text-slate-900 dark:text-slate-100 flex flex-col justify-center px-4 py-6 sm:p-6 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-x-hidden selection:bg-emerald-500 selection:text-white transition-colors"
-          dir="rtl"
+          dir={isRtl ? 'rtl' : 'ltr'}
         >
           <motion.div
             initial={{ opacity: 0, y: 12 }}
@@ -2061,8 +2388,46 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           <h1 className="text-lg sm:text-xl font-bold text-center text-slate-900 dark:text-white mb-2">
             لوحة المتابعة والتحكم المركزية
           </h1>
-          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 text-center mb-5 leading-relaxed">
-            التحقق عبر البريد الإلكتروني مطلوب قبل عرض أي بيانات أو حركات. أدخل البريد المعتمد لإرسال كود التفعيل (OTP).
+
+          {/* Mode Toggle: Owner OTP vs User Join Request */}
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100/80 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 mb-4">
+            <button
+              type="button"
+              data-testid="login-mode-otp-btn"
+              onClick={() => {
+                setLoginMode('otp');
+                setErrorMsg(null);
+              }}
+              className={`min-h-[38px] rounded-lg px-2.5 py-1.5 text-xs font-bold transition-all cursor-pointer ${
+                loginMode === 'otp'
+                  ? 'bg-[#1E3A5F] text-white shadow-xs dark:bg-emerald-600'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              دخول المالك (OTP)
+            </button>
+            <button
+              type="button"
+              data-testid="login-mode-request-btn"
+              onClick={() => {
+                setLoginMode('request');
+                setErrorMsg(null);
+                setInfoMsg(null);
+              }}
+              className={`min-h-[38px] rounded-lg px-2.5 py-1.5 text-xs font-bold transition-all cursor-pointer ${
+                loginMode === 'request'
+                  ? 'bg-[#1E3A5F] text-white shadow-xs dark:bg-emerald-600'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              طلب دخول (الاسم والتليفون)
+            </button>
+          </div>
+
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 text-center mb-4 leading-relaxed">
+            {loginMode === 'otp'
+              ? 'التحقق عبر البريد الإلكتروني مطلوب قبل عرض أي بيانات أو حركات. أدخل البريد المعتمد لإرسال كود التفعيل (OTP).'
+              : 'أدخل الاسم ورقم التليفون لتقديم طلب صلاحية الدخول؛ يراجع المالك الطلب خلال مدة أقصاها 24 ساعة.'}
           </p>
 
           {errorMsg && (
@@ -2085,7 +2450,77 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             </div>
           )}
 
-          {step === 'email' ? (
+          {loginMode === 'request' ? (
+            <form onSubmit={handleSubmitJoinRequest} className="space-y-3.5" data-testid="dashboard-join-request-form">
+              <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-[11px] font-semibold text-amber-800 dark:text-amber-200 leading-relaxed">
+                تنبيه المراجعة: بعد إرسال الطلب يُرجى الانتظار حتى مراجعة المالك والموافقة خلال 24 ساعة.
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  الاسم الكامل *
+                </label>
+                <input
+                  type="text"
+                  required
+                  data-testid="join-request-name-input"
+                  value={reqName}
+                  onChange={(e) => setReqName(e.target.value)}
+                  placeholder="مثال: أحمد محمد"
+                  className="w-full min-h-[42px] rounded-xl glass-subtle px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  رقم التليفون *
+                </label>
+                <input
+                  type="tel"
+                  required
+                  dir="ltr"
+                  data-testid="join-request-phone-input"
+                  value={reqPhone}
+                  onChange={(e) => setReqPhone(e.target.value)}
+                  placeholder="05xxxxxxxx"
+                  className="w-full min-h-[42px] rounded-xl glass-subtle px-3 py-2 text-xs text-left font-mono text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              {reqStatusInfo && (
+                <div
+                  data-testid="join-request-status-banner"
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed ${
+                    reqStatusInfo.status === 'rejected'
+                      ? 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                      : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+                  }`}
+                >
+                  {reqStatusInfo.message}
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <button
+                  type="submit"
+                  disabled={reqBusy}
+                  data-testid="join-request-submit-btn"
+                  className="accent-btn flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl text-white font-bold px-4 py-2 text-xs disabled:opacity-50 cursor-pointer"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>{reqBusy ? 'جاري الإرسال...' : 'إرسال طلب الدخول'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={reqBusy}
+                  data-testid="join-request-check-btn"
+                  onClick={() => void handleCheckJoinRequestStatus()}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl glass-subtle px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:opacity-90 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${reqBusy ? 'animate-spin' : ''}`} />
+                  <span>تحقق من الحالة</span>
+                </button>
+              </div>
+            </form>
+          ) : step === 'email' ? (
             <form onSubmit={handleRequestOtp} className="space-y-4">
               <div>
                 <label
@@ -2210,7 +2645,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           )}
 
           <div className="mt-6 pt-4 border-t border-slate-200/70 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
-            <span className="font-mono font-semibold">v{CURRENT_APP_VERSION} ({buildCount})</span>
+            <span className="font-mono font-semibold" data-testid="dashboard-login-version">v{CURRENT_APP_VERSION}</span>
             <span>نظام متابعة البلاغات · جلسة محمية</span>
           </div>
         </motion.div>
@@ -2246,8 +2681,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   return (
     <MotionConfig reducedMotion="user">
     <div
-      className="min-h-dvh app-ambient-canvas text-slate-900 dark:text-slate-100 px-3 py-4 sm:p-6 lg:p-8 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-x-hidden transition-colors"
-      dir="rtl"
+      className="min-h-dvh app-ambient-canvas app-window-enter text-slate-900 dark:text-slate-100 px-3 py-4 sm:p-6 lg:p-8 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-x-hidden transition-colors"
+      dir={isRtl ? 'rtl' : 'ltr'}
     >
       <div className="max-w-7xl mx-auto space-y-4 sm:space-y-6">
         {/* Top Navbar */}
@@ -2273,8 +2708,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
                   لوحة التحكم والمتابعة المركزية
                 </h1>
-                <span className="rounded-md glass-subtle px-2 py-0.5 text-[11px] font-mono font-bold text-emerald-700 dark:text-emerald-300 shrink-0">
-                  v{CURRENT_APP_VERSION} ({buildCount})
+                <span
+                  data-testid="dashboard-header-version"
+                  className="rounded-md glass-subtle px-2 py-0.5 text-[11px] font-mono font-bold text-emerald-700 dark:text-emerald-300 shrink-0"
+                >
+                  v{CURRENT_APP_VERSION}
                 </span>
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-400 truncate mt-0.5">
@@ -2287,6 +2725,26 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           </div>
 
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="dashboard-sound-toggle-btn"
+              onClick={() => {
+                setNotifSoundEnabled((prev) => {
+                  const next = !prev;
+                  saveNotifSoundEnabled(next);
+                  if (next) playCommunityNotificationChime('message', true);
+                  return next;
+                });
+              }}
+              title={notifSoundEnabled ? 'صوت إشعارات المجتمع: مُفعّل' : 'صوت إشعارات المجتمع: صامت'}
+              className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl glass-subtle px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                notifSoundEnabled ? 'text-emerald-700 dark:text-emerald-300' : 'text-slate-400'
+              }`}
+            >
+              {notifSoundEnabled ? <Volume2 className="w-4 h-4 shrink-0" /> : <VolumeX className="w-4 h-4 shrink-0" />}
+              <span>{notifSoundEnabled ? 'الصوت مُفعّل' : 'صامت'}</span>
+            </button>
+
             <AppearanceTriggerButton
               appearance={appearance}
               onClick={() => setAppearanceModalOpen(true)}
@@ -2576,127 +3034,397 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               نشط
             </span>
           </button>
+
+          <button
+            type="button"
+            data-testid="dashboard-tab-requests"
+            onClick={() => setActiveView('requests')}
+            className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
+              activeView === 'requests'
+                ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 shadow-sm'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
+            }`}
+          >
+            <UserPlus className="w-4 h-4 shrink-0" />
+            <span>طلبات الدخول</span>
+            <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
+              {joinRequests.filter((r) => r.status === 'pending').length}
+            </span>
+          </button>
         </div>
 
-        {activeView === 'posts' ? (
-          <section className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
-            <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Layers className="w-4.5 h-4.5 text-sky-500" />
-              <span>إدارة ومراجعة بوستات المستخدمين (عرض، تعديل، وحذف بنوعيه)</span>
-            </h2>
-            <div className="space-y-3">
-              {posts.length > 0 ? (
-                posts.map((p) => (
-                  <div key={p.id} className="glass-subtle rounded-xl p-4 space-y-2 border border-slate-200 dark:border-slate-800">
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span className="font-bold text-slate-800 dark:text-slate-200">{p.operatorName || 'مستخدم'} ({p.operatorPhone || 'بدون هاتف'})</span>
-                      <span className="font-mono">{new Date(p.createdAt).toLocaleString('ar-SA')}</span>
+        {activeView === 'requests' ? (
+          <section data-testid="dashboard-requests-section" className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <UserPlus className="w-4.5 h-4.5 text-sky-500" />
+                  <span>طلبات دخول المستخدمين بالاسم ورقم التليفون (مراجعة حتى 24 ساعة)</span>
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  يمكنك قبول أو رفض أي طلب دخول قيد الانتظار ليتمكن صاحبه من الدخول عند فحص الحالة.
+                </p>
+              </div>
+              <span className="text-xs font-mono font-bold text-slate-600 dark:text-slate-300">
+                الإجمالي: {joinRequests.length} | قيد الانتظار: {joinRequests.filter((r) => r.status === 'pending').length}
+              </span>
+            </div>
+
+            {joinRequests.length === 0 ? (
+              <p className="text-xs text-slate-500 italic py-8 text-center">لا توجد طلبات دخول مسجلة حالياً.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {joinRequests.map((reqItem) => (
+                  <div
+                    key={reqItem.id}
+                    data-testid={`join-request-row-${reqItem.id}`}
+                    className="glass-subtle rounded-xl p-3.5 border border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-sm text-slate-900 dark:text-white">{reqItem.name}</span>
+                        <span className="font-mono text-xs text-sky-700 dark:text-sky-300" dir="ltr">
+                          {reqItem.phone}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                            reqItem.status === 'approved'
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : reqItem.status === 'rejected'
+                              ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                              : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {reqItem.status === 'approved'
+                            ? 'مقبول'
+                            : reqItem.status === 'rejected'
+                            ? 'مرفوض'
+                            : 'قيد المراجعة (24س)'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500">
+                        تاريخ الطلب: {new Date(reqItem.createdAt).toLocaleString('ar-SA')}
+                      </div>
                     </div>
-                    <p className="text-sm text-slate-800 dark:text-slate-100 whitespace-pre-wrap">{p.text}</p>
-                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
+                    <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        data-testid={`dashboard-edit-post-${p.id}`}
-                        onClick={() => {
-                          setEditingPostTarget({
-                            id: p.id,
-                            operatorName: p.operatorName,
-                            text: p.text || '',
-                          });
-                          setEditingPostDraft(p.text || '');
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold hover:bg-sky-500/25 cursor-pointer"
+                        disabled={joinRequestBusyId === reqItem.id || reqItem.status === 'approved'}
+                        data-testid={`approve-join-request-${reqItem.id}`}
+                        onClick={() => void handleApproveJoinRequest(reqItem.id)}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
                       >
-                        تعديل البوست
+                        موافقة
                       </button>
                       <button
                         type="button"
-                        data-testid={`dashboard-delete-post-${p.id}`}
-                        onClick={() => {
-                          setConfirmDeletePostTarget({
-                            id: p.id,
-                            operatorName: p.operatorName,
-                            preview: (p.text || '').slice(0, 120),
-                          });
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/25 cursor-pointer"
+                        disabled={joinRequestBusyId === reqItem.id || reqItem.status === 'rejected'}
+                        data-testid={`reject-join-request-${reqItem.id}`}
+                        onClick={() => void handleRejectJoinRequest(reqItem.id)}
+                        className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
                       >
-                        حذف نهائي بالكامل (من الطرفين)
+                        رفض
                       </button>
                     </div>
                   </div>
-                ))
-              ) : (
-                <p className="text-xs text-slate-500 italic py-6 text-center">لا توجد بوستات مسجلة حالياً.</p>
-              )}
+                ))}
+              </div>
+            )}
+          </section>
+        ) : activeView === 'posts' ? (
+          <section data-testid="dashboard-posts-section" className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Layers className="w-4.5 h-4.5 text-sky-500" />
+                  <span>إدارة ومراجعة بوستات المستخدمين (عرض، تعديل، وحذف من الطرفين)</span>
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  أي تعديل أو حذف هنا يحدّث البوست في الداشبورد ويسري على أجهزة جميع المستخدمين في المزامنة.
+                </p>
+              </div>
+              <input
+                type="text"
+                value={postSearchFilter}
+                onChange={(e) => setPostSearchFilter(e.target.value)}
+                placeholder="بحث داخل البوستات..."
+                className="sm:w-64 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+              />
+            </div>
+            <div className="space-y-3">
+              {(() => {
+                const pq = postSearchFilter.trim().toLowerCase();
+                const visiblePosts = posts.filter((p) => {
+                  if (!pq) return true;
+                  return (
+                    (p.text || '').toLowerCase().includes(pq) ||
+                    (p.operatorName || '').toLowerCase().includes(pq) ||
+                    (p.operatorPhone || '').toLowerCase().includes(pq)
+                  );
+                });
+                return visiblePosts.length > 0 ? (
+                  visiblePosts.map((p) => (
+                    <div key={p.id} className="glass-subtle rounded-xl p-4 space-y-2 border border-slate-200 dark:border-slate-800">
+                      <div className="flex items-center justify-between text-xs text-slate-500">
+                        <span className="font-bold text-slate-800 dark:text-slate-200">{p.operatorName || 'مستخدم'} ({p.operatorPhone || 'بدون هاتف'})</span>
+                        <span className="font-mono">{new Date(p.createdAt).toLocaleString('ar-SA')}</span>
+                      </div>
+                      <p className="text-sm text-slate-800 dark:text-slate-100 whitespace-pre-wrap">{p.text}</p>
+                      <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
+                        <button
+                          type="button"
+                          data-testid={`dashboard-edit-post-${p.id}`}
+                          onClick={() => {
+                            setEditingPostTarget({
+                              id: p.id,
+                              operatorName: p.operatorName,
+                              text: p.text || '',
+                            });
+                            setEditingPostDraft(p.text || '');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold hover:bg-sky-500/25 cursor-pointer"
+                        >
+                          تعديل البوست
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`dashboard-delete-post-${p.id}`}
+                          onClick={() => {
+                            setConfirmDeletePostTarget({
+                              id: p.id,
+                              operatorName: p.operatorName,
+                              preview: (p.text || '').slice(0, 120),
+                            });
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/25 cursor-pointer"
+                        >
+                          حذف نهائي بالكامل (من الطرفين)
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-xs text-slate-500 italic py-6 text-center">لا توجد بوستات مطابقة للبحث حالياً.</p>
+                );
+              })()}
             </div>
           </section>
         ) : activeView === 'chats' ? (
-          <section className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
-            <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Mail className="w-4.5 h-4.5 text-emerald-500" />
-              <span>إدارة ومراجعة محادثات ورسائل الشات بين المستخدمين</span>
-            </h2>
+          <section data-testid="dashboard-chats-section" className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <MessageSquare className="w-4.5 h-4.5 text-emerald-500" />
+                  <span>رؤية وإدارة شاتات ومحادثات الناس (عرض، تعديل، وحذف)</span>
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  متابعة شاتات المستخدمين المباشرة مع إمكانية تعديل نص الرسالة أو حذفها نهائياً.
+                </p>
+              </div>
+              <input
+                type="text"
+                value={chatSearchFilter}
+                onChange={(e) => setChatSearchFilter(e.target.value)}
+                placeholder="بحث بالمرسل أو المستلم أو نص الرسالة..."
+                className="sm:w-64 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+              />
+            </div>
             <div className="space-y-3">
-              {chats.length > 0 ? (
-                chats.map((m) => (
-                  <div key={m.id} className="glass-subtle rounded-xl p-4 space-y-2 border border-slate-200 dark:border-slate-800">
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span className="font-bold text-slate-800 dark:text-slate-200">{m.senderName || m.senderKey} ➔ {m.recipientKey}</span>
-                      <span className="font-mono">{new Date(m.createdAt).toLocaleString('ar-SA')}</span>
+              {(() => {
+                const cq = chatSearchFilter.trim().toLowerCase();
+                const visibleChats = chats.filter((m) => {
+                  if (!cq) return true;
+                  return (
+                    (m.text || '').toLowerCase().includes(cq) ||
+                    (m.senderName || m.senderKey || '').toLowerCase().includes(cq) ||
+                    (m.recipientName || m.recipientKey || '').toLowerCase().includes(cq)
+                  );
+                });
+                return visibleChats.length > 0 ? (
+                  visibleChats.map((m) => (
+                    <div key={m.id} className="glass-subtle rounded-xl p-4 space-y-2 border border-slate-200 dark:border-slate-800">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                        <span className="font-bold text-slate-800 dark:text-slate-200">
+                          {m.senderName || m.senderKey} ➔ {m.recipientName || m.recipientKey}
+                        </span>
+                        <span className="font-mono">{new Date(m.createdAt).toLocaleString('ar-SA')}</span>
+                      </div>
+                      <p className="text-sm text-slate-800 dark:text-slate-100 whitespace-pre-wrap">{m.text}</p>
+                      <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
+                        <button
+                          type="button"
+                          data-testid={`dashboard-edit-chat-${m.id}`}
+                          onClick={() => {
+                            setEditingChatTarget({
+                              id: m.id,
+                              senderName: m.senderName || m.senderKey,
+                              recipientKey: m.recipientName || m.recipientKey,
+                              text: m.text || '',
+                            });
+                            setEditingChatDraft(m.text || '');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold hover:bg-sky-500/25 cursor-pointer"
+                        >
+                          تعديل الرسالة
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`dashboard-delete-chat-${m.id}`}
+                          onClick={() => {
+                            setConfirmDeleteChatTarget({
+                              id: m.id,
+                              senderName: m.senderName || m.senderKey,
+                              preview: (m.text || '').slice(0, 120),
+                            });
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/25 cursor-pointer"
+                        >
+                          حذف الرسالة نهائياً
+                        </button>
+                      </div>
                     </div>
-                    <p className="text-sm text-slate-800 dark:text-slate-100 whitespace-pre-wrap">{m.text}</p>
-                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
-                      <button
-                        type="button"
-                        data-testid={`dashboard-delete-chat-${m.id}`}
-                        onClick={() => {
-                          setConfirmDeleteChatTarget({
-                            id: m.id,
-                            senderName: m.senderName || m.senderKey,
-                            preview: (m.text || '').slice(0, 120),
-                          });
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/25 cursor-pointer"
-                      >
-                        حذف الرسالة نهائياً
-                      </button>
-                    </div>
-                  </div>
-                ))
-              ) : (
-                <p className="text-xs text-slate-500 italic py-6 text-center">لا توجد رسائل شات مسجلة حالياً.</p>
-              )}
+                  ))
+                ) : (
+                  <p className="text-xs text-slate-500 italic py-6 text-center">لا توجد رسائل شات مطابقة للبحث حالياً.</p>
+                );
+              })()}
             </div>
           </section>
         ) : activeView === 'profanity' ? (
-          <section className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
+          <section data-testid="dashboard-profanity-section" className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
             <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <ShieldAlert className="w-4.5 h-4.5 text-amber-500" />
-              <span>حالة وقواعد فلتر الألفاظ المسيئة والنابية</span>
+              <span>إدارة وتخصيص فلتر الألفاظ المسيئة والنابية</span>
             </h2>
-            <div className="glass-subtle rounded-xl p-4 space-y-3 text-xs text-slate-700 dark:text-slate-300">
+            <div className="glass-subtle rounded-xl p-4 space-y-4 text-xs text-slate-700 dark:text-slate-300">
               <p className="leading-relaxed">
-                فلتر الألفاظ يعمل تلقائياً بفاعلية تامة على مستوى الخادم والعميل (الخلفية والواجهة) لمنع أي ألفاظ مسيئة أو نابية، مع كشف الحروف الخفية/المباعدة مثل التشكيل والكشيدة والفصل بين الحروف أو استبدال الأرقام باللاتينية، مع حماية الكلمات العربية الطبيعية مثل «دخول» و«زبون» من الحجب الخاطئ.
+                فلتر الألفاظ يعمل تلقائياً على مستوى الخادم والعميل، ويمكنك هنا إضافة كلمات محظورة جديدة أو استثناء كلمات مسموحة تُطبق فوراً على البوستات والشاتات.
               </p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                <div className="p-3 rounded-xl bg-white/60 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
-                  <div className="font-bold text-slate-900 dark:text-white mb-1">الشتائم والسباب الصريح</div>
-                  <div className="text-[11px] text-slate-500">حظر جذري فوري مع رسالة رفض واضحة دون ضياع المسودة</div>
+
+              {/* Editable Blocked & Allowed Word Rules */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="p-3.5 rounded-xl bg-white/75 dark:bg-slate-900/75 border border-rose-300/60 dark:border-rose-800/60 space-y-2.5">
+                  <div className="font-bold text-rose-700 dark:text-rose-300">
+                    الكلمات المحظورة المخصصة ({profanityBlockedWords.length})
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newBlockedWordInput}
+                      onChange={(e) => setNewBlockedWordInput(e.target.value)}
+                      data-testid="profanity-add-blocked-input"
+                      placeholder="أضف كلمة لحظـرها فوراً..."
+                      className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingProfanityRules || !newBlockedWordInput.trim()}
+                      data-testid="profanity-add-blocked-btn"
+                      onClick={() => {
+                        const word = newBlockedWordInput.trim();
+                        if (!word) return;
+                        const nextBlocked = Array.from(new Set([...profanityBlockedWords, word]));
+                        setNewBlockedWordInput('');
+                        void handleSaveProfanityRules(nextBlocked, profanityAllowedWords);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white px-3 py-1.5 text-xs font-bold disabled:opacity-45 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>حظر</span>
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {profanityBlockedWords.length === 0 ? (
+                      <span className="text-[11px] text-slate-400">لا توجد كلمات إضافية حالياً (القائمة الافتراضية مفعّلة)</span>
+                    ) : (
+                      profanityBlockedWords.map((word) => (
+                        <span
+                          key={word}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 text-[11px] font-semibold"
+                        >
+                          <span>{word}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleSaveProfanityRules(
+                                profanityBlockedWords.filter((w) => w !== word),
+                                profanityAllowedWords
+                              )
+                            }
+                            aria-label={`إزالة ${word}`}
+                            className="hover:text-rose-900 dark:hover:text-white cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))
+                    )}
+                  </div>
                 </div>
-                <div className="p-3 rounded-xl bg-white/60 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
-                  <div className="font-bold text-slate-900 dark:text-white mb-1">دقة لغوية وحماية الطبيعي</div>
-                  <div className="text-[11px] text-slate-500">تمييز الجذور الدقيقة لمنع حجب كلمات مثل «دخول» أو «زبون»</div>
-                </div>
-                <div className="p-3 rounded-xl bg-white/60 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
-                  <div className="font-bold text-slate-900 dark:text-white mb-1">منع التحايل (فصل/أرقام/تشكيل)</div>
-                  <div className="text-[11px] text-slate-500">تجريد الحروف الخفية وBiDi وتجميع الحروف المتفرقة واكتشاف leetspeak</div>
+
+                <div className="p-3.5 rounded-xl bg-white/75 dark:bg-slate-900/75 border border-emerald-300/60 dark:border-emerald-800/60 space-y-2.5">
+                  <div className="font-bold text-emerald-700 dark:text-emerald-300">
+                    الكلمات المسموحة المستثناة ({profanityAllowedWords.length})
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newAllowedWordInput}
+                      onChange={(e) => setNewAllowedWordInput(e.target.value)}
+                      data-testid="profanity-add-allowed-input"
+                      placeholder="أضف كلمة طبيعية للسماح بها..."
+                      className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingProfanityRules || !newAllowedWordInput.trim()}
+                      data-testid="profanity-add-allowed-btn"
+                      onClick={() => {
+                        const word = newAllowedWordInput.trim();
+                        if (!word) return;
+                        const nextAllowed = Array.from(new Set([...profanityAllowedWords, word]));
+                        setNewAllowedWordInput('');
+                        void handleSaveProfanityRules(profanityBlockedWords, nextAllowed);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 text-xs font-bold disabled:opacity-45 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>سماح</span>
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {profanityAllowedWords.length === 0 ? (
+                      <span className="text-[11px] text-slate-400">لا توجد استثناءات مضافة بعد</span>
+                    ) : (
+                      profanityAllowedWords.map((word) => (
+                        <span
+                          key={word}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold"
+                        >
+                          <span>{word}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleSaveProfanityRules(
+                                profanityBlockedWords,
+                                profanityAllowedWords.filter((w) => w !== word)
+                              )
+                            }
+                            aria-label={`إزالة ${word}`}
+                            className="hover:text-emerald-900 dark:hover:text-white cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))
+                    )}
+                  </div>
                 </div>
               </div>
 
               <div className="pt-3 border-t border-slate-200/70 dark:border-slate-700/70 space-y-2">
                 <label className="block font-bold text-slate-800 dark:text-slate-200">
-                  مختبر فحص الفلتر الفوري (تجربة محلية آمنة):
+                  مختبر فحص الفلتر الفوري (يطبق القواعد النشطة الآن):
                 </label>
                 <div className="flex flex-col sm:flex-row gap-2">
                   <input
@@ -3228,7 +3956,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       </div>
 
                       <div className="pt-2 border-t border-slate-200/70 dark:border-white/10 space-y-2">
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                           <button
                             type="button"
                             disabled={isBusyUser}
@@ -3240,13 +3968,25 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             <span>عرض البلاغات</span>
                           </button>
 
+                          <button
+                            type="button"
+                            disabled={isBusyUser || directPullingKey === user.userKey}
+                            onClick={() => void handleDirectPullUser(user.userKey, true)}
+                            data-testid={`direct-pull-user-btn-${user.userKey}`}
+                            title="سحب مباشر لأحدث لقطة بيانات كاملة من الخادم (يدعم الأعداد الكبيرة حتى 10,000 بلاغ)"
+                            className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white px-2.5 py-2 text-xs font-bold transition-colors disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${directPullingKey === user.userKey ? 'animate-spin' : ''}`} />
+                            <span>سحب مباشر</span>
+                          </button>
+
                           {onPullUserWorkspace && (
                             <button
                               type="button"
                               disabled={isBusyUser}
                               onClick={() => void handlePreparePullUser(user.userKey)}
                               data-testid={`pull-user-btn-${user.userKey}`}
-                              className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1E3A5F] hover:bg-[#162d4b] dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white px-2.5 py-2 text-xs font-bold transition-colors disabled:opacity-50"
+                              className="col-span-2 sm:col-span-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1E3A5F] hover:bg-[#162d4b] dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white px-2.5 py-2 text-xs font-bold transition-colors disabled:opacity-50"
                             >
                               <ArrowDownToLine className="w-3.5 h-3.5 shrink-0" />
                               <span>سحب لجهازي</span>
@@ -5123,6 +5863,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     </button>
                   )
                 )}
+                <button
+                  type="button"
+                  disabled={directPullingKey === selectedUserWorkspace.userKey}
+                  data-testid="direct-pull-modal-btn"
+                  onClick={() => void handleDirectPullUser(selectedUserWorkspace.userKey, true)}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white px-3 py-1.5 text-xs font-bold disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${directPullingKey === selectedUserWorkspace.userKey ? 'animate-spin' : ''}`} />
+                  <span>سحب مباشر</span>
+                </button>
                 {onPullUserWorkspace && (
                   <button
                     type="button"
@@ -5916,6 +6666,88 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
                 >
                   {moderationBusy ? 'جاري الحذف...' : 'تأكيد الحذف النهائي'}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+
+        {editingChatTarget && (
+          <motion.div
+            key="dashboard-edit-chat-modal"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[82] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 10 }}
+              className="w-full max-w-lg rounded-2xl glass-surface border border-white/20 dark:border-white/10 p-5 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  تعديل رسالة الشات ({editingChatTarget.senderName || 'مستخدم'})
+                </h3>
+                <button
+                  type="button"
+                  disabled={moderationBusy}
+                  onClick={() => setEditingChatTarget(null)}
+                  className="p-1 rounded-lg text-slate-500 hover:bg-slate-200/50 dark:hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <textarea
+                rows={4}
+                value={editingChatDraft}
+                onChange={(e) => setEditingChatDraft(e.target.value)}
+                data-testid="dashboard-edit-chat-textarea"
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+              />
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={moderationBusy}
+                  onClick={() => setEditingChatTarget(null)}
+                  className="px-4 py-2 rounded-xl glass-subtle text-xs font-semibold cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  disabled={moderationBusy || !editingChatDraft.trim()}
+                  data-testid="dashboard-edit-chat-save-btn"
+                  onClick={async () => {
+                    if (!editingChatTarget) return;
+                    const trimmed = editingChatDraft.trim();
+                    if (!trimmed) return;
+                    setModerationBusy(true);
+                    const res = await patchJsonToBackendEndpoints<{ ok: boolean; message?: any; error?: string }>(
+                      `/api/dashboard/chats/${editingChatTarget.id}`,
+                      { text: trimmed },
+                      { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+                    );
+                    setModerationBusy(false);
+                    if (res.statusCode === 401) {
+                      setEditingChatTarget(null);
+                      resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
+                      return;
+                    }
+                    if (res.ok) {
+                      setChats((prev) =>
+                        prev.map((x) => (x.id === editingChatTarget.id ? { ...x, text: trimmed } : x))
+                      );
+                      setEditingChatTarget(null);
+                      showToast('success', 'تم تعديل رسالة الشات بنجاح.');
+                    } else {
+                      showToast('error', res.error || 'تعذر تعديل الرسالة.');
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  {moderationBusy ? 'جاري الحفظ...' : 'حفظ التعديل'}
                 </button>
               </div>
             </motion.div>

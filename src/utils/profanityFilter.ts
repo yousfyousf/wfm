@@ -172,6 +172,58 @@ export function normalizeArabicText(text: string): string {
     .trim();
 }
 
+let customBlockedWords: string[] = [];
+let customAllowedWords: string[] = [];
+
+function normalizeWhitelistToken(raw: string): string {
+  return normalizeArabicText(raw || '');
+}
+
+export function getCustomProfanityRules(): {
+  blockedWords: string[];
+  allowedWords: string[];
+} {
+  return {
+    blockedWords: [...customBlockedWords],
+    allowedWords: [...customAllowedWords],
+  };
+}
+
+export function setCustomProfanityRules(rules: {
+  blockedWords?: string[];
+  allowedWords?: string[];
+}): { blockedWords: string[]; allowedWords: string[] } {
+  if (Array.isArray(rules.blockedWords)) {
+    const unique = new Set<string>();
+    for (const item of rules.blockedWords) {
+      const clean = String(item || '').trim().slice(0, 80);
+      if (clean) unique.add(clean);
+    }
+    customBlockedWords = Array.from(unique).slice(0, 500);
+  }
+  if (Array.isArray(rules.allowedWords)) {
+    const unique = new Set<string>();
+    for (const item of rules.allowedWords) {
+      const clean = String(item || '').trim().slice(0, 80);
+      if (clean) unique.add(clean);
+    }
+    customAllowedWords = Array.from(unique).slice(0, 500);
+  }
+  return getCustomProfanityRules();
+}
+
+function stripAllowedWordsFromNormalized(normalizedText: string): string {
+  if (!normalizedText || customAllowedWords.length === 0) return normalizedText;
+  let masked = normalizedText;
+  for (const allowed of customAllowedWords) {
+    const normAllowed = normalizeWhitelistToken(allowed);
+    if (!normAllowed) continue;
+    const re = new RegExp(escapeRegExp(normAllowed), 'giu');
+    masked = masked.replace(re, ' ');
+  }
+  return masked.replace(/\s+/g, ' ').trim();
+}
+
 function matchesNormalizedCandidate(candidate: string): boolean {
   if (!candidate) return false;
   const words = candidate.split(/\s+/).filter(Boolean);
@@ -197,6 +249,19 @@ function matchesNormalizedCandidate(candidate: string): boolean {
     }
   }
 
+  for (const customWord of customBlockedWords) {
+    const normalizedCustom = normalizeArabicText(customWord);
+    if (!normalizedCustom) continue;
+    if (normalizedCustom.length <= 2) {
+      if (words.some((w) => w === normalizedCustom)) return true;
+    } else if (
+      candidate.includes(normalizedCustom) ||
+      singleDedupe.includes(normalizedCustom.replace(/(.)\1+/g, '$1'))
+    ) {
+      return true;
+    }
+  }
+
   return false;
 }
 
@@ -207,8 +272,10 @@ function matchesNormalizedCandidate(candidate: string): boolean {
 export function containsProfanity(text: string): boolean {
   if (!text || typeof text !== 'string') return false;
 
-  const normalized = normalizeArabicText(text);
-  const collapsedSpaces = collapseSpacedSingleLetters(normalized);
+  const normalized = stripAllowedWordsFromNormalized(normalizeArabicText(text));
+  const collapsedSpaces = stripAllowedWordsFromNormalized(
+    collapseSpacedSingleLetters(normalizeArabicText(text))
+  );
 
   if (
     matchesNormalizedCandidate(normalized) ||
@@ -217,8 +284,13 @@ export function containsProfanity(text: string): boolean {
     return true;
   }
 
-  // English + Leetspeak + Spaced Latin check
-  const strippedRaw = stripInvisibleChars(text).toLowerCase();
+  // English + Leetspeak + Spaced Latin + custom Latin check
+  let strippedRaw = stripInvisibleChars(text).toLowerCase();
+  for (const allowed of customAllowedWords) {
+    const cleanAllowed = stripInvisibleChars(allowed).trim().toLowerCase();
+    if (!cleanAllowed) continue;
+    strippedRaw = strippedRaw.replace(new RegExp(escapeRegExp(cleanAllowed), 'gi'), ' ');
+  }
   const collapsedLatin = collapseSpacedSingleLetters(
     strippedRaw.replace(/[._\-*~#/\\+]/g, ' ')
   );
@@ -236,6 +308,17 @@ export function containsProfanity(text: string): boolean {
     }
   }
 
+  for (const customWord of customBlockedWords) {
+    const cleanLatin = stripInvisibleChars(customWord).trim().toLowerCase();
+    if (!cleanLatin || !/[a-z]/.test(cleanLatin)) continue;
+    const re = new RegExp(`\\b${escapeRegExp(cleanLatin)}\\b`, 'i');
+    for (const cand of latinCandidates) {
+      if (re.test(cand) || (cleanLatin.length >= 4 && cand.includes(cleanLatin))) {
+        return true;
+      }
+    }
+  }
+
   return false;
 }
 
@@ -245,19 +328,30 @@ export function containsProfanity(text: string): boolean {
 export function censorProfanity(text: string): string {
   if (!text || typeof text !== 'string') return '';
   let result = stripInvisibleChars(text);
+  const allowedNorms = new Set(customAllowedWords.map((w) => normalizeArabicText(w)).filter(Boolean));
 
   for (const root of SUBSTRING_AR_ROOTS) {
+    if (allowedNorms.has(normalizeArabicText(root))) continue;
     const re = new RegExp(escapeRegExp(root), 'gi');
     result = result.replace(re, '***');
   }
 
   for (const root of WORD_AR_ROOTS) {
+    if (allowedNorms.has(normalizeArabicText(root))) continue;
     const re = new RegExp(`(^|\\s)(${AR_WORD_PREFIX_RE}${escapeRegExp(root)})(?=$|\\s|[.!؟،])`, 'giu');
     result = result.replace(re, '$1***');
   }
 
   for (const word of PROFANITY_ROOTS_EN) {
+    if (allowedNorms.has(word.toLowerCase())) continue;
     const re = new RegExp(`\\b${escapeRegExp(word)}\\b`, 'gi');
+    result = result.replace(re, '***');
+  }
+
+  for (const customWord of customBlockedWords) {
+    const clean = customWord.trim();
+    if (!clean || allowedNorms.has(normalizeArabicText(clean))) continue;
+    const re = new RegExp(escapeRegExp(clean), 'giu');
     result = result.replace(re, '***');
   }
 

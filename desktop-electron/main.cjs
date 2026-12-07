@@ -92,10 +92,35 @@ function createMainWindow() {
     },
   });
   mainWindowRef = mainWindow;
-  mainWindow.once('ready-to-show', () => mainWindow.show());
+  mainWindow.once('ready-to-show', () => {
+    try {
+      mainWindow.setOpacity(0);
+      mainWindow.show();
+      let step = 0;
+      const timer = setInterval(() => {
+        if (mainWindow.isDestroyed()) {
+          clearInterval(timer);
+          return;
+        }
+        step += 1;
+        const opacity = Math.min(1, step / 8);
+        mainWindow.setOpacity(opacity);
+        if (opacity >= 1) clearInterval(timer);
+      }, 16);
+    } catch {
+      mainWindow.show();
+    }
+  });
   // Safety net: never stay invisible if the first paint is slow or fails.
   setTimeout(() => {
-    if (!mainWindow.isDestroyed() && !mainWindow.isVisible()) mainWindow.show();
+    if (!mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      try {
+        mainWindow.setOpacity(1);
+      } catch {
+        // ignore
+      }
+      mainWindow.show();
+    }
   }, 4000);
   mainWindow.on('closed', () => {
     if (mainWindowRef === mainWindow) mainWindowRef = null;

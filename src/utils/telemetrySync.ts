@@ -10,11 +10,14 @@ import { CURRENT_APP_VERSION } from './versionTracker.ts';
 import { loadOperatorProfile } from './operatorProfile.ts';
 
 export const PRIMARY_CLOUD_BACKEND =
-  'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
+  'https://ais-pre-xbsff7yjxcuwog4rpkttwp-893107686929.europe-west2.run.app';
+export const SHARED_CLOUD_BACKEND =
+  'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
 export const DEV_CLOUD_BACKEND =
-  'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
+  'https://ais-dev-xbsff7yjxcuwog4rpkttwp-893107686929.europe-west2.run.app';
 export const LEGACY_DEV_CLOUD_BACKEND =
   'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
+const CUSTOM_BACKEND_STORAGE_KEY = 'balaghat_custom_backend_url';
 
 const STORAGE_DEVICE_ID_KEY = 'balaghat_device_id_v2';
 const STORAGE_OFFLINE_QUEUE_KEY = 'balaghat_telemetry_queue_v2';
@@ -109,9 +112,31 @@ export function getOrCreateDeviceId(): string {
   }
 }
 
+function getValidatedCustomBackendOrigin(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(CUSTOM_BACKEND_STORAGE_KEY)?.trim();
+    if (!raw) return null;
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:') {
+      return parsed.origin;
+    }
+    if (
+      parsed.protocol === 'http:' &&
+      ['localhost', '127.0.0.1', '::1', '[::1]'].includes(parsed.hostname.toLowerCase())
+    ) {
+      return parsed.origin;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export function resolveApiEndpoints(apiPath: string): string[] {
   const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
   const endpoints: string[] = [];
+  let packagedOrNative = false;
 
   if (typeof window !== 'undefined' && window.location) {
     const proto = (window.location.protocol || '').toLowerCase();
@@ -125,6 +150,7 @@ export function resolveApiEndpoints(apiPath: string): string[] {
     // Packaged Android APK (Capacitor defaults to https://localhost) & Electron (file://)
     // do NOT run a local Express API, so prioritize cloud backends immediately.
     const isCapacitorAndroidHttpsLocalhost = proto === 'https:' && isLoopbackHost && !window.location.port;
+    packagedOrNative = isPackagedScheme || isCapacitorAndroidHttpsLocalhost;
 
     if ((proto === 'http:' || proto === 'https:') && !isPackagedScheme && !isCapacitorAndroidHttpsLocalhost) {
       endpoints.push(normalizedPath);
@@ -133,15 +159,113 @@ export function resolveApiEndpoints(apiPath: string): string[] {
     endpoints.push(normalizedPath);
   }
 
+  const customOrigin = getValidatedCustomBackendOrigin();
+  if (customOrigin) {
+    endpoints.push(`${customOrigin}${normalizedPath}`);
+  }
+
   endpoints.push(`${PRIMARY_CLOUD_BACKEND}${normalizedPath}`);
+  endpoints.push(`${SHARED_CLOUD_BACKEND}${normalizedPath}`);
   endpoints.push(`${DEV_CLOUD_BACKEND}${normalizedPath}`);
   endpoints.push(`${LEGACY_DEV_CLOUD_BACKEND}${normalizedPath}`);
+
+  if (packagedOrNative) {
+    endpoints.push(`http://127.0.0.1:3000${normalizedPath}`);
+  }
 
   return [...new Set(endpoints)];
 }
 
+function resolveFetchCredentialsForEndpoint(endpoint: string): RequestCredentials {
+  if (endpoint.startsWith('/')) return 'include';
+  if (typeof window === 'undefined' || !window.location) return 'omit';
+  try {
+    const parsed = new URL(endpoint);
+    if (parsed.origin === window.location.origin) {
+      return 'include';
+    }
+  } catch {
+    return 'omit';
+  }
+  return 'omit';
+}
+
+interface ElectronBackendProxyBridge {
+  backendRequest?: (payload: {
+    url: string;
+    method: string;
+    headers?: Record<string, string>;
+    body?: string;
+    timeoutMs?: number;
+  }) => Promise<{ ok: boolean; status: number; text: string; error?: string }>;
+}
+
+async function performEndpointHttpRequest(params: {
+  endpoint: string;
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  headers: Record<string, string>;
+  bodyText?: string;
+  timeoutMs: number;
+}): Promise<{ ok: boolean; status: number; text: string }> {
+  const { endpoint, method, headers, bodyText, timeoutMs } = params;
+  const electronBridge =
+    typeof window !== 'undefined'
+      ? (window as unknown as { electronPlatform?: ElectronBackendProxyBridge }).electronPlatform
+      : undefined;
+
+  // Inside installed Electron desktop (file://), route absolute https/http requests through
+  // main-process Node HTTP client so Chromium Origin:null / preflight CORS / edge blocks never trigger 403.
+  if (
+    electronBridge?.backendRequest &&
+    typeof window !== 'undefined' &&
+    window.location?.protocol === 'file:' &&
+    /^https?:\/\//i.test(endpoint)
+  ) {
+    const proxied = await electronBridge.backendRequest({
+      url: endpoint,
+      method,
+      headers,
+      body: bodyText,
+      timeoutMs,
+    });
+    if (proxied && typeof proxied.status === 'number') {
+      return {
+        ok: Boolean(proxied.ok),
+        status: proxied.status,
+        text: typeof proxied.text === 'string' ? proxied.text : '',
+      };
+    }
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller
+    ? setTimeout(() => controller.abort(), timeoutMs)
+    : undefined;
+
+  try {
+    const res = await fetch(endpoint, {
+      method,
+      credentials: resolveFetchCredentialsForEndpoint(endpoint),
+      headers,
+      ...(bodyText !== undefined ? { body: bodyText } : {}),
+      mode: 'cors',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (timer) clearTimeout(timer);
+    const text = await res.text();
+    return {
+      ok: res.ok,
+      status: res.status,
+      text,
+    };
+  } catch (err) {
+    if (timer) clearTimeout(timer);
+    throw err;
+  }
+}
+
 async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>(
-  method: 'POST' | 'PATCH' | 'DELETE',
+  method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   apiPath: string,
   payload?: unknown,
   options?: {
@@ -156,32 +280,26 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
   let sawNonRetriableClientError = false;
 
   for (const ep of endpoints) {
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller
-      ? setTimeout(() => controller.abort(), timeoutMs)
-      : undefined;
     try {
       const hasBody = payload !== undefined && method !== 'DELETE';
-      const res = await fetch(ep, {
+      const bodyText = hasBody ? JSON.stringify(payload) : undefined;
+      const res = await performEndpointHttpRequest({
+        endpoint: ep,
         method,
-        credentials: 'include',
         headers: {
           'X-Requested-With': 'XMLHttpRequest',
           ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
           ...(options?.headers || {}),
         },
-        ...(hasBody ? { body: JSON.stringify(payload) } : {}),
-        mode: 'cors',
-        ...(controller ? { signal: controller.signal } : {}),
+        bodyText,
+        timeoutMs,
       });
-      if (timer) clearTimeout(timer);
       lastStatusCode = res.status;
 
-      const text = await res.text();
       let parsed: Record<string, unknown> | null = null;
-      if (text) {
+      if (res.text) {
         try {
-          parsed = JSON.parse(text) as Record<string, unknown>;
+          parsed = JSON.parse(res.text) as Record<string, unknown>;
         } catch {
           parsed = null;
         }
@@ -228,8 +346,7 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
         };
       }
 
-      // If server returned a structured API rejection (400/401/403/404/429/503 explicit error),
-      // avoid masking it with stale fallback endpoints if relative endpoint already responded cleanly.
+      // If same-origin endpoint returned a structured API rejection, don't mask it
       if (
         ep.startsWith('/') &&
         parsed &&
@@ -249,11 +366,12 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
           data: parsed as T,
         };
       }
-      if (res.status >= 400 && res.status < 500 && res.status !== 404 && res.status !== 429) {
+
+      // Non-JSON 401/403 from an intermediate proxy (like Cloud Run preview auth HTML) must keep retrying fallbacks
+      if (parsed && res.status >= 400 && res.status < 500 && res.status !== 404 && res.status !== 429) {
         sawNonRetriableClientError = true;
       }
     } catch (err) {
-      if (timer) clearTimeout(timer);
       lastError =
         err instanceof Error && err.name === 'AbortError'
           ? 'انتهت مهلة الاتصال بالخادم'
@@ -293,6 +411,17 @@ export function patchJsonToBackendEndpoints<T = Record<string, unknown>>(
   return sendJsonWithMethodToBackendEndpoints<T>('PATCH', apiPath, payload, options);
 }
 
+export function putJsonToBackendEndpoints<T = Record<string, unknown>>(
+  apiPath: string,
+  payload: unknown,
+  options?: {
+    timeoutMs?: number;
+    headers?: Record<string, string>;
+  }
+): Promise<BackendRequestOutcome<T>> {
+  return sendJsonWithMethodToBackendEndpoints<T>('PUT', apiPath, payload, options);
+}
+
 export function deleteJsonFromBackendEndpoints<T = Record<string, unknown>>(
   apiPath: string,
   options?: {
@@ -316,29 +445,22 @@ export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
   let lastError = 'تعذر الاتصال بالخادم المركزي';
 
   for (const ep of endpoints) {
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller
-      ? setTimeout(() => controller.abort(), timeoutMs)
-      : undefined;
     try {
-      const res = await fetch(ep, {
+      const res = await performEndpointHttpRequest({
+        endpoint: ep,
         method: 'GET',
-        credentials: 'include',
         headers: {
           'X-Requested-With': 'XMLHttpRequest',
           ...(options?.headers || {}),
         },
-        mode: 'cors',
-        ...(controller ? { signal: controller.signal } : {}),
+        timeoutMs,
       });
-      if (timer) clearTimeout(timer);
       lastStatusCode = res.status;
 
-      const text = await res.text();
       let parsed: Record<string, unknown> | null = null;
-      if (text) {
+      if (res.text) {
         try {
-          parsed = JSON.parse(text) as Record<string, unknown>;
+          parsed = JSON.parse(res.text) as Record<string, unknown>;
         } catch {
           parsed = null;
         }
@@ -405,7 +527,6 @@ export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
         };
       }
     } catch (err) {
-      if (timer) clearTimeout(timer);
       lastError =
         err instanceof Error && err.name === 'AbortError'
           ? 'انتهت مهلة الاتصال بالخادم'

@@ -4,7 +4,9 @@ import {
   censorProfanity,
   collapseSpacedSingleLetters,
   containsProfanity,
+  getCustomProfanityRules,
   normalizeArabicText,
+  setCustomProfanityRules,
 } from './profanityFilter';
 
 test('profanityFilter catches direct, tatweel, zero-width, spaced-letter, and leetspeak evasion', () => {
@@ -42,4 +44,18 @@ test('normalizeArabicText & censorProfanity clean text accurately', () => {
   const censored = censorProfanity('تم الرد بكلمة حقير في النص');
   assert.ok(!censored.includes('حقير'));
   assert.ok(censored.includes('***'));
+});
+
+test('setCustomProfanityRules supports dynamic owner-defined blocked and allowed exceptions', () => {
+  try {
+    setCustomProfanityRules({
+      blockedWords: ['كلمةممنوعة'],
+      allowedWords: ['حقير'],
+    });
+    assert.deepEqual(getCustomProfanityRules().blockedWords, ['كلمةممنوعة']);
+    assert.equal(containsProfanity('هذا نص يحتوي كلمةممنوعة فقط'), true);
+    assert.equal(containsProfanity('تم السماح بكلمة حقير استثنائياً'), false);
+  } finally {
+    setCustomProfanityRules({ blockedWords: [], allowedWords: [] });
+  }
 });

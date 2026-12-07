@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { Printer, X } from 'lucide-react';
+import { useLanguage } from '../utils/i18n';
 import {
   resolveAllColumns,
   type CustomColumn,
@@ -33,6 +34,8 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
   onPrintPdf,
   onClose,
 }) => {
+  const { language, isRtl } = useLanguage();
+  const isEn = language === 'en';
   const isSummary = exportFormat === 'summary';
   const exceededCount = reports.filter(
     (r) => maxDelayThreshold > 0 && r.assignmentDelayMinutes > maxDelayThreshold
@@ -66,20 +69,21 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
   }, [columnOrder, columnTitles, customColumns, hiddenColumns, isSummary]);
 
   const ReportSheet = (
-    <div dir="rtl" className="bg-white text-slate-900 space-y-4">
+    <div dir={isRtl ? 'rtl' : 'ltr'} className="bg-white text-slate-900 space-y-4">
       <div className="flex items-start justify-between border-b-2 border-[#1E3A5F] pb-3">
         <div>
           <h1 className="text-lg font-bold text-[#1E3A5F]">
-            تقرير متابعة البلاغات الميدانية — شهر {selectedMonth}
-            {isSummary ? ' (المختصر)' : ''}
+            {isEn
+              ? `Field Reports Follow-up Report — Month ${selectedMonth}${isSummary ? ' (Summary)' : ''}`
+              : `تقرير متابعة البلاغات الميدانية — شهر ${selectedMonth}${isSummary ? ' (المختصر)' : ''}`}
           </h1>
           <p className="text-xs text-slate-600 mt-0.5">
-            الحد الأقصى المسموح للإسناد: {maxDelayThreshold} دقيقة · إجمالي البلاغات:{' '}
-            {reports.length} · تجاوزات الإسناد: {exceededCount} · متوسط زمن الإسناد:{' '}
-            {avgDelay} دقيقة
+            {isEn
+              ? `Max allowed assignment: ${maxDelayThreshold}m · Total: ${reports.length} · Exceeded: ${exceededCount} · Avg Delay: ${avgDelay}m`
+              : `الحد الأقصى المسموح للإسناد: ${maxDelayThreshold} دقيقة · إجمالي البلاغات: ${reports.length} · تجاوزات الإسناد: ${exceededCount} · متوسط زمن الإسناد: ${avgDelay} دقيقة`}
           </p>
         </div>
-        <div className="text-left text-[11px] text-slate-500 font-mono-num">
+        <div className="text-end text-[11px] text-slate-500 font-mono-num">
           {new Date().toLocaleDateString('en-GB')}
         </div>
       </div>
@@ -209,7 +213,8 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                           isOver ? 'text-red-700 bg-red-50' : 'text-slate-900'
                         }`}
                       >
-                        {rec.assignmentDelayMinutes} د{isOver ? ' (تجاوز)' : ''}
+                        {rec.assignmentDelayMinutes} {isEn ? 'm' : 'د'}
+                        {isOver ? (isEn ? ' (Over)' : ' (تجاوز)') : ''}
                       </td>
                     );
                   }
@@ -226,7 +231,13 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                         key={col.key}
                         className="border border-slate-300 px-1.5 py-1.5 text-[10px]"
                       >
-                        {rec.beforeImageDataUrl ? 'مرفقة' : 'لا يوجد صوره'}
+                        {rec.beforeImageDataUrl
+                          ? isEn
+                            ? 'Attached'
+                            : 'مرفقة'
+                          : isEn
+                          ? 'No Photo'
+                          : 'لا يوجد صوره'}
                       </td>
                     );
                   }
@@ -236,7 +247,13 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                         key={col.key}
                         className="border border-slate-300 px-1.5 py-1.5 text-[10px]"
                       >
-                        {rec.afterImageDataUrl ? 'مرفقة' : 'لا يوجد صوره'}
+                        {rec.afterImageDataUrl
+                          ? isEn
+                            ? 'Attached'
+                            : 'مرفقة'
+                          : isEn
+                          ? 'No Photo'
+                          : 'لا يوجد صوره'}
                       </td>
                     );
                   }
@@ -257,6 +274,8 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                               alt={col.title}
                               className="w-10 h-8 object-cover rounded mx-auto border border-slate-200"
                             />
+                          ) : isEn ? (
+                            'No Photo'
                           ) : (
                             'لا يوجد صوره'
                           )}
@@ -302,6 +321,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
           role="dialog"
           aria-modal="true"
           aria-labelledby="pdf-preview-title"
+          dir={isRtl ? 'rtl' : 'ltr'}
           className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4"
         >
           <div className="w-full max-w-6xl max-h-[90vh] flex flex-col rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
@@ -311,10 +331,12 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                   id="pdf-preview-title"
                   className="text-base font-bold text-slate-900 dark:text-slate-100"
                 >
-                  معاينة التقرير وتصدير PDF
+                  {isEn ? 'Report Print Preview & PDF Export' : 'معاينة التقرير وتصدير PDF'}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  اضغط على "طباعة / حفظ كـ PDF" واختر Save as PDF لحفظ التقرير بالاتجاه العربي
+                  {isEn
+                    ? 'Click "Print / Save as PDF" and select Save as PDF to export the report cleanly.'
+                    : 'اضغط على "طباعة / حفظ كـ PDF" واختر Save as PDF لحفظ التقرير بالاتجاه العربي'}
                 </p>
               </div>
               <div className="flex items-center gap-2.5">
@@ -327,11 +349,11 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                   className="inline-flex items-center gap-2 rounded-lg bg-[#1E3A5F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#162D4A]"
                 >
                   <Printer className="w-4 h-4" aria-hidden="true" />
-                  طباعة / حفظ كـ PDF
+                  {isEn ? 'Print / Save as PDF' : 'طباعة / حفظ كـ PDF'}
                 </button>
                 <button
                   type="button"
-                  aria-label="إغلاق معاينة PDF"
+                  aria-label={isEn ? 'Close PDF Preview' : 'إغلاق معاينة PDF'}
                   onClick={onClose}
                   className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
                 >

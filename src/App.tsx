@@ -16,6 +16,10 @@ import {
   RotateCcw,
   FileSpreadsheet,
   SlidersHorizontal,
+  Volume2,
+  VolumeX,
+  StickyNote,
+  MessageSquare,
 } from 'lucide-react';
 import {
   CUSTOM_COLUMN_TYPE_LABELS,
@@ -233,6 +237,20 @@ import { ProfileView } from './components/ProfileView';
 import { PostsFeedView } from './components/PostsFeedView';
 import { InternalChatView } from './components/InternalChatView';
 import { ActiveTemplateInspectionView } from './components/ActiveTemplateInspectionView';
+import { CommunityNotesView } from './components/CommunityNotesView';
+import {
+  fetchChatThreads,
+  fetchPostsFeed,
+  syncRemoteProfanityRules,
+} from './utils/socialClient';
+import { getOrCreateDeviceId } from './utils/telemetrySync';
+import {
+  detectNewCommunityItems,
+  loadNotifSoundEnabled,
+  playCommunityNotificationChime,
+  saveNotifSoundEnabled,
+  type CommunityNotificationItem,
+} from './utils/communityNotifications';
 
 const STORAGE_REPORTS_KEY = 'balaghat_reports_v1';
 const STORAGE_SETTINGS_KEY = 'balaghat_onedrive_settings_v2';
@@ -252,7 +270,7 @@ const STORAGE_HIDDEN_EXCEL_COLUMNS_KEY = 'balaghat_hidden_excel_columns_v1';
 const IDB_HIDDEN_EXCEL_COLUMNS_KEY = 'balaghat_idb_hidden_excel_columns_v1';
 const STORAGE_READ_ALERTS_KEY = 'balaghat_read_alert_ids_v1';
 
-type ActiveTab = 'workspace' | 'analytics' | 'excel' | 'profile' | 'posts' | 'chat' | string;
+type ActiveTab = 'workspace' | 'analytics' | 'excel' | 'profile' | 'posts' | 'chat' | 'notes' | string;
 
 function makeInitialDraft(): ReportDraft {
   const today = getTodayDDMMYYYY();
@@ -375,6 +393,18 @@ export default function App() {
     loadAnalyticsPanelsConfig()
   );
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
+  const [unreadPostsCount, setUnreadPostsCount] = useState<number>(0);
+  const [notifSoundEnabled, setNotifSoundEnabled] = useState<boolean>(() =>
+    loadNotifSoundEnabled()
+  );
+  const notifSoundEnabledRef = useRef(notifSoundEnabled);
+  notifSoundEnabledRef.current = notifSoundEnabled;
+  const [communityAlerts, setCommunityAlerts] = useState<CommunityNotificationItem[]>([]);
+  const [communityToast, setCommunityToast] = useState<CommunityNotificationItem | null>(null);
+  const seenPostIdsRef = useRef<Set<string>>(new Set());
+  const seenThreadSigsRef = useRef<Map<string, string>>(new Map());
+  const communityBaselineLoadedRef = useRef<boolean>(false);
+  const [ambientShift, setAmbientShift] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const appliedTemplateTabsRef = useRef(appliedTemplateTabs);
   appliedTemplateTabsRef.current = appliedTemplateTabs;
   const [templateSchemasMap, setTemplateSchemasMap] = useState<
@@ -383,9 +413,154 @@ export default function App() {
   const [excelSpecTargetId, setExcelSpecTargetId] = useState<string>(MAIN_WORKSPACE_TEMPLATE_ID);
   const [excelStyleTargetId, setExcelStyleTargetId] = useState<string>('main_workspace');
 
+  const handleToggleNotifSound = useCallback(() => {
+    setNotifSoundEnabled((prev) => {
+      const next = !prev;
+      saveNotifSoundEnabled(next);
+      if (next) {
+        playCommunityNotificationChime('message', true);
+      }
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     runSafeUpgradeMigrationIfNeeded(CURRENT_APP_VERSION);
+    void syncRemoteProfanityRules(true);
   }, []);
+
+  useEffect(() => {
+    if (activeTab === 'posts') {
+      setUnreadPostsCount(0);
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || appearance.lowSpecMode) {
+      setAmbientShift({ x: 0, y: 0 });
+      return;
+    }
+    const win = window as Window & {
+      electronPlatform?: {
+        onWindowMotion?: (
+          cb: (data: { dx: number; dy: number; settled?: boolean }) => void
+        ) => () => void;
+      };
+    };
+    const unsubscribe = win.electronPlatform?.onWindowMotion?.((motionData) => {
+      if (motionData?.settled) {
+        setAmbientShift({ x: 0, y: 0 });
+        return;
+      }
+      const shiftX = Math.max(-28, Math.min(28, -(motionData?.dx || 0) * 0.55));
+      const shiftY = Math.max(-22, Math.min(22, -(motionData?.dy || 0) * 0.45));
+      setAmbientShift({ x: shiftX, y: shiftY });
+    });
+    return () => {
+      unsubscribe?.();
+    };
+  }, [appearance.lowSpecMode]);
+
+  const [deviceBanNotice, setDeviceBanNotice] = useState<DeviceBanEventPayload | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || isDashboardView || deviceBanNotice) return;
+
+    const pollCommunityUpdates = async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      try {
+        const [postsRes, threadsRes] = await Promise.all([
+          fetchPostsFeed(),
+          fetchChatThreads(),
+        ]);
+        const postsList = postsRes.ok ? postsRes.posts : [];
+        const threadsList = threadsRes.ok ? threadsRes.threads : [];
+
+        if (threadsRes.ok) {
+          const totalUnread = threadsList.reduce(
+            (sum, t) => sum + (Number(t.unreadCount) || 0),
+            0
+          );
+          setUnreadChatCount(totalUnread);
+        }
+
+        const ownKeys = new Set<string>([getOrCreateDeviceId()]);
+        const cleanPhone = (operatorProfileRef.current?.phone || '').replace(/\D+/g, '');
+        if (cleanPhone) ownKeys.add(`phone:${cleanPhone}`);
+        if (threadsRes.callerKey) ownKeys.add(threadsRes.callerKey);
+
+        const isBaseline = !communityBaselineLoadedRef.current;
+        const { notifications, unreadPostsDelta } = detectNewCommunityItems({
+          posts: postsList,
+          threads: threadsList,
+          ownKeys,
+          seenPostIds: seenPostIdsRef.current,
+          seenThreadSignatures: seenThreadSigsRef.current,
+          isBaseline,
+          language,
+        });
+        communityBaselineLoadedRef.current = true;
+
+        if (unreadPostsDelta > 0 && activeTab !== 'posts') {
+          setUnreadPostsCount((prev) => prev + unreadPostsDelta);
+        }
+
+        if (notifications.length > 0) {
+          setCommunityAlerts((prev) => [...notifications, ...prev].slice(0, 20));
+          const latest = notifications[0];
+          setCommunityToast(latest);
+          playCommunityNotificationChime(latest.kind, notifSoundEnabledRef.current);
+
+          const electronBridge = (
+            window as Window & {
+              electronPlatform?: {
+                showNativeNotification?: (payload: {
+                  title: string;
+                  body: string;
+                }) => Promise<unknown>;
+              };
+            }
+          ).electronPlatform;
+
+          if (electronBridge?.showNativeNotification && document.hidden) {
+            void electronBridge.showNativeNotification({
+              title: latest.title,
+              body: latest.body,
+            });
+          } else if (
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted' &&
+            document.hidden
+          ) {
+            try {
+              new Notification(latest.title, { body: latest.body });
+            } catch {
+              // ignore browser notification failures
+            }
+          }
+        }
+      } catch {
+        // silent background poll
+      }
+    };
+
+    const initialTimer = window.setTimeout(() => {
+      void pollCommunityUpdates();
+    }, 2400);
+    const interval = window.setInterval(() => {
+      void pollCommunityUpdates();
+    }, 25_000);
+    const onFocus = () => {
+      void pollCommunityUpdates();
+    };
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [isDashboardView, deviceBanNotice, language, activeTab]);
 
   useEffect(() => {
     try {
@@ -519,7 +694,6 @@ export default function App() {
   const [delayStatusFilter, setDelayStatusFilter] = useState<DelayStatusFilter>('all');
   const [reportDateFrom, setReportDateFrom] = useState<string>('');
   const [reportDateTo, setReportDateTo] = useState<string>('');
-  const [deviceBanNotice, setDeviceBanNotice] = useState<DeviceBanEventPayload | null>(null);
   const [exportMode, setExportMode] = useState<ExportGroupingMode>('selected_month');
 
   useEffect(() => {
@@ -3090,6 +3264,9 @@ export default function App() {
         case 'open_chat':
           setActiveTab('chat');
           break;
+        case 'open_notes':
+          setActiveTab('notes');
+          break;
         case 'export_excel':
           setActiveTab('workspace');
           void handleExportExcel();
@@ -3667,14 +3844,20 @@ export default function App() {
       <div
         dir={isRtl ? 'rtl' : 'ltr'}
         aria-hidden={isAppLocked}
+        style={
+          {
+            '--canvas-shift-x': `${ambientShift.x}px`,
+            '--canvas-shift-y': `${ambientShift.y}px`,
+          } as React.CSSProperties
+        }
         className={`no-print min-h-screen overflow-x-hidden app-ambient-canvas text-slate-900 dark:text-slate-100 flex flex-col ${
-          appearance.lowSpecMode ? '' : 'transition-colors'
+          appearance.lowSpecMode ? '' : 'transition-colors app-window-enter'
         } ${
           isAppLocked ? 'invisible pointer-events-none select-none overflow-hidden max-h-screen' : ''
         }`}
       >
         {/* Top Bar Contract: clean fixed top system bar (نظام المتابعة) + lower navigation bar with template side tabs */}
-        <header className="glass-surface border-x-0 border-t-0 sticky top-0 z-30 transition-colors">
+        <header className="glass-surface electron-drag-region border-x-0 border-t-0 sticky top-0 z-30 transition-colors">
         <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pt-[max(0.5rem,env(safe-area-inset-top))] pb-1.5 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
           <div className="order-1 flex items-center gap-2 shrink-0 min-w-0">
             <BrandLogoIcon
@@ -3828,13 +4011,11 @@ export default function App() {
               />
             )}
 
-            {/* Remaining Core Tabs (Profile resides cleanly in top header bar) */}
+            {/* Remaining Core Tabs + Community Group (المجتمع) */}
             {(
               [
-                { id: 'analytics', label: t('tabAnalytics'), testId: 'nav-comprehensive-analytics-btn', actionAttr: 'tab-analytics', badge: 0 },
-                { id: 'excel', label: t('tabExcel'), testId: 'nav-excel-spec-btn', actionAttr: 'tab-excel', badge: 0 },
-                { id: 'posts', label: t('tabPosts'), testId: 'nav-posts-btn', actionAttr: 'tab-posts', badge: 0 },
-                { id: 'chat', label: t('tabChat'), testId: 'nav-chat-btn', actionAttr: 'tab-chat', badge: unreadChatCount },
+                { id: 'analytics', label: t('tabAnalytics'), testId: 'nav-comprehensive-analytics-btn', actionAttr: 'tab-analytics' },
+                { id: 'excel', label: t('tabExcel'), testId: 'nav-excel-spec-btn', actionAttr: 'tab-excel' },
               ] as const
             ).map((tab) => {
               const isActive = activeTab === tab.id;
@@ -3852,11 +4033,6 @@ export default function App() {
                   }`}
                 >
                   <span>{tab.label}</span>
-                  {tab.badge > 0 && (
-                    <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-num">
-                      {tab.badge}
-                    </span>
-                  )}
                   {isActive && (
                     <motion.span
                       layoutId="active-nav-tab-indicator"
@@ -3868,6 +4044,58 @@ export default function App() {
                 </button>
               );
             })}
+
+            <div
+              data-testid="nav-community-group"
+              role="group"
+              aria-label={t('communityLabel')}
+              className="inline-flex items-stretch rounded-xl bg-slate-100/85 dark:bg-slate-800/75 border border-slate-200/90 dark:border-slate-700/80 divide-x rtl:divide-x-reverse divide-slate-200/80 dark:divide-slate-700/70 overflow-hidden shrink-0"
+            >
+              <span className="px-2.5 inline-flex items-center text-[11px] font-bold text-slate-600 dark:text-slate-300 bg-slate-200/55 dark:bg-slate-900/45 select-none whitespace-nowrap">
+                {t('communityLabel')}
+              </span>
+              {(
+                [
+                  { id: 'posts', label: t('tabPosts'), testId: 'nav-posts-btn', actionAttr: 'tab-posts', badge: unreadPostsCount },
+                  { id: 'chat', label: t('tabChat'), testId: 'nav-chat-btn', actionAttr: 'tab-chat', badge: unreadChatCount },
+                  { id: 'notes', label: t('tabNotes'), testId: 'nav-notes-btn', actionAttr: 'tab-notes', badge: 0 },
+                ] as const
+              ).map((tab) => {
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    data-action={tab.actionAttr}
+                    data-testid={tab.testId}
+                    onClick={() => {
+                      setActiveTab(tab.id);
+                      if (tab.id === 'posts') setUnreadPostsCount(0);
+                    }}
+                    className={`relative whitespace-nowrap shrink-0 px-2.5 sm:px-3 py-1.5 min-h-[36px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-white/95 dark:bg-slate-900/85 text-slate-900 dark:text-white font-semibold'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-800/90 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    {tab.badge > 0 && (
+                      <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-num">
+                        {tab.badge}
+                      </span>
+                    )}
+                    {isActive && (
+                      <motion.span
+                        layoutId="active-nav-tab-indicator"
+                        transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                        className="absolute inset-x-0 bottom-0 h-0.5 rounded-full"
+                        style={{ backgroundColor: appearance.accentColor }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </nav>
 
           <div className="order-2 flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -3953,6 +4181,26 @@ export default function App() {
               testId="header-appearance-btn"
             />
 
+            <button
+              type="button"
+              data-testid="header-sound-toggle-btn"
+              aria-pressed={!notifSoundEnabled}
+              onClick={handleToggleNotifSound}
+              title={notifSoundEnabled ? t('soundOnLabel') : t('soundOffLabel')}
+              aria-label={notifSoundEnabled ? t('soundOnLabel') : t('soundOffLabel')}
+              className={`inline-flex items-center justify-center w-10 h-10 rounded-xl glass-subtle transition-colors cursor-pointer shrink-0 ${
+                notifSoundEnabled
+                  ? 'text-emerald-700 dark:text-emerald-300 hover:opacity-95'
+                  : 'text-slate-400 dark:text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              {notifSoundEnabled ? (
+                <Volume2 className="w-4.5 h-4.5" aria-hidden="true" />
+              ) : (
+                <VolumeX className="w-4.5 h-4.5" aria-hidden="true" />
+              )}
+            </button>
+
             <div className="relative shrink-0" ref={notificationsContainerRef}>
               <motion.button
                 whileTap={{ scale: 0.94 }}
@@ -3965,19 +4213,19 @@ export default function App() {
                 className={`inline-flex items-center justify-center gap-1 min-w-[40px] h-10 px-2 rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
                   notificationsOpen
                     ? 'border-[#1E3A5F] dark:border-sky-400 bg-sky-50 dark:bg-sky-950/60 text-[#1E3A5F] dark:text-sky-300'
-                    : visibleAlerts.length > 0
+                    : visibleAlerts.length + communityAlerts.length > 0
                     ? 'border-red-300 dark:border-red-800/70 bg-red-50/80 dark:bg-red-950/40 text-red-700 dark:text-red-300 hover:bg-red-100/80 dark:hover:bg-red-950/60'
                     : 'glass-subtle text-slate-700 dark:text-slate-200 hover:opacity-95'
                 }`}
                 title={t('notificationsAria')}
               >
                 <Bell className="w-4.5 h-4.5 shrink-0" aria-hidden="true" />
-                {visibleAlerts.length > 0 && (
+                {visibleAlerts.length + communityAlerts.length > 0 && (
                   <span
                     data-testid="header-notifications-badge"
                     className="min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center rounded-full bg-red-600 text-white text-[10px] font-bold font-mono-num"
                   >
-                    {visibleAlerts.length}
+                    {visibleAlerts.length + communityAlerts.length}
                   </span>
                 )}
               </motion.button>
@@ -3993,6 +4241,45 @@ export default function App() {
                     data-testid="notifications-dropdown-panel"
                     className={`absolute ${language === 'ar' ? 'left-0' : 'right-0'} mt-2.5 w-[min(92vw,390px)] rounded-2xl glass-surface shadow-2xl z-50 overflow-hidden`}
                   >
+                    {communityAlerts.length > 0 && (
+                      <div className="p-3 border-b border-slate-200/70 dark:border-slate-700/70 bg-sky-50/70 dark:bg-sky-950/30 space-y-2">
+                        <div className="flex items-center justify-between text-xs font-bold text-slate-800 dark:text-slate-100">
+                          <span className="inline-flex items-center gap-1.5">
+                            <MessageSquare className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                            {language === 'en' ? 'Community Updates' : 'تحديثات المجتمع'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setCommunityAlerts([])}
+                            className="text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                          >
+                            {language === 'en' ? 'Clear' : 'مسح'}
+                          </button>
+                        </div>
+                        <div className="space-y-1 max-h-40 overflow-y-auto">
+                          {communityAlerts.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => {
+                                setNotificationsOpen(false);
+                                setActiveTab(item.targetTab);
+                                if (item.targetTab === 'posts') setUnreadPostsCount(0);
+                                setCommunityAlerts((prev) => prev.filter((x) => x.id !== item.id));
+                              }}
+                              className="w-full text-start rounded-lg bg-white/85 dark:bg-slate-900/75 border border-slate-200/70 dark:border-slate-700/60 px-2.5 py-1.5 text-xs hover:border-sky-400 cursor-pointer"
+                            >
+                              <p className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                                {item.title}
+                              </p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                {item.body}
+                              </p>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                     <AlertsBanner
                       alerts={visibleAlerts}
                       dismissedCount={dismissedAlertsCount}
@@ -4577,6 +4864,18 @@ export default function App() {
                 operatorProfile={operatorProfile}
                 onUnreadChange={setUnreadChatCount}
               />
+            </motion.div>
+          )}
+
+          {activeTab === 'notes' && (
+            <motion.div
+              key="tab-notes"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <CommunityNotesView />
             </motion.div>
           )}
 
@@ -5415,6 +5714,49 @@ export default function App() {
               aria-label="إغلاق إشعار النسخة الاحتياطية"
               onClick={() => setDriveBackupToast(null)}
               className="p-1 rounded-md hover:bg-black/10 dark:hover:bg-white/10 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </motion.div>
+        )}
+
+        {communityToast && (
+          <motion.div
+            key={communityToast.id}
+            data-testid="community-live-toast"
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 12 }}
+            className="fixed bottom-20 left-4 right-4 sm:left-auto sm:right-6 sm:w-[340px] z-40 rounded-2xl glass-surface border border-sky-300/80 dark:border-sky-700/70 p-3 shadow-xl flex items-start gap-2.5"
+          >
+            <span className="w-8 h-8 rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-300 inline-flex items-center justify-center shrink-0">
+              {communityToast.kind === 'message' ? (
+                <MessageSquare className="w-4 h-4" />
+              ) : (
+                <StickyNote className="w-4 h-4" />
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab(communityToast.targetTab);
+                if (communityToast.targetTab === 'posts') setUnreadPostsCount(0);
+                setCommunityToast(null);
+              }}
+              className="flex-1 text-start min-w-0 cursor-pointer"
+            >
+              <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                {communityToast.title}
+              </p>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                {communityToast.body}
+              </p>
+            </button>
+            <button
+              type="button"
+              aria-label="Dismiss community alert"
+              onClick={() => setCommunityToast(null)}
+              className="p-1 rounded-md hover:bg-black/10 dark:hover:bg-white/10 text-slate-400 shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>

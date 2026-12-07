@@ -1,0 +1,330 @@
+import { getJsonFromBackendEndpoints, getOrCreateDeviceId, putJsonToBackendEndpoints } from './telemetrySync';
+import { loadOperatorProfile } from './operatorProfile';
+
+export type NoteThemeColor = 'amber' | 'sky' | 'emerald' | 'violet' | 'rose' | 'slate';
+
+export interface NoteChecklistItem {
+  id: string;
+  text: string;
+  checked: boolean;
+}
+
+export interface SamsungNoteItem {
+  id: string;
+  title: string;
+  content: string;
+  color: NoteThemeColor;
+  pinned: boolean;
+  checklist: NoteChecklistItem[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const NOTES_LOCAL_STORAGE_KEY = 'balaghat_samsung_notes_v1';
+
+const VALID_COLORS = new Set<NoteThemeColor>([
+  'amber',
+  'sky',
+  'emerald',
+  'violet',
+  'rose',
+  'slate',
+]);
+
+export function sanitizeNoteColor(raw: unknown): NoteThemeColor {
+  if (typeof raw === 'string' && VALID_COLORS.has(raw as NoteThemeColor)) {
+    return raw as NoteThemeColor;
+  }
+  return 'amber';
+}
+
+export function createEmptyNote(color: NoteThemeColor = 'amber'): SamsungNoteItem {
+  const now = new Date().toISOString();
+  return {
+    id: `note_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    title: '',
+    content: '',
+    color: sanitizeNoteColor(color),
+    pinned: false,
+    checklist: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export function normalizeNotesArray(raw: unknown): SamsungNoteItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SamsungNoteItem[] = [];
+  const seen = new Set<string>();
+  for (const item of raw.slice(0, 200)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : '';
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const createdAt =
+      typeof rec.createdAt === 'string' && !Number.isNaN(Date.parse(rec.createdAt))
+        ? new Date(rec.createdAt).toISOString()
+        : new Date().toISOString();
+    const updatedAt =
+      typeof rec.updatedAt === 'string' && !Number.isNaN(Date.parse(rec.updatedAt))
+        ? new Date(rec.updatedAt).toISOString()
+        : createdAt;
+    const checklistRaw = Array.isArray(rec.checklist) ? rec.checklist : [];
+    const checklist: NoteChecklistItem[] = checklistRaw.slice(0, 100).flatMap((cRaw) => {
+      if (!cRaw || typeof cRaw !== 'object' || Array.isArray(cRaw)) return [];
+      const c = cRaw as Record<string, unknown>;
+      const cid = typeof c.id === 'string' && c.id.trim() ? c.id.trim() : '';
+      if (!cid) return [];
+      return [
+        {
+          id: cid,
+          text: typeof c.text === 'string' ? c.text.slice(0, 500) : '',
+          checked: c.checked === true,
+        },
+      ];
+    });
+    out.push({
+      id,
+      title: typeof rec.title === 'string' ? rec.title.slice(0, 200) : '',
+      content: typeof rec.content === 'string' ? rec.content.slice(0, 20_000) : '',
+      color: sanitizeNoteColor(rec.color),
+      pinned: rec.pinned === true,
+      checklist,
+      createdAt,
+      updatedAt,
+    });
+  }
+  return out;
+}
+
+export function loadLocalNotes(): SamsungNoteItem[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(NOTES_LOCAL_STORAGE_KEY);
+    if (!raw) return [];
+    return normalizeNotesArray(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalNotes(notes: SamsungNoteItem[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      NOTES_LOCAL_STORAGE_KEY,
+      JSON.stringify(normalizeNotesArray(notes))
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function sortNotes(notes: SamsungNoteItem[]): SamsungNoteItem[] {
+  return [...notes].sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    return Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt);
+  });
+}
+
+export interface TextMatchChunk {
+  text: string;
+  match: boolean;
+}
+
+export function escapeRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function splitTextWithMatches(
+  text: string,
+  query: string
+): TextMatchChunk[] {
+  if (!text) return [];
+  const trimmed = query.trim();
+  if (!trimmed) return [{ text, match: false }];
+
+  const tokens = Array.from(
+    new Set(
+      trimmed
+        .split(/\s+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length > 0)
+    )
+  );
+  if (tokens.length === 0) return [{ text, match: false }];
+
+  const pattern = new RegExp(`(${tokens.map(escapeRegex).join('|')})`, 'gi');
+  const parts = text.split(pattern);
+  const out: TextMatchChunk[] = [];
+
+  for (const part of parts) {
+    if (!part) continue;
+    const isMatch = tokens.some((tok) => tok.toLowerCase() === part.toLowerCase());
+    out.push({ text: part, match: isMatch });
+  }
+
+  return out;
+}
+
+export function sortAndFilterNotes(
+  notes: SamsungNoteItem[],
+  query: string
+): SamsungNoteItem[] {
+  const sorted = sortNotes(notes);
+  const q = query.trim().toLowerCase();
+  if (!q) return sorted;
+
+  const tokens = q.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return sorted;
+
+  return sorted.filter((n) => {
+    const title = n.title.toLowerCase();
+    const content = n.content.toLowerCase();
+    const checklistTexts = n.checklist.map((c) => c.text.toLowerCase()).join(' ');
+    const combined = `${title} ${content} ${checklistTexts}`;
+
+    return tokens.every((token) => combined.includes(token));
+  });
+}
+
+export function countMatchesInNote(
+  note: SamsungNoteItem,
+  query: string
+): { total: number; titleMatches: number; contentMatches: number; checklistMatches: number } {
+  const trimmed = query.trim();
+  if (!trimmed) {
+    return { total: 0, titleMatches: 0, contentMatches: 0, checklistMatches: 0 };
+  }
+  const tokens = Array.from(
+    new Set(trimmed.split(/\s+/).map((t) => t.trim()).filter(Boolean))
+  );
+  if (tokens.length === 0) {
+    return { total: 0, titleMatches: 0, contentMatches: 0, checklistMatches: 0 };
+  }
+
+  const pattern = new RegExp(`(${tokens.map(escapeRegex).join('|')})`, 'gi');
+  const titleMatches = (note.title.match(pattern) || []).length;
+  const contentMatches = (note.content.match(pattern) || []).length;
+  const checklistText = note.checklist.map((c) => c.text).join('\n');
+  const checklistMatches = (checklistText.match(pattern) || []).length;
+
+  return {
+    total: titleMatches + contentMatches + checklistMatches,
+    titleMatches,
+    contentMatches,
+    checklistMatches,
+  };
+}
+
+export function addChecklistItemToNote(
+  note: SamsungNoteItem,
+  text: string
+): SamsungNoteItem {
+  const clean = text.trim().slice(0, 500);
+  if (!clean) return note;
+  const item: NoteChecklistItem = {
+    id: `chk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    text: clean,
+    checked: false,
+  };
+  return {
+    ...note,
+    checklist: [...note.checklist, item],
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function toggleChecklistItemInNote(
+  note: SamsungNoteItem,
+  itemId: string
+): SamsungNoteItem {
+  return {
+    ...note,
+    checklist: note.checklist.map((c) =>
+      c.id === itemId ? { ...c, checked: !c.checked } : c
+    ),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function appendBulletToContent(content: string): string {
+  if (!content) return '• ';
+  if (content.endsWith('\n')) return `${content}• `;
+  return `${content}\n• `;
+}
+
+export function mergeCloudAndLocalNotes(
+  localNotes: SamsungNoteItem[],
+  remoteNotes: SamsungNoteItem[]
+): SamsungNoteItem[] {
+  const byId = new Map<string, SamsungNoteItem>();
+  for (const n of localNotes) {
+    byId.set(n.id, n);
+  }
+  for (const remote of remoteNotes) {
+    const existing = byId.get(remote.id);
+    if (!existing) {
+      byId.set(remote.id, remote);
+    } else {
+      const existingTs = Date.parse(existing.updatedAt || existing.createdAt) || 0;
+      const remoteTs = Date.parse(remote.updatedAt || remote.createdAt) || 0;
+      if (remoteTs > existingTs) {
+        byId.set(remote.id, remote);
+      }
+    }
+  }
+  return sortNotes(Array.from(byId.values())).slice(0, 200);
+}
+
+export async function fetchCloudNotes(): Promise<{
+  ok: boolean;
+  notes: SamsungNoteItem[];
+}> {
+  const profile = loadOperatorProfile();
+  const deviceId = getOrCreateDeviceId();
+  const params = new URLSearchParams();
+  if (deviceId) params.set('deviceId', deviceId);
+  if (profile.phone) params.set('operatorPhone', profile.phone);
+  if (profile.name) params.set('operatorName', profile.name);
+
+  const outcome = await getJsonFromBackendEndpoints<{
+    ok?: boolean;
+    notes?: unknown[];
+  }>(`/api/notes?${params.toString()}`, {
+    headers: {
+      'X-Device-Id': deviceId,
+      ...(profile.phone ? { 'X-Operator-Phone': profile.phone } : {}),
+    },
+    timeoutMs: 8_000,
+  });
+
+  return {
+    ok: outcome.ok,
+    notes: normalizeNotesArray(outcome.data?.notes),
+  };
+}
+
+export async function saveCloudNotes(notes: SamsungNoteItem[]): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  const profile = loadOperatorProfile();
+  const deviceId = getOrCreateDeviceId();
+  const outcome = await putJsonToBackendEndpoints<{ ok?: boolean }>(
+    '/api/notes',
+    {
+      deviceId,
+      operatorName: profile.name || 'مستخدم_عام',
+      operatorPhone: profile.phone || '',
+      notes: normalizeNotesArray(notes),
+    },
+    {
+      headers: {
+        'X-Device-Id': deviceId,
+        ...(profile.phone ? { 'X-Operator-Phone': profile.phone } : {}),
+      },
+      timeoutMs: 8_000,
+    }
+  );
+  return outcome.ok;
+}

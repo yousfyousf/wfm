@@ -47,6 +47,10 @@ import {
   getOptionalIntegrationsStatus,
   resolveServerEnvConfig,
 } from './server/envConfig.js';
+import {
+  getCustomProfanityRules,
+  setCustomProfanityRules,
+} from './src/utils/profanityFilter.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { getUsers, getOrCreateUser } from './src/db/users.ts';
@@ -61,9 +65,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.11';
+const APP_VERSION = '2.0.14';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
-const OWNER_SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
+const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
 interface PythonFileEntry {
   relativePath: string;
@@ -217,26 +221,28 @@ async function startServer() {
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+    // cross-origin ensures packaged Electron .exe, Android APK, and external web builds never hit CORS/CORP blocks
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
     res.setHeader('Vary', 'Origin');
 
     const origin = getRequestOrigin(req);
     if (!origin || origin === 'null') {
+      // Chromium rejects `Access-Control-Allow-Origin: *` combined with `Access-Control-Allow-Credentials: true`
       res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, X-Requested-With, X-Device-Id, X-Operator-Phone'
+        'Content-Type, Authorization, X-Requested-With, X-Device-Id, X-Operator-Phone, Cache-Control'
       );
+      res.setHeader('Access-Control-Max-Age', '600');
     } else if (isAllowedOrigin(origin, req)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, X-Requested-With, X-Device-Id, X-Operator-Phone'
+        'Content-Type, Authorization, X-Requested-With, X-Device-Id, X-Operator-Phone, Cache-Control'
       );
       res.setHeader('Access-Control-Max-Age', '600');
     }
@@ -247,7 +253,7 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json({ limit: '20mb' }));
+  app.use(express.json({ limit: '50mb' }));
 
   const ownerSessionStore = createOwnerSessionStore({
     persistFilePath: path.resolve(__dirname, '.data/owner-sessions.json'),
@@ -1161,10 +1167,9 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     const auth = resolveOwnerAuth(req, { touch: true });
     if (!auth.session) {
-      res.status(401).json({
-        ok: false,
+      res.status(200).json({
+        ok: true,
         authenticated: false,
-        error: 'لا توجد جلسة نشطة.',
       });
       return;
     }
@@ -1615,6 +1620,24 @@ async function startServer() {
         bannedReason: ban?.reason,
         bannedBy: ban?.bannedBy,
       },
+    });
+  });
+
+  app.post('/api/dashboard/users/:userKey/direct-pull', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requireOwnerSession(req, res)) return;
+    const workspace = userWorkspacesStore.getWorkspace(req.params.userKey);
+    if (!workspace) {
+      res.status(404).json({
+        ok: false,
+        error: 'لا توجد لقطة محفوظة لهذا المستخدم بعد. تأكد من فتحه للتطبيق مع اتصال الإنترنت.',
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      pulledAt: new Date().toISOString(),
+      workspace,
     });
   });
 
@@ -2133,6 +2156,7 @@ async function startServer() {
       postId: req.params.id,
       callerKey: actor.callerKey,
       callerDeviceId: sanitizeTextField(actor.deviceId, 64),
+      callerPhone: sanitizePhoneField(actor.operatorPhone, 30),
       isOwner: Boolean(ownerAuth.session),
       text: actor.body.text,
       imageDataUrl: actor.body.imageDataUrl,
@@ -2153,6 +2177,7 @@ async function startServer() {
       postId: req.params.id,
       callerKey: actor.callerKey,
       callerDeviceId: sanitizeTextField(actor.deviceId, 64),
+      callerPhone: sanitizePhoneField(actor.operatorPhone, 30),
       isOwner: Boolean(ownerAuth.session),
     });
     if (!outcome.ok) {
@@ -2244,6 +2269,132 @@ async function startServer() {
     res.json({ ok: true, updatedCount });
   });
 
+  // ---------------- User Samsung-Notes Cloud Auto-Save ----------------
+  const userNotesFilePath = path.resolve(__dirname, '.data/user-notes.json');
+  const sanitizeStoredNotesArray = (rawList: unknown): Array<{
+    id: string;
+    title: string;
+    content: string;
+    color: string;
+    pinned: boolean;
+    checklist: Array<{ id: string; text: string; checked: boolean }>;
+    createdAt: string;
+    updatedAt: string;
+  }> => {
+    if (!Array.isArray(rawList)) return [];
+    const allowedColors = new Set(['amber', 'sky', 'emerald', 'violet', 'rose', 'slate']);
+    return rawList.slice(0, 200).flatMap((raw) => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+      const rec = raw as Record<string, unknown>;
+      const id = sanitizeTextField(rec.id, 80);
+      if (!id) return [];
+      const checklistRaw = Array.isArray(rec.checklist) ? rec.checklist : [];
+      const checklist = checklistRaw.slice(0, 100).flatMap((item) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
+        const c = item as Record<string, unknown>;
+        const cid = sanitizeTextField(c.id, 60);
+        if (!cid) return [];
+        return [
+          {
+            id: cid,
+            text: sanitizeTextField(c.text, 500),
+            checked: c.checked === true,
+          },
+        ];
+      });
+      const colorCandidate = typeof rec.color === 'string' ? rec.color.trim().toLowerCase() : 'amber';
+      const createdAt =
+        typeof rec.createdAt === 'string' && !Number.isNaN(Date.parse(rec.createdAt))
+          ? new Date(rec.createdAt).toISOString()
+          : new Date().toISOString();
+      const updatedAt =
+        typeof rec.updatedAt === 'string' && !Number.isNaN(Date.parse(rec.updatedAt))
+          ? new Date(rec.updatedAt).toISOString()
+          : createdAt;
+      return [
+        {
+          id,
+          title: sanitizeTextField(rec.title, 200),
+          content: typeof rec.content === 'string' ? rec.content.slice(0, 20_000) : '',
+          color: allowedColors.has(colorCandidate) ? colorCandidate : 'amber',
+          pinned: rec.pinned === true,
+          checklist,
+          createdAt,
+          updatedAt,
+        },
+      ];
+    });
+  };
+
+  const readUserNotesMap = (): Record<string, ReturnType<typeof sanitizeStoredNotesArray>> => {
+    try {
+      if (!fs.existsSync(userNotesFilePath)) return {};
+      const parsed = JSON.parse(fs.readFileSync(userNotesFilePath, 'utf-8')) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const out: Record<string, ReturnType<typeof sanitizeStoredNotesArray>> = {};
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (k && k !== '__proto__' && k !== 'constructor') {
+          out[k] = sanitizeStoredNotesArray(v);
+        }
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  };
+
+  const writeUserNotesMap = (map: Record<string, ReturnType<typeof sanitizeStoredNotesArray>>) => {
+    try {
+      fs.mkdirSync(path.dirname(userNotesFilePath), { recursive: true });
+      fs.writeFileSync(userNotesFilePath, JSON.stringify(map, null, 2), 'utf-8');
+    } catch {
+      // ignore disk write issues
+    }
+  };
+
+  app.get('/api/notes', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const actor = extractSocialActor(req);
+    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+    if (actor.callerKey === 'unknown_user') {
+      res.json({ ok: true, notes: [] });
+      return;
+    }
+    const allNotes = readUserNotesMap();
+    res.json({
+      ok: true,
+      callerKey: actor.callerKey,
+      notes: allNotes[actor.callerKey] || [],
+    });
+  });
+
+  app.put('/api/notes', (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const actor = extractSocialActor(req);
+      if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+      if (actor.callerKey === 'unknown_user') {
+        res.status(400).json({ ok: false, error: 'هوية المستخدم مطلوبة لمزامنة الملاحظات.' });
+        return;
+      }
+      if (!takeRateLimitSlot(`notes-put:${getRequestIp(req)}:${actor.callerKey}`, 90, 5 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز حد مزامنة الملاحظات المؤقت.' });
+        return;
+      }
+      const nextNotes = sanitizeStoredNotesArray(actor.body.notes);
+      const allNotes = readUserNotesMap();
+      allNotes[actor.callerKey] = nextNotes;
+      writeUserNotesMap(allNotes);
+      res.json({
+        ok: true,
+        callerKey: actor.callerKey,
+        notes: nextNotes,
+      });
+    } catch {
+      res.status(500).json({ ok: false, error: 'تعذر حفظ الملاحظات سحابياً.' });
+    }
+  });
+
   // ---------------- Owner Dashboard: Posts, Chats, & Moderation ----------------
   app.get('/api/dashboard/posts', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -2297,6 +2448,21 @@ async function startServer() {
     res.json({ ok: true, post: outcome.post });
   });
 
+  app.patch('/api/dashboard/chats/:id', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requireOwnerSession(req, res)) return;
+    const { text } = (req.body || {}) as { text?: unknown };
+    const outcome = socialStore.updateChatMessage({
+      messageId: req.params.id,
+      text,
+    });
+    if (!outcome.ok || !outcome.message) {
+      res.status(outcome.status).json({ ok: false, error: outcome.error || 'تعذر تعديل الرسالة.' });
+      return;
+    }
+    res.json({ ok: true, message: outcome.message });
+  });
+
   app.delete('/api/dashboard/chats/:id', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!requireOwnerSession(req, res)) return;
@@ -2306,6 +2472,67 @@ async function startServer() {
       return;
     }
     res.json({ ok: true, deletedId: req.params.id });
+  });
+
+  // Live Profanity Rules Store & API
+  const profanityRulesFilePath = path.resolve(__dirname, '.data/profanity-rules.json');
+  const loadPersistedProfanityRules = () => {
+    try {
+      if (fs.existsSync(profanityRulesFilePath)) {
+        const parsed = JSON.parse(fs.readFileSync(profanityRulesFilePath, 'utf-8')) as {
+          blockedWords?: string[];
+          allowedWords?: string[];
+        };
+        setCustomProfanityRules({
+          blockedWords: Array.isArray(parsed?.blockedWords) ? parsed.blockedWords : [],
+          allowedWords: Array.isArray(parsed?.allowedWords) ? parsed.allowedWords : [],
+        });
+      }
+    } catch {
+      // ignore
+    }
+  };
+  const savePersistedProfanityRules = (rules: { blockedWords: string[]; allowedWords: string[] }) => {
+    try {
+      fs.mkdirSync(path.dirname(profanityRulesFilePath), { recursive: true });
+      fs.writeFileSync(
+        profanityRulesFilePath,
+        JSON.stringify({ ...rules, updatedAt: new Date().toISOString() }, null, 2),
+        'utf-8'
+      );
+    } catch {
+      // ignore
+    }
+  };
+  loadPersistedProfanityRules();
+
+  app.get('/api/social/profanity-rules', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, ...getCustomProfanityRules() });
+  });
+
+  app.get('/api/dashboard/profanity-rules', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requireOwnerSession(req, res)) return;
+    res.json({ ok: true, ...getCustomProfanityRules() });
+  });
+
+  app.put('/api/dashboard/profanity-rules', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requireOwnerSession(req, res)) return;
+    const body = (req.body || {}) as { blockedWords?: unknown; allowedWords?: unknown };
+    const nextBlocked = Array.isArray(body.blockedWords)
+      ? body.blockedWords.map((w) => sanitizeTextField(w, 80)).filter(Boolean)
+      : getCustomProfanityRules().blockedWords;
+    const nextAllowed = Array.isArray(body.allowedWords)
+      ? body.allowedWords.map((w) => sanitizeTextField(w, 80)).filter(Boolean)
+      : getCustomProfanityRules().allowedWords;
+    const updated = setCustomProfanityRules({
+      blockedWords: nextBlocked,
+      allowedWords: nextAllowed,
+    });
+    savePersistedProfanityRules(updated);
+    res.json({ ok: true, ...updated });
   });
 
   app.get(['/api/dashboard/:key', '/api/dashboard/:key/'], (_req, res) => {

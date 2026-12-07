@@ -18,7 +18,7 @@ import {
 import { cleanNickname } from '../utils/inAppAssistantLogic';
 import type { FlameCharacterState } from './FlameCharacter';
 
-export type MiniGameId = 'rps' | 'which_hand' | 'catch_sparks' | 'peekaboo' | 'dance' | 'water';
+export type MiniGameId = 'ball' | 'rps' | 'which_hand' | 'catch_sparks' | 'peekaboo' | 'dance' | 'water';
 
 interface CompanionMiniGamesProps {
   language: SupportedLanguage;
@@ -70,6 +70,12 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
   const isEn = language === 'en';
   const nick = cleanNickname(userNickname);
   const [activeGame, setActiveGame] = useState<MiniGameId>('rps');
+
+  // 0. Interactive Ball («الكرة») mini-game state
+  const [ballPos, setBallPos] = useState<{ x: number; y: number }>({ x: 50, y: 74 });
+  const [ballTrail, setBallTrail] = useState<Array<{ x: number; y: number }>>([]);
+  const [ballScore, setBallScore] = useState(0);
+  const [ballBest, setBallBest] = useState(0);
 
   // 1. Rock Paper Scissors state
   const [rpsResult, setRpsResult] = useState<{
@@ -130,6 +136,20 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
       onMoodTrigger?.('watering');
     } else {
       onMoodTrigger?.('playing');
+    }
+  };
+
+  const kickBall = () => {
+    const nextX = Math.round(16 + Math.random() * 68);
+    const nextY = Math.round(18 + Math.random() * 44);
+    setBallTrail((prev) => [...prev.slice(-6), ballPos]);
+    setBallPos({ x: nextX, y: nextY });
+    const nextScore = ballScore + 1;
+    setBallScore(nextScore);
+    setBallBest((b) => Math.max(b, nextScore));
+    onMoodTrigger?.(nextScore % 4 === 0 ? 'flip' : 'playing');
+    if (nextScore % 5 === 0) {
+      onGameRoundComplete(true);
     }
   };
 
@@ -212,6 +232,7 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
   };
 
   const gameTabs: Array<{ id: MiniGameId; label: string }> = [
+    { id: 'ball', label: isEn ? 'Ball ⚽' : 'الكرة ⚽' },
     { id: 'rps', label: isEn ? 'RPS' : 'حجرة·ورقة' },
     { id: 'which_hand', label: isEn ? 'Hand' : 'أي يد؟' },
     { id: 'catch_sparks', label: isEn ? 'Sparks' : 'الشرارات' },
@@ -265,6 +286,29 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
         </button>
       </div>
 
+      {/* Wameed Expressive Stage Actions */}
+      <div className="flex flex-wrap items-center gap-1.5" data-testid="wameed-stage-actions">
+        {(
+          [
+            { mood: 'sparks' as FlameCharacterState, ar: 'يرمي شرارات ✦', en: 'Throw Sparks ✦' },
+            { mood: 'flip' as FlameCharacterState, ar: 'يتشقلب 🌀', en: 'Do a Flip 🌀' },
+            { mood: 'humming' as FlameCharacterState, ar: 'يدندن ♪', en: 'Hum ♪' },
+            { mood: 'story' as FlameCharacterState, ar: 'يحكي شرارة ✨', en: 'Spark Story ✨' },
+            { mood: 'angry' as FlameCharacterState, ar: 'وضع الغضب 😠', en: 'Angry Mode 😠' },
+          ] as const
+        ).map((item) => (
+          <button
+            key={item.mood}
+            type="button"
+            data-testid={`wameed-action-${item.mood}`}
+            onClick={() => onMoodTrigger?.(item.mood)}
+            className="rounded-xl glass-subtle border border-slate-200/70 dark:border-white/10 px-2.5 py-1.5 text-[10px] font-bold text-slate-700 dark:text-slate-200 hover:border-sky-400 cursor-pointer whitespace-nowrap"
+          >
+            {isEn ? item.en : item.ar}
+          </button>
+        ))}
+      </div>
+
       {/* Mini-Games Card */}
       <div className="rounded-2xl glass-subtle border border-slate-200/70 dark:border-white/10 p-3 space-y-3">
         <div className="flex items-center justify-between gap-2">
@@ -281,7 +325,7 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
           )}
         </div>
 
-        <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
+        <div className="grid grid-cols-4 sm:grid-cols-7 gap-1">
           {gameTabs.map((tab) => {
             const active = activeGame === tab.id;
             return (
@@ -302,6 +346,53 @@ export const CompanionMiniGames: React.FC<CompanionMiniGamesProps> = ({
             );
           })}
         </div>
+
+        {activeGame === 'ball' && (
+          <div className="space-y-2.5" data-testid="ball-minigame-panel">
+            <div className="flex items-center justify-between text-[11px] font-mono-num">
+              <span className="font-bold text-slate-700 dark:text-slate-200">
+                {isEn ? `Bounces: ${ballScore}` : `اللمسات: ${ballScore}`}
+              </span>
+              <span className="text-slate-500 dark:text-slate-400">
+                {isEn ? `Best: ${ballBest}` : `الأعلى: ${ballBest}`}
+              </span>
+            </div>
+            <div className="relative h-36 rounded-xl bg-gradient-to-b from-sky-950/90 to-slate-950 border border-sky-500/30 overflow-hidden">
+              {ballTrail.map((pt, i) => (
+                <span
+                  key={i}
+                  style={{
+                    left: `${pt.x}%`,
+                    top: `${pt.y}%`,
+                    opacity: (i + 1) / (ballTrail.length + 2),
+                    transform: 'translate(-50%, -50%)',
+                  }}
+                  className="absolute w-2 h-2 rounded-full bg-sky-300/60 pointer-events-none"
+                />
+              ))}
+              <button
+                type="button"
+                data-testid="ball-kick-btn"
+                onClick={kickBall}
+                style={{
+                  left: `${ballPos.x}%`,
+                  top: `${ballPos.y}%`,
+                  transform: 'translate(-50%, -50%)',
+                  transition: 'left 0.35s cubic-bezier(0.22, 1, 0.36, 1), top 0.35s cubic-bezier(0.22, 1, 0.36, 1)',
+                }}
+                aria-label={isEn ? 'Bounce Ball' : 'اركل الكرة'}
+                className="absolute w-10 h-10 rounded-full flex items-center justify-center text-xl shadow-lg bg-white/15 hover:scale-110 active:scale-90 cursor-pointer border border-white/30"
+              >
+                ⚽
+              </button>
+              <div className="absolute bottom-2 inset-x-0 flex items-center justify-center gap-2 pointer-events-none">
+                <span className="text-[10px] font-bold text-sky-200/80">
+                  {isEn ? 'Tap the ball to pass & juggle with Wameed!' : 'اضغط الكرة للتمرير واللعب مع وميض!'}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
 
         {activeGame === 'rps' && (
           <div className="space-y-2.5">

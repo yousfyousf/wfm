@@ -35,9 +35,14 @@ const ALL_MOODS: FlameCharacterState[] = [
   'bored',
   'petting',
   'watering',
+  'angry',
+  'sparks',
+  'flip',
+  'humming',
+  'story',
 ];
 
-test('FlameCharacter renders living flame body, articulated animated hands across ALL 5 shapes, and unique defs IDs', () => {
+test('FlameCharacter renders living sculpted teardrop flame body, glowing side orbs, zero stick arms, and unique defs IDs', () => {
   for (const shape of AVATAR_SHAPES) {
     const html = renderToString(
       React.createElement(FlameCharacter, {
@@ -47,15 +52,18 @@ test('FlameCharacter renders living flame body, articulated animated hands acros
         accentColor: '#0ea5e9',
         isDark: true,
         language: 'ar',
+        showStatusBadge: true,
       })
     );
 
     assert.ok(html.includes('data-testid="companion-avatar-svg"'), `Missing SVG for ${shape.id}`);
-    assert.ok(html.includes('data-testid="companion-hands"'), `Missing animated hands for ${shape.id}`);
-    assert.ok(html.includes(`data-hands-archetype="${shape.id}"`), `Missing hands parity archetype for ${shape.id}`);
+    assert.ok(html.includes('data-testid="companion-side-orbs"'), `Missing glowing side orbs for ${shape.id}`);
+    assert.ok(html.includes(`data-orbs-archetype="${shape.id}"`), `Missing orbs parity archetype for ${shape.id}`);
+    assert.ok(html.includes('data-testid="companion-status-badge"'), `Missing status badge for ${shape.id}`);
     assert.ok(html.includes(`data-archetype="${shape.id}"`), `Missing archetype marker for ${shape.id}`);
     assert.ok(html.includes('width="62" height="62"'), `Zero dimensions for ${shape.id}`);
     assert.ok(html.includes('opacity:1'), `Hidden opacity for ${shape.id}`);
+    assert.ok(!html.includes('stroke-width="6.2"'), 'Must not render legacy thick stick arms');
     assert.match(html, /id="charOuter-[^"]+"/);
 
     if (shape.id === 'wameed') {
@@ -130,7 +138,7 @@ test('FlameCharacter speech bubble is transparent / background-free without soli
   }
 });
 
-test('FlameCharacter keeps visibility, articulated hands, and dimensions in Low-Spec Mode across ALL moods & shapes', () => {
+test('FlameCharacter keeps visibility, glowing side orbs, and dimensions in Low-Spec Mode across ALL moods & shapes', () => {
   for (const shape of AVATAR_SHAPES) {
     for (const mood of ALL_MOODS) {
       const html = renderToString(
@@ -145,8 +153,8 @@ test('FlameCharacter keeps visibility, articulated hands, and dimensions in Low-
       );
 
       assert.ok(html.includes('data-testid="companion-avatar-svg"'));
-      assert.ok(html.includes('data-testid="companion-hands"'));
-      assert.ok(html.includes(`data-hands-state="${mood}"`));
+      assert.ok(html.includes('data-testid="companion-side-orbs"'));
+      assert.ok(html.includes(`data-orbs-state="${mood}"`));
       assert.ok(html.includes('data-low-spec="true"'));
       assert.ok(html.includes('width="62" height="62"'));
       assert.ok(html.includes('opacity:1'));
@@ -167,15 +175,20 @@ test('FlameCharacter keeps visibility, articulated hands, and dimensions in Low-
     React.createElement(FlameCharacter, { archetype: 'maidani', state: 'sleeping', size: 62, lowSpecMode: true })
   );
   assert.ok(sleepHtml.includes('Zzz'));
+
+  const angryHtml = renderToString(
+    React.createElement(FlameCharacter, { archetype: 'wameed', state: 'angry', size: 62, showStatusBadge: true })
+  );
+  assert.ok(angryHtml.includes('غاضب'));
 });
 
-test('InAppAssistant renders visible companion strictly for guiding/chat (no external games) below modals and hides cleanly when isVisible=false', () => {
+test('InAppAssistant renders visible companion strictly for guiding/chat (no external games) above headers and hides cleanly when isVisible=false', () => {
   resetCompanionPreferences();
   const visibleHtml = renderToString(
     React.createElement(InAppAssistant, {
       reports: [],
       isOwner: false,
-      currentVersion: '2.0.0',
+      currentVersion: '2.0.12',
       language: 'ar',
       lowSpecMode: false,
     })
@@ -184,8 +197,8 @@ test('InAppAssistant renders visible companion strictly for guiding/chat (no ext
   assert.ok(visibleHtml.includes('data-portal-mounted="true"'));
   assert.ok(visibleHtml.includes('data-testid="companion-avatar-svg"'));
   assert.ok(visibleHtml.includes('width:62px;height:62px'));
-  // Disciplined z-index: above header (30) and strictly below open modals (50)
-  assert.ok(visibleHtml.includes('z-index:44'), 'Floating companion must sit at z-index:44 below z-50 modals');
+  // Disciplined z-index: 65 sits cleanly above Dashboard headers and z-60 drawers, below z-70+ dialogs
+  assert.ok(visibleHtml.includes('z-index:65'), 'Floating companion must sit at z-index:65 above headers');
   assert.ok(!visibleHtml.includes('z-index:9999'));
   // External assistant must NEVER expose play/games/customize tabs or quick game buttons
   assert.ok(!visibleHtml.includes('assistant-tab-customize'));
@@ -244,12 +257,15 @@ test('CompanionMiniGames exposes all six interactions/mini-games including water
   assert.ok(html.includes('data-testid="companion-highfive-btn"'));
   assert.ok(html.includes('data-testid="companion-dance-btn"'));
   assert.ok(html.includes('data-testid="companion-water-btn"'));
+  assert.ok(html.includes('data-testid="minigame-tab-ball"'));
   assert.ok(html.includes('data-testid="minigame-tab-rps"'));
   assert.ok(html.includes('data-testid="minigame-tab-which_hand"'));
   assert.ok(html.includes('data-testid="minigame-tab-catch_sparks"'));
   assert.ok(html.includes('data-testid="minigame-tab-peekaboo"'));
   assert.ok(html.includes('data-testid="minigame-tab-dance"'));
   assert.ok(html.includes('data-testid="minigame-tab-water"'));
+  assert.ok(html.includes('data-testid="wameed-stage-actions"'));
+  assert.ok(html.includes('data-testid="wameed-action-angry"'));
 });
 
 test('Top Settings trigger uses gear icon, Appearance tab holds Language & System Sync, and الصديق tab hosts live stage + mini-games', () => {

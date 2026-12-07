@@ -60,6 +60,7 @@ import {
   sendSummaryViaUserGmail,
   uploadReportSummaryToUserDrive,
 } from '../utils/googleWorkspaceApi';
+import { useLanguage } from '../utils/i18n';
 
 interface ComposioModalProps {
   isOpen: boolean;
@@ -76,20 +77,27 @@ type ModalTab = 'nl_query' | 'tools' | 'my_google' | 'apps';
 const QUICK_SYNC_TOOLKITS = ['gmail', 'slack', 'googledrive', 'github'] as const;
 
 const TOOL_CATEGORIES = [
-  { id: 'all', label: 'الكل' },
-  { id: 'email', label: 'البريد الإلكتروني' },
-  { id: 'calendar', label: 'التقويم' },
-  { id: 'storage', label: 'التخزين والجداول' },
-  { id: 'communication', label: 'التواصل' },
-  { id: 'productivity', label: 'الإنتاجية' },
-  { id: 'dev', label: 'المطورين' },
+  { id: 'all', ar: 'الكل', en: 'All' },
+  { id: 'email', ar: 'البريد الإلكتروني', en: 'Email' },
+  { id: 'calendar', ar: 'التقويم', en: 'Calendar' },
+  { id: 'storage', ar: 'التخزين والجداول', en: 'Storage & Sheets' },
+  { id: 'communication', ar: 'التواصل', en: 'Communication' },
+  { id: 'productivity', ar: 'الإنتاجية', en: 'Productivity' },
+  { id: 'dev', ar: 'المطورين', en: 'Developer' },
 ] as const;
 
-const NL_PROMPT_PRESETS = [
-  'تلخيص بلاغات مقاول الخريف لهذا الشهر',
-  'ما هي البلاغات المتجاوزة لمدة 15 دقيقة وأكثر المواقع تأخيراً؟',
-  'أعد تقريراً موجزاً لأحدث البلاغات المتأخرة مع الإفادة',
-];
+const NL_PROMPT_PRESETS = {
+  ar: [
+    'تلخيص بلاغات مقاول الخريف لهذا الشهر',
+    'ما هي البلاغات المتجاوزة لمدة 15 دقيقة وأكثر المواقع تأخيراً؟',
+    'أعد تقريراً موجزاً لأحدث البلاغات المتأخرة مع الإفادة',
+  ],
+  en: [
+    'Summarize contractor Al-Khorayef reports for this month',
+    'Which reports exceeded 15 minutes and what are the most delayed locations?',
+    'Prepare a brief summary of the latest delayed reports with remarks',
+  ],
+} as const;
 
 interface PendingWorkspaceConfirm {
   actionType: 'drive_upload' | 'sheets_export' | 'gmail_send' | 'calendar_event';
@@ -108,6 +116,8 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
   operatorProfile,
   onNotify,
 }) => {
+  const { language, isRtl } = useLanguage();
+  const isEn = language === 'en';
   const [activeTab, setActiveTab] = useState<ModalTab>('nl_query');
   const [cloudUserId, setCloudUserId] = useState<string>(() =>
     getOrCreateUserCloudId(operatorProfile)
@@ -137,7 +147,9 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
   );
 
   // Natural Language Query state
-  const [nlQuery, setNlQuery] = useState<string>('تلخيص بلاغات مقاول الخريف لهذا الشهر');
+  const [nlQuery, setNlQuery] = useState<string>(() =>
+    isEn ? NL_PROMPT_PRESETS.en[0] : NL_PROMPT_PRESETS.ar[0]
+  );
   const [nlBusy, setNlBusy] = useState<boolean>(false);
   const [nlResult, setNlResult] = useState<ComposioNaturalLanguageResponse | null>(null);
 
@@ -156,8 +168,10 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
   const [googleAuthBusy, setGoogleAuthBusy] = useState<boolean>(false);
   const [workspaceActionBusy, setWorkspaceActionBusy] = useState<boolean>(false);
   const [wsEmailTo, setWsEmailTo] = useState<string>('');
-  const [wsCalendarTitle, setWsCalendarTitle] = useState<string>(
-    'مراجعة البلاغات المتجاوزة لمدة الإسناد'
+  const [wsCalendarTitle, setWsCalendarTitle] = useState<string>(() =>
+    isEn
+      ? 'Review reports exceeding assignment limit'
+      : 'مراجعة البلاغات المتجاوزة لمدة الإسناد'
   );
   const [wsCalendarDate, setWsCalendarDate] = useState<string>(() =>
     new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
@@ -206,7 +220,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
     async (targetUserId: string = cloudUserId) => {
       setLoading(true);
       try {
-        const next = await fetchComposioStatus(targetUserId);
+        const next = await fetchComposioStatus(targetUserId, language);
         setStatus(next);
         if (next.error) {
           setFeedback({ type: 'error', message: next.error });
@@ -223,26 +237,31 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
       } catch (err) {
         setFeedback({
           type: 'error',
-          message: err instanceof Error ? err.message : 'تعذر تحميل حالة التكامل مع Composio.',
+          message:
+            err instanceof Error
+              ? err.message
+              : isEn
+              ? 'Could not load Composio integration status.'
+              : 'تعذر تحميل حالة التكامل مع Composio.',
         });
       } finally {
         setLoading(false);
       }
     },
-    [cloudUserId]
+    [cloudUserId, isEn, language]
   );
 
   const loadToolsCatalog = useCallback(async () => {
     setToolsLoading(true);
     try {
-      const res = await fetchComposioTools({ limit: 50 });
+      const res = await fetchComposioTools({ limit: 50, lang: language });
       setToolsCatalog(res.tools || []);
     } catch {
       // keep existing catalog on transient error
     } finally {
       setToolsLoading(false);
     }
-  }, []);
+  }, [language]);
 
   const loadStatusRef = React.useRef(loadStatus);
   loadStatusRef.current = loadStatus;
@@ -259,12 +278,16 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
     setFeedback(null);
     setToolOutput(null);
     setPendingConfirm(null);
-    const preview = buildComposioReportsSummary(reportsRef.current, thresholdMinutesRef.current);
+    const preview = buildComposioReportsSummary(
+      reportsRef.current,
+      thresholdMinutesRef.current,
+      language
+    );
     setSyncSubject(preview.subject);
     setSyncBody(preview.summaryText);
     void loadStatusRef.current();
     void loadToolsCatalogRef.current();
-  }, [isOpen]);
+  }, [isOpen, language]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -272,7 +295,9 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
       if (!isAllowedComposioMessageOrigin(event.origin)) return;
       const data = event.data as { type?: string; connectedAccountId?: string } | null;
       if (data && data.type === 'COMPOSIO_AUTH_SUCCESS') {
-        const msg = 'تم ربط حسابك بنجاح عبر Composio وتحديث حالة التكامل.';
+        const msg = isEn
+          ? 'Your account was linked via Composio and status refreshed.'
+          : 'تم ربط حسابك بنجاح عبر Composio وتحديث حالة التكامل.';
         setFeedback({ type: 'success', message: msg });
         onNotify?.('success', msg);
         void loadStatus();
@@ -280,7 +305,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
     };
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [isOpen, loadStatus, onNotify]);
+  }, [isOpen, isEn, loadStatus, onNotify]);
 
   const filteredTools = useMemo(() => {
     const q = toolSearch.trim().toLowerCase();
@@ -290,6 +315,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
       return (
         tool.slug.toLowerCase().includes(q) ||
         tool.name.toLowerCase().includes(q) ||
+        tool.description.toLowerCase().includes(q) ||
         tool.nameAr.toLowerCase().includes(q) ||
         tool.descriptionAr.toLowerCase().includes(q) ||
         tool.toolkitSlug.toLowerCase().includes(q)
@@ -306,7 +332,9 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
     setEnabledToolSlugs(loadEnabledComposioTools(next));
     setFeedback({
       type: 'success',
-      message: `تم التبديل إلى هوية المستخدم السحابية (${next}) — كل الحسابات المربوطة الآن خاصة بهذا المعرف.`,
+      message: isEn
+        ? `Switched to cloud identity (${next}) — linked accounts are isolated to this ID.`
+        : `تم التبديل إلى هوية المستخدم السحابية (${next}) — كل الحسابات المربوطة الآن خاصة بهذا المعرف.`,
     });
     void loadStatus(next);
   };
@@ -336,18 +364,26 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
         thresholdMinutes,
         enabledToolSlugs,
         reports,
+        lang: language,
       });
       setNlResult(res);
       if (!res.ok) {
         setFeedback({
           type: 'error',
-          message: res.error || 'تعذر تنفيذ الاستعلام الذكي.',
+          message:
+            res.error ||
+            (isEn ? 'Could not run AI query.' : 'تعذر تنفيذ الاستعلام الذكي.'),
         });
       }
     } catch (err) {
       setFeedback({
         type: 'error',
-        message: err instanceof Error ? err.message : 'تعذر الاتصال بخدمة المساعد الذكي.',
+        message:
+          err instanceof Error
+            ? err.message
+            : isEn
+            ? 'Could not reach AI Assistant service.'
+            : 'تعذر الاتصال بخدمة المساعد الذكي.',
       });
     } finally {
       setNlBusy(false);
@@ -364,7 +400,9 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
       if (!wsEmailTo && res.user.email) {
         setWsEmailTo(res.user.email);
       }
-      const msg = `تم ربط حساب Google الشخصي (${res.user.email || res.user.displayName || 'مستخدم'}) بنجاح.`;
+      const msg = isEn
+        ? `Personal Google account (${res.user.email || res.user.displayName || 'User'}) linked successfully.`
+        : `تم ربط حساب Google الشخصي (${res.user.email || res.user.displayName || 'مستخدم'}) بنجاح.`;
       setFeedback({ type: 'success', message: msg });
       onNotify?.('success', msg);
       void loadStatus();
@@ -372,7 +410,11 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
       setFeedback({
         type: 'error',
         message:
-          err instanceof Error ? err.message : 'تعذر تسجيل الدخول عبر حساب Google الشخصي.',
+          err instanceof Error
+            ? err.message
+            : isEn
+            ? 'Could not sign in with your personal Google account.'
+            : 'تعذر تسجيل الدخول عبر حساب Google الشخصي.',
       });
     } finally {
       setGoogleAuthBusy(false);
@@ -384,7 +426,12 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
     setGoogleUser(null);
     setGoogleToken(null);
     setPendingConfirm(null);
-    setFeedback({ type: 'info', message: 'تم تسجيل الخروج من حساب Google الشخصي ومسح الرمز المؤقت.' });
+    setFeedback({
+      type: 'info',
+      message: isEn
+        ? 'Signed out of personal Google account and cleared temporary token.'
+        : 'تم تسجيل الخروج من حساب Google الشخصي ومسح الرمز المؤقت.',
+    });
   };
 
   const ensureGoogleTokenOrPrompt = async (): Promise<string | null> => {
@@ -392,7 +439,9 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
     if (existing) return existing;
     setFeedback({
       type: 'info',
-      message: 'يرجى الضغط على زر تسجيل الدخول بحساب Google أولاً لمنح الإذن لحسابك الشخصي.',
+      message: isEn
+        ? 'Please click Sign in with Google first to authorize your personal account.'
+        : 'يرجى الضغط على زر تسجيل الدخول بحساب Google أولاً لمنح الإذن لحسابك الشخصي.',
     });
     return null;
   };
@@ -419,7 +468,12 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
     } catch (err) {
       setFeedback({
         type: 'error',
-        message: err instanceof Error ? err.message : 'تعذر إتمام العملية على حساب Google.',
+        message:
+          err instanceof Error
+            ? err.message
+            : isEn
+            ? 'Could not complete the operation on your Google account.'
+            : 'تعذر إتمام العملية على حساب Google.',
       });
     } finally {
       setWorkspaceActionBusy(false);
@@ -437,11 +491,16 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
         toolkitSlug: cleanSlug,
         userId: status?.userId || cloudUserId,
         authConfigId,
+        lang: language,
       });
       if (!res.ok || !res.redirectUrl) {
         setFeedback({
           type: 'error',
-          message: res.error || `تعذر إنشاء رابط الربط لتطبيق ${cleanSlug}.`,
+          message:
+            res.error ||
+            (isEn
+              ? `Could not generate authorization link for ${cleanSlug}.`
+              : `تعذر إنشاء رابط الربط لتطبيق ${cleanSlug}.`),
         });
         return;
       }
@@ -450,20 +509,29 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
       if (!popupRes.opened) {
         setFeedback({
           type: 'info',
-          message: 'حظر المتصفح النافذة المنبثقة — افتح رابط التفويض يدوياً ثم حدّث الحالة.',
+          message: isEn
+            ? 'Popup blocked by browser — open the authorization link manually and refresh status.'
+            : 'حظر المتصفح النافذة المنبثقة — افتح رابط التفويض يدوياً ثم حدّث الحالة.',
           fallbackUrl: res.redirectUrl,
         });
       } else {
         setFeedback({
           type: 'info',
-          message: `تم فتح نافذة التفويض لتطبيق (${cleanSlug}) بحساب المستخدم (${cloudUserId}). أكمل الربط ليتم التحديث تلقائياً.`,
+          message: isEn
+            ? `Authorization window opened for (${cleanSlug}) under user (${cloudUserId}). Status updates automatically once finished.`
+            : `تم فتح نافذة التفويض لتطبيق (${cleanSlug}) بحساب المستخدم (${cloudUserId}). أكمل الربط ليتم التحديث تلقائياً.`,
           fallbackUrl: res.redirectUrl,
         });
       }
     } catch (err) {
       setFeedback({
         type: 'error',
-        message: err instanceof Error ? err.message : 'فشل الاتصال بخادم Composio.',
+        message:
+          err instanceof Error
+            ? err.message
+            : isEn
+            ? 'Failed to connect to Composio server.'
+            : 'فشل الاتصال بخادم Composio.',
       });
     } finally {
       setBusyToolkit(null);
@@ -477,15 +545,23 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
     try {
       const res = await disconnectComposioAccount(toolkit.connectedAccountId);
       if (!res.ok) {
-        setFeedback({ type: 'error', message: res.error || 'تعذر فصل الحساب.' });
+        setFeedback({
+          type: 'error',
+          message: res.error || (isEn ? 'Could not disconnect account.' : 'تعذر فصل الحساب.'),
+        });
         return;
       }
-      const msg = `تم فصل حساب (${toolkit.name}) بنجاح.`;
+      const msg = isEn
+        ? `Disconnected (${toolkit.name}) account successfully.`
+        : `تم فصل حساب (${toolkit.name}) بنجاح.`;
       setFeedback({ type: 'success', message: msg });
       onNotify?.('info', msg);
       await loadStatus();
     } catch {
-      setFeedback({ type: 'error', message: 'حدث خطأ أثناء فصل الحساب.' });
+      setFeedback({
+        type: 'error',
+        message: isEn ? 'Error disconnecting account.' : 'حدث خطأ أثناء فصل الحساب.',
+      });
     } finally {
       setDisconnectingId(null);
     }
@@ -508,17 +584,28 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
       if (!res.ok) {
         setFeedback({
           type: 'error',
-          message: res.error || 'تعذر إرسال ملخص البلاغات عبر Composio.',
+          message:
+            res.error ||
+            (isEn
+              ? 'Could not send reports summary via Composio.'
+              : 'تعذر إرسال ملخص البلاغات عبر Composio.'),
         });
         return;
       }
-      const msg = `تم إرسال ملخص البلاغات عبر ${selectedItem?.name || syncToolkit} بنجاح.`;
+      const msg = isEn
+        ? `Reports summary sent via ${selectedItem?.name || syncToolkit} successfully.`
+        : `تم إرسال ملخص البلاغات عبر ${selectedItem?.name || syncToolkit} بنجاح.`;
       setFeedback({ type: 'success', message: msg });
       onNotify?.('success', msg);
     } catch (err) {
       setFeedback({
         type: 'error',
-        message: err instanceof Error ? err.message : 'تعذر تنفيذ المزامنة.',
+        message:
+          err instanceof Error
+            ? err.message
+            : isEn
+            ? 'Sync failed.'
+            : 'تعذر تنفيذ المزامنة.',
       });
     } finally {
       setSyncing(false);
@@ -528,7 +615,10 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
   const handleExecuteCustomTool = async () => {
     const slug = toolSlugInput.trim().toUpperCase();
     if (!slug) {
-      setFeedback({ type: 'error', message: 'يرجى إدخال اسم الأداة (Tool Slug).' });
+      setFeedback({
+        type: 'error',
+        message: isEn ? 'Please enter a Tool Slug.' : 'يرجى إدخال اسم الأداة (Tool Slug).',
+      });
       return;
     }
 
@@ -539,13 +629,20 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         setFeedback({
           type: 'error',
-          message: 'المعطيات (Arguments) يجب أن تكون بصيغة كائن JSON صالح.',
+          message: isEn
+            ? 'Arguments must be a valid JSON object.'
+            : 'المعطيات (Arguments) يجب أن تكون بصيغة كائن JSON صالح.',
         });
         return;
       }
       parsedArgs = parsed as Record<string, unknown>;
     } catch {
-      setFeedback({ type: 'error', message: 'صيغة JSON في حقل المعطيات غير صحيحة.' });
+      setFeedback({
+        type: 'error',
+        message: isEn
+          ? 'Invalid JSON syntax in arguments field.'
+          : 'صيغة JSON في حقل المعطيات غير صحيحة.',
+      });
       return;
     }
 
@@ -560,14 +657,25 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
       });
       setToolOutput(JSON.stringify(res, null, 2));
       if (res.ok) {
-        setFeedback({ type: 'success', message: `تم تنفيذ الأداة ${slug} بنجاح.` });
+        setFeedback({
+          type: 'success',
+          message: isEn ? `Executed tool ${slug} successfully.` : `تم تنفيذ الأداة ${slug} بنجاح.`,
+        });
       } else {
-        setFeedback({ type: 'error', message: res.error || `فشل تنفيذ الأداة ${slug}.` });
+        setFeedback({
+          type: 'error',
+          message: res.error || (isEn ? `Tool ${slug} execution failed.` : `فشل تنفيذ الأداة ${slug}.`),
+        });
       }
     } catch (err) {
       setFeedback({
         type: 'error',
-        message: err instanceof Error ? err.message : 'تعذر الاتصال بخدمة تنفيذ الأدوات.',
+        message:
+          err instanceof Error
+            ? err.message
+            : isEn
+            ? 'Could not contact tool execution service.'
+            : 'تعذر الاتصال بخدمة تنفيذ الأدوات.',
       });
     } finally {
       setExecutingTool(false);
@@ -589,7 +697,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
     QUICK_SYNC_TOOLKITS.includes(t.slug as (typeof QUICK_SYNC_TOOLKITS)[number])
   );
   const selectedSyncItem = (status?.toolkits || []).find((t) => t.slug === syncToolkit);
-  const previewSummary = buildComposioReportsSummary(reports, thresholdMinutes);
+  const previewSummary = buildComposioReportsSummary(reports, thresholdMinutes, language);
 
   return (
     <div
@@ -597,6 +705,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="composio-modal-title"
+      dir={isRtl ? 'rtl' : 'ltr'}
       data-testid="composio-modal"
     >
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden">
@@ -611,10 +720,14 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 id="composio-modal-title"
                 className="text-base font-bold text-slate-900 dark:text-slate-100"
               >
-                مركز التكاملات السحابية والذكاء الاصطناعي (Composio &amp; Google)
+                {isEn
+                  ? 'Cloud Integrations & AI Hub (Composio & Google)'
+                  : 'مركز التكاملات السحابية والذكاء الاصطناعي (Composio & Google)'}
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                ربط حساباتك الشخصية (Drive, Sheets, Gmail, Calendar)، تفعيل أدوات الأتمتة، والاستعلام باللغة الطبيعية
+                {isEn
+                  ? 'Connect your personal Drive, Sheets, Gmail, and Calendar, enable automation tools, and run natural-language queries'
+                  : 'ربط حساباتك الشخصية (Drive, Sheets, Gmail, Calendar)، تفعيل أدوات الأتمتة، والاستعلام باللغة الطبيعية'}
               </p>
             </div>
           </div>
@@ -628,11 +741,11 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>تحديث</span>
+              <span>{isEn ? 'Refresh' : 'تحديث'}</span>
             </button>
             <button
               type="button"
-              aria-label="إغلاق نافذة Composio"
+              aria-label={isEn ? 'Close Composio dialog' : 'إغلاق نافذة Composio'}
               onClick={onClose}
               className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
             >
@@ -645,10 +758,30 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
         <div className="shrink-0 flex flex-wrap items-center gap-1.5 px-5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40">
           {(
             [
-              { id: 'nl_query', label: 'المساعد الذكي (لغة طبيعية)', icon: Sparkles },
-              { id: 'my_google', label: 'حسابي الشخصي في Google', icon: UserCheck },
-              { id: 'tools', label: `أدوات Composio (${enabledToolSlugs.length})`, icon: Wrench },
-              { id: 'apps', label: `ربط التطبيقات (${status?.connectedCount ?? 0})`, icon: Link2 },
+              {
+                id: 'nl_query',
+                label: isEn ? 'AI Assistant (Natural Language)' : 'المساعد الذكي (لغة طبيعية)',
+                icon: Sparkles,
+              },
+              {
+                id: 'my_google',
+                label: isEn ? 'My Google Account' : 'حسابي الشخصي في Google',
+                icon: UserCheck,
+              },
+              {
+                id: 'tools',
+                label: isEn
+                  ? `Composio Tools (${enabledToolSlugs.length})`
+                  : `أدوات Composio (${enabledToolSlugs.length})`,
+                icon: Wrench,
+              },
+              {
+                id: 'apps',
+                label: isEn
+                  ? `Connect Apps (${status?.connectedCount ?? 0})`
+                  : `ربط التطبيقات (${status?.connectedCount ?? 0})`,
+                icon: Link2,
+              },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -702,7 +835,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1 text-[11px] font-bold text-white hover:bg-emerald-800"
                   >
-                    <span>فتح الملف / الحدث</span>
+                    <span>{isEn ? 'Open File / Event' : 'فتح الملف / الحدث'}</span>
                     <ExternalLink className="w-3 h-3" />
                   </a>
                 )}
@@ -713,7 +846,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 rounded-lg bg-[#1E3A5F] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#162D4A]"
                   >
-                    <span>فتح رابط التفويض</span>
+                    <span>{isEn ? 'Open Auth Link' : 'فتح رابط التفويض'}</span>
                     <ExternalLink className="w-3 h-3" />
                   </a>
                 )}
@@ -724,7 +857,9 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
           {!googleUser && (
             <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2 text-amber-900 dark:text-amber-200">
               <span>
-                لتنفيذ المساعد الذكي أو ربط الأدوات السحابية عبر الخادم بشكل محمي، يرجى توثيق جلستك أولاً بتسجيل الدخول بحساب Google.
+                {isEn
+                  ? 'To run AI queries or link cloud tools securely via server, sign in with your Google account first.'
+                  : 'لتنفيذ المساعد الذكي أو ربط الأدوات السحابية عبر الخادم بشكل محمي، يرجى توثيق جلستك أولاً بتسجيل الدخول بحساب Google.'}
               </span>
               <button
                 type="button"
@@ -733,7 +868,15 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] hover:bg-[#162D4A] px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-50"
               >
                 <UserCheck className="w-3.5 h-3.5" />
-                <span>{googleAuthBusy ? 'جاري التوثيق...' : 'تسجيل الدخول بحساب Google'}</span>
+                <span>
+                  {googleAuthBusy
+                    ? isEn
+                      ? 'Authenticating...'
+                      : 'جاري التوثيق...'
+                    : isEn
+                    ? 'Sign in with Google'
+                    : 'تسجيل الدخول بحساب Google'}
+                </span>
               </button>
             </div>
           )}
@@ -745,10 +888,15 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
                     <Sparkles className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" />
-                    <span>واجهة الاستعلام والأتمتة باللغة الطبيعية</span>
+                    <span>
+                      {isEn
+                        ? 'Natural Language Query & Automation'
+                        : 'واجهة الاستعلام والأتمتة باللغة الطبيعية'}
+                    </span>
                   </div>
                   <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                    الأدوات المفعّلة حالياً: <strong className="font-mono-num">{enabledToolSlugs.length}</strong>
+                    {isEn ? 'Enabled tools:' : 'الأدوات المفعّلة حالياً:'}{' '}
+                    <strong className="font-mono-num">{enabledToolSlugs.length}</strong>
                   </span>
                 </div>
 
@@ -759,7 +907,11 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                       data-testid="composio-nl-input"
                       value={nlQuery}
                       onChange={(e) => setNlQuery(e.target.value)}
-                      placeholder="مثال: تلخيص بلاغات مقاول الخريف لهذا الشهر..."
+                      placeholder={
+                        isEn
+                          ? 'Example: Summarize contractor reports for this month...'
+                          : 'مثال: تلخيص بلاغات مقاول الخريف لهذا الشهر...'
+                      }
                       className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20"
                     />
                     <button
@@ -769,15 +921,23 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                       className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#1E3A5F] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#162D4A] disabled:opacity-50 shrink-0"
                     >
                       <Sparkles className={`w-4 h-4 ${nlBusy ? 'animate-pulse' : ''}`} />
-                      <span>{nlBusy ? 'جاري التحليل والتنفيذ...' : 'تنفيذ الطلب الذكي'}</span>
+                      <span>
+                        {nlBusy
+                          ? isEn
+                            ? 'Analyzing & Running...'
+                            : 'جاري التحليل والتنفيذ...'
+                          : isEn
+                          ? 'Run AI Request'
+                          : 'تنفيذ الطلب الذكي'}
+                      </span>
                     </button>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400 ml-1">
-                      أمثلة سريعة:
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 me-1">
+                      {isEn ? 'Quick prompts:' : 'أمثلة سريعة:'}
                     </span>
-                    {NL_PROMPT_PRESETS.map((preset) => (
+                    {(isEn ? NL_PROMPT_PRESETS.en : NL_PROMPT_PRESETS.ar).map((preset) => (
                       <button
                         key={preset}
                         type="button"
@@ -799,14 +959,18 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                   {nlResult.stats && (
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                       <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-3">
-                        <span className="text-[10px] text-slate-500 block">إجمالي البلاغات المطابقة</span>
+                        <span className="text-[10px] text-slate-500 block">
+                          {isEn ? 'Matching Reports' : 'إجمالي البلاغات المطابقة'}
+                        </span>
                         <strong className="font-mono-num text-base text-slate-900 dark:text-white">
                           {nlResult.stats.total}
                         </strong>
                       </div>
                       <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/30 p-3">
                         <span className="text-[10px] text-emerald-700 dark:text-emerald-300 block">
-                          ضمن الحد (&le; {thresholdMinutes} د)
+                          {isEn
+                            ? `Within Limit (<= ${thresholdMinutes}m)`
+                            : `ضمن الحد (≤ ${thresholdMinutes} د)`}
                         </span>
                         <strong className="font-mono-num text-base text-emerald-800 dark:text-emerald-200">
                           {nlResult.stats.onTime}
@@ -814,16 +978,20 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                       </div>
                       <div className="rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50/70 dark:bg-red-950/30 p-3">
                         <span className="text-[10px] text-red-700 dark:text-red-300 block">
-                          متجاوزة (&gt; {thresholdMinutes} د)
+                          {isEn
+                            ? `Exceeded (> ${thresholdMinutes}m)`
+                            : `متجاوزة (> ${thresholdMinutes} د)`}
                         </span>
                         <strong className="font-mono-num text-base text-red-800 dark:text-red-200">
                           {nlResult.stats.delayed}
                         </strong>
                       </div>
                       <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-3">
-                        <span className="text-[10px] text-slate-500 block">متوسط تأخير الإسناد</span>
+                        <span className="text-[10px] text-slate-500 block">
+                          {isEn ? 'Avg Assignment Delay' : 'متوسط تأخير الإسناد'}
+                        </span>
                         <strong className="font-mono-num text-base text-[#1E3A5F] dark:text-sky-300">
-                          {nlResult.stats.avgDelayMinutes} د
+                          {nlResult.stats.avgDelayMinutes} {isEn ? 'm' : 'د'}
                         </strong>
                       </div>
                     </div>
@@ -838,7 +1006,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                   {nlResult.executedTools && nlResult.executedTools.length > 0 && (
                     <div className="space-y-1.5">
                       <div className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
-                        الأدوات المنفذة:
+                        {isEn ? 'Executed Tools:' : 'الأدوات المنفذة:'}
                       </div>
                       <div className="flex flex-wrap gap-2">
                         {nlResult.executedTools.map((trace, i) => (
@@ -864,25 +1032,43 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
             </div>
           )}
 
-          {/* TAB 2: Personal 1P Google Workspace OAuth (Each user connects THEIR OWN Google account) */}
+          {/* TAB 2: Personal 1P Google Workspace OAuth */}
           {activeTab === 'my_google' && (
             <div className="space-y-4" data-testid="composio-my-google-panel">
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 flex flex-wrap items-center justify-between gap-4">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
                     <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    <span>ربط حساب Google الشخصي الخاص بالمستخدم</span>
+                    <span>
+                      {isEn
+                        ? 'Link Your Personal Google Account'
+                        : 'ربط حساب Google الشخصي الخاص بالمستخدم'}
+                    </span>
                   </div>
                   <p className="text-xs text-slate-600 dark:text-slate-300">
-                    سجّل بحسابك الشخصي في Google لحفظ التقارير على <strong>Google Drive</strong> وتصديرها إلى <strong>Google Sheets</strong> وإرسالها عبر <strong>Gmail</strong> وجدولة مواعيد في <strong>Google Calendar</strong> باستخدام حسابك أنت فقط.
+                    {isEn ? (
+                      <>
+                        Sign in with your own Google account to save summaries to{' '}
+                        <strong>Google Drive</strong>, export to <strong>Google Sheets</strong>,
+                        send emails via <strong>Gmail</strong>, and schedule{' '}
+                        <strong>Google Calendar</strong> events directly under your account.
+                      </>
+                    ) : (
+                      <>
+                        سجّل بحسابك الشخصي في Google لحفظ التقارير على{' '}
+                        <strong>Google Drive</strong> وتصديرها إلى <strong>Google Sheets</strong>{' '}
+                        وإرسالها عبر <strong>Gmail</strong> وجدولة مواعيد في{' '}
+                        <strong>Google Calendar</strong> باستخدام حسابك أنت فقط.
+                      </>
+                    )}
                   </p>
                 </div>
 
                 {googleUser && googleToken ? (
                   <div className="flex items-center gap-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 px-3.5 py-2">
-                    <div className="text-right">
+                    <div className="text-start">
                       <div className="text-xs font-bold text-slate-900 dark:text-white">
-                        {googleUser.displayName || 'حساب Google متصل'}
+                        {googleUser.displayName || (isEn ? 'Google Account Connected' : 'حساب Google متصل')}
                       </div>
                       <div dir="ltr" className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                         {googleUser.email}
@@ -895,7 +1081,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                       className="inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-800 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40"
                     >
                       <LogOut className="w-3.5 h-3.5" />
-                      <span>خروج</span>
+                      <span>{isEn ? 'Sign Out' : 'خروج'}</span>
                     </button>
                   </div>
                 ) : (
@@ -924,7 +1110,15 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                         d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
                       />
                     </svg>
-                    <span>{googleAuthBusy ? 'جاري الربط...' : 'Sign in with Google — ربط حسابي'}</span>
+                    <span>
+                      {googleAuthBusy
+                        ? isEn
+                          ? 'Connecting...'
+                          : 'جاري الربط...'
+                        : isEn
+                        ? 'Sign in with Google'
+                        : 'Sign in with Google — ربط حسابي'}
+                    </span>
                   </button>
                 )}
               </div>
@@ -938,7 +1132,9 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                   <div className="flex items-start justify-between gap-3">
                     <div className="space-y-1">
                       <div className="text-sm font-bold text-[#1E3A5F] dark:text-sky-200">
-                        تأكيد الإجراء على حسابك: {pendingConfirm.title}
+                        {isEn
+                          ? `Confirm Action on Your Account: ${pendingConfirm.title}`
+                          : `تأكيد الإجراء على حسابك: ${pendingConfirm.title}`}
                       </div>
                       <p className="text-xs text-slate-700 dark:text-slate-300">
                         {pendingConfirm.description}
@@ -955,7 +1151,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                       onClick={() => setPendingConfirm(null)}
                       className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100"
                     >
-                      إلغاء
+                      {isEn ? 'Cancel' : 'إلغاء'}
                     </button>
                     <button
                       type="button"
@@ -964,7 +1160,13 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                       onClick={() => void handleConfirmWorkspaceAction()}
                       className="rounded-lg bg-emerald-700 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
                     >
-                      {workspaceActionBusy ? 'جاري التنفيذ...' : 'تأكيد وتنفيذ الآن'}
+                      {workspaceActionBusy
+                        ? isEn
+                          ? 'Executing...'
+                          : 'جاري التنفيذ...'
+                        : isEn
+                        ? 'Confirm & Execute'
+                        : 'تأكيد وتنفيذ الآن'}
                     </button>
                   </div>
                 </div>
@@ -975,10 +1177,16 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
                   <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
                     <HardDrive className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" />
-                    <span>حفظ نسخة البلاغات على Google Drive الشخصي</span>
+                    <span>
+                      {isEn
+                        ? 'Save Summary Copy to Personal Google Drive'
+                        : 'حفظ نسخة البلاغات على Google Drive الشخصي'}
+                    </span>
                   </div>
                   <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                    يرفع ملف ملخص البلاغات ({reports.length} بلاغ) مباشرة إلى حساب Drive الخاص بك.
+                    {isEn
+                      ? `Uploads a report summary file (${reports.length} reports) directly to your Google Drive.`
+                      : `يرفع ملف ملخص البلاغات (${reports.length} بلاغ) مباشرة إلى حساب Drive الخاص بك.`}
                   </p>
                   <button
                     type="button"
@@ -987,15 +1195,21 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                       const filename = `Balaghat_Summary_${new Date().toISOString().slice(0, 10)}.txt`;
                       void requestWorkspaceConfirm({
                         actionType: 'drive_upload',
-                        title: 'رفع ملف إلى Google Drive',
-                        description: `سيتم إنشاء ملف جديد في حسابك (${googleUser?.email || 'Google Drive'}).`,
-                        payloadPreview: `اسم الملف: ${filename} · عدد البلاغات: ${reports.length}`,
+                        title: isEn ? 'Upload file to Google Drive' : 'رفع ملف إلى Google Drive',
+                        description: isEn
+                          ? `A new file will be created in your account (${googleUser?.email || 'Google Drive'}).`
+                          : `سيتم إنشاء ملف جديد في حسابك (${googleUser?.email || 'Google Drive'}).`,
+                        payloadPreview: isEn
+                          ? `File: ${filename} · Reports: ${reports.length}`
+                          : `اسم الملف: ${filename} · عدد البلاغات: ${reports.length}`,
                         execute: async (token) => {
                           const uploaded = await uploadReportSummaryToUserDrive(token, {
                             filename,
                             content: `${previewSummary.subject}\n\n${previewSummary.summaryText}`,
                           });
-                          const msg = `تم حفظ الملف (${uploaded.name}) على Google Drive الخاص بك بنجاح.`;
+                          const msg = isEn
+                            ? `File (${uploaded.name}) saved to your Google Drive successfully.`
+                            : `تم حفظ الملف (${uploaded.name}) على Google Drive الخاص بك بنجاح.`;
                           setFeedback({
                             type: 'success',
                             message: msg,
@@ -1007,7 +1221,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                     }}
                     className="w-full rounded-lg bg-[#1E3A5F] px-3 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] disabled:opacity-50"
                   >
-                    حفظ الملخص في حسابي على Drive
+                    {isEn ? 'Save Summary to My Drive' : 'حفظ الملخص في حسابي على Drive'}
                   </button>
                 </div>
 
@@ -1015,28 +1229,42 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
                   <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
                     <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    <span>إنشاء جدول بيانات في Google Sheets الشخصي</span>
+                    <span>
+                      {isEn
+                        ? 'Create Spreadsheet in Personal Google Sheets'
+                        : 'إنشاء جدول بيانات في Google Sheets الشخصي'}
+                    </span>
                   </div>
                   <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                    ينشئ جدول Google Sheets جديد في حسابك يحتوي على جميع البلاغات وحالة التأخير.
+                    {isEn
+                      ? 'Creates a new Google Sheet in your account containing all field reports and delay statuses.'
+                      : 'ينشئ جدول Google Sheets جديد في حسابك يحتوي على جميع البلاغات وحالة التأخير.'}
                   </p>
                   <button
                     type="button"
                     disabled={!googleToken || workspaceActionBusy}
                     onClick={() => {
-                      const title = `سجل البلاغات الميدانية — ${new Date().toISOString().slice(0, 10)}`;
+                      const title = isEn
+                        ? `Field Reports Log — ${new Date().toISOString().slice(0, 10)}`
+                        : `سجل البلاغات الميدانية — ${new Date().toISOString().slice(0, 10)}`;
                       void requestWorkspaceConfirm({
                         actionType: 'sheets_export',
-                        title: 'تصدير إلى Google Sheets',
-                        description: `سيتم إنشاء جدول جديد في حسابك (${googleUser?.email || 'Google Sheets'}).`,
-                        payloadPreview: `عنوان الجدول: ${title} · عدد الصفوف: ${reports.length}`,
+                        title: isEn ? 'Export to Google Sheets' : 'تصدير إلى Google Sheets',
+                        description: isEn
+                          ? `A new spreadsheet will be created in your account (${googleUser?.email || 'Google Sheets'}).`
+                          : `سيتم إنشاء جدول جديد في حسابك (${googleUser?.email || 'Google Sheets'}).`,
+                        payloadPreview: isEn
+                          ? `Sheet Title: ${title} · Rows: ${reports.length}`
+                          : `عنوان الجدول: ${title} · عدد الصفوف: ${reports.length}`,
                         execute: async (token) => {
                           const exported = await exportReportsToUserSheet(token, {
                             title,
                             reports,
                             thresholdMinutes,
                           });
-                          const msg = `تم تصدير ${exported.rowsWritten} بلاغ إلى Google Sheets الخاص بك بنجاح.`;
+                          const msg = isEn
+                            ? `Exported ${exported.rowsWritten} report(s) to your Google Sheets.`
+                            : `تم تصدير ${exported.rowsWritten} بلاغ إلى Google Sheets الخاص بك بنجاح.`;
                           setFeedback({
                             type: 'success',
                             message: msg,
@@ -1048,7 +1276,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                     }}
                     className="w-full rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
                   >
-                    تصدير البلاغات إلى Google Sheets
+                    {isEn ? 'Export Reports to Google Sheets' : 'تصدير البلاغات إلى Google Sheets'}
                   </button>
                 </div>
 
@@ -1056,7 +1284,11 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5">
                   <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
                     <Mail className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-                    <span>إرسال ملخص عبر بريدك الشخصي (Gmail)</span>
+                    <span>
+                      {isEn
+                        ? 'Send Summary via Personal Gmail'
+                        : 'إرسال ملخص عبر بريدك الشخصي (Gmail)'}
+                    </span>
                   </div>
                   <input
                     type="email"
@@ -1072,16 +1304,22 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                     onClick={() => {
                       void requestWorkspaceConfirm({
                         actionType: 'gmail_send',
-                        title: 'إرسال بريد عبر Gmail',
-                        description: `سيتم إرسال رسالة من حسابك (${googleUser?.email || 'Gmail'}) إلى المستلم المحدد.`,
-                        payloadPreview: `إلى: ${wsEmailTo.trim()} · الموضوع: ${previewSummary.subject}`,
+                        title: isEn ? 'Send Email via Gmail' : 'إرسال بريد عبر Gmail',
+                        description: isEn
+                          ? `An email will be sent from your account (${googleUser?.email || 'Gmail'}) to the recipient.`
+                          : `سيتم إرسال رسالة من حسابك (${googleUser?.email || 'Gmail'}) إلى المستلم المحدد.`,
+                        payloadPreview: isEn
+                          ? `To: ${wsEmailTo.trim()} · Subject: ${previewSummary.subject}`
+                          : `إلى: ${wsEmailTo.trim()} · الموضوع: ${previewSummary.subject}`,
                         execute: async (token) => {
                           await sendSummaryViaUserGmail(token, {
                             to: wsEmailTo.trim(),
                             subject: previewSummary.subject,
                             body: previewSummary.summaryText,
                           });
-                          const msg = `تم إرسال ملخص البلاغات عبر Gmail إلى (${wsEmailTo.trim()}) بنجاح.`;
+                          const msg = isEn
+                            ? `Summary sent via Gmail to (${wsEmailTo.trim()}) successfully.`
+                            : `تم إرسال ملخص البلاغات عبر Gmail إلى (${wsEmailTo.trim()}) بنجاح.`;
                           setFeedback({ type: 'success', message: msg });
                           onNotify?.('success', msg);
                         },
@@ -1089,7 +1327,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                     }}
                     className="w-full rounded-lg bg-[#1E3A5F] px-3 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] disabled:opacity-50"
                   >
-                    إرسال الملخص عبر Gmail
+                    {isEn ? 'Send Summary via Gmail' : 'إرسال الملخص عبر Gmail'}
                   </button>
                 </div>
 
@@ -1097,7 +1335,11 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5">
                   <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
                     <Calendar className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                    <span>جدولة متابعة في Google Calendar الشخصي</span>
+                    <span>
+                      {isEn
+                        ? 'Schedule Follow-up in Google Calendar'
+                        : 'جدولة متابعة في Google Calendar الشخصي'}
+                    </span>
                   </div>
                   <input
                     type="text"
@@ -1129,9 +1371,15 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                       const endDate = new Date(startDate.getTime() + 30 * 60 * 1000);
                       void requestWorkspaceConfirm({
                         actionType: 'calendar_event',
-                        title: 'إضافة موعد في Google Calendar',
-                        description: `سيتم إضافة حدث جديد في تقويم حسابك (${googleUser?.email || 'Google Calendar'}).`,
-                        payloadPreview: `العنوان: ${wsCalendarTitle.trim()} · التاريخ: ${wsCalendarDate} (${wsCalendarTime})`,
+                        title: isEn
+                          ? 'Add Event to Google Calendar'
+                          : 'إضافة موعد في Google Calendar',
+                        description: isEn
+                          ? `A new event will be added to your calendar (${googleUser?.email || 'Google Calendar'}).`
+                          : `سيتم إضافة حدث جديد في تقويم حسابك (${googleUser?.email || 'Google Calendar'}).`,
+                        payloadPreview: isEn
+                          ? `Title: ${wsCalendarTitle.trim()} · Date: ${wsCalendarDate} (${wsCalendarTime})`
+                          : `العنوان: ${wsCalendarTitle.trim()} · التاريخ: ${wsCalendarDate} (${wsCalendarTime})`,
                         execute: async (token) => {
                           const ev = await createFollowupCalendarEvent(token, {
                             summary: wsCalendarTitle.trim(),
@@ -1139,7 +1387,9 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                             startIso: startDate.toISOString(),
                             endIso: endDate.toISOString(),
                           });
-                          const msg = 'تمت جدولة موعد المتابعة في تقويم Google الخاص بك بنجاح.';
+                          const msg = isEn
+                            ? 'Follow-up event scheduled on your Google Calendar successfully.'
+                            : 'تمت جدولة موعد المتابعة في تقويم Google الخاص بك بنجاح.';
                           setFeedback({
                             type: 'success',
                             message: msg,
@@ -1151,7 +1401,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                     }}
                     className="w-full rounded-lg bg-[#1E3A5F] px-3 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] disabled:opacity-50"
                   >
-                    إضافة موعد متابعة في التقويم
+                    {isEn ? 'Add Follow-up Event to Calendar' : 'إضافة موعد متابعة في التقويم'}
                   </button>
                 </div>
               </div>
@@ -1163,14 +1413,24 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
             <div className="space-y-4" data-testid="composio-tools-browser-panel">
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3.5">
                 <div className="relative flex-1 min-w-[220px]">
-                  <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                  <Search
+                    className={`w-4 h-4 text-slate-400 absolute ${
+                      isRtl ? 'right-3' : 'left-3'
+                    } top-1/2 -translate-y-1/2`}
+                  />
                   <input
                     type="text"
                     data-testid="composio-tools-search-input"
                     value={toolSearch}
                     onChange={(e) => setToolSearch(e.target.value)}
-                    placeholder="ابحث عن أداة (بريد، تقويم، Gmail، Calendar، Drive...)"
-                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pr-9 pl-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                    placeholder={
+                      isEn
+                        ? 'Search tools (email, calendar, Gmail, Drive...)'
+                        : 'ابحث عن أداة (بريد، تقويم، Gmail، Calendar، Drive...)'
+                    }
+                    className={`w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 ${
+                      isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3'
+                    } py-2 text-xs text-slate-900 dark:text-slate-100`}
                   />
                 </div>
 
@@ -1186,7 +1446,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                           : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                       }`}
                     >
-                      {cat.label}
+                      {isEn ? cat.en : cat.ar}
                     </button>
                   ))}
                 </div>
@@ -1194,7 +1454,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
 
               {toolsLoading ? (
                 <div className="text-center py-8 text-xs text-slate-500">
-                  جاري تحميل أدوات Composio المتاحة...
+                  {isEn ? 'Loading available Composio tools...' : 'جاري تحميل أدوات Composio المتاحة...'}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -1218,7 +1478,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                           <div className="flex items-start justify-between gap-2">
                             <div>
                               <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                                {tool.nameAr}
+                                {isEn ? tool.name : tool.nameAr}
                               </div>
                               <div
                                 dir="ltr"
@@ -1234,11 +1494,13 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                                   : 'bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200'
                               }`}
                             >
-                              {isConnected ? `${tool.toolkitSlug} متصل` : `${tool.toolkitSlug} غير مربوط`}
+                              {isConnected
+                                ? `${tool.toolkitSlug} ${isEn ? 'Connected' : 'متصل'}`
+                                : `${tool.toolkitSlug} ${isEn ? 'Not Linked' : 'غير مربوط'}`}
                             </span>
                           </div>
                           <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
-                            {tool.descriptionAr}
+                            {isEn ? tool.description : tool.descriptionAr}
                           </p>
                         </div>
 
@@ -1256,12 +1518,12 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                             {isEnabled ? (
                               <>
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>مفعّلة للأتمتة</span>
+                                <span>{isEn ? 'Enabled' : 'مفعّلة للأتمتة'}</span>
                               </>
                             ) : (
                               <>
                                 <Wrench className="w-3.5 h-3.5" />
-                                <span>تفعيل الأداة</span>
+                                <span>{isEn ? 'Enable Tool' : 'تفعيل الأداة'}</span>
                               </>
                             )}
                           </button>
@@ -1272,7 +1534,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                               onClick={() => void handleConnectToolkit(tool.toolkitSlug)}
                               className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100"
                             >
-                              ربط
+                              {isEn ? 'Connect' : 'ربط'}
                             </button>
                           )}
                         </div>
@@ -1291,7 +1553,11 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 >
                   <span className="inline-flex items-center gap-2">
                     <Terminal className="w-4 h-4 text-slate-600 dark:text-slate-400" />
-                    <span>تنفيذ أداة Composio مباشرة (للمطورين)</span>
+                    <span>
+                      {isEn
+                        ? 'Direct Composio Tool Execution (Developers)'
+                        : 'تنفيذ أداة Composio مباشرة (للمطورين)'}
+                    </span>
                   </span>
                   {showAdvanced ? (
                     <ChevronUp className="w-4 h-4" />
@@ -1305,7 +1571,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          معرّف الأداة (Tool Slug):
+                          {isEn ? 'Tool Slug:' : 'معرّف الأداة (Tool Slug):'}
                         </label>
                         <input
                           type="text"
@@ -1324,14 +1590,22 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                           className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] disabled:opacity-50"
                         >
                           <Terminal className="w-3.5 h-3.5" />
-                          <span>{executingTool ? 'جاري التنفيذ...' : 'تنفيذ الأداة'}</span>
+                          <span>
+                            {executingTool
+                              ? isEn
+                                ? 'Executing...'
+                                : 'جاري التنفيذ...'
+                              : isEn
+                              ? 'Execute Tool'
+                              : 'تنفيذ الأداة'}
+                          </span>
                         </button>
                       </div>
                     </div>
 
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        معاملات التنفيذ (JSON Arguments):
+                        {isEn ? 'JSON Arguments:' : 'معاملات التنفيذ (JSON Arguments):'}
                       </label>
                       <textarea
                         rows={3}
@@ -1356,7 +1630,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
             </div>
           )}
 
-          {/* TAB 4: Connected Apps via Composio OAuth (Per-User Isolated) */}
+          {/* TAB 4: Connected Apps via Composio OAuth */}
           {activeTab === 'apps' && (
             <div className="space-y-4" data-testid="composio-apps-panel">
               {/* Per-user Cloud ID Switcher */}
@@ -1369,10 +1643,16 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                         : 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-200'
                     }`}
                   >
-                    {status?.configured ? 'خدمة Composio مفعّلة' : 'بانتظار ضبط COMPOSIO_API_KEY'}
+                    {status?.configured
+                      ? isEn
+                        ? 'Composio Enabled'
+                        : 'خدمة Composio مفعّلة'
+                      : isEn
+                      ? 'Awaiting COMPOSIO_API_KEY'
+                      : 'بانتظار ضبط COMPOSIO_API_KEY'}
                   </span>
                   <span className="text-slate-600 dark:text-slate-300">
-                    معرّف حسابك الخاص:
+                    {isEn ? 'Your Cloud ID:' : 'معرّف حسابك الخاص:'}
                   </span>
                   <input
                     type="text"
@@ -1386,14 +1666,14 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                     onClick={handleApplyCloudUserId}
                     className="rounded-lg bg-[#1E3A5F] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#162D4A]"
                   >
-                    حفظ المعرّف
+                    {isEn ? 'Save ID' : 'حفظ المعرّف'}
                   </button>
                 </div>
 
                 {status?.callbackUrl && (
                   <div className="flex items-center gap-1.5 max-w-full">
                     <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
-                      رابط العودة:
+                      {isEn ? 'Callback URL:' : 'رابط العودة:'}
                     </span>
                     <code
                       dir="ltr"
@@ -1404,7 +1684,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleCopyCallbackUrl()}
-                      title="نسخ رابط العودة"
+                      title={isEn ? 'Copy Callback URL' : 'نسخ رابط العودة'}
                       className="p-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
                     >
                       {copiedCallback ? (
@@ -1424,17 +1704,35 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 >
                   <div className="flex items-center gap-2 font-bold">
                     <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                    <span>لتفعيل ربط التطبيقات عبر Composio أضف COMPOSIO_API_KEY في Secrets</span>
+                    <span>
+                      {isEn
+                        ? 'To enable Composio app linking, configure COMPOSIO_API_KEY in server environment secrets.'
+                        : 'لتفعيل ربط التطبيقات عبر Composio أضف COMPOSIO_API_KEY في Secrets'}
+                    </span>
                   </div>
                   <p className="leading-relaxed opacity-90">
-                    ويمكنك الآن استخدام تبويب <strong>«حسابي الشخصي في Google»</strong> لربط Google Drive وSheets وGmail وCalendar مباشرة بحسابك الشخصي دون الحاجة لمفتاح خارجي.
+                    {isEn ? (
+                      <>
+                        Meanwhile, you can use the <strong>My Google Account</strong> tab to
+                        connect Google Drive, Sheets, Gmail, and Calendar directly without an
+                        external API key.
+                      </>
+                    ) : (
+                      <>
+                        ويمكنك الآن استخدام تبويب <strong>«حسابي الشخصي في Google»</strong> لربط
+                        Google Drive وSheets وGmail وCalendar مباشرة بحسابك الشخصي دون الحاجة
+                        لمفتاح خارجي.
+                      </>
+                    )}
                   </p>
                 </div>
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  التطبيقات المتاحة للربط لحسابك ({cloudUserId})
+                  {isEn
+                    ? `Available Apps for (${cloudUserId})`
+                    : `التطبيقات المتاحة للربط لحسابك (${cloudUserId})`}
                 </h3>
                 <div className="flex items-center gap-2">
                   <input
@@ -1442,7 +1740,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                     dir="ltr"
                     value={customSlug}
                     onChange={(e) => setCustomSlug(e.target.value)}
-                    placeholder="تطبيق مخصص: trello, linear..."
+                    placeholder={isEn ? 'Custom slug: trello, linear...' : 'تطبيق مخصص: trello, linear...'}
                     className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-mono text-slate-900 dark:text-slate-100 w-52"
                   />
                   <button
@@ -1452,7 +1750,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                     className="inline-flex items-center gap-1 rounded-lg bg-slate-800 dark:bg-slate-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-900 disabled:opacity-50"
                   >
                     <Link2 className="w-3.5 h-3.5" />
-                    <span>ربط تطبيق</span>
+                    <span>{isEn ? 'Connect App' : 'ربط تطبيق'}</span>
                   </button>
                 </div>
               </div>
@@ -1475,7 +1773,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                         <div className="flex items-start justify-between gap-2">
                           <div>
                             <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                              {toolkit.nameAr}
+                              {isEn ? toolkit.name : toolkit.nameAr}
                             </div>
                             <div
                               dir="ltr"
@@ -1491,11 +1789,17 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                                 : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                             }`}
                           >
-                            {toolkit.connected ? 'متصل' : 'غير مربوط'}
+                            {toolkit.connected
+                              ? isEn
+                                ? 'Connected'
+                                : 'متصل'
+                              : isEn
+                              ? 'Not Linked'
+                              : 'غير مربوط'}
                           </span>
                         </div>
                         <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
-                          {toolkit.descriptionAr}
+                          {isEn ? toolkit.name : toolkit.descriptionAr}
                         </p>
                         {toolkit.connectedAccountId && (
                           <div
@@ -1521,9 +1825,15 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                           <Link2 className="w-3.5 h-3.5" />
                           <span>
                             {isBusy
-                              ? 'جاري الفتح...'
+                              ? isEn
+                                ? 'Opening...'
+                                : 'جاري الفتح...'
                               : toolkit.connected
-                              ? 'إعادة الربط'
+                              ? isEn
+                                ? 'Reconnect'
+                                : 'إعادة الربط'
+                              : isEn
+                              ? 'Connect Now'
                               : 'ربط الآن'}
                           </span>
                         </button>
@@ -1537,7 +1847,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                             className="inline-flex items-center justify-center gap-1 rounded-lg border border-red-300 dark:border-red-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50"
                           >
                             <Unlink className="w-3.5 h-3.5" />
-                            <span>{isDisconnecting ? '...' : 'فصل'}</span>
+                            <span>{isDisconnecting ? '...' : isEn ? 'Unlink' : 'فصل'}</span>
                           </button>
                         )}
                       </div>
@@ -1555,10 +1865,14 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
                     <Send className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" />
-                    <span>إرسال ملخص البلاغات عبر تطبيق Composio مربوط</span>
+                    <span>
+                      {isEn
+                        ? 'Send Reports Summary via Linked Composio App'
+                        : 'إرسال ملخص البلاغات عبر تطبيق Composio مربوط'}
+                    </span>
                   </div>
                   <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    عدد البلاغات المشمولة:{' '}
+                    {isEn ? 'Included reports:' : 'عدد البلاغات المشمولة:'}{' '}
                     <strong className="font-mono-num text-slate-800 dark:text-slate-200">
                       {reports.length}
                     </strong>
@@ -1568,7 +1882,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      التطبيق المستهدف:
+                      {isEn ? 'Target App:' : 'التطبيق المستهدف:'}
                     </label>
                     <select
                       value={syncToolkit}
@@ -1584,7 +1898,14 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                           }))
                       ).map((item) => (
                         <option key={item.slug} value={item.slug}>
-                          {item.name} {item.connected ? '(متصل)' : '(غير مربوط)'}
+                          {item.name}{' '}
+                          {item.connected
+                            ? isEn
+                              ? '(Connected)'
+                              : '(متصل)'
+                            : isEn
+                            ? '(Not Linked)'
+                            : '(غير مربوط)'}
                         </option>
                       ))}
                     </select>
@@ -1593,11 +1914,19 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       {syncToolkit === 'gmail'
-                        ? 'البريد المستلم:'
+                        ? isEn
+                          ? 'Recipient Email:'
+                          : 'البريد المستلم:'
                         : syncToolkit === 'slack'
-                        ? 'قناة Slack:'
+                        ? isEn
+                          ? 'Slack Channel:'
+                          : 'قناة Slack:'
                         : syncToolkit === 'googledrive'
-                        ? 'اسم الملف على Drive (اختياري):'
+                        ? isEn
+                          ? 'Drive File Name (Optional):'
+                          : 'اسم الملف على Drive (اختياري):'
+                        : isEn
+                        ? 'Target (Optional):'
                         : 'الهدف (اختياري):'}
                     </label>
                     <input
@@ -1621,7 +1950,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
 
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      عنوان التقرير:
+                      {isEn ? 'Report Subject:' : 'عنوان التقرير:'}
                     </label>
                     <input
                       type="text"
@@ -1634,7 +1963,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
 
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    معاينة نص الملخص:
+                    {isEn ? 'Summary Preview:' : 'معاينة نص الملخص:'}
                   </label>
                   <textarea
                     rows={3}
@@ -1647,7 +1976,11 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] text-slate-500 dark:text-slate-400">
                     {selectedSyncItem?.connected
-                      ? `الحساب مربوط وجاهز (${selectedSyncItem.name}).`
+                      ? isEn
+                        ? `Account linked and ready (${selectedSyncItem.name}).`
+                        : `الحساب مربوط وجاهز (${selectedSyncItem.name}).`
+                      : isEn
+                      ? `Notice: Please connect (${syncToolkit}) first before sending.`
                       : `تنبيه: يرجى ربط (${syncToolkit}) أولاً قبل الإرسال الفعلي.`}
                   </span>
                   <button
@@ -1657,7 +1990,15 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    <span>{syncing ? 'جاري الإرسال...' : 'إرسال الملخص الآن'}</span>
+                    <span>
+                      {syncing
+                        ? isEn
+                          ? 'Sending...'
+                          : 'جاري الإرسال...'
+                        : isEn
+                        ? 'Send Summary Now'
+                        : 'إرسال الملخص الآن'}
+                    </span>
                   </button>
                 </div>
               </form>

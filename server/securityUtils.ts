@@ -142,7 +142,7 @@ interface StoredOwnerSessionHash {
   lastSeenAt?: string;
 }
 
-const DEFAULT_OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const NON_EXPIRING_SESSION_ISO = '2099-12-31T23:59:59.000Z';
 
 function hashSessionToken(token: string, signingSecret?: string): string {
   if (signingSecret && signingSecret.trim()) {
@@ -159,14 +159,13 @@ export function createOwnerSessionStore(options?: {
 }) {
   const persistFilePath = options?.persistFilePath;
   const maxSessions = options?.maxSessions ?? 50;
-  const ttlMs =
-    typeof options?.ttlMs === 'number' && options.ttlMs > 0
-      ? options.ttlMs
-      : DEFAULT_OWNER_SESSION_TTL_MS;
+  const hasExplicitTtl = typeof options?.ttlMs === 'number' && options.ttlMs > 0;
+  const ttlMs = hasExplicitTtl ? (options!.ttlMs as number) : 0;
   const signingSecret = options?.signingSecret?.trim() || '';
   let sessions: StoredOwnerSessionHash[] = [];
 
   const pruneExpired = (nowMs: number = Date.now()): boolean => {
+    if (!hasExplicitTtl) return false;
     const prevLen = sessions.length;
     sessions = sessions.filter((entry) => {
       const expMs = Date.parse(entry.expiresAt);
@@ -202,9 +201,11 @@ export function createOwnerSessionStore(options?: {
                 : new Date(nowMs).toISOString();
             const parsedExp =
               typeof item.expiresAt === 'string' ? Date.parse(item.expiresAt) : NaN;
-            const expiresIso = Number.isFinite(parsedExp)
-              ? new Date(parsedExp).toISOString()
-              : new Date(Date.parse(createdIso) + ttlMs).toISOString();
+            const expiresIso = hasExplicitTtl
+              ? Number.isFinite(parsedExp)
+                ? new Date(parsedExp).toISOString()
+                : new Date(Date.parse(createdIso) + ttlMs).toISOString()
+              : NON_EXPIRING_SESSION_ISO;
             const lastSeenIso =
               typeof item.lastSeenAt === 'string' && !Number.isNaN(Date.parse(item.lastSeenAt))
                 ? new Date(item.lastSeenAt).toISOString()
@@ -217,7 +218,7 @@ export function createOwnerSessionStore(options?: {
               lastSeenAt: lastSeenIso,
             };
           })
-          .filter((entry) => Date.parse(entry.expiresAt) > nowMs)
+          .filter((entry) => !hasExplicitTtl || Date.parse(entry.expiresAt) > nowMs)
           .slice(-maxSessions);
       }
     } catch {
@@ -247,7 +248,9 @@ export function createOwnerSessionStore(options?: {
     const token = `sess_${crypto.randomBytes(32).toString('hex')}`;
     const hash = hashSessionToken(token, signingSecret);
     const nowIso = new Date(nowMs).toISOString();
-    const expiresAt = new Date(nowMs + ttlMs).toISOString();
+    const expiresAt = hasExplicitTtl
+      ? new Date(nowMs + ttlMs).toISOString()
+      : NON_EXPIRING_SESSION_ISO;
     sessions.push({
       hash,
       email: email.trim().toLowerCase(),
@@ -286,17 +289,23 @@ export function createOwnerSessionStore(options?: {
         (cand) => storedBuf.length === cand.length && crypto.timingSafeEqual(storedBuf, cand)
       );
       if (matches) {
-        const expMs = Date.parse(entry.expiresAt);
-        if (!Number.isFinite(expMs) || expMs <= nowMs) {
-          pruneExpired(nowMs);
-          saveToDisk();
-          return null;
-        }
-        if (opts?.touch) {
-          entry.lastSeenAt = new Date(nowMs).toISOString();
-          if (expMs - nowMs < ttlMs / 2) {
-            entry.expiresAt = new Date(nowMs + ttlMs).toISOString();
+        if (hasExplicitTtl) {
+          const expMs = Date.parse(entry.expiresAt);
+          if (!Number.isFinite(expMs) || expMs <= nowMs) {
+            pruneExpired(nowMs);
+            saveToDisk();
+            return null;
           }
+          if (opts?.touch) {
+            entry.lastSeenAt = new Date(nowMs).toISOString();
+            if (expMs - nowMs < ttlMs / 2) {
+              entry.expiresAt = new Date(nowMs + ttlMs).toISOString();
+            }
+            saveToDisk();
+          }
+        } else if (opts?.touch) {
+          entry.lastSeenAt = new Date(nowMs).toISOString();
+          entry.expiresAt = NON_EXPIRING_SESSION_ISO;
           saveToDisk();
         }
         return { email: entry.email, createdAt: entry.createdAt, expiresAt: entry.expiresAt };

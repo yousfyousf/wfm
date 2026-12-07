@@ -52,6 +52,7 @@ import {
   type ChartImageFormat,
 } from '../utils/chartExport';
 import type { PendingSaveFileRequest } from './SaveFileAsModal';
+import { useLanguage } from '../utils/i18n';
 
 interface ReportsAnalyticsSectionProps {
   reports: ReportRecord[];
@@ -72,14 +73,18 @@ type MonthlyChartShape =
 type BreakdownViewMode = 'bars' | 'donut';
 type ContractorMetricMode = 'sla' | 'avg_delay' | 'rates';
 
-const CHART_SHAPE_OPTIONS: Array<{ id: MonthlyChartShape; label: string }> = [
-  { id: 'grouped_bar', label: 'أعمدة متجاورة' },
-  { id: 'stacked_bar', label: 'أعمدة مكدسة' },
-  { id: 'composed', label: 'مركب' },
-  { id: 'line', label: 'خطي' },
-  { id: 'area', label: 'مساحي' },
-  { id: 'pie', label: 'دائري' },
-  { id: 'radar', label: 'راداري' },
+const CHART_SHAPE_OPTIONS: Array<{
+  id: MonthlyChartShape;
+  label: string;
+  labelEn: string;
+}> = [
+  { id: 'grouped_bar', label: 'أعمدة متجاورة', labelEn: 'Grouped Bars' },
+  { id: 'stacked_bar', label: 'أعمدة مكدسة', labelEn: 'Stacked Bars' },
+  { id: 'composed', label: 'مركب', labelEn: 'Composed' },
+  { id: 'line', label: 'خطي', labelEn: 'Line' },
+  { id: 'area', label: 'مساحي', labelEn: 'Area' },
+  { id: 'pie', label: 'دائري', labelEn: 'Pie' },
+  { id: 'radar', label: 'راداري', labelEn: 'Radar' },
 ];
 
 const CHART_PALETTE_LIGHT = [
@@ -121,6 +126,9 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
   isDarkMode = false,
   onRequestSaveFile,
 }) => {
+  const { language, isRtl } = useLanguage();
+  const isEn = language === 'en';
+  const unitMin = isEn ? 'm' : 'د';
   const effectiveThreshold = maxDelayThreshold > 0 ? maxDelayThreshold : 15;
   const [groupBy, setGroupBy] = useState<'status' | 'contractor'>('status');
   const [scope, setScope] = useState<'all' | 'month'>('all');
@@ -305,8 +313,8 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
   const axisLineStroke = isDarkMode ? '#475569' : '#CBD5E1';
 
   const tooltipContentStyle: React.CSSProperties = {
-    direction: 'rtl',
-    textAlign: 'right',
+    direction: isRtl ? 'rtl' : 'ltr',
+    textAlign: isRtl ? 'right' : 'left',
     borderRadius: '8px',
     backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
     border: isDarkMode ? '1px solid #334155' : '1px solid #CBD5E1',
@@ -325,10 +333,12 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
             id="analytics-heading"
             className="text-base font-bold text-slate-900 dark:text-slate-100"
           >
-            التحليل الإحصائي للبلاغات شهرياً
+            {isEn ? 'Monthly Statistical Reports Analysis' : 'التحليل الإحصائي للبلاغات شهرياً'}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            توزيع أعداد البلاغات حسب النوع بأشكال متعددة · إجمالي البلاغات في النطاق:{' '}
+            {isEn
+              ? 'Distribution of reports by type across multiple chart views · Total in scope: '
+              : 'توزيع أعداد البلاغات حسب النوع بأشكال متعددة · إجمالي البلاغات في النطاق: '}
             <strong className="font-mono-num text-slate-800 dark:text-slate-200">
               {scopedReports.length}
             </strong>
@@ -338,7 +348,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
         <div className="flex flex-wrap items-center gap-2">
           <div
             role="group"
-            aria-label="نطاق الإحصاء"
+            aria-label={isEn ? 'Statistics scope' : 'نطاق الإحصاء'}
             className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-lg"
           >
             <button
@@ -350,7 +360,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              جميع الأشهر
+              {isEn ? 'All Months' : 'جميع الأشهر'}
             </button>
             <button
               type="button"
@@ -361,13 +371,13 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              شهر {selectedMonth}
+              {isEn ? `Month ${selectedMonth}` : `شهر ${selectedMonth}`}
             </button>
           </div>
 
           <div
             role="group"
-            aria-label="تجميع الإجمالي حسب"
+            aria-label={isEn ? 'Group totals by' : 'تجميع الإجمالي حسب'}
             className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-lg"
           >
             <button
@@ -379,7 +389,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              حسب حالة الإنجاز
+              {isEn ? 'By Completion Status' : 'حسب حالة الإنجاز'}
             </button>
             <button
               type="button"
@@ -390,7 +400,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              حسب المقاول
+              {isEn ? 'By Contractor' : 'حسب المقاول'}
             </button>
           </div>
         </div>
@@ -402,16 +412,22 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200">
               {chartShape === 'pie'
-                ? 'نسب توزيع أنواع البلاغات'
+                ? isEn
+                  ? 'Report Type Share Breakdown'
+                  : 'نسب توزيع أنواع البلاغات'
                 : chartShape === 'radar'
-                ? 'مخطط رادار لتوزيع أنواع البلاغات'
+                ? isEn
+                  ? 'Radar Distribution by Report Type'
+                  : 'مخطط رادار لتوزيع أنواع البلاغات'
+                : isEn
+                ? 'Monthly Reports per Report Type'
                 : 'عدد البلاغات لكل نوع بلاغ شهرياً'}
             </h3>
 
             <div className="flex flex-wrap items-center gap-2">
               <div
                 role="group"
-                aria-label="شكل الرسم البياني"
+                aria-label={isEn ? 'Chart shape' : 'شكل الرسم البياني'}
                 data-testid="chart-shape-selector"
                 className="inline-flex flex-wrap items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-lg gap-0.5"
               >
@@ -427,7 +443,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                     }`}
                   >
-                    {opt.label}
+                    {isEn ? opt.labelEn : opt.label}
                   </button>
                 ))}
               </div>
@@ -445,21 +461,31 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                   void handleExportChart(
                     'main',
                     mainChartRef,
-                    `توزيع_البلاغات_${scopedMonth || 'الكل'}`,
-                    'تصدير الرسم البياني لتوزيع البلاغات'
+                    isEn
+                      ? `reports_distribution_${scopedMonth || 'all'}`
+                      : `توزيع_البلاغات_${scopedMonth || 'الكل'}`,
+                    isEn ? 'Export Reports Distribution Chart' : 'تصدير الرسم البياني لتوزيع البلاغات'
                   )
                 }
                 className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-45 transition-colors"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                {exportingKey === 'main' ? 'جاري التصدير...' : 'تصدير الرسم البياني'}
+                {exportingKey === 'main'
+                  ? isEn
+                    ? 'Exporting...'
+                    : 'جاري التصدير...'
+                  : isEn
+                  ? 'Export Chart'
+                  : 'تصدير الرسم البياني'}
               </button>
             </div>
           </div>
 
           {monthlyData.length === 0 ? (
             <div className="flex-1 min-h-[280px] flex items-center justify-center rounded-lg border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/40 text-xs text-slate-500 dark:text-slate-400">
-              لا توجد بيانات كافية لعرض الرسم البياني في النطاق المختار.
+              {isEn
+                ? 'Not enough data to render the chart for the selected scope.'
+                : 'لا توجد بيانات كافية لعرض الرسم البياني في النطاق المختار.'}
             </div>
           ) : (
             <div
@@ -478,7 +504,9 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
                     <XAxis
                       dataKey="monthYear"
-                      tickFormatter={(v) => formatArabicMonthLabel(String(v))}
+                      tickFormatter={(v) =>
+                        isEn ? String(v) : formatArabicMonthLabel(String(v))
+                      }
                       tick={{ fill: tickColor, fontSize: 12 }}
                       axisLine={{ stroke: axisLineStroke }}
                       tickLine={false}
@@ -503,7 +531,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                         </span>
                       )}
                       wrapperStyle={{
-                        direction: 'rtl',
+                        direction: isRtl ? 'rtl' : 'ltr',
                         fontSize: '12px',
                         paddingTop: '8px',
                         color: tickColor,
@@ -532,7 +560,9 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
                     <XAxis
                       dataKey="monthYear"
-                      tickFormatter={(v) => formatArabicMonthLabel(String(v))}
+                      tickFormatter={(v) =>
+                        isEn ? String(v) : formatArabicMonthLabel(String(v))
+                      }
                       tick={{ fill: tickColor, fontSize: 12 }}
                       axisLine={{ stroke: axisLineStroke }}
                       tickLine={false}
@@ -557,7 +587,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                         </span>
                       )}
                       wrapperStyle={{
-                        direction: 'rtl',
+                        direction: isRtl ? 'rtl' : 'ltr',
                         fontSize: '12px',
                         paddingTop: '8px',
                         color: tickColor,
@@ -577,7 +607,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     <Line
                       type="monotone"
                       dataKey="total"
-                      name="إجمالي الشهر"
+                      name={isEn ? 'Monthly Total' : 'إجمالي الشهر'}
                       stroke="#DC2626"
                       strokeWidth={2.5}
                       dot={{ r: 4 }}
@@ -592,7 +622,9 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
                     <XAxis
                       dataKey="monthYear"
-                      tickFormatter={(v) => formatArabicMonthLabel(String(v))}
+                      tickFormatter={(v) =>
+                        isEn ? String(v) : formatArabicMonthLabel(String(v))
+                      }
                       tick={{ fill: tickColor, fontSize: 12 }}
                       axisLine={{ stroke: axisLineStroke }}
                       tickLine={false}
@@ -617,7 +649,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                         </span>
                       )}
                       wrapperStyle={{
-                        direction: 'rtl',
+                        direction: isRtl ? 'rtl' : 'ltr',
                         fontSize: '12px',
                         paddingTop: '8px',
                         color: tickColor,
@@ -645,7 +677,9 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
                     <XAxis
                       dataKey="monthYear"
-                      tickFormatter={(v) => formatArabicMonthLabel(String(v))}
+                      tickFormatter={(v) =>
+                        isEn ? String(v) : formatArabicMonthLabel(String(v))
+                      }
                       tick={{ fill: tickColor, fontSize: 12 }}
                       axisLine={{ stroke: axisLineStroke }}
                       tickLine={false}
@@ -670,7 +704,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                         </span>
                       )}
                       wrapperStyle={{
-                        direction: 'rtl',
+                        direction: isRtl ? 'rtl' : 'ltr',
                         fontSize: '12px',
                         paddingTop: '8px',
                         color: tickColor,
@@ -712,7 +746,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     />
                     <Tooltip contentStyle={tooltipContentStyle} />
                     <Radar
-                      name="عدد البلاغات"
+                      name={isEn ? 'Reports Count' : 'عدد البلاغات'}
                       dataKey="value"
                       stroke={palette[0]}
                       fill={palette[0]}
@@ -736,7 +770,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                         </span>
                       )}
                       wrapperStyle={{
-                        direction: 'rtl',
+                        direction: isRtl ? 'rtl' : 'ltr',
                         fontSize: '12px',
                         color: tickColor,
                       }}
@@ -768,22 +802,26 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
         </div>
 
         {/* Summary Breakdown by Status or Contractor */}
-        <div className="lg:col-span-4 flex flex-col border-t lg:border-t-0 lg:border-r border-slate-200 dark:border-slate-800 pt-4 lg:pt-0 lg:pr-6">
+        <div className="lg:col-span-4 flex flex-col border-t lg:border-t-0 lg:border-s border-slate-200 dark:border-slate-800 pt-4 lg:pt-0 lg:ps-6">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div>
               <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200">
                 {groupBy === 'status'
-                  ? 'إجمالي البلاغات حسب حالة الإنجاز'
+                  ? isEn
+                    ? 'Reports by Completion Status'
+                    : 'إجمالي البلاغات حسب حالة الإنجاز'
+                  : isEn
+                  ? 'Reports by Contractor'
                   : 'إجمالي البلاغات حسب المقاول'}
               </h3>
               <span className="font-mono-num text-xs font-bold text-[#1E3A5F] dark:text-sky-400">
-                {scopedReports.length} بلاغ
+                {scopedReports.length} {isEn ? 'reports' : 'بلاغ'}
               </span>
             </div>
 
             <div
               role="group"
-              aria-label="شكل توزيع الملخص"
+              aria-label={isEn ? 'Summary view shape' : 'شكل توزيع الملخص'}
               className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md"
             >
               <button
@@ -796,7 +834,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                أشرطة
+                {isEn ? 'Bars' : 'أشرطة'}
               </button>
               <button
                 type="button"
@@ -808,14 +846,14 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                دائري
+                {isEn ? 'Donut' : 'دائري'}
               </button>
             </div>
           </div>
 
           {breakdown.length === 0 ? (
             <div className="flex-1 flex items-center justify-center rounded-lg border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/40 p-6 text-xs text-slate-500 dark:text-slate-400">
-              لا توجد بلاغات في النطاق المختار.
+              {isEn ? 'No reports found in the selected scope.' : 'لا توجد بلاغات في النطاق المختار.'}
             </div>
           ) : breakdownView === 'donut' ? (
             <div
@@ -839,7 +877,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                       </span>
                     )}
                     wrapperStyle={{
-                      direction: 'rtl',
+                      direction: isRtl ? 'rtl' : 'ltr',
                       fontSize: '11px',
                       color: tickColor,
                     }}
@@ -914,19 +952,23 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              مقارنة البلاغات المنجزة والمتأخرة شهرياً (سنة{' '}
-              <span className="font-mono-num">{activeComparisonYear}</span>)
+              {isEn ? 'Monthly On-Time vs Delayed Reports (' : 'مقارنة البلاغات المنجزة والمتأخرة شهرياً (سنة '}
+              <span className="font-mono-num">{activeComparisonYear}</span>
+              {')'}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              إجمالي السنة: <strong className="font-mono-num text-slate-800 dark:text-slate-200">{yearlyTotals.total}</strong> بلاغ · ضمن الحد:{' '}
-              <strong className="font-mono-num text-emerald-700 dark:text-emerald-400">{yearlyTotals.onTime}</strong> · متأخرة:{' '}
+              {isEn ? 'Year Total: ' : 'إجمالي السنة: '}
+              <strong className="font-mono-num text-slate-800 dark:text-slate-200">{yearlyTotals.total}</strong>{' '}
+              {isEn ? 'reports · On Time: ' : 'بلاغ · ضمن الحد: '}
+              <strong className="font-mono-num text-emerald-700 dark:text-emerald-400">{yearlyTotals.onTime}</strong>{' '}
+              {isEn ? '· Delayed: ' : '· متأخرة: '}
               <strong className="font-mono-num text-red-700 dark:text-red-400">{yearlyTotals.delayed}</strong>
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <select
-              aria-label="اختيار سنة المقارنة"
+              aria-label={isEn ? 'Select comparison year' : 'اختيار سنة المقارنة'}
               data-testid="yearly-comparison-year-select"
               value={activeComparisonYear}
               onChange={(e) => setComparisonYear(e.target.value)}
@@ -934,7 +976,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
             >
               {availableYears.map((yr) => (
                 <option key={yr} value={yr}>
-                  سنة {yr}
+                  {isEn ? `Year ${yr}` : `سنة ${yr}`}
                 </option>
               ))}
             </select>
@@ -947,14 +989,22 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                 void handleExportChart(
                   'yearly',
                   yearlyComparisonChartRef,
-                  `مقارنة_المنجز_والمتأخر_${activeComparisonYear}`,
-                  'تصدير مخطط المنجزة والمتأخرة شهرياً'
+                  isEn
+                    ? `ontime_vs_delayed_${activeComparisonYear}`
+                    : `مقارنة_المنجز_والمتأخر_${activeComparisonYear}`,
+                  isEn ? 'Export Monthly SLA Comparison Chart' : 'تصدير مخطط المنجزة والمتأخرة شهرياً'
                 )
               }
               className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-[11px] font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-45 transition-colors"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              {exportingKey === 'yearly' ? 'جاري التصدير...' : 'تصدير الرسم البياني'}
+              {exportingKey === 'yearly'
+                ? isEn
+                  ? 'Exporting...'
+                  : 'جاري التصدير...'
+                : isEn
+                ? 'Export Chart'
+                : 'تصدير الرسم البياني'}
             </button>
           </div>
         </div>
@@ -997,7 +1047,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                   </span>
                 )}
                 wrapperStyle={{
-                  direction: 'rtl',
+                  direction: isRtl ? 'rtl' : 'ltr',
                   fontSize: '12px',
                   paddingTop: '8px',
                   color: tickColor,
@@ -1005,7 +1055,11 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
               />
               <Bar
                 dataKey="onTimeCount"
-                name={`المنجزة ضمن الحد (≤ ${effectiveThreshold} د)`}
+                name={
+                  isEn
+                    ? `On Time (≤ ${effectiveThreshold}m)`
+                    : `المنجزة ضمن الحد (≤ ${effectiveThreshold} د)`
+                }
                 fill="#10B981"
                 radius={[4, 4, 0, 0]}
                 maxBarSize={28}
@@ -1013,7 +1067,11 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
               />
               <Bar
                 dataKey="delayedCount"
-                name={`المتأخرة (> ${effectiveThreshold} د)`}
+                name={
+                  isEn
+                    ? `Delayed (> ${effectiveThreshold}m)`
+                    : `المتأخرة (> ${effectiveThreshold} د)`
+                }
                 fill="#EF4444"
                 radius={[4, 4, 0, 0]}
                 maxBarSize={28}
@@ -1032,17 +1090,19 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              مقارنة أداء المقاولين
+              {isEn ? 'Contractor Performance Comparison' : 'مقارنة أداء المقاولين'}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              مقارنة الالتزام بزمن الإسناد (الحد {effectiveThreshold} دقيقة)، متوسط زمن الإسناد، ونسبة التوثيق بالصور لكل مقاول
+              {isEn
+                ? `Compare SLA compliance (${effectiveThreshold} min limit), average assignment delay, and photo documentation rate per contractor`
+                : `مقارنة الالتزام بزمن الإسناد (الحد ${effectiveThreshold} دقيقة)، متوسط زمن الإسناد، ونسبة التوثيق بالصور لكل مقاول`}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <div
               role="group"
-              aria-label="مؤشر مقارنة المقاولين"
+              aria-label={isEn ? 'Contractor metric' : 'مؤشر مقارنة المقاولين'}
               data-testid="contractor-metric-selector"
               className="inline-flex flex-wrap items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-lg gap-0.5"
             >
@@ -1056,7 +1116,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                الالتزام والتأخير
+                {isEn ? 'SLA & Delays' : 'الالتزام والتأخير'}
               </button>
               <button
                 type="button"
@@ -1068,7 +1128,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                متوسط زمن الإسناد (د)
+                {isEn ? 'Avg Delay (m)' : 'متوسط زمن الإسناد (د)'}
               </button>
               <button
                 type="button"
@@ -1080,7 +1140,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                نسب الالتزام والتوثيق (%)
+                {isEn ? 'Compliance & Photos (%)' : 'نسب الالتزام والتوثيق (%)'}
               </button>
             </div>
 
@@ -1092,21 +1152,29 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                 void handleExportChart(
                   'contractor',
                   contractorChartRef,
-                  `مقارنة_أداء_المقاولين_${scopedMonth || 'الكل'}`,
-                  'تصدير الرسم البياني لأداء المقاولين'
+                  isEn
+                    ? `contractor_performance_${scopedMonth || 'all'}`
+                    : `مقارنة_أداء_المقاولين_${scopedMonth || 'الكل'}`,
+                  isEn ? 'Export Contractor Performance Chart' : 'تصدير الرسم البياني لأداء المقاولين'
                 )
               }
               className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-45 transition-colors"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
-              {exportingKey === 'contractor' ? 'جاري التصدير...' : 'تصدير الرسم البياني'}
+              {exportingKey === 'contractor'
+                ? isEn
+                  ? 'Exporting...'
+                  : 'جاري التصدير...'
+                : isEn
+                ? 'Export Chart'
+                : 'تصدير الرسم البياني'}
             </button>
           </div>
         </div>
 
         {contractorPerformance.length === 0 ? (
           <div className="min-h-[220px] flex items-center justify-center rounded-lg border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/40 text-xs text-slate-500 dark:text-slate-400">
-            لا توجد بيانات مقاولين في النطاق المختار.
+            {isEn ? 'No contractor data in the selected scope.' : 'لا توجد بيانات مقاولين في النطاق المختار.'}
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
@@ -1144,7 +1212,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                       tick={{ fill: tickColor, fontSize: 11 }}
                       axisLine={{ stroke: axisLineStroke }}
                       tickLine={false}
-                      unit=" د"
+                      unit={` ${unitMin}`}
                     />
                     <Tooltip contentStyle={tooltipContentStyle} />
                     <Legend
@@ -1160,7 +1228,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                         </span>
                       )}
                       wrapperStyle={{
-                        direction: 'rtl',
+                        direction: isRtl ? 'rtl' : 'ltr',
                         fontSize: '11px',
                         paddingTop: '6px',
                         color: tickColor,
@@ -1169,7 +1237,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     <Bar
                       yAxisId="count"
                       dataKey="onTimeCount"
-                      name={`ضمن الحد (≤ ${effectiveThreshold} د)`}
+                      name={isEn ? `On Time (≤ ${effectiveThreshold}m)` : `ضمن الحد (≤ ${effectiveThreshold} د)`}
                       fill="#10B981"
                       radius={[4, 4, 0, 0]}
                       maxBarSize={40}
@@ -1178,7 +1246,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     <Bar
                       yAxisId="count"
                       dataKey="delayedCount"
-                      name={`متأخرة (> ${effectiveThreshold} د)`}
+                      name={isEn ? `Delayed (> ${effectiveThreshold}m)` : `متأخرة (> ${effectiveThreshold} د)`}
                       fill="#EF4444"
                       radius={[4, 4, 0, 0]}
                       maxBarSize={40}
@@ -1188,7 +1256,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                       yAxisId="delay"
                       type="monotone"
                       dataKey="avgDelayMinutes"
-                      name="متوسط زمن الإسناد (د)"
+                      name={isEn ? 'Avg Assignment Time (m)' : 'متوسط زمن الإسناد (د)'}
                       stroke="#2563EB"
                       strokeWidth={2.5}
                       dot={{ r: 4 }}
@@ -1212,7 +1280,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                       tick={{ fill: tickColor, fontSize: 12 }}
                       axisLine={{ stroke: axisLineStroke }}
                       tickLine={false}
-                      unit=" د"
+                      unit={` ${unitMin}`}
                     />
                     <Tooltip contentStyle={tooltipContentStyle} />
                     <Legend
@@ -1228,7 +1296,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                         </span>
                       )}
                       wrapperStyle={{
-                        direction: 'rtl',
+                        direction: isRtl ? 'rtl' : 'ltr',
                         fontSize: '11px',
                         paddingTop: '6px',
                         color: tickColor,
@@ -1239,7 +1307,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                       stroke="#DC2626"
                       strokeDasharray="4 4"
                       label={{
-                        value: `الحد (${effectiveThreshold} د)`,
+                        value: `${isEn ? 'Limit' : 'الحد'} (${effectiveThreshold} ${unitMin})`,
                         position: 'insideTopRight',
                         fill: '#DC2626',
                         fontSize: 11,
@@ -1247,7 +1315,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     />
                     <Bar
                       dataKey="avgDelayMinutes"
-                      name="متوسط زمن الإسناد (دقيقة)"
+                      name={isEn ? 'Avg Assignment Delay (min)' : 'متوسط زمن الإسناد (دقيقة)'}
                       fill="#0F766E"
                       radius={[4, 4, 0, 0]}
                       maxBarSize={48}
@@ -1299,7 +1367,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                         </span>
                       )}
                       wrapperStyle={{
-                        direction: 'rtl',
+                        direction: isRtl ? 'rtl' : 'ltr',
                         fontSize: '11px',
                         paddingTop: '6px',
                         color: tickColor,
@@ -1307,7 +1375,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     />
                     <Bar
                       dataKey="onTimeRate"
-                      name="نسبة الالتزام بالوقت (%)"
+                      name={isEn ? 'On-Time Rate (%)' : 'نسبة الالتزام بالوقت (%)'}
                       fill="#1E3A5F"
                       radius={[4, 4, 0, 0]}
                       maxBarSize={40}
@@ -1315,7 +1383,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     />
                     <Bar
                       dataKey="documentationRate"
-                      name="نسبة التوثيق بالصور (%)"
+                      name={isEn ? 'Photo Docs Rate (%)' : 'نسبة التوثيق بالصور (%)'}
                       fill="#0F766E"
                       radius={[4, 4, 0, 0]}
                       maxBarSize={40}
@@ -1328,7 +1396,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
 
             <div
               data-testid="contractor-scorecard-list"
-              className="lg:col-span-5 space-y-2.5 overflow-y-auto max-h-[270px] pr-0.5"
+              className="lg:col-span-5 space-y-2.5 overflow-y-auto max-h-[270px] pe-0.5"
             >
               {contractorPerformance.map((item) => (
                 <div
@@ -1340,13 +1408,13 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                       {item.contractor}
                     </span>
                     <span className="font-mono-num text-[11px] font-bold text-[#1E3A5F] dark:text-sky-300">
-                      {item.totalReports} بلاغ
+                      {item.totalReports} {isEn ? 'reports' : 'بلاغ'}
                     </span>
                   </div>
                   <div className="grid grid-cols-4 gap-2 text-[11px]">
                     <div className="rounded bg-white dark:bg-slate-900 px-2 py-1 border border-slate-100 dark:border-slate-700">
                       <span className="block text-[10px] text-slate-500 dark:text-slate-400">
-                        ضمن الحد
+                        {isEn ? 'On Time' : 'ضمن الحد'}
                       </span>
                       <strong className="font-mono-num text-emerald-700 dark:text-emerald-400">
                         {item.onTimeCount}
@@ -1354,7 +1422,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     </div>
                     <div className="rounded bg-white dark:bg-slate-900 px-2 py-1 border border-slate-100 dark:border-slate-700">
                       <span className="block text-[10px] text-slate-500 dark:text-slate-400">
-                        متأخرة
+                        {isEn ? 'Delayed' : 'متأخرة'}
                       </span>
                       <strong className="font-mono-num text-red-700 dark:text-red-400">
                         {item.delayedCount}
@@ -1362,15 +1430,15 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     </div>
                     <div className="rounded bg-white dark:bg-slate-900 px-2 py-1 border border-slate-100 dark:border-slate-700">
                       <span className="block text-[10px] text-slate-500 dark:text-slate-400">
-                        متوسط الإسناد
+                        {isEn ? 'Avg Assign' : 'متوسط الإسناد'}
                       </span>
                       <strong className="font-mono-num text-slate-800 dark:text-slate-200">
-                        {item.avgDelayMinutes} د
+                        {item.avgDelayMinutes} {unitMin}
                       </strong>
                     </div>
                     <div className="rounded bg-white dark:bg-slate-900 px-2 py-1 border border-slate-100 dark:border-slate-700">
                       <span className="block text-[10px] text-slate-500 dark:text-slate-400">
-                        الالتزام
+                        {isEn ? 'SLA Rate' : 'الالتزام'}
                       </span>
                       <strong className="font-mono-num text-slate-800 dark:text-slate-200">
                         {item.onTimeRate}%
@@ -1397,29 +1465,33 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                 aria-hidden="true"
               />
               <span>
-                متوسط وقت الإسناد لكل مقاول خلال شهر{' '}
+                {isEn
+                  ? 'Average Assignment Time per Contractor for Month '
+                  : 'متوسط وقت الإسناد لكل مقاول خلال شهر '}
                 <span className="text-[#1E3A5F] dark:text-sky-400">
-                  {formatArabicMonthLabel(selectedMonth) || selectedMonth}
+                  {isEn ? selectedMonth : formatArabicMonthLabel(selectedMonth) || selectedMonth}
                 </span>
               </span>
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              رسم تفاعلي يوضح متوسط زمن الإسناد بالدقائق لكل مقاول على حدة في الشهر المختار مقارنة بالحد المسموح ({effectiveThreshold} د) — مرّر أو اضغط على أي مقاول لاستعراض التفاصيل.
+              {isEn
+                ? `Interactive chart showing average assignment delay in minutes per contractor vs limit (${effectiveThreshold}m) — hover or click any contractor for details.`
+                : `رسم تفاعلي يوضح متوسط زمن الإسناد بالدقائق لكل مقاول على حدة في الشهر المختار مقارنة بالحد المسموح (${effectiveThreshold} د) — مرّر أو اضغط على أي مقاول لاستعراض التفاصيل.`}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <div
               role="group"
-              aria-label="ترتيب المقاولين"
+              aria-label={isEn ? 'Sort contractors' : 'ترتيب المقاولين'}
               data-testid="monthly-avg-sort-selector"
               className="inline-flex flex-wrap items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-lg gap-0.5"
             >
               {(
                 [
-                  { id: 'highest_delay', label: 'الأعلى متوسطاً' },
-                  { id: 'fastest', label: 'الأسرع إسناداً' },
-                  { id: 'most_reports', label: 'الأكثر بلاغات' },
+                  { id: 'highest_delay', label: isEn ? 'Highest Avg' : 'الأعلى متوسطاً' },
+                  { id: 'fastest', label: isEn ? 'Fastest' : 'الأسرع إسناداً' },
+                  { id: 'most_reports', label: isEn ? 'Most Reports' : 'الأكثر بلاغات' },
                 ] as const
               ).map((opt) => (
                 <button
@@ -1440,7 +1512,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
 
             <div
               role="group"
-              aria-label="اتجاه الأعمدة"
+              aria-label={isEn ? 'Bar orientation' : 'اتجاه الأعمدة'}
               className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-lg gap-0.5"
             >
               <button
@@ -1453,7 +1525,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                رأسي
+                {isEn ? 'Vertical' : 'رأسي'}
               </button>
               <button
                 type="button"
@@ -1465,7 +1537,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                أفقي
+                {isEn ? 'Horizontal' : 'أفقي'}
               </button>
             </div>
 
@@ -1480,15 +1552,21 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                 void handleExportChart(
                   'monthly_contractor_avg',
                   monthlyContractorAvgChartRef,
-                  `متوسط_وقت_الإسناد_للمقاولين_${selectedMonth}`,
-                  'تصدير رسم متوسط وقت الإسناد للمقاولين'
+                  isEn
+                    ? `avg_assignment_time_contractors_${selectedMonth}`
+                    : `متوسط_وقت_الإسناد_للمقاولين_${selectedMonth}`,
+                  isEn ? 'Export Contractor Avg Assignment Chart' : 'تصدير رسم متوسط وقت الإسناد للمقاولين'
                 )
               }
               className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-45 transition-colors"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
               {exportingKey === 'monthly_contractor_avg'
-                ? 'جاري التصدير...'
+                ? isEn
+                  ? 'Exporting...'
+                  : 'جاري التصدير...'
+                : isEn
+                ? 'Export Chart'
                 : 'تصدير الرسم البياني'}
             </button>
           </div>
@@ -1496,8 +1574,9 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
 
         {monthlyContractorAvgData.length === 0 ? (
           <div className="min-h-[220px] flex items-center justify-center rounded-lg border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/40 text-xs text-slate-500 dark:text-slate-400">
-            لا توجد بلاغات مسجلة للمقاولين خلال شهر{' '}
-            {formatArabicMonthLabel(selectedMonth) || selectedMonth}.
+            {isEn
+              ? `No contractor reports recorded for ${selectedMonth}.`
+              : `لا توجد بلاغات مسجلة للمقاولين خلال شهر ${formatArabicMonthLabel(selectedMonth) || selectedMonth}.`}
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
@@ -1521,7 +1600,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                       tick={{ fill: tickColor, fontSize: 12 }}
                       axisLine={{ stroke: axisLineStroke }}
                       tickLine={false}
-                      unit=" د"
+                      unit={` ${unitMin}`}
                     />
                     <YAxis
                       type="category"
@@ -1543,7 +1622,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                           .payload as ContractorAssignmentTimingItem;
                         return (
                           <div
-                            dir="rtl"
+                            dir={isRtl ? 'rtl' : 'ltr'}
                             className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 shadow-lg text-xs space-y-1.5 min-w-[205px]"
                           >
                             <div className="font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-1">
@@ -1551,7 +1630,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                             </div>
                             <div className="flex items-center justify-between gap-4">
                               <span className="text-slate-500 dark:text-slate-400">
-                                متوسط وقت الإسناد:
+                                {isEn ? 'Avg Assignment Time:' : 'متوسط وقت الإسناد:'}
                               </span>
                               <strong
                                 className={`font-mono-num ${
@@ -1560,20 +1639,20 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                                     : 'text-emerald-600 dark:text-emerald-400'
                                 }`}
                               >
-                                {item.avgDelayMinutes} دقيقة
+                                {item.avgDelayMinutes} {isEn ? 'min' : 'دقيقة'}
                               </strong>
                             </div>
                             <div className="flex items-center justify-between gap-4">
                               <span className="text-slate-500 dark:text-slate-400">
-                                أقل / أعلى زمن:
+                                {isEn ? 'Min / Max Time:' : 'أقل / أعلى زمن:'}
                               </span>
                               <span className="font-mono-num text-slate-800 dark:text-slate-200">
-                                {item.minDelayMinutes} د — {item.maxDelayMinutes} د
+                                {item.minDelayMinutes} {unitMin} — {item.maxDelayMinutes} {unitMin}
                               </span>
                             </div>
                             <div className="flex items-center justify-between gap-4">
                               <span className="text-slate-500 dark:text-slate-400">
-                                البلاغات (ضمن الحد / متأخر):
+                                {isEn ? 'Reports (On Time / Delayed):' : 'البلاغات (ضمن الحد / متأخر):'}
                               </span>
                               <span className="font-mono-num text-slate-800 dark:text-slate-200">
                                 {item.totalReports} ({item.onTimeCount} /{' '}
@@ -1589,7 +1668,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                       stroke="#DC2626"
                       strokeDasharray="4 4"
                       label={{
-                        value: `الحد (${effectiveThreshold} د)`,
+                        value: `${isEn ? 'Limit' : 'الحد'} (${effectiveThreshold} ${unitMin})`,
                         position: 'top',
                         fill: '#DC2626',
                         fontSize: 11,
@@ -1597,7 +1676,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     />
                     <Bar
                       dataKey="avgDelayMinutes"
-                      name="متوسط وقت الإسناد (دقيقة)"
+                      name={isEn ? 'Avg Assignment Time (min)' : 'متوسط وقت الإسناد (دقيقة)'}
                       radius={[0, 4, 4, 0]}
                       maxBarSize={32}
                       isAnimationActive={false}
@@ -1658,7 +1737,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                       tick={{ fill: tickColor, fontSize: 12 }}
                       axisLine={{ stroke: axisLineStroke }}
                       tickLine={false}
-                      unit=" د"
+                      unit={` ${unitMin}`}
                     />
                     <Tooltip
                       cursor={{
@@ -1672,7 +1751,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                           .payload as ContractorAssignmentTimingItem;
                         return (
                           <div
-                            dir="rtl"
+                            dir={isRtl ? 'rtl' : 'ltr'}
                             className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 shadow-lg text-xs space-y-1.5 min-w-[205px]"
                           >
                             <div className="font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-1">
@@ -1680,7 +1759,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                             </div>
                             <div className="flex items-center justify-between gap-4">
                               <span className="text-slate-500 dark:text-slate-400">
-                                متوسط وقت الإسناد:
+                                {isEn ? 'Avg Assignment Time:' : 'متوسط وقت الإسناد:'}
                               </span>
                               <strong
                                 className={`font-mono-num ${
@@ -1689,20 +1768,20 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                                     : 'text-emerald-600 dark:text-emerald-400'
                                 }`}
                               >
-                                {item.avgDelayMinutes} دقيقة
+                                {item.avgDelayMinutes} {isEn ? 'min' : 'دقيقة'}
                               </strong>
                             </div>
                             <div className="flex items-center justify-between gap-4">
                               <span className="text-slate-500 dark:text-slate-400">
-                                أقل / أعلى زمن:
+                                {isEn ? 'Min / Max Time:' : 'أقل / أعلى زمن:'}
                               </span>
                               <span className="font-mono-num text-slate-800 dark:text-slate-200">
-                                {item.minDelayMinutes} د — {item.maxDelayMinutes} د
+                                {item.minDelayMinutes} {unitMin} — {item.maxDelayMinutes} {unitMin}
                               </span>
                             </div>
                             <div className="flex items-center justify-between gap-4">
                               <span className="text-slate-500 dark:text-slate-400">
-                                البلاغات (ضمن الحد / متأخر):
+                                {isEn ? 'Reports (On Time / Delayed):' : 'البلاغات (ضمن الحد / متأخر):'}
                               </span>
                               <span className="font-mono-num text-slate-800 dark:text-slate-200">
                                 {item.totalReports} ({item.onTimeCount} /{' '}
@@ -1726,7 +1805,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                         </span>
                       )}
                       wrapperStyle={{
-                        direction: 'rtl',
+                        direction: isRtl ? 'rtl' : 'ltr',
                         fontSize: '11px',
                         paddingTop: '6px',
                         color: tickColor,
@@ -1737,7 +1816,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                       stroke="#DC2626"
                       strokeDasharray="4 4"
                       label={{
-                        value: `الحد (${effectiveThreshold} د)`,
+                        value: `${isEn ? 'Limit' : 'الحد'} (${effectiveThreshold} ${unitMin})`,
                         position: 'insideTopRight',
                         fill: '#DC2626',
                         fontSize: 11,
@@ -1745,7 +1824,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                     />
                     <Bar
                       dataKey="avgDelayMinutes"
-                      name="متوسط وقت الإسناد (دقيقة)"
+                      name={isEn ? 'Avg Assignment Time (min)' : 'متوسط وقت الإسناد (دقيقة)'}
                       radius={[4, 4, 0, 0]}
                       maxBarSize={48}
                       isAnimationActive={false}
@@ -1802,7 +1881,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                 <>
                   <div className="space-y-1">
                     <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
-                      تفاصيل المقاول المختار خلال الشهر
+                      {isEn ? 'Selected Contractor Monthly Details' : 'تفاصيل المقاول المختار خلال الشهر'}
                     </span>
                     <div className="flex items-center justify-between gap-2">
                       <h4 className="text-sm font-bold text-slate-900 dark:text-white truncate">
@@ -1816,7 +1895,11 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                         }`}
                       >
                         {activeInspectedContractor.isOverThreshold
-                          ? 'متجاوز للحد'
+                          ? isEn
+                            ? 'Over Limit'
+                            : 'متجاوز للحد'
+                          : isEn
+                          ? 'Within Limit'
                           : 'ضمن الحد'}
                       </span>
                     </div>
@@ -1825,7 +1908,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                   <div className="grid grid-cols-2 gap-2.5 text-xs">
                     <div className="rounded-xl bg-white/80 dark:bg-slate-900/75 border border-slate-200/70 dark:border-white/10 p-2.5">
                       <span className="block text-[10px] text-slate-500 dark:text-slate-400">
-                        متوسط وقت الإسناد
+                        {isEn ? 'Avg Assignment Time' : 'متوسط وقت الإسناد'}
                       </span>
                       <strong
                         className={`font-mono-num text-base ${
@@ -1834,13 +1917,13 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                             : 'text-emerald-600 dark:text-emerald-400'
                         }`}
                       >
-                        {activeInspectedContractor.avgDelayMinutes} د
+                        {activeInspectedContractor.avgDelayMinutes} {unitMin}
                       </strong>
                     </div>
 
                     <div className="rounded-xl bg-white/80 dark:bg-slate-900/75 border border-slate-200/70 dark:border-white/10 p-2.5">
                       <span className="block text-[10px] text-slate-500 dark:text-slate-400">
-                        نسبة الالتزام بالوقت
+                        {isEn ? 'On-Time Compliance' : 'نسبة الالتزام بالوقت'}
                       </span>
                       <strong className="font-mono-num text-base text-slate-900 dark:text-slate-100">
                         {activeInspectedContractor.onTimeRate}%
@@ -1849,26 +1932,26 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
 
                     <div className="rounded-xl bg-white/80 dark:bg-slate-900/75 border border-slate-200/70 dark:border-white/10 p-2.5">
                       <span className="block text-[10px] text-slate-500 dark:text-slate-400">
-                        أسرع إسناد
+                        {isEn ? 'Fastest Assign' : 'أسرع إسناد'}
                       </span>
                       <strong className="font-mono-num text-sm text-emerald-700 dark:text-emerald-400">
-                        {activeInspectedContractor.minDelayMinutes} د
+                        {activeInspectedContractor.minDelayMinutes} {unitMin}
                       </strong>
                     </div>
 
                     <div className="rounded-xl bg-white/80 dark:bg-slate-900/75 border border-slate-200/70 dark:border-white/10 p-2.5">
                       <span className="block text-[10px] text-slate-500 dark:text-slate-400">
-                        أبطأ إسناد
+                        {isEn ? 'Slowest Assign' : 'أبطأ إسناد'}
                       </span>
                       <strong className="font-mono-num text-sm text-red-700 dark:text-red-400">
-                        {activeInspectedContractor.maxDelayMinutes} د
+                        {activeInspectedContractor.maxDelayMinutes} {unitMin}
                       </strong>
                     </div>
                   </div>
 
                   <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1.5">
                     <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
-                      التبديل السريع بين المقاولين:
+                      {isEn ? 'Quick Switch Contractors:' : 'التبديل السريع بين المقاولين:'}
                     </span>
                     <div className="flex flex-wrap gap-1.5 max-h-[68px] overflow-y-auto">
                       {monthlyContractorAvgData.map((c) => {
@@ -1885,7 +1968,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                                 : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
                             }`}
                           >
-                            {c.contractor} ({c.avgDelayMinutes} د)
+                            {c.contractor} ({c.avgDelayMinutes} {unitMin})
                           </button>
                         );
                       })}

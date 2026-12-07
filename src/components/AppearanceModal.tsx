@@ -183,7 +183,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   }, []);
 
   const triggerStageReaction = useCallback(
-    (mood: FlameCharacterState, speech?: string, durationMs = 2600) => {
+    (mood: FlameCharacterState, speech?: string, durationMs = 4200) => {
       if (stageTimerRef.current) window.clearTimeout(stageTimerRef.current);
       setPreviewMood(mood);
       if (speech) setStageSpeech(speech);
@@ -683,6 +683,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                         lowSpecMode={appearance.lowSpecMode}
                         language={language}
                         characterName={activeCompanionName}
+                        showStatusBadge={true}
                       />
                     </div>
                     <div className="min-w-0 space-y-1">
@@ -775,7 +776,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                   </div>
                 </div>
 
-                {/* Live Mood Preview Switcher (Parity Check for Every Shape) */}
+                {/* Live Mood Preview Switcher (All Wameed Expressions) */}
                 <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/70 dark:border-white/10">
                   <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                     {isEn ? 'Preview Mood:' : 'معاينة الحالة:'}
@@ -783,12 +784,18 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                   {(
                     [
                       { id: 'idle' as FlameCharacterState, ar: 'هادئ', en: 'Calm' },
+                      { id: 'hover' as FlameCharacterState, ar: 'يرحب', en: 'Welcoming' },
                       { id: 'petting' as FlameCharacterState, ar: 'مسح (قلوب)', en: 'Pet (Hearts)' },
                       { id: 'watering' as FlameCharacterState, ar: 'ماء (قطرات)', en: 'Water Drops' },
                       { id: 'success' as FlameCharacterState, ar: 'سعيد', en: 'Happy' },
                       { id: 'playing' as FlameCharacterState, ar: 'يلعب', en: 'Playing' },
                       { id: 'dancing' as FlameCharacterState, ar: 'يرقص', en: 'Dancing' },
-                      { id: 'hiding' as FlameCharacterState, ar: 'يختبئ', en: 'Hiding' },
+                      { id: 'sparks' as FlameCharacterState, ar: 'يرمي شرارات', en: 'Sparks' },
+                      { id: 'flip' as FlameCharacterState, ar: 'يتشقلب', en: 'Flip' },
+                      { id: 'humming' as FlameCharacterState, ar: 'يدندن', en: 'Humming' },
+                      { id: 'story' as FlameCharacterState, ar: 'يحكي شرارة', en: 'Story' },
+                      { id: 'angry' as FlameCharacterState, ar: 'غاضب', en: 'Angry' },
+                      { id: 'hiding' as FlameCharacterState, ar: 'يختفي', en: 'Hiding' },
                       { id: 'bored' as FlameCharacterState, ar: 'ملل', en: 'Bored' },
                       { id: 'sleeping' as FlameCharacterState, ar: 'نائم', en: 'Sleeping' },
                     ] as const
@@ -803,7 +810,11 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                           ? 'text-white'
                           : 'bg-white/70 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300'
                       }`}
-                      style={previewMood === m.id ? { backgroundColor: effectiveCompanionColor } : undefined}
+                      style={
+                        previewMood === m.id
+                          ? { backgroundColor: m.id === 'angry' ? '#ea580c' : effectiveCompanionColor }
+                          : undefined
+                      }
                     >
                       {isEn ? m.en : m.ar}
                     </button>
@@ -871,7 +882,30 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                     triggerStageReaction('watering', msg, 2800);
                   }}
                   onMoodTrigger={(mood) => {
-                    setPreviewMood(mood);
+                    if (mood === 'angry') {
+                      playCompanionChime('angry', prefs.soundEnabled);
+                      triggerStageReaction('angry', isEn ? "Don't make me angry!" : 'لا تزعلني! 🔥', 4200);
+                    } else if (mood === 'sparks') {
+                      playCompanionChime('sparks', prefs.soundEnabled);
+                      triggerStageReaction('sparks', isEn ? 'Throwing joyful sparks! ✦' : 'يرمي شرارات مضيئة! ✦', 4200);
+                    } else if (mood === 'flip') {
+                      playCompanionChime('ball', prefs.soundEnabled);
+                      triggerStageReaction('flip', isEn ? 'Wheee! Dizzy flip!' : 'دوران وتشقلب سريع! 🌀', 4200);
+                    } else if (mood === 'humming') {
+                      playCompanionChime('dance', prefs.soundEnabled);
+                      triggerStageReaction('humming', isEn ? 'Humming softly ♪' : 'يدندن بلحن هادئ ♪', 4200);
+                    } else if (mood === 'story') {
+                      playCompanionChime('switch', prefs.soundEnabled);
+                      triggerStageReaction(
+                        'story',
+                        isEn
+                          ? 'Once upon a bright night, a spark lit the field...'
+                          : 'يحكي شرارة: كل بلاغ منجز اليوم يصنع فرقاً مضيئاً في الميدان ✨',
+                        3200
+                      );
+                    } else {
+                      setPreviewMood(mood);
+                    }
                   }}
                   onGameRoundComplete={(won) => {
                     playCompanionChime(won ? 'win' : 'switch', prefs.soundEnabled);

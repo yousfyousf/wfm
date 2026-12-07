@@ -29,7 +29,6 @@ import {
   computeAssistantPanelPosition,
   computeGuideNearRectPosition,
   computeSmartFlamePosition,
-  computeAutonomousWanderPosition,
   resolveValidSavedPosition,
   getCompanionLivingBubble,
 } from '../utils/inAppAssistantLogic';
@@ -38,6 +37,7 @@ import {
   COMPANION_RESTORE_POS_EVENT,
   loadCompanionPreferences,
   markDailyCompanionTaskDone,
+  playCompanionChime,
   playTypingKeySound,
   resolveActiveCharacterDefinition,
   resolveActiveCompanionName,
@@ -202,14 +202,18 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
     moved: false,
   });
 
-  // Living Mood & Speech State
+  // Living Mood, Trail & Speech State
   const [characterState, setCharacterState] = useState<FlameCharacterState>('idle');
   const [characterSpeech, setCharacterSpeech] = useState<string>('');
   const [turnCount, setTurnCount] = useState(0);
   const [inputQuery, setInputQuery] = useState('');
+  const [trailPoints, setTrailPoints] = useState<Array<{ id: number; x: number; y: number }>>([]);
   const lastActivityRef = useRef<number>(Date.now());
   const wanderTickRef = useRef<number>(1);
   const moodTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pokeTimesRef = useRef<number[]>([]);
+  const angryCooldownUntilRef = useRef<number>(0);
+  const lastTrailStampRef = useRef<number>(0);
 
   // Smart avoidance state when typing or when modals are open
   const [isInputFocused, setIsInputFocused] = useState(false);
@@ -425,8 +429,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
     };
   }, []);
 
-  // Gentle Autonomous Movement & Mood Lifecycle (Works across ALL shapes)
-  // Low-Spec Mode reduces movement/effects WITHOUT ever hiding or shrinking the character.
+  // Calm Idle-to-Sleep Lifecycle (Zero periodic left/right wandering — stays calmly anchored!)
   useEffect(() => {
     if (
       !prefs.isVisible ||
@@ -435,8 +438,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       isInputFocused ||
       hasOpenModal ||
       prefersReducedMotion ||
-      isLowSpec ||
-      prefs.interactionWay === 'quiet_edge'
+      isLowSpec
     ) {
       return;
     }
@@ -444,57 +446,11 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
     const interval = setInterval(() => {
       const idleMs = Date.now() - lastActivityRef.current;
 
-      // Sleep softly after 45s of no user interaction
+      // Sleep softly after 45s of no user interaction without shifting coordinates
       if (idleMs > 45_000) {
         setCharacterState((prev) =>
           prev === 'idle' || prev === 'bored' ? 'sleeping' : prev
         );
-        return;
-      }
-
-      if (!prefs.autonomousMove) return;
-
-      wanderTickRef.current += 1;
-      const tick = wanderTickRef.current;
-
-      // Friendly companions occasionally shift between idle, bored, hiding, dancing, and playing
-      if (prefs.interactionWay === 'friendly_fun') {
-        const nextMood: 'idle' | 'playing' | 'bored' | 'dancing' | 'hiding' =
-          tick % 7 === 0
-            ? 'hiding'
-            : tick % 5 === 0
-            ? 'bored'
-            : tick % 4 === 0
-            ? 'dancing'
-            : tick % 3 === 0
-            ? 'playing'
-            : 'idle';
-        setCharacterState(nextMood);
-        setFlamePos((prev) => {
-          const next = computeAutonomousWanderPosition({
-            currentPos: prev,
-            viewportWidth: window.innerWidth,
-            viewportHeight: window.innerHeight,
-            flameSize: FLAME_SIZE,
-            mood: nextMood,
-            seed: tick,
-          });
-          saveFlamePosition(next);
-          return next;
-        });
-      } else {
-        setFlamePos((prev) => {
-          const next = computeAutonomousWanderPosition({
-            currentPos: prev,
-            viewportWidth: window.innerWidth,
-            viewportHeight: window.innerHeight,
-            flameSize: FLAME_SIZE,
-            mood: 'idle',
-            seed: tick,
-          });
-          saveFlamePosition(next);
-          return next;
-        });
       }
     }, 9500);
 
@@ -507,9 +463,30 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
     hasOpenModal,
     prefersReducedMotion,
     isLowSpec,
-    prefs.autonomousMove,
-    prefs.interactionWay,
   ]);
+
+  // Clear dotted trail smoothly after movement pauses
+  useEffect(() => {
+    if (trailPoints.length === 0) return;
+    const t = setTimeout(() => {
+      setTrailPoints((prev) => prev.slice(1));
+    }, 260);
+    return () => clearTimeout(t);
+  }, [trailPoints]);
+
+  const recordTrailPoint = useCallback((pos: FlamePosition) => {
+    const now = Date.now();
+    if (now - lastTrailStampRef.current < 42) return;
+    lastTrailStampRef.current = now;
+    setTrailPoints((prev) => [
+      ...prev.slice(-7),
+      {
+        id: now + Math.random(),
+        x: pos.x + FLAME_SIZE / 2,
+        y: pos.y + FLAME_SIZE / 2,
+      },
+    ]);
+  }, []);
 
   // Contextual Speech Bubble Lifecycle
   useEffect(() => {
@@ -646,6 +623,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
         FLAME_SIZE
       );
       setFlamePos(next);
+      recordTrailPoint(next);
     }
   };
 
@@ -673,6 +651,31 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       );
     } else {
       markInteraction();
+      const now = Date.now();
+      if (now < angryCooldownUntilRef.current) {
+        setIsOpen(false);
+        setCharacterState('angry');
+        setCharacterSpeech(isEn ? "Don't make me angry! 🔥" : 'لا تزعلني! 🔥');
+        return;
+      }
+      const recentPokes = [...pokeTimesRef.current.filter((t) => now - t < 1800), now];
+      pokeTimesRef.current = recentPokes;
+
+      if (recentPokes.length >= 4) {
+        pokeTimesRef.current = [];
+        angryCooldownUntilRef.current = now + 2400;
+        setIsOpen(false);
+        setCharacterState('angry');
+        setCharacterSpeech(isEn ? "Don't make me angry! 🔥" : 'لا تزعلني! 🔥');
+        playCompanionChime('angry', prefs.soundEnabled);
+        if (moodTimeoutRef.current) clearTimeout(moodTimeoutRef.current);
+        moodTimeoutRef.current = setTimeout(() => {
+          setCharacterState('idle');
+          setCharacterSpeech('');
+        }, 3200);
+        return;
+      }
+
       setIsOpen((prev) => !prev);
     }
   };
@@ -806,6 +809,8 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
                 window.innerHeight,
                 FLAME_SIZE
               );
+              recordTrailPoint(flamePos);
+              recordTrailPoint(nextPos);
               setFlamePos(nextPos);
               saveFlamePosition(nextPos);
             } catch {
@@ -942,7 +947,31 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       : 'ودود ومرح';
 
   const moodLabel =
-    characterState === 'sleeping'
+    isDragging
+      ? isEn
+        ? 'Carried'
+        : 'محمول'
+      : characterState === 'angry'
+      ? isEn
+        ? 'Angry'
+        : 'غاضب'
+      : characterState === 'sparks'
+      ? isEn
+        ? 'Throwing Sparks'
+        : 'يرمي شرارات'
+      : characterState === 'flip'
+      ? isEn
+        ? 'Flipping'
+        : 'يتشقلب'
+      : characterState === 'humming'
+      ? isEn
+        ? 'Humming'
+        : 'يدندن'
+      : characterState === 'story'
+      ? isEn
+        ? 'Story Spark'
+        : 'يحكي شرارة'
+      : characterState === 'sleeping'
       ? isEn
         ? 'Sleeping'
         : 'نائم'
@@ -953,7 +982,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       : characterState === 'hiding'
       ? isEn
         ? 'Hiding'
-        : 'يختبئ'
+        : 'يختفي'
       : characterState === 'playing'
       ? isEn
         ? 'Playing'
@@ -977,7 +1006,33 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
 
   const companionContent = (
     <MotionConfig reducedMotion={isLowSpec ? 'always' : 'user'}>
-      {/* Freely Draggable Companion Mascot (Portal Root on document.body, Zero Enclosing Circle) */}
+      {/* Subtle Glowing Dotted Movement Trail */}
+      {!isLowSpec && trailPoints.length > 0 && (
+        <div
+          data-testid="companion-dotted-trail"
+          className="fixed inset-0 pointer-events-none"
+          style={{ zIndex: 63 }}
+        >
+          {trailPoints.map((pt, idx) => (
+            <span
+              key={pt.id}
+              style={{
+                position: 'fixed',
+                left: pt.x - 4,
+                top: pt.y - 4,
+                width: 7,
+                height: 7,
+                borderRadius: '9999px',
+                backgroundColor: characterState === 'angry' ? '#f97316' : effectiveCompanionColor,
+                opacity: Math.max(0.18, (idx + 1) / (trailPoints.length + 2)),
+                transform: `scale(${0.55 + (idx / Math.max(1, trailPoints.length)) * 0.55})`,
+              }}
+            />
+          ))}
+        </div>
+      )}
+
+      {/* Freely Draggable Companion Mascot (Portal Root on document.body, Guaranteed Visible Above Dashboard Chrome) */}
       <div
         role="button"
         tabIndex={0}
@@ -1011,7 +1066,8 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
           minWidth: FLAME_SIZE,
           minHeight: FLAME_SIZE,
           opacity: 1,
-          zIndex: 44,
+          visibility: 'visible',
+          zIndex: 65,
           touchAction: 'none',
           pointerEvents: 'auto',
           cursor: isDragging ? 'grabbing' : 'grab',
@@ -1035,6 +1091,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
           language={activeLang}
           characterName={assistantName}
           showNameTag={prefs.showNameTag && !isOpen}
+          showStatusBadge={!isOpen && !isAvoidingOverlay}
           showSpeechBubble={
             !isDragging &&
             !isAvoidingOverlay &&
@@ -1067,7 +1124,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
               top: panelPlacement.top,
               width: panelPlacement.width,
               height: panelPlacement.height,
-              zIndex: 43,
+              zIndex: 64,
             }}
             className={`rounded-2xl border border-slate-200/75 dark:border-slate-700/75 shadow-xl flex flex-col overflow-hidden ${
               isLowSpec
