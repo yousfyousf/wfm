@@ -29,3 +29,4 @@ mobile-android/.gradle/
 release/
 *.tsbuildinfo
 .vite/
+public/assets/aistudio/

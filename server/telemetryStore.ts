@@ -779,6 +779,9 @@ export interface StoredUserWorkspace {
   activityLogs: StoredWorkspaceActivityLog[];
   ownerDeletedReportIds?: string[];
   pendingDualDeleteIds?: string[];
+  templateSchemas?: unknown[];
+  customTemplates?: unknown[];
+  notes?: unknown[];
 }
 
 export interface PublicUserWorkspaceSummary {
@@ -976,6 +979,16 @@ function sanitizeColumnTitlesMap(raw: unknown): Record<string, string> | undefin
     }
   }
   return Object.keys(titlesMap).length > 0 ? titlesMap : undefined;
+}
+
+function sanitizeTemplatePayloadList(raw: unknown, limit = 50): unknown[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, limit).filter((item) => item && typeof item === 'object');
+}
+
+function sanitizeNotesPayloadList(raw: unknown, limit = 100): unknown[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, limit).filter((item) => item && typeof item === 'object');
 }
 
 export function normalizeIdentityName(raw?: unknown): string {
