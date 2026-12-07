@@ -1,6 +1,6 @@
 {
-  "version": "2.0.14",
-  "releaseTitle": "الإصدار الثاني v2.0.14 — نظام متابعة البلاغات الميدانية",
+  "version": "2.0.15",
+  "releaseTitle": "الإصدار الثاني v2.0.15 — نظام متابعة البلاغات الميدانية",
   "releaseNotes": "شريط بحث ذكي وفلترة فورية وإبراز النصوص المطابقة داخل الملاحظات",
   "exeDownloadUrl": "/api/download-exe",
   "apkDownloadUrl": "/api/download-apk",
