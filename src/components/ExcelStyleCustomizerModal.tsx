@@ -9,6 +9,8 @@ import {
   Share2,
   Sparkles,
   Layers,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import {
   EXCEL_STYLE_PRESETS,
@@ -20,6 +22,7 @@ import { ACCENT_SWATCHES } from '../utils/appearance';
 import { publishUiTemplate } from '../utils/templatesClient';
 import type { CustomColumn } from '../utils/reportLogic';
 import type { AnalyticsPanelConfigItem } from '../utils/analyticsConfig';
+import { getCycleTemplateTargetId } from '../utils/templateWorkspaceConfig';
 
 interface ExcelStyleCustomizerModalProps {
   isOpen: boolean;
@@ -30,6 +33,8 @@ interface ExcelStyleCustomizerModalProps {
   customColumns: CustomColumn[];
   analyticsPanels: AnalyticsPanelConfigItem[];
   appliedTemplates?: Array<{ id: string; name: string }>;
+  selectedTargetTemplateId?: string;
+  onSelectTargetTemplateId?: (id: string) => void;
   onChange: (next: ExcelTableStyleConfig) => void;
   onReset: () => void;
   onClose: () => void;
@@ -44,6 +49,8 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
   customColumns,
   analyticsPanels,
   appliedTemplates = [],
+  selectedTargetTemplateId: controlledTargetId,
+  onSelectTargetTemplateId,
   onChange,
   onReset,
   onClose,
@@ -51,7 +58,23 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
   const { language, isRtl } = useLanguage();
   const isEn = language === 'en';
 
-  const [selectedTargetTemplateId, setSelectedTargetTemplateId] = useState<string>('main_workspace');
+  const [internalTargetTemplateId, setInternalTargetTemplateId] = useState<string>('main_workspace');
+  const selectedTargetTemplateId = controlledTargetId ?? internalTargetTemplateId;
+  const handleSelectTarget = (nextId: string) => {
+    setInternalTargetTemplateId(nextId);
+    onSelectTargetTemplateId?.(nextId);
+  };
+  const switcherTargets = [
+    {
+      id: 'main_workspace',
+      label: isEn ? 'Main Workspace (Reports Board)' : 'لوحة البلاغات (القالب الافتراضي)',
+    },
+    ...appliedTemplates.map((t) => ({ id: t.id, label: t.name })),
+  ];
+  const activeSwitcherIdx = Math.max(
+    0,
+    switcherTargets.findIndex((t) => t.id === selectedTargetTemplateId)
+  );
   const [shareOpen, setShareOpen] = useState(false);
   const [tplName, setTplName] = useState('');
   const [tplDesc, setTplDesc] = useState('');
@@ -152,30 +175,91 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
             </div>
 
             <div className="p-5 space-y-5">
-              {/* Template Isolation Switcher */}
-              <div className="glass-subtle rounded-2xl p-4 border border-sky-500/30 space-y-2">
-                <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200">
-                  <Layers className="w-4 h-4 text-sky-500" />
-                  <span>{isEn ? 'Select Target Template to Customize' : 'تحديد القالب المستهدف للتنسيق (منع خلط القوالب):'}</span>
+              {/* Rectangular Template Switcher (Isolated Editing per Template) */}
+              <div
+                data-testid="excel-style-template-switcher-rect"
+                className="rounded-2xl p-4 border-2 border-sky-500/35 bg-sky-50/70 dark:bg-sky-950/30 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                    <Layers className="w-4 h-4 text-sky-500 shrink-0" />
+                    <span>
+                      {isEn
+                        ? `Flip & Edit Templates (${switcherTargets.length}):`
+                        : `مستطيل التقليب والتعديل بين القوالب (${switcherTargets.length}):`}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="excel-style-prev-btn"
+                      disabled={switcherTargets.length <= 1}
+                      onClick={() =>
+                        handleSelectTarget(
+                          getCycleTemplateTargetId(
+                            switcherTargets,
+                            selectedTargetTemplateId,
+                            'prev'
+                          )
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-45 cursor-pointer"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                      <span>{isEn ? 'Prev' : 'السابق'}</span>
+                    </button>
+
+                    <span className="font-mono-num text-[11px] font-bold px-2 text-[#1E3A5F] dark:text-sky-300">
+                      {activeSwitcherIdx + 1} / {switcherTargets.length}
+                    </span>
+
+                    <button
+                      type="button"
+                      data-testid="excel-style-next-btn"
+                      disabled={switcherTargets.length <= 1}
+                      onClick={() =>
+                        handleSelectTarget(
+                          getCycleTemplateTargetId(
+                            switcherTargets,
+                            selectedTargetTemplateId,
+                            'next'
+                          )
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-45 cursor-pointer"
+                    >
+                      <span>{isEn ? 'Next' : 'التالي'}</span>
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
-                <select
-                  value={selectedTargetTemplateId}
-                  onChange={(e) => setSelectedTargetTemplateId(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-900 dark:text-white"
-                >
-                  <option value="main_workspace">
-                    {isEn ? 'Main Workspace («متابعة البلاغات»)' : 'المساحة الرئيسية (لوحة البلاغات الافتراضية)'}
-                  </option>
-                  {appliedTemplates.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {isEn ? `Template: ${t.name}` : `قالب مستقل: ${t.name}`}
-                    </option>
-                  ))}
-                </select>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+
+                <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+                  {switcherTargets.map((target) => {
+                    const isSelected = target.id === switcherTargets[activeSwitcherIdx]?.id;
+                    return (
+                      <button
+                        key={target.id}
+                        type="button"
+                        data-testid={`excel-style-target-${target.id}`}
+                        onClick={() => handleSelectTarget(target.id)}
+                        className={`shrink-0 rounded-xl border px-3.5 py-2 text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                          isSelected
+                            ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white shadow-sm'
+                            : 'border-slate-300/80 dark:border-slate-700 bg-white/90 dark:bg-slate-900/90 text-slate-800 dark:text-slate-200 hover:border-sky-400'
+                        }`}
+                      >
+                        {target.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <p className="text-[11px] text-slate-600 dark:text-slate-400">
                   {isEn
-                    ? 'Switch seamlessly between templates above to customize their styles in complete isolation.'
-                    : 'يمكنك التبديل بسلاسة بين القوالب بالأعلى لتعديل إعدادات التنسيق لكل قالب على حدة بشكل مستقل تماماً.'}
+                    ? 'Changes apply only to the highlighted template above without mixing.'
+                    : 'كل تعديل يُحفظ في القالب المحدد أعلاه بشكل مستقل دون المساس بلوحة البلاغات أو القوالب الأخرى.'}
                 </p>
               </div>
 

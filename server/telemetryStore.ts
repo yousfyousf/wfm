@@ -1085,17 +1085,47 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
     const cleanVersion = sanitizeTextField(params.version, 24) || '1.0.0';
     const userKey = cleanDeviceId;
-    const existing = workspaces.get(userKey);
+    const directExisting = workspaces.get(userKey);
+
+    const normName = normalizeIdentityName(cleanName);
+    const normPhone = normalizeCanonicalPhoneForMatch(cleanPhone);
+    const hasVerifiedIdentity =
+      Boolean(normName) &&
+      normName !== normalizeIdentityName('مستخدم_عام') &&
+      Boolean(normPhone);
+
+    const siblingMatches: StoredUserWorkspace[] = hasVerifiedIdentity
+      ? Array.from(workspaces.values()).filter(
+          (w) =>
+            w.userKey !== userKey &&
+            normalizeIdentityName(w.operatorName) === normName &&
+            normalizeCanonicalPhoneForMatch(w.operatorPhone) === normPhone
+        )
+      : [];
+
+    const existing = directExisting;
+
+    const firstSiblingProgram = siblingMatches.find((s) => s.programName)?.programName;
+    const firstSiblingTitles = siblingMatches.find((s) => s.columnTitles)?.columnTitles;
 
     const cleanProgramName =
       sanitizeTextField(params.programName, 80) ||
       existing?.programName ||
+      firstSiblingProgram ||
       'نظام متابعة البلاغات';
 
     const cleanColumnTitles =
-      sanitizeColumnTitlesMap(params.columnTitles) || existing?.columnTitles;
+      sanitizeColumnTitlesMap(params.columnTitles) ||
+      existing?.columnTitles ||
+      firstSiblingTitles;
 
     const ownerDeletedSet = new Set(existing?.ownerDeletedReportIds || []);
+    const pendingDualSet = new Set(existing?.pendingDualDeleteIds || []);
+    for (const sib of siblingMatches) {
+      for (const id of sib.ownerDeletedReportIds || []) ownerDeletedSet.add(id);
+      for (const id of sib.pendingDualDeleteIds || []) pendingDualSet.add(id);
+    }
+
     const incomingReports = Array.isArray(params.reports)
       ? params.reports
           .slice(0, MAX_REPORTS_PER_WORKSPACE)
@@ -1106,6 +1136,13 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     // CRITICAL PERMISSION RULE: Main-app user snapshots NEVER delete existing records
     // from the Owner Dashboard. Only Owner actions (`deleteWorkspaceReport`) can remove them.
     const mergedReportsMap = new Map<string, StoredWorkspaceReport>();
+    for (const sib of siblingMatches) {
+      for (const sibRep of sib.reports || []) {
+        if (!ownerDeletedSet.has(sibRep.id)) {
+          mergedReportsMap.set(sibRep.id, sibRep);
+        }
+      }
+    }
     for (const prevRep of existing?.reports || []) {
       if (!ownerDeletedSet.has(prevRep.id)) {
         mergedReportsMap.set(prevRep.id, prevRep);
@@ -1119,6 +1156,9 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
 
     const incomingCols = sanitizeWorkspaceCustomColumns(params.customColumns);
     const mergedColsMap = new Map<string, StoredWorkspaceCustomColumn>();
+    for (const sib of siblingMatches) {
+      for (const col of sib.customColumns || []) mergedColsMap.set(col.id, col);
+    }
     for (const col of existing?.customColumns || []) mergedColsMap.set(col.id, col);
     for (const col of incomingCols) mergedColsMap.set(col.id, col);
     const customColumns = Array.from(mergedColsMap.values()).slice(0, MAX_CUSTOM_COLS_PER_WORKSPACE);
@@ -1129,9 +1169,17 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     for (const l of existing?.activityLogs || []) {
       if (!mergedLogsMap.has(l.id)) mergedLogsMap.set(l.id, l);
     }
+    for (const sib of siblingMatches) {
+      for (const l of sib.activityLogs || []) {
+        if (!mergedLogsMap.has(l.id)) mergedLogsMap.set(l.id, l);
+      }
+    }
     const activityLogs = Array.from(mergedLogsMap.values()).slice(0, MAX_ACTIVITY_LOGS_PER_WORKSPACE);
 
     const lastSyncedAt = new Date().toISOString();
+
+    const mergedOwnerDeleted = Array.from(ownerDeletedSet).slice(-MAX_DELETED_TOMBSTONES);
+    const mergedPendingDual = Array.from(pendingDualSet).slice(-MAX_DELETED_TOMBSTONES);
 
     const record: StoredUserWorkspace = {
       userKey,
@@ -1145,14 +1193,13 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
       reports,
       customColumns,
       activityLogs,
-      ...(existing?.ownerDeletedReportIds?.length
-        ? { ownerDeletedReportIds: existing.ownerDeletedReportIds }
-        : {}),
-      ...(existing?.pendingDualDeleteIds?.length
-        ? { pendingDualDeleteIds: existing.pendingDualDeleteIds }
-        : {}),
+      ...(mergedOwnerDeleted.length > 0 ? { ownerDeletedReportIds: mergedOwnerDeleted } : {}),
+      ...(mergedPendingDual.length > 0 ? { pendingDualDeleteIds: mergedPendingDual } : {}),
     };
 
+    for (const sib of siblingMatches) {
+      workspaces.delete(sib.userKey);
+    }
     workspaces.set(userKey, record);
 
     if (workspaces.size > MAX_USER_WORKSPACES) {

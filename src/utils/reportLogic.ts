@@ -586,27 +586,39 @@ export function getDelayReasonRequirement(
 
 export function validateReportDraft(
   draft: ReportDraft,
-  options?: { requireDelayReason?: boolean; maxDelayThreshold?: number }
+  options?: {
+    requireDelayReason?: boolean;
+    maxDelayThreshold?: number;
+    flexibleWorkOrder?: boolean;
+    columnTitles?: Record<string, string>;
+  }
 ): string[] {
   const errors: string[] = [];
+  const titles = options?.columnTitles || {};
+  const contractorTitle = titles['المقاول'] || 'المقاول';
+  const reportTypeTitle = titles['نوع البلاغ'] || 'نوع البلاغ';
+  const locationTitle = titles['الموقع'] || 'الموقع';
+  const workOrderTitle = titles['أمر العمل \\ العملية'] || 'أمر العمل \\ العملية';
 
   if (!draft.contractor.trim()) {
-    errors.push('يرجى إدخال اسم المقاول.');
+    errors.push(`يرجى إدخال ${contractorTitle}.`);
   }
   if (!draft.reportType.trim()) {
-    errors.push('يرجى اختيار أو كتابة نوع البلاغ.');
+    errors.push(`يرجى اختيار أو كتابة ${reportTypeTitle}.`);
   }
   if (!draft.location.trim()) {
-    errors.push('يرجى إدخال الموقع.');
+    errors.push(`يرجى إدخال ${locationTitle}.`);
   }
 
   const wo = draft.workOrder.trim();
   if (!wo) {
-    errors.push('يرجى إدخال رقم أمر العمل \\ العملية.');
-  } else if (!/^\d+$/.test(wo)) {
-    errors.push('رقم أمر العمل \\ العملية يجب أن يحتوي على أرقام فقط.');
-  } else if (wo.length !== 14) {
-    errors.push(`رقم أمر العمل \\ العملية يجب أن يتكون من 14 خانة (الحالي: ${wo.length}).`);
+    errors.push(`يرجى إدخال رقم ${workOrderTitle}.`);
+  } else if (!options?.flexibleWorkOrder) {
+    if (!/^\d+$/.test(wo)) {
+      errors.push('رقم أمر العمل \\ العملية يجب أن يحتوي على أرقام فقط.');
+    } else if (wo.length !== 14) {
+      errors.push(`رقم أمر العمل \\ العملية يجب أن يتكون من 14 خانة (الحالي: ${wo.length}).`);
+    }
   }
 
   if (!parseDateDDMMYYYY(draft.operationDate)) {
@@ -632,7 +644,7 @@ export function validateReportDraft(
     );
     if (req.required && req.delayMinutes !== null) {
       errors.push(
-        `مدة التسجيل & للإسناد (${req.delayMinutes} دقيقة) تجاوزت ${req.threshold} دقيقة — يجب توضيح سبب التأخير (مشكلة الإسناد).`
+        `مدة التسجيل & للإسناد (${req.delayMinutes} دقيقة) تجاوزت ${req.threshold} دقيقة — يجب توضيح سبب التأخير (${titles['مشكلة الإسناد'] || 'مشكلة الإسناد'}).`
       );
     }
   }

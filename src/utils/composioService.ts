@@ -104,11 +104,19 @@ export async function fetchComposioStatus(userId?: string): Promise<ComposioClie
     credentials: 'include',
     headers,
   });
-  const data = (await res.json()) as ComposioClientStatus;
-  if (!res.ok && !data?.error) {
+  const raw = (await res.json().catch(() => ({}))) as Partial<ComposioClientStatus>;
+  if (!res.ok && !raw?.error) {
     throw new Error('تعذر جلب حالة التكامل مع Composio.');
   }
-  return data;
+  return {
+    configured: Boolean(raw?.configured),
+    userId: typeof raw?.userId === 'string' && raw.userId ? raw.userId : userId || 'balaghat_operator',
+    callbackUrl: typeof raw?.callbackUrl === 'string' && raw.callbackUrl ? raw.callbackUrl : '/api/composio/callback',
+    connectedCount: Number(raw?.connectedCount || 0),
+    connectedAccounts: Array.isArray(raw?.connectedAccounts) ? raw.connectedAccounts : [],
+    toolkits: Array.isArray(raw?.toolkits) ? raw.toolkits : [],
+    error: raw?.error,
+  };
 }
 
 export async function requestComposioConnectLink(params: {

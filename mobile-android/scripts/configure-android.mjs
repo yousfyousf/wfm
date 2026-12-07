@@ -151,13 +151,27 @@ export function runConfigureAndroid() {
 
   const buildGradlePath = path.join(androidDir, 'app', 'build.gradle');
   if (fs.existsSync(buildGradlePath)) {
+    let appVersion = '2.0.08';
+    try {
+      const mobilePkg = JSON.parse(fs.readFileSync(path.join(mobileRoot, 'package.json'), 'utf-8'));
+      if (mobilePkg && typeof mobilePkg.version === 'string' && mobilePkg.version.trim()) {
+        appVersion = mobilePkg.version.trim();
+      }
+    } catch {
+      // keep default fallback
+    }
+    const verParts = appVersion.split('.').map((p) => Number.parseInt(p, 10) || 0);
+    const dynamicCode = Math.max(
+      20000,
+      (verParts[0] || 2) * 10000 + (verParts[1] || 0) * 100 + (verParts[2] || 0)
+    );
     const gradle = fs.readFileSync(buildGradlePath, 'utf-8');
     const nextGradle = gradle
-      .replace(/versionCode\s+\d+/, 'versionCode 20000')
-      .replace(/versionName\s+"[^"]+"/, 'versionName "2.0.0"');
+      .replace(/versionCode\s+\d+/, `versionCode ${dynamicCode}`)
+      .replace(/versionName\s+"[^"]+"/, `versionName "${appVersion}"`);
     if (nextGradle !== gradle) {
       fs.writeFileSync(buildGradlePath, nextGradle, 'utf-8');
-      console.log('Updated Android build.gradle to versionCode 20000 / versionName 2.0.0.');
+      console.log(`Updated Android build.gradle to versionCode ${dynamicCode} / versionName ${appVersion}.`);
     }
   }
 }

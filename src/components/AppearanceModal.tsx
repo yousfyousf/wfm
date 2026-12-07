@@ -455,7 +455,9 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                         data-testid={`appearance-preset-${preset.id}`}
                         onClick={() => {
                           onSelectPreset(preset.id);
-                          onNotify?.(isEn ? `Activated "${preset.label}"` : `تم تفعيل ثيم "${preset.label}"`);
+                          onNotify?.(
+                            isEn ? `Activated "${preset.labelEn}"` : `تم تفعيل ثيم "${preset.label}"`
+                          );
                         }}
                         className={`text-start rounded-xl border p-3 transition-all cursor-pointer ${
                           isSelected
@@ -480,9 +482,11 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                           </div>
                           {isSelected && <Check className="w-4 h-4 text-emerald-500 shrink-0" />}
                         </div>
-                        <div className="text-xs font-bold text-slate-900 dark:text-white">{preset.label}</div>
+                        <div className="text-xs font-bold text-slate-900 dark:text-white">
+                          {isEn ? preset.labelEn : preset.label}
+                        </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
-                          {preset.description}
+                          {isEn ? preset.descriptionEn : preset.description}
                         </div>
                       </button>
                     );
@@ -517,7 +521,9 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                         data-testid={`appearance-accent-${swatch.color.replace('#', '')}`}
                         onClick={() => {
                           onUpdateAppearance({ accentColor: swatch.color });
-                          onNotify?.(isEn ? `Selected accent ${swatch.color}` : `تم اختيار اللون: ${swatch.label}`);
+                          onNotify?.(
+                            isEn ? `Selected accent ${swatch.labelEn}` : `تم اختيار اللون: ${swatch.label}`
+                          );
                         }}
                         className={`flex flex-col items-center justify-center gap-1 rounded-xl border p-2 min-h-[54px] transition-all cursor-pointer ${
                           selected
@@ -531,7 +537,9 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                         >
                           {selected && <Check className="w-3 h-3 text-white" />}
                         </span>
-                        <span className="text-[10px] font-semibold truncate max-w-full">{swatch.label}</span>
+                        <span className="text-[10px] font-semibold truncate max-w-full">
+                          {isEn ? swatch.labelEn : swatch.label}
+                        </span>
                       </button>
                     );
                   })}
@@ -633,7 +641,11 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                         data-testid={`appearance-icon-${opt.id}`}
                         onClick={() => {
                           onUpdateAppearance({ brandIcon: opt.id as BrandIconId });
-                          onNotify?.(isEn ? `Updated icon: ${opt.label}` : `تم تغيير أيقونة التطبيق إلى: ${opt.label}`);
+                          onNotify?.(
+                            isEn
+                              ? `Updated icon: ${opt.labelEn}`
+                              : `تم تغيير أيقونة التطبيق إلى: ${opt.label}`
+                          );
                         }}
                         className={`flex items-center gap-2.5 rounded-xl border p-2.5 min-h-[48px] transition-all cursor-pointer ${
                           selected
@@ -643,7 +655,9 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                         style={selected ? { borderColor: appearance.accentColor, boxShadow: `0 0 0 1px ${appearance.accentColor}` } : undefined}
                       >
                         <BrandLogoIcon iconId={opt.id} accentColor={appearance.accentColor} size="sm" />
-                        <span className="text-xs font-semibold truncate">{opt.label}</span>
+                        <span className="text-xs font-semibold truncate">
+                          {isEn ? opt.labelEn : opt.label}
+                        </span>
                       </button>
                     );
                   })}
@@ -1334,6 +1348,12 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                         labelAr: 'أصوات لطيفة',
                         labelEn: 'Gentle Sound',
                         val: prefs.soundEnabled,
+                      },
+                      {
+                        key: 'typingSoundEnabled' as const,
+                        labelAr: 'صوت الكتابة الهادئ',
+                        labelEn: 'Calm Typing Sound',
+                        val: prefs.typingSoundEnabled,
                       },
                       {
                         key: 'showNameTag' as const,

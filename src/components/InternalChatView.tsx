@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Check,
@@ -7,9 +8,12 @@ import {
   Clock,
   Loader2,
   MessagesSquare,
+  Phone,
   Search,
   Send,
+  ShieldCheck,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { OperatorProfile } from '../utils/operatorProfile';
 import {
@@ -24,6 +28,7 @@ import {
   markChatThreadRead,
   sendChatMessage,
 } from '../utils/socialClient';
+import { containsProfanity } from '../utils/profanityFilter';
 import { useLanguage } from '../utils/i18n';
 
 interface InternalChatViewProps {
@@ -36,6 +41,60 @@ function getInitials(name: string): string {
   if (parts.length === 0) return '؟';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0] || ''}${parts[1][0] || ''}`.toUpperCase();
+}
+
+function formatThreadTimeLabel(iso: string | undefined, isEn: boolean): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  const now = new Date();
+  const sameDay =
+    dt.getFullYear() === now.getFullYear() &&
+    dt.getMonth() === now.getMonth() &&
+    dt.getDate() === now.getDate();
+  if (sameDay) {
+    return dt.toLocaleTimeString(isEn ? 'en-US' : 'ar-SA', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+  return dt.toLocaleDateString(isEn ? 'en-US' : 'ar-SA', {
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+function formatDayDividerLabel(iso: string, isEn: boolean): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const msgDay = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime();
+  const diffDays = Math.round((today - msgDay) / 86_400_000);
+  if (diffDays === 0) return isEn ? 'Today' : 'اليوم';
+  if (diffDays === 1) return isEn ? 'Yesterday' : 'أمس';
+  return dt.toLocaleDateString(isEn ? 'en-US' : 'ar-SA', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+function formatPeerRoleOrPhoneHint(peerKey: string, peerBio?: string, isEn?: boolean): string {
+  if (peerBio && peerBio.trim()) return peerBio.trim();
+  if (peerKey.startsWith('phone_')) {
+    const digits = peerKey.slice(6);
+    const tail = digits.slice(-4);
+    return isEn ? `Synced · ••••${tail}` : `حساب موثّق · ••••${tail}`;
+  }
+  return isEn ? 'Team Member' : 'عضو الفريق';
+}
+
+function isRecentlyActive(iso?: string): boolean {
+  if (!iso) return false;
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return false;
+  return Date.now() - ts <= 15 * 60 * 1000;
 }
 
 export const InternalChatView: React.FC<InternalChatViewProps> = ({
@@ -52,12 +111,14 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
   const [selectedPeerKey, setSelectedPeerKey] = useState<string | null>(null);
   const [messages, setMessages] = useState<InternalChatMessage[]>([]);
   const [draftText, setDraftText] = useState('');
+  const [sendError, setSendError] = useState<string | null>(null);
   const [isLoadingList, setIsLoadingList] = useState(true);
   const [isLoadingChat, setIsLoadingChat] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [pendingOutboxVersion, setPendingOutboxVersion] = useState(0);
 
   const messagesBottomRef = useRef<HTMLDivElement>(null);
+  const composerInputRef = useRef<HTMLInputElement>(null);
 
   const loadSidebar = useCallback(async () => {
     try {
@@ -77,25 +138,22 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
     }
   }, [onUnreadChange]);
 
-  const loadActiveConversation = useCallback(
-    async (peerKey: string) => {
-      setIsLoadingChat(true);
-      try {
-        const res = await fetchChatMessages(peerKey);
-        if (res.callerKey) setCallerKey(res.callerKey);
-        if (res.ok) {
-          setMessages(res.messages);
-          await markChatThreadRead(peerKey);
-          setThreads((prev) =>
-            prev.map((t) => (t.peerKey === peerKey ? { ...t, unreadCount: 0 } : t))
-          );
-        }
-      } finally {
-        setIsLoadingChat(false);
+  const loadActiveConversation = useCallback(async (peerKey: string) => {
+    setIsLoadingChat(true);
+    try {
+      const res = await fetchChatMessages(peerKey);
+      if (res.callerKey) setCallerKey(res.callerKey);
+      if (res.ok) {
+        setMessages(res.messages);
+        await markChatThreadRead(peerKey);
+        setThreads((prev) =>
+          prev.map((t) => (t.peerKey === peerKey ? { ...t, unreadCount: 0 } : t))
+        );
       }
-    },
-    []
-  );
+    } finally {
+      setIsLoadingChat(false);
+    }
+  }, []);
 
   useEffect(() => {
     void loadSidebar();
@@ -103,6 +161,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
 
   useEffect(() => {
     if (!selectedPeerKey) return;
+    setSendError(null);
     void loadActiveConversation(selectedPeerKey);
     const interval = setInterval(() => {
       void fetchChatMessages(selectedPeerKey).then((res) => {
@@ -120,7 +179,6 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
     return () => cancelAnimationFrame(raf);
   }, [messages, selectedPeerKey, pendingOutboxVersion]);
 
-  // Flush queued messages when connection restores
   useEffect(() => {
     const handleOnline = () => {
       void flushChatOfflineOutbox().then((sent) => {
@@ -146,6 +204,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
         peerAvatarDataUrl?: string;
         lastMessageText?: string;
         lastMessageAt?: string;
+        updatedAt?: string;
         unreadCount: number;
       }
     >();
@@ -159,26 +218,35 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
         peerAvatarDataUrl: t.peerAvatarDataUrl,
         lastMessageText: t.lastMessageText,
         lastMessageAt: t.lastMessageAt,
+        updatedAt: t.lastMessageAt,
         unreadCount: t.unreadCount || 0,
       });
     }
 
     for (const d of directory) {
       if (d.userKey === callerKey) continue;
-      if (!byKey.has(d.userKey)) {
+      const existing = byKey.get(d.userKey);
+      if (!existing) {
         byKey.set(d.userKey, {
           peerKey: d.userKey,
           peerName: d.operatorName,
           peerBio: d.bio,
           peerAvatarDataUrl: d.avatarDataUrl,
+          updatedAt: d.updatedAt,
           unreadCount: 0,
         });
+      } else {
+        existing.updatedAt = d.updatedAt || existing.updatedAt;
       }
     }
 
     const q = searchTerm.trim().toLowerCase();
     return Array.from(byKey.values()).filter(
-      (c) => !q || c.peerName.toLowerCase().includes(q) || (c.peerBio || '').toLowerCase().includes(q)
+      (c) =>
+        !q ||
+        c.peerName.toLowerCase().includes(q) ||
+        (c.peerBio || '').toLowerCase().includes(q) ||
+        c.peerKey.toLowerCase().includes(q)
     );
   }, [threads, directory, callerKey, searchTerm]);
 
@@ -205,9 +273,19 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedPeerKey || !activePeer || !draftText.trim()) return;
+    if (!selectedPeerKey || !activePeer || !draftText.trim() || isSending) return;
     const text = draftText.trim();
-    setDraftText('');
+    setSendError(null);
+
+    if (containsProfanity(text)) {
+      setSendError(
+        isEn
+          ? 'Message blocked: contains inappropriate or abusive language.'
+          : 'تعذر الإرسال: تحتوي الرسالة على ألفاظ غير لائقة أو تحايل يخالف معايير النظام.'
+      );
+      return;
+    }
+
     setIsSending(true);
     try {
       const res = await sendChatMessage({
@@ -216,10 +294,18 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
         text,
       });
       if (res.ok && res.message) {
+        setDraftText('');
         setMessages((prev) => [...prev, res.message!]);
         void loadSidebar();
+        requestAnimationFrame(() => composerInputRef.current?.focus());
       } else if (res.queuedOffline) {
+        setDraftText('');
         setPendingOutboxVersion((v) => v + 1);
+      } else {
+        setSendError(
+          res.error ||
+            (isEn ? 'Could not deliver message.' : 'تعذر إرسال الرسالة، حاول مجدداً.')
+        );
       }
     } finally {
       setIsSending(false);
@@ -233,26 +319,48 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
 
   return (
     <div
+      data-testid="internal-chat-view"
       dir={isRtl ? 'rtl' : 'ltr'}
-      className="max-w-5xl mx-auto glass-surface rounded-3xl overflow-hidden grid grid-cols-1 md:grid-cols-12 h-[min(74dvh,720px)] min-h-[460px]"
+      className="max-w-5xl mx-auto glass-surface rounded-3xl overflow-hidden grid grid-cols-1 md:grid-cols-12 h-[min(78dvh,760px)] min-h-[480px] border border-slate-200/80 dark:border-slate-800/80 shadow-lg"
     >
-      {/* Contacts & Threads Sidebar */}
+      {/* Messenger / WhatsApp Contacts List */}
       <aside
+        data-testid="chat-contacts-sidebar"
         className={`md:col-span-4 min-h-0 border-b md:border-b-0 ${
           isRtl ? 'md:border-l' : 'md:border-r'
-        } border-slate-200/70 dark:border-slate-700/70 flex flex-col ${
+        } border-slate-200/75 dark:border-slate-800/80 flex flex-col bg-white/75 dark:bg-slate-900/75 ${
           selectedPeerKey ? 'hidden md:flex' : 'flex'
         }`}
       >
-        <div className="p-4 border-b border-slate-200/70 dark:border-slate-700/70 space-y-2.5 shrink-0">
+        <div className="p-3.5 sm:p-4 border-b border-slate-200/75 dark:border-slate-800/80 space-y-3 shrink-0">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <MessagesSquare className="w-4 h-4 text-sky-500" />
-              <span>{isEn ? 'Private Team Chat' : 'المحادثات الخاصة'}</span>
-            </h2>
-            {offlineOutboxCount > 0 && (
-              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 font-mono-num">
-                {offlineOutboxCount} {isEn ? 'queued' : 'قيد الإرسال'}
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <span className="w-7 h-7 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <MessagesSquare className="w-4 h-4" />
+                </span>
+                <span>{isEn ? 'Messages' : 'المحادثات'}</span>
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 flex items-center gap-1">
+                <Phone className="w-3 h-3 shrink-0 text-emerald-500" />
+                <span>
+                  {operatorProfile.name?.trim() || (isEn ? 'Operator' : 'المستخدم')}
+                  {operatorProfile.phone?.trim() ? ` · ${operatorProfile.phone.trim()}` : ''}
+                </span>
+              </p>
+            </div>
+
+            {offlineOutboxCount > 0 ? (
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 font-mono-num shrink-0">
+                {offlineOutboxCount} {isEn ? 'queued' : 'معلق'}
+              </span>
+            ) : (
+              <span
+                title={isEn ? 'Synced with Operator Identity' : 'مربوط بالمزامنة وفلتر الحماية'}
+                className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 px-2 py-0.5 rounded-lg shrink-0"
+              >
+                <ShieldCheck className="w-3 h-3" />
+                <span>{isEn ? 'Synced' : 'متصل'}</span>
               </span>
             )}
           </div>
@@ -265,68 +373,90 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
             />
             <input
               type="text"
+              data-testid="chat-search-input"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder={isEn ? 'Search colleagues...' : 'ابحث عن زميل للمراسلة...'}
-              className={`w-full rounded-xl border border-slate-300/70 dark:border-slate-700 bg-white/75 dark:bg-slate-900/65 ${
+              placeholder={isEn ? 'Search or start new chat...' : 'ابحث بالاسم أو الصفة...'}
+              className={`w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-100/80 dark:bg-slate-800/80 ${
                 isRtl ? 'pr-8 pl-3' : 'pl-8 pr-3'
-              } py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500`}
+              } py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:bg-white dark:focus:bg-slate-800`}
             />
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto divide-y divide-slate-200/50 dark:divide-slate-800/60">
+        <div className="flex-1 overflow-y-auto divide-y divide-slate-200/45 dark:divide-slate-800/60">
           {isLoadingList ? (
             <div className="p-6 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
               <Loader2 className="w-4 h-4 animate-spin" />
-              <span>{isEn ? 'Loading contacts...' : 'جاري التحميل...'}</span>
+              <span>{isEn ? 'Loading chats...' : 'جاري تحميل المحادثات...'}</span>
             </div>
           ) : contacts.length === 0 ? (
-            <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
-              {isEn
-                ? 'No other registered users yet. Once teammates update their profile or sync, they appear here.'
-                : 'لا يوجد مستخدمون آخرون ظاهرون بعد — يظهر الزملاء فور تسجيلهم أو مزامنتهم.'}
+            <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400 space-y-1.5">
+              <p className="font-semibold">
+                {isEn ? 'No colleagues available yet' : 'لا يوجد جهات اتصال أخرى بعد'}
+              </p>
+              <p className="text-[11px] opacity-80">
+                {isEn
+                  ? 'Teammates appear here as soon as they sync or update their profile.'
+                  : 'يظهر الزملاء هنا تلقائياً فور مزامنتهم بالاسم ورقم التليفون.'}
+              </p>
             </div>
           ) : (
             contacts.map((c) => {
               const isSelected = c.peerKey === selectedPeerKey;
+              const onlineDot = isRecentlyActive(c.updatedAt);
+              const timeStr = formatThreadTimeLabel(c.lastMessageAt, isEn);
               return (
                 <button
                   key={c.peerKey}
                   type="button"
+                  data-testid={`chat-contact-${c.peerKey}`}
                   onClick={() => setSelectedPeerKey(c.peerKey)}
-                  className={`w-full text-start px-4 py-3 flex items-center gap-3 transition-colors ${
+                  className={`w-full text-start px-3.5 py-3 flex items-center gap-3 transition-colors cursor-pointer ${
                     isSelected
-                      ? 'bg-sky-500/15 dark:bg-sky-500/20'
-                      : 'hover:bg-slate-100/70 dark:hover:bg-slate-800/50'
+                      ? 'bg-emerald-500/12 dark:bg-emerald-500/15'
+                      : 'hover:bg-slate-100/80 dark:hover:bg-slate-800/55'
                   }`}
                 >
-                  {c.peerAvatarDataUrl ? (
-                    <img
-                      src={c.peerAvatarDataUrl}
-                      alt={c.peerName}
-                      className="w-10 h-10 rounded-full object-cover border border-white/40 shrink-0"
+                  <div className="relative shrink-0">
+                    {c.peerAvatarDataUrl ? (
+                      <img
+                        src={c.peerAvatarDataUrl}
+                        alt={c.peerName}
+                        className="w-11 h-11 rounded-full object-cover border border-white/50 dark:border-slate-700"
+                      />
+                    ) : (
+                      <div className="w-11 h-11 rounded-full bg-gradient-to-br from-[#1E3A5F] to-emerald-600 text-white flex items-center justify-center text-xs font-bold shadow-xs">
+                        {getInitials(c.peerName)}
+                      </div>
+                    )}
+                    <span
+                      title={onlineDot ? (isEn ? 'Recently active' : 'نشط مؤخراً') : (isEn ? 'Available' : 'متاح')}
+                      className={`absolute bottom-0 ${isRtl ? 'left-0' : 'right-0'} w-3 h-3 rounded-full border-2 border-white dark:border-slate-900 ${
+                        onlineDot ? 'bg-emerald-500' : 'bg-slate-400'
+                      }`}
                     />
-                  ) : (
-                    <div className="w-10 h-10 rounded-full accent-pill border flex items-center justify-center text-xs font-bold shrink-0">
-                      {getInitials(c.peerName)}
-                    </div>
-                  )}
+                  </div>
 
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-xs sm:text-[13px] font-bold text-slate-900 dark:text-white truncate">
                         {c.peerName}
                       </span>
+                      <span className="text-[10px] font-mono-num text-slate-400 dark:text-slate-500 shrink-0">
+                        {timeStr}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 mt-0.5">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {c.lastMessageText || formatPeerRoleOrPhoneHint(c.peerKey, c.peerBio, isEn)}
+                      </p>
                       {c.unreadCount > 0 && (
-                        <span className="min-w-[18px] h-[18px] px-1 rounded-full accent-btn text-white text-[10px] font-bold flex items-center justify-center">
+                        <span className="min-w-[19px] h-[19px] px-1 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center font-mono-num shrink-0">
                           {c.unreadCount}
                         </span>
                       )}
                     </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                      {c.lastMessageText || c.peerBio || (isEn ? 'Tap to start chat' : 'اضغط لبدء المحادثة')}
-                    </p>
                   </div>
                 </button>
               );
@@ -335,144 +465,206 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
         </div>
       </aside>
 
-      {/* Active Conversation Panel */}
+      {/* Active WhatsApp/Messenger Conversation Area */}
       <section
-        className={`md:col-span-8 min-h-0 flex flex-col bg-slate-50/40 dark:bg-slate-950/35 ${
+        data-testid="chat-conversation-panel"
+        className={`md:col-span-8 min-h-0 flex flex-col bg-slate-100/70 dark:bg-slate-950/60 ${
           selectedPeerKey ? 'flex' : 'hidden md:flex'
         }`}
       >
         {!activePeer ? (
-          <div className="flex-1 flex flex-col items-center justify-center text-center p-6 text-slate-500 dark:text-slate-400 space-y-2">
-            <MessagesSquare className="w-10 h-10 text-sky-500/60" />
-            <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
-              {isEn ? 'Select a colleague to message privately' : 'اختر زميلاً لبدء محادثة خاصة'}
+          <div className="flex-1 flex flex-col items-center justify-center text-center p-6 text-slate-500 dark:text-slate-400 space-y-2.5">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+              <MessagesSquare className="w-7 h-7" />
+            </div>
+            <p className="text-sm font-bold text-slate-800 dark:text-slate-200">
+              {isEn ? 'Select a conversation to start messaging' : 'اختر محادثة من القائمة للبدء فوراً'}
             </p>
-            <p className="text-xs max-w-sm">
+            <p className="text-xs max-w-sm leading-relaxed">
               {isEn
-                ? 'Messages are strictly isolated between you and the chosen recipient.'
-                : 'جميع المحادثات معزولة ومقتصرة تماماً على طرفي الحوار فقط.'}
+                ? 'Private team chat synced by your operator name and phone with automatic profanity screening.'
+                : 'محادثات ثنائية آمنة ومربوطة بهوية الاسم ورقم التليفون مع فحص تلقائي لمنع أي ألفاظ مسيئة.'}
             </p>
           </div>
         ) : (
           <>
-            <div className="px-4 py-3 glass-subtle border-b border-slate-200/70 dark:border-slate-700/70 flex items-center gap-3 shrink-0">
+            {/* Conversation Header */}
+            <div className="px-4 py-3 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 flex items-center gap-3 shrink-0">
               <button
                 type="button"
+                data-testid="chat-mobile-back-btn"
                 onClick={() => setSelectedPeerKey(null)}
-                className="md:hidden p-1.5 rounded-lg hover:bg-slate-200/60 dark:hover:bg-slate-800"
-                aria-label="Back"
+                className="md:hidden p-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label={isEn ? 'Back to chats' : 'رجوع للقائمة'}
               >
                 {isRtl ? <ArrowRight className="w-4 h-4" /> : <ArrowLeft className="w-4 h-4" />}
               </button>
 
-              {activePeer.peerAvatarDataUrl ? (
-                <img
-                  src={activePeer.peerAvatarDataUrl}
-                  alt={activePeer.peerName}
-                  className="w-9 h-9 rounded-full object-cover border border-white/40 shrink-0"
+              <div className="relative shrink-0">
+                {activePeer.peerAvatarDataUrl ? (
+                  <img
+                    src={activePeer.peerAvatarDataUrl}
+                    alt={activePeer.peerName}
+                    className="w-10 h-10 rounded-full object-cover border border-white/50 dark:border-slate-700"
+                  />
+                ) : (
+                  <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#1E3A5F] to-emerald-600 text-white flex items-center justify-center text-xs font-bold">
+                    {getInitials(activePeer.peerName)}
+                  </div>
+                )}
+                <span
+                  className={`absolute bottom-0 ${isRtl ? 'left-0' : 'right-0'} w-2.5 h-2.5 rounded-full border-2 border-white dark:border-slate-900 ${
+                    isRecentlyActive(activePeer.updatedAt) ? 'bg-emerald-500' : 'bg-slate-400'
+                  }`}
                 />
-              ) : (
-                <div className="w-9 h-9 rounded-full accent-pill border flex items-center justify-center text-xs font-bold shrink-0">
-                  {getInitials(activePeer.peerName)}
-                </div>
-              )}
+              </div>
 
               <div className="min-w-0 flex-1">
                 <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
                   {activePeer.peerName}
                 </h3>
-                {activePeer.peerBio && (
-                  <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                    {activePeer.peerBio}
-                  </p>
-                )}
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-400 truncate">
+                  {isRecentlyActive(activePeer.updatedAt)
+                    ? isEn
+                      ? 'Active recently'
+                      : 'نشط الآن'
+                    : formatPeerRoleOrPhoneHint(activePeer.peerKey, activePeer.peerBio, isEn)}
+                </p>
               </div>
 
               {isSending ? (
-                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-sky-600 dark:text-sky-400 shrink-0">
-                  <Loader2 className="w-3 h-3 animate-spin" />
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   <span>{isEn ? 'Sending...' : 'جاري الإرسال'}</span>
                 </span>
               ) : typeof navigator !== 'undefined' && navigator.onLine === false ? (
-                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-600 dark:text-amber-400 shrink-0">
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-600 dark:text-amber-400 shrink-0">
                   <WifiOff className="w-3.5 h-3.5" />
-                  <span>{isEn ? 'Offline Queue' : 'وضع الانتظار'}</span>
+                  <span>{isEn ? 'Queued Offline' : 'في الانتظار'}</span>
                 </span>
               ) : null}
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-2.5">
+            {/* Message Bubbles Stream with Date Dividers */}
+            <div className="flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-5 py-4 space-y-2.5">
               {isLoadingChat && combinedMessages.length === 0 ? (
                 <div className="py-10 text-center text-xs text-slate-400">
                   <Loader2 className="w-4 h-4 animate-spin inline mr-1" />
-                  {isEn ? 'Loading messages...' : 'جاري تحميل الرسائل...'}
+                  {isEn ? 'Loading messages...' : 'جاري تحميل المحادثة...'}
                 </div>
               ) : combinedMessages.length === 0 ? (
-                <div className="py-12 text-center text-xs text-slate-400">
-                  {isEn ? 'Say hello!' : 'ابدأ المحادثة بأول رسالة!'}
+                <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+                  {isEn ? 'Send a greeting to start the conversation!' : 'أرسل أول رسالة لبدء المحادثة الآن'}
                 </div>
               ) : (
-                combinedMessages.map((msg) => {
+                combinedMessages.map((msg, idx) => {
                   const isMine = msg.senderKey === callerKey || msg.status === 'pending';
+                  const prevMsg = idx > 0 ? combinedMessages[idx - 1] : null;
+                  const currDay = new Date(msg.createdAt).toDateString();
+                  const prevDay = prevMsg ? new Date(prevMsg.createdAt).toDateString() : '';
+                  const showDateDivider = idx === 0 || currDay !== prevDay;
+
                   return (
-                    <div
-                      key={msg.id}
-                      className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
-                    >
-                      <div
-                        className={`max-w-[78%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed shadow-xs ${
-                          isMine
-                            ? 'accent-btn text-white rounded-be-sm'
-                            : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200/70 dark:border-slate-700/70 rounded-bs-sm'
-                        }`}
-                      >
-                        <p className="whitespace-pre-line break-words">{msg.text}</p>
-                        <div className="mt-1 flex items-center justify-end gap-1 text-[9px] opacity-80 font-mono-num">
-                          <span>
-                            {new Date(msg.createdAt).toLocaleTimeString(
-                              isEn ? 'en-US' : 'ar-SA',
-                              { hour: '2-digit', minute: '2-digit' }
-                            )}
+                    <React.Fragment key={msg.id}>
+                      {showDateDivider && (
+                        <div className="flex justify-center my-2">
+                          <span className="rounded-lg bg-slate-200/80 dark:bg-slate-800/90 px-3 py-1 text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                            {formatDayDividerLabel(msg.createdAt, isEn)}
                           </span>
-                          {isMine && (
-                            msg.status === 'pending' ? (
-                              <Clock className="w-3 h-3 text-amber-200" />
-                            ) : msg.status === 'read' ? (
-                              <CheckCheck className="w-3 h-3 text-sky-200" />
-                            ) : (
-                              <Check className="w-3 h-3" />
-                            )
-                          )}
+                        </div>
+                      )}
+                      <div
+                        data-testid={isMine ? 'chat-bubble-mine' : 'chat-bubble-peer'}
+                        className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
+                      >
+                        <div
+                          className={`max-w-[82%] sm:max-w-[74%] rounded-2xl px-3.5 py-2 text-xs sm:text-[13px] leading-relaxed shadow-xs ${
+                            isMine
+                              ? 'bg-[#075E54] dark:bg-emerald-700 text-white rounded-be-none'
+                              : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700/80 rounded-bs-none'
+                          }`}
+                        >
+                          <p className="whitespace-pre-line break-words">{msg.text}</p>
+                          <div
+                            className={`mt-1 flex items-center justify-end gap-1 text-[10px] font-mono-num ${
+                              isMine ? 'text-emerald-100/85' : 'text-slate-400 dark:text-slate-400'
+                            }`}
+                          >
+                            <span>
+                              {new Date(msg.createdAt).toLocaleTimeString(
+                                isEn ? 'en-US' : 'ar-SA',
+                                { hour: '2-digit', minute: '2-digit' }
+                              )}
+                            </span>
+                            {isMine && (
+                              msg.status === 'pending' ? (
+                                <Clock className="w-3 h-3 text-amber-200" aria-label="pending" />
+                              ) : msg.status === 'read' ? (
+                                <CheckCheck className="w-3.5 h-3.5 text-sky-300" aria-label="read" />
+                              ) : (
+                                <Check className="w-3.5 h-3.5 text-emerald-100" aria-label="sent" />
+                              )
+                            )}
+                          </div>
                         </div>
                       </div>
-                    </div>
+                    </React.Fragment>
                   );
                 })
               )}
               <div ref={messagesBottomRef} />
             </div>
 
+            {/* Profanity / Delivery Error Alert Bar */}
+            {sendError && (
+              <div
+                role="alert"
+                data-testid="chat-send-error-alert"
+                className="mx-3 mb-2 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/70 px-3 py-2 text-xs font-semibold text-rose-800 dark:text-rose-200 flex items-center justify-between gap-2 shrink-0"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                  <span className="truncate">{sendError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSendError(null)}
+                  aria-label="إغلاق التنبيه"
+                  className="p-1 rounded hover:bg-rose-200/60 dark:hover:bg-rose-900/60 shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Sticky Bottom Messenger/WhatsApp Composer */}
             <form
               onSubmit={handleSend}
-              className="sticky bottom-0 z-10 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-slate-200/70 dark:border-slate-700/70 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md flex items-center gap-2 shrink-0"
+              className="sticky bottom-0 z-10 px-3 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] border-t border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md flex items-center gap-2 shrink-0"
             >
               <input
+                ref={composerInputRef}
                 type="text"
+                data-testid="chat-composer-input"
                 value={draftText}
-                onChange={(e) => setDraftText(e.target.value)}
-                placeholder={isEn ? 'Type a private message...' : 'اكتب رسالتك الخاصة...'}
-                className="flex-1 min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                onChange={(e) => {
+                  setDraftText(e.target.value);
+                  if (sendError) setSendError(null);
+                }}
+                placeholder={isEn ? 'Type a message...' : 'اكتب رسالة...'}
+                className="flex-1 min-h-[42px] rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-4 py-2 text-xs sm:text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
               />
               <button
                 type="submit"
+                data-testid="chat-send-btn"
                 disabled={isSending || !draftText.trim()}
                 aria-label={isEn ? 'Send message' : 'إرسال الرسالة'}
-                className="w-10 h-10 rounded-xl accent-btn text-white flex items-center justify-center shrink-0 disabled:opacity-45"
+                className="w-11 h-11 rounded-2xl bg-[#075E54] hover:bg-[#064e46] dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white flex items-center justify-center shrink-0 disabled:opacity-45 transition-colors shadow-xs cursor-pointer"
               >
                 {isSending ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <Loader2 className="w-4.5 h-4.5 animate-spin" />
                 ) : (
-                  <Send className={`w-4 h-4 ${!isRtl ? 'rotate-180' : ''}`} />
+                  <Send className={`w-4.5 h-4.5 ${!isRtl ? 'rotate-180' : ''}`} />
                 )}
               </button>
             </form>

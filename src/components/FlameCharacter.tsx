@@ -993,12 +993,12 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
 
   const bubblePosClass =
     bubbleAlign === 'left'
-      ? 'left-0 text-start'
+      ? 'left-1 text-start'
       : bubbleAlign === 'center'
       ? 'left-1/2 -translate-x-1/2 text-center'
-      : 'right-0 text-end';
+      : 'right-1 text-end';
 
-  const bubbleVerticalClass = bubblePlacement === 'bottom' ? '-bottom-10' : '-top-10';
+  const bubbleVerticalClass = bubblePlacement === 'bottom' ? '-bottom-11' : '-top-11';
 
   const ariaLabel =
     language === 'en'
@@ -1297,8 +1297,8 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
   );
 
   const speechTextShadow = isDark
-    ? '0 1px 8px rgba(2, 6, 23, 0.96), 0 0 3px rgba(2, 6, 23, 0.96)'
-    : '0 1px 6px rgba(255, 255, 255, 0.96), 0 0 3px rgba(255, 255, 255, 0.96)';
+    ? '0 0 10px rgba(2, 6, 23, 0.98), 0 0 5px rgba(2, 6, 23, 0.98), 0 1px 2px rgba(2, 6, 23, 0.98)'
+    : '0 0 10px rgba(255, 255, 255, 0.99), 0 0 5px rgba(255, 255, 255, 0.99), 0 1px 2px rgba(255, 255, 255, 0.99)';
 
   return (
     <div
@@ -1323,7 +1323,7 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
           data-testid="companion-speech-bubble"
           data-bubble-style="transparent"
           style={{ textShadow: speechTextShadow }}
-          className={`absolute ${bubbleVerticalClass} ${bubblePosClass} w-max max-w-[min(290px,calc(100vw-36px))] bg-transparent border-0 shadow-none px-2 py-1 text-xs sm:text-sm font-bold leading-relaxed tracking-normal whitespace-pre-wrap pointer-events-none select-none z-20 ${
+          className={`absolute ${bubbleVerticalClass} ${bubblePosClass} w-max max-w-[min(220px,calc(100vw-40px))] bg-transparent border-0 shadow-none px-1.5 py-0.5 text-[11px] sm:text-xs font-extrabold leading-snug tracking-normal whitespace-pre-wrap pointer-events-none select-none z-20 ${
             isDark ? 'text-white' : 'text-slate-900'
           }`}
         >

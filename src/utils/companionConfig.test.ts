@@ -22,8 +22,8 @@ import {
 
 test('built-in Companion World offers five distinct characters and avatar shapes with full parity', () => {
   const ids = BUILT_IN_CHARACTERS.map((c) => c.id);
-  assert.deepEqual(ids, ['wameed', 'rased', 'sharara', 'sukoon', 'maidani']);
-  assert.equal(AVATAR_SHAPES.length, 5);
+  assert.deepEqual(ids, ['wameed', 'rased', 'sharara', 'sukoon', 'maidani', 'penguin', 'bear', 'fox', 'owl', 'cat', 'rabbit', 'dragon']);
+  assert.equal(AVATAR_SHAPES.length, 12);
   for (const c of BUILT_IN_CHARACTERS) {
     assert.ok(c.nameAr.length > 0 && c.nameEn.length > 0);
   }
@@ -126,5 +126,21 @@ test('daily tasks reset cleanly on new date and resetCompanionPreferences restor
   assert.equal(restored.avatarShape, 'wameed');
   assert.equal(restored.userNickname, '');
   assert.equal(restored.soundEnabled, false);
+  assert.equal(restored.typingSoundEnabled, true);
   assert.equal(restored.interactionWay, 'friendly_fun');
 });
+
+test('typingSoundEnabled persists safely and playTypingKeySound no-ops outside browser or when disabled', async () => {
+  const { playTypingKeySound } = await import('./companionConfig');
+  assert.doesNotThrow(() => playTypingKeySound(true));
+  assert.doesNotThrow(() => playTypingKeySound(false));
+
+  const saved = saveCompanionPreferences({
+    ...DEFAULT_COMPANION_PREFERENCES,
+    typingSoundEnabled: false,
+  });
+  assert.equal(saved.typingSoundEnabled, false);
+  assert.equal(loadCompanionPreferences().typingSoundEnabled, false);
+  assert.equal(resetCompanionPreferences().typingSoundEnabled, true);
+});
+

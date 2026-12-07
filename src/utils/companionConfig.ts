@@ -60,6 +60,7 @@ export interface CompanionPreferences {
   autonomousMove: boolean;
   speaks: boolean;
   soundEnabled: boolean;
+  typingSoundEnabled: boolean;
   showNameTag: boolean;
   customCharacters: CustomCompanionCharacter[];
   dailyTasksDate: string;
@@ -309,6 +310,7 @@ export const DEFAULT_COMPANION_PREFERENCES: CompanionPreferences = {
   autonomousMove: true,
   speaks: true,
   soundEnabled: false,
+  typingSoundEnabled: true,
   showNameTag: false,
   customCharacters: [],
   dailyTasksDate: getTodayDateIso(),
@@ -439,6 +441,8 @@ export function mergeWithDefaultPreferences(
     autonomousMove: typeof obj.autonomousMove === 'boolean' ? obj.autonomousMove : true,
     speaks: typeof obj.speaks === 'boolean' ? obj.speaks : true,
     soundEnabled: typeof obj.soundEnabled === 'boolean' ? obj.soundEnabled : false,
+    typingSoundEnabled:
+      typeof obj.typingSoundEnabled === 'boolean' ? obj.typingSoundEnabled : true,
     showNameTag: typeof obj.showNameTag === 'boolean' ? obj.showNameTag : false,
     customCharacters,
     dailyTasksDate: todayIso,
@@ -804,6 +808,53 @@ export function playCompanionChime(
     setTimeout(() => {
       void ctx.close().catch(() => {});
     }, 650);
+  } catch {
+    // ignore Web Audio autoplay restrictions
+  }
+}
+
+let sharedTypingAudioCtx: AudioContext | null = null;
+let lastTypingTapMs = 0;
+
+/**
+ * Soft calm acoustic key tap feedback when typing inside the companion drawer,
+ * using a single shared AudioContext with rate-limiting so rapid input never glitches.
+ */
+export function playTypingKeySound(enabled: boolean): void {
+  if (!enabled || typeof window === 'undefined') return;
+  const nowMs = Date.now();
+  if (nowMs - lastTypingTapMs < 35) return;
+  lastTypingTapMs = nowMs;
+
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    if (!sharedTypingAudioCtx || sharedTypingAudioCtx.state === 'closed') {
+      sharedTypingAudioCtx = new AudioCtx();
+    }
+    if (sharedTypingAudioCtx.state === 'suspended') {
+      void sharedTypingAudioCtx.resume().catch(() => {});
+    }
+
+    const ctx = sharedTypingAudioCtx;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(640, now);
+    osc.frequency.exponentialRampToValueAtTime(340, now + 0.022);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.024, now + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.026);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.03);
   } catch {
     // ignore Web Audio autoplay restrictions
   }

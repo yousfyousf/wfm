@@ -12,6 +12,8 @@ import {
   CloudAlert,
   Save,
   Layers,
+  Pin,
+  RotateCcw,
   FileSpreadsheet,
   SlidersHorizontal,
 } from 'lucide-react';
@@ -98,6 +100,7 @@ import {
   mergePreservedActivityLogs,
   mergePreservedCustomColumns,
   mergePreservedReports,
+  runSafeUpgradeMigrationIfNeeded,
   saveIdbValue,
 } from './utils/appStorage';
 import {
@@ -203,7 +206,27 @@ import {
   saveAnalyticsPanelsConfig,
   type AnalyticsPanelConfigItem,
 } from './utils/analyticsConfig';
-import type { PublicSharedTemplate } from './utils/templatesClient';
+import {
+  publishUiTemplate,
+  recordTemplateTrial,
+  type PublicSharedTemplate,
+} from './utils/templatesClient';
+import {
+  MAIN_WORKSPACE_TEMPLATE_ID,
+  createSchemaFromTemplate,
+  loadTemplateSchemasMap,
+  mutateSchemaAddCustomColumn,
+  mutateSchemaChangeCustomColumnType,
+  mutateSchemaDeleteAnyColumn,
+  mutateSchemaDeleteCustomColumn,
+  mutateSchemaRenameColumn,
+  mutateSchemaRestoreAllColumns,
+  mutateSchemaRestoreHiddenColumn,
+  resolveTargetSchema,
+  saveTemplateSchemasMap,
+  type TemplateSwitcherTarget,
+  type TemplateWorkspaceSchema,
+} from './utils/templateWorkspaceConfig';
 import { ExcelStyleCustomizerModal } from './components/ExcelStyleCustomizerModal';
 import { ProgramCustomizerModal } from './components/ProgramCustomizerModal';
 import { ProfileView } from './components/ProfileView';
@@ -270,8 +293,49 @@ const DEFAULT_ONEDRIVE_SETTINGS: OneDriveSettings = {
   osPushNotificationsEnabled: true,
 };
 
+const HIDE_DEFAULT_WORKSPACE_KEY = 'balaghat_hide_default_workspace_v1';
+const PINNED_PRIMARY_TAB_KEY = 'balaghat_pinned_primary_tab_v1';
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('workspace');
+  const [appliedTemplateTabs, setAppliedTemplateTabs] = useState<Array<{ id: string; name: string; template: PublicSharedTemplate }>>(() => {
+    try {
+      const raw = localStorage.getItem('balaghat_applied_template_tabs_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+  const [isDefaultWorkspaceHidden, setIsDefaultWorkspaceHidden] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(HIDE_DEFAULT_WORKSPACE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [pinnedPrimaryTabId, setPinnedPrimaryTabId] = useState<string>(() => {
+    try {
+      return localStorage.getItem(PINNED_PRIMARY_TAB_KEY) || 'workspace';
+    } catch {
+      return 'workspace';
+    }
+  });
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
+    try {
+      const tabsRaw = localStorage.getItem('balaghat_applied_template_tabs_v1');
+      const tabs = tabsRaw ? (JSON.parse(tabsRaw) as Array<{ id: string }>) : [];
+      const hidden = localStorage.getItem(HIDE_DEFAULT_WORKSPACE_KEY) === 'true';
+      const pinned = localStorage.getItem(PINNED_PRIMARY_TAB_KEY) || 'workspace';
+      if (pinned && pinned !== 'workspace' && Array.isArray(tabs) && tabs.some((t) => t.id === pinned)) {
+        return pinned;
+      }
+      if (hidden && Array.isArray(tabs) && tabs.length > 0) {
+        return tabs[0].id;
+      }
+    } catch {}
+    return 'workspace';
+  });
   const [appLockEnabled, setAppLockEnabled] = useState<boolean>(() => isDataLockEnabled());
   const [isAppLocked, setIsAppLocked] = useState<boolean>(() => isDataLockEnabled());
   const [appLockModalOpen, setAppLockModalOpen] = useState<boolean>(false);
@@ -311,24 +375,51 @@ export default function App() {
     loadAnalyticsPanelsConfig()
   );
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
-  const [appliedTemplateTabs, setAppliedTemplateTabs] = useState<Array<{ id: string; name: string; template: PublicSharedTemplate }>>(() => {
-    try {
-      const raw = localStorage.getItem('balaghat_applied_template_tabs_v1');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {}
-    return [];
-  });
   const appliedTemplateTabsRef = useRef(appliedTemplateTabs);
   appliedTemplateTabsRef.current = appliedTemplateTabs;
+  const [templateSchemasMap, setTemplateSchemasMap] = useState<
+    Record<string, TemplateWorkspaceSchema>
+  >(() => loadTemplateSchemasMap());
+  const [excelSpecTargetId, setExcelSpecTargetId] = useState<string>(MAIN_WORKSPACE_TEMPLATE_ID);
+  const [excelStyleTargetId, setExcelStyleTargetId] = useState<string>('main_workspace');
+
+  useEffect(() => {
+    runSafeUpgradeMigrationIfNeeded(CURRENT_APP_VERSION);
+  }, []);
 
   useEffect(() => {
     try {
       localStorage.setItem('balaghat_applied_template_tabs_v1', JSON.stringify(appliedTemplateTabs));
     } catch {}
   }, [appliedTemplateTabs]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HIDE_DEFAULT_WORKSPACE_KEY, String(isDefaultWorkspaceHidden));
+    } catch {}
+  }, [isDefaultWorkspaceHidden]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PINNED_PRIMARY_TAB_KEY, pinnedPrimaryTabId);
+    } catch {}
+  }, [pinnedPrimaryTabId]);
+
+  useEffect(() => {
+    if (isDefaultWorkspaceHidden && appliedTemplateTabs.length === 0) {
+      setIsDefaultWorkspaceHidden(false);
+    }
+    if (
+      pinnedPrimaryTabId !== 'workspace' &&
+      !appliedTemplateTabs.some((t) => t.id === pinnedPrimaryTabId)
+    ) {
+      setPinnedPrimaryTabId('workspace');
+    }
+  }, [appliedTemplateTabs, isDefaultWorkspaceHidden, pinnedPrimaryTabId]);
+
+  useEffect(() => {
+    saveTemplateSchemasMap(templateSchemasMap);
+  }, [templateSchemasMap]);
 
   useEffect(() => {
     const resolved = getStoredProgramName(language);
@@ -1399,6 +1490,7 @@ export default function App() {
       Boolean(operatorProfile.name.trim());
     if (!hasIdentityOrData) return;
 
+    const delayMs = isDashboardView ? 80 : 1000;
     const timer = window.setTimeout(() => {
       void syncUserWorkspaceSnapshot({
         operatorName: operatorProfileRef.current.name.trim() || undefined,
@@ -1410,7 +1502,7 @@ export default function App() {
         activityLogs,
         onPendingDualDeleteIds: handlePendingDualDeletes,
       });
-    }, 1200);
+    }, delayMs);
     return () => window.clearTimeout(timer);
   }, [
     reports,
@@ -1423,6 +1515,7 @@ export default function App() {
     operatorProfile.hasCompletedOnboarding,
     storageHydrated,
     isAppLocked,
+    isDashboardView,
   ]);
 
   useEffect(() => {
@@ -1933,44 +2026,187 @@ export default function App() {
     []
   );
 
-  const handleApplySharedTemplate = useCallback((tpl: PublicSharedTemplate) => {
-    const { tabs, targetTabId } = upsertAppliedTemplateTab(appliedTemplateTabsRef.current, tpl);
-    appliedTemplateTabsRef.current = tabs;
-    setAppliedTemplateTabs(tabs);
-    setActiveTab(targetTabId);
-    if (tpl.columnTitles && Object.keys(tpl.columnTitles).length > 0) {
-      setColumnTitles((prev) => {
-        const next = { ...prev, ...tpl.columnTitles };
-        setStoredColumnTitles(next);
-        return next;
+  const mainWorkspaceSchema = useMemo<TemplateWorkspaceSchema>(
+    () => ({
+      templateId: MAIN_WORKSPACE_TEMPLATE_ID,
+      customColumns,
+      columnOrder,
+      columnTitles,
+      hiddenColumns,
+      excelStyle: excelStyleConfig,
+      excelFilename: settings.excelFilename,
+    }),
+    [
+      customColumns,
+      columnOrder,
+      columnTitles,
+      hiddenColumns,
+      excelStyleConfig,
+      settings.excelFilename,
+    ]
+  );
+
+  const updateIsolatedTemplateSchema = useCallback(
+    (
+      targetId: string,
+      updater: (prev: TemplateWorkspaceSchema) => TemplateWorkspaceSchema
+    ) => {
+      if (!targetId || targetId === MAIN_WORKSPACE_TEMPLATE_ID || targetId === 'main_workspace') {
+        return;
+      }
+      const matchedTab = appliedTemplateTabsRef.current.find((t) => t.id === targetId);
+      setTemplateSchemasMap((prevMap) => {
+        const current =
+          prevMap[targetId] ||
+          createSchemaFromTemplate(targetId, matchedTab?.template, excelStyleConfig);
+        return {
+          ...prevMap,
+          [targetId]: updater(current),
+        };
+      });
+    },
+    [excelStyleConfig]
+  );
+
+  const resolvedExcelSpecTargetId = useMemo(() => {
+    if (
+      excelSpecTargetId !== MAIN_WORKSPACE_TEMPLATE_ID &&
+      appliedTemplateTabs.some((t) => t.id === excelSpecTargetId)
+    ) {
+      return excelSpecTargetId;
+    }
+    return MAIN_WORKSPACE_TEMPLATE_ID;
+  }, [excelSpecTargetId, appliedTemplateTabs]);
+
+  const resolvedExcelStyleTargetId = useMemo(() => {
+    if (
+      excelStyleTargetId !== 'main_workspace' &&
+      appliedTemplateTabs.some((t) => t.id === excelStyleTargetId)
+    ) {
+      return excelStyleTargetId;
+    }
+    return 'main_workspace';
+  }, [excelStyleTargetId, appliedTemplateTabs]);
+
+  const excelTemplateTargets = useMemo<TemplateSwitcherTarget[]>(() => {
+    const mainLabel = language === 'en' ? 'Reports Board (Main)' : 'لوحة البلاغات';
+    const items: TemplateSwitcherTarget[] = [
+      {
+        id: MAIN_WORKSPACE_TEMPLATE_ID,
+        label: mainLabel,
+        isMain: true,
+        columnsCount:
+          BASE_EXCEL_SPEC_COLUMNS.length + customColumns.length - hiddenColumns.length,
+        category: 'main',
+      },
+    ];
+    for (const tab of appliedTemplateTabs) {
+      const schema = resolveTargetSchema(tab.id, mainWorkspaceSchema, templateSchemasMap, tab);
+      items.push({
+        id: tab.id,
+        label: tab.name,
+        isMain: false,
+        columnsCount:
+          BASE_EXCEL_SPEC_COLUMNS.length +
+          schema.customColumns.length -
+          schema.hiddenColumns.length,
+        category: tab.template.category,
       });
     }
-    if (Array.isArray(tpl.customColumns) && tpl.customColumns.length > 0) {
-      const normalizedCols: CustomColumn[] = tpl.customColumns.map((c) => ({
-        id: c.id,
-        name: c.name,
-        type: normalizeCustomColumnType(c.type),
+    return items;
+  }, [
+    language,
+    customColumns.length,
+    hiddenColumns.length,
+    appliedTemplateTabs,
+    mainWorkspaceSchema,
+    templateSchemasMap,
+  ]);
+
+  const activeExcelSpecTab = useMemo(
+    () => appliedTemplateTabs.find((t) => t.id === resolvedExcelSpecTargetId) || null,
+    [appliedTemplateTabs, resolvedExcelSpecTargetId]
+  );
+
+  const activeExcelSpecSchema = useMemo(
+    () =>
+      resolveTargetSchema(
+        resolvedExcelSpecTargetId,
+        mainWorkspaceSchema,
+        templateSchemasMap,
+        activeExcelSpecTab
+      ),
+    [resolvedExcelSpecTargetId, mainWorkspaceSchema, templateSchemasMap, activeExcelSpecTab]
+  );
+
+  const activeExcelStyleTab = useMemo(
+    () => appliedTemplateTabs.find((t) => t.id === resolvedExcelStyleTargetId) || null,
+    [appliedTemplateTabs, resolvedExcelStyleTargetId]
+  );
+
+  const activeExcelStyleSchema = useMemo(
+    () =>
+      resolvedExcelStyleTargetId === 'main_workspace'
+        ? mainWorkspaceSchema
+        : resolveTargetSchema(
+            resolvedExcelStyleTargetId,
+            mainWorkspaceSchema,
+            templateSchemasMap,
+            activeExcelStyleTab
+          ),
+    [resolvedExcelStyleTargetId, mainWorkspaceSchema, templateSchemasMap, activeExcelStyleTab]
+  );
+
+  const handleApplySharedTemplate = useCallback(
+    (tpl: PublicSharedTemplate) => {
+      const { tabs, targetTabId } = upsertAppliedTemplateTab(appliedTemplateTabsRef.current, tpl);
+      appliedTemplateTabsRef.current = tabs;
+      setAppliedTemplateTabs(tabs);
+      setTemplateSchemasMap((prevMap) => ({
+        ...prevMap,
+        [targetTabId]: createSchemaFromTemplate(targetTabId, tpl, excelStyleConfig),
       }));
-      setCustomColumns((prev) => mergePreservedCustomColumns(prev, normalizedCols));
-    }
-    if (tpl.excelStyle) {
-      const mergedExcelStyle: ExcelTableStyleConfig = {
-        ...DEFAULT_EXCEL_STYLE_CONFIG,
-        ...tpl.excelStyle,
-      };
-      setExcelStyleConfig(mergedExcelStyle);
-      saveExcelStyleConfig(mergedExcelStyle);
-    }
-    if (tpl.analyticsLayout && Array.isArray(tpl.analyticsLayout.panels)) {
-      const normalizedPanels = normalizeAnalyticsPanels(tpl.analyticsLayout.panels);
-      setAnalyticsPanels(normalizedPanels);
-      saveAnalyticsPanelsConfig(normalizedPanels);
-    }
-    setDriveBackupToast({
-      type: 'success',
-      message: `تمت إضافة قالب "${tpl.name}" إلى الشريط وتطبيقه بنجاح دون المساس بسجلاتك.`,
-    });
-  }, []);
+      setExcelSpecTargetId(targetTabId);
+      setActiveTab(targetTabId);
+
+      // Register template application/sync immediately in Dashboard with operator identity
+      void recordTemplateTrial(tpl.id);
+      if (tpl.id.startsWith('imported_tpl_') || tpl.id.startsWith('custom_preset_')) {
+        void publishUiTemplate({
+          name: tpl.name,
+          description: tpl.description,
+          category: tpl.category,
+          programName: tpl.programName,
+          columnTitles: tpl.columnTitles || {},
+          customColumns: (tpl.customColumns || []).map((c) => ({
+            id: c.id,
+            name: c.name,
+            type: normalizeCustomColumnType(c.type),
+          })),
+          excelStyle: excelStyleConfig,
+          analyticsLayout: { panels: analyticsPanels },
+        });
+      }
+      void sendTelemetryAction({
+        actionType: 'TEMPLATE_CREATE',
+        actionSummary: `إضافة وتفعيل قالب "${tpl.name}" (${tpl.programName})`,
+        operatorName: operatorProfileRef.current.name.trim() || undefined,
+        operatorPhone: operatorProfileRef.current.phone.trim() || undefined,
+        changes: {
+          templateId: tpl.id,
+          templateName: tpl.name,
+          programName: tpl.programName,
+          category: tpl.category,
+        },
+      });
+
+      setDriveBackupToast({
+        type: 'success',
+        message: `تمت إضافة قالب "${tpl.name}" إلى الشريط وتطبيقه كمساحة مستقلة مع بقاء «لوحة البلاغات» وسجلاتها دون تغيير.`,
+      });
+    },
+    [excelStyleConfig, analyticsPanels]
+  );
 
   const handleRestorePreviousTemplate = useCallback(
     (snap: {
@@ -3335,6 +3571,9 @@ export default function App() {
     return (
       <>
         <OwnerDashboardView
+        localDeviceReportsCount={reports.length}
+        localDeviceActivityLogsCount={activityLogs.length}
+        localDeviceCustomColumnsCount={customColumns.length}
         onBackToApp={() => {
           if (typeof window !== 'undefined') {
             window.history.replaceState(null, '', '/');
@@ -3426,6 +3665,7 @@ export default function App() {
     <MotionConfig reducedMotion={appearance.lowSpecMode ? 'always' : 'user'}>
       <SplashScreen visible={!storageHydrated} />
       <div
+        dir={isRtl ? 'rtl' : 'ltr'}
         aria-hidden={isAppLocked}
         className={`no-print min-h-screen overflow-x-hidden app-ambient-canvas text-slate-900 dark:text-slate-100 flex flex-col ${
           appearance.lowSpecMode ? '' : 'transition-colors'
@@ -3490,39 +3730,72 @@ export default function App() {
             aria-label={language === 'en' ? 'Primary navigation' : 'شريط التنقل السفلي'}
             className="order-3 w-full flex items-center justify-start gap-3 sm:gap-5 px-1 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 overflow-x-auto no-scrollbar scroll-smooth border-t border-slate-200/60 dark:border-white/10 pt-1.5"
           >
-            {/* Tab 1: Workspace (لوحة البلاغات) */}
-            <button
-              type="button"
-              data-action="tab-workspace"
-              data-testid="nav-workspace-btn"
-              onClick={() => setActiveTab('workspace')}
-              className={`relative whitespace-nowrap shrink-0 py-2 min-h-[40px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                activeTab === 'workspace'
-                  ? 'text-slate-900 dark:text-white font-semibold'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <span>{t('tabWorkspace')}</span>
-              {activeTab === 'workspace' && (
-                <motion.span
-                  layoutId="active-nav-tab-indicator"
-                  transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-                  className="absolute inset-x-0 bottom-0 h-0.5 rounded-full"
-                  style={{ backgroundColor: appearance.accentColor }}
-                />
-              )}
-            </button>
+            {/* Tab 1: Workspace (لوحة البلاغات) — hideable when additional templates exist, restorable anytime */}
+            {!isDefaultWorkspaceHidden ? (
+              <button
+                type="button"
+                data-action="tab-workspace"
+                data-testid="nav-workspace-btn"
+                onClick={() => setActiveTab('workspace')}
+                className={`relative whitespace-nowrap shrink-0 py-2 min-h-[40px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  activeTab === 'workspace'
+                    ? 'text-slate-900 dark:text-white font-semibold'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {pinnedPrimaryTabId === 'workspace' && appliedTemplateTabs.length > 0 && (
+                  <Pin className="w-3 h-3 text-amber-500 shrink-0" aria-hidden="true" />
+                )}
+                <span>{t('tabWorkspace')}</span>
+                {activeTab === 'workspace' && (
+                  <motion.span
+                    layoutId="active-nav-tab-indicator"
+                    transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                    className="absolute inset-x-0 bottom-0 h-0.5 rounded-full"
+                    style={{ backgroundColor: appearance.accentColor }}
+                  />
+                )}
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="nav-workspace-btn"
+                onClick={() => {
+                  setIsDefaultWorkspaceHidden(false);
+                  setActiveTab('workspace');
+                }}
+                title={
+                  language === 'en'
+                    ? 'Restore default Reports Board tab'
+                    : 'استعادة تبويب «لوحة البلاغات» في الشريط'
+                }
+                className="relative whitespace-nowrap shrink-0 py-2 px-1.5 min-h-[40px] inline-flex items-center gap-1 text-xs text-slate-400 hover:text-sky-600 dark:hover:text-sky-300 transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>{language === 'en' ? 'Restore Board' : 'استعادة البلاغات'}</span>
+              </button>
+            )}
 
             {/* Added Templates Side Tabs right next to لوحة البلاغات */}
             {appliedTemplateTabs.map((tplTab) => {
               const isTplActive = activeTab === tplTab.id;
+              const isPinned = pinnedPrimaryTabId === tplTab.id;
               return (
                 <button
                   key={tplTab.id}
                   type="button"
                   data-template-tab="true"
                   data-testid={`nav-template-tab-${tplTab.id}`}
-                  onClick={() => setActiveTab(tplTab.id)}
+                  onClick={() => {
+                    setActiveTab(tplTab.id);
+                    void sendTelemetryAction({
+                      actionType: 'TEMPLATE_OPEN',
+                      actionSummary: `فتح قالب "${tplTab.name}"`,
+                      operatorName: operatorProfileRef.current.name.trim() || undefined,
+                      operatorPhone: operatorProfileRef.current.phone.trim() || undefined,
+                      changes: { templateId: tplTab.id, templateName: tplTab.name },
+                    });
+                  }}
                   title={tplTab.name}
                   className={`relative whitespace-nowrap shrink-0 py-2 px-1 min-h-[40px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                     isTplActive
@@ -3530,7 +3803,11 @@ export default function App() {
                       : 'text-sky-700 dark:text-sky-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  <Layers className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  {isPinned ? (
+                    <Pin className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Layers className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  )}
                   <span className="max-w-[210px] truncate">{tplTab.name}</span>
                   {isTplActive && (
                     <motion.span
@@ -3544,12 +3821,18 @@ export default function App() {
               );
             })}
 
-            {/* Remaining Core Tabs */}
+            {appliedTemplateTabs.length > 0 && (
+              <span
+                className="h-4 w-px bg-slate-300/70 dark:bg-slate-700/70 shrink-0"
+                aria-hidden="true"
+              />
+            )}
+
+            {/* Remaining Core Tabs (Profile resides cleanly in top header bar) */}
             {(
               [
                 { id: 'analytics', label: t('tabAnalytics'), testId: 'nav-comprehensive-analytics-btn', actionAttr: 'tab-analytics', badge: 0 },
                 { id: 'excel', label: t('tabExcel'), testId: 'nav-excel-spec-btn', actionAttr: 'tab-excel', badge: 0 },
-                { id: 'profile', label: t('tabProfile'), testId: 'nav-profile-btn', actionAttr: 'tab-profile', badge: 0 },
                 { id: 'posts', label: t('tabPosts'), testId: 'nav-posts-btn', actionAttr: 'tab-posts', badge: 0 },
                 { id: 'chat', label: t('tabChat'), testId: 'nav-chat-btn', actionAttr: 'tab-chat', badge: unreadChatCount },
               ] as const
@@ -3642,6 +3925,26 @@ export default function App() {
               className="inline-flex items-center justify-center w-10 h-10 rounded-xl glass-subtle text-emerald-700 dark:text-emerald-300 hover:opacity-95 transition-colors cursor-pointer shrink-0"
             >
               <FileSpreadsheet className="w-4.5 h-4.5" aria-hidden="true" />
+            </motion.button>
+
+            <motion.button
+              whileTap={{ scale: 0.94 }}
+              type="button"
+              data-action="tab-profile"
+              data-testid="nav-profile-btn"
+              onClick={() => setActiveTab('profile')}
+              title={t('tabProfile')}
+              aria-label={t('tabProfile')}
+              className={`inline-flex items-center gap-1.5 h-10 px-2.5 sm:px-3 rounded-xl glass-subtle transition-colors cursor-pointer shrink-0 ${
+                activeTab === 'profile'
+                  ? 'ring-2 ring-sky-500/70 text-[#1E3A5F] dark:text-sky-300 font-bold'
+                  : 'text-slate-700 dark:text-slate-200 hover:opacity-95'
+              }`}
+            >
+              <User className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="hidden md:inline text-xs font-semibold whitespace-nowrap">
+                {operatorProfile.name.trim() || t('tabProfile')}
+              </span>
             </motion.button>
 
             <AppearanceTriggerButton
@@ -4124,19 +4427,104 @@ export default function App() {
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
             >
               <ExcelSpecView
-                customColumns={customColumns}
-                columnOrder={columnOrder}
-                onChangeColumnOrder={setColumnOrder}
-                columnTitles={columnTitles}
-                onRenameColumn={handleRenameColumn}
-                hiddenColumns={hiddenColumns}
-                onDeleteAnyColumn={handleDeleteAnyExcelColumn}
-                onRestoreHiddenColumn={handleRestoreHiddenColumn}
-                onRestoreAllColumns={handleRestoreAllColumns}
-                onAddCustomColumn={handleAddCustomColumn}
-                onRenameCustomColumn={handleRenameCustomColumn}
-                onChangeCustomColumnType={handleChangeCustomColumnType}
-                onDeleteCustomColumn={handleDeleteCustomColumn}
+                customColumns={activeExcelSpecSchema.customColumns}
+                columnOrder={activeExcelSpecSchema.columnOrder}
+                onChangeColumnOrder={(nextOrder) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    setColumnOrder(nextOrder);
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) => ({
+                      ...s,
+                      columnOrder: [...nextOrder],
+                    }));
+                  }
+                }}
+                columnTitles={activeExcelSpecSchema.columnTitles}
+                onRenameColumn={(colKey, newTitle) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    return handleRenameColumn(colKey, newTitle);
+                  }
+                  let renameErr: string | undefined;
+                  updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) => {
+                    const res = mutateSchemaRenameColumn(s, colKey, newTitle);
+                    renameErr = res.error;
+                    return res.schema;
+                  });
+                  return renameErr;
+                }}
+                hiddenColumns={activeExcelSpecSchema.hiddenColumns}
+                onDeleteAnyColumn={(colKey, isCustom, customId) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    handleDeleteAnyExcelColumn(colKey, isCustom, customId);
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) =>
+                      mutateSchemaDeleteAnyColumn(s, colKey, isCustom, customId)
+                    );
+                  }
+                }}
+                onRestoreHiddenColumn={(colKey) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    handleRestoreHiddenColumn(colKey);
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) =>
+                      mutateSchemaRestoreHiddenColumn(s, colKey)
+                    );
+                  }
+                }}
+                onRestoreAllColumns={() => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    handleRestoreAllColumns();
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) =>
+                      mutateSchemaRestoreAllColumns(s)
+                    );
+                  }
+                }}
+                onAddCustomColumn={(rawName, rawType) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    return handleAddCustomColumn(rawName, rawType);
+                  }
+                  let addErr: string | undefined;
+                  updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) => {
+                    const res = mutateSchemaAddCustomColumn(s, rawName, rawType);
+                    addErr = res.error;
+                    return res.schema;
+                  });
+                  return addErr;
+                }}
+                onRenameCustomColumn={(colId, rawName) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    return handleRenameCustomColumn(colId, rawName);
+                  }
+                  let renameErr: string | undefined;
+                  updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) => {
+                    const res = mutateSchemaRenameColumn(s, colId, rawName);
+                    renameErr = res.error;
+                    return res.schema;
+                  });
+                  return renameErr;
+                }}
+                onChangeCustomColumnType={(colId, rawType) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    handleChangeCustomColumnType(colId, rawType);
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) =>
+                      mutateSchemaChangeCustomColumnType(s, colId, rawType)
+                    );
+                  }
+                }}
+                onDeleteCustomColumn={(colId) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    handleDeleteCustomColumn(colId);
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) =>
+                      mutateSchemaDeleteCustomColumn(s, colId)
+                    );
+                  }
+                }}
+                templateTargets={excelTemplateTargets}
+                selectedTargetId={resolvedExcelSpecTargetId}
+                onSelectTargetId={(nextId) => setExcelSpecTargetId(nextId)}
               />
             </motion.div>
           )}
@@ -4192,24 +4580,82 @@ export default function App() {
             </motion.div>
           )}
 
-          {appliedTemplateTabs.some((t) => t.id === activeTab) && (
-            <motion.div
-              key={`tab-tpl-${activeTab}`}
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <ActiveTemplateInspectionView
-                templateTab={appliedTemplateTabs.find((t) => t.id === activeTab)!}
-                onRemoveTab={(id) => {
-                  setAppliedTemplateTabs((prev) => prev.filter((p) => p.id !== id));
-                  setActiveTab('workspace');
-                }}
-                onSwitchToWorkspace={() => setActiveTab('workspace')}
-              />
-            </motion.div>
-          )}
+          {appliedTemplateTabs.some((t) => t.id === activeTab) && (() => {
+            const activeTplTab = appliedTemplateTabs.find((t) => t.id === activeTab)!;
+            const activeTplSchema = resolveTargetSchema(
+              activeTplTab.id,
+              mainWorkspaceSchema,
+              templateSchemasMap,
+              activeTplTab
+            );
+            return (
+              <motion.div
+                key={`tab-tpl-${activeTab}`}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <ActiveTemplateInspectionView
+                  templateTab={activeTplTab}
+                  templateSchema={activeTplSchema}
+                  onUpdateTemplateSchema={(updater) => {
+                    updateIsolatedTemplateSchema(activeTplTab.id, updater);
+                    void sendTelemetryAction({
+                      actionType: 'TEMPLATE_EDIT',
+                      actionSummary: `تعديل هيكل وأعمدة قالب "${activeTplTab.name}"`,
+                      operatorName: operatorProfileRef.current.name.trim() || undefined,
+                      operatorPhone: operatorProfileRef.current.phone.trim() || undefined,
+                      changes: { templateId: activeTplTab.id, templateName: activeTplTab.name },
+                    });
+                  }}
+                  alertSettings={settings}
+                  operatorProfile={operatorProfile}
+                  isDarkMode={isDarkMode}
+                  isOnline={isOnline}
+                  lowSpecMode={appearance.lowSpecMode}
+                  activeAccentColor={appearance.accentColor}
+                  onOpenUserRegistration={() => setUserRegModalOpen(true)}
+                  onNotify={(type, message) => setDriveBackupToast({ type, message })}
+                  isPinnedPrimary={pinnedPrimaryTabId === activeTplTab.id}
+                  onTogglePinPrimary={() => {
+                    const nextPin =
+                      pinnedPrimaryTabId === activeTplTab.id ? 'workspace' : activeTplTab.id;
+                    setPinnedPrimaryTabId(nextPin);
+                    setDriveBackupToast({
+                      type: 'success',
+                      message:
+                        nextPin === activeTplTab.id
+                          ? language === 'en'
+                            ? `Pinned "${activeTplTab.name}" as your primary startup board.`
+                            : `تم تثبيت «${activeTplTab.name}» كواجهة رئيسية عند فتح التطبيق.`
+                          : language === 'en'
+                          ? 'Restored Reports Board as primary startup view.'
+                          : 'تمت استعادة «لوحة البلاغات» كواجهة رئيسية افتراضية.',
+                    });
+                  }}
+                  onRemoveTab={(id) => {
+                    const nextTabs = appliedTemplateTabsRef.current.filter((p) => p.id !== id);
+                    setAppliedTemplateTabs(nextTabs);
+                    setTemplateSchemasMap((prevMap) => {
+                      const next = { ...prevMap };
+                      delete next[id];
+                      return next;
+                    });
+                    if (pinnedPrimaryTabId === id) setPinnedPrimaryTabId('workspace');
+                    if (excelSpecTargetId === id) setExcelSpecTargetId(MAIN_WORKSPACE_TEMPLATE_ID);
+                    if (excelStyleTargetId === id) setExcelStyleTargetId('main_workspace');
+                    if (nextTabs.length === 0) setIsDefaultWorkspaceHidden(false);
+                    setActiveTab(nextTabs.length > 0 && isDefaultWorkspaceHidden ? nextTabs[0].id : 'workspace');
+                  }}
+                  onSwitchToWorkspace={() => {
+                    setIsDefaultWorkspaceHidden(false);
+                    setActiveTab('workspace');
+                  }}
+                />
+              </motion.div>
+            );
+          })()}
         </AnimatePresence>
       </main>
 
@@ -4678,20 +5124,40 @@ export default function App() {
 
       <ExcelStyleCustomizerModal
         isOpen={excelStyleModalOpen}
-        config={excelStyleConfig}
+        config={activeExcelStyleSchema.excelStyle}
         activeAccentColor={appearance.accentColor}
-        programName={programName}
-        columnTitles={columnTitles}
-        customColumns={customColumns}
+        programName={
+          resolvedExcelStyleTargetId === 'main_workspace'
+            ? programName
+            : activeExcelStyleTab?.name || programName
+        }
+        columnTitles={activeExcelStyleSchema.columnTitles}
+        customColumns={activeExcelStyleSchema.customColumns}
         analyticsPanels={analyticsPanels}
-        appliedTemplates={appliedTemplateTabs.map(t => ({ id: t.id, name: t.name }))}
+        appliedTemplates={appliedTemplateTabs.map((t) => ({ id: t.id, name: t.name }))}
+        selectedTargetTemplateId={resolvedExcelStyleTargetId}
+        onSelectTargetTemplateId={(targetId) => setExcelStyleTargetId(targetId)}
         onChange={(nextStyle) => {
-          setExcelStyleConfig(nextStyle);
-          saveExcelStyleConfig(nextStyle);
+          if (resolvedExcelStyleTargetId === 'main_workspace') {
+            setExcelStyleConfig(nextStyle);
+            saveExcelStyleConfig(nextStyle);
+          } else {
+            updateIsolatedTemplateSchema(resolvedExcelStyleTargetId, (s) => ({
+              ...s,
+              excelStyle: nextStyle,
+            }));
+          }
         }}
         onReset={() => {
-          const resetConfig = resetExcelStyleConfig();
-          setExcelStyleConfig(resetConfig);
+          if (resolvedExcelStyleTargetId === 'main_workspace') {
+            const resetConfig = resetExcelStyleConfig();
+            setExcelStyleConfig(resetConfig);
+          } else {
+            updateIsolatedTemplateSchema(resolvedExcelStyleTargetId, (s) => ({
+              ...s,
+              excelStyle: { ...DEFAULT_EXCEL_STYLE_CONFIG },
+            }));
+          }
         }}
         onClose={() => setExcelStyleModalOpen(false)}
       />
@@ -4703,55 +5169,122 @@ export default function App() {
         customColumns={customColumns}
         excelStyle={excelStyleConfig}
         analyticsPanels={analyticsPanels}
+        hasTemplateTabs={appliedTemplateTabs.length > 0}
+        isDefaultWorkspaceHidden={isDefaultWorkspaceHidden}
+        onToggleDefaultWorkspaceHidden={(hide) => {
+          if (hide && appliedTemplateTabs.length === 0) return;
+          setIsDefaultWorkspaceHidden(hide);
+          if (hide && activeTab === 'workspace' && appliedTemplateTabs.length > 0) {
+            const target =
+              pinnedPrimaryTabId !== 'workspace' &&
+              appliedTemplateTabs.some((t) => t.id === pinnedPrimaryTabId)
+                ? pinnedPrimaryTabId
+                : appliedTemplateTabs[0].id;
+            setActiveTab(target);
+          } else if (!hide) {
+            setActiveTab('workspace');
+          }
+        }}
+        pinnedPrimaryTabId={pinnedPrimaryTabId}
+        onPinPrimaryTab={(tabId) => setPinnedPrimaryTabId(tabId)}
         onSaveProgramConfig={({ programName: nextName, columnTitles: nextTitles }) => {
-          const cleanName = nextName.trim() || (language === 'en' ? DEFAULT_PROGRAM_NAME_EN : DEFAULT_PROGRAM_NAME_AR);
-          setProgramName(cleanName);
-          setStoredProgramName(cleanName);
+          const cleanName =
+            nextName.trim() ||
+            (language === 'en' ? DEFAULT_PROGRAM_NAME_EN : DEFAULT_PROGRAM_NAME_AR);
           const mergedTitles =
             Object.keys(nextTitles).length === 0
               ? {}
               : { ...columnTitlesRef.current, ...nextTitles };
-          setColumnTitles(mergedTitles);
-          setStoredColumnTitles(mergedTitles);
 
-          // If user chose a domain preset or custom template name, add/switch it as a side tab beside لوحة البلاغات
-          if (
-            cleanName !== DEFAULT_PROGRAM_NAME_AR &&
-            cleanName !== DEFAULT_PROGRAM_NAME_EN &&
-            cleanName !== FIXED_SYSTEM_BRAND_AR &&
-            cleanName !== FIXED_SYSTEM_BRAND_EN
-          ) {
-            const generatedTpl: PublicSharedTemplate = {
-              id: `custom_preset_${cleanName.slice(0, 24)}`,
-              name: cleanName,
-              description:
+          const isMainDefaultName =
+            cleanName === DEFAULT_PROGRAM_NAME_AR ||
+            cleanName === DEFAULT_PROGRAM_NAME_EN ||
+            cleanName === FIXED_SYSTEM_BRAND_AR ||
+            cleanName === FIXED_SYSTEM_BRAND_EN;
+
+          if (isMainDefaultName) {
+            setProgramName(cleanName);
+            setStoredProgramName(cleanName);
+            setColumnTitles(mergedTitles);
+            setStoredColumnTitles(mergedTitles);
+            setDriveBackupToast({
+              type: 'success',
+              message:
                 language === 'en'
-                  ? `Workspace template for ${cleanName}`
-                  : `قالب مخصص لبيئة ${cleanName}`,
-              category: 'custom',
-              programName: cleanName,
-              columnTitles: mergedTitles,
-              customColumns: customColumns.map((c) => ({
-                id: c.id,
-                name: c.name,
-                type: c.type ?? 'text',
-              })),
-              excelStyle: excelStyleConfig,
-              analyticsLayout: { panels: analyticsPanels },
-              createdByName: operatorProfile.name || (language === 'en' ? 'Local' : 'محلي'),
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-              isActive: true,
-              trialsCount: 1,
-            };
-            const { tabs, targetTabId } = upsertAppliedTemplateTab(
-              appliedTemplateTabsRef.current,
-              generatedTpl
-            );
-            appliedTemplateTabsRef.current = tabs;
-            setAppliedTemplateTabs(tabs);
-            setActiveTab(targetTabId);
+                  ? 'Saved workspace column labels.'
+                  : 'تم حفظ تسميات «لوحة البلاغات» بنجاح.',
+            });
+            return;
           }
+
+          // Isolate custom / domain-preset template into its own side tab & schema without mutating لوحة البلاغات globals
+          const generatedTpl: PublicSharedTemplate = {
+            id: `custom_preset_${cleanName.slice(0, 24)}`,
+            name: cleanName,
+            description:
+              language === 'en'
+                ? `Workspace template for ${cleanName}`
+                : `قالب مخصص لبيئة ${cleanName}`,
+            category: 'custom',
+            programName: cleanName,
+            columnTitles: nextTitles,
+            customColumns: customColumns.map((c) => ({
+              id: c.id,
+              name: c.name,
+              type: c.type ?? 'text',
+            })),
+            excelStyle: excelStyleConfig,
+            analyticsLayout: { panels: analyticsPanels },
+            createdByName: operatorProfile.name || (language === 'en' ? 'Local' : 'محلي'),
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            isActive: true,
+            trialsCount: 1,
+          };
+          const { tabs, targetTabId } = upsertAppliedTemplateTab(
+            appliedTemplateTabsRef.current,
+            generatedTpl
+          );
+          appliedTemplateTabsRef.current = tabs;
+          setAppliedTemplateTabs(tabs);
+          setTemplateSchemasMap((prevMap) => ({
+            ...prevMap,
+            [targetTabId]: createSchemaFromTemplate(targetTabId, generatedTpl, excelStyleConfig),
+          }));
+          setExcelSpecTargetId(targetTabId);
+          setActiveTab(targetTabId);
+
+          // Immediately register created template in Dashboard (تتبع القوالب) under operator identity
+          void publishUiTemplate({
+            name: generatedTpl.name,
+            description: generatedTpl.description,
+            category: generatedTpl.category,
+            programName: generatedTpl.programName,
+            columnTitles: generatedTpl.columnTitles,
+            customColumns,
+            excelStyle: excelStyleConfig,
+            analyticsLayout: { panels: analyticsPanels },
+          });
+          void sendTelemetryAction({
+            actionType: 'TEMPLATE_CREATE',
+            actionSummary: `إنشاء وإدراج قالب جديد: "${cleanName}"`,
+            operatorName: operatorProfileRef.current.name.trim() || undefined,
+            operatorPhone: operatorProfileRef.current.phone.trim() || undefined,
+            changes: {
+              templateId: targetTabId,
+              templateName: cleanName,
+              programName: cleanName,
+              columnTitlesCount: Object.keys(nextTitles).length,
+            },
+          });
+
+          setDriveBackupToast({
+            type: 'success',
+            message:
+              language === 'en'
+                ? `Added "${cleanName}" as a dedicated tab next to Reports Board without altering existing labels.`
+                : `تمت إضافة «${cleanName}» كقالب مستقل في الشريط بجانب «لوحة البلاغات» مع الحفاظ التام على لوحة البلاغات دون تغيير.`,
+          });
         }}
         onApplySharedTemplate={handleApplySharedTemplate}
         onRestorePreviousTemplate={handleRestorePreviousTemplate}

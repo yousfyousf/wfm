@@ -698,30 +698,30 @@ export const FEATURE_KNOWLEDGE_BASE: KnowledgeBaseItem[] = [
     titleAr: 'تسجيل سجل جديد',
     titleEn: 'Register New Record',
     answerArVariants: [
-      'أقدر أفتح لك نموذج التسجيل فوراً، وبمجرد إدخال الوقت سيحسب النظام زمن الإسناد تلقائياً ولو تعدى 15 دقيقة بيطلب السبب.',
-      'لإضافة سجل جديد، نستخدم نموذج الإدخال السريع — وهو يحسب الدقائق من لحظة الاستلام للإسناد أوتوماتيك لتسهيل المتابعة.',
+      'أفتح لك نموذج التسجيل فوراً، وبمجرد إدخال الوقت يُحسب التأخير تلقائياً.',
+      'من نموذج الإدخال السريع تُحتسب دقائق الإسناد مباشرة أثناء الكتابة.',
     ],
     answerEnVariants: [
-      'I can open the quick entry form right away. It computes assignment duration automatically and prompts for a reason if over 15 minutes.',
-      'To add a new record, open the quick entry panel—timestamps and delay minutes calculate live as you type.',
+      'I can open the entry form right away — assignment delay calculates live.',
+      'Use the quick entry panel to register records with live delay calculation.',
     ],
     actionKey: 'new_report',
     actionTitleAr: 'فتح نموذج التسجيل',
     actionTitleEn: 'Open Entry Form',
-    doItLabelAr: 'افتحه لي الآن',
+    doItLabelAr: 'افتحه الآن',
     doItLabelEn: 'Open form now',
-    showMeLabelAr: 'شاورلي على مكانه',
+    showMeLabelAr: 'دلّني على مكانه',
     showMeLabelEn: 'Point to it',
     targetSelector: '[data-action="new-report"]',
     targetNameAr: 'نموذج تسجيل السجل الجديد',
     targetNameEn: 'New Record Entry Form',
     promptArVariants: [
-      'حابب أجهز لك النموذج مباشرة، ولا أنورلك مكانه على الشاشة الأول؟',
-      'تقدر تملأ النموذج من فوق مباشرة، أو تخليني أفتحه لك حالاً.',
+      'أجهز لك النموذج أم أشير إلى مكانه أولاً؟',
+      'يمكنك البدء من الأعلى أو أفتحه لك مباشرة.',
     ],
     promptEnVariants: [
-      'Want me to jump straight to the form or highlight it smoothly on screen?',
-      'I can take you directly to the entry panel or spotlight it briefly.',
+      'Open the form now or highlight it briefly?',
+      'Jump straight in or spotlight the form?',
     ],
     chipsAr: ['طريقة عمل النظام', 'تخصيص شكل جدول الإكسيل', 'كيف يحسب التأخير؟'],
     chipsEn: ['System Workflow Diagram', 'Customize Excel Table', 'How is delay calculated?'],
@@ -731,45 +731,45 @@ export const FEATURE_KNOWLEDGE_BASE: KnowledgeBaseItem[] = [
     titleAr: 'تخصيص شكل جدول الإكسيل',
     titleEn: 'Excel Table Style Customizer',
     answerArVariants: [
-      'من أيقونة تنسيق الإكسيل في الشريط العلوي، تقدر تختار قوالب جاهزة زي الرسمي أو الصفوف المتبادلة، وتغيّر لون الترويسة وتجميد أول صف والتجميع النهائي.',
-      'صار عندك تحكم كامل في شكل ملف الإكسيل المُصدّر: الألوان، الشبكة، تظليل الصفوف، عرض الأعمدة التلقائي، مع حفظها أو مشاركتها كتصميم.',
+      'من أيقونة تنسيق الإكسيل العلوية يمكنك تعديل الألوان والقالب وتجميد الترويسة لكل قالب بشكل مستقل.',
+      'خصص ألوان الترويسة والصفوف والتجميع لكل قالب بحرية دون اختلاط بين القوالب.',
     ],
     answerEnVariants: [
-      'Use the Excel Format icon in the top toolbar to pick presets (Formal, Zebra, Summary, Clean), change header colors, toggle gridlines, and freeze the top row.',
-      'You can style exported spreadsheets dynamically with header color sync, auto column widths, and optional totals rows.',
+      'Open Excel Format from the top bar to pick presets, header colors, and freeze panes per isolated template.',
+      'Customize spreadsheet styles independently for each template with live preview.',
     ],
     actionKey: 'excel_style',
     actionTitleAr: 'فتح تخصيص شكل الإكسيل',
     actionTitleEn: 'Open Excel Style Customizer',
     doItLabelAr: 'افتح نافذة التنسيق',
     doItLabelEn: 'Open customizer',
-    showMeLabelAr: 'ورّيني مكان الأيقونة',
+    showMeLabelAr: 'دلّني على الأيقونة',
     showMeLabelEn: 'Highlight icon',
     targetSelector: '[data-action="excel-style"]',
-    targetNameAr: 'أيقونة تنسيق الإكسيل / شكل الجدول في الشريط العلوي',
-    targetNameEn: 'Excel Format / Table Style Icon',
+    targetNameAr: 'أيقونة تنسيق الإكسيل في الشريط العلوي',
+    targetNameEn: 'Excel Format Icon',
     promptArVariants: [
-      'نفتح معاً نافذة تصميم جدول الإكسيل دلوقتي، ولا أظهرلك الأيقونة في الشريط العلوي؟',
-      'أقدر أفتح لك قائمة الأنماط حالاً لتجربتها بالمعاينة الحية.',
+      'نفتح نافذة التنسيق أم أشير إلى أيقونتها العلوية؟',
+      'أفتح لك المعاينة الحية فوراً؟',
     ],
     promptEnVariants: [
-      'Shall I open the live Excel style preview modal or point out its toolbar icon?',
-      'You can customize spreadsheet aesthetics live right now.',
+      'Open the live Excel style customizer or highlight the icon?',
+      'Launch the live style preview now?',
     ],
     chipsAr: ['تصدير Excel', 'تخصيص اسم البرنامج والحقول', 'التحليلات الشاملة'],
     chipsEn: ['Export Excel File', 'Program Name & Fields', 'Comprehensive Analytics'],
   },
   {
     keywords: ['اسم البرنامج', 'كميات الضخ', 'الليفل', 'تغيير المسميات', 'الأعمدة', 'استيراد قالب', 'تصدير قالب', 'استيراد القالب', 'program name', 'preset', 'pumping', 'level', 'columns', 'import template', 'export template'],
-    titleAr: 'تخصيص اسم البرنامج والحقول واستيراد القوالب',
-    titleEn: 'Program Name, Fields & Template Import',
+    titleAr: 'تخصيص الحقول واستيراد القوالب',
+    titleEn: 'Fields & Template Import',
     answerArVariants: [
-      'من نافذة تخصيص البرنامج، تقدر تعدّل اسم النظام الظاهر وتبدّل المسميات فوراً لنشاط متابعة البلاغات أو كميات الضخ أو الليفل بدون ما يضيع ولا سجل قديم.',
-      'لو حابب تشتغل على الضخ أو الليفل أو تغير عناوين الجدول، افتح تخصيص البرنامج وعدّل المسمى في ثوانٍ والبيانات القديمة تظل محفوظة كما هي.',
+      'أضف قوالب جديدة (مثل الضخ أو الليفل) بجانب «لوحة البلاغات» مع إبقاء بياناتك وسجلاتك الأصلية سليمة ومستقلة.',
+      'كل قالب يُضاف يعمل بمساحته وتسمياته المستقلة تماماً دون تعديل «لوحة البلاغات».',
     ],
     answerEnVariants: [
-      'In Program Customizer, rename the workspace and switch domain presets (Complaints, Pumping Quantities, Levels) or adjust column headers without losing any existing records.',
-      'You can rebrand the header name and customize table columns freely while keeping every record intact.',
+      'Add isolated domain templates (Pumping, Levels, or custom) beside Reports Board while keeping all records intact.',
+      'Each template keeps its own isolated columns and labels cleanly separated.',
     ],
     actionKey: 'program_customizer',
     actionTitleAr: 'تخصيص البرنامج والحقول',
@@ -1230,8 +1230,8 @@ export function processAssistantQuery(
       way === 'practical_ops'
         ? `${greeting} معك ${aName} في "${activeProgram}". اكتب رقم بلاغ أو اطلب دلّك على أي أداة.`
         : way === 'quiet_edge'
-        ? `${greeting} ${aName} معك بهدوء على الطرف وقتما احتجت أي معلومة.`
-        : `${greeting} أنا ${aName} داخل "${activeProgram}". اسألني عن أي بلاغ أو مكان أي زر، وللألعاب افتح قسم «الصديق» في الإعدادات!`;
+        ? `${greeting} ${aName} معك بهدوء على الطرف وقتما احتجت أي مساعدة.`
+        : `${greeting} أنا ${aName} في "${activeProgram}". اسألني عن أي بلاغ أو أداة، والألعاب داخل «الإعدادات ← الصديق»!`;
 
     return {
       text: welcomeTextAr,

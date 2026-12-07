@@ -37,7 +37,9 @@ jobs:
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Run unit tests
-        run: npx tsx --test src/utils/*.test.ts server/*.test.ts
+        run: |
+          npx tsx --test src/utils/*.test.ts src/components/*.test.ts server/*.test.ts
+          python3 -m unittest discover -s python_app/tests -v
 
       - name: TypeScript check
         run: npm run lint
@@ -72,7 +74,7 @@ jobs:
             gh release delete "$TAG" --cleanup-tag --yes || true
           fi
 
-          cat > notes.md <<'EOF'
+          sed 's/^          //' > notes.md <<'EOF'
           ## التثبيت على ويندوز
           1. نزّل الملف **BalaghatTracker-Setup-x64.exe** من قائمة الملفات (Assets) بالأسفل.
           2. افتح الملف. إذا ظهرت رسالة **"Windows protected your PC"** اضغط **More info** ثم **Run anyway** (البرنامج غير موقّع رقمياً فقط).

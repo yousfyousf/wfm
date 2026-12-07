@@ -43,6 +43,25 @@ import {
   triggerDownloadFromBlob,
 } from '../utils/bulkExport';
 import type { DailySummaryFocusMode } from '../utils/browserNotification';
+import { useLanguage } from '../utils/i18n';
+
+const DEFAULT_COLUMN_EN_TITLES: Record<string, string> = {
+  'م': '#',
+  'المقاول': 'Contractor',
+  'نوع البلاغ': 'Report Type',
+  'الموقع': 'Location',
+  'أمر العمل \\ العملية': 'Work Order',
+  'تاريخ العملية': 'Operation Date',
+  'وقت بدء العملية': 'Start Time',
+  'وقت الاستلام بالواتساب': 'WhatsApp Time',
+  'تاريخ الإسناد': 'Assignment Date',
+  'وقت إسناد العملية': 'Assignment Time',
+  'مشكلة البلاغ': 'Report Issue',
+  'التسجيل&للاسناد': 'Assign Velocity',
+  'مشكلة الإسناد': 'Assignment Issue',
+  'صورة قبل': 'Before Photo',
+  'صورة بعد': 'After Photo',
+};
 
 export type ReportsSortOption =
   | 'newest'
@@ -182,6 +201,8 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   onNotify,
   lowSpecMode = false,
 }) => {
+  const { language, isRtl } = useLanguage();
+  const isEn = language === 'en';
   const excelInputRef = useRef<HTMLInputElement>(null);
   const [visibleLimit, setVisibleLimit] = useState<number>(5);
   const [isVoiceListening, setIsVoiceListening] = useState<boolean>(false);
@@ -197,6 +218,28 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const recognitionRef = useRef<any>(null);
 
+  const colLabel = (key: string, enFallback: string) => {
+    const custom = columnTitles?.[key];
+    if (custom && custom !== key) return custom;
+    return isEn ? enFallback : key;
+  };
+  const displayColumnTitle = (col: { key: string; title: string; isCustom: boolean }) => {
+    if (!col.isCustom && isEn && col.title === col.key) {
+      return DEFAULT_COLUMN_EN_TITLES[col.key] || col.title;
+    }
+    return col.title;
+  };
+
+  const contractorLabel = colLabel('المقاول', 'Contractor');
+  const reportTypeLabel = colLabel('نوع البلاغ', 'Report Type');
+  const locationLabel = colLabel('الموقع', 'Location');
+  const workOrderLabel = colLabel('أمر العمل \\ العملية', 'Work Order');
+  const opDateLabel = colLabel('تاريخ العملية', 'Operation Date');
+  const assignDateLabel = colLabel('تاريخ الإسناد', 'Assign Date');
+  const assignTimeLabel = colLabel('وقت إسناد العملية', 'Assign Time');
+  const reportIssueLabel = colLabel('مشكلة البلاغ', 'Report Issue');
+  const assignIssueLabel = colLabel('مشكلة الإسناد', 'Assignment Issue');
+
   const isSpeechSupported = useMemo(() => {
     return (
       typeof window !== 'undefined' &&
@@ -209,7 +252,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
 
   const toggleVoiceSearch = () => {
     if (!isSpeechSupported) {
-      setVoiceFeedback('البحث الصوتي غير مدعوم في هذا المتصفح');
+      setVoiceFeedback(isEn ? 'Voice search is not supported in this browser' : 'البحث الصوتي غير مدعوم في هذا المتصفح');
       setTimeout(() => setVoiceFeedback(null), 3500);
       return;
     }
@@ -229,20 +272,20 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
         (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
       const recognition = new SpeechRecognitionClass();
       recognitionRef.current = recognition;
-      recognition.lang = 'ar-SA';
+      recognition.lang = isEn ? 'en-US' : 'ar-SA';
       recognition.continuous = false;
       recognition.interimResults = false;
 
       recognition.onstart = () => {
         setIsVoiceListening(true);
-        setVoiceFeedback('جارِ الاستماع... انطق اسم المقاول أو رقم أمر العمل');
+        setVoiceFeedback(isEn ? 'Listening... speak contractor name or work order' : 'جارِ الاستماع... انطق اسم المقاول أو رقم أمر العمل');
       };
 
       recognition.onresult = (event: any) => {
         const transcript = event.results?.[0]?.[0]?.transcript?.trim() || '';
         if (transcript) {
           onSearchChange(transcript);
-          setVoiceFeedback(`تم التعرف: "${transcript}"`);
+          setVoiceFeedback(isEn ? `Recognized: "${transcript}"` : `تم التعرف: "${transcript}"`);
           setTimeout(() => setVoiceFeedback(null), 3000);
         }
       };
@@ -251,11 +294,11 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
         setIsVoiceListening(false);
         const errType = event?.error;
         if (errType === 'not-allowed') {
-          setVoiceFeedback('تم رفض إذن الوصول للميكروفون');
+          setVoiceFeedback(isEn ? 'Microphone permission denied' : 'تم رفض إذن الوصول للميكروفون');
         } else if (errType === 'no-speech') {
-          setVoiceFeedback('لم يتم التقاط أي صوت، يرجى المحاولة ثانية');
+          setVoiceFeedback(isEn ? 'No speech detected, please try again' : 'لم يتم التقاط أي صوت، يرجى المحاولة ثانية');
         } else {
-          setVoiceFeedback('تعذر التعرف على الصوت');
+          setVoiceFeedback(isEn ? 'Could not recognize speech' : 'تعذر التعرف على الصوت');
         }
         setTimeout(() => setVoiceFeedback(null), 3500);
       };
@@ -267,7 +310,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
       recognition.start();
     } catch {
       setIsVoiceListening(false);
-      setVoiceFeedback('تعذر تشغيل الميكروفون');
+      setVoiceFeedback(isEn ? 'Could not start microphone' : 'تعذر تشغيل الميكروفون');
       setTimeout(() => setVoiceFeedback(null), 3000);
     }
   };
@@ -420,7 +463,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
     const ok = await copyTextToClipboard(workOrder);
     if (ok) {
       setCopiedId(id);
-      onNotify?.('success', `تم نسخ رقم أمر العمل: ${workOrder}`);
+      onNotify?.('success', isEn ? `Copied Work Order: ${workOrder}` : `تم نسخ رقم أمر العمل: ${workOrder}`);
       window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
     }
   };
@@ -428,9 +471,14 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   const handleBulkCsvExport = () => {
     if (selectedRecords.length === 0) return;
     const blob = createSelectedReportsCsvBlob(selectedRecords, customColumns);
-    const filename = `بلاغات_محددة_${new Date().toISOString().slice(0, 10)}.csv`;
+    const filename = `${isEn ? 'selected_reports' : 'بلاغات_محددة'}_${new Date().toISOString().slice(0, 10)}.csv`;
     triggerDownloadFromBlob(blob, filename);
-    onNotify?.('success', `تم تصدير ${selectedRecords.length} بلاغات محددة بصيغة CSV.`);
+    onNotify?.(
+      'success',
+      isEn
+        ? `Exported ${selectedRecords.length} selected reports to CSV.`
+        : `تم تصدير ${selectedRecords.length} بلاغات محددة بصيغة CSV.`
+    );
   };
 
   const handleConfirmBulkDelete = () => {
@@ -446,6 +494,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   return (
     <section
       id="reports-table"
+      dir={isRtl ? 'rtl' : 'ltr'}
       data-action="reports-table"
       data-low-spec={String(lowSpecMode)}
       aria-labelledby="table-heading"
@@ -458,18 +507,18 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
             <h2 id="table-heading" className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100">
-              جدول معاينة البلاغات المسجلة
+              {isEn ? 'Registered Reports Preview Table' : 'جدول معاينة البلاغات المسجلة'}
             </h2>
             <span className="text-xs text-slate-500 dark:text-slate-400">
-              النطاق:{' '}
+              {isEn ? 'Scope:' : 'النطاق:'}{' '}
               <strong className="font-mono-num text-slate-800 dark:text-slate-200">
-                {showAllMonths ? 'جميع الأشهر' : selectedMonth}
+                {showAllMonths ? (isEn ? 'All Months' : 'جميع الأشهر') : selectedMonth}
               </strong>{' '}
-              · المعروض:{' '}
+              · {isEn ? 'Showing:' : 'المعروض:'}{' '}
               <strong className="font-mono-num text-slate-800 dark:text-slate-200">
                 {visibleReports.length}
               </strong>{' '}
-              من{' '}
+              {isEn ? 'of' : 'من'}{' '}
               <strong className="font-mono-num text-slate-800 dark:text-slate-200">
                 {totalCount}
               </strong>
@@ -479,7 +528,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
           {onQuickFilterChange && (
             <div
               role="group"
-              aria-label="تصفية سريعة للبلاغات"
+              aria-label={isEn ? 'Quick filters' : 'تصفية سريعة للبلاغات'}
               data-testid="reports-quick-filter-group"
               className="glass-subtle inline-flex flex-wrap items-center rounded-xl p-0.5 text-[11px] font-semibold max-w-full"
             >
@@ -493,7 +542,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                     : 'text-slate-600 dark:text-slate-300 hover:bg-white/40 dark:hover:bg-white/10'
                 }`}
               >
-                الكل
+                {isEn ? 'All' : 'الكل'}
               </button>
               <button
                 type="button"
@@ -505,7 +554,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                     : 'text-slate-600 dark:text-slate-300 hover:bg-white/40 dark:hover:bg-white/10'
                 }`}
               >
-                مسجلة اليوم (<span className="font-mono-num">{todayReportsCount}</span>)
+                <span>{isEn ? `Today (${todayReportsCount})` : `مسجلة اليوم (${todayReportsCount})`}</span>
               </button>
               <button
                 type="button"
@@ -517,7 +566,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                     : 'text-slate-600 dark:text-slate-300 hover:bg-white/40 dark:hover:bg-white/10'
                 }`}
               >
-                المتأخرة (<span className="font-mono-num">{delayedReportsCount}</span>)
+                <span>{isEn ? `Delayed (${delayedReportsCount})` : `المتأخرة (${delayedReportsCount})`}</span>
               </button>
             </div>
           )}
@@ -527,27 +576,37 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center min-w-0">
           <div className="sm:col-span-5 relative min-w-0">
             <Search
-              className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              className={`w-4 h-4 text-slate-400 dark:text-slate-500 absolute ${isEn ? 'left-3' : 'right-3'} top-1/2 -translate-y-1/2 pointer-events-none`}
               aria-hidden="true"
             />
             <input
               id="search-reports"
               data-action="search-input"
               type="search"
-              aria-label="بحث برقم أمر العمل أو المقاول أو الموقع"
+              aria-label={
+                isEn
+                  ? `Search by ${workOrderLabel}, ${contractorLabel}, or ${locationLabel}`
+                  : `بحث بـ ${workOrderLabel} أو ${contractorLabel} أو ${locationLabel}`
+              }
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="بحث برقم أمر العمل أو المقاول أو الموقع..."
-              className="glass-subtle w-full min-h-[42px] rounded-xl pr-9 pl-16 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
+              placeholder={
+                isEn
+                  ? `Search ${workOrderLabel}, ${contractorLabel}, or ${locationLabel}...`
+                  : columnTitles && Object.keys(columnTitles).length > 0
+                  ? `بحث بـ ${workOrderLabel} أو ${contractorLabel} أو ${locationLabel}...`
+                  : 'بحث برقم أمر العمل أو المقاول أو الموقع...'
+              }
+              className={`glass-subtle w-full min-h-[42px] rounded-xl ${isEn ? 'pl-9 pr-16' : 'pr-9 pl-16'} py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none`}
             />
-            <div className="absolute left-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+            <div className={`absolute ${isEn ? 'right-1.5' : 'left-1.5'} top-1/2 -translate-y-1/2 flex items-center gap-1`}>
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => onSearchChange('')}
-                  aria-label="مسح نص البحث"
+                  aria-label={isEn ? 'Clear search' : 'مسح نص البحث'}
                   className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors rounded"
-                  title="مسح البحث"
+                  title={isEn ? 'Clear search' : 'مسح البحث'}
                 >
                   <X className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
@@ -556,13 +615,13 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 type="button"
                 data-testid="voice-search-btn"
                 onClick={toggleVoiceSearch}
-                aria-label="بحث صوتي"
+                aria-label={isEn ? 'Voice search' : 'بحث صوتي'}
                 className={`p-1.5 rounded-lg transition-all ${
                   isVoiceListening
                     ? 'bg-red-600 text-white animate-pulse'
                     : 'text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400'
                 }`}
-                title="البحث الصوتي"
+                title={isEn ? 'Voice Search' : 'البحث الصوتي'}
               >
                 {isVoiceListening ? (
                   <MicOff className="w-3.5 h-3.5 text-white" aria-hidden="true" />
@@ -587,7 +646,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               htmlFor="month-filter"
               className="text-xs font-semibold text-slate-600 dark:text-slate-300 shrink-0"
             >
-              الشهر:
+              {isEn ? 'Month:' : 'الشهر:'}
             </label>
             <select
               id="month-filter"
@@ -596,7 +655,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               className="glass-subtle font-mono-num w-full min-w-0 min-h-[42px] rounded-xl px-2.5 py-2 text-xs sm:text-sm text-slate-900 dark:text-slate-100 focus:outline-none"
             >
               <option value="ALL">
-                جميع الأشهر ({totalAllMonthsCount ?? reports.length})
+                {isEn ? 'All Months' : 'جميع الأشهر'} ({totalAllMonthsCount ?? reports.length})
               </option>
               {months.map((m) => (
                 <option key={m} value={m}>
@@ -610,16 +669,16 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
             <select
               data-testid="reports-sort-select"
-              aria-label="ترتيب البلاغات"
+              aria-label={isEn ? 'Sort reports' : 'ترتيب البلاغات'}
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as ReportsSortOption)}
               className="glass-subtle w-full min-w-0 min-h-[42px] rounded-xl px-2.5 py-2 text-xs font-semibold text-slate-900 dark:text-slate-100 focus:outline-none"
             >
-              <option value="newest">الأحدث أولاً</option>
-              <option value="oldest">الأقدم أولاً</option>
-              <option value="delay_desc">الأعلى تأخيراً أولاً</option>
-              <option value="delay_asc">الأسرع إسناداً أولاً</option>
-              <option value="contractor">حسب اسم المقاول</option>
+              <option value="newest">{isEn ? 'Newest First' : 'الأحدث أولاً'}</option>
+              <option value="oldest">{isEn ? 'Oldest First' : 'الأقدم أولاً'}</option>
+              <option value="delay_desc">{isEn ? 'Highest Delay' : 'الأعلى تأخيراً أولاً'}</option>
+              <option value="delay_asc">{isEn ? 'Fastest Assigned' : 'الأسرع إسناداً أولاً'}</option>
+              <option value="contractor">{isEn ? `By ${contractorLabel}` : 'حسب اسم المقاول'}</option>
             </select>
           </div>
         </div>
@@ -645,18 +704,18 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             <select
               id="export-mode-select"
               data-testid="export-mode-select"
-              aria-label="طريقة تقسيم ملف التصدير"
+              aria-label={isEn ? 'Export grouping mode' : 'طريقة تقسيم ملف التصدير'}
               value={exportMode}
               onChange={(e) =>
                 onExportModeChange(e.target.value as ExportGroupingMode)
               }
               className="glass-subtle w-full sm:w-auto min-w-0 min-h-[40px] rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none"
             >
-              <option value="selected_month">الشهر المختار ({selectedMonth})</option>
-              <option value="all_by_month">شهر بشهر (كل الأشهر)</option>
-              <option value="by_week">أسبوع بأسبوع</option>
-              <option value="by_year">سنة بسنة</option>
-              <option value="all_single_sheet">الكل في شيت واحد</option>
+              <option value="selected_month">{isEn ? `Selected Month (${selectedMonth})` : `الشهر المختار (${selectedMonth})`}</option>
+              <option value="all_by_month">{isEn ? 'By Month (All Sheets)' : 'شهر بشهر (كل الأشهر)'}</option>
+              <option value="by_week">{isEn ? 'By Week' : 'أسبوع بأسبوع'}</option>
+              <option value="by_year">{isEn ? 'By Year' : 'سنة بسنة'}</option>
+              <option value="all_single_sheet">{isEn ? 'All in Single Sheet' : 'الكل في شيت واحد'}</option>
             </select>
 
             <button
@@ -668,7 +727,17 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             >
               <FileSpreadsheet className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span className="truncate">
-                {exportMode === 'selected_month'
+                {isEn
+                  ? exportMode === 'selected_month'
+                    ? `Export ${selectedMonth} (.xlsx)`
+                    : exportMode === 'all_by_month'
+                    ? 'Export Monthly (.xlsx)'
+                    : exportMode === 'by_week'
+                    ? 'Export Weekly (.xlsx)'
+                    : exportMode === 'by_year'
+                    ? 'Export Yearly (.xlsx)'
+                    : 'Export All (.xlsx)'
+                  : exportMode === 'selected_month'
                   ? `تصدير شهر ${selectedMonth} (.xlsx)`
                   : exportMode === 'all_by_month'
                   ? 'تصدير شهر بشهر (.xlsx)'
@@ -685,11 +754,13 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             type="button"
             data-testid="export-summary-month-btn"
             onClick={onExportSummaryMonth}
-            title="تصدير الأعمدة المختارة فقط (9 أعمدة) للشهر المختار"
+            title={isEn ? 'Export 9 summary columns for selected month' : 'تصدير الأعمدة المختارة فقط (9 أعمدة) للشهر المختار'}
             className="col-span-2 sm:col-span-1 sm:w-auto min-w-0 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-600/40 bg-sky-500/12 px-3 py-1.5 text-xs font-semibold text-sky-900 dark:text-sky-200 hover:bg-sky-500/20 transition-colors"
           >
             <ListChecks className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span className="truncate">تصدير المختصر (9 أعمدة) · {selectedMonth}</span>
+            <span className="truncate">
+              {isEn ? `Export Summary (9 cols) · ${selectedMonth}` : `تصدير المختصر (9 أعمدة) · ${selectedMonth}`}
+            </span>
           </button>
 
           <button
@@ -698,7 +769,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             className="glass-subtle min-w-0 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:opacity-90 transition-opacity"
           >
             <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span className="truncate">استيراد Excel</span>
+            <span className="truncate">{isEn ? 'Import Excel' : 'استيراد Excel'}</span>
           </button>
 
           <button
@@ -708,7 +779,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             className="accent-btn min-w-0 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-white transition-colors"
           >
             <FileText className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span className="truncate">تصدير PDF</span>
+            <span className="truncate">{isEn ? 'Export PDF' : 'تصدير PDF'}</span>
           </button>
 
           <button
@@ -718,7 +789,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             className="min-w-0 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-600/40 bg-emerald-500/12 px-3 py-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-500/20 transition-colors"
           >
             <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span className="truncate">إرسال للواتساب</span>
+            <span className="truncate">{isEn ? 'Send WhatsApp' : 'إرسال للواتساب'}</span>
           </button>
 
           <button
@@ -728,7 +799,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             className="glass-subtle min-w-0 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:opacity-90 transition-opacity"
           >
             <Share2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span className="truncate">مشاركة الإكسيل</span>
+            <span className="truncate">{isEn ? 'Share Excel' : 'مشاركة الإكسيل'}</span>
           </button>
 
           {onOpenCustomColumns && (
@@ -739,7 +810,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               className="glass-subtle min-w-0 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:opacity-90 transition-opacity"
             >
               <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate">إضافة عمود</span>
+              <span className="truncate">{isEn ? 'Add Column' : 'إضافة عمود'}</span>
             </button>
           )}
 
@@ -751,7 +822,11 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               className="min-w-0 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/12 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 transition-colors"
             >
               <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate">حذف حسب المقاول</span>
+              <span className="truncate">
+                {isEn
+                  ? `Delete by ${contractorLabel}`
+                  : contractorLabel === 'المقاول' ? 'حذف حسب المقاول' : `حذف حسب ${contractorLabel}`}
+              </span>
             </button>
           )}
         </div>
@@ -773,7 +848,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 : 'glass-subtle text-slate-700 dark:text-slate-300'
             }`}
           >
-            <span>كل الأشهر</span>
+            <span>{isEn ? 'All Months' : 'كل الأشهر'}</span>
             <span className="font-mono-num opacity-85">
               ({totalAllMonthsCount ?? reports.length})
             </span>
@@ -811,7 +886,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
         >
           <div className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-800 dark:text-sky-300 shrink-0">
             <Filter className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>تصفية سريعة:</span>
+            <span>{isEn ? 'Quick Filter:' : 'تصفية سريعة:'}</span>
           </div>
 
           {onContractorFilterChange && (
@@ -820,7 +895,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 htmlFor="filter-contractor-select"
                 className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap"
               >
-                المقاول:
+                {contractorLabel}:
               </label>
               <select
                 id="filter-contractor-select"
@@ -829,7 +904,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 onChange={(e) => onContractorFilterChange(e.target.value)}
                 className="glass-subtle rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none"
               >
-                <option value="ALL">جميع المقاولين</option>
+                <option value="ALL">{isEn ? `All (${contractorLabel})` : `الكل (${contractorLabel})`}</option>
                 {contractors.map((c) => (
                   <option key={c} value={c}>
                     {c}
@@ -845,7 +920,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 htmlFor="filter-report-type-select"
                 className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap"
               >
-                نوع البلاغ:
+                {reportTypeLabel}:
               </label>
               <select
                 id="filter-report-type-select"
@@ -854,7 +929,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 onChange={(e) => onReportTypeFilterChange(e.target.value)}
                 className="glass-subtle rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none"
               >
-                <option value="ALL">جميع الأنواع</option>
+                <option value="ALL">{isEn ? 'All Types' : 'جميع الأنواع'}</option>
                 {reportTypes.map((rt) => (
                   <option key={rt} value={rt}>
                     {rt}
@@ -867,11 +942,11 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
           {onDelayStatusFilterChange && (
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                حالة التأخير:
+                {isEn ? 'Delay Status:' : 'حالة التأخير:'}
               </span>
               <div
                 role="group"
-                aria-label="تصفية حسب حالة التأخير"
+                aria-label={isEn ? 'Filter by delay status' : 'تصفية حسب حالة التأخير'}
                 data-testid="filter-delay-status-group"
                 className="glass-subtle inline-flex flex-wrap items-center rounded-lg p-0.5 text-[11px] font-semibold"
               >
@@ -885,7 +960,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                       : 'text-slate-600 dark:text-slate-300'
                   }`}
                 >
-                  الكل
+                  {isEn ? 'All' : 'الكل'}
                 </button>
                 <button
                   type="button"
@@ -897,7 +972,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                       : 'text-red-700 dark:text-red-400'
                   }`}
                 >
-                  متجاوز (&gt; {alertSettings.maxDelayMinutesThreshold || 15} د)
+                  {isEn ? `Exceeded (> ${alertSettings.maxDelayMinutesThreshold || 15}m)` : `متجاوز (> ${alertSettings.maxDelayMinutesThreshold || 15} د)`}
                 </button>
                 <button
                   type="button"
@@ -909,7 +984,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                       : 'text-emerald-700 dark:text-emerald-400'
                   }`}
                 >
-                  ضمن المدة
+                  {isEn ? 'On Time' : 'ضمن المدة'}
                 </button>
               </div>
             </div>
@@ -919,11 +994,11 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               {onDateFromChange && (
                 <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                  <span>من:</span>
+                  <span>{isEn ? 'From:' : 'من:'}</span>
                   <input
                     type="date"
                     data-testid="filter-date-from"
-                    aria-label="من تاريخ"
+                    aria-label={isEn ? 'From date' : 'من تاريخ'}
                     value={dateFrom}
                     onChange={(e) => onDateFromChange(e.target.value)}
                     className="glass-subtle font-mono-num rounded-lg px-2 py-1 text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
@@ -932,11 +1007,11 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               )}
               {onDateToChange && (
                 <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                  <span>إلى:</span>
+                  <span>{isEn ? 'To:' : 'إلى:'}</span>
                   <input
                     type="date"
                     data-testid="filter-date-to"
-                    aria-label="إلى تاريخ"
+                    aria-label={isEn ? 'To date' : 'إلى تاريخ'}
                     value={dateTo}
                     onChange={(e) => onDateToChange(e.target.value)}
                     className="glass-subtle font-mono-num rounded-lg px-2 py-1 text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
@@ -957,7 +1032,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               className="ms-auto glass-subtle inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:opacity-85"
             >
               <X className="w-3 h-3" aria-hidden="true" />
-              إعادة ضبط الفلاتر
+              {isEn ? 'Reset Filters' : 'إعادة ضبط الفلاتر'}
             </button>
           )}
         </div>
@@ -971,14 +1046,16 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
         >
           <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
             <CheckSquare className="w-4 h-4 shrink-0" />
-            <span className="font-mono-num">تم تحديد {selectedRecords.length} بلاغ</span>
+            <span className="font-mono-num">
+              {isEn ? `${selectedRecords.length} selected` : `تم تحديد ${selectedRecords.length} بلاغ`}
+            </span>
             {sortedReports.length > selectedRecords.length && (
               <button
                 type="button"
                 onClick={handleSelectAllFiltered}
                 className="text-[11px] underline opacity-90 hover:opacity-100 cursor-pointer"
               >
-                تحديد كل المصفى ({sortedReports.length})
+                {isEn ? `Select all filtered (${sortedReports.length})` : `تحديد كل المصفى (${sortedReports.length})`}
               </button>
             )}
             <button
@@ -986,7 +1063,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               onClick={() => setSelectedIds(new Set())}
               className="text-[11px] underline opacity-80 hover:opacity-100 cursor-pointer"
             >
-              إلغاء التحديد
+              {isEn ? 'Clear selection' : 'إلغاء التحديد'}
             </button>
           </div>
 
@@ -999,7 +1076,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 min-h-[36px] text-xs font-bold cursor-pointer"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>تصدير المحدد Excel</span>
+                <span>{isEn ? 'Export Selected Excel' : 'تصدير المحدد Excel'}</span>
               </button>
             )}
             <button
@@ -1009,7 +1086,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white px-3 py-1.5 min-h-[36px] text-xs font-bold cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>CSV المحدد</span>
+              <span>{isEn ? 'Selected CSV' : 'CSV المحدد'}</span>
             </button>
             {onBulkDelete && (
               <button
@@ -1019,7 +1096,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 min-h-[36px] text-xs font-bold cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>حذف المحدد ({selectedRecords.length})</span>
+                <span>{isEn ? `Delete Selected (${selectedRecords.length})` : `حذف المحدد (${selectedRecords.length})`}</span>
               </button>
             )}
           </div>
@@ -1034,7 +1111,9 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
           <div className="flex items-center gap-2 font-bold text-rose-800 dark:text-rose-200">
             <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
             <span>
-              هل أنت متأكد من حذف {selectedRecords.length} بلاغاً محدداً نهائياً من النظام والمزامنة؟
+              {isEn
+                ? `Are you sure you want to delete ${selectedRecords.length} selected reports from local storage?`
+                : `هل أنت متأكد من حذف ${selectedRecords.length} بلاغاً محدداً نهائياً من النظام والمزامنة؟`}
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -1043,7 +1122,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               onClick={() => setConfirmBulkDeleteOpen(false)}
               className="glass-subtle rounded-lg px-3 py-1.5 font-semibold"
             >
-              إلغاء
+              {isEn ? 'Cancel' : 'إلغاء'}
             </button>
             <button
               type="button"
@@ -1051,7 +1130,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               onClick={handleConfirmBulkDelete}
               className="rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-4 py-1.5 font-bold"
             >
-              تأكيد حذف ({selectedRecords.length})
+              {isEn ? `Confirm Delete (${selectedRecords.length})` : `تأكيد حذف (${selectedRecords.length})`}
             </button>
           </div>
         </div>
@@ -1067,14 +1146,18 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 font-bold text-red-800 dark:text-red-200">
               <WifiOff className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" aria-hidden="true" />
-              <span>وضع عدم الاتصال — في انتظار عودة الشبكة</span>
+              <span>{isEn ? 'Offline Mode — Waiting for connection' : 'وضع عدم الاتصال — في انتظار عودة الشبكة'}</span>
             </div>
             <div className="flex items-center gap-1.5 text-[11px] font-semibold text-red-700 dark:text-red-300">
               <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
               <span>
                 {pendingSyncCount > 0
-                  ? `${pendingSyncCount} تغييرات محفوظة محلياً وستُزامن تلقائياً`
-                  : 'جميع التغييرات محفوظة محلياً وستُزامن تلقائياً'}
+                  ? (isEn
+                      ? `${pendingSyncCount} changes saved locally and will sync automatically`
+                      : `${pendingSyncCount} تغييرات محفوظة محلياً وستُزامن تلقائياً`)
+                  : (isEn
+                      ? 'All changes saved locally and will sync automatically'
+                      : 'جميع التغييرات محفوظة محلياً وستُزامن تلقائياً')}
               </span>
             </div>
           </div>
@@ -1096,10 +1179,12 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             </div>
             <div className="max-w-md mx-auto space-y-1.5">
               <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                ابدأ باستيراد ملف إكسيل أو تسجيل بلاغ جديد
+                {isEn ? 'Start by importing Excel or registering a new report' : 'ابدأ باستيراد ملف إكسيل أو تسجيل بلاغ جديد'}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                لا توجد بلاغات مسجلة حتى الآن. يمكنك استيراد ملف إكسيل (.xlsx) أو البدء بإضافة بلاغ جديد من النموذج.
+                {isEn
+                  ? 'No reports recorded yet. You can import an Excel (.xlsx) workbook or add a new record from the form.'
+                  : 'لا توجد بلاغات مسجلة حتى الآن. يمكنك استيراد ملف إكسيل (.xlsx) أو البدء بإضافة بلاغ جديد من النموذج.'}
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
@@ -1110,7 +1195,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 text-xs font-bold shadow-sm transition-all"
               >
                 <Upload className="w-4 h-4" />
-                استيراد ملف Excel
+                {isEn ? 'Import Excel File' : 'استيراد ملف Excel'}
               </button>
               <button
                 type="button"
@@ -1122,7 +1207,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 className="glass-subtle inline-flex items-center gap-2 rounded-xl text-slate-800 dark:text-slate-200 px-4 py-2 text-xs font-bold"
               >
                 <Plus className="w-4 h-4" />
-                تسجيل بلاغ جديد
+                {isEn ? 'Register New Report' : 'تسجيل بلاغ جديد'}
               </button>
             </div>
           </div>
@@ -1132,11 +1217,14 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             className="glass-subtle py-12 px-4 text-center border border-dashed rounded-xl space-y-2.5"
           >
             <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-              لا توجد بلاغات مطابقة {showAllMonths ? 'في كل الأشهر' : `لشهر ${selectedMonth}`}
-              {searchQuery.trim() ? ` أو لبحث "${searchQuery}"` : ''}
+              {isEn
+                ? `No matching reports found ${showAllMonths ? 'across all months' : `for ${selectedMonth}`}${searchQuery.trim() ? ` matching "${searchQuery}"` : ''}`
+                : `لا توجد بلاغات مطابقة ${showAllMonths ? 'في كل الأشهر' : `لشهر ${selectedMonth}`}${searchQuery.trim() ? ` أو لبحث "${searchQuery}"` : ''}`}
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              يمكنك تعديل خيارات التصفية أعلاه أو تغيير الشهر المختار لعرض المزيد من البلاغات.
+              {isEn
+                ? 'Adjust the filter options above or select another month to view more records.'
+                : 'يمكنك تعديل خيارات التصفية أعلاه أو تغيير الشهر المختار لعرض المزيد من البلاغات.'}
             </p>
             {(hasActiveAttributeFilters || searchQuery.trim() || quickFilterMode !== 'all') &&
               onClearAllFilters && (
@@ -1150,7 +1238,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                   className="glass-subtle inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300"
                 >
                   <X className="w-3.5 h-3.5" aria-hidden="true" />
-                  إعادة تعيين جميع الفلاتر
+                  {isEn ? 'Reset All Filters' : 'إعادة تعيين جميع الفلاتر'}
                 </button>
               )}
           </div>
@@ -1167,7 +1255,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 onChange={toggleSelectVisible}
                 className="w-4 h-4 rounded border-slate-400 text-sky-600 focus:ring-sky-500"
               />
-              <span>تحديد الكل المعروض ({visibleReports.length})</span>
+              <span>{isEn ? `Select all visible (${visibleReports.length})` : `تحديد الكل المعروض (${visibleReports.length})`}</span>
             </label>
           </div>
 
@@ -1203,7 +1291,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                         <input
                           type="checkbox"
                           data-testid={`report-mobile-checkbox-${rec.id}`}
-                          aria-label={`تحديد البلاغ ${rec.workOrder}`}
+                          aria-label={isEn ? `Select report ${rec.workOrder}` : `تحديد البلاغ ${rec.workOrder}`}
                           checked={isSelected}
                           onChange={() => toggleSelectOne(rec.id)}
                           className="w-4 h-4 rounded border-slate-400 text-sky-600 focus:ring-sky-500"
@@ -1223,7 +1311,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                           {rec.workOrder && (
                             <button
                               type="button"
-                              aria-label={`نسخ رقم أمر العمل ${rec.workOrder}`}
+                              aria-label={isEn ? `Copy ${rec.workOrder}` : `نسخ رقم أمر العمل ${rec.workOrder}`}
                               onClick={() => void handleCopyWorkOrder(rec.workOrder, rec.id)}
                               className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 text-slate-400 hover:text-sky-500"
                             >
@@ -1240,7 +1328,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                         </div>
                         {rec.location && (
                           <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
-                            الموقع: {rec.location}
+                            {locationLabel}: {rec.location}
                           </div>
                         )}
                       </div>
@@ -1253,31 +1341,31 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                           : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
                       }`}
                     >
-                      {rec.assignmentDelayMinutes} د {isExceeded ? '· تجاوز' : ''}
+                      {rec.assignmentDelayMinutes} {isEn ? 'm' : 'د'} {isExceeded ? (isEn ? '· Overdue' : '· تجاوز') : ''}
                     </span>
                   </div>
 
                   <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-white/50 dark:bg-slate-900/50 border border-slate-200/60 dark:border-white/10 p-2 text-[11px]">
                     <div>
-                      <span className="text-slate-500 dark:text-slate-400">تاريخ العملية: </span>
+                      <span className="text-slate-500 dark:text-slate-400">{opDateLabel}: </span>
                       <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
                         {rec.operationDate || '—'}
                       </span>
                     </div>
                     <div>
-                      <span className="text-slate-500 dark:text-slate-400">البدء: </span>
+                      <span className="text-slate-500 dark:text-slate-400">{isEn ? 'Start: ' : 'البدء: '}</span>
                       <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
                         {rec.operationStartTime || '—'}
                       </span>
                     </div>
                     <div>
-                      <span className="text-slate-500 dark:text-slate-400">تاريخ الإسناد: </span>
+                      <span className="text-slate-500 dark:text-slate-400">{assignDateLabel}: </span>
                       <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
                         {rec.assignmentDate || '—'}
                       </span>
                     </div>
                     <div>
-                      <span className="text-slate-500 dark:text-slate-400">وقت الإسناد: </span>
+                      <span className="text-slate-500 dark:text-slate-400">{assignTimeLabel}: </span>
                       <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
                         {rec.assignmentTime || '—'}
                       </span>
@@ -1288,13 +1376,13 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                     <div className="text-[11px] text-slate-700 dark:text-slate-300 space-y-1">
                       {rec.reportIssue && (
                         <div className="truncate">
-                          <span className="font-semibold text-slate-500">مشكلة البلاغ: </span>
+                          <span className="font-semibold text-slate-500">{reportIssueLabel}: </span>
                           {rec.reportIssue}
                         </div>
                       )}
                       {rec.assignmentIssue && (
                         <div className="truncate">
-                          <span className="font-semibold text-slate-500">مشكلة الإسناد: </span>
+                          <span className="font-semibold text-slate-500">{assignIssueLabel}: </span>
                           {rec.assignmentIssue}
                         </div>
                       )}
@@ -1306,14 +1394,14 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                       {rec.beforeImageDataUrl && (
                         <img
                           src={rec.beforeImageDataUrl}
-                          alt={`صورة قبل للبلاغ ${rec.workOrder}`}
+                          alt={isEn ? `Before ${rec.workOrder}` : `صورة قبل للبلاغ ${rec.workOrder}`}
                           className="w-12 h-9 object-cover rounded border border-slate-200 dark:border-slate-700"
                         />
                       )}
                       {rec.afterImageDataUrl && (
                         <img
                           src={rec.afterImageDataUrl}
-                          alt={`صورة بعد للبلاغ ${rec.workOrder}`}
+                          alt={isEn ? `After ${rec.workOrder}` : `صورة بعد للبلاغ ${rec.workOrder}`}
                           className="w-12 h-9 object-cover rounded border border-slate-200 dark:border-slate-700"
                         />
                       )}
@@ -1325,7 +1413,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                       <button
                         type="button"
                         data-testid={`export-single-report-mobile-btn-${rec.id}`}
-                        aria-label={`تصدير البلاغ ${rec.workOrder} إلى Excel`}
+                        aria-label={isEn ? `Export ${rec.workOrder} to Excel` : `تصدير البلاغ ${rec.workOrder} إلى Excel`}
                         onClick={() => onExportSingleReport(rec)}
                         className="min-h-[44px] inline-flex items-center justify-center gap-1 rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-2 py-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300"
                       >
@@ -1335,21 +1423,21 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                     )}
                     <button
                       type="button"
-                      aria-label={`تعديل البلاغ ${rec.workOrder}`}
+                      aria-label={isEn ? `Edit ${rec.workOrder}` : `تعديل البلاغ ${rec.workOrder}`}
                       onClick={() => onEdit(rec)}
                       className="glass-subtle min-h-[44px] inline-flex items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200"
                     >
                       <Pencil className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      <span>تعديل</span>
+                      <span>{isEn ? 'Edit' : 'تعديل'}</span>
                     </button>
                     <button
                       type="button"
-                      aria-label={`حذف البلاغ ${rec.workOrder}`}
+                      aria-label={isEn ? `Delete ${rec.workOrder}` : `حذف البلاغ ${rec.workOrder}`}
                       onClick={() => onDelete(rec)}
                       className="min-h-[44px] inline-flex items-center justify-center gap-1 rounded-xl border border-rose-500/35 bg-rose-500/12 px-2 py-1.5 text-[11px] font-bold text-rose-700 dark:text-rose-300"
                     >
                       <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      <span>حذف</span>
+                      <span>{isEn ? 'Delete' : 'حذف'}</span>
                     </button>
                   </div>
                 </article>
@@ -1377,8 +1465,8 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                   <Columns3 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>
                     {collapseNonEssentialCols
-                      ? `إظهار الأعمدة المطوية (${collapsedCount})`
-                      : 'طي الأعمدة غير الضرورية للهاتف'}
+                      ? (isEn ? `Show Hidden Columns (${collapsedCount})` : `إظهار الأعمدة المطوية (${collapsedCount})`)
+                      : (isEn ? 'Collapse Secondary Columns' : 'طي الأعمدة غير الضرورية للهاتف')}
                   </span>
                 </button>
 
@@ -1390,7 +1478,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                       onClick={() => setColumnPickerOpen((prev) => !prev)}
                       className="glass-subtle min-h-[36px] inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
                     >
-                      <span>تخصيص الأعمدة</span>
+                      <span>{isEn ? 'Customize Columns' : 'تخصيص الأعمدة'}</span>
                       {collapsedCount > 0 && !collapseNonEssentialCols && (
                         <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-800 dark:text-sky-200">
                           -{collapsedCount}
@@ -1401,15 +1489,15 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                     {columnPickerOpen && (
                       <div
                         data-testid="column-collapse-picker-menu"
-                        className="glass-surface absolute right-0 mt-1.5 z-30 w-64 max-h-72 overflow-y-auto rounded-xl shadow-xl p-2.5 space-y-1.5 text-right"
+                        className={`glass-surface absolute ${isEn ? 'left-0 text-left' : 'right-0 text-right'} mt-1.5 z-30 w-64 max-h-72 overflow-y-auto rounded-xl shadow-xl p-2.5 space-y-1.5`}
                       >
                         <div className="flex items-center justify-between px-1 pb-1.5 border-b border-slate-200/70 dark:border-white/10 text-[11px] font-bold">
-                          <span>اختر الأعمدة الظاهرة</span>
+                          <span>{isEn ? 'Select Visible Columns' : 'اختر الأعمدة الظاهرة'}</span>
                           <button
                             type="button"
                             onClick={() => setColumnPickerOpen(false)}
                             className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                            aria-label="إغلاق قائمة الأعمدة"
+                            aria-label={isEn ? 'Close columns menu' : 'إغلاق قائمة الأعمدة'}
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>
@@ -1427,7 +1515,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                                 onChange={() => toggleManualColumnCollapse(col.key)}
                                 className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
                               />
-                              <span className="truncate">{col.title}</span>
+                              <span className="truncate">{displayColumnTitle(col)}</span>
                             </label>
                           );
                         })}
@@ -1439,7 +1527,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
 
               <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
                 <MoveHorizontal className="w-3.5 h-3.5 text-sky-500 shrink-0" aria-hidden="true" />
-                <span>اسحب الجدول أفقياً لاستعراض الأعمدة</span>
+                <span>{isEn ? 'Scroll horizontally to inspect all columns' : 'اسحب الجدول أفقياً لاستعراض الأعمدة'}</span>
               </span>
             </div>
 
@@ -1454,7 +1542,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                       <input
                         type="checkbox"
                         data-testid="reports-desktop-select-all-checkbox"
-                        aria-label="تحديد كل البلاغات المعروضة"
+                        aria-label={isEn ? 'Select all displayed reports' : 'تحديد كل البلاغات المعروضة'}
                         checked={allVisibleSelected}
                         onChange={toggleSelectVisible}
                         className="w-4 h-4 rounded border-white/60 cursor-pointer"
@@ -1465,11 +1553,11 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                         key={col.key}
                         className="px-2.5 py-2.5 font-semibold whitespace-nowrap text-center"
                       >
-                        {col.title}
+                        {displayColumnTitle(col)}
                       </th>
                     ))}
                     <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap text-center">
-                      إجراءات
+                      {isEn ? 'Actions' : 'إجراءات'}
                     </th>
                   </tr>
                 </thead>
@@ -1638,7 +1726,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                                 return (
                                   <td key={col.key} className="px-2 py-2.5 font-mono-num font-bold whitespace-nowrap">
                                     <span className="text-red-700 dark:text-red-400">
-                                      {rec.assignmentDelayMinutes} د · تجاوز
+                                      {rec.assignmentDelayMinutes} {isEn ? 'm · Overdue' : 'د · تجاوز'}
                                     </span>
                                   </td>
                                 );
@@ -1646,7 +1734,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                               return (
                                 <td key={col.key} className="px-2 py-2.5 font-mono-num font-bold whitespace-nowrap">
                                   <span className="text-sky-700 dark:text-sky-400">
-                                    {rec.assignmentDelayMinutes} د
+                                    {rec.assignmentDelayMinutes} {isEn ? 'm' : 'د'}
                                   </span>
                                 </td>
                               );
@@ -1667,12 +1755,12 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                                   {rec.beforeImageDataUrl ? (
                                     <img
                                       src={rec.beforeImageDataUrl}
-                                      alt={`صورة قبل للبلاغ ${rec.workOrder}`}
+                                      alt={isEn ? `Before ${rec.workOrder}` : `صورة قبل للبلاغ ${rec.workOrder}`}
                                       className="w-9 h-7 object-cover rounded border border-slate-200 dark:border-slate-700 mx-auto"
                                     />
                                   ) : (
                                     <span className="text-slate-400 dark:text-slate-500 text-[10px]">
-                                      لا يوجد صوره
+                                      {isEn ? 'No photo' : 'لا يوجد صوره'}
                                     </span>
                                   )}
                                 </td>
@@ -1683,12 +1771,12 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                                   {rec.afterImageDataUrl ? (
                                     <img
                                       src={rec.afterImageDataUrl}
-                                      alt={`صورة بعد للبلاغ ${rec.workOrder}`}
+                                      alt={isEn ? `After ${rec.workOrder}` : `صورة بعد للبلاغ ${rec.workOrder}`}
                                       className="w-9 h-7 object-cover rounded border border-slate-200 dark:border-slate-700 mx-auto"
                                     />
                                   ) : (
                                     <span className="text-slate-400 dark:text-slate-500 text-[10px]">
-                                      لا يوجد صوره
+                                      {isEn ? 'No photo' : 'لا يوجد صوره'}
                                     </span>
                                   )}
                                 </td>
@@ -1704,12 +1792,12 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                                     {customVal && customVal.startsWith('data:image/') ? (
                                       <img
                                         src={customVal}
-                                        alt={`${col.title} للبلاغ ${rec.workOrder}`}
+                                        alt={`${col.title}`}
                                         className="w-9 h-7 object-cover rounded border border-slate-200 dark:border-slate-700 mx-auto"
                                       />
                                     ) : (
                                       <span className="text-slate-400 dark:text-slate-500 text-[10px]">
-                                        لا يوجد صوره
+                                        {isEn ? 'No photo' : 'لا يوجد صوره'}
                                       </span>
                                     )}
                                   </td>
@@ -1738,32 +1826,32 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                               <button
                                 type="button"
                                 data-testid={`export-single-report-btn-${rec.id}`}
-                                aria-label={`تصدير البلاغ ${rec.workOrder} إلى Excel`}
-                                title="تصدير التقرير الفردي إلى Excel (.xlsx)"
+                                aria-label={isEn ? `Export ${rec.workOrder} to Excel` : `تصدير البلاغ ${rec.workOrder} إلى Excel`}
+                                title={isEn ? 'Export single report to Excel (.xlsx)' : 'تصدير التقرير الفردي إلى Excel (.xlsx)'}
                                 onClick={() => onExportSingleReport(rec)}
                                 className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/12 px-2 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
                               >
                                 <FileSpreadsheet className="w-3 h-3" aria-hidden="true" />
-                                تصدير Excel
+                                {isEn ? 'Excel' : 'تصدير Excel'}
                               </button>
                             )}
                             <button
                               type="button"
-                              aria-label={`تعديل البلاغ ${rec.workOrder}`}
+                              aria-label={isEn ? `Edit ${rec.workOrder}` : `تعديل البلاغ ${rec.workOrder}`}
                               onClick={() => onEdit(rec)}
                               className="glass-subtle inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200"
                             >
                               <Pencil className="w-3 h-3" aria-hidden="true" />
-                              تعديل
+                              {isEn ? 'Edit' : 'تعديل'}
                             </button>
                             <button
                               type="button"
-                              aria-label={`حذف البلاغ ${rec.workOrder}`}
+                              aria-label={isEn ? `Delete ${rec.workOrder}` : `حذف البلاغ ${rec.workOrder}`}
                               onClick={() => onDelete(rec)}
                               className="inline-flex items-center gap-1 rounded border border-rose-500/35 bg-rose-500/12 px-2 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-500/20"
                             >
                               <Trash2 className="w-3 h-3" aria-hidden="true" />
-                              حذف
+                              {isEn ? 'Delete' : 'حذف'}
                             </button>
                           </div>
                         </td>
@@ -1783,11 +1871,11 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
           className="mt-4 pt-3 border-t border-slate-200/70 dark:border-white/10 flex flex-wrap items-center justify-between gap-3"
         >
           <span className="text-xs text-slate-600 dark:text-slate-400">
-            يتم عرض{' '}
+            {isEn ? 'Showing ' : 'يتم عرض '}
             <strong className="font-mono-num text-slate-900 dark:text-slate-100">
               {visibleReports.length}
             </strong>{' '}
-            من أصل{' '}
+            {isEn ? 'of' : 'من أصل'}{' '}
             <strong className="font-mono-num text-slate-900 dark:text-slate-100">
               {totalCount}
             </strong>
@@ -1802,7 +1890,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 className="glass-subtle inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
               >
                 <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
-                عرض أحدث 5 فقط
+                {isEn ? 'Show Latest 5 Only' : 'عرض أحدث 5 فقط'}
               </button>
             )}
             {hasMore && (
@@ -1813,7 +1901,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 className="accent-btn inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold text-white shadow-xs"
               >
                 <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
-                عرض المزيد (متبقي {remainingCount})
+                {isEn ? `Show More (${remainingCount} left)` : `عرض المزيد (متبقي ${remainingCount})`}
               </button>
             )}
           </div>

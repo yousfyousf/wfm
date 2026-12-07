@@ -61,7 +61,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.06';
+const APP_VERSION = '2.0.09';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
@@ -2575,6 +2575,23 @@ async function startServer() {
   });
 
   if (!serverEnv.isProduction) {
+    app.use((req, res, next) => {
+      const accept = String(req.headers.accept || '');
+      if (
+        req.path === '/' ||
+        req.path.startsWith('/dashboard') ||
+        req.path === '/version.json' ||
+        accept.includes('text/html')
+      ) {
+        res.setHeader(
+          'Cache-Control',
+          'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0'
+        );
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
+      }
+      next();
+    });
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, allowedHosts: true },

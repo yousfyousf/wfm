@@ -174,6 +174,12 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
   const [executingTool, setExecutingTool] = useState<boolean>(false);
   const [toolOutput, setToolOutput] = useState<string | null>(null);
 
+  const wasOpenRef = React.useRef<boolean>(false);
+  const reportsRef = React.useRef(reports);
+  reportsRef.current = reports;
+  const thresholdMinutesRef = React.useRef(thresholdMinutes);
+  thresholdMinutesRef.current = thresholdMinutes;
+
   useEffect(() => {
     const resolved = getOrCreateUserCloudId(operatorProfile);
     setCloudUserId(resolved);
@@ -182,6 +188,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
   }, [operatorProfile]);
 
   useEffect(() => {
+    if (!isOpen) return;
     const unsubscribe = initGoogleWorkspaceAuth(
       (user, token) => {
         setGoogleUser(user);
@@ -193,7 +200,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
       }
     );
     return unsubscribe;
-  }, []);
+  }, [isOpen]);
 
   const loadStatus = useCallback(
     async (targetUserId: string = cloudUserId) => {
@@ -204,7 +211,8 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
         if (next.error) {
           setFeedback({ type: 'error', message: next.error });
         }
-        const connectedQuick = next.toolkits.find(
+        const nextToolkits = Array.isArray(next?.toolkits) ? next.toolkits : [];
+        const connectedQuick = nextToolkits.find(
           (t) =>
             t.connected &&
             QUICK_SYNC_TOOLKITS.includes(t.slug as (typeof QUICK_SYNC_TOOLKITS)[number])
@@ -236,17 +244,27 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
     }
   }, []);
 
+  const loadStatusRef = React.useRef(loadStatus);
+  loadStatusRef.current = loadStatus;
+  const loadToolsCatalogRef = React.useRef(loadToolsCatalog);
+  loadToolsCatalogRef.current = loadToolsCatalog;
+
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
     setFeedback(null);
     setToolOutput(null);
     setPendingConfirm(null);
-    const preview = buildComposioReportsSummary(reports, thresholdMinutes);
+    const preview = buildComposioReportsSummary(reportsRef.current, thresholdMinutesRef.current);
     setSyncSubject(preview.subject);
     setSyncBody(preview.summaryText);
-    void loadStatus();
-    void loadToolsCatalog();
-  }, [isOpen, reports, thresholdMinutes, loadStatus, loadToolsCatalog]);
+    void loadStatusRef.current();
+    void loadToolsCatalogRef.current();
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -478,7 +496,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
     setSyncing(true);
     setFeedback(null);
     try {
-      const selectedItem = status?.toolkits.find((t) => t.slug === syncToolkit);
+      const selectedItem = (status?.toolkits || []).find((t) => t.slug === syncToolkit);
       const res = await syncReportsViaComposio({
         toolkitSlug: syncToolkit,
         userId: status?.userId || cloudUserId,
@@ -570,7 +588,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
   const connectedQuickToolkits = (status?.toolkits || []).filter((t) =>
     QUICK_SYNC_TOOLKITS.includes(t.slug as (typeof QUICK_SYNC_TOOLKITS)[number])
   );
-  const selectedSyncItem = status?.toolkits.find((t) => t.slug === syncToolkit);
+  const selectedSyncItem = (status?.toolkits || []).find((t) => t.slug === syncToolkit);
   const previewSummary = buildComposioReportsSummary(reports, thresholdMinutes);
 
   return (
@@ -1182,7 +1200,7 @@ export const ComposioModal: React.FC<ComposioModalProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                   {filteredTools.map((tool) => {
                     const isEnabled = enabledToolSlugs.includes(tool.slug);
-                    const toolkitConn = status?.toolkits.find(
+                    const toolkitConn = (status?.toolkits || []).find(
                       (tk) => tk.slug === tool.toolkitSlug
                     );
                     const isConnected = Boolean(toolkitConn?.connected);

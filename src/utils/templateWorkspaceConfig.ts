@@ -1,0 +1,326 @@
+import {
+  BASE_EXCEL_SPEC_COLUMNS,
+  createCustomColumn,
+  normalizeCustomColumnType,
+  removeCustomColumn,
+  renameCustomColumn,
+  updateCustomColumnType,
+  type CustomColumn,
+  type CustomColumnType,
+} from './reportLogic';
+import {
+  DEFAULT_EXCEL_STYLE_CONFIG,
+  normalizeExcelStyleConfig,
+  type ExcelTableStyleConfig,
+} from './excelStyleConfig';
+import type { PublicSharedTemplate } from './templatesClient';
+
+export const MAIN_WORKSPACE_TEMPLATE_ID = 'workspace';
+export const TEMPLATE_SCHEMAS_STORAGE_KEY = 'balaghat_template_schemas_v1';
+
+export interface TemplateWorkspaceSchema {
+  templateId: string;
+  customColumns: CustomColumn[];
+  columnOrder: string[];
+  columnTitles: Record<string, string>;
+  hiddenColumns: string[];
+  excelStyle: ExcelTableStyleConfig;
+  excelFilename?: string;
+}
+
+export interface TemplateSwitcherTarget {
+  id: string;
+  label: string;
+  isMain: boolean;
+  columnsCount?: number;
+  category?: string;
+}
+
+function sanitizeColumnTitles(raw: Record<string, string> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (k && typeof v === 'string' && v.trim()) {
+      out[k] = v.trim();
+    }
+  }
+  return out;
+}
+
+export function createSchemaFromTemplate(
+  templateId: string,
+  tpl?: Partial<PublicSharedTemplate> | null,
+  fallbackStyle: ExcelTableStyleConfig = DEFAULT_EXCEL_STYLE_CONFIG
+): TemplateWorkspaceSchema {
+  const customColumns: CustomColumn[] = Array.isArray(tpl?.customColumns)
+    ? tpl.customColumns
+        .filter((c) => c && typeof c.name === 'string' && c.name.trim())
+        .map((c, idx) => ({
+          id: typeof c.id === 'string' && c.id.trim() ? c.id.trim() : `col_tpl_${idx + 1}`,
+          name: c.name.trim(),
+          type: normalizeCustomColumnType(c.type),
+        }))
+    : [];
+
+  const columnOrder: string[] = [
+    ...BASE_EXCEL_SPEC_COLUMNS,
+    ...customColumns.map((c) => c.id),
+  ];
+
+  const excelStyle = tpl?.excelStyle
+    ? normalizeExcelStyleConfig({ ...fallbackStyle, ...tpl.excelStyle })
+    : { ...fallbackStyle };
+
+  const baseName = (tpl?.name || tpl?.programName || '').trim();
+  const excelFilename = baseName ? `${baseName}.xlsx` : undefined;
+
+  return {
+    templateId,
+    customColumns,
+    columnOrder,
+    columnTitles: sanitizeColumnTitles(tpl?.columnTitles),
+    hiddenColumns: [],
+    excelStyle,
+    ...(excelFilename ? { excelFilename } : {}),
+  };
+}
+
+export function normalizeTemplateWorkspaceSchema(
+  templateId: string,
+  raw: unknown,
+  fallbackTpl?: Partial<PublicSharedTemplate> | null
+): TemplateWorkspaceSchema {
+  const base = createSchemaFromTemplate(templateId, fallbackTpl);
+  if (!raw || typeof raw !== 'object') return base;
+  const obj = raw as Partial<TemplateWorkspaceSchema>;
+
+  const customColumns: CustomColumn[] = Array.isArray(obj.customColumns)
+    ? obj.customColumns
+        .filter((c): c is CustomColumn => Boolean(c && typeof c.id === 'string' && typeof c.name === 'string'))
+        .map((c) => ({
+          id: c.id,
+          name: c.name,
+          type: normalizeCustomColumnType(c.type),
+        }))
+    : base.customColumns;
+
+  const columnOrder =
+    Array.isArray(obj.columnOrder) && obj.columnOrder.length > 0
+      ? obj.columnOrder.filter((k): k is string => typeof k === 'string' && k.length > 0)
+      : [...BASE_EXCEL_SPEC_COLUMNS, ...customColumns.map((c) => c.id)];
+
+  const columnTitles =
+    obj.columnTitles && typeof obj.columnTitles === 'object'
+      ? sanitizeColumnTitles(obj.columnTitles)
+      : base.columnTitles;
+
+  const hiddenColumns = Array.isArray(obj.hiddenColumns)
+    ? obj.hiddenColumns.filter((k): k is string => typeof k === 'string' && k.length > 0)
+    : [];
+
+  const excelStyle = obj.excelStyle
+    ? normalizeExcelStyleConfig(obj.excelStyle)
+    : base.excelStyle;
+
+  return {
+    templateId,
+    customColumns,
+    columnOrder,
+    columnTitles,
+    hiddenColumns,
+    excelStyle,
+    ...(typeof obj.excelFilename === 'string' && obj.excelFilename.trim()
+      ? { excelFilename: obj.excelFilename.trim() }
+      : base.excelFilename
+      ? { excelFilename: base.excelFilename }
+      : {}),
+  };
+}
+
+export function loadTemplateSchemasMap(): Record<string, TemplateWorkspaceSchema> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(TEMPLATE_SCHEMAS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const result: Record<string, TemplateWorkspaceSchema> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (key && key !== MAIN_WORKSPACE_TEMPLATE_ID) {
+        result[key] = normalizeTemplateWorkspaceSchema(key, value);
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export function saveTemplateSchemasMap(map: Record<string, TemplateWorkspaceSchema>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(TEMPLATE_SCHEMAS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function resolveTargetSchema(
+  targetId: string,
+  mainSchema: TemplateWorkspaceSchema,
+  schemasMap: Record<string, TemplateWorkspaceSchema>,
+  templateTab?: { id: string; name: string; template: Partial<PublicSharedTemplate> } | null
+): TemplateWorkspaceSchema {
+  if (!targetId || targetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+    return mainSchema;
+  }
+  const existing = schemasMap[targetId];
+  if (existing) {
+    return existing;
+  }
+  return createSchemaFromTemplate(targetId, templateTab?.template, mainSchema.excelStyle);
+}
+
+export function mutateSchemaColumnOrder(
+  schema: TemplateWorkspaceSchema,
+  newOrder: string[]
+): TemplateWorkspaceSchema {
+  return {
+    ...schema,
+    columnOrder: [...newOrder],
+  };
+}
+
+export function mutateSchemaRenameColumn(
+  schema: TemplateWorkspaceSchema,
+  columnKey: string,
+  rawTitle: string
+): { schema: TemplateWorkspaceSchema; error?: string } {
+  const trimmed = rawTitle.trim();
+  if (!trimmed) {
+    return { schema, error: 'اسم العمود مطلوب' };
+  }
+  const custom = schema.customColumns.find(
+    (c) => c.id === columnKey || c.name === columnKey
+  );
+  if (custom) {
+    const res = renameCustomColumn(custom.id, trimmed, schema.customColumns);
+    if (res.error) {
+      return { schema, error: res.error };
+    }
+    return {
+      schema: {
+        ...schema,
+        customColumns: res.columns,
+        columnTitles: {
+          ...schema.columnTitles,
+          [columnKey]: trimmed,
+        },
+      },
+    };
+  }
+  return {
+    schema: {
+      ...schema,
+      columnTitles: {
+        ...schema.columnTitles,
+        [columnKey]: trimmed,
+      },
+    },
+  };
+}
+
+export function mutateSchemaAddCustomColumn(
+  schema: TemplateWorkspaceSchema,
+  rawName: string,
+  rawType: CustomColumnType = 'text'
+): { schema: TemplateWorkspaceSchema; addedColumn?: CustomColumn; error?: string } {
+  const colType = normalizeCustomColumnType(rawType);
+  const res = createCustomColumn(rawName, schema.customColumns, colType);
+  if (res.error || !res.column) {
+    return { schema, error: res.error };
+  }
+  const added = res.column;
+  const baseOrder =
+    schema.columnOrder.length > 0 ? schema.columnOrder : [...BASE_EXCEL_SPEC_COLUMNS];
+  return {
+    schema: {
+      ...schema,
+      customColumns: [...schema.customColumns, added],
+      columnOrder: baseOrder.includes(added.id) ? baseOrder : [...baseOrder, added.id],
+    },
+    addedColumn: added,
+  };
+}
+
+export function mutateSchemaChangeCustomColumnType(
+  schema: TemplateWorkspaceSchema,
+  columnId: string,
+  rawType: CustomColumnType
+): TemplateWorkspaceSchema {
+  const nextType = normalizeCustomColumnType(rawType);
+  return {
+    ...schema,
+    customColumns: updateCustomColumnType(columnId, nextType, schema.customColumns),
+  };
+}
+
+export function mutateSchemaDeleteCustomColumn(
+  schema: TemplateWorkspaceSchema,
+  columnId: string
+): TemplateWorkspaceSchema {
+  return {
+    ...schema,
+    customColumns: removeCustomColumn(columnId, schema.customColumns),
+    columnOrder: schema.columnOrder.filter((k) => k !== columnId),
+    hiddenColumns: schema.hiddenColumns.filter((k) => k !== columnId),
+  };
+}
+
+export function mutateSchemaDeleteAnyColumn(
+  schema: TemplateWorkspaceSchema,
+  colKey: string,
+  isCustom: boolean,
+  customId?: string
+): TemplateWorkspaceSchema {
+  if (isCustom && customId) {
+    return mutateSchemaDeleteCustomColumn(schema, customId);
+  }
+  if (schema.hiddenColumns.includes(colKey)) return schema;
+  return {
+    ...schema,
+    hiddenColumns: [...schema.hiddenColumns, colKey],
+  };
+}
+
+export function mutateSchemaRestoreHiddenColumn(
+  schema: TemplateWorkspaceSchema,
+  colKey: string
+): TemplateWorkspaceSchema {
+  return {
+    ...schema,
+    hiddenColumns: schema.hiddenColumns.filter((k) => k !== colKey),
+  };
+}
+
+export function mutateSchemaRestoreAllColumns(
+  schema: TemplateWorkspaceSchema
+): TemplateWorkspaceSchema {
+  return {
+    ...schema,
+    hiddenColumns: [],
+  };
+}
+
+export function getCycleTemplateTargetId(
+  targets: Array<{ id: string }>,
+  currentId: string,
+  direction: 'prev' | 'next'
+): string {
+  if (targets.length === 0) return currentId;
+  const idx = targets.findIndex((t) => t.id === currentId);
+  if (idx === -1) return targets[0].id;
+  const delta = direction === 'next' ? 1 : -1;
+  const nextIdx = (idx + delta + targets.length) % targets.length;
+  return targets[nextIdx].id;
+}

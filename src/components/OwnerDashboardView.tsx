@@ -106,6 +106,7 @@ import {
   type TelemetryExportItem,
 } from '../utils/bulkExport';
 import { formatArabicRelativeTime } from '../utils/relativeTime';
+import { censorProfanity, containsProfanity } from '../utils/profanityFilter';
 
 interface TelemetryEventItem {
   id?: string;
@@ -183,6 +184,9 @@ interface OwnerDashboardViewProps {
     mode: 'merge' | 'replace'
   ) => { addedCount: number; totalCount: number };
   onPushCurrentDeviceSnapshot?: () => Promise<boolean>;
+  localDeviceReportsCount?: number;
+  localDeviceActivityLogsCount?: number;
+  localDeviceCustomColumnsCount?: number;
 }
 
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
@@ -367,6 +371,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   onBackToApp,
   onPullUserWorkspace,
   onPushCurrentDeviceSnapshot,
+  localDeviceReportsCount = 0,
+  localDeviceActivityLogsCount = 0,
+  localDeviceCustomColumnsCount = 0,
 }) => {
   const {
     appearance,
@@ -504,6 +511,24 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     text: string;
   } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [editingPostTarget, setEditingPostTarget] = useState<{
+    id: string;
+    operatorName?: string;
+    text: string;
+  } | null>(null);
+  const [editingPostDraft, setEditingPostDraft] = useState('');
+  const [confirmDeletePostTarget, setConfirmDeletePostTarget] = useState<{
+    id: string;
+    operatorName?: string;
+    preview: string;
+  } | null>(null);
+  const [confirmDeleteChatTarget, setConfirmDeleteChatTarget] = useState<{
+    id: string;
+    senderName?: string;
+    preview: string;
+  } | null>(null);
+  const [moderationBusy, setModerationBusy] = useState(false);
+  const [profanityTestInput, setProfanityTestInput] = useState('');
 
   const fetchInFlightRef = useRef(false);
   const isModalOpenRef = useRef(false);
@@ -542,7 +567,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         pullConfirmTarget ||
         banModalTarget ||
         appearanceModalOpen ||
-        bulkDeleteConfirmOpen
+        bulkDeleteConfirmOpen ||
+        editingPostTarget ||
+        confirmDeletePostTarget ||
+        confirmDeleteChatTarget
     );
   }, [
     selectedEvent,
@@ -551,6 +579,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     banModalTarget,
     appearanceModalOpen,
     bulkDeleteConfirmOpen,
+    editingPostTarget,
+    confirmDeletePostTarget,
+    confirmDeleteChatTarget,
   ]);
 
   // Purge any legacy client-side session tokens and verify server-managed HttpOnly cookie session on mount
@@ -736,7 +767,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           error?: string;
         }>('/api/dashboard/data', {
           headers: authHeaders,
-          timeoutMs: 15_000,
+          timeoutMs: 30_000,
         }),
         getJsonFromBackendEndpoints<{
           ok?: boolean;
@@ -744,7 +775,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           error?: string;
         }>('/api/dashboard/users', {
           headers: authHeaders,
-          timeoutMs: 15_000,
+          timeoutMs: 30_000,
         }),
         fetchOwnerDashboardTemplates(authHeaders || {}),
         getJsonFromBackendEndpoints<{
@@ -753,7 +784,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           error?: string;
         }>('/api/dashboard/posts', {
           headers: authHeaders,
-          timeoutMs: 15_000,
+          timeoutMs: 20_000,
         }),
         getJsonFromBackendEndpoints<{
           ok?: boolean;
@@ -761,7 +792,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           error?: string;
         }>('/api/dashboard/chats', {
           headers: authHeaders,
-          timeoutMs: 15_000,
+          timeoutMs: 20_000,
         }),
       ]);
 
@@ -1253,7 +1284,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         error?: string;
       }>(`/api/dashboard/users/${encodeURIComponent(userKey)}`, {
         headers: buildAuthHeaders(),
-        timeoutMs: 15_000,
+        timeoutMs: 30_000,
       });
 
       if (outcome.statusCode === 401) {
@@ -2565,36 +2596,30 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
                       <button
                         type="button"
-                        onClick={async () => {
-                          const next = prompt('تعديل نص البوست:', p.text);
-                          if (next === null) return;
-                          const token = sessionTokenRef.current || localStorage.getItem('balaghat_owner_session_token_v1');
-                          const res = await patchJsonToBackendEndpoints<{ ok: boolean; post?: any }>(`/api/dashboard/posts/${p.id}`, { text: next }, { headers: { 'X-Session-Token': token || '' } });
-                          if (res.ok) {
-                            setPosts(posts.map(x => x.id === p.id ? { ...x, text: next } : x));
-                            setToast({ type: 'success', message: 'تم تعديل البوست بنجاح.' });
-                          } else {
-                            setToast({ type: 'error', message: res.error || 'تعذر التعديل.' });
-                          }
+                        data-testid={`dashboard-edit-post-${p.id}`}
+                        onClick={() => {
+                          setEditingPostTarget({
+                            id: p.id,
+                            operatorName: p.operatorName,
+                            text: p.text || '',
+                          });
+                          setEditingPostDraft(p.text || '');
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold hover:bg-sky-500/25"
+                        className="px-3 py-1.5 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold hover:bg-sky-500/25 cursor-pointer"
                       >
                         تعديل البوست
                       </button>
                       <button
                         type="button"
-                        onClick={async () => {
-                          if (!confirm('حذف نهائي من الداشبورد ومن عند المستخدم؟')) return;
-                          const token = sessionTokenRef.current || localStorage.getItem('balaghat_owner_session_token_v1');
-                          const res = await deleteJsonFromBackendEndpoints<{ ok: boolean }>(`/api/dashboard/posts/${p.id}`, { headers: { 'X-Session-Token': token || '' } });
-                          if (res.ok) {
-                            setPosts(posts.filter(x => x.id !== p.id));
-                            setToast({ type: 'success', message: 'حذف نهائي بالكامل من الطرفين بنجاح.' });
-                          } else {
-                            setToast({ type: 'error', message: res.error || 'تعذر الحذف.' });
-                          }
+                        data-testid={`dashboard-delete-post-${p.id}`}
+                        onClick={() => {
+                          setConfirmDeletePostTarget({
+                            id: p.id,
+                            operatorName: p.operatorName,
+                            preview: (p.text || '').slice(0, 120),
+                          });
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/25"
+                        className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/25 cursor-pointer"
                       >
                         حذف نهائي بالكامل (من الطرفين)
                       </button>
@@ -2624,18 +2649,15 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
                       <button
                         type="button"
-                        onClick={async () => {
-                          if (!confirm('حذف هذه الرسالة نهائياً من الشات؟')) return;
-                          const token = sessionTokenRef.current || localStorage.getItem('balaghat_owner_session_token_v1');
-                          const res = await deleteJsonFromBackendEndpoints<{ ok: boolean }>(`/api/dashboard/chats/${m.id}`, { headers: { 'X-Session-Token': token || '' } });
-                          if (res.ok) {
-                            setChats(chats.filter(x => x.id !== m.id));
-                            setToast({ type: 'success', message: 'تم حذف الرسالة بنجاح.' });
-                          } else {
-                            setToast({ type: 'error', message: res.error || 'تعذر الحذف.' });
-                          }
+                        data-testid={`dashboard-delete-chat-${m.id}`}
+                        onClick={() => {
+                          setConfirmDeleteChatTarget({
+                            id: m.id,
+                            senderName: m.senderName || m.senderKey,
+                            preview: (m.text || '').slice(0, 120),
+                          });
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/25"
+                        className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/25 cursor-pointer"
                       >
                         حذف الرسالة نهائياً
                       </button>
@@ -2655,20 +2677,50 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             </h2>
             <div className="glass-subtle rounded-xl p-4 space-y-3 text-xs text-slate-700 dark:text-slate-300">
               <p className="leading-relaxed">
-                فلتر الألفاظ يعمل تلقائياً بفاعلية تامة على مستوى الخادم والعميل (الخلفية والواجهة) لمنع أي ألفاظ مسيئة، نابية، أو إباحية، مع تطبيقه على أنماط التحايل وتشكيل الحروف والكشيدة (Tatweel).
+                فلتر الألفاظ يعمل تلقائياً بفاعلية تامة على مستوى الخادم والعميل (الخلفية والواجهة) لمنع أي ألفاظ مسيئة أو نابية، مع كشف الحروف الخفية/المباعدة مثل التشكيل والكشيدة والفصل بين الحروف أو استبدال الأرقام باللاتينية، مع حماية الكلمات العربية الطبيعية مثل «دخول» و«زبون» من الحجب الخاطئ.
               </p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                 <div className="p-3 rounded-xl bg-white/60 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
                   <div className="font-bold text-slate-900 dark:text-white mb-1">الشتائم والسباب الصريح</div>
-                  <div className="text-[11px] text-slate-500">حظر جذري فوري مع رسالة رفض واضحة</div>
+                  <div className="text-[11px] text-slate-500">حظر جذري فوري مع رسالة رفض واضحة دون ضياع المسودة</div>
                 </div>
                 <div className="p-3 rounded-xl bg-white/60 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
-                  <div className="font-bold text-slate-900 dark:text-white mb-1">الإساءات والتحقير</div>
-                  <div className="text-[11px] text-slate-500">حماية بيئة الحوار والبوستات</div>
+                  <div className="font-bold text-slate-900 dark:text-white mb-1">دقة لغوية وحماية الطبيعي</div>
+                  <div className="text-[11px] text-slate-500">تمييز الجذور الدقيقة لمنع حجب كلمات مثل «دخول» أو «زبون»</div>
                 </div>
                 <div className="p-3 rounded-xl bg-white/60 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
-                  <div className="font-bold text-slate-900 dark:text-white mb-1">أنماط التحايل (تلي، تنقيط)</div>
-                  <div className="text-[11px] text-slate-500">تطبيع الحروف واكتشاف الكلمات الملغومة</div>
+                  <div className="font-bold text-slate-900 dark:text-white mb-1">منع التحايل (فصل/أرقام/تشكيل)</div>
+                  <div className="text-[11px] text-slate-500">تجريد الحروف الخفية وBiDi وتجميع الحروف المتفرقة واكتشاف leetspeak</div>
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-200/70 dark:border-slate-700/70 space-y-2">
+                <label className="block font-bold text-slate-800 dark:text-slate-200">
+                  مختبر فحص الفلتر الفوري (تجربة محلية آمنة):
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={profanityTestInput}
+                    onChange={(e) => setProfanityTestInput(e.target.value)}
+                    placeholder="أدخل أي نص أو محاولة تحايل لاختبار الاستجابة..."
+                    data-testid="dashboard-profanity-test-input"
+                    className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  />
+                  {profanityTestInput.trim() && (
+                    <div
+                      data-testid="dashboard-profanity-test-result"
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold shrink-0 ${
+                        containsProfanity(profanityTestInput)
+                          ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30'
+                          : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                      }`}
+                    >
+                      {containsProfanity(profanityTestInput)
+                        ? `محظور (${censorProfanity(profanityTestInput)})`
+                        : 'نص سليم ومسموح به ✓'}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -3130,19 +3182,31 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         <div className="grid grid-cols-3 gap-2 text-center pt-1">
                           <div className="rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-200/70 dark:border-white/10 py-2 px-1">
                             <div className="text-base font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                              {user.reportsCount}
+                              {isOwnDevice
+                                ? Math.max(user.reportsCount || 0, localDeviceReportsCount || 0)
+                                : user.reportsCount}
                             </div>
                             <div className="text-[10px] text-slate-600 dark:text-slate-400">بلاغ</div>
                           </div>
                           <div className="rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-200/70 dark:border-white/10 py-2 px-1">
                             <div className="text-base font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400">
-                              {user.activityLogsCount}
+                              {isOwnDevice
+                                ? Math.max(
+                                    user.activityLogsCount || 0,
+                                    localDeviceActivityLogsCount || 0
+                                  )
+                                : user.activityLogsCount}
                             </div>
                             <div className="text-[10px] text-slate-600 dark:text-slate-400">سجل حركة</div>
                           </div>
                           <div className="rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-200/70 dark:border-white/10 py-2 px-1">
                             <div className="text-base font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
-                              {user.customColumnsCount}
+                              {isOwnDevice
+                                ? Math.max(
+                                    user.customColumnsCount || 0,
+                                    localDeviceCustomColumnsCount || 0
+                                  )
+                                : user.customColumnsCount}
                             </div>
                             <div className="text-[10px] text-slate-600 dark:text-slate-400">أعمدة مخصصة</div>
                           </div>
@@ -5693,6 +5757,239 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   }`}
                 >
                   {deletingReportBusy ? 'جاري التنفيذ...' : 'تأكيد الحذف'}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Post Edit Moderation Modal */}
+      <AnimatePresence>
+        {editingPostTarget && (
+          <motion.div
+            key="dashboard-edit-post-modal"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[82] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 10 }}
+              className="w-full max-w-lg rounded-2xl glass-surface border border-white/20 dark:border-white/10 p-5 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  تعديل البوست ({editingPostTarget.operatorName || 'مستخدم'})
+                </h3>
+                <button
+                  type="button"
+                  disabled={moderationBusy}
+                  onClick={() => setEditingPostTarget(null)}
+                  className="p-1 rounded-lg text-slate-500 hover:bg-slate-200/50 dark:hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <textarea
+                rows={4}
+                value={editingPostDraft}
+                onChange={(e) => setEditingPostDraft(e.target.value)}
+                data-testid="dashboard-edit-post-textarea"
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+              />
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={moderationBusy}
+                  onClick={() => setEditingPostTarget(null)}
+                  className="px-4 py-2 rounded-xl glass-subtle text-xs font-semibold cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  disabled={moderationBusy || !editingPostDraft.trim()}
+                  data-testid="dashboard-edit-post-save-btn"
+                  onClick={async () => {
+                    if (!editingPostTarget) return;
+                    const trimmed = editingPostDraft.trim();
+                    if (!trimmed) return;
+                    setModerationBusy(true);
+                    const res = await patchJsonToBackendEndpoints<{ ok: boolean; post?: any; error?: string }>(
+                      `/api/dashboard/posts/${editingPostTarget.id}`,
+                      { text: trimmed },
+                      { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+                    );
+                    setModerationBusy(false);
+                    if (res.statusCode === 401) {
+                      setEditingPostTarget(null);
+                      resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
+                      return;
+                    }
+                    if (res.ok) {
+                      setPosts((prev) =>
+                        prev.map((x) => (x.id === editingPostTarget.id ? { ...x, text: trimmed } : x))
+                      );
+                      setEditingPostTarget(null);
+                      showToast('success', 'تم تعديل البوست بنجاح.');
+                    } else {
+                      showToast('error', res.error || 'تعذر تعديل البوست.');
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  {moderationBusy ? 'جاري الحفظ...' : 'حفظ التعديل'}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+
+        {confirmDeletePostTarget && (
+          <motion.div
+            key="dashboard-delete-post-modal"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[82] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 10 }}
+              className="w-full max-w-md rounded-2xl glass-surface border border-white/20 dark:border-white/10 p-5 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-rose-700 dark:text-rose-300">
+                  تأكيد حذف البوست نهائياً
+                </h3>
+                <button
+                  type="button"
+                  disabled={moderationBusy}
+                  onClick={() => setConfirmDeletePostTarget(null)}
+                  className="p-1 rounded-lg text-slate-500"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                سيتم حذف منشور «{confirmDeletePostTarget.operatorName || 'مستخدم'}» نهائياً من الداشبورد ومن شاشة المستخدمين:
+                {confirmDeletePostTarget.preview ? ` «${confirmDeletePostTarget.preview}»` : ''}
+              </p>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={moderationBusy}
+                  onClick={() => setConfirmDeletePostTarget(null)}
+                  className="px-4 py-2 rounded-xl glass-subtle text-xs font-semibold cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  disabled={moderationBusy}
+                  data-testid="dashboard-confirm-delete-post-btn"
+                  onClick={async () => {
+                    if (!confirmDeletePostTarget) return;
+                    setModerationBusy(true);
+                    const res = await deleteJsonFromBackendEndpoints<{ ok: boolean; error?: string }>(
+                      `/api/dashboard/posts/${confirmDeletePostTarget.id}`,
+                      { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+                    );
+                    setModerationBusy(false);
+                    if (res.statusCode === 401) {
+                      setConfirmDeletePostTarget(null);
+                      resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
+                      return;
+                    }
+                    if (res.ok) {
+                      setPosts((prev) => prev.filter((x) => x.id !== confirmDeletePostTarget.id));
+                      setConfirmDeletePostTarget(null);
+                      showToast('success', 'تم الحذف النهائي للبوست من الطرفين بنجاح.');
+                    } else {
+                      showToast('error', res.error || 'تعذر حذف البوست.');
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  {moderationBusy ? 'جاري الحذف...' : 'تأكيد الحذف النهائي'}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+
+        {confirmDeleteChatTarget && (
+          <motion.div
+            key="dashboard-delete-chat-modal"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[82] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 10 }}
+              className="w-full max-w-md rounded-2xl glass-surface border border-white/20 dark:border-white/10 p-5 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-rose-700 dark:text-rose-300">
+                  تأكيد حذف رسالة الشات
+                </h3>
+                <button
+                  type="button"
+                  disabled={moderationBusy}
+                  onClick={() => setConfirmDeleteChatTarget(null)}
+                  className="p-1 rounded-lg text-slate-500"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                هل أنت متأكد من حذف رسالة «{confirmDeleteChatTarget.senderName || 'مستخدم'}» نهائياً من الشات؟
+                {confirmDeleteChatTarget.preview ? ` «${confirmDeleteChatTarget.preview}»` : ''}
+              </p>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={moderationBusy}
+                  onClick={() => setConfirmDeleteChatTarget(null)}
+                  className="px-4 py-2 rounded-xl glass-subtle text-xs font-semibold cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  disabled={moderationBusy}
+                  data-testid="dashboard-confirm-delete-chat-btn"
+                  onClick={async () => {
+                    if (!confirmDeleteChatTarget) return;
+                    setModerationBusy(true);
+                    const res = await deleteJsonFromBackendEndpoints<{ ok: boolean; error?: string }>(
+                      `/api/dashboard/chats/${confirmDeleteChatTarget.id}`,
+                      { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+                    );
+                    setModerationBusy(false);
+                    if (res.statusCode === 401) {
+                      setConfirmDeleteChatTarget(null);
+                      resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
+                      return;
+                    }
+                    if (res.ok) {
+                      setChats((prev) => prev.filter((x) => x.id !== confirmDeleteChatTarget.id));
+                      setConfirmDeleteChatTarget(null);
+                      showToast('success', 'تم حذف الرسالة بنجاح.');
+                    } else {
+                      showToast('error', res.error || 'تعذر حذف الرسالة.');
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  {moderationBusy ? 'جاري الحذف...' : 'حذف الرسالة نهائياً'}
                 </button>
               </div>
             </motion.div>

@@ -2,51 +2,71 @@
  * src/utils/profanityFilter.ts
  *
  * Comprehensive Arabic & English profanity and abusive terms filter.
- * Normalizes Arabic letters (tatweel, diacritics, hamza variations, alef/ya)
- * to detect obfuscated offensive words and protect social posts and chat threads.
+ * Normalizes Arabic letters (BiDi/zero-width marks, tatweel, diacritics,
+ * hamza variants, punctuation/spaced single-letter evasion, leetspeak)
+ * while avoiding false positives on everyday words such as "دخول" or "زبون".
  */
 
-// Normalized root keywords for vulgarities, curses, and abusive terms
-const PROFANITY_ROOTS_AR = [
+// Unambiguous Arabic roots that are safe for substring/stem matching
+const SUBSTRING_AR_ROOTS = [
   'كسم',
   'شرموط',
-  'عرص',
+  'شرمطه',
   'قحب',
   'متناك',
   'منيك',
-  'خول',
-  'زب',
+  'منيكه',
+  'ديوث',
   'طيز',
   'كسك',
   'كسها',
   'كسي',
-  'ديوث',
   'ابن الكلب',
   'ابن الحرام',
-  'ابن القحبة',
-  'ابن الشرموطة',
+  'ابن القحبه',
+  'ابن الشرموطه',
   'يلعن',
-  'لعنة',
-  'سافل',
-  'حقير',
-  'منحط',
-  'وسخ',
-  'يا كلب',
-  'يا حمار',
-  'يا خنزير',
-  'منيكة',
-  'شرمطة',
-  'عرصة',
-  'نجس',
   'انيكك',
   'انيك',
   'ينيك',
   'تناك',
   'بزاز',
-  'فحل',
-  'شهوة',
-  'سكس',
   'بورن',
+  'عاهره',
+  'شاذ جنسيا',
+  'يا كلب',
+  'يا حمار',
+  'يا خنزير',
+  'يا حيوان',
+  'يا واطي',
+  'يا زباله',
+  'يا سافل',
+  'يا حقير',
+];
+
+// Ambiguous short/contextual Arabic terms checked as whole-word (with optional common prefixes like و/ب/ل/ف/ال/يا)
+const WORD_AR_ROOTS = [
+  'عرص',
+  'عرصه',
+  'خول',
+  'خولات',
+  'زب',
+  'زبي',
+  'زبك',
+  'كس',
+  'سكس',
+  'سافل',
+  'حقير',
+  'منحط',
+  'وسخ',
+  'نجس',
+  'قذر',
+  'لعنه',
+  'كلب',
+  'حمار',
+  'خنزير',
+  'شهوه',
+  'نيك',
 ];
 
 const PROFANITY_ROOTS_EN = [
@@ -67,64 +87,152 @@ const PROFANITY_ROOTS_EN = [
   'faggot',
 ];
 
+const AR_WORD_PREFIX_RE = '(?:و|ف|ب|ك|ل|ال|وال|بال|لل|يا)?';
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
- * Normalizes text for robust matching by removing diacritics, tatweel, repeated spaces,
- * and harmonizing Arabic character variants.
+ * Strips invisible BiDi / zero-width characters often used to evade filters.
+ */
+function stripInvisibleChars(text: string): string {
+  return text.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '');
+}
+
+/**
+ * Joins sequences of 2+ single-letter tokens (e.g. "ك س م" -> "كسم", "f u c k" -> "fuck").
+ */
+export function collapseSpacedSingleLetters(text: string): string {
+  const tokens = text.split(/\s+/).filter(Boolean);
+  const out: string[] = [];
+  let singleRun: string[] = [];
+
+  const flushRun = () => {
+    if (singleRun.length >= 2) {
+      out.push(singleRun.join(''));
+    } else if (singleRun.length === 1) {
+      out.push(singleRun[0]);
+    }
+    singleRun = [];
+  };
+
+  for (const tok of tokens) {
+    if ([...tok].length === 1 && /[\p{L}\p{N}]/u.test(tok)) {
+      singleRun.push(tok);
+    } else {
+      flushRun();
+      out.push(tok);
+    }
+  }
+  flushRun();
+  return out.join(' ');
+}
+
+function normalizeLatinLeet(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/0/g, 'o')
+    .replace(/[1!|]/g, 'i')
+    .replace(/3/g, 'e')
+    .replace(/[4@]/g, 'a')
+    .replace(/[5$]/g, 's')
+    .replace(/7/g, 't')
+    .replace(/[._\-*~#/\\+]/g, '');
+}
+
+/**
+ * Normalizes text for robust matching by removing invisible BiDi chars, diacritics,
+ * tatweel, obfuscation punctuation, and harmonizing Arabic character variants.
  */
 export function normalizeArabicText(text: string): string {
   if (!text || typeof text !== 'string') return '';
 
-  return (
-    text
-      // Remove diacritics / Tashkeel
-      .replace(/[\u064B-\u065F\u0670]/g, '')
-      // Remove Tatweel (Kashida)
-      .replace(/\u0640/g, '')
-      // Harmonize Alef variants
-      .replace(/[إأآا]/g, 'ا')
-      // Harmonize Ya and Alef Maqsura
-      .replace(/[يىئ]/g, 'ي')
-      // Harmonize Ta Marbuta and Ha
-      .replace(/ة/g, 'ه')
-      // Harmonize Waw with Hamza
-      .replace(/ؤ/g, 'و')
-      // Collapse repeated duplicate letters (e.g. كككككسسس -> كس)
-      .replace(/(.)\1{2,}/g, '$1$1')
-      // Lowercase English
-      .toLowerCase()
-      // Remove punctuation used to disguise words (e.g. ك.س.م -> كسم)
-      .replace(/[._\-*~#@$!/\\|+]/g, '')
-      // Normalize whitespace
-      .replace(/\s+/g, ' ')
-      .trim()
-  );
+  return stripInvisibleChars(text)
+    // Remove diacritics / Tashkeel & Quranic marks
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    // Remove Tatweel (Kashida)
+    .replace(/\u0640/g, '')
+    // Harmonize Alef variants
+    .replace(/[إأآا]/g, 'ا')
+    // Harmonize Ya and Alef Maqsura
+    .replace(/[يىئ]/g, 'ي')
+    // Harmonize Ta Marbuta and Ha
+    .replace(/ة/g, 'ه')
+    // Harmonize Waw with Hamza
+    .replace(/ؤ/g, 'و')
+    // Collapse 3+ repeated duplicate characters (e.g. كككككسسس -> ككسس) or 2+ inside Arabic/Latin
+    .replace(/(.)\1{2,}/g, '$1$1')
+    // Lowercase English
+    .toLowerCase()
+    // Remove punctuation/symbols inserted mid-word to disguise terms (e.g. ك.س.م -> كسم)
+    .replace(/[._\-*~#@$!/\\|+،؛؟,:"'`()[\]{}]/g, '')
+    // Normalize whitespace
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function matchesNormalizedCandidate(candidate: string): boolean {
+  if (!candidate) return false;
+  const words = candidate.split(/\s+/).filter(Boolean);
+  const singleDedupe = candidate.replace(/(.)\1+/g, '$1');
+
+  for (const root of SUBSTRING_AR_ROOTS) {
+    const normalizedRoot = normalizeArabicText(root);
+    if (!normalizedRoot) continue;
+    if (
+      candidate.includes(normalizedRoot) ||
+      singleDedupe.includes(normalizedRoot.replace(/(.)\1+/g, '$1'))
+    ) {
+      return true;
+    }
+  }
+
+  for (const root of WORD_AR_ROOTS) {
+    const normalizedRoot = normalizeArabicText(root);
+    if (!normalizedRoot) continue;
+    const wordRe = new RegExp(`^${AR_WORD_PREFIX_RE}${escapeRegExp(normalizedRoot)}$`, 'u');
+    if (words.some((w) => wordRe.test(w))) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 /**
- * Checks whether the given text contains any forbidden abusive or profanity term.
+ * Checks whether the given text contains any forbidden abusive or profanity term,
+ * including obfuscation via zero-width chars, tatweel, punctuation, spaced letters, or leetspeak.
  */
 export function containsProfanity(text: string): boolean {
   if (!text || typeof text !== 'string') return false;
 
   const normalized = normalizeArabicText(text);
-  const words = normalized.split(/\s+/);
+  const collapsedSpaces = collapseSpacedSingleLetters(normalized);
 
-  // Check Arabic roots
-  for (const root of PROFANITY_ROOTS_AR) {
-    const normalizedRoot = normalizeArabicText(root);
-    if (!normalizedRoot) continue;
-    // Check whole word or substring within word
-    if (normalized.includes(normalizedRoot)) {
-      return true;
-    }
+  if (
+    matchesNormalizedCandidate(normalized) ||
+    matchesNormalizedCandidate(collapsedSpaces)
+  ) {
+    return true;
   }
 
-  // Check English roots
-  const lowerRaw = text.toLowerCase();
+  // English + Leetspeak + Spaced Latin check
+  const strippedRaw = stripInvisibleChars(text).toLowerCase();
+  const collapsedLatin = collapseSpacedSingleLetters(
+    strippedRaw.replace(/[._\-*~#/\\+]/g, ' ')
+  );
+  const leetNormalized = normalizeLatinLeet(strippedRaw);
+  const leetCollapsed = normalizeLatinLeet(collapsedLatin);
+
+  const latinCandidates = [strippedRaw, collapsedLatin, leetNormalized, leetCollapsed];
+
   for (const word of PROFANITY_ROOTS_EN) {
-    const re = new RegExp(`\\b${word}\\b`, 'i');
-    if (re.test(lowerRaw) || lowerRaw.includes(word)) {
-      return true;
+    const wordBoundaryRe = new RegExp(`\\b${escapeRegExp(word)}\\b`, 'i');
+    for (const cand of latinCandidates) {
+      if (wordBoundaryRe.test(cand) || (word.length >= 4 && cand.includes(word))) {
+        return true;
+      }
     }
   }
 
@@ -136,15 +244,20 @@ export function containsProfanity(text: string): boolean {
  */
 export function censorProfanity(text: string): string {
   if (!text || typeof text !== 'string') return '';
-  let result = text;
+  let result = stripInvisibleChars(text);
 
-  for (const root of PROFANITY_ROOTS_AR) {
-    const re = new RegExp(root, 'gi');
+  for (const root of SUBSTRING_AR_ROOTS) {
+    const re = new RegExp(escapeRegExp(root), 'gi');
     result = result.replace(re, '***');
   }
 
+  for (const root of WORD_AR_ROOTS) {
+    const re = new RegExp(`(^|\\s)(${AR_WORD_PREFIX_RE}${escapeRegExp(root)})(?=$|\\s|[.!؟،])`, 'giu');
+    result = result.replace(re, '$1***');
+  }
+
   for (const word of PROFANITY_ROOTS_EN) {
-    const re = new RegExp(`\\b${word}\\b`, 'gi');
+    const re = new RegExp(`\\b${escapeRegExp(word)}\\b`, 'gi');
     result = result.replace(re, '***');
   }
 
@@ -155,4 +268,5 @@ export const PROFANITY_CATEGORIES_INFO = [
   { id: 'curses', ar: 'الشتائم والسباب الصريح', en: 'Direct curses & slurs' },
   { id: 'insults', ar: 'الإساءات والتحقير اللفظي', en: 'Verbal harassment & insults' },
   { id: 'inappropriate', ar: 'المحتوى الإباحي وغير اللائق', en: 'Vulgar & explicit terms' },
+  { id: 'evasion', ar: 'أنماط التحايل والتنقيط والحروف المخفية', en: 'Obfuscation, zero-width & spaced evasion' },
 ];

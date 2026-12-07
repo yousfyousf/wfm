@@ -12,6 +12,10 @@ import {
   verifyVersionAgainstRemote,
   fetchRemoteVersionJson,
 } from './versionTracker';
+import {
+  STORAGE_APP_VERSION_MARKER_KEY,
+  runSafeUpgradeMigrationIfNeeded,
+} from './appStorage';
 
 test('getCurrentVersion returns current tracked Version 2 (2.0.0x)', () => {
   const ver = getCurrentVersion();
@@ -162,4 +166,54 @@ test('notifyUserOfUpdateVersion builds notification payload with formatted versi
   assert.equal(payload.currentVersion, '1.2.6');
   assert.equal(payload.formattedCurrentVersion, 'v1.2.6');
   assert.equal(payload.releaseTitle, 'تحديث رئيسي v1.2.7');
+});
+
+test('runSafeUpgradeMigrationIfNeeded detects clean fresh install and losslessly preserves existing data on upgrade', () => {
+  const store = new Map<string, string>();
+  const mockLocalStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, String(v));
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+  };
+  const origWindow = (globalThis as any).window;
+  const origStorage = (globalThis as any).localStorage;
+  (globalThis as any).window = {};
+  (globalThis as any).localStorage = mockLocalStorage;
+
+  try {
+    const fresh = runSafeUpgradeMigrationIfNeeded('2.0.07');
+    assert.equal(fresh.isFreshInstall, true);
+    assert.equal(fresh.migrated, false);
+    assert.deepEqual(fresh.preservedKeys, []);
+    assert.equal(store.get(STORAGE_APP_VERSION_MARKER_KEY), '2.0.07');
+
+    // Simulate existing user data before upgrade
+    const reportsPayload = JSON.stringify([{ id: 'r1', workOrder: '15027062015550' }]);
+    const customColsPayload = JSON.stringify([{ id: 'c1', name: 'الضخ', type: 'number' }]);
+    const templatesPayload = JSON.stringify({ tpl_1: { columnTitles: { المقاول: 'المحطة' } } });
+    store.set('balaghat_reports_v1', reportsPayload);
+    store.set('balaghat_custom_columns_v1', customColsPayload);
+    store.set('balaghat_template_schemas_v1', templatesPayload);
+
+    const upgraded = runSafeUpgradeMigrationIfNeeded('2.0.08');
+    assert.equal(upgraded.isFreshInstall, false);
+    assert.equal(upgraded.migrated, true);
+    assert.equal(upgraded.previousVersion, '2.0.07');
+    assert.equal(upgraded.currentVersion, '2.0.08');
+    assert.ok(upgraded.preservedKeys.includes('balaghat_reports_v1'));
+    assert.ok(upgraded.preservedKeys.includes('balaghat_custom_columns_v1'));
+    assert.ok(upgraded.preservedKeys.includes('balaghat_template_schemas_v1'));
+    // Zero data loss
+    assert.equal(store.get('balaghat_reports_v1'), reportsPayload);
+    assert.equal(store.get('balaghat_custom_columns_v1'), customColsPayload);
+    assert.equal(store.get('balaghat_template_schemas_v1'), templatesPayload);
+    assert.equal(store.get(STORAGE_APP_VERSION_MARKER_KEY), '2.0.08');
+  } finally {
+    (globalThis as any).window = origWindow;
+    (globalThis as any).localStorage = origStorage;
+  }
 });

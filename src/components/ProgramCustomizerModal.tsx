@@ -64,6 +64,11 @@ interface ProgramCustomizerModalProps {
   }) => void;
   onApplySharedTemplate: (tpl: PublicSharedTemplate) => void;
   onRestorePreviousTemplate?: (snap: TemplateRollbackSnapshot) => void;
+  hasTemplateTabs?: boolean;
+  isDefaultWorkspaceHidden?: boolean;
+  onToggleDefaultWorkspaceHidden?: (hide: boolean) => void;
+  pinnedPrimaryTabId?: string;
+  onPinPrimaryTab?: (tabId: string) => void;
   onClose: () => void;
 }
 
@@ -77,6 +82,11 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
   onSaveProgramConfig,
   onApplySharedTemplate,
   onRestorePreviousTemplate,
+  hasTemplateTabs = false,
+  isDefaultWorkspaceHidden = false,
+  onToggleDefaultWorkspaceHidden,
+  pinnedPrimaryTabId = 'workspace',
+  onPinPrimaryTab,
   onClose,
 }) => {
   const { language, isRtl } = useLanguage();
@@ -796,6 +806,58 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* Default Board Visibility & Primary Pin Control */}
+              {(hasTemplateTabs || isDefaultWorkspaceHidden) && onToggleDefaultWorkspaceHidden && (
+                <div
+                  data-testid="program-workspace-visibility-box"
+                  className="glass-subtle rounded-xl p-3.5 border border-slate-200/70 dark:border-slate-700/70 flex flex-wrap items-center justify-between gap-2.5"
+                >
+                  <div className="space-y-0.5 text-xs">
+                    <div className="font-bold text-slate-900 dark:text-slate-100">
+                      {isEn
+                        ? 'Default «Reports Board» Tab Visibility & Primary Startup'
+                        : 'إدارة ظهور تبويب «لوحة البلاغات» والواجهة الرئيسية'}
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {isEn
+                        ? 'Hide Reports Board when using another template, or restore it at any time without losing any records.'
+                        : 'يمكنك إخفاء أو استعادة تبويب «لوحة البلاغات» في الشريط عند وجود قوالب أخرى مع حفظ كل السجلات.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="toggle-default-workspace-visibility-btn"
+                      disabled={!isDefaultWorkspaceHidden && !hasTemplateTabs}
+                      onClick={() => onToggleDefaultWorkspaceHidden(!isDefaultWorkspaceHidden)}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-bold border transition-colors cursor-pointer ${
+                        isDefaultWorkspaceHidden
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300 disabled:opacity-45'
+                      }`}
+                    >
+                      {isDefaultWorkspaceHidden
+                        ? isEn
+                          ? 'Restore Reports Board Tab'
+                          : 'استعادة تبويب «لوحة البلاغات»'
+                        : isEn
+                        ? 'Hide Reports Board Tab'
+                        : 'إخفاء تبويب «لوحة البلاغات»'}
+                    </button>
+                    {onPinPrimaryTab && pinnedPrimaryTabId !== 'workspace' && !isDefaultWorkspaceHidden && (
+                      <button
+                        type="button"
+                        data-testid="pin-default-workspace-primary-btn"
+                        onClick={() => onPinPrimaryTab('workspace')}
+                        className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-1.5 text-xs font-bold text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 cursor-pointer"
+                      >
+                        {isEn ? 'Pin Reports Board as Primary' : 'تثبيت «لوحة البلاغات» كرئيسي'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
                 <button

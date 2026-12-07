@@ -501,4 +501,64 @@ test('deleteEvents removes multiple telemetry and SQL events, persists tombstone
   }
 });
 
+test('createUserWorkspacesStore folds 900+ reports across sessions/deviceIds sharing verified Name+Phone and enforces owner tombstones', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-fold-'));
+  const storePath = path.join(tmpDir, 'workspaces.json');
+
+  try {
+    const store = createUserWorkspacesStore({ persistFilePath: storePath });
+    const bulkReports = Array.from({ length: 900 }, (_, i) => ({
+      id: `rep-bulk-${i + 1}`,
+      contractor: 'الخريف',
+      reportType: 'تسرب عداد',
+      location: 'شمال الرياض',
+      workOrder: `WO-${100000 + i}`,
+      operationDate: '05-12-2026',
+      operationStartTime: '08:00',
+      whatsappReceivedTime: '08:05',
+      assignmentDate: '05-12-2026',
+      assignmentTime: '08:10',
+      reportIssue: '',
+      assignmentDelayMinutes: 10,
+      assignmentIssue: '',
+      monthYear: '12-2026',
+      createdAt: '2026-12-05T08:10:00.000Z',
+    }));
+
+    const first = store.upsertWorkspace({
+      deviceId: 'dev_old_browser',
+      operatorName: 'يوسف أحمد',
+      operatorPhone: '0551234567',
+      version: '2.0.07',
+      reports: bulkReports,
+    });
+    assert.equal(first.reportsCount, 900);
+
+    // Owner permanently deletes rep-bulk-1 on Dashboard
+    const delRes = store.deleteWorkspaceReport({
+      userKey: 'dev_old_browser',
+      reportId: 'rep-bulk-1',
+      mode: 'dashboard_and_user',
+    });
+    assert.equal(delRes.removed, true);
+
+    // Same operator reconnects from a brand-new deviceId / cleared origin with an empty local snapshot
+    const next = store.upsertWorkspace({
+      deviceId: 'dev_fresh_session',
+      operatorName: '  يوسف   أحمد ',
+      operatorPhone: '+966 55 123 4567',
+      version: '2.0.08',
+      reports: [],
+    });
+
+    assert.equal(next.userKey, 'dev_fresh_session');
+    assert.equal(next.reportsCount, 899);
+    assert.ok(next.pendingDualDeleteIds?.includes('rep-bulk-1'));
+    assert.equal(store.listSummaries().length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
 

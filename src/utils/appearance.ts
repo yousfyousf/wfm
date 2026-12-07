@@ -31,7 +31,9 @@ export interface AppearancePreferences {
 export interface ThemePresetDefinition {
   id: ThemePresetId;
   label: string;
+  labelEn: string;
   description: string;
+  descriptionEn: string;
   isDark: boolean;
   defaultAccent: string;
   bgBase: string;
@@ -49,7 +51,9 @@ export const THEME_PRESETS: ThemePresetDefinition[] = [
   {
     id: 'dark-glass',
     label: 'الوضع الزجاجي الداكن',
+    labelEn: 'Dark Glass',
     description: 'خلفية داكنة مع إضاءة سماوية ومكونات زجاجية',
+    descriptionEn: 'Deep dark backdrop with cyan glow & frosted glass cards',
     isDark: true,
     defaultAccent: '#0ea5e9',
     bgBase: '#050b16',
@@ -61,7 +65,9 @@ export const THEME_PRESETS: ThemePresetDefinition[] = [
   {
     id: 'light-glass',
     label: 'الوضع الزجاجي الفاتح',
+    labelEn: 'Light Glass',
     description: 'زجاج ناصع بتوهج أزرق ونعناع ناعم',
+    descriptionEn: 'Crisp bright glass with soft sky blue & mint tint',
     isDark: false,
     defaultAccent: '#1E3A5F',
     bgBase: '#eef4fb',
@@ -73,7 +79,9 @@ export const THEME_PRESETS: ThemePresetDefinition[] = [
   {
     id: 'royal-blue',
     label: 'الأزرق الملكي',
+    labelEn: 'Royal Blue',
     description: 'تدرج ياقوتي عميق مع لمسات كوبالت',
+    descriptionEn: 'Deep sapphire gradient with cobalt highlights',
     isDark: true,
     defaultAccent: '#3b82f6',
     bgBase: '#060c20',
@@ -85,7 +93,9 @@ export const THEME_PRESETS: ThemePresetDefinition[] = [
   {
     id: 'emerald-glass',
     label: 'الأخضر الزمردي',
+    labelEn: 'Emerald Glass',
     description: 'زجاج زمردي متباين ومريح للعين',
+    descriptionEn: 'Balanced emerald glass designed for calm focus',
     isDark: true,
     defaultAccent: '#10b981',
     bgBase: '#041411',
@@ -97,7 +107,9 @@ export const THEME_PRESETS: ThemePresetDefinition[] = [
   {
     id: 'violet-glass',
     label: 'البنفسجي الفاخر',
+    labelEn: 'Royal Violet',
     description: 'أرجواني عميق بتدرجات نيون هادئة',
+    descriptionEn: 'Rich deep violet with soft subtle neon gradients',
     isDark: true,
     defaultAccent: '#8b5cf6',
     bgBase: '#0c081c',
@@ -109,7 +121,9 @@ export const THEME_PRESETS: ThemePresetDefinition[] = [
   {
     id: 'amber-glass',
     label: 'الكهرماني الدافئ',
+    labelEn: 'Warm Amber',
     description: 'داكن دافئ بلمسات ذهبية وكهرمانية',
+    descriptionEn: 'Warm dark canvas with gold and amber accents',
     isDark: true,
     defaultAccent: '#f59e0b',
     bgBase: '#130c06',
@@ -120,26 +134,26 @@ export const THEME_PRESETS: ThemePresetDefinition[] = [
   },
 ];
 
-export const ACCENT_SWATCHES: Array<{ color: string; label: string }> = [
-  { color: '#0ea5e9', label: 'سماوي' },
-  { color: '#1E3A5F', label: 'كحلي رسمي' },
-  { color: '#2563eb', label: 'أزرق ملكي' },
-  { color: '#10b981', label: 'زمردي' },
-  { color: '#0d9488', label: 'تركوازي' },
-  { color: '#8b5cf6', label: 'بنفسجي' },
-  { color: '#f59e0b', label: 'كهرماني' },
-  { color: '#e11d48', label: 'ياقوتي' },
+export const ACCENT_SWATCHES: Array<{ color: string; label: string; labelEn: string }> = [
+  { color: '#0ea5e9', label: 'سماوي', labelEn: 'Sky' },
+  { color: '#1E3A5F', label: 'كحلي رسمي', labelEn: 'Navy' },
+  { color: '#2563eb', label: 'أزرق ملكي', labelEn: 'Royal' },
+  { color: '#10b981', label: 'زمردي', labelEn: 'Emerald' },
+  { color: '#0d9488', label: 'تركوازي', labelEn: 'Teal' },
+  { color: '#8b5cf6', label: 'بنفسجي', labelEn: 'Violet' },
+  { color: '#f59e0b', label: 'كهرماني', labelEn: 'Amber' },
+  { color: '#e11d48', label: 'ياقوتي', labelEn: 'Ruby' },
 ];
 
-export const BRAND_ICON_OPTIONS: Array<{ id: BrandIconId; label: string }> = [
-  { id: 'shield', label: 'درع المتابعة' },
-  { id: 'activity', label: 'نبض العمليات' },
-  { id: 'clipboard', label: 'سجل البلاغات' },
-  { id: 'layers', label: 'طبقات التحكم' },
-  { id: 'zap', label: 'سرعة الإسناد' },
-  { id: 'compass', label: 'توجيه ميداني' },
-  { id: 'wrench', label: 'صيانة وفنيون' },
-  { id: 'building', label: 'إدارة المنشآت' },
+export const BRAND_ICON_OPTIONS: Array<{ id: BrandIconId; label: string; labelEn: string }> = [
+  { id: 'shield', label: 'درع المتابعة', labelEn: 'System Shield' },
+  { id: 'activity', label: 'نبض العمليات', labelEn: 'Ops Pulse' },
+  { id: 'clipboard', label: 'سجل البلاغات', labelEn: 'Report Log' },
+  { id: 'layers', label: 'طبقات التحكم', labelEn: 'Control Layers' },
+  { id: 'zap', label: 'سرعة الإسناد', labelEn: 'Fast Dispatch' },
+  { id: 'compass', label: 'توجيه ميداني', labelEn: 'Field Compass' },
+  { id: 'wrench', label: 'صيانة وفنيون', labelEn: 'Maintenance' },
+  { id: 'building', label: 'إدارة المنشآت', labelEn: 'Facilities' },
 ];
 
 export const DEFAULT_APPEARANCE: AppearancePreferences = {

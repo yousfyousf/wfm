@@ -38,6 +38,7 @@ import {
   COMPANION_RESTORE_POS_EVENT,
   loadCompanionPreferences,
   markDailyCompanionTaskDone,
+  playTypingKeySound,
   resolveActiveCharacterDefinition,
   resolveActiveCompanionName,
   resolveEffectiveCompanionColor,
@@ -98,6 +99,14 @@ export function setStoredAssistantName(name: string): void {
   }
 }
 
+function hasPersistedFlamePosition(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && Boolean(localStorage.getItem(FLAME_POSITION_STORAGE_KEY));
+  } catch {
+    return false;
+  }
+}
+
 function loadSavedFlamePosition(isRtl: boolean): FlamePosition {
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
@@ -116,9 +125,7 @@ function loadSavedFlamePosition(isRtl: boolean): FlamePosition {
   } catch {
     // ignore corrupt localStorage payloads and fall back safely
   }
-  const fallback = getDefaultFlamePosition(vw, vh, isRtl, FLAME_SIZE);
-  saveFlamePosition(fallback);
-  return fallback;
+  return getDefaultFlamePosition(vw, vh, isRtl, FLAME_SIZE);
 }
 
 function saveFlamePosition(pos: FlamePosition): void {
@@ -228,6 +235,8 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
     };
   }, []);
 
+  const hasUserCustomPosRef = useRef<boolean>(hasPersistedFlamePosition());
+
   // Track reduced-motion setting
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -253,6 +262,9 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       const vh = window.innerHeight;
       setViewport({ w: vw, h: vh });
       setFlamePos((prev) => {
+        if (!hasUserCustomPosRef.current) {
+          return getDefaultFlamePosition(vw, vh, isRtl, FLAME_SIZE);
+        }
         const clamped = clampFlamePosition(prev.x, prev.y, vw, vh, FLAME_SIZE);
         if (clamped.x !== prev.x || clamped.y !== prev.y) {
           saveFlamePosition(clamped);
@@ -269,7 +281,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       window.removeEventListener('orientationchange', handleViewportUpdate);
       window.visualViewport?.removeEventListener('resize', handleViewportUpdate);
     };
-  }, []);
+  }, [isRtl]);
 
   // Immediately refresh speech & mirror edge safely when AR/EN or RTL/LTR switches
   useEffect(() => {
@@ -649,6 +661,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
 
     if (meta.moved) {
       setIsDragging(false);
+      hasUserCustomPosRef.current = true;
       saveFlamePosition(
         clampFlamePosition(
           meta.originX + (e.clientX - meta.startClientX),
@@ -712,6 +725,22 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [messages, isOpen]);
+
+  // Soft companion typing feedback ticks while composing a reply
+  useEffect(() => {
+    if (!isTyping || !prefs.typingSoundEnabled) return;
+    let ticks = 0;
+    playTypingKeySound(true);
+    const id = window.setInterval(() => {
+      ticks += 1;
+      if (ticks >= 2) {
+        window.clearInterval(id);
+        return;
+      }
+      playTypingKeySound(true);
+    }, 115);
+    return () => window.clearInterval(id);
+  }, [isTyping, prefs.typingSoundEnabled]);
 
   const scheduleMoodReset = useCallback((ms = 2100) => {
     if (moodTimeoutRef.current) clearTimeout(moodTimeoutRef.current);
@@ -896,7 +925,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
   );
 
   const bubbleAlign: 'left' | 'right' | 'center' =
-    effectivePos.x < 110 ? 'left' : effectivePos.x > viewport.w - 170 ? 'right' : 'center';
+    effectivePos.x < 140 ? 'left' : effectivePos.x > viewport.w - 200 ? 'right' : 'center';
   const bubblePlacement = computeFlameBubblePlacement(effectivePos.y);
 
   const wayLabel =
@@ -1261,7 +1290,13 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
                 <input
                   type="text"
                   value={inputQuery}
-                  onChange={(e) => setInputQuery(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    if (nextVal.length > inputQuery.length) {
+                      playTypingKeySound(prefs.typingSoundEnabled);
+                    }
+                    setInputQuery(nextVal);
+                  }}
                   placeholder={getTranslation('assistantInputPlaceholder', activeLang)}
                   className="flex-1 rounded-xl border border-slate-300/80 dark:border-slate-700 bg-transparent px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
                 />
