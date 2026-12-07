@@ -39,6 +39,13 @@ const SHAPE_LABELS: Record<BuiltInCharacterId, { ar: string; en: string }> = {
   sharara: { ar: 'نجمة وامضة', en: 'Blinking Star' },
   sukoon: { ar: 'سحابة هادئة', en: 'Calm Cloud' },
   midani: { ar: 'رفيق مدمج', en: 'Compact Buddy' },
+  penguin: { ar: 'بطريق', en: 'Penguin' },
+  bear: { ar: 'دب', en: 'Bear' },
+  fox: { ar: 'ثعلب', en: 'Fox' },
+  owl: { ar: 'بومة', en: 'Owl' },
+  cat: { ar: 'قطة', en: 'Cat' },
+  rabbit: { ar: 'أرنب', en: 'Rabbit' },
+  dragon: { ar: 'تنين صغير', en: 'Mini Dragon' },
 };
 
 const MOOD_LABELS: Record<CompanionMood, { ar: string; en: string }> = {

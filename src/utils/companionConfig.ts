@@ -1,6 +1,8 @@
 import { SupportedLanguage } from './i18n';
 
-export type BuiltInCharacterId = 'wameed' | 'rased' | 'sharara' | 'sukoon' | 'midani';
+export type BuiltInCharacterId =
+  | 'wameed' | 'rased' | 'sharara' | 'sukoon' | 'midani'
+  | 'penguin' | 'bear' | 'fox' | 'owl' | 'cat' | 'rabbit' | 'dragon';
 
 /** Every avatar silhouette available. All of them share the exact same capabilities. */
 export const COMPANION_SHAPE_IDS: readonly BuiltInCharacterId[] = [
@@ -9,6 +11,13 @@ export const COMPANION_SHAPE_IDS: readonly BuiltInCharacterId[] = [
   'sharara',
   'sukoon',
   'midani',
+  'penguin',
+  'bear',
+  'fox',
+  'owl',
+  'cat',
+  'rabbit',
+  'dragon',
 ] as const;
 
 /**
@@ -137,6 +146,69 @@ export const BUILT_IN_CHARACTERS: CompanionCharacterDefinition[] = [
     taglineAr: 'مدمج وواضح · تباين عالٍ مناسب للعمل السريع',
     taglineEn: 'Compact & crisp · High-contrast quick-work buddy',
     defaultColor: '#f97316',
+  },
+  {
+    id: 'penguin',
+    baseShape: 'penguin',
+    nameAr: 'البطريق',
+    nameEn: 'Penguin',
+    taglineAr: 'لطيف وهادئ · يحب الجو المرح',
+    taglineEn: 'Cute & calm · Loves a cheerful mood',
+    defaultColor: '#0ea5e9',
+  },
+  {
+    id: 'bear',
+    baseShape: 'bear',
+    nameAr: 'الدب',
+    nameEn: 'Bear',
+    taglineAr: 'دافئ وحنون · رفيق مريح',
+    taglineEn: 'Warm & cuddly · A comforting buddy',
+    defaultColor: '#a16207',
+  },
+  {
+    id: 'fox',
+    baseShape: 'fox',
+    nameAr: 'الثعلب',
+    nameEn: 'Fox',
+    taglineAr: 'ذكي وسريع · يلتقط التفاصيل',
+    taglineEn: 'Clever & quick · Spots the details',
+    defaultColor: '#ea580c',
+  },
+  {
+    id: 'owl',
+    baseShape: 'owl',
+    nameAr: 'البومة',
+    nameEn: 'Owl',
+    taglineAr: 'حكيمة ومركزة · عين على البلاغات',
+    taglineEn: 'Wise & focused · Eyes on the reports',
+    defaultColor: '#7c3aed',
+  },
+  {
+    id: 'cat',
+    baseShape: 'cat',
+    nameAr: 'القطة',
+    nameEn: 'Cat',
+    taglineAr: 'أنيقة ومرحة · تحب اللعب',
+    taglineEn: 'Elegant & playful · Loves to play',
+    defaultColor: '#ec4899',
+  },
+  {
+    id: 'rabbit',
+    baseShape: 'rabbit',
+    nameAr: 'الأرنب',
+    nameEn: 'Rabbit',
+    taglineAr: 'نشيط وخفيف · قفزات سريعة',
+    taglineEn: 'Energetic & light · Quick hops',
+    defaultColor: '#14b8a6',
+  },
+  {
+    id: 'dragon',
+    baseShape: 'dragon',
+    nameAr: 'التنين الصغير',
+    nameEn: 'Mini Dragon',
+    taglineAr: 'شجاع وودود · نار صغيرة دافئة',
+    taglineEn: 'Brave & friendly · A tiny warm flame',
+    defaultColor: '#10b981',
   },
 ];
 

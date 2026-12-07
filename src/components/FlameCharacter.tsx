@@ -567,6 +567,164 @@ function MidaniBody({ state, isBlinking, palette, uid, isDark }: ShapeBodyProps)
   );
 }
 
+
+const ANIMAL_LINE = '#0f172a';
+
+function AnimalBelly({ uid, cx = 60, cy = 80, rx = 24, ry = 20 }: { uid: string; cx?: number; cy?: number; rx?: number; ry?: number }) {
+  return <ellipse cx={cx} cy={cy} rx={rx} ry={ry} fill={`url(#charCore-${uid})`} />;
+}
+
+function Cheeks({ palette, y = 82 }: { palette: FlameColorPalette; y?: number }) {
+  return (
+    <>
+      <ellipse cx="42" cy={y} rx="4.5" ry="2.6" fill={palette.blushColor} />
+      <ellipse cx="78" cy={y} rx="4.5" ry="2.6" fill={palette.blushColor} />
+    </>
+  );
+}
+
+function PenguinBody({ state, isBlinking, palette, uid }: ShapeBodyProps) {
+  return (
+    <g>
+      <ellipse cx="22" cy="78" rx="8" ry="17" transform="rotate(14 22 78)" fill={palette.flameMid} />
+      <ellipse cx="98" cy="78" rx="8" ry="17" transform="rotate(-14 98 78)" fill={palette.flameMid} />
+      <ellipse cx="60" cy="68" rx="36" ry="42" fill={`url(#charOuter-${uid})`} />
+      <ellipse cx="60" cy="80" rx="25" ry="29" fill={`url(#charCore-${uid})`} />
+      <path d="M 54 76 L 66 76 L 60 86 Z" fill="#f59e0b" stroke={ANIMAL_LINE} strokeWidth="1.4" strokeLinejoin="round" />
+      <ellipse cx="46" cy="110" rx="11" ry="4.5" fill="#f59e0b" />
+      <ellipse cx="74" cy="110" rx="11" ry="4.5" fill="#f59e0b" />
+      <Cheeks palette={palette} y={80} />
+      <CharacterFace state={state} isBlinking={isBlinking} cxLeft={50} cxRight={70} cy={66} />
+    </g>
+  );
+}
+
+function BearBody({ state, isBlinking, palette, uid }: ShapeBodyProps) {
+  return (
+    <g>
+      <circle cx="30" cy="38" r="14" fill={`url(#charOuter-${uid})`} />
+      <circle cx="90" cy="38" r="14" fill={`url(#charOuter-${uid})`} />
+      <circle cx="30" cy="38" r="7" fill={palette.flameInner} />
+      <circle cx="90" cy="38" r="7" fill={palette.flameInner} />
+      <ellipse cx="60" cy="108" rx="26" ry="9" fill={`url(#charOuter-${uid})`} />
+      <circle cx="60" cy="68" r="40" fill={`url(#charOuter-${uid})`} />
+      <ellipse cx="60" cy="82" rx="19" ry="14" fill={`url(#charCore-${uid})`} />
+      <ellipse cx="60" cy="76" rx="5" ry="3.4" fill={ANIMAL_LINE} />
+      <Cheeks palette={palette} y={84} />
+      <CharacterFace state={state} isBlinking={isBlinking} cxLeft={46} cxRight={74} cy={62} />
+    </g>
+  );
+}
+
+function FoxBody({ state, isBlinking, palette, uid }: ShapeBodyProps) {
+  return (
+    <g>
+      <path d="M 96 92 C 116 88 118 66 108 56 C 110 74 100 80 90 82 Z" fill={palette.flameMid} />
+      <path d="M 20 52 L 24 14 L 52 34 Z" fill={`url(#charOuter-${uid})`} />
+      <path d="M 100 52 L 96 14 L 68 34 Z" fill={`url(#charOuter-${uid})`} />
+      <path d="M 26 40 L 28 24 L 40 34 Z" fill={palette.flameInner} />
+      <path d="M 94 40 L 92 24 L 80 34 Z" fill={palette.flameInner} />
+      <path d="M 14 62 C 14 36 106 36 106 62 C 106 92 82 106 60 106 C 38 106 14 92 14 62 Z" fill={`url(#charOuter-${uid})`} />
+      <path d="M 28 74 C 40 70 52 90 60 100 C 68 90 80 70 92 74 C 86 96 72 104 60 104 C 48 104 34 96 28 74 Z" fill={`url(#charCore-${uid})`} />
+      <ellipse cx="60" cy="90" rx="4" ry="3" fill={ANIMAL_LINE} />
+      <CharacterFace state={state} isBlinking={isBlinking} cxLeft={46} cxRight={74} cy={66} />
+    </g>
+  );
+}
+
+function OwlBody({ state, isBlinking, palette, uid }: ShapeBodyProps) {
+  return (
+    <g>
+      <path d="M 24 44 L 20 16 L 44 32 Z" fill={`url(#charOuter-${uid})`} />
+      <path d="M 96 44 L 100 16 L 76 32 Z" fill={`url(#charOuter-${uid})`} />
+      <ellipse cx="60" cy="68" rx="38" ry="40" fill={`url(#charOuter-${uid})`} />
+      <ellipse cx="22" cy="76" rx="9" ry="20" transform="rotate(10 22 76)" fill={palette.flameMid} />
+      <ellipse cx="98" cy="76" rx="9" ry="20" transform="rotate(-10 98 76)" fill={palette.flameMid} />
+      <circle cx="46" cy="58" r="15" fill={`url(#charCore-${uid})`} />
+      <circle cx="74" cy="58" r="15" fill={`url(#charCore-${uid})`} />
+      <ellipse cx="60" cy="90" rx="19" ry="14" fill={`url(#charCore-${uid})`} />
+      <path d="M 55 68 L 65 68 L 60 78 Z" fill="#f59e0b" stroke={ANIMAL_LINE} strokeWidth="1.3" strokeLinejoin="round" />
+      <CharacterFace state={state} isBlinking={isBlinking} cxLeft={46} cxRight={74} cy={58} />
+    </g>
+  );
+}
+
+function CatBody({ state, isBlinking, palette, uid }: ShapeBodyProps) {
+  return (
+    <g>
+      <path d="M 94 94 C 118 96 120 66 108 60" fill="none" stroke={palette.flameMid} strokeWidth="9" strokeLinecap="round" />
+      <path d="M 18 54 L 22 12 L 54 34 Z" fill={`url(#charOuter-${uid})`} />
+      <path d="M 102 54 L 98 12 L 66 34 Z" fill={`url(#charOuter-${uid})`} />
+      <path d="M 25 40 L 27 24 L 40 33 Z" fill={palette.blushColor} />
+      <path d="M 95 40 L 93 24 L 80 33 Z" fill={palette.blushColor} />
+      <ellipse cx="60" cy="70" rx="42" ry="36" fill={`url(#charOuter-${uid})`} />
+      <ellipse cx="60" cy="82" rx="20" ry="13" fill={`url(#charCore-${uid})`} />
+      <path d="M 56 76 L 64 76 L 60 81 Z" fill={palette.blushColor} />
+      <g stroke={ANIMAL_LINE} strokeWidth="1.4" strokeLinecap="round" opacity="0.7">
+        <path d="M 30 80 L 12 76" />
+        <path d="M 30 85 L 12 88" />
+        <path d="M 90 80 L 108 76" />
+        <path d="M 90 85 L 108 88" />
+      </g>
+      <CharacterFace state={state} isBlinking={isBlinking} cxLeft={46} cxRight={74} cy={64} />
+    </g>
+  );
+}
+
+function RabbitBody({ state, isBlinking, palette, uid }: ShapeBodyProps) {
+  return (
+    <g>
+      <ellipse cx="42" cy="26" rx="10" ry="26" transform="rotate(-8 42 26)" fill={`url(#charOuter-${uid})`} />
+      <ellipse cx="78" cy="26" rx="10" ry="26" transform="rotate(8 78 26)" fill={`url(#charOuter-${uid})`} />
+      <ellipse cx="42" cy="28" rx="5" ry="18" transform="rotate(-8 42 28)" fill={palette.blushColor} />
+      <ellipse cx="78" cy="28" rx="5" ry="18" transform="rotate(8 78 28)" fill={palette.blushColor} />
+      <ellipse cx="60" cy="76" rx="40" ry="34" fill={`url(#charOuter-${uid})`} />
+      <ellipse cx="60" cy="88" rx="17" ry="12" fill={`url(#charCore-${uid})`} />
+      <ellipse cx="60" cy="80" rx="4" ry="3" fill={palette.blushColor} />
+      <rect x="57" y="86" width="6" height="7" rx="2" fill="#fff" stroke={ANIMAL_LINE} strokeWidth="1" />
+      <Cheeks palette={palette} y={84} />
+      <CharacterFace state={state} isBlinking={isBlinking} cxLeft={46} cxRight={74} cy={68} />
+    </g>
+  );
+}
+
+function DragonBody({ state, isBlinking, palette, uid }: ShapeBodyProps) {
+  return (
+    <g>
+      <path d="M 18 76 C 2 50 14 36 30 54 C 24 62 24 70 28 78 Z" fill={palette.flameMid} />
+      <path d="M 102 76 C 118 50 106 36 90 54 C 96 62 96 70 92 78 Z" fill={palette.flameMid} />
+      <path d="M 34 38 L 28 12 L 48 30 Z" fill="#fde68a" stroke={ANIMAL_LINE} strokeWidth="1.3" strokeLinejoin="round" />
+      <path d="M 86 38 L 92 12 L 72 30 Z" fill="#fde68a" stroke={ANIMAL_LINE} strokeWidth="1.3" strokeLinejoin="round" />
+      <ellipse cx="60" cy="72" rx="38" ry="36" fill={`url(#charOuter-${uid})`} />
+      <path d="M 52 36 L 60 24 L 68 36 Z" fill={palette.flameInner} />
+      <ellipse cx="60" cy="86" rx="22" ry="16" fill={`url(#charCore-${uid})`} />
+      <circle cx="53" cy="82" r="1.8" fill={ANIMAL_LINE} />
+      <circle cx="67" cy="82" r="1.8" fill={ANIMAL_LINE} />
+      <path d="M 96 100 C 112 104 116 94 110 88" fill="none" stroke={palette.flameMid} strokeWidth="7" strokeLinecap="round" />
+      <Cheeks palette={palette} y={80} />
+      <CharacterFace state={state} isBlinking={isBlinking} cxLeft={46} cxRight={74} cy={66} />
+    </g>
+  );
+}
+
+function ShapeBody(props: ShapeBodyProps & { archetype: BuiltInCharacterId }) {
+  const { archetype, ...body } = props;
+  switch (archetype) {
+    case 'rased': return <RasedBody {...body} />;
+    case 'sharara': return <ShararaBody {...body} />;
+    case 'sukoon': return <SukoonBody {...body} />;
+    case 'midani': return <MidaniBody {...body} />;
+    case 'penguin': return <PenguinBody {...body} />;
+    case 'bear': return <BearBody {...body} />;
+    case 'fox': return <FoxBody {...body} />;
+    case 'owl': return <OwlBody {...body} />;
+    case 'cat': return <CatBody {...body} />;
+    case 'rabbit': return <RabbitBody {...body} />;
+    case 'dragon': return <DragonBody {...body} />;
+    default: return <WameedBody {...body} />;
+  }
+}
+
 function fillVariant(partial: {
   x?: number | number[];
   y?: number | number[];
@@ -978,17 +1136,7 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
           </filter>
         </defs>
 
-        {archetype === 'rased' ? (
-          <RasedBody {...bodyProps} />
-        ) : archetype === 'sharara' ? (
-          <ShararaBody {...bodyProps} />
-        ) : archetype === 'sukoon' ? (
-          <SukoonBody {...bodyProps} />
-        ) : archetype === 'midani' ? (
-          <MidaniBody {...bodyProps} />
-        ) : (
-          <WameedBody {...bodyProps} />
-        )}
+        <ShapeBody {...bodyProps} archetype={archetype} />
 
         {state === 'guiding' && (
           <g>

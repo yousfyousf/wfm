@@ -29,7 +29,7 @@ if (typeof (globalThis as { localStorage?: unknown }).localStorage === 'undefine
 
 test('built-in Companion World offers five distinct characters with bilingual metadata', () => {
   const ids = BUILT_IN_CHARACTERS.map((c) => c.id);
-  assert.deepEqual(ids, ['wameed', 'rased', 'sharara', 'sukoon', 'midani']);
+  assert.deepEqual(ids, ['wameed', 'rased', 'sharara', 'sukoon', 'midani', 'penguin', 'bear', 'fox', 'owl', 'cat', 'rabbit', 'dragon']);
   for (const c of BUILT_IN_CHARACTERS) {
     assert.ok(c.nameAr.length > 0 && c.nameEn.length > 0);
   }
@@ -139,7 +139,7 @@ test('every avatar shape is a built-in character and shares the same mood + game
     [...COMPANION_SHAPE_IDS].sort(),
     BUILT_IN_CHARACTERS.map((c) => c.baseShape).sort()
   );
-  assert.equal(new Set(COMPANION_SHAPE_IDS).size, 5);
+  assert.equal(new Set(COMPANION_SHAPE_IDS).size, 12);
   // Capabilities are defined once for all shapes, never per shape.
   for (const mood of ['idle', 'greeting', 'success', 'playing', 'dancing', 'hiding', 'bored', 'sleeping']) {
     assert.ok((COMPANION_MOODS as readonly string[]).includes(mood), `mood ${mood}`);

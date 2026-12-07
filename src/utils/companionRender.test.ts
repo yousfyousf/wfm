@@ -260,7 +260,7 @@ test('simultaneously mounted avatars never share <defs>/gradient/filter ids (use
   for (const id of ids) assert.ok(/^[A-Za-z0-9_-]+$/.test(id), `safe id ${id}`);
 });
 
-test('the five shapes are genuinely different artwork, not just recoloured copies', () => {
+test('all shapes are genuinely different artwork, not just recoloured copies', () => {
   const signatures = new Set<string>();
   for (const shape of COMPANION_SHAPE_IDS) {
     const m = mount(React.createElement(FlameCharacter, { archetype: shape, state: 'idle', reducedMotion: true, testId: `sig-${shape}` }));
@@ -270,7 +270,7 @@ test('the five shapes are genuinely different artwork, not just recoloured copie
       .join('|');
     signatures.add(geometry);
   }
-  assert.equal(signatures.size, 5);
+  assert.equal(signatures.size, COMPANION_SHAPE_IDS.length);
 });
 
 test('companion is portalled to <body>, escapes clipping parents, and stays visible in Lite and reduced-motion', () => {
