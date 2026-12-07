@@ -51,6 +51,7 @@ import {
   loadCompanionPreferences,
   markDailyCompanionTaskDone,
   playCompanionChime,
+  playTypingTick,
   resolveActiveCharacterDefinition,
   resolveActiveCompanionName,
   resolveEffectiveCompanionColor,
@@ -1092,6 +1093,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
             !!characterSpeech
           }
           speechText={characterSpeech}
+          onTypingTick={() => playTypingTick(prefs.soundEnabled && prefs.typingSound && !lowSpecMode)}
           bubbleAlign={bubbleAlign}
           lite={lowSpecMode}
         />

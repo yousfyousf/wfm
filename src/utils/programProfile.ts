@@ -279,3 +279,26 @@ export function upsertAppliedTemplateTab<
   };
 }
 
+
+/** Pinned (primary) template first, otherwise keep the user's own order. */
+export function orderTemplateTabs<T extends { id: string }>(tabs: T[], pinnedId: string | null): T[] {
+  if (!pinnedId) return tabs;
+  const pinned = tabs.find((t) => t.id === pinnedId);
+  if (!pinned) return tabs;
+  return [pinned, ...tabs.filter((t) => t.id !== pinnedId)];
+}
+
+/** Move one template tab left (-1) or right (+1) inside the given order. */
+export function moveTemplateTab<T extends { id: string }>(tabs: T[], id: string, dir: -1 | 1): T[] {
+  const i = tabs.findIndex((t) => t.id === id);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= tabs.length) return tabs;
+  const next = tabs.slice();
+  [next[i], next[j]] = [next[j], next[i]];
+  return next;
+}
+
+/** The default reports board may only be hidden while another tab can take its place. */
+export function canHideWorkspaceTab(templateTabCount: number): boolean {
+  return templateTabCount > 0;
+}

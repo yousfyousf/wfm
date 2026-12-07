@@ -87,6 +87,8 @@ export interface CompanionPreferences {
   autonomousMove: boolean;
   speaks: boolean;
   soundEnabled: boolean;
+  /** Soft typing ticks while the companion's bubble types out (needs soundEnabled; never in Lite). */
+  typingSound: boolean;
   showNameTag: boolean;
   /** Companion is visible by default; only an explicit user choice in Settings hides it. */
   isVisible: boolean;
@@ -250,6 +252,7 @@ export const DEFAULT_COMPANION_PREFERENCES: CompanionPreferences = {
   autonomousMove: true,
   speaks: true,
   soundEnabled: false,
+  typingSound: true,
   showNameTag: false,
   isVisible: true,
   shapeOverrides: {},
@@ -370,6 +373,7 @@ export function mergeWithDefaultPreferences(
     autonomousMove: typeof obj.autonomousMove === 'boolean' ? obj.autonomousMove : true,
     speaks: typeof obj.speaks === 'boolean' ? obj.speaks : true,
     soundEnabled: typeof obj.soundEnabled === 'boolean' ? obj.soundEnabled : false,
+    typingSound: typeof obj.typingSound === 'boolean' ? obj.typingSound : true,
     showNameTag: typeof obj.showNameTag === 'boolean' ? obj.showNameTag : false,
     // Anti-hidden: visible unless the user explicitly saved isVisible === false.
     isVisible: obj.isVisible === false ? false : true,
@@ -628,6 +632,39 @@ export function playCompanionChime(
     setTimeout(() => {
       void ctx.close().catch(() => {});
     }, 650);
+  } catch {
+    // ignore Web Audio autoplay restrictions
+  }
+}
+
+let lastTypingTickAt = 0;
+let typingCtx: AudioContext | null = null;
+
+/** Very quiet, short "tick" for the companion typing out a bubble. No-op unless enabled. */
+export function playTypingTick(enabled: boolean): void {
+  if (!enabled || typeof window === 'undefined') return;
+  const nowMs = Date.now();
+  if (nowMs - lastTypingTickAt < 45) return;
+  lastTypingTickAt = nowMs;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!typingCtx) typingCtx = new AudioCtx();
+    const ctx = typingCtx;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(900 + Math.random() * 180, t);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.018, t + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.06);
   } catch {
     // ignore Web Audio autoplay restrictions
   }

@@ -189,10 +189,17 @@ import {
   setStoredColumnTitles,
   setStoredProgramName,
   upsertAppliedTemplateTab,
+  orderTemplateTabs,
+  moveTemplateTab,
+  canHideWorkspaceTab,
 } from './utils/programProfile';
 import {
   DEFAULT_EXCEL_STYLE_CONFIG,
   loadExcelStyleConfig,
+  loadExcelStyleConfigFor,
+  saveExcelStyleConfigFor,
+  resetExcelStyleConfigFor,
+  EXCEL_STYLE_WORKSPACE_TARGET,
   resetExcelStyleConfig,
   saveExcelStyleConfig,
   type ExcelTableStyleConfig,
@@ -306,6 +313,11 @@ export default function App() {
     loadExcelStyleConfig()
   );
   const [excelStyleModalOpen, setExcelStyleModalOpen] = useState<boolean>(false);
+  // Excel formatting is edited for exactly ONE target (reports board or one template) at a time.
+  const [excelStyleTarget, setExcelStyleTarget] = useState<string>(EXCEL_STYLE_WORKSPACE_TARGET);
+  const [excelStyleTargetConfig, setExcelStyleTargetConfig] = useState<ExcelTableStyleConfig>(() =>
+    loadExcelStyleConfig()
+  );
   const [programCustomizerOpen, setProgramCustomizerOpen] = useState<boolean>(false);
   const [analyticsPanels, setAnalyticsPanels] = useState<AnalyticsPanelConfigItem[]>(() =>
     loadAnalyticsPanelsConfig()
@@ -321,6 +333,30 @@ export default function App() {
     } catch {}
     return [];
   });
+  const [pinnedTemplateId, setPinnedTemplateId] = useState<string | null>(() => {
+    try { return localStorage.getItem('balaghat_pinned_template_v1') || null; } catch { return null; }
+  });
+  const [workspaceTabHidden, setWorkspaceTabHidden] = useState<boolean>(() => {
+    try { return localStorage.getItem('balaghat_hide_workspace_tab_v1') === '1'; } catch { return false; }
+  });
+  useEffect(() => {
+    try {
+      if (pinnedTemplateId) localStorage.setItem('balaghat_pinned_template_v1', pinnedTemplateId);
+      else localStorage.removeItem('balaghat_pinned_template_v1');
+      localStorage.setItem('balaghat_hide_workspace_tab_v1', workspaceTabHidden ? '1' : '0');
+    } catch {}
+  }, [pinnedTemplateId, workspaceTabHidden]);
+  // The board can only stay hidden while a template tab exists to replace it.
+  const effectiveWorkspaceHidden = workspaceTabHidden && canHideWorkspaceTab(appliedTemplateTabs.length);
+  useEffect(() => {
+    if (effectiveWorkspaceHidden && activeTab === 'workspace') {
+      const first = orderTemplateTabs(appliedTemplateTabs, pinnedTemplateId)[0];
+      if (first) setActiveTab(first.id as ActiveTab);
+    }
+  }, [effectiveWorkspaceHidden, activeTab, appliedTemplateTabs, pinnedTemplateId]);
+  const moveTplTab = (id: string, dir: -1 | 1) =>
+    setAppliedTemplateTabs((prev) => moveTemplateTab(prev, id, dir));
+
   const appliedTemplateTabsRef = useRef(appliedTemplateTabs);
   appliedTemplateTabsRef.current = appliedTemplateTabs;
 
@@ -1958,8 +1994,9 @@ export default function App() {
         ...DEFAULT_EXCEL_STYLE_CONFIG,
         ...tpl.excelStyle,
       };
-      setExcelStyleConfig(mergedExcelStyle);
-      saveExcelStyleConfig(mergedExcelStyle);
+      // Isolated: a template's own style is stored under ITS tab id and never overwrites
+      // the reports board format or any other template.
+      saveExcelStyleConfigFor(targetTabId, mergedExcelStyle);
     }
     if (tpl.analyticsLayout && Array.isArray(tpl.analyticsLayout.panels)) {
       const normalizedPanels = normalizeAnalyticsPanels(tpl.analyticsLayout.panels);
@@ -3491,6 +3528,7 @@ export default function App() {
             className="order-3 w-full flex items-center justify-start gap-3 sm:gap-5 px-1 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 overflow-x-auto no-scrollbar scroll-smooth border-t border-slate-200/60 dark:border-white/10 pt-1.5"
           >
             {/* Tab 1: Workspace (لوحة البلاغات) */}
+            {!effectiveWorkspaceHidden && (
             <button
               type="button"
               data-action="tab-workspace"
@@ -3512,13 +3550,14 @@ export default function App() {
                 />
               )}
             </button>
+            )}
 
             {/* Added Templates Side Tabs right next to لوحة البلاغات */}
-            {appliedTemplateTabs.map((tplTab) => {
+            {orderTemplateTabs(appliedTemplateTabs, pinnedTemplateId).map((tplTab) => {
               const isTplActive = activeTab === tplTab.id;
               return (
+                <React.Fragment key={tplTab.id}>
                 <button
-                  key={tplTab.id}
                   type="button"
                   data-template-tab="true"
                   data-testid={`nav-template-tab-${tplTab.id}`}
@@ -3541,6 +3580,28 @@ export default function App() {
                     />
                   )}
                 </button>
+                {isTplActive && (
+                  <span className="inline-flex items-center gap-0.5 shrink-0" data-testid="template-tab-controls">
+                    <button
+                      type="button"
+                      data-testid="template-pin-btn"
+                      onClick={() => setPinnedTemplateId(pinnedTemplateId === tplTab.id ? null : tplTab.id)}
+                      title={pinnedTemplateId === tplTab.id ? (language === 'en' ? 'Unpin primary template' : 'إلغاء التثبيت') : (language === 'en' ? 'Pin as primary template' : 'تثبيت كقالب رئيسي')}
+                      aria-pressed={pinnedTemplateId === tplTab.id}
+                      className={`min-h-[28px] min-w-[28px] rounded-lg text-[13px] cursor-pointer ${pinnedTemplateId === tplTab.id ? 'text-amber-500' : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'}`}
+                    >📌</button>
+                    <button type="button" data-testid="template-move-prev-btn" onClick={() => moveTplTab(tplTab.id, language === 'en' ? -1 : 1)} title={language === 'en' ? 'Move left' : 'تحريك لليمين'} className="min-h-[28px] min-w-[24px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer">‹</button>
+                    <button type="button" data-testid="template-move-next-btn" onClick={() => moveTplTab(tplTab.id, language === 'en' ? 1 : -1)} title={language === 'en' ? 'Move right' : 'تحريك لليسار'} className="min-h-[28px] min-w-[24px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer">›</button>
+                    <button
+                      type="button"
+                      data-testid="template-hide-workspace-btn"
+                      onClick={() => setWorkspaceTabHidden((v) => !v)}
+                      title={workspaceTabHidden ? (language === 'en' ? 'Restore reports board' : 'استعادة لوحة البلاغات') : (language === 'en' ? 'Remove reports board tab' : 'إزالة تبويب لوحة البلاغات')}
+                      className="min-h-[28px] px-1 rounded-lg text-[10px] font-bold text-slate-500 hover:text-slate-800 dark:hover:text-slate-100 cursor-pointer"
+                    >{workspaceTabHidden ? (language === 'en' ? '+ Board' : '+ اللوحة') : (language === 'en' ? '− Board' : '− اللوحة')}</button>
+                  </span>
+                )}
+                </React.Fragment>
               );
             })}
 
@@ -4678,19 +4739,30 @@ export default function App() {
 
       <ExcelStyleCustomizerModal
         isOpen={excelStyleModalOpen}
-        config={excelStyleConfig}
+        config={excelStyleTargetConfig}
+        targets={[
+          { id: EXCEL_STYLE_WORKSPACE_TARGET, name: language === 'en' ? 'Reports board' : 'لوحة البلاغات' },
+          ...appliedTemplateTabs.map((t) => ({ id: t.id, name: t.name })),
+        ]}
+        targetId={excelStyleTarget}
+        onTargetChange={(id) => {
+          setExcelStyleTarget(id);
+          setExcelStyleTargetConfig(loadExcelStyleConfigFor(id));
+        }}
         activeAccentColor={appearance.accentColor}
         programName={programName}
         columnTitles={columnTitles}
         customColumns={customColumns}
         analyticsPanels={analyticsPanels}
         onChange={(nextStyle) => {
-          setExcelStyleConfig(nextStyle);
-          saveExcelStyleConfig(nextStyle);
+          setExcelStyleTargetConfig(nextStyle);
+          saveExcelStyleConfigFor(excelStyleTarget, nextStyle);
+          if (excelStyleTarget === EXCEL_STYLE_WORKSPACE_TARGET) setExcelStyleConfig(nextStyle);
         }}
         onReset={() => {
-          const resetConfig = resetExcelStyleConfig();
-          setExcelStyleConfig(resetConfig);
+          const resetConfig = resetExcelStyleConfigFor(excelStyleTarget);
+          setExcelStyleTargetConfig(resetConfig);
+          if (excelStyleTarget === EXCEL_STYLE_WORKSPACE_TARGET) setExcelStyleConfig(resetConfig);
         }}
         onClose={() => setExcelStyleModalOpen(false)}
       />

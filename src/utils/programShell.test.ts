@@ -42,7 +42,7 @@ test('Top system brand stays permanently fixed on «نظام المتابعة» 
   assert.ok(appSource.includes('data-testid="bottom-nav-bar"'));
 
   const workspaceIdx = appSource.indexOf('data-testid="nav-workspace-btn"');
-  const templateTabsIdx = appSource.indexOf('appliedTemplateTabs.map(');
+  const templateTabsIdx = appSource.indexOf('orderTemplateTabs(appliedTemplateTabs, pinnedTemplateId).map(');
   const analyticsIdx = appSource.indexOf("id: 'analytics'");
   assert.ok(workspaceIdx > 0 && templateTabsIdx > workspaceIdx && analyticsIdx > templateTabsIdx,
     'Added template tabs must render in the lower nav bar directly beside «لوحة البلاغات»');
@@ -77,4 +77,38 @@ test('ReportsTable supports Low-Spec Mode without animation stutter', () => {
   );
 
   assert.ok(tableHtml.includes('data-low-spec="true"'));
+});
+
+test('template tabs: pinned template goes first, tabs can be reordered, board hides only with a template', async () => {
+  const { orderTemplateTabs, moveTemplateTab, canHideWorkspaceTab } = await import('./programProfile');
+  const tabs = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  assert.deepEqual(orderTemplateTabs(tabs, 'c').map((t) => t.id), ['c', 'a', 'b']);
+  assert.deepEqual(orderTemplateTabs(tabs, null).map((t) => t.id), ['a', 'b', 'c']);
+  assert.deepEqual(orderTemplateTabs(tabs, 'zzz').map((t) => t.id), ['a', 'b', 'c']);
+  assert.deepEqual(moveTemplateTab(tabs, 'b', -1).map((t) => t.id), ['b', 'a', 'c']);
+  assert.deepEqual(moveTemplateTab(tabs, 'a', -1).map((t) => t.id), ['a', 'b', 'c']);
+  assert.equal(canHideWorkspaceTab(0), false);
+  assert.equal(canHideWorkspaceTab(2), true);
+});
+
+test('Excel formatting is isolated per target (board vs each template)', async () => {
+  const store = new Map<string, string>();
+  (globalThis as unknown as { window: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    },
+  };
+  const m = await import('./excelStyleConfig');
+  m.saveExcelStyleConfigFor('tpl_a', { headerColor: '#112233' });
+  m.saveExcelStyleConfigFor('tpl_b', { headerColor: '#445566' });
+  m.saveExcelStyleConfigFor('workspace', { headerColor: '#778899' });
+  assert.equal(m.loadExcelStyleConfigFor('tpl_a').headerColor, '#112233');
+  assert.equal(m.loadExcelStyleConfigFor('tpl_b').headerColor, '#445566');
+  assert.equal(m.loadExcelStyleConfigFor('workspace').headerColor, '#778899');
+  m.resetExcelStyleConfigFor('tpl_a');
+  assert.notEqual(m.loadExcelStyleConfigFor('tpl_a').headerColor, '#112233');
+  assert.equal(m.loadExcelStyleConfigFor('tpl_b').headerColor, '#445566');
+  delete (globalThis as unknown as { window?: unknown }).window;
 });

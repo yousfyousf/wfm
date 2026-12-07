@@ -25,6 +25,8 @@ export interface FlameCharacterProps {
   onClick?: () => void;
   showSpeechBubble?: boolean;
   speechText?: string;
+  /** When given (and not Lite/reduced), the bubble types out and calls this for each tick. */
+  onTypingTick?: () => void;
   bubbleAlign?: 'left' | 'right' | 'center';
   bubblePlacement?: 'top' | 'bottom';
   characterName?: string;
@@ -745,6 +747,28 @@ function fillVariant(partial: {
   } as never;
 }
 
+
+function useTypedText(text: string, enabled: boolean, onTick?: () => void): string {
+  const [shown, setShown] = useState(text);
+  useEffect(() => {
+    if (!enabled) {
+      setShown(text);
+      return;
+    }
+    let i = 0;
+    setShown('');
+    const id = window.setInterval(() => {
+      i += 1;
+      setShown(text.slice(0, i));
+      if (i % 2 === 0) onTick?.();
+      if (i >= text.length) window.clearInterval(id);
+    }, 34);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text, enabled]);
+  return shown;
+}
+
 export const FlameCharacter: React.FC<FlameCharacterProps> = ({
   state = 'idle',
   archetype = 'wameed',
@@ -760,6 +784,7 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
   onClick,
   showSpeechBubble = false,
   speechText = '',
+  onTypingTick,
   bubbleAlign = 'right',
   bubblePlacement = 'top',
   characterName,
@@ -787,6 +812,7 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
   const prefersReduced = controlledReducedMotion ?? sysReducedMotion;
   // Motion level only: visibility is independent of both flags.
   const calm = Boolean(prefersReduced || lite);
+  const typedSpeech = useTypedText(speechText, Boolean(onTypingTick) && !calm && Boolean(showSpeechBubble), onTypingTick);
   const palette = resolveFlamePalette(accentColor, isDark);
 
   useEffect(() => {
@@ -937,11 +963,11 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
       {showSpeechBubble && speechText && !isAvoidingOverlay && (
         <div
           data-testid="companion-speech-bubble"
-          className={`absolute ${bubbleVerticalClass} ${bubblePosClass} max-w-[235px] whitespace-nowrap truncate bg-white/95 dark:bg-slate-800/95 text-slate-800 dark:text-slate-100 text-[11px] font-bold px-3 py-1.5 rounded-2xl shadow-xl border border-slate-200/80 dark:border-slate-700/80 pointer-events-none z-30 flex items-center gap-1 ${
+          className={`absolute ${bubbleVerticalClass} ${bubblePosClass} w-max max-w-[210px] whitespace-normal break-words text-center leading-snug bg-white/95 dark:bg-slate-800/95 text-slate-800 dark:text-slate-100 text-[11px] font-bold px-3 py-1.5 rounded-2xl shadow-xl border border-slate-200/80 dark:border-slate-700/80 pointer-events-none z-30 flex items-center gap-1 ${
             lite ? '' : 'backdrop-blur-md'
           }`}
         >
-          <span className="truncate">{speechText}</span>
+          <span className="line-clamp-2">{typedSpeech}</span>
         </div>
       )}
 

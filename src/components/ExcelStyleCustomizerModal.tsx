@@ -28,6 +28,10 @@ interface ExcelStyleCustomizerModalProps {
   columnTitles: Record<string, string>;
   customColumns: CustomColumn[];
   analyticsPanels: AnalyticsPanelConfigItem[];
+  /** Isolation: formatting is edited for ONE target at a time (reports board or a single template). */
+  targets?: Array<{ id: string; name: string }>;
+  targetId?: string;
+  onTargetChange?: (id: string) => void;
   onChange: (next: ExcelTableStyleConfig) => void;
   onReset: () => void;
   onClose: () => void;
@@ -41,6 +45,9 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
   columnTitles,
   customColumns,
   analyticsPanels,
+  targets,
+  targetId,
+  onTargetChange,
   onChange,
   onReset,
   onClose,
@@ -146,6 +153,24 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
                 <X className="w-4 h-4" />
               </button>
             </div>
+            {targets && targets.length > 0 && onTargetChange && (
+              <div className="px-5 pt-3" data-testid="excel-target-picker">
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1" htmlFor="excel-target-select">
+                  {isEn ? 'Format applies to (one template at a time)' : 'التنسيق يخص (قالب واحد فقط في كل مرة)'}
+                </label>
+                <select
+                  id="excel-target-select"
+                  data-testid="excel-target-select"
+                  value={targetId}
+                  onChange={(e) => onTargetChange(e.target.value)}
+                  className="w-full min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-600 bg-white/80 dark:bg-slate-800/80 text-xs font-bold px-3"
+                >
+                  {targets.map((t) => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="p-5 space-y-5">
               {/* Presets */}

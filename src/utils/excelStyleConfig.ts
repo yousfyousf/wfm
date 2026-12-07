@@ -200,3 +200,57 @@ export function resolveEffectiveExcelHeaderColor(
   }
   return sanitizeHexColor(config.headerColor, '#1E3A5F');
 }
+
+
+/**
+ * Excel formatting is isolated per target: the main reports board ("workspace") keeps using the
+ * legacy key, and every template tab gets its own entry, so formats never merge across templates.
+ */
+export const EXCEL_STYLE_BY_TARGET_KEY = 'balaghat_excel_style_by_target_v1';
+export const EXCEL_STYLE_WORKSPACE_TARGET = 'workspace';
+
+function readTargetMap(): Record<string, Partial<ExcelTableStyleConfig>> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(EXCEL_STYLE_BY_TARGET_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeTargetMap(map: Record<string, Partial<ExcelTableStyleConfig>>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(EXCEL_STYLE_BY_TARGET_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage write error
+  }
+}
+
+export function loadExcelStyleConfigFor(targetId: string): ExcelTableStyleConfig {
+  if (!targetId || targetId === EXCEL_STYLE_WORKSPACE_TARGET) return loadExcelStyleConfig();
+  const entry = readTargetMap()[targetId];
+  return entry ? normalizeExcelStyleConfig(entry) : { ...DEFAULT_EXCEL_STYLE_CONFIG };
+}
+
+export function saveExcelStyleConfigFor(
+  targetId: string,
+  config: Partial<ExcelTableStyleConfig>
+): ExcelTableStyleConfig {
+  if (!targetId || targetId === EXCEL_STYLE_WORKSPACE_TARGET) return saveExcelStyleConfig(config);
+  const normalized = normalizeExcelStyleConfig(config);
+  const map = readTargetMap();
+  map[targetId] = normalized;
+  writeTargetMap(map);
+  return normalized;
+}
+
+export function resetExcelStyleConfigFor(targetId: string): ExcelTableStyleConfig {
+  if (!targetId || targetId === EXCEL_STYLE_WORKSPACE_TARGET) return resetExcelStyleConfig();
+  const map = readTargetMap();
+  delete map[targetId];
+  writeTargetMap(map);
+  return { ...DEFAULT_EXCEL_STYLE_CONFIG };
+}

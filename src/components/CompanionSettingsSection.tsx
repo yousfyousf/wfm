@@ -732,6 +732,7 @@ export const CompanionSettingsSection: React.FC<CompanionSettingsSectionProps> =
             { key: 'speaks' as const, ar: 'يتكلم', en: 'Speaks', val: prefs.speaks },
             { key: 'autonomousMove' as const, ar: 'يتحرك وحده', en: 'Auto-Move', val: prefs.autonomousMove },
             { key: 'soundEnabled' as const, ar: 'أصوات لطيفة', en: 'Gentle Sound', val: prefs.soundEnabled },
+            { key: 'typingSound' as const, ar: 'صوت الكتابة', en: 'Typing Sound', val: prefs.typingSound },
             { key: 'showNameTag' as const, ar: 'اسم أسفل الرفيق', en: 'Show Name Tag', val: prefs.showNameTag },
           ] as const
         ).map((toggle) => (
