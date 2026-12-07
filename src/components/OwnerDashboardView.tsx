@@ -393,12 +393,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [resendCooldownSec, setResendCooldownSec] = useState(0);
 
   // Dashboard navigation & live data state
-  const [activeView, setActiveView] = useState<'events' | 'users' | 'templates' | 'analytics'>('events');
+  const [activeView, setActiveView] = useState<'events' | 'users' | 'templates' | 'analytics' | 'posts' | 'chats' | 'profanity'>('events');
   const [activeEventSubView, setActiveEventSubView] = useState<'all_events' | 'report_actions_table'>('all_events');
   const [events, setEvents] = useState<TelemetryEventItem[]>([]);
   const [totalActions, setTotalActions] = useState(0);
   const [uniqueDevices, setUniqueDevices] = useState(0);
   const [userWorkspaces, setUserWorkspaces] = useState<UserWorkspaceSummaryItem[]>([]);
+  const [posts, setPosts] = useState<any[]>([]);
+  const [chats, setChats] = useState<any[]>([]);
 
   const allAggregatedReports = useMemo(() => {
     const map = new Map<string, { id: string; contractor: string; monthYear: string }>();
@@ -725,7 +727,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       }
 
       const authHeaders = buildAuthHeaders(token);
-      const [outcome, usersOutcome, templatesOutcome] = await Promise.all([
+      const [outcome, usersOutcome, templatesOutcome, postsOutcome, chatsOutcome] = await Promise.all([
         getJsonFromBackendEndpoints<{
           ok?: boolean;
           events?: TelemetryEventItem[];
@@ -745,6 +747,22 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           timeoutMs: 15_000,
         }),
         fetchOwnerDashboardTemplates(authHeaders || {}),
+        getJsonFromBackendEndpoints<{
+          ok?: boolean;
+          posts?: any[];
+          error?: string;
+        }>('/api/dashboard/posts', {
+          headers: authHeaders,
+          timeoutMs: 15_000,
+        }),
+        getJsonFromBackendEndpoints<{
+          ok?: boolean;
+          messages?: any[];
+          error?: string;
+        }>('/api/dashboard/chats', {
+          headers: authHeaders,
+          timeoutMs: 15_000,
+        }),
       ]);
 
       if (
@@ -780,6 +798,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       }
       if (templatesOutcome.ok) {
         setTemplates(templatesOutcome.templates);
+      }
+      if (postsOutcome?.ok && postsOutcome?.data && Array.isArray(postsOutcome.data.posts)) {
+        setPosts(postsOutcome.data.posts);
+      }
+      if (chatsOutcome?.ok && chatsOutcome?.data && Array.isArray(chatsOutcome.data.messages)) {
+        setChats(chatsOutcome.data.messages);
       }
     } catch (err) {
       if (!options?.silent) {
@@ -2204,7 +2228,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 accentColor={appearance.accentColor}
                 size="md"
               />
-              <div className="hidden sm:flex items-center gap-1.5 px-2 py-1 rounded-xl glass-subtle border border-emerald-500/25 shadow-sm" title="الشخصية التفاعلية «وميض» نشطة">
+              <div className="flex items-center gap-1.5 px-2 py-1 rounded-xl glass-subtle border border-emerald-500/25 shadow-sm" title="الشخصية التفاعلية «وميض» نشطة">
                 <FlameCharacter
                   archetype="wameed"
                   state="idle"
@@ -2470,9 +2494,186 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               {allAggregatedReports.length}
             </span>
           </button>
+
+          <button
+            type="button"
+            data-testid="dashboard-tab-posts"
+            onClick={() => setActiveView('posts')}
+            className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
+              activeView === 'posts'
+                ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 shadow-sm'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
+            }`}
+          >
+            <Layers className="w-4 h-4 shrink-0" />
+            <span>إدارة البوستات</span>
+            <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
+              {posts.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="dashboard-tab-chats"
+            onClick={() => setActiveView('chats')}
+            className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
+              activeView === 'chats'
+                ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 shadow-sm'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
+            }`}
+          >
+            <Mail className="w-4 h-4 shrink-0" />
+            <span>إدارة الشاتات</span>
+            <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
+              {chats.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="dashboard-tab-profanity"
+            onClick={() => setActiveView('profanity')}
+            className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
+              activeView === 'profanity'
+                ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 shadow-sm'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
+            }`}
+          >
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            <span>فلتر الألفاظ المسيئة</span>
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-[10px] font-mono text-emerald-400">
+              نشط
+            </span>
+          </button>
         </div>
 
-        {activeView === 'analytics' ? (
+        {activeView === 'posts' ? (
+          <section className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
+            <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Layers className="w-4.5 h-4.5 text-sky-500" />
+              <span>إدارة ومراجعة بوستات المستخدمين (عرض، تعديل، وحذف بنوعيه)</span>
+            </h2>
+            <div className="space-y-3">
+              {posts.length > 0 ? (
+                posts.map((p) => (
+                  <div key={p.id} className="glass-subtle rounded-xl p-4 space-y-2 border border-slate-200 dark:border-slate-800">
+                    <div className="flex items-center justify-between text-xs text-slate-500">
+                      <span className="font-bold text-slate-800 dark:text-slate-200">{p.operatorName || 'مستخدم'} ({p.operatorPhone || 'بدون هاتف'})</span>
+                      <span className="font-mono">{new Date(p.createdAt).toLocaleString('ar-SA')}</span>
+                    </div>
+                    <p className="text-sm text-slate-800 dark:text-slate-100 whitespace-pre-wrap">{p.text}</p>
+                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const next = prompt('تعديل نص البوست:', p.text);
+                          if (next === null) return;
+                          const token = sessionTokenRef.current || localStorage.getItem('balaghat_owner_session_token_v1');
+                          const res = await patchJsonToBackendEndpoints<{ ok: boolean; post?: any }>(`/api/dashboard/posts/${p.id}`, { text: next }, { headers: { 'X-Session-Token': token || '' } });
+                          if (res.ok) {
+                            setPosts(posts.map(x => x.id === p.id ? { ...x, text: next } : x));
+                            setToast({ type: 'success', message: 'تم تعديل البوست بنجاح.' });
+                          } else {
+                            setToast({ type: 'error', message: res.error || 'تعذر التعديل.' });
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold hover:bg-sky-500/25"
+                      >
+                        تعديل البوست
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!confirm('حذف نهائي من الداشبورد ومن عند المستخدم؟')) return;
+                          const token = sessionTokenRef.current || localStorage.getItem('balaghat_owner_session_token_v1');
+                          const res = await deleteJsonFromBackendEndpoints<{ ok: boolean }>(`/api/dashboard/posts/${p.id}`, { headers: { 'X-Session-Token': token || '' } });
+                          if (res.ok) {
+                            setPosts(posts.filter(x => x.id !== p.id));
+                            setToast({ type: 'success', message: 'حذف نهائي بالكامل من الطرفين بنجاح.' });
+                          } else {
+                            setToast({ type: 'error', message: res.error || 'تعذر الحذف.' });
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/25"
+                      >
+                        حذف نهائي بالكامل (من الطرفين)
+                      </button>
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <p className="text-xs text-slate-500 italic py-6 text-center">لا توجد بوستات مسجلة حالياً.</p>
+              )}
+            </div>
+          </section>
+        ) : activeView === 'chats' ? (
+          <section className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
+            <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Mail className="w-4.5 h-4.5 text-emerald-500" />
+              <span>إدارة ومراجعة محادثات ورسائل الشات بين المستخدمين</span>
+            </h2>
+            <div className="space-y-3">
+              {chats.length > 0 ? (
+                chats.map((m) => (
+                  <div key={m.id} className="glass-subtle rounded-xl p-4 space-y-2 border border-slate-200 dark:border-slate-800">
+                    <div className="flex items-center justify-between text-xs text-slate-500">
+                      <span className="font-bold text-slate-800 dark:text-slate-200">{m.senderName || m.senderKey} ➔ {m.recipientKey}</span>
+                      <span className="font-mono">{new Date(m.createdAt).toLocaleString('ar-SA')}</span>
+                    </div>
+                    <p className="text-sm text-slate-800 dark:text-slate-100 whitespace-pre-wrap">{m.text}</p>
+                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!confirm('حذف هذه الرسالة نهائياً من الشات؟')) return;
+                          const token = sessionTokenRef.current || localStorage.getItem('balaghat_owner_session_token_v1');
+                          const res = await deleteJsonFromBackendEndpoints<{ ok: boolean }>(`/api/dashboard/chats/${m.id}`, { headers: { 'X-Session-Token': token || '' } });
+                          if (res.ok) {
+                            setChats(chats.filter(x => x.id !== m.id));
+                            setToast({ type: 'success', message: 'تم حذف الرسالة بنجاح.' });
+                          } else {
+                            setToast({ type: 'error', message: res.error || 'تعذر الحذف.' });
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/25"
+                      >
+                        حذف الرسالة نهائياً
+                      </button>
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <p className="text-xs text-slate-500 italic py-6 text-center">لا توجد رسائل شات مسجلة حالياً.</p>
+              )}
+            </div>
+          </section>
+        ) : activeView === 'profanity' ? (
+          <section className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
+            <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <ShieldAlert className="w-4.5 h-4.5 text-amber-500" />
+              <span>حالة وقواعد فلتر الألفاظ المسيئة والنابية</span>
+            </h2>
+            <div className="glass-subtle rounded-xl p-4 space-y-3 text-xs text-slate-700 dark:text-slate-300">
+              <p className="leading-relaxed">
+                فلتر الألفاظ يعمل تلقائياً بفاعلية تامة على مستوى الخادم والعميل (الخلفية والواجهة) لمنع أي ألفاظ مسيئة، نابية، أو إباحية، مع تطبيقه على أنماط التحايل وتشكيل الحروف والكشيدة (Tatweel).
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+                <div className="p-3 rounded-xl bg-white/60 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
+                  <div className="font-bold text-slate-900 dark:text-white mb-1">الشتائم والسباب الصريح</div>
+                  <div className="text-[11px] text-slate-500">حظر جذري فوري مع رسالة رفض واضحة</div>
+                </div>
+                <div className="p-3 rounded-xl bg-white/60 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
+                  <div className="font-bold text-slate-900 dark:text-white mb-1">الإساءات والتحقير</div>
+                  <div className="text-[11px] text-slate-500">حماية بيئة الحوار والبوستات</div>
+                </div>
+                <div className="p-3 rounded-xl bg-white/60 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
+                  <div className="font-bold text-slate-900 dark:text-white mb-1">أنماط التحايل (تلي، تنقيط)</div>
+                  <div className="text-[11px] text-slate-500">تطبيع الحروف واكتشاف الكلمات الملغومة</div>
+                </div>
+              </div>
+            </div>
+          </section>
+        ) : activeView === 'analytics' ? (
           <section
             data-testid="dashboard-analytics-section"
             className="rounded-2xl glass-surface p-4 sm:p-6 space-y-6"

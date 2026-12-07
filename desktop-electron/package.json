@@ -1,6 +1,6 @@
 {
   "name": "balaghat-tracker-desktop",
-  "version": "2.0.05",
+  "version": "2.0.06",
   "description": "نظام متابعة البلاغات — نسخة سطح المكتب Windows EXE",
   "author": "Youssef Ahmed",
   "main": "main.cjs",

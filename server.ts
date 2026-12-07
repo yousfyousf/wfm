@@ -61,7 +61,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.05';
+const APP_VERSION = '2.0.06';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
@@ -2095,6 +2095,40 @@ async function startServer() {
       ok: true,
       messages: socialStore.listAllChatMessages(),
     });
+  });
+
+  app.delete('/api/dashboard/posts/:id', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requireOwnerSession(req, res)) return;
+    const outcome = socialStore.deletePost({
+      postId: req.params.id,
+      callerKey: 'owner',
+      isOwner: true,
+    });
+    if (!outcome.ok) {
+      res.status(outcome.status).json({ ok: false, error: outcome.error || 'تعذر حذف البوست.' });
+      return;
+    }
+    res.json({ ok: true, deletedId: req.params.id });
+  });
+
+  app.patch('/api/dashboard/posts/:id', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requireOwnerSession(req, res)) return;
+    const { text, imageDataUrl, removeImage } = req.body || {};
+    const outcome = socialStore.updatePost({
+      postId: req.params.id,
+      callerKey: 'owner',
+      isOwner: true,
+      text,
+      imageDataUrl,
+      removeImage,
+    });
+    if (!outcome.ok) {
+      res.status(outcome.status).json({ ok: false, error: outcome.error || 'تعذر تعديل البوست.' });
+      return;
+    }
+    res.json({ ok: true, post: outcome.post });
   });
 
   app.delete('/api/dashboard/chats/:id', (req, res) => {
