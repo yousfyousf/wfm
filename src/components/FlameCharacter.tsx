@@ -890,22 +890,15 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
   const characterVariants: Variants = {
     idle: {
       opacity: 1,
-      y: isAvoidingOverlay ? 0 : archetype === 'sukoon' ? [0, -2.5, 0] : [0, -4.5, 0],
-      rotate: isDragging
-        ? [6, 10, 6]
-        : isAvoidingOverlay
-        ? 0
-        : archetype === 'sharara'
-        ? [-3.5, 3.5, -3.5]
-        : archetype === 'sukoon'
-        ? [-0.8, 0.8, -0.8]
-        : [-2, 2, -2],
+      y: isAvoidingOverlay ? 0 : [0, -3.5, 0],
+      rotate: 0,
+      x: 0,
       scale: isDragging ? 1.07 : isAvoidingOverlay ? 0.92 : 1,
       transition: isAvoidingOverlay
         ? { duration: 0.2 }
         : {
             repeat: Infinity,
-            duration: archetype === 'sharara' ? 1.9 : archetype === 'sukoon' ? 3.8 : 2.6,
+            duration: 3.0,
             ease: 'easeInOut',
           },
     },

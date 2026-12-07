@@ -10,9 +10,9 @@ import { CURRENT_APP_VERSION } from './versionTracker.ts';
 import { loadOperatorProfile } from './operatorProfile.ts';
 
 export const PRIMARY_CLOUD_BACKEND =
-  'https://ais-pre-xbsff7yjxcuwog4rpkttwp-893107686929.europe-west2.run.app';
+  'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
 export const DEV_CLOUD_BACKEND =
-  'https://ais-dev-xbsff7yjxcuwog4rpkttwp-893107686929.europe-west2.run.app';
+  'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
 export const LEGACY_DEV_CLOUD_BACKEND =
   'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
 

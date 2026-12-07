@@ -1,6 +1,6 @@
 {
   "name": "balaghat-tracker-android",
-  "version": "2.0.09",
+  "version": "2.0.11",
   "description": "نظام متابعة البلاغات — نسخة الأندرويد APK عبر Capacitor",
   "scripts": {
     "cap:add": "npx cap add android",

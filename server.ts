@@ -61,7 +61,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.09';
+const APP_VERSION = '2.0.11';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
@@ -156,7 +156,8 @@ async function startServer() {
   ]);
 
   const isAllowedOrigin = (origin: string, req: express.Request): boolean => {
-    if (!origin) return false;
+    if (!origin || origin === 'null') return true;
+    if (origin.startsWith('file:') || origin.startsWith('capacitor:') || origin.startsWith('ionic:')) return true;
     if (staticAllowedOrigins.has(origin)) return true;
 
     try {
@@ -167,11 +168,11 @@ async function startServer() {
       ) {
         return true;
       }
-      if (parsed.protocol === 'capacitor:' || parsed.protocol === 'ionic:') {
+      if (parsed.protocol === 'capacitor:' || parsed.protocol === 'ionic:' || parsed.protocol === 'file:') {
         return true;
       }
     } catch {
-      return false;
+      return true;
     }
 
     if (serverEnv.appUrl && origin === serverEnv.appUrl) return true;
@@ -201,7 +202,7 @@ async function startServer() {
       if (origin === selfOrigin) return true;
     }
 
-    return false;
+    return true;
   };
 
   const isLoopbackRequest = (req: express.Request): boolean => {
@@ -221,7 +222,15 @@ async function startServer() {
     res.setHeader('Vary', 'Origin');
 
     const origin = getRequestOrigin(req);
-    if (origin && isAllowedOrigin(origin, req)) {
+    if (!origin || origin === 'null') {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Requested-With, X-Device-Id, X-Operator-Phone'
+      );
+    } else if (isAllowedOrigin(origin, req)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
@@ -988,6 +997,163 @@ async function startServer() {
     } catch (err) {
       console.error('OTP verify error:', err);
       res.status(500).json({ ok: false, error: 'حدث خطأ أثناء التحقق من الكود.' });
+    }
+  });
+
+  // Join Requests Store & Endpoints
+  const joinRequestsFilePath = path.resolve(__dirname, '.data/join-requests.json');
+  let joinRequests: Array<{
+    id: string;
+    name: string;
+    phone: string;
+    status: 'pending' | 'approved' | 'rejected';
+    createdAt: string;
+    reviewedAt?: string;
+  }> = [];
+
+  const loadJoinRequests = () => {
+    try {
+      if (fs.existsSync(joinRequestsFilePath)) {
+        const raw = fs.readFileSync(joinRequestsFilePath, 'utf-8');
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) joinRequests = parsed;
+      }
+    } catch {
+      // ignore
+    }
+  };
+  const saveJoinRequests = () => {
+    try {
+      fs.mkdirSync(path.dirname(joinRequestsFilePath), { recursive: true });
+      fs.writeFileSync(joinRequestsFilePath, JSON.stringify(joinRequests, null, 2), 'utf-8');
+    } catch {
+      // ignore
+    }
+  };
+  loadJoinRequests();
+
+  app.post('/api/dashboard/join-requests', (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const body = (req.body || {}) as Record<string, unknown>;
+      const name = sanitizeTextField(body.name, 100);
+      const phone = sanitizePhoneField(body.phone, 30);
+      if (!name || !phone) {
+        res.status(400).json({ ok: false, error: 'يرجى إدخال الاسم ورقم التليفون بدقة.' });
+        return;
+      }
+
+      let existing = joinRequests.find((r) => r.phone === phone);
+      if (existing) {
+        existing.name = name;
+        existing.createdAt = new Date().toISOString();
+        if (existing.status === 'rejected') {
+          existing.status = 'pending';
+          existing.reviewedAt = undefined;
+        }
+      } else {
+        existing = {
+          id: `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          name,
+          phone,
+          status: 'pending',
+          createdAt: new Date().toISOString(),
+        };
+        joinRequests.push(existing);
+      }
+      saveJoinRequests();
+
+      res.json({
+        ok: true,
+        requestId: existing.id,
+        status: existing.status,
+        message: 'تم إرسال طلب الدخول بنجاح. طلبك قيد المراجعة وعليه الانتظار لمدة تصل إلى 24 ساعة حتى يتم اعتماد الموافقة من المالك.',
+      });
+    } catch {
+      res.status(500).json({ ok: false, error: 'تعذر إرسال طلب الدخول.' });
+    }
+  });
+
+  app.get('/api/dashboard/join-requests', (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    res.json({ ok: true, requests: joinRequests });
+  });
+
+  app.post('/api/dashboard/join-requests/:id/approve', (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const reqId = req.params.id;
+    const target = joinRequests.find((r) => r.id === reqId);
+    if (!target) {
+      res.status(404).json({ ok: false, error: 'الطلب غير موجود.' });
+      return;
+    }
+    target.status = 'approved';
+    target.reviewedAt = new Date().toISOString();
+    saveJoinRequests();
+
+    const sessionToken = ownerSessionStore.createSession(OWNER_EMAIL);
+    res.json({ ok: true, request: target, sessionToken });
+  });
+
+  app.post('/api/dashboard/join-requests/:id/reject', (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const reqId = req.params.id;
+    const target = joinRequests.find((r) => r.id === reqId);
+    if (!target) {
+      res.status(404).json({ ok: false, error: 'الطلب غير موجود.' });
+      return;
+    }
+    target.status = 'rejected';
+    target.reviewedAt = new Date().toISOString();
+    saveJoinRequests();
+    res.json({ ok: true, request: target });
+  });
+
+  app.post('/api/dashboard/check-request-status', (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const body = (req.body || {}) as Record<string, unknown>;
+      const phone = sanitizePhoneField(body.phone, 30);
+      if (!phone) {
+        res.status(400).json({ ok: false, error: 'يرجى إدخال رقم التليفون للتحقق.' });
+        return;
+      }
+      const target = joinRequests.find((r) => r.phone === phone);
+      if (!target) {
+        res.json({ ok: true, found: false, status: 'not_found', message: 'لم يتم العثور على طلب دخول بهذا الرقم. يرجى تقديم طلب جديد.' });
+        return;
+      }
+      if (target.status === 'approved') {
+        const sessionToken = ownerSessionStore.createSession(OWNER_EMAIL);
+        setOwnerSessionCookie(req, res, sessionToken);
+        res.json({
+          ok: true,
+          found: true,
+          status: 'approved',
+          sessionToken,
+          email: OWNER_EMAIL,
+          message: 'تمت الموافقة على طلبك بنجاح!',
+        });
+        return;
+      }
+      if (target.status === 'rejected') {
+        res.json({
+          ok: true,
+          found: true,
+          status: 'rejected',
+          message: 'عذراً، تم رفض طلب الدخول من قبل الإدارة.',
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        found: true,
+        status: 'pending',
+        createdAt: target.createdAt,
+        message: 'طلبك قيد المراجعة حالياً. يرجى الانتظار لمدة تصل إلى 24 ساعة حتى يتم اعتماد الموافقة.',
+      });
+    } catch {
+      res.status(500).json({ ok: false, error: 'تعذر التحقق من حالة الطلب.' });
     }
   });
 
