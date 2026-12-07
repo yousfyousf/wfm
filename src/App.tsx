@@ -4684,6 +4684,7 @@ export default function App() {
         columnTitles={columnTitles}
         customColumns={customColumns}
         analyticsPanels={analyticsPanels}
+        appliedTemplates={appliedTemplateTabs.map(t => ({ id: t.id, name: t.name }))}
         onChange={(nextStyle) => {
           setExcelStyleConfig(nextStyle);
           saveExcelStyleConfig(nextStyle);

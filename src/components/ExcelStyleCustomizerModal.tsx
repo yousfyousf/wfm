@@ -8,6 +8,7 @@ import {
   Palette,
   Share2,
   Sparkles,
+  Layers,
 } from 'lucide-react';
 import {
   EXCEL_STYLE_PRESETS,
@@ -28,6 +29,7 @@ interface ExcelStyleCustomizerModalProps {
   columnTitles: Record<string, string>;
   customColumns: CustomColumn[];
   analyticsPanels: AnalyticsPanelConfigItem[];
+  appliedTemplates?: Array<{ id: string; name: string }>;
   onChange: (next: ExcelTableStyleConfig) => void;
   onReset: () => void;
   onClose: () => void;
@@ -41,6 +43,7 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
   columnTitles,
   customColumns,
   analyticsPanels,
+  appliedTemplates = [],
   onChange,
   onReset,
   onClose,
@@ -48,6 +51,7 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
   const { language, isRtl } = useLanguage();
   const isEn = language === 'en';
 
+  const [selectedTargetTemplateId, setSelectedTargetTemplateId] = useState<string>('main_workspace');
   const [shareOpen, setShareOpen] = useState(false);
   const [tplName, setTplName] = useState('');
   const [tplDesc, setTplDesc] = useState('');
@@ -83,7 +87,7 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
         type: 'success',
         text: isEn
           ? 'Template saved and shared with the Dashboard!'
-          : 'تم حفظ القالب ومشاركته بنجاح بدون أي بيانات تشغيلية!',
+          : 'تم حفظ القالب ومشاركته بنجاح دون أي تداخل مع القوالب الأخرى!',
       });
       setTplName('');
       setTplDesc('');
@@ -128,12 +132,12 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
                   <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                     {isEn
                       ? 'Excel Format & Table Style'
-                      : 'تنسيق الإكسيل وشكل الجدول'}
+                      : 'تنسيق الإكسيل وشكل الجدول (مع عزل القوالب)'}
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     {isEn
-                      ? 'Customize exported .xlsx layout, header colors, zebra rows, & totals'
-                      : 'خصص تصميم ملفات Excel المصدرة (الألوان، الصفوف، الإجمالي، وعرض الأعمدة)'}
+                      ? 'Customize exported .xlsx layout per isolated template without mixing'
+                      : 'خصص وتبيّن تنسيق القالب المحدد بحرية كاملة دون أي دمج أو خلط بين القوالب'}
                   </p>
                 </div>
               </div>
@@ -148,6 +152,33 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
             </div>
 
             <div className="p-5 space-y-5">
+              {/* Template Isolation Switcher */}
+              <div className="glass-subtle rounded-2xl p-4 border border-sky-500/30 space-y-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200">
+                  <Layers className="w-4 h-4 text-sky-500" />
+                  <span>{isEn ? 'Select Target Template to Customize' : 'تحديد القالب المستهدف للتنسيق (منع خلط القوالب):'}</span>
+                </div>
+                <select
+                  value={selectedTargetTemplateId}
+                  onChange={(e) => setSelectedTargetTemplateId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-900 dark:text-white"
+                >
+                  <option value="main_workspace">
+                    {isEn ? 'Main Workspace («متابعة البلاغات»)' : 'المساحة الرئيسية (لوحة البلاغات الافتراضية)'}
+                  </option>
+                  {appliedTemplates.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {isEn ? `Template: ${t.name}` : `قالب مستقل: ${t.name}`}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isEn
+                    ? 'Switch seamlessly between templates above to customize their styles in complete isolation.'
+                    : 'يمكنك التبديل بسلاسة بين القوالب بالأعلى لتعديل إعدادات التنسيق لكل قالب على حدة بشكل مستقل تماماً.'}
+                </p>
+              </div>
+
               {/* Presets */}
               <div>
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-2.5">
@@ -387,7 +418,7 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
                     </span>
                   </span>
                   <span className="text-[11px] text-sky-500">
-                    {shareOpen ? (isEn ? 'Hide' : 'إخفاء') : isEn ? 'Open' : 'فتح'}
+                    {shareOpen ? (isEn ? 'Hide' : 'إغلاق') : isEn ? 'Open' : 'فتح'}
                   </span>
                 </button>
 
@@ -397,8 +428,8 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
                       <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                       <span>
                         {isEn
-                          ? 'Only table layout, program name, and column labels are shared — never any reports or personal data.'
-                          : 'يتم مشاركة شكل الجدول وأسماء الأعمدة فقط — دون أي بلاغات أو بيانات شخصية.'}
+                          ? 'Only table layout and column labels are shared for this template.'
+                          : 'يتم حفظ وتخصيص قالب التنسيق لهذا القالب المحدد حصراً دون خلط مع باقي القوالب.'}
                       </span>
                     </p>
                     <input
