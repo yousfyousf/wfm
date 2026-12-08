@@ -7,6 +7,7 @@ import {
   buildContractorAvgAssignmentByMonth,
   buildAssignmentIntelligenceSummary,
   buildContractorPerformanceComparison,
+  buildContractorProgressOverTime,
   buildMonthlyReportTypeChartData,
   buildSummaryBreakdown,
   calculateAssignmentMinutes,
@@ -925,6 +926,24 @@ test('evaluateReportAlerts matches customTypeAlerts rules and assigns priority, 
   assert.equal(alerts[1].soundType, 'soft_ping');
   assert.equal(alerts[1].soundEnabled, false);
 });
+
+test('buildContractorProgressOverTime calculates multi-series timeline completion rates per contractor', () => {
+  const sample = [
+    { ...INITIAL_SEED_REPORTS[0], id: 't1', contractor: 'المقاول أ', monthYear: '10-2026', assignmentDelayMinutes: 5 },
+    { ...INITIAL_SEED_REPORTS[0], id: 't2', contractor: 'المقاول أ', monthYear: '10-2026', assignmentDelayMinutes: 30 },
+    { ...INITIAL_SEED_REPORTS[0], id: 't3', contractor: 'المقاول أ', monthYear: '11-2026', assignmentDelayMinutes: 10 },
+    { ...INITIAL_SEED_REPORTS[0], id: 't4', contractor: 'المقاول ب', monthYear: '11-2026', assignmentDelayMinutes: 8 },
+  ];
+
+  const res = buildContractorProgressOverTime(sample, 15);
+  assert.ok(res.contractors.includes('المقاول أ'));
+  assert.ok(res.contractors.includes('المقاول ب'));
+  assert.ok(res.data.length >= 2);
+  const rowOct = res.data.find(d => d.monthYear === '10-2026');
+  assert.ok(rowOct);
+  assert.equal(rowOct['المقاول أ'], 50); // 1 on-time out of 2
+});
+
 
 
 

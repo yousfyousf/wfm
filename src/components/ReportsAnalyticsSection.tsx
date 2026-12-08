@@ -37,6 +37,7 @@ import {
   buildAssignmentIntelligenceSummary,
   buildContractorAvgAssignmentByMonth,
   buildContractorPerformanceComparison,
+  buildContractorProgressOverTime,
   buildMonthlyOnTimeVsDelayedChartData,
   buildMonthlyReportTypeChartData,
   buildSummaryBreakdown,
@@ -153,6 +154,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
 
   const mainChartRef = useRef<HTMLDivElement | null>(null);
   const contractorChartRef = useRef<HTMLDivElement | null>(null);
+  const contractorProgressChartRef = useRef<HTMLDivElement | null>(null);
   const yearlyComparisonChartRef = useRef<HTMLDivElement | null>(null);
   const monthlyContractorAvgChartRef = useRef<HTMLDivElement | null>(null);
 
@@ -194,6 +196,11 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
         scopedMonth
       ),
     [reports, effectiveThreshold, scopedMonth]
+  );
+
+  const contractorProgressOverTime = useMemo(
+    () => buildContractorProgressOverTime(reports, effectiveThreshold),
+    [reports, effectiveThreshold]
   );
 
   const monthlyContractorAvgData = useMemo(() => {
@@ -1448,6 +1455,116 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                 </div>
               ))}
             </div>
+          </div>
+        )}
+      </div>
+
+      {/* Advanced Recharts Contractor Completion & Performance Over Time */}
+      <div
+        data-testid="contractor-progress-over-time-section"
+        className="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400 shrink-0" aria-hidden="true" />
+              <span>
+                {isEn ? 'Contractor Completion Rate Over Time (%)' : 'معدل إنجاز البلاغات لكل مقاول عبر الزمن (%)'}
+              </span>
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {isEn
+                ? 'Advanced multi-series Recharts line graph tracking on-time completion performance rate for each contractor across months.'
+                : 'رسم بياني متقدم ومتعدد السلاسل يتبع معدل إنجاز والتزام كل مقاول بالوقت عبر الأشهر.'}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            data-testid="export-contractor-progress-chart-btn"
+            disabled={exportingKey === 'contractor_progress' || contractorProgressOverTime.data.length === 0}
+            onClick={() =>
+              void handleExportChart(
+                'contractor_progress',
+                contractorProgressChartRef,
+                isEn ? 'contractor_progress_over_time' : 'معدل_إنجاز_المقاولين_عبر_الزمن',
+                isEn ? 'Export Contractor Progress Over Time Chart' : 'تصدير رسم معدل إنجاز المقاولين عبر الزمن'
+              )
+            }
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-45 transition-colors"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            {exportingKey === 'contractor_progress'
+              ? isEn ? 'Exporting...' : 'جاري التصدير...'
+              : isEn ? 'Export Chart' : 'تصدير الرسم البياني'}
+          </button>
+        </div>
+
+        {contractorProgressOverTime.data.length === 0 ? (
+          <div className="min-h-[220px] flex items-center justify-center rounded-lg border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/40 text-xs text-slate-500 dark:text-slate-400">
+            {isEn ? 'No timeline records available for contractor progress.' : 'لا توجد سجلات زمنية كافية لمتابعة معدل الإنجاز.'}
+          </div>
+        ) : (
+          <div
+            ref={contractorProgressChartRef}
+            dir="ltr"
+            data-testid="contractor-progress-over-time-chart"
+            className="w-full h-[290px] border border-slate-100 dark:border-slate-800 rounded-lg bg-slate-50/40 dark:bg-slate-800/40 p-3"
+          >
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart
+                data={contractorProgressOverTime.data}
+                margin={{ top: 12, right: 20, left: 0, bottom: 8 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+                <XAxis
+                  dataKey="monthYear"
+                  tick={{ fill: tickColor, fontSize: 12 }}
+                  axisLine={{ stroke: axisLineStroke }}
+                  tickLine={false}
+                />
+                <YAxis
+                  domain={[0, 100]}
+                  allowDecimals={false}
+                  tick={{ fill: tickColor, fontSize: 12 }}
+                  axisLine={{ stroke: axisLineStroke }}
+                  tickLine={false}
+                  unit="%"
+                />
+                <Tooltip contentStyle={tooltipContentStyle} />
+                <Legend
+                  iconSize={10}
+                  formatter={(value) => (
+                    <span style={{ paddingInlineStart: '6px', paddingInlineEnd: '10px' }}>
+                      {value}
+                    </span>
+                  )}
+                  wrapperStyle={{
+                    direction: isRtl ? 'rtl' : 'ltr',
+                    fontSize: '11px',
+                    paddingTop: '6px',
+                    color: tickColor,
+                  }}
+                />
+                {contractorProgressOverTime.contractors.map((c, idx) => {
+                  const colors = ['#2563EB', '#10B981', '#F59E0B', '#8B5CF6', '#EC4899', '#06B6D4', '#14B8A6', '#DC2626'];
+                  const color = colors[idx % colors.length];
+                  return (
+                    <Line
+                      key={c}
+                      type="monotone"
+                      dataKey={c}
+                      name={c}
+                      stroke={color}
+                      strokeWidth={2.5}
+                      dot={{ r: 4 }}
+                      activeDot={{ r: 6 }}
+                      isAnimationActive={false}
+                    />
+                  );
+                })}
+              </LineChart>
+            </ResponsiveContainer>
           </div>
         )}
       </div>

@@ -1657,3 +1657,51 @@ export function filterIssueSuggestions(
     );
   });
 }
+
+export interface ContractorProgressOverTimeItem {
+  monthYear: string;
+  [contractorKey: string]: string | number;
+}
+
+export function buildContractorProgressOverTime(
+  reports: ReportRecord[],
+  maxDelayThreshold: number = 15
+): { data: ContractorProgressOverTimeItem[]; contractors: string[] } {
+  const threshold = maxDelayThreshold > 0 ? maxDelayThreshold : 15;
+  const monthMap = new Map<string, Map<string, { total: number; onTime: number }>>();
+  const contractorSet = new Set<string>();
+
+  for (const r of reports) {
+    const my = (r.monthYear || '').trim() || 'عام';
+    const c = (r.contractor || '').trim() || 'غير محدد';
+    contractorSet.add(c);
+
+    if (!monthMap.has(my)) monthMap.set(my, new Map());
+    const cMap = monthMap.get(my)!;
+    if (!cMap.has(c)) cMap.set(c, { total: 0, onTime: 0 });
+
+    const entry = cMap.get(c)!;
+    entry.total += 1;
+    const delay = Number(r.assignmentDelayMinutes) || 0;
+    if (delay <= threshold) {
+      entry.onTime += 1;
+    }
+  }
+
+  const contractors = Array.from(contractorSet).sort();
+  const sortedMonths = Array.from(monthMap.keys()).sort((a, b) => a.localeCompare(b));
+
+  const data: ContractorProgressOverTimeItem[] = sortedMonths.map((monthYear) => {
+    const row: ContractorProgressOverTimeItem = { monthYear };
+    const cMap = monthMap.get(monthYear)!;
+    for (const c of contractors) {
+      const stats = cMap.get(c);
+      const rate = stats && stats.total > 0 ? Math.round((stats.onTime / stats.total) * 100) : 0;
+      row[c] = rate;
+    }
+    return row;
+  });
+
+  return { data, contractors };
+}
+
