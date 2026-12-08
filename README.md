@@ -9,7 +9,7 @@
 
 ## التثبيت على ويندوز
 
-1. افتح صفحة **[Releases](https://github.com/yousfyousf/wfm/releases/latest)** في المستودع (وأنت مسجّل دخول في GitHub لأن المستودع خاص).
+1. افتح صفحة **[Releases](https://github.com/yousfyousf/wfm/releases/latest)** في المستودع
 2. من قائمة **Assets** نزّل الملف **`BalaghatTracker-Setup-x64.exe`**.
 3. افتح الملف. إذا ظهرت رسالة **"Windows protected your PC"** اضغط **More info** ثم **Run anyway** — تظهر لأن البرنامج غير موقّع رقمياً فقط.
 4. اختر مكان التثبيت واضغط **Install**. سيظهر اختصار **نظام متابعة البلاغات** على سطح المكتب وفي قائمة ابدأ.
