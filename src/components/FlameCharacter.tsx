@@ -792,101 +792,85 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
       : `${characterName || 'وميض'} (${archetype}, ${state})`;
 
   const svgElement = (
-    <svg
-      data-testid="companion-avatar-svg"
+    <div
+      data-testid="companion-avatar-image-container"
       data-archetype={archetype}
       data-state={state}
       data-low-spec={String(isLowMotion)}
-      width={size}
-      height={size}
-      viewBox="-8 -8 136 132"
-      className="block w-full h-full overflow-visible shrink-0"
+      className="relative block w-full h-full overflow-visible shrink-0 select-none transform scale-100 md:scale-135 lg:scale-155 origin-center"
       style={{
         width: size,
         height: size,
         minWidth: size,
         minHeight: size,
-        display: 'block',
-        opacity: 1,
-        filter: isLowMotion ? 'none' : `drop-shadow(0 6px 14px ${palette.outerGlow})`,
+        filter: isLowMotion ? 'none' : `drop-shadow(0 8px 18px ${palette.outerGlow})`,
       }}
     >
-      <defs>
-        <radialGradient id={`charHalo-${uniqueId}`} cx="50%" cy="56%" r="52%">
-          <stop offset="0%" stopColor={palette.flameInner} stopOpacity="0.48" />
-          <stop offset="65%" stopColor={palette.flameMid} stopOpacity="0.18" />
-          <stop offset="100%" stopColor={palette.flameMid} stopOpacity="0" />
-        </radialGradient>
-        <linearGradient id={`charOuter-${uniqueId}`} x1="15%" y1="100%" x2="70%" y2="0%">
-          <stop offset="0%" stopColor={palette.flameOuter} />
-          <stop offset="52%" stopColor={palette.flameMid} />
-          <stop offset="100%" stopColor={palette.flameInner} />
-        </linearGradient>
-        <radialGradient id={`charCore-${uniqueId}`} cx="50%" cy="62%" r="48%">
-          <stop offset="0%" stopColor={palette.flameCore} />
-          <stop offset="55%" stopColor={palette.flameInner} />
-          <stop offset="100%" stopColor={palette.flameMid} stopOpacity="0.92" />
-        </radialGradient>
-      </defs>
-
       {/* Soft Luminous Outer Halo */}
-      <circle cx="60" cy="64" r="52" fill={`url(#charHalo-${uniqueId})`} />
-
-      {/* Two Small Glowing Circular Side Orbs (Zero Stick Arms) */}
-      <SideGlowingOrbs
-        state={state}
-        archetype={archetype}
-        palette={palette}
-        isLowMotion={isLowMotion}
+      <div
+        className="absolute inset-[-15%] rounded-full pointer-events-none"
+        style={{
+          background: `radial-gradient(circle at 50% 55%, ${palette.flameInner} 0%, ${palette.flameMid} 35%, transparent 70%)`,
+          opacity: 0.52,
+        }}
       />
 
-      {/* Unified Signature Wameed Teardrop-Flame Body (Rounded Plump Base + Curved Left-Tilted Apex) */}
-      <g data-testid="companion-flame-body">
-        <path
-          d="M 52 5
-             C 56 17 79 34 89 55
-             C 96 69 95 86 85 97
-             C 77 106 69 109 60 109
-             C 48 109 36 104 29 93
-             C 22 81 24 62 34 45
-             C 41 33 46 21 52 5 Z"
-          fill={`url(#charOuter-${uniqueId})`}
-          stroke={palette.flameInner}
-          strokeWidth="1.6"
-          strokeLinejoin="round"
+      {/* Side Orbs */}
+      <svg className="absolute inset-0 w-full h-full overflow-visible pointer-events-none" viewBox="-8 -8 136 132">
+        <SideGlowingOrbs
+          state={state}
+          archetype={archetype}
+          palette={palette}
+          isLowMotion={isLowMotion}
         />
+      </svg>
 
-        {/* Inner Luminous Heart Core */}
-        <path
-          d="M 54 27
-             C 62 39 77 52 80 69
-             C 82 86 73 100 60 100
-             C 46 100 37 87 38 71
-             C 39 54 47 41 54 27 Z"
-          fill={`url(#charCore-${uniqueId})`}
-          opacity="0.94"
-        />
+      {/* Main Character Image matching the attached design asset without distortion */}
+      <motion.img
+        src="/assets/aistudio/dgkq3y3-7b8eafe0-d52f-4792-b299-79515d658770_41efcfb5.png"
+        alt="Wameed Ethereal Spirit"
+        className="relative z-10 w-full h-full object-contain select-none pointer-events-none"
+        animate={isLowMotion ? {} : {
+          y: [0, -5, 0, -3.5, 0],
+          rotate: [-1.5, 2, -2, 1.5, -1.5],
+        }}
+        transition={{
+          repeat: Infinity,
+          duration: 3.2,
+          ease: 'easeInOut',
+        }}
+      />
 
-        {/* Crisp Inner 4-Point White Star Sparkle + Small White Gleam Dot */}
-        <path
-          d="M 56 42 L 58 47.5 L 63.5 49.5 L 58 51.5 L 56 57 L 54 51.5 L 48.5 49.5 L 54 47.5 Z"
-          fill="#ffffff"
-          opacity="0.96"
-        />
-        <circle cx="44" cy="48" r="2.2" fill="#ffffff" opacity="0.88" />
-
-        {/* Subtle Soft Blushes */}
-        <ellipse cx="42" cy="79" rx="4.2" ry="2.2" fill={palette.blushColor} />
-        <ellipse cx="78" cy="79" rx="4.2" ry="2.2" fill={palette.blushColor} />
-
-        {/* Expressive Eyes & Mouth */}
-        <CharacterFace state={state} isBlinking={isBlinking} cxLeft={49} cxRight={71} cy={71} />
-      </g>
-
-      {state === 'guiding' && (
-        <circle cx="111" cy="55" r="3.4" fill={palette.sparkColor} stroke="#ffffff" strokeWidth="1.2" />
+      {/* Right-Side Light Stream Wave Effect (light_stream_right from Lottie Ethereal_Flame_Water_Flow_v1_2) */}
+      {!isLowMotion && (
+        <svg
+          className="absolute inset-0 w-full h-full pointer-events-none overflow-visible z-20"
+          viewBox="0 0 100 100"
+        >
+          <motion.path
+            d="M 72 32 Q 88 48 74 68"
+            fill="none"
+            stroke={palette.sparkColor}
+            strokeWidth="3.2"
+            strokeLinecap="round"
+            animate={{
+              opacity: [0.2, 0.85, 0.2],
+              d: [
+                "M 72 32 Q 88 48 74 68",
+                "M 76 28 Q 94 44 78 72",
+                "M 72 32 Q 88 48 74 68",
+              ],
+            }}
+            transition={{
+              repeat: Infinity,
+              duration: 2.4,
+              ease: 'easeInOut',
+            }}
+            style={{ filter: `drop-shadow(0 0 6px ${palette.flameInner})` }}
+          />
+        </svg>
       )}
-    </svg>
+    </div>
   );
 
   const speechTextShadow = isDark

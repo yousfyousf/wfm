@@ -255,3 +255,23 @@ html.dark .glass-surface {
   opacity: 1 !important;
   visibility: visible !important;
 }
+
+@keyframes lightStreamWave {
+  0%, 100% {
+    transform: translateY(-6px) scaleY(0.85);
+    opacity: 0.35;
+  }
+  50% {
+    transform: translateY(8px) scaleY(1.2);
+    opacity: 0.88;
+  }
+}
+
+body {
+  cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 24 24'><circle cx='12' cy='12' r='5' fill='%230ea5e9' opacity='0.85'/><circle cx='12' cy='12' r='9' fill='none' stroke='%2338bdf8' stroke-width='1.5'/></svg>") 11 11, auto;
+}
+
+button, a, input, select, textarea, [role="button"], label {
+  cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><circle cx='12' cy='12' r='6.5' fill='%2310b981' opacity='0.9'/><circle cx='12' cy='12' r='10' fill='none' stroke='%236ee7b7' stroke-width='2'/></svg>") 12 12, pointer;
+}
+
