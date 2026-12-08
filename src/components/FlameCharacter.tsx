@@ -791,85 +791,225 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
       ? `${characterName || 'Wameed'} (${archetype}, ${state})`
       : `${characterName || 'وميض'} (${archetype}, ${state})`;
 
+  const [imgFailed, setImgFailed] = useState(false);
+  const wameedImageSrc = (() => {
+    try {
+      return new URL('../assets/images/wameed_ethereal_avatar.png', import.meta.url).href;
+    } catch {
+      return './src/assets/images/wameed_ethereal_avatar.png';
+    }
+  })();
+
+  const useWameedRaster = archetype === 'wameed' && !imgFailed && Boolean(wameedImageSrc);
+  const gradientId = `charOuter-${uniqueId}`;
+  const coreId = `charInner-${uniqueId}`;
+
+  const renderArchetypeVector = () => {
+    // Primary Wameed avatar uses exclusively the attached transparent PNG sprite without any old droplet silhouette behind it
+    if (useWameedRaster) {
+      return null;
+    }
+
+    switch (archetype) {
+      case 'rased':
+        return (
+          <g data-testid="companion-flame-body">
+            <path
+              d="M60 16 C79 34 94 52 94 74 C94 94 79 108 60 108 C41 108 26 94 26 74 C26 52 41 34 60 16 Z"
+              fill={`url(#${gradientId})`}
+              stroke={palette.flameInner}
+              strokeWidth="2"
+            />
+            <ellipse cx="60" cy="70" rx="22" ry="24" fill={`url(#${coreId})`} opacity="0.72" />
+            <CharacterFace state={state} isBlinking={isBlinking} />
+          </g>
+        );
+      case 'maidani':
+        return (
+          <g data-testid="companion-flame-body">
+            <polygon
+              points="60,18 93,40 90,85 60,106 30,85 27,40"
+              fill={`url(#${gradientId})`}
+              stroke={palette.flameInner}
+              strokeWidth="2"
+              strokeLinejoin="round"
+            />
+            <circle cx="60" cy="68" r="21" fill={`url(#${coreId})`} opacity="0.68" />
+            <CharacterFace state={state} isBlinking={isBlinking} />
+          </g>
+        );
+      case 'sharara':
+        return (
+          <g data-testid="companion-flame-body">
+            <path
+              d="M62 12 C76 30 92 46 89 72 C87 94 76 108 60 108 C43 108 31 94 31 72 C31 50 47 36 62 12 Z"
+              fill={`url(#${gradientId})`}
+              stroke={palette.flameCore}
+              strokeWidth="1.8"
+            />
+            <circle cx="60" cy="72" r="20" fill={`url(#${coreId})`} opacity="0.78" />
+            <CharacterFace state={state} isBlinking={isBlinking} />
+          </g>
+        );
+      case 'sukoon':
+        return (
+          <g data-testid="companion-flame-body">
+            <circle
+              cx="60"
+              cy="66"
+              r="34"
+              fill={`url(#${gradientId})`}
+              stroke={palette.flameInner}
+              strokeWidth="2"
+            />
+            <circle cx="60" cy="66" r="24" fill={`url(#${coreId})`} opacity="0.65" />
+            <CharacterFace state={state} isBlinking={isBlinking} cy={66} />
+          </g>
+        );
+      case 'wameed':
+      default:
+        // Only reached if raster image explicitly threw onError in browser
+        return (
+          <g data-testid="companion-flame-body">
+            <circle
+              cx="60"
+              cy="66"
+              r="30"
+              fill={`url(#${gradientId})`}
+              stroke={palette.flameInner}
+              strokeWidth="1.8"
+            />
+            <CharacterFace state={state} isBlinking={isBlinking} cy={66} />
+          </g>
+        );
+    }
+  };
+
   const svgElement = (
     <div
       data-testid="companion-avatar-image-container"
       data-archetype={archetype}
       data-state={state}
       data-low-spec={String(isLowMotion)}
-      className="relative block w-full h-full overflow-visible shrink-0 select-none transform scale-100 md:scale-135 lg:scale-155 origin-center"
+      data-sprite-mode={useWameedRaster ? 'attached-png' : 'vector-preset'}
+      className="relative block w-full h-full overflow-visible shrink-0 select-none"
       style={{
         width: size,
         height: size,
         minWidth: size,
         minHeight: size,
-        filter: isLowMotion ? 'none' : `drop-shadow(0 8px 18px ${palette.outerGlow})`,
+        opacity: 1,
+        filter: isLowMotion
+          ? 'none'
+          : `drop-shadow(0 8px 18px ${palette.outerGlow})`,
       }}
     >
-      {/* Soft Luminous Outer Halo */}
+      {/* Soft Luminous Outer Halo (Provides crisp contrast behind transparent white/ice Wameed in Light & Dark modes) */}
       <div
-        className="absolute inset-[-15%] rounded-full pointer-events-none"
+        className="absolute inset-[-12%] rounded-full pointer-events-none"
         style={{
-          background: `radial-gradient(circle at 50% 55%, ${palette.flameInner} 0%, ${palette.flameMid} 35%, transparent 70%)`,
-          opacity: 0.52,
+          background: isDark
+            ? `radial-gradient(circle at 50% 52%, ${palette.flameMid}55 0%, ${palette.flameOuter}38 46%, transparent 74%)`
+            : `radial-gradient(circle at 50% 52%, ${palette.flameOuter}52 0%, ${palette.flameMid}2e 48%, transparent 74%)`,
+          opacity: isDark ? 0.9 : 0.85,
         }}
       />
 
-      {/* Side Orbs */}
-      <svg className="absolute inset-0 w-full h-full overflow-visible pointer-events-none" viewBox="-8 -8 136 132">
+      {/* Attached Crisp Transparent Wameed PNG Sprite */}
+      {useWameedRaster && (
+        <motion.img
+          data-testid="companion-avatar-image"
+          src={wameedImageSrc}
+          alt={ariaLabel}
+          referrerPolicy="no-referrer"
+          draggable={false}
+          onError={() => setImgFailed(true)}
+          className="relative z-10 w-full h-full object-contain select-none pointer-events-none"
+          style={{
+            opacity: 1,
+            filter:
+              state === 'angry'
+                ? 'hue-rotate(155deg) saturate(1.85) drop-shadow(0 0 10px rgba(249,115,22,0.75))'
+                : state === 'petting'
+                ? 'drop-shadow(0 0 10px rgba(244,63,94,0.5))'
+                : undefined,
+          }}
+          animate={
+            isLowMotion
+              ? undefined
+              : {
+                  y: [0, -4.5, 0, -3, 0],
+                  rotate: [-1.5, 2, -2, 1.5, -1.5],
+                }
+          }
+          transition={{
+            repeat: Infinity,
+            duration: 3.2,
+            ease: 'easeInOut',
+          }}
+        />
+      )}
+
+      {/* Layered Living Vector SVG (Defs, Side Glowing Orbs, Light Stream Wave & Alternate Preset Vectors) */}
+      <svg
+        data-testid="companion-avatar-svg"
+        width={size}
+        height={size}
+        viewBox="0 0 120 120"
+        className="absolute inset-0 w-full h-full overflow-visible pointer-events-none z-20"
+        style={{ opacity: 1 }}
+      >
+        <defs>
+          <radialGradient id={gradientId} cx="50%" cy="42%" r="60%">
+            <stop offset="0%" stopColor={palette.flameInner} />
+            <stop offset="55%" stopColor={palette.flameMid} />
+            <stop offset="100%" stopColor={palette.flameOuter} />
+          </radialGradient>
+          <radialGradient id={coreId} cx="50%" cy="48%" r="52%">
+            <stop offset="0%" stopColor={palette.flameCore} />
+            <stop offset="100%" stopColor={palette.flameInner} stopOpacity="0" />
+          </radialGradient>
+        </defs>
+
+        {renderArchetypeVector()}
+
         <SideGlowingOrbs
           state={state}
           archetype={archetype}
           palette={palette}
           isLowMotion={isLowMotion}
         />
-      </svg>
 
-      {/* Main Character Image matching the attached design asset without distortion */}
-      <motion.img
-        src="/assets/aistudio/dgkq3y3-7b8eafe0-d52f-4792-b299-79515d658770_41efcfb5.png"
-        alt="Wameed Ethereal Spirit"
-        className="relative z-10 w-full h-full object-contain select-none pointer-events-none"
-        animate={isLowMotion ? {} : {
-          y: [0, -5, 0, -3.5, 0],
-          rotate: [-1.5, 2, -2, 1.5, -1.5],
-        }}
-        transition={{
-          repeat: Infinity,
-          duration: 3.2,
-          ease: 'easeInOut',
-        }}
-      />
-
-      {/* Right-Side Light Stream Wave Effect (light_stream_right from Lottie Ethereal_Flame_Water_Flow_v1_2) */}
-      {!isLowMotion && (
-        <svg
-          className="absolute inset-0 w-full h-full pointer-events-none overflow-visible z-20"
-          viewBox="0 0 100 100"
-        >
-          <motion.path
-            d="M 72 32 Q 88 48 74 68"
-            fill="none"
-            stroke={palette.sparkColor}
-            strokeWidth="3.2"
-            strokeLinecap="round"
+        {/* Right-Side Light Stream Wave Effect (light_stream_right) */}
+        {!isLowMotion && (
+          <motion.g
+            data-testid="companion-light-stream-right"
+            style={{
+              transformOrigin: '92px 60px',
+              filter: `drop-shadow(0 0 6px ${palette.flameInner})`,
+            }}
             animate={{
-              opacity: [0.2, 0.85, 0.2],
-              d: [
-                "M 72 32 Q 88 48 74 68",
-                "M 76 28 Q 94 44 78 72",
-                "M 72 32 Q 88 48 74 68",
-              ],
+              opacity: [0.24, 0.9, 0.24],
+              x: [0, 3.5, 0],
+              y: [0, -2.5, 0],
+              scaleY: [0.94, 1.08, 0.94],
             }}
             transition={{
               repeat: Infinity,
               duration: 2.4,
               ease: 'easeInOut',
             }}
-            style={{ filter: `drop-shadow(0 0 6px ${palette.flameInner})` }}
-          />
-        </svg>
-      )}
+          >
+            <path
+              d="M 88 38 Q 108 58 90 82"
+              fill="none"
+              stroke={palette.sparkColor}
+              strokeWidth="3.0"
+              strokeLinecap="round"
+            />
+          </motion.g>
+        )}
+      </svg>
     </div>
   );
 

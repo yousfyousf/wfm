@@ -26,6 +26,7 @@ import {
   WorkflowStep,
   FlamePosition,
   clampFlamePosition,
+  snapFlamePositionToSideEdge,
   computeFlameBubblePlacement,
   getDefaultFlamePosition,
   computeAssistantPanelPosition,
@@ -33,6 +34,12 @@ import {
   computeSmartFlamePosition,
   resolveValidSavedPosition,
   getCompanionLivingBubble,
+  getResponsiveCompanionSize,
+  COMPANION_TOUR_DESTINATIONS,
+  loadCompanionOnboardingState,
+  saveCompanionOnboardingState,
+  buildOnboardingGreetingText,
+  cleanNickname,
 } from '../utils/inAppAssistantLogic';
 import { FlameCharacter, FlameCharacterState } from './FlameCharacter';
 import {
@@ -109,15 +116,25 @@ function hasPersistedFlamePosition(): boolean {
   }
 }
 
+function detectDesktopElectronEnv(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(
+    window.location?.protocol === 'file:' ||
+      (window as unknown as { electronPlatform?: unknown }).electronPlatform
+  );
+}
+
 function loadSavedFlamePosition(isRtl: boolean): FlamePosition {
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const targetSize =
+    typeof window !== 'undefined' ? getResponsiveCompanionSize(vw, detectDesktopElectronEnv()) : FLAME_SIZE;
   try {
     if (typeof localStorage !== 'undefined') {
       const raw = localStorage.getItem(FLAME_POSITION_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        const resolved = resolveValidSavedPosition(parsed, vw, vh, isRtl, FLAME_SIZE);
+        const resolved = resolveValidSavedPosition(parsed, vw, vh, isRtl, targetSize);
         if (resolved.wasCorrected) {
           saveFlamePosition(resolved.position);
         }
@@ -127,7 +144,7 @@ function loadSavedFlamePosition(isRtl: boolean): FlamePosition {
   } catch {
     // ignore corrupt localStorage payloads and fall back safely
   }
-  return getDefaultFlamePosition(vw, vh, isRtl, FLAME_SIZE);
+  return getDefaultFlamePosition(vw, vh, isRtl, targetSize);
 }
 
 function saveFlamePosition(pos: FlamePosition): void {
@@ -166,6 +183,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
   const { prefs, updatePrefs } = useCompanionPreferences();
 
   const [isOpen, setIsOpen] = useState(false);
+  const [focusReadingMode, setFocusReadingMode] = useState(false);
 
   const activeCharDef = useMemo(() => resolveActiveCharacterDefinition(prefs), [prefs]);
   const assistantName = useMemo(
@@ -179,9 +197,17 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
 
   // Viewport + free position + drag
   const [viewport, setViewport] = useState(() => ({
-    w: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    w: typeof window !== 'undefined' ? window.innerWidth : 390,
     h: typeof window !== 'undefined' ? window.innerHeight : 800,
   }));
+  const isElectronDesktop = useMemo(() => detectDesktopElectronEnv(), []);
+  const companionSize = useMemo(
+    () =>
+      typeof window === 'undefined'
+        ? FLAME_SIZE
+        : getResponsiveCompanionSize(viewport.w, isElectronDesktop),
+    [viewport.w, isElectronDesktop]
+  );
   const [flamePos, setFlamePos] = useState<FlamePosition>(() => loadSavedFlamePosition(isRtl));
   const [isDragging, setIsDragging] = useState(false);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
@@ -227,6 +253,20 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
   } | null>(null);
   const [hasOpenModal, setHasOpenModal] = useState(false);
 
+  // Track pending guide return-to-edge coordinate so temporary center guiding never leaves Wameed stuck in middle
+  const preGuideEdgePosRef = useRef<FlamePosition | null>(null);
+  const guideHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Onboarding Welcome + UI Tour + Preferred Nickname state
+  const [onboardingState, setOnboardingState] = useState(() => loadCompanionOnboardingState());
+  const [showOnboardingCard, setShowOnboardingCard] = useState<boolean>(() => !onboardingState.completed);
+  const [nicknameDraft, setNicknameDraft] = useState<string>(() => prefs.userNickname || '');
+  const autoOnboardingTriggeredRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    setNicknameDraft(prefs.userNickname || '');
+  }, [prefs.userNickname]);
+
   // Close dialog automatically if companion was hidden from Settings
   useEffect(() => {
     if (!prefs.isVisible && isOpen) {
@@ -234,10 +274,11 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
     }
   }, [prefs.isVisible, isOpen]);
 
-  // Clear pending mood reset timer on unmount
+  // Clear pending timers on unmount
   useEffect(() => {
     return () => {
       if (moodTimeoutRef.current) clearTimeout(moodTimeoutRef.current);
+      if (guideHighlightTimerRef.current) clearTimeout(guideHighlightTimerRef.current);
     };
   }, []);
 
@@ -258,7 +299,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
     }
   }, []);
 
-  // Re-clamp inside viewport Safe Area on mount, resize, orientation, and RTL/LTR changes
+  // Re-clamp and side-edge snap inside viewport Safe Area on mount, resize, orientation, and RTL/LTR changes
   const prevRtlRef = useRef<boolean>(isRtl);
   const prevLangRef = useRef<SupportedLanguage>(activeLang);
   useEffect(() => {
@@ -266,16 +307,17 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
     const handleViewportUpdate = () => {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
+      const nextSize = getResponsiveCompanionSize(vw, detectDesktopElectronEnv());
       setViewport({ w: vw, h: vh });
       setFlamePos((prev) => {
         if (!hasUserCustomPosRef.current) {
-          return getDefaultFlamePosition(vw, vh, isRtl, FLAME_SIZE);
+          return getDefaultFlamePosition(vw, vh, isRtl, nextSize);
         }
-        const clamped = clampFlamePosition(prev.x, prev.y, vw, vh, FLAME_SIZE);
-        if (clamped.x !== prev.x || clamped.y !== prev.y) {
-          saveFlamePosition(clamped);
+        const snapped = snapFlamePositionToSideEdge(prev.x, prev.y, vw, vh, nextSize);
+        if (snapped.x !== prev.x || snapped.y !== prev.y) {
+          saveFlamePosition(snapped);
         }
-        return clamped;
+        return snapped;
       });
     };
     handleViewportUpdate();
@@ -302,11 +344,12 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
     if (rtlChanged && typeof window !== 'undefined') {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
+      const nextSize = getResponsiveCompanionSize(vw, detectDesktopElectronEnv());
       setFlamePos((prev) => {
-        const mirroredX = Math.max(8, vw - FLAME_SIZE - prev.x);
-        const clamped = clampFlamePosition(mirroredX, prev.y, vw, vh, FLAME_SIZE);
-        saveFlamePosition(clamped);
-        return clamped;
+        const mirroredX = Math.max(10, vw - nextSize - prev.x);
+        const snapped = snapFlamePositionToSideEdge(mirroredX, prev.y, vw, vh, nextSize);
+        saveFlamePosition(snapped);
+        return snapped;
       });
     }
   }, [isRtl, activeLang]);
@@ -317,7 +360,8 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
     const handleRestorePosition = () => {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const defaultPos = getDefaultFlamePosition(vw, vh, isRtl, FLAME_SIZE);
+      const nextSize = getResponsiveCompanionSize(vw, detectDesktopElectronEnv());
+      const defaultPos = getDefaultFlamePosition(vw, vh, isRtl, nextSize);
       setViewport({ w: vw, h: vh });
       setFlamePos(defaultPos);
       saveFlamePosition(defaultPos);
@@ -412,10 +456,18 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
     };
 
     const checkOpenModals = () => {
-      const modals = document.querySelectorAll(
-        '[role="dialog"][aria-modal="true"]:not([data-testid="in-app-assistant-panel"])'
+      const modals = Array.from(
+        document.querySelectorAll(
+          '[role="dialog"][aria-modal="true"]:not([data-testid="in-app-assistant-panel"])'
+        )
       );
-      setHasOpenModal(modals.length > 0);
+      const visibleModals = modals.filter((el) => {
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return false;
+        const style = window.getComputedStyle(el);
+        return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+      });
+      setHasOpenModal(visibleModals.length > 0);
     };
 
     checkOpenModals();
@@ -430,6 +482,27 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       document.removeEventListener('focusout', handleFocusOut);
     };
   }, []);
+
+  // Gentle First-Entry Onboarding Welcome (waits until no blocking registration/splash modal is open & honors ?autostart=1)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!prefs.isVisible || onboardingState.completed || autoOnboardingTriggeredRef.current || hasOpenModal) {
+      return;
+    }
+    const skipAuto = window.location.search.includes('autostart=1');
+    if (skipAuto) {
+      autoOnboardingTriggeredRef.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (autoOnboardingTriggeredRef.current) return;
+      autoOnboardingTriggeredRef.current = true;
+      setShowOnboardingCard(true);
+      setIsOpen(true);
+      setCharacterState('hover');
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [prefs.isVisible, onboardingState.completed, hasOpenModal]);
 
   // Calm Idle-to-Sleep Lifecycle (Zero periodic left/right wandering — stays calmly anchored!)
   useEffect(() => {
@@ -484,11 +557,11 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       ...prev.slice(-7),
       {
         id: now + Math.random(),
-        x: pos.x + FLAME_SIZE / 2,
-        y: pos.y + FLAME_SIZE / 2,
+        x: pos.x + companionSize / 2,
+        y: pos.y + companionSize / 2,
       },
     ]);
-  }, []);
+  }, [companionSize]);
 
   // Contextual Speech Bubble Lifecycle
   useEffect(() => {
@@ -622,7 +695,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
         meta.originY + dy,
         window.innerWidth,
         window.innerHeight,
-        FLAME_SIZE
+        companionSize
       );
       setFlamePos(next);
       recordTrailPoint(next);
@@ -642,15 +715,16 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
     if (meta.moved) {
       setIsDragging(false);
       hasUserCustomPosRef.current = true;
-      saveFlamePosition(
-        clampFlamePosition(
-          meta.originX + (e.clientX - meta.startClientX),
-          meta.originY + (e.clientY - meta.startClientY),
-          window.innerWidth,
-          window.innerHeight,
-          FLAME_SIZE
-        )
+      preGuideEdgePosRef.current = null;
+      const snappedEdge = snapFlamePositionToSideEdge(
+        meta.originX + (e.clientX - meta.startClientX),
+        meta.originY + (e.clientY - meta.startClientY),
+        window.innerWidth,
+        window.innerHeight,
+        companionSize
       );
+      setFlamePos(snappedEdge);
+      saveFlamePosition(snappedEdge);
     } else {
       markInteraction();
       const now = Date.now();
@@ -796,6 +870,18 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       setIsOpen(false);
       setCharacterState('guiding');
 
+      // Capture resting left/right edge position so Wameed always returns to edge after temporary guiding
+      const currentEdge =
+        preGuideEdgePosRef.current ||
+        snapFlamePositionToSideEdge(
+          flamePos.x,
+          flamePos.y,
+          typeof window !== 'undefined' ? window.innerWidth : 1024,
+          typeof window !== 'undefined' ? window.innerHeight : 768,
+          companionSize
+        );
+      preGuideEdgePosRef.current = currentEdge;
+
       try {
         const el = document.querySelector(action.targetSelector);
         if (el) {
@@ -809,12 +895,11 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
                 rect,
                 window.innerWidth,
                 window.innerHeight,
-                FLAME_SIZE
+                companionSize
               );
-              recordTrailPoint(flamePos);
+              recordTrailPoint(currentEdge);
               recordTrailPoint(nextPos);
               setFlamePos(nextPos);
-              saveFlamePosition(nextPos);
             } catch {
               // ignore
             }
@@ -822,7 +907,8 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
 
           setCharacterSpeech(action.targetName);
 
-          setTimeout(() => {
+          if (guideHighlightTimerRef.current) clearTimeout(guideHighlightTimerRef.current);
+          guideHighlightTimerRef.current = setTimeout(() => {
             el.classList.remove('assistant-target-highlight');
           }, 4200);
         }
@@ -834,10 +920,58 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       moodTimeoutRef.current = setTimeout(() => {
         setCharacterState('idle');
         setCharacterSpeech('');
+        if (preGuideEdgePosRef.current) {
+          const returnEdge = snapFlamePositionToSideEdge(
+            preGuideEdgePosRef.current.x,
+            preGuideEdgePosRef.current.y,
+            typeof window !== 'undefined' ? window.innerWidth : 1024,
+            typeof window !== 'undefined' ? window.innerHeight : 768,
+            companionSize
+          );
+          preGuideEdgePosRef.current = null;
+          setFlamePos(returnEdge);
+          saveFlamePosition(returnEdge);
+        }
       }, 4200);
     },
-    [markInteraction]
+    [markInteraction, companionSize, flamePos, recordTrailPoint]
   );
+
+  const handleSaveOnboardingNickname = useCallback(
+    (e?: React.FormEvent) => {
+      e?.preventDefault();
+      const cleaned = cleanNickname(nicknameDraft);
+      updatePrefs((prev) => ({
+        ...prev,
+        userNickname: cleaned,
+      }));
+      const saved = saveCompanionOnboardingState({ completed: true, skipped: false });
+      setOnboardingState(saved);
+      setShowOnboardingCard(false);
+      setCharacterState('success');
+      playCompanionChime('win', prefs.soundEnabled);
+      if (prefs.speaks) {
+        setCharacterSpeech(
+          cleaned
+            ? isEn
+              ? `Nice to meet you, ${cleaned}! ✨`
+              : `تشرفنا يا ${cleaned}! ✨`
+            : isEn
+            ? 'All set! Happy to help anytime!'
+            : 'تم الحفظ! يسعدني خدمتك دائماً!'
+        );
+      }
+      scheduleMoodReset(2600);
+    },
+    [nicknameDraft, updatePrefs, prefs.soundEnabled, prefs.speaks, isEn, scheduleMoodReset]
+  );
+
+  const handleSkipOnboarding = useCallback(() => {
+    const saved = saveCompanionOnboardingState({ completed: true, skipped: true });
+    setOnboardingState(saved);
+    setShowOnboardingCard(false);
+    setCharacterState('idle');
+  }, []);
 
   const handleSendMessage = (queryText: string) => {
     const trimmed = queryText.trim();
@@ -913,13 +1047,13 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
         preferredPos: flamePos,
         viewportWidth: viewport.w,
         viewportHeight: viewport.h,
-        flameSize: FLAME_SIZE,
+        flameSize: companionSize,
         isInputFocused: isInputFocused && !isOpen,
         hasOpenModal: hasOpenModal && !isOpen,
         activeInputRect,
         isRtl,
       }),
-    [flamePos, viewport, isInputFocused, hasOpenModal, isOpen, activeInputRect, isRtl]
+    [flamePos, viewport, companionSize, isInputFocused, hasOpenModal, isOpen, activeInputRect, isRtl]
   );
 
   const effectivePos = isDragging ? flamePos : smartFlame.position;
@@ -927,8 +1061,8 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
 
   const panelPlacement = useMemo(
     () =>
-      computeAssistantPanelPosition(effectivePos, viewport.w, viewport.h, 330, 400, FLAME_SIZE),
-    [effectivePos, viewport]
+      computeAssistantPanelPosition(effectivePos, viewport.w, viewport.h, 330, 400, companionSize),
+    [effectivePos, viewport, companionSize]
   );
 
   const bubbleAlign: 'left' | 'right' | 'center' =
@@ -1063,10 +1197,10 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
           position: 'fixed',
           left: `max(env(safe-area-inset-left, 0px), ${effectivePos.x}px)`,
           top: `max(env(safe-area-inset-top, 0px), ${effectivePos.y}px)`,
-          width: FLAME_SIZE,
-          height: FLAME_SIZE,
-          minWidth: FLAME_SIZE,
-          minHeight: FLAME_SIZE,
+          width: companionSize,
+          height: companionSize,
+          minWidth: companionSize,
+          minHeight: companionSize,
           opacity: 1,
           visibility: 'visible',
           zIndex: 65,
@@ -1083,7 +1217,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
         <FlameCharacter
           state={isOpen && characterState === 'idle' ? 'hover' : characterState}
           archetype={activeCharDef.baseShape}
-          size={FLAME_SIZE}
+          size={companionSize}
           accentColor={effectiveCompanionColor}
           isDark={isDark}
           isDragging={isDragging}
@@ -1180,6 +1314,34 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
+                  data-testid="assistant-tour-toggle-btn"
+                  onClick={() => setShowOnboardingCard((s) => !s)}
+                  title={isEn ? 'Quick Tour & Your Name' : 'جولة سريعة والاسم'}
+                  aria-label={isEn ? 'Quick Tour & Your Name' : 'جولة سريعة والاسم'}
+                  className={`px-2 py-1 rounded-xl text-[10px] font-bold transition-colors cursor-pointer ${
+                    showOnboardingCard
+                      ? 'bg-sky-400/30 text-white'
+                      : 'text-white/80 hover:text-white hover:bg-white/10'
+                  }`}
+                >
+                  {isEn ? 'Tour' : 'جولة'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="focus-reading-mode-toggle"
+                  onClick={() => setFocusReadingMode((prev) => !prev)}
+                  title={isEn ? 'Focus Reading Mode' : 'وضع القراءة الهادئ'}
+                  aria-label={isEn ? 'Focus Reading Mode' : 'وضع القراءة الهادئ'}
+                  className={`p-1.5 rounded-xl transition-colors cursor-pointer ${
+                    focusReadingMode
+                      ? 'bg-amber-400/30 text-amber-200'
+                      : 'text-white/80 hover:text-white hover:bg-white/10'
+                  }`}
+                >
+                  <Sparkles className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
                   data-testid="assistant-typing-sound-toggle"
                   onClick={() =>
                     updatePrefs({
@@ -1230,12 +1392,117 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
 
             {/* Concise Dialogue Stream (Transparent Background-Free Assistant Replies) */}
             <div className="flex-1 overflow-y-auto px-3 py-2.5 space-y-2.5 bg-transparent">
-              {messages.map((msg) => (
+              {showOnboardingCard && (
+                <div
+                  data-testid="companion-onboarding-card"
+                  className="rounded-xl border border-sky-300/60 dark:border-sky-700/60 bg-sky-50/75 dark:bg-slate-800/75 p-2.5 space-y-2.5 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                      {buildOnboardingGreetingText(activeLang, assistantName, prefs.userNickname)}
+                    </p>
+                    <button
+                      type="button"
+                      data-testid="companion-onboarding-skip-btn"
+                      onClick={handleSkipOnboarding}
+                      className="text-[10px] font-bold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white px-1.5 py-0.5 rounded cursor-pointer shrink-0"
+                    >
+                      {isEn ? 'Skip' : 'تخطي'}
+                    </button>
+                  </div>
+
+                  {/* Quick Interactive Tour Destinations */}
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-bold text-sky-700 dark:text-sky-300">
+                      {isEn ? 'Quick System Tour (tap to highlight):' : 'جولة سريعة على أقسام النظام (اضغط للإشارة):'}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {COMPANION_TOUR_DESTINATIONS.map((stop) => (
+                        <div
+                          key={stop.id}
+                          className="rounded-lg border border-slate-200/80 dark:border-slate-700/80 bg-white/85 dark:bg-slate-900/70 p-1.5 flex items-center justify-between gap-1"
+                        >
+                          <button
+                            type="button"
+                            data-testid={`tour-stop-${stop.id}`}
+                            onClick={() =>
+                              handleGuideToAction({
+                                actionKey: stop.actionKey as AssistantServiceAction['actionKey'],
+                                actionTitle: isEn ? stop.titleEn : stop.titleAr,
+                                doItLabel: isEn ? 'Open' : 'افتح',
+                                showMeLabel: isEn ? 'Point' : 'دلّني',
+                                targetSelector: stop.targetSelector,
+                                targetName: isEn ? stop.titleEn : stop.titleAr,
+                                actionPrompt: isEn ? stop.descEn : stop.descAr,
+                              })
+                            }
+                            className="text-start min-w-0 flex-1 cursor-pointer"
+                            title={isEn ? stop.descEn : stop.descAr}
+                          >
+                            <div className="text-[10px] font-bold text-slate-800 dark:text-slate-100 truncate">
+                              {isEn ? stop.titleEn : stop.titleAr}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`tour-open-${stop.id}`}
+                            onClick={() => {
+                              saveCompanionOnboardingState({ completed: true, skipped: false });
+                              setOnboardingState((prev) => ({ ...prev, completed: true }));
+                              setIsOpen(false);
+                              onTriggerAction?.(stop.actionKey);
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[9px] font-bold hover:bg-sky-500/25 cursor-pointer shrink-0"
+                          >
+                            {isEn ? 'Go' : 'فتح'}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Polite Nickname Prompt */}
+                  <form
+                    onSubmit={handleSaveOnboardingNickname}
+                    className="space-y-1.5 pt-1.5 border-t border-sky-200/60 dark:border-slate-700/60"
+                  >
+                    <label
+                      htmlFor="companion-onboarding-nickname"
+                      className="block text-[10px] font-bold text-slate-700 dark:text-slate-200"
+                    >
+                      {isEn ? 'What should we call you? (Optional)' : 'بماذا نناديك؟ / اسمك إيه؟ (اختياري)'}
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        id="companion-onboarding-nickname"
+                        type="text"
+                        maxLength={24}
+                        value={nicknameDraft}
+                        onChange={(e) => setNicknameDraft(e.target.value)}
+                        data-testid="companion-onboarding-nickname-input"
+                        placeholder={isEn ? 'e.g. Youssef' : 'مثال: يوسف أو أبو فهد'}
+                        className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                      />
+                      <button
+                        type="submit"
+                        data-testid="companion-onboarding-save-btn"
+                        className="rounded-lg accent-btn px-2.5 py-1 text-[10px] font-bold text-white cursor-pointer shrink-0"
+                      >
+                        {isEn ? 'Save' : 'حفظ'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
+              {messages.map((msg, idx) => {
+                const isLatestAssistant = msg.id === messages[messages.length - 1]?.id;
+                const isDimmed = focusReadingMode && !isLatestAssistant;
+                return (
                 <div
                   key={msg.id}
-                  className={`flex gap-2 ${
+                  className={`flex gap-2 transition-all duration-300 ${
                     msg.sender === 'user' ? 'flex-row-reverse' : 'flex-row'
-                  }`}
+                  } ${isDimmed ? 'opacity-25 blur-[0.5px] scale-[0.98]' : 'opacity-150'}`}
                 >
                   <div
                     className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 text-[10px] mt-0.5 ${
@@ -1256,10 +1523,10 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
                     className={`max-w-[86%] text-xs leading-relaxed ${
                       msg.sender === 'user'
                         ? 'rounded-xl px-3 py-1.5 bg-[#1E3A5F]/90 text-white'
-                        : 'bg-transparent border-0 shadow-none px-0.5 py-0.5 text-slate-900 dark:text-slate-100'
+                        : 'bg-transparent border-0 shadow-none px-0.5 py-0.5 text-slate-900 dark:text-slate-100 font-medium'
                     }`}
                   >
-                    <p className="whitespace-pre-line break-words font-medium">{msg.text}</p>
+                    <p className={`whitespace-pre-line break-words ${isLatestAssistant && focusReadingMode ? 'text-sm font-bold text-sky-950 dark:text-sky-200 scale-[1.02]' : 'font-medium'}`}>{msg.text}</p>
 
                     {msg.workflowDiagram && msg.workflowDiagram.length > 0 && (
                       <div className="mt-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60 space-y-1.5">
@@ -1365,7 +1632,8 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
                     </span>
                   </div>
                 </div>
-              ))}
+                );
+              })}
 
               {isTyping && (
                 <div className="flex gap-2 items-center text-xs text-slate-500 dark:text-slate-400">

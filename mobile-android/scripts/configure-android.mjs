@@ -4,7 +4,8 @@ import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const androidDir = path.join(__dirname, '..', 'android');
+const mobileRoot = path.join(__dirname, '..');
+const androidDir = path.join(mobileRoot, 'android');
 
 export function patchAndroidManifest(manifestInput) {
   let manifest = String(manifestInput || '');

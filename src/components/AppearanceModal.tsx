@@ -8,6 +8,7 @@ import {
   Languages,
   Lock,
   MapPin,
+  MousePointer2,
   Moon,
   Palette,
   PlugZap,
@@ -25,12 +26,24 @@ import {
   ACCENT_SWATCHES,
   BRAND_ICON_OPTIONS,
   THEME_PRESETS,
+  getLastAutoLowSpecEvaluation,
   type AppearancePreferences,
   type BrandIconId,
   type GlassIntensity,
   type ThemePresetId,
 } from '../utils/appearance';
 import {
+  collectDeviceCapabilitySnapshot,
+  evaluateDeviceCapabilities,
+  type DeviceCapabilityEvaluation,
+} from '../utils/deviceCapabilities';
+import {
+  CUSTOM_CURSOR_OPTIONS,
+  isCustomCursorSupportedRuntime,
+  type CustomCursorStyle,
+} from '../utils/cursor';
+import {
+  AVATAR_PRESETS,
   AVATAR_SHAPES,
   BUILT_IN_CHARACTERS,
   COMPANION_PRESET_COLORS,
@@ -38,6 +51,7 @@ import {
   type CompanionColorMode,
   type InteractionWay,
   addCustomCharacter,
+  applyAvatarPreset,
   markDailyCompanionTaskDone,
   playCompanionChime,
   removeCustomCharacter,
@@ -118,6 +132,7 @@ interface AppearanceModalProps {
   onOpenActivityLog?: () => void;
   isAppLockEnabled?: boolean;
   activityLogsCount?: number;
+  autoLowSpecEvaluation?: DeviceCapabilityEvaluation | null;
 }
 
 const GLASS_LEVELS: Array<{ id: GlassIntensity; labelAr: string; labelEn: string; descAr: string; descEn: string }> = [
@@ -145,6 +160,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   onOpenActivityLog,
   isAppLockEnabled = false,
   activityLogsCount = 0,
+  autoLowSpecEvaluation: controlledAutoLowSpecEval = null,
 }) => {
   const { language, setLanguage, isRtl } = useLanguage();
   const isEn = language === 'en';
@@ -196,6 +212,24 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
     },
     []
   );
+
+  const [autoCapabilityNotice, setAutoCapabilityNotice] = useState<DeviceCapabilityEvaluation>(
+    () =>
+      controlledAutoLowSpecEval ||
+      getLastAutoLowSpecEvaluation() ||
+      evaluateDeviceCapabilities(collectDeviceCapabilitySnapshot())
+  );
+
+  useEffect(() => {
+    if (controlledAutoLowSpecEval) {
+      setAutoCapabilityNotice(controlledAutoLowSpecEval);
+    } else if (isOpen) {
+      setAutoCapabilityNotice(
+        getLastAutoLowSpecEvaluation() ||
+          evaluateDeviceCapabilities(collectDeviceCapabilitySnapshot())
+      );
+    }
+  }, [isOpen, controlledAutoLowSpecEval]);
 
   // Custom Character Builder State
   const [showCustomForm, setShowCustomForm] = useState(false);
@@ -580,50 +614,97 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                 </div>
               </div>
 
-              {/* Low-Spec / Lite Mode Toggle */}
-              <div className="glass-subtle rounded-2xl p-4 flex items-center justify-between gap-4 border border-slate-200/70 dark:border-white/10">
-                <div>
-                  <h3 className="text-xs font-bold text-slate-900 dark:text-white">
-                    {isEn ? 'Low-Spec / Lite Device Mode' : 'وضع الأجهزة الضعيفة (Lite / Low-Spec Mode)'}
-                  </h3>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    {isEn
-                      ? 'Reduces heavy blur and idle animations while keeping the interactive companion crisp and visible.'
-                      : 'تخفيف المؤثرات الثقيلة والضبابية مع ضمان ثبات الأداء وبقاء الشخصية التفاعلية ظاهرة بوضوح.'}
-                  </p>
+              {/* Low-Spec / Auto Low-Spec Device Mode Toggle */}
+              <div className="glass-subtle rounded-2xl p-4 space-y-2.5 border border-slate-200/70 dark:border-white/10">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                        {isEn ? 'Low-Spec / Lite Device Mode' : 'وضع الأجهزة الضعيفة (Lite / Low-Spec Mode)'}
+                      </h3>
+                      {appearance.lowSpecMode && appearance.lowSpecModeSource === 'auto' && (
+                        <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                          {isEn ? 'Auto-Activated' : 'مُفعّل تلقائياً'}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {isEn
+                        ? 'Reduces heavy blur and idle animations while keeping the interactive companion crisp and visible.'
+                        : 'تخفيف المؤثرات الثقيلة والضبابية مع ضمان ثبات الأداء وبقاء الشخصية التفاعلية ظاهرة بوضوح.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={appearance.lowSpecMode}
+                    data-testid="appearance-low-spec-toggle"
+                    onClick={() => {
+                      const next = !appearance.lowSpecMode;
+                      onUpdateAppearance({ lowSpecMode: next, lowSpecModeSource: 'manual' });
+                      onNotify?.(
+                        isEn
+                          ? next
+                            ? 'Low-Spec mode enabled manually'
+                            : 'Low-Spec mode disabled manually'
+                          : next
+                          ? 'تم تفعيل وضع الأجهزة الضعيفة يدوياً'
+                          : 'تم إيقاف وضع الأجهزة الضعيفة يدوياً'
+                      );
+                    }}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                      appearance.lowSpecMode ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                        appearance.lowSpecMode
+                          ? isRtl
+                            ? '-translate-x-5'
+                            : 'translate-x-5'
+                          : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={appearance.lowSpecMode}
-                  data-testid="appearance-low-spec-toggle"
-                  onClick={() => {
-                    const next = !appearance.lowSpecMode;
-                    onUpdateAppearance({ lowSpecMode: next });
-                    onNotify?.(
-                      isEn
-                        ? next
-                          ? 'Low-Spec mode enabled'
-                          : 'Low-Spec mode disabled'
-                        : next
-                        ? 'تم تفعيل وضع الأجهزة الضعيفة (Lite Mode)'
-                        : 'تم إيقاف وضع الأجهزة الضعيفة'
-                    );
-                  }}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                    appearance.lowSpecMode ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+
+                {/* Clear Auto Low-Spec Detection Notification & Manual Re-Check */}
+                <div
+                  data-testid="auto-low-spec-notice"
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-[11px] border ${
+                    appearance.lowSpecMode && appearance.lowSpecModeSource === 'auto'
+                      ? 'bg-amber-500/10 border-amber-400/40 text-amber-800 dark:text-amber-200'
+                      : 'bg-white/50 dark:bg-slate-900/40 border-slate-200/60 dark:border-white/10 text-slate-600 dark:text-slate-300'
                   }`}
                 >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
-                      appearance.lowSpecMode
-                        ? isRtl
-                          ? '-translate-x-5'
-                          : 'translate-x-5'
-                        : 'translate-x-0'
-                    }`}
-                  />
-                </button>
+                  <span className="flex-1 min-w-[200px]">
+                    {appearance.lowSpecModeSource === 'manual'
+                      ? isEn
+                        ? 'Manual setting active — you can switch anytime or re-run auto-detection.'
+                        : 'الوضع مضبوط يدوياً — يمكنك التبديل في أي وقت أو إعادة الفحص التلقائي لإمكانيات الجهاز.'
+                      : isEn
+                      ? autoCapabilityNotice.summaryEn
+                      : autoCapabilityNotice.summaryAr}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="recheck-auto-low-spec-btn"
+                    onClick={() => {
+                      const freshEval = evaluateDeviceCapabilities(
+                        collectDeviceCapabilitySnapshot()
+                      );
+                      setAutoCapabilityNotice(freshEval);
+                      onUpdateAppearance({
+                        lowSpecMode: freshEval.isLowSpec,
+                        lowSpecModeSource: 'auto',
+                      });
+                      onNotify?.(isEn ? freshEval.summaryEn : freshEval.summaryAr);
+                    }}
+                    className="rounded-lg border border-slate-300/80 dark:border-white/15 bg-white/80 dark:bg-slate-800/80 px-2.5 py-1 text-[10px] font-bold hover:opacity-90 cursor-pointer shrink-0"
+                  >
+                    {isEn ? 'Auto-Detect Device' : 'فحص إمكانيات الجهاز تلقائياً'}
+                  </button>
+                </div>
               </div>
 
               {/* Brand App Icon Picker */}
@@ -658,6 +739,149 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                         <span className="text-xs font-semibold truncate">
                           {isEn ? opt.labelEn : opt.label}
                         </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Dedicated Cursor Settings Panel (Desktop Browsers/Apps Only; Ignored on Touch/Android) */}
+              <div
+                className="rounded-2xl glass-subtle p-4 space-y-3 border border-slate-200/70 dark:border-white/10"
+                data-testid="cursor-settings-panel"
+              >
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2.5"
+                  data-testid="appearance-cursor-section"
+                >
+                  <div className="min-w-0">
+                    <h3 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <MousePointer2 className="w-4 h-4 shrink-0" style={{ color: appearance.accentColor }} />
+                      <span>
+                        {isEn ? 'Cursor Settings (Desktop Only)' : 'إعدادات مؤشر الماوس (Cursor Settings — سطح المكتب فقط)'}
+                      </span>
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {isCustomCursorSupportedRuntime()
+                        ? isEn
+                          ? 'Active on desktop mouse environments · Automatically ignored on touch devices'
+                          : 'يعمل حصرياً عبر CSS على متصفحات وأجهزة سطح المكتب · مُتجاهَل تماماً على شاشات اللمس'
+                        : isEn
+                        ? 'Ignored automatically on touch / Android screens'
+                        : 'مُتجاهَل تلقائياً على شاشات اللمس والأندرويد'}
+                    </p>
+                  </div>
+
+                  {/* Custom Cursor ON/OFF Switch */}
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                      {appearance.cursorEnabled
+                        ? isEn
+                          ? 'Enabled'
+                          : 'مُفعّل'
+                        : isEn
+                        ? 'Disabled'
+                        : 'متوقف'}
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={appearance.cursorEnabled}
+                      data-testid="cursor-enabled-toggle"
+                      onClick={() => {
+                        const nextEnabled = !appearance.cursorEnabled;
+                        const nextStyle =
+                          nextEnabled && appearance.cursorStyle === 'system'
+                            ? 'ethereal-orb'
+                            : appearance.cursorStyle;
+                        onUpdateAppearance({
+                          cursorEnabled: nextEnabled,
+                          cursorStyle: nextStyle,
+                        });
+                        onNotify?.(
+                          isEn
+                            ? nextEnabled
+                              ? 'Custom desktop cursor enabled'
+                              : 'Switched back to standard system cursor'
+                            : nextEnabled
+                            ? 'تم تفعيل مؤشر الماوس المخصص لسطح المكتب'
+                            : 'تم إيقاف المؤشر المخصص والعودة لمؤشر النظام'
+                        );
+                      }}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                        appearance.cursorEnabled ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                          appearance.cursorEnabled
+                            ? isRtl
+                              ? '-translate-x-5'
+                              : 'translate-x-5'
+                            : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {CUSTOM_CURSOR_OPTIONS.map((opt) => {
+                    const selected =
+                      opt.id === 'system'
+                        ? !appearance.cursorEnabled || appearance.cursorStyle === 'system'
+                        : appearance.cursorEnabled && appearance.cursorStyle === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`appearance-cursor-${opt.id}`}
+                        onClick={() => {
+                          onUpdateAppearance({
+                            cursorStyle: opt.id as CustomCursorStyle,
+                            cursorEnabled: opt.id !== 'system',
+                          });
+                          onNotify?.(
+                            isEn
+                              ? `Cursor style updated: ${opt.labelEn}`
+                              : `تم اختيار شكل المؤشر: ${opt.labelAr}`
+                          );
+                        }}
+                        className={`flex items-start gap-2.5 rounded-xl border p-2.5 min-h-[56px] text-start transition-all cursor-pointer ${
+                          selected
+                            ? 'bg-white/85 dark:bg-slate-800/90'
+                            : 'glass-subtle hover:border-slate-400/60'
+                        }`}
+                        style={
+                          selected
+                            ? { borderColor: appearance.accentColor, boxShadow: `0 0 0 1px ${appearance.accentColor}` }
+                            : undefined
+                        }
+                      >
+                        <span
+                          className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 border border-slate-200/70 dark:border-white/15 bg-slate-900/5 dark:bg-white/5"
+                          aria-hidden="true"
+                        >
+                          {opt.id === 'system' ? (
+                            <MousePointer2 className="w-3.5 h-3.5 text-slate-500" />
+                          ) : opt.id === 'precision-dot' ? (
+                            <span className="w-2.5 h-2.5 rounded-full ring-2 ring-blue-400/60 bg-blue-600" />
+                          ) : opt.id === 'soft-ring' ? (
+                            <span className="w-4 h-4 rounded-full border-2 border-emerald-500 bg-emerald-500/15" />
+                          ) : opt.id === 'wameed-mini' ? (
+                            <span className="w-3.5 h-4 rounded-b-full rounded-tr-full rotate-[-25deg] bg-sky-100 border-2 border-sky-500" />
+                          ) : (
+                            <span className="w-3.5 h-3.5 rounded-full bg-sky-500 ring-2 ring-sky-300/60" />
+                          )}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                            {isEn ? opt.labelEn : opt.labelAr}
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 line-clamp-2 mt-0.5">
+                            {isEn ? opt.descEn : opt.descAr}
+                          </div>
+                        </div>
                       </button>
                     );
                   })}
@@ -924,6 +1148,68 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                     );
                   }}
                 />
+              </div>
+
+              {/* Curated Avatar Presets Library (Wameed Ethereal Sprite First & Default) */}
+              <div
+                className="rounded-2xl glass-subtle p-3.5 space-y-2.5 border border-slate-200/70 dark:border-white/10"
+                data-testid="avatar-presets-gallery"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-bold text-slate-800 dark:text-slate-100">
+                      {isEn ? 'Avatar Presets Library' : 'مكتبة الأفاتار الجاهزة (Avatar Presets)'}
+                    </h4>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {isEn
+                        ? 'Wameed Ethereal stays default #1 — pick any halo or emblem preset anytime.'
+                        : 'تظل شخصية «وميض» المعتمدة الخيار الأساسي الأول، مع أشكال وهالات إضافية جاهزة للتخصيص.'}
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {AVATAR_PRESETS.map((preset) => {
+                    const active = prefs.avatarPresetId === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        data-testid={`avatar-preset-${preset.id}`}
+                        onClick={() => {
+                          setPrefs(applyAvatarPreset(prefs, preset.id));
+                          onNotify?.(
+                            isEn
+                              ? `Activated avatar preset: ${preset.nameEn}`
+                              : `تم تفعيل أفاتار: ${preset.nameAr}`
+                          );
+                        }}
+                        className={`rounded-xl p-2.5 border text-start transition-all cursor-pointer flex items-center gap-2.5 ${
+                          active
+                            ? 'border-sky-500 bg-sky-50/75 dark:bg-sky-950/40 shadow-xs'
+                            : 'bg-white/60 dark:bg-slate-900/50 border-slate-200/70 dark:border-white/10 hover:opacity-90'
+                        }`}
+                      >
+                        <FlameCharacter
+                          state="idle"
+                          archetype={preset.baseShape}
+                          size={40}
+                          accentColor={preset.accentHex}
+                          isDark={isDarkMode}
+                          lowSpecMode={appearance.lowSpecMode}
+                          language={language}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="font-bold text-slate-900 dark:text-slate-100 truncate">
+                            {isEn ? preset.nameEn : preset.nameAr}
+                          </p>
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400 line-clamp-2 leading-tight">
+                            {isEn ? preset.descEn : preset.descAr}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Character Picker (5 Built-In + Custom Characters) */}
@@ -1421,7 +1707,12 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                   <button
                     type="button"
                     data-testid="companion-low-spec-quick-toggle"
-                    onClick={() => onUpdateAppearance({ lowSpecMode: !appearance.lowSpecMode })}
+                    onClick={() =>
+                      onUpdateAppearance({
+                        lowSpecMode: !appearance.lowSpecMode,
+                        lowSpecModeSource: 'manual',
+                      })
+                    }
                     className={`rounded-xl px-2.5 py-2 border text-[11px] font-bold flex items-center justify-between cursor-pointer ${
                       appearance.lowSpecMode
                         ? 'border-amber-500/60 bg-amber-500/12 text-amber-700 dark:text-amber-300'

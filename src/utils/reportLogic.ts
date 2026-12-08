@@ -227,6 +227,7 @@ export interface ReportRecord {
   afterImageName: string;
   monthYear: string;
   createdAt: string;
+  updatedAt?: string;
   operatorName?: string;
   operatorPhone?: string;
   updatedByName?: string;

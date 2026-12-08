@@ -272,9 +272,15 @@ async function startServer() {
 
   app.use(express.json({ limit: '50mb' }));
 
+  const defaultSessionTtlMs =
+    serverEnv.dashboardSessionTtlDays > 0
+      ? serverEnv.dashboardSessionTtlDays * 86_400_000
+      : 0;
+
   const ownerSessionStore = createOwnerSessionStore({
     persistFilePath: path.resolve(__dirname, '.data/owner-sessions.json'),
     maxSessions: 50,
+    ttlMs: defaultSessionTtlMs,
     signingSecret: serverEnv.dashboardSigningSecret,
   });
   const telemetryStore = createTelemetryStore({
@@ -299,20 +305,63 @@ async function startServer() {
     const xfProto = typeof req.headers['x-forwarded-proto'] === 'string'
       ? req.headers['x-forwarded-proto'].split(',')[0].trim().toLowerCase()
       : '';
-    const origin = getRequestOrigin(req);
+    const xfHost = typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim().toLowerCase()
+      : '';
+    const host = (xfHost || String(req.get('host') || '')).toLowerCase();
+    const origin = getRequestOrigin(req).toLowerCase();
+    if (origin.startsWith('http://localhost') || origin.startsWith('http://127.0.0.1')) {
+      return false;
+    }
     return (
       req.secure ||
       xfProto === 'https' ||
       origin.startsWith('https://') ||
-      process.env.NODE_ENV === 'production'
+      host.endsWith('.run.app')
     );
   };
 
-  const setOwnerSessionCookie = (req: express.Request, res: express.Response, token: string) => {
+  const resolveRequestedTtlMs = (rawStayDays: unknown): number => {
+    if (rawStayDays === undefined || rawStayDays === null || rawStayDays === '') {
+      return defaultSessionTtlMs;
+    }
+    if (
+      rawStayDays === 0 ||
+      rawStayDays === '0' ||
+      rawStayDays === 'continuous' ||
+      rawStayDays === 'infinite'
+    ) {
+      return 0;
+    }
+    const parsedDays = Number(rawStayDays);
+    if (!Number.isFinite(parsedDays) || parsedDays < 0) return defaultSessionTtlMs;
+    if (parsedDays === 0) return 0;
+    return Math.min(365, Math.max(1, Math.round(parsedDays))) * 86_400_000;
+  };
+
+  const resolveCookieMaxAgeSeconds = (session?: {
+    ttlMs?: number;
+    isContinuous?: boolean;
+    expiresAt?: string;
+  } | null): number => {
+    if (!session || session.isContinuous || !session.ttlMs) {
+      return OWNER_SESSION_MAX_AGE_SECONDS;
+    }
+    const expMs = session.expiresAt ? Date.parse(session.expiresAt) : NaN;
+    if (!Number.isFinite(expMs)) return OWNER_SESSION_MAX_AGE_SECONDS;
+    return Math.max(300, Math.min(OWNER_SESSION_MAX_AGE_SECONDS, Math.ceil((expMs - Date.now()) / 1000)));
+  };
+
+  const setOwnerSessionCookie = (
+    req: express.Request,
+    res: express.Response,
+    token: string,
+    maxAgeSeconds: number = OWNER_SESSION_MAX_AGE_SECONDS
+  ) => {
     const encoded = encodeURIComponent(token);
     const cookieFlags = isHttpsRequest(req)
-      ? `Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${OWNER_SESSION_MAX_AGE_SECONDS}`
-      : `Path=/; HttpOnly; SameSite=Lax; Max-Age=${OWNER_SESSION_MAX_AGE_SECONDS}`;
+      ? `Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSeconds}`
+      : `Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}`;
     res.setHeader('Set-Cookie', `${OWNER_SESSION_COOKIE_NAME}=${encoded}; ${cookieFlags}`);
   };
 
@@ -323,22 +372,18 @@ async function startServer() {
     res.setHeader('Set-Cookie', `${OWNER_SESSION_COOKIE_NAME}=; ${cookieFlags}`);
   };
 
-  const resolveOwnerAuth = (req: express.Request, opts?: { touch?: boolean }): {
-    token: string;
-    authSource: 'bearer' | 'cookie' | 'none';
-    session: { email: string; createdAt: string; expiresAt: string } | null;
-  } => {
+  const resolveOwnerAuth = (req: express.Request, opts?: { touch?: boolean }) => {
     const bearer = extractBearerToken(req.headers.authorization);
     if (bearer) {
       const session = ownerSessionStore.getSession(bearer, opts);
-      return { token: bearer, authSource: 'bearer', session };
+      return { token: bearer, authSource: 'bearer' as const, session };
     }
     const cookieToken = parseCookieValue(req.headers.cookie, OWNER_SESSION_COOKIE_NAME);
     if (cookieToken) {
       const session = ownerSessionStore.getSession(cookieToken, opts);
-      return { token: cookieToken, authSource: 'cookie', session };
+      return { token: cookieToken, authSource: 'cookie' as const, session };
     }
-    return { token: '', authSource: 'none', session: null };
+    return { token: '', authSource: 'none' as const, session: null };
   };
 
   const requireOwnerSession = (
@@ -1013,10 +1058,28 @@ async function startServer() {
       }
 
       activeOwnerOtp = null;
-      const sessionToken = ownerSessionStore.createSession(email);
-      setOwnerSessionCookie(req, res, sessionToken);
+      const bodyWithTtl = req.body as { stayDays?: unknown } | undefined;
+      const requestedTtlMs = resolveRequestedTtlMs(bodyWithTtl?.stayDays);
+      const sessionToken = ownerSessionStore.createSession(email, { ttlMs: requestedTtlMs });
+      const createdInfo = ownerSessionStore.getSession(sessionToken);
+      setOwnerSessionCookie(
+        req,
+        res,
+        sessionToken,
+        resolveCookieMaxAgeSeconds(createdInfo)
+      );
 
-      res.json({ ok: true, email, sessionToken, version: APP_VERSION });
+      res.json({
+        ok: true,
+        email,
+        sessionToken,
+        expiresAt: createdInfo?.expiresAt,
+        isContinuous: Boolean(createdInfo?.isContinuous),
+        sessionTtlDays: createdInfo?.isContinuous
+          ? 0
+          : Math.max(1, Math.round((createdInfo?.ttlMs || 0) / 86_400_000)),
+        version: APP_VERSION,
+      });
     } catch (err) {
       console.error('OTP verify error:', err);
       res.status(500).json({ ok: false, error: 'حدث خطأ أثناء التحقق من الكود.' });
@@ -1147,14 +1210,21 @@ async function startServer() {
         return;
       }
       if (target.status === 'approved') {
-        const sessionToken = ownerSessionStore.createSession(OWNER_EMAIL);
-        setOwnerSessionCookie(req, res, sessionToken);
+        const requestedTtlMs = resolveRequestedTtlMs((req.body as { stayDays?: unknown } | undefined)?.stayDays);
+        const sessionToken = ownerSessionStore.createSession(OWNER_EMAIL, { ttlMs: requestedTtlMs });
+        const createdInfo = ownerSessionStore.getSession(sessionToken);
+        setOwnerSessionCookie(req, res, sessionToken, resolveCookieMaxAgeSeconds(createdInfo));
         res.json({
           ok: true,
           found: true,
           status: 'approved',
           sessionToken,
           email: OWNER_EMAIL,
+          expiresAt: createdInfo?.expiresAt,
+          isContinuous: Boolean(createdInfo?.isContinuous),
+          sessionTtlDays: createdInfo?.isContinuous
+            ? 0
+            : Math.max(1, Math.round((createdInfo?.ttlMs || 0) / 86_400_000)),
           message: 'تمت الموافقة على طلبك بنجاح!',
         });
         return;
@@ -1190,8 +1260,8 @@ async function startServer() {
       });
       return;
     }
-    if (auth.authSource === 'cookie' && auth.token) {
-      setOwnerSessionCookie(req, res, auth.token);
+    if (auth.token) {
+      setOwnerSessionCookie(req, res, auth.token, resolveCookieMaxAgeSeconds(auth.session));
     }
     res.json({
       ok: true,
@@ -1199,7 +1269,36 @@ async function startServer() {
       email: auth.session.email,
       createdAt: auth.session.createdAt,
       expiresAt: auth.session.expiresAt,
+      isContinuous: auth.session.isContinuous,
+      sessionTtlDays: auth.session.isContinuous
+        ? 0
+        : Math.max(1, Math.round((auth.session.ttlMs || 0) / 86_400_000)),
       version: APP_VERSION,
+    });
+  });
+
+  app.post('/api/dashboard/session/extend', (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const auth = resolveOwnerAuth(req);
+    if (!auth.token || !auth.session) {
+      res.status(401).json({ ok: false, error: 'الجلسة غير نشطة.' });
+      return;
+    }
+    const nextTtlMs = resolveRequestedTtlMs((req.body as { stayDays?: unknown } | undefined)?.stayDays);
+    const updated = ownerSessionStore.updateSessionTtl(auth.token, nextTtlMs);
+    if (!updated) {
+      res.status(401).json({ ok: false, error: 'تعذر تحديث مدة الجلسة.' });
+      return;
+    }
+    setOwnerSessionCookie(req, res, auth.token, resolveCookieMaxAgeSeconds(updated));
+    res.json({
+      ok: true,
+      email: updated.email,
+      expiresAt: updated.expiresAt,
+      isContinuous: updated.isContinuous,
+      sessionTtlDays: updated.isContinuous
+        ? 0
+        : Math.max(1, Math.round((updated.ttlMs || 0) / 86_400_000)),
     });
   });
 
@@ -1370,6 +1469,13 @@ async function startServer() {
         version: body.version || APP_VERSION,
         programName: body.programName,
         columnTitles: body.columnTitles,
+        columnOrder: body.columnOrder,
+        hiddenColumns: body.hiddenColumns,
+        analyticsPanels: body.analyticsPanels,
+        appearance: body.appearance,
+        companionPrefs: body.companionPrefs,
+        companionPosition: body.companionPosition,
+        preferencesUpdatedAt: body.preferencesUpdatedAt,
         reports: body.reports,
         customColumns: body.customColumns,
         activityLogs: body.activityLogs,

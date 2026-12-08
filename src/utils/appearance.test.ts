@@ -32,7 +32,26 @@ test('normalizeAppearance handles valid presets, invalid fallbacks, and system t
     brandIcon: 'wrench',
     glassIntensity: 'vivid',
     lowSpecMode: false,
+    lowSpecModeSource: 'auto',
+    cursorStyle: 'ethereal-orb',
+    cursorEnabled: true,
   });
+
+  const manualDisabledCursor = normalizeAppearance({
+    lowSpecMode: true,
+    lowSpecModeSource: 'manual',
+    cursorStyle: 'wameed-mini',
+    cursorEnabled: false,
+  });
+  assert.equal(manualDisabledCursor.lowSpecMode, true);
+  assert.equal(manualDisabledCursor.lowSpecModeSource, 'manual');
+  assert.equal(manualDisabledCursor.cursorStyle, 'wameed-mini');
+  assert.equal(manualDisabledCursor.cursorEnabled, false);
+
+  const systemCursorDefaultsOff = normalizeAppearance({
+    cursorStyle: 'system',
+  });
+  assert.equal(systemCursorDefaultsOff.cursorEnabled, false);
 
   const lightFallback = normalizeAppearance(
     {

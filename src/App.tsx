@@ -429,6 +429,7 @@ export default function App() {
   const {
     appearance,
     isDarkMode,
+    autoLowSpecEvaluation,
     updateAppearance,
     selectPreset,
     toggleLightDark,
@@ -2677,6 +2678,34 @@ export default function App() {
           ),
     [resolvedExcelStyleTargetId, mainWorkspaceSchema, templateSchemasMap, activeExcelStyleTab]
   );
+
+  const comprehensiveTemplateOptions = useMemo(() => {
+    const list: Array<{ id: string; name: string; reports: ReportRecord[] }> = [
+      {
+        id: 'workspace_main',
+        name: language === 'en' ? 'Main Reports Board (لوحة البلاغات)' : 'لوحة البلاغات الرئيسية',
+        reports: reports,
+      },
+    ];
+    for (const tab of appliedTemplateTabs) {
+      let tplReports: ReportRecord[] = [];
+      try {
+        const raw = typeof window !== 'undefined' ? localStorage.getItem(`balaghat_tpl_workspace_${tab.id}_reports`) : null;
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) tplReports = parsed;
+        }
+      } catch {
+        // ignore
+      }
+      list.push({
+        id: tab.id,
+        name: tab.name || tab.template.name,
+        reports: tplReports,
+      });
+    }
+    return list;
+  }, [reports, appliedTemplateTabs, templateReportsVersion, language]);
 
   const handleApplySharedTemplate = useCallback(
     (tpl: PublicSharedTemplate) => {
@@ -5182,6 +5211,7 @@ export default function App() {
                   setAnalyticsPanels(nextPanels);
                   saveAnalyticsPanelsConfig(nextPanels);
                 }}
+                templateOptions={comprehensiveTemplateOptions}
               />
             </motion.div>
           )}
@@ -5708,6 +5738,7 @@ export default function App() {
         isOpen={appearanceModalOpen}
         appearance={appearance}
         isDarkMode={isDarkMode}
+        autoLowSpecEvaluation={autoLowSpecEvaluation}
         onSelectPreset={(presetId) => {
           selectPreset(presetId);
           setHasManualThemeOverride(true);

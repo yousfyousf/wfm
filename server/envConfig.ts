@@ -24,6 +24,7 @@ export interface ServerEnvConfig {
   composioDefaultUserId: string;
   sqlConfigured: boolean;
   geminiConfigured: boolean;
+  dashboardSessionTtlDays: number;
 }
 
 export interface IntegrationsReadinessStatus {
@@ -120,6 +121,24 @@ export function parsePortEnv(raw: string | undefined, fallback = 3000): number {
   return Math.trunc(num);
 }
 
+export function parseDashboardSessionTtlDays(raw: string | undefined, fallback = 7): number {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return fallback;
+  if (
+    trimmed === '0' ||
+    trimmed === 'continuous' ||
+    trimmed === 'infinite' ||
+    trimmed === 'unlimited' ||
+    trimmed === 'never'
+  ) {
+    return 0;
+  }
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num < 0 || num > 3650) return fallback;
+  return Math.max(1, Math.trunc(num));
+}
+
 function cleanOptionalEnv(raw: string | undefined, placeholder?: string): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
@@ -180,6 +199,7 @@ export function resolveServerEnvConfig(
   const sqlConfigured = Boolean(cleanOptionalEnv(env.SQL_HOST));
   const geminiConfigured = Boolean(cleanOptionalEnv(env.GEMINI_API_KEY, 'MY_GEMINI_API_KEY'));
   const appUrl = cleanOptionalEnv(env.APP_URL, 'MY_APP_URL');
+  const dashboardSessionTtlDays = parseDashboardSessionTtlDays(env.DASHBOARD_SESSION_TTL_DAYS, 7);
 
   return {
     nodeEnv,
@@ -203,6 +223,7 @@ export function resolveServerEnvConfig(
     composioDefaultUserId,
     sqlConfigured,
     geminiConfigured,
+    dashboardSessionTtlDays,
   };
 }
 

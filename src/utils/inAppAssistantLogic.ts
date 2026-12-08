@@ -80,6 +80,22 @@ export interface AssistantPanelPlacement {
   height: number;
 }
 
+export function getResponsiveCompanionSize(
+  viewportWidth: number,
+  isDesktopApp = false
+): number {
+  if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) {
+    return 62;
+  }
+  if (viewportWidth >= 1024 || (isDesktopApp && viewportWidth >= 768)) {
+    return 88;
+  }
+  if (viewportWidth >= 768) {
+    return 76;
+  }
+  return 62;
+}
+
 export function clampFlamePosition(
   x: number,
   y: number,
@@ -90,10 +106,11 @@ export function clampFlamePosition(
   const safeW = Math.max(320, Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1024);
   const safeH = Math.max(360, Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 768);
   const safeSize = Math.max(24, Number.isFinite(flameSize) && flameSize > 0 ? flameSize : 62);
-  const minX = 8;
-  const maxX = Math.max(minX, safeW - safeSize - 8);
-  const minY = 68; // Keep clear of top chrome & Safe Area
-  const maxY = Math.max(minY, safeH - safeSize - 8);
+  const minX = safeW >= 1024 ? 18 : 10;
+  const maxX = Math.max(minX, safeW - safeSize - minX);
+  const minY = safeW < 768 ? 124 : 74; // Keep clear of single-row desktop header & two-row mobile nav bar
+  const bottomPad = safeW >= 1024 ? 24 : 16;
+  const maxY = Math.max(minY, safeH - safeSize - bottomPad);
 
   const safeX = Number.isFinite(x) ? x : minX;
   const safeY = Number.isFinite(y) ? y : maxY;
@@ -101,6 +118,26 @@ export function clampFlamePosition(
   return {
     x: Math.round(Math.min(Math.max(safeX, minX), maxX)),
     y: Math.round(Math.min(Math.max(safeY, minY), maxY)),
+  };
+}
+
+export function snapFlamePositionToSideEdge(
+  x: number,
+  y: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  flameSize = 62
+): FlamePosition {
+  const safeW = Math.max(320, Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1024);
+  const safeSize = Math.max(24, Number.isFinite(flameSize) && flameSize > 0 ? flameSize : 62);
+  const clamped = clampFlamePosition(x, y, safeW, viewportHeight, safeSize);
+  const minX = safeW >= 1024 ? 18 : 10;
+  const maxX = Math.max(minX, safeW - safeSize - minX);
+  const centerX = clamped.x + safeSize / 2;
+  const snappedX = centerX < safeW / 2 ? minX : maxX;
+  return {
+    x: snappedX,
+    y: clamped.y,
   };
 }
 
@@ -119,10 +156,12 @@ export function getDefaultFlamePosition(
 ): FlamePosition {
   const safeW = Math.max(320, Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1024);
   const safeH = Math.max(360, Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 768);
-  // Start free in bottom corner but movable anywhere on screen
-  const rawX = isRtl ? 22 : safeW - flameSize - 22;
-  const rawY = safeH - flameSize - 24;
-  return clampFlamePosition(rawX, rawY, safeW, safeH, flameSize);
+  const sideInset = safeW >= 1024 ? 18 : 10;
+  const bottomInset = safeW >= 1024 ? 32 : 24;
+  // Start cleanly anchored on left or right edge well clear of center form titles and inputs
+  const rawX = isRtl ? sideInset : safeW - flameSize - sideInset;
+  const rawY = safeH - flameSize - bottomInset;
+  return snapFlamePositionToSideEdge(rawX, rawY, safeW, safeH, flameSize);
 }
 
 export function resolveValidSavedPosition(
@@ -145,9 +184,9 @@ export function resolveValidSavedPosition(
   ) {
     return { position: fallback, wasCorrected: true };
   }
-  const clamped = clampFlamePosition(obj.x, obj.y, viewportWidth, viewportHeight, flameSize);
-  const wasCorrected = clamped.x !== Math.round(obj.x) || clamped.y !== Math.round(obj.y);
-  return { position: clamped, wasCorrected };
+  const snapped = snapFlamePositionToSideEdge(obj.x, obj.y, viewportWidth, viewportHeight, flameSize);
+  const wasCorrected = snapped.x !== Math.round(obj.x) || snapped.y !== Math.round(obj.y);
+  return { position: snapped, wasCorrected };
 }
 
 export function computeAssistantPanelPosition(
@@ -251,10 +290,10 @@ export function computeSmartFlamePosition(params: {
     return { position: clampedPref, isAvoidingOverlay: false };
   }
 
-  // Park neatly in upper edge clear of header buttons (top 76) and modal footers / mobile keyboards
+  // Park neatly in upper edge clear of header buttons/nav tabs and modal footers / mobile keyboards
   const preferLeftCorner = Boolean(params.isRtl);
-  const candidateX = preferLeftCorner ? 12 : safeW - flameSize - 12;
-  let candidateY = 76;
+  const candidateX = preferLeftCorner ? (safeW >= 1024 ? 18 : 12) : safeW - flameSize - (safeW >= 1024 ? 18 : 12);
+  let candidateY = safeW < 768 ? 126 : 78;
 
   if (params.activeInputRect) {
     const overlapsCandidate =
@@ -1445,3 +1484,143 @@ export function processAssistantQuery(
     suggestionChips: fallbackChips,
   };
 }
+
+export interface CompanionTourDestination {
+  id: 'workspace' | 'analytics' | 'excel' | 'community' | 'settings';
+  actionKey: string;
+  targetSelector: string;
+  titleAr: string;
+  titleEn: string;
+  descAr: string;
+  descEn: string;
+}
+
+export const COMPANION_TOUR_DESTINATIONS: CompanionTourDestination[] = [
+  {
+    id: 'workspace',
+    actionKey: 'new_report',
+    targetSelector: '[data-action="tab-workspace"]',
+    titleAr: 'لوحة البلاغات',
+    titleEn: 'Reports Board',
+    descAr: 'تسجيل البلاغات ومتابعة وقت الإسناد والتأخير',
+    descEn: 'Register records and track live assignment delay',
+  },
+  {
+    id: 'analytics',
+    actionKey: 'view_analytics',
+    targetSelector: '[data-action="tab-analytics"]',
+    titleAr: 'التحليلات الشاملة',
+    titleEn: 'Analytics',
+    descAr: 'رسوم بيانية تفاعلية لأداء المقاولين والتأخير',
+    descEn: 'Interactive performance & delay charts',
+  },
+  {
+    id: 'excel',
+    actionKey: 'excel_style',
+    targetSelector: '[data-action="excel-style"]',
+    titleAr: 'تنسيق Excel',
+    titleEn: 'Excel Style',
+    descAr: 'تلوين وتنسيق جداول التصدير وتجميد العناوين',
+    descEn: 'Customize colors & layout per template',
+  },
+  {
+    id: 'community',
+    actionKey: 'open_posts',
+    targetSelector: '[data-testid="nav-community-group"]',
+    titleAr: 'المجتمع والملاحظات',
+    titleEn: 'Community & Notes',
+    descAr: 'البوستات، الشات الداخلي، والملاحظات والبحث السريع',
+    descEn: 'Team posts, private chat, and searchable notes',
+  },
+  {
+    id: 'settings',
+    actionKey: 'change_theme',
+    targetSelector: '[data-action="theme-settings"]',
+    titleAr: 'الإعدادات والصديق',
+    titleEn: 'Settings & Companion',
+    descAr: 'الثيمات، المؤشر، الألعاب، واختيار أشكال وميض',
+    descEn: 'Themes, cursor styles, mini-games & avatar presets',
+  },
+];
+
+export const COMPANION_ONBOARDING_STORAGE_KEY = 'balaghat_companion_onboarding_v1';
+
+export interface CompanionOnboardingState {
+  completed: boolean;
+  skipped: boolean;
+  updatedAt?: string;
+}
+
+const onboardingMemoryStore = new Map<string, CompanionOnboardingState>();
+
+export function loadCompanionOnboardingState(): CompanionOnboardingState {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(COMPANION_ONBOARDING_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<CompanionOnboardingState>;
+        return {
+          completed: Boolean(parsed.completed),
+          skipped: Boolean(parsed.skipped),
+          updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : undefined,
+        };
+      }
+    }
+  } catch {
+    // ignore storage issues
+  }
+  return onboardingMemoryStore.get(COMPANION_ONBOARDING_STORAGE_KEY) || {
+    completed: false,
+    skipped: false,
+  };
+}
+
+export function saveCompanionOnboardingState(
+  next: Partial<CompanionOnboardingState>
+): CompanionOnboardingState {
+  const normalized: CompanionOnboardingState = {
+    completed: next.completed ?? true,
+    skipped: Boolean(next.skipped),
+    updatedAt: next.updatedAt || new Date().toISOString(),
+  };
+  onboardingMemoryStore.set(COMPANION_ONBOARDING_STORAGE_KEY, normalized);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(COMPANION_ONBOARDING_STORAGE_KEY, JSON.stringify(normalized));
+    }
+  } catch {
+    // ignore storage issues
+  }
+  return normalized;
+}
+
+export function resetCompanionOnboardingState(): CompanionOnboardingState {
+  const initial: CompanionOnboardingState = { completed: false, skipped: false };
+  onboardingMemoryStore.set(COMPANION_ONBOARDING_STORAGE_KEY, initial);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(COMPANION_ONBOARDING_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+  return initial;
+}
+
+export function buildOnboardingGreetingText(
+  lang: SupportedLanguage = 'ar',
+  assistantName?: string,
+  userNickname?: string
+): string {
+  const nick = cleanNickname(userNickname);
+  const name = assistantName || (lang === 'en' ? 'Wameed' : 'وميض');
+  if (lang === 'en') {
+    return nick
+      ? `Welcome aboard, ${nick}! I'm ${name} — tap any stop below for a quick live tour of your workspace, or update how I call you anytime.`
+      : `Welcome aboard! I'm ${name}, your interactive companion. What should we call you? Enter your preferred nickname below or jump into a quick UI tour!`;
+  }
+  return nick
+    ? `أهلاً بك يا ${nick}! أنا ${name} رفيقك التفاعلي — اختر أي قسم بالأسفل لأرشدك إليه مباشرة، ويمكنك تعديل اسمك الذي أناديك به في أي وقت.`
+    : `أهلاً بك! أنا ${name} رفيقك التفاعلي داخل نظام المتابعة. بماذا نناديك؟ / اسمك إيه؟ اكتب اسمك المفضل بالأسفل أو جرّب جولة سريعة على أقسام النظام!`;
+}
+

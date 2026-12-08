@@ -67,7 +67,27 @@ test('FlameCharacter renders living sculpted teardrop flame body, glowing side o
     assert.match(html, /id="charOuter-[^"]+"/);
 
     if (shape.id === 'wameed') {
-      assert.ok(html.includes('data-testid="companion-flame-body"'), 'Wameed must render multi-layered flame body');
+      assert.ok(
+        html.includes('data-testid="companion-avatar-image"'),
+        'Wameed primary avatar must render the attached transparent PNG image'
+      );
+      assert.ok(
+        html.includes('wameed_ethereal_avatar.png'),
+        'Wameed must reference wameed_ethereal_avatar.png'
+      );
+      assert.ok(
+        html.includes('data-sprite-mode="attached-png"'),
+        'Wameed must report attached-png sprite mode'
+      );
+      assert.ok(
+        !html.includes('data-testid="companion-flame-body"'),
+        'Wameed must NOT render old vector teardrop behind the attached sprite'
+      );
+    } else {
+      assert.ok(
+        html.includes('data-testid="companion-flame-body"'),
+        `Alternate shape ${shape.id} must render distinct vector body`
+      );
     }
   }
 
@@ -299,7 +319,32 @@ test('Top Settings trigger uses gear icon, Appearance tab holds Language & Syste
   assert.ok(appearanceTabHtml.includes('data-testid="settings-language-ar-btn"'));
   assert.ok(appearanceTabHtml.includes('data-testid="settings-language-en-btn"'));
   assert.ok(appearanceTabHtml.includes('data-testid="settings-reset-theme-system-btn"'));
+  assert.ok(appearanceTabHtml.includes('data-testid="cursor-settings-panel"'));
+  assert.ok(appearanceTabHtml.includes('data-testid="cursor-enabled-toggle"'));
+  assert.ok(appearanceTabHtml.includes('data-testid="recheck-auto-low-spec-btn"'));
   assert.ok(appearanceTabHtml.includes('الصديق'));
+
+  const autoLowSpecAppearanceHtml = renderToString(
+    React.createElement(AppearanceModal, {
+      isOpen: true,
+      appearance: { ...DEFAULT_APPEARANCE, lowSpecMode: true, lowSpecModeSource: 'auto' },
+      autoLowSpecEvaluation: {
+        isLowSpec: true,
+        reasons: ['low_fps'],
+        summaryAr: 'تم تفعيل وضع الأجهزة الضعيفة تلقائياً بسبب انخفاض معدل الإطارات (28 FPS)',
+        summaryEn: 'Auto Low-Spec Mode activated due to: low frame rate (28 FPS)',
+      },
+      isDarkMode: true,
+      initialTab: 'appearance',
+      onSelectPreset: () => {},
+      onUpdateAppearance: () => {},
+      onToggleLightDark: () => {},
+      onReset: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(autoLowSpecAppearanceHtml.includes('data-testid="auto-low-spec-notice"'));
+  assert.ok(autoLowSpecAppearanceHtml.includes('28 FPS'));
 
   const companionTabHtml = renderToString(
     React.createElement(AppearanceModal, {
@@ -320,6 +365,8 @@ test('Top Settings trigger uses gear icon, Appearance tab holds Language & Syste
   );
 
   assert.ok(companionTabHtml.includes('data-testid="companion-settings-panel"'));
+  assert.ok(companionTabHtml.includes('data-testid="avatar-presets-gallery"'));
+  assert.ok(companionTabHtml.includes('data-testid="avatar-preset-wameed-ethereal"'));
   assert.ok(companionTabHtml.includes('data-testid="friend-live-stage"'));
   assert.ok(companionTabHtml.includes('data-testid="friend-interactions-section"'));
   assert.ok(companionTabHtml.includes('data-testid="companion-pet-btn"'));

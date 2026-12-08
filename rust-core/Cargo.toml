@@ -1,0 +1,15 @@
+[package]
+name = "wfm_rust_core"
+version = "0.1.0"
+edition = "2021"
+description = "High-speed SLA duration calculations, batch telemetry summarization, and FNV-1a hashing core for WFM."
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

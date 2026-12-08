@@ -30,3 +30,4 @@ release/
 *.tsbuildinfo
 .vite/
 public/assets/aistudio/
+rust-core/target/

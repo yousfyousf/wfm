@@ -732,6 +732,7 @@ export interface StoredWorkspaceReport {
   customValues?: Record<string, string>;
   monthYear: string;
   createdAt: string;
+  updatedAt?: string;
   operatorName?: string;
   operatorPhone?: string;
   updatedByName?: string;
@@ -765,6 +766,52 @@ export interface StoredWorkspaceActivityLog {
   operatorPhone?: string;
 }
 
+export interface StoredAppearanceSnapshot {
+  preset?: string;
+  accentColor?: string;
+  brandIcon?: string;
+  glassIntensity?: string;
+  lowSpecMode?: boolean;
+  lowSpecModeSource?: 'auto' | 'manual';
+  cursorStyle?: string;
+  cursorEnabled?: boolean;
+  updatedAt?: string;
+}
+
+export interface StoredCompanionPrefsSnapshot {
+  isVisible?: boolean;
+  selectedCharacterId?: string;
+  avatarShape?: string;
+  avatarPresetId?: string;
+  companionName?: string;
+  userNickname?: string;
+  colorMode?: 'theme' | 'preset' | 'custom';
+  presetColor?: string;
+  customColor?: string;
+  interactionWay?: 'friendly_fun' | 'practical_ops' | 'quiet_edge';
+  autonomousMove?: boolean;
+  speaks?: boolean;
+  soundEnabled?: boolean;
+  typingSoundEnabled?: boolean;
+  showNameTag?: boolean;
+  updatedAt?: string;
+}
+
+export interface StoredCompanionPositionSnapshot {
+  side: 'left' | 'right';
+  x: number;
+  y: number;
+  yRatio?: number;
+  viewportWidth?: number;
+  updatedAt?: string;
+}
+
+export interface StoredAnalyticsPanelSnapshot {
+  id: string;
+  visible: boolean;
+  order: number;
+}
+
 export interface StoredUserWorkspace {
   userKey: string;
   deviceId: string;
@@ -773,6 +820,13 @@ export interface StoredUserWorkspace {
   version: string;
   programName?: string;
   columnTitles?: Record<string, string>;
+  columnOrder?: string[];
+  hiddenColumns?: string[];
+  analyticsPanels?: StoredAnalyticsPanelSnapshot[];
+  appearance?: StoredAppearanceSnapshot;
+  companionPrefs?: StoredCompanionPrefsSnapshot;
+  companionPosition?: StoredCompanionPositionSnapshot;
+  preferencesUpdatedAt?: string;
   lastSyncedAt: string;
   reports: StoredWorkspaceReport[];
   customColumns: StoredWorkspaceCustomColumn[];
@@ -863,6 +917,12 @@ function sanitizeWorkspaceReport(raw: unknown): StoredWorkspaceReport | null {
     if (Object.keys(titlesMap).length > 0) colTitles = titlesMap;
   }
 
+  const safeCreatedAt = sanitizeTextField(r.createdAt, 40) || new Date().toISOString();
+  const safeUpdatedAt =
+    typeof r.updatedAt === 'string' && !Number.isNaN(Date.parse(r.updatedAt))
+      ? new Date(r.updatedAt).toISOString()
+      : undefined;
+
   return {
     id,
     contractor: sanitizeTextField(r.contractor, 120),
@@ -885,7 +945,8 @@ function sanitizeWorkspaceReport(raw: unknown): StoredWorkspaceReport | null {
     afterImageName: sanitizeTextField(r.afterImageName, 120),
     ...(customValues ? { customValues } : {}),
     monthYear: sanitizeTextField(r.monthYear, 24),
-    createdAt: sanitizeTextField(r.createdAt, 40) || new Date().toISOString(),
+    createdAt: safeCreatedAt,
+    ...(safeUpdatedAt ? { updatedAt: safeUpdatedAt } : {}),
     ...(opName ? { operatorName: opName } : {}),
     ...(opPhone ? { operatorPhone: opPhone } : {}),
     ...(updName ? { updatedByName: updName } : {}),
@@ -1057,6 +1118,221 @@ function sanitizeTemplateReportsPayload(
   return tabCount > 0 ? out : undefined;
 }
 
+function parseIsoTimestampMs(raw?: unknown): number {
+  if (typeof raw !== 'string' || !raw.trim()) return 0;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function getWorkspaceReportTimestampMs(rep: { updatedAt?: string; createdAt?: string }): number {
+  return parseIsoTimestampMs(rep.updatedAt) || parseIsoTimestampMs(rep.createdAt) || 0;
+}
+
+function pickNewerWorkspaceReport(
+  current: StoredWorkspaceReport | undefined,
+  candidate: StoredWorkspaceReport
+): StoredWorkspaceReport {
+  if (!current) return candidate;
+  const currentTs = getWorkspaceReportTimestampMs(current);
+  const candidateTs = getWorkspaceReportTimestampMs(candidate);
+  return candidateTs >= currentTs ? candidate : current;
+}
+
+function sanitizeSafeIsoTimestamp(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+}
+
+function sanitizeStringArrayList(raw: unknown, maxItems = 120, maxLen = 80): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw.slice(0, maxItems)) {
+    if (typeof item !== 'string') continue;
+    const clean = sanitizeTextField(item, maxLen);
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function sanitizeAnalyticsPanelsSnapshot(
+  raw: unknown
+): StoredAnalyticsPanelSnapshot[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const allowedIds = new Set(['contractor_inspector', 'by_type', 'by_contractor', 'yearly_sla']);
+  const out: StoredAnalyticsPanelSnapshot[] = [];
+  for (const item of raw.slice(0, 12)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const id = sanitizeTextField(rec.id, 48);
+    if (!id || !allowedIds.has(id)) continue;
+    out.push({
+      id,
+      visible: typeof rec.visible === 'boolean' ? rec.visible : true,
+      order:
+        typeof rec.order === 'number' && Number.isFinite(rec.order)
+          ? Math.max(0, Math.min(20, Math.round(rec.order)))
+          : out.length,
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function sanitizeAppearanceSnapshot(raw: unknown): StoredAppearanceSnapshot | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const out: StoredAppearanceSnapshot = {};
+
+  const allowedPresets = new Set([
+    'dark-glass',
+    'light-glass',
+    'royal-blue',
+    'emerald-glass',
+    'violet-glass',
+    'amber-glass',
+  ]);
+  const allowedIcons = new Set([
+    'shield',
+    'activity',
+    'clipboard',
+    'layers',
+    'zap',
+    'compass',
+    'wrench',
+    'building',
+  ]);
+  const allowedGlass = new Set(['subtle', 'balanced', 'vivid']);
+  const allowedCursors = new Set([
+    'ethereal-orb',
+    'precision-dot',
+    'soft-ring',
+    'wameed-mini',
+    'system',
+  ]);
+
+  if (typeof rec.preset === 'string' && allowedPresets.has(rec.preset)) {
+    out.preset = rec.preset;
+  }
+  if (typeof rec.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(rec.accentColor.trim())) {
+    out.accentColor = rec.accentColor.trim();
+  }
+  if (typeof rec.brandIcon === 'string' && allowedIcons.has(rec.brandIcon)) {
+    out.brandIcon = rec.brandIcon;
+  }
+  if (typeof rec.glassIntensity === 'string' && allowedGlass.has(rec.glassIntensity)) {
+    out.glassIntensity = rec.glassIntensity;
+  }
+  if (typeof rec.lowSpecMode === 'boolean') {
+    out.lowSpecMode = rec.lowSpecMode;
+  }
+  if (rec.lowSpecModeSource === 'auto' || rec.lowSpecModeSource === 'manual') {
+    out.lowSpecModeSource = rec.lowSpecModeSource;
+  }
+  if (typeof rec.cursorStyle === 'string' && allowedCursors.has(rec.cursorStyle)) {
+    out.cursorStyle = rec.cursorStyle;
+  }
+  if (typeof rec.cursorEnabled === 'boolean') {
+    out.cursorEnabled = rec.cursorEnabled;
+  }
+  const updatedAt = sanitizeSafeIsoTimestamp(rec.updatedAt);
+  if (updatedAt) out.updatedAt = updatedAt;
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeCompanionPrefsSnapshot(
+  raw: unknown
+): StoredCompanionPrefsSnapshot | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const out: StoredCompanionPrefsSnapshot = {};
+
+  if (typeof rec.isVisible === 'boolean') out.isVisible = rec.isVisible;
+  if (typeof rec.selectedCharacterId === 'string') {
+    const clean = sanitizeTextField(rec.selectedCharacterId, 60);
+    if (clean) out.selectedCharacterId = clean;
+  }
+  if (typeof rec.avatarShape === 'string') {
+    const clean = sanitizeTextField(rec.avatarShape, 32);
+    if (clean) out.avatarShape = clean;
+  }
+  if (typeof rec.avatarPresetId === 'string') {
+    const clean = sanitizeTextField(rec.avatarPresetId, 60);
+    if (clean) out.avatarPresetId = clean;
+  }
+  if (typeof rec.companionName === 'string') {
+    out.companionName = sanitizeTextField(rec.companionName, 30);
+  }
+  if (typeof rec.userNickname === 'string') {
+    out.userNickname = sanitizeTextField(rec.userNickname, 30);
+  }
+  if (rec.colorMode === 'theme' || rec.colorMode === 'preset' || rec.colorMode === 'custom') {
+    out.colorMode = rec.colorMode;
+  }
+  if (typeof rec.presetColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(rec.presetColor.trim())) {
+    out.presetColor = rec.presetColor.trim();
+  }
+  if (typeof rec.customColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(rec.customColor.trim())) {
+    out.customColor = rec.customColor.trim();
+  }
+  if (
+    rec.interactionWay === 'friendly_fun' ||
+    rec.interactionWay === 'practical_ops' ||
+    rec.interactionWay === 'quiet_edge'
+  ) {
+    out.interactionWay = rec.interactionWay;
+  }
+  if (typeof rec.autonomousMove === 'boolean') out.autonomousMove = rec.autonomousMove;
+  if (typeof rec.speaks === 'boolean') out.speaks = rec.speaks;
+  if (typeof rec.soundEnabled === 'boolean') out.soundEnabled = rec.soundEnabled;
+  if (typeof rec.typingSoundEnabled === 'boolean') out.typingSoundEnabled = rec.typingSoundEnabled;
+  if (typeof rec.showNameTag === 'boolean') out.showNameTag = rec.showNameTag;
+  const updatedAt = sanitizeSafeIsoTimestamp(rec.updatedAt);
+  if (updatedAt) out.updatedAt = updatedAt;
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeCompanionPositionSnapshot(
+  raw: unknown
+): StoredCompanionPositionSnapshot | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const side: 'left' | 'right' = rec.side === 'left' ? 'left' : rec.side === 'right' ? 'right' : 'left';
+  const x = typeof rec.x === 'number' && Number.isFinite(rec.x) ? Math.max(0, Math.min(8000, Math.round(rec.x))) : 18;
+  const y = typeof rec.y === 'number' && Number.isFinite(rec.y) ? Math.max(0, Math.min(8000, Math.round(rec.y))) : 400;
+  const out: StoredCompanionPositionSnapshot = { side, x, y };
+  if (typeof rec.yRatio === 'number' && Number.isFinite(rec.yRatio)) {
+    out.yRatio = Math.max(0, Math.min(1, Number(rec.yRatio.toFixed(4))));
+  }
+  if (typeof rec.viewportWidth === 'number' && Number.isFinite(rec.viewportWidth)) {
+    out.viewportWidth = Math.max(240, Math.min(8000, Math.round(rec.viewportWidth)));
+  }
+  const updatedAt = sanitizeSafeIsoTimestamp(rec.updatedAt);
+  if (updatedAt) out.updatedAt = updatedAt;
+  return out;
+}
+
+function pickNewerSection<T extends { updatedAt?: string }>(
+  candidates: Array<T | undefined>
+): T | undefined {
+  let best: T | undefined;
+  let bestTs = -1;
+  for (const item of candidates) {
+    if (!item) continue;
+    const ts = parseIsoTimestampMs(item.updatedAt);
+    if (!best || ts > bestTs) {
+      best = item;
+      bestTs = ts;
+    }
+  }
+  return best;
+}
+
 export function createUserWorkspacesStore(options?: { persistFilePath?: string }) {
   const persistFilePath = options?.persistFilePath;
   const workspaces = new Map<string, StoredUserWorkspace>();
@@ -1085,6 +1361,13 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
             : [];
           const cleanProgramName = sanitizeTextField(w.programName, 80);
           const cleanColumnTitles = sanitizeColumnTitlesMap(w.columnTitles);
+          const cleanColumnOrder = sanitizeStringArrayList(w.columnOrder, 100, 80);
+          const cleanHiddenColumns = sanitizeStringArrayList(w.hiddenColumns, 100, 80);
+          const cleanAnalyticsPanels = sanitizeAnalyticsPanelsSnapshot(w.analyticsPanels);
+          const cleanAppearance = sanitizeAppearanceSnapshot(w.appearance);
+          const cleanCompanionPrefs = sanitizeCompanionPrefsSnapshot(w.companionPrefs);
+          const cleanCompanionPosition = sanitizeCompanionPositionSnapshot(w.companionPosition);
+          const cleanPrefsUpdatedAt = sanitizeSafeIsoTimestamp(w.preferencesUpdatedAt);
           const ownerDeletedReportIds = sanitizeIdList(w.ownerDeletedReportIds);
           const pendingDualDeleteIds = sanitizeIdList(w.pendingDualDeleteIds);
           const templateSchemas = sanitizeTemplateSchemasPayload(w.templateSchemas);
@@ -1099,6 +1382,13 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
             version: sanitizeTextField(w.version, 24) || '1.0.0',
             ...(cleanProgramName ? { programName: cleanProgramName } : {}),
             ...(cleanColumnTitles ? { columnTitles: cleanColumnTitles } : {}),
+            ...(cleanColumnOrder ? { columnOrder: cleanColumnOrder } : {}),
+            ...(cleanHiddenColumns ? { hiddenColumns: cleanHiddenColumns } : {}),
+            ...(cleanAnalyticsPanels ? { analyticsPanels: cleanAnalyticsPanels } : {}),
+            ...(cleanAppearance ? { appearance: cleanAppearance } : {}),
+            ...(cleanCompanionPrefs ? { companionPrefs: cleanCompanionPrefs } : {}),
+            ...(cleanCompanionPosition ? { companionPosition: cleanCompanionPosition } : {}),
+            ...(cleanPrefsUpdatedAt ? { preferencesUpdatedAt: cleanPrefsUpdatedAt } : {}),
             lastSyncedAt: sanitizeTextField(w.lastSyncedAt, 40) || new Date().toISOString(),
             reports,
             customColumns: sanitizeWorkspaceCustomColumns(w.customColumns),
@@ -1137,6 +1427,13 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     version?: unknown;
     programName?: unknown;
     columnTitles?: unknown;
+    columnOrder?: unknown;
+    hiddenColumns?: unknown;
+    analyticsPanels?: unknown;
+    appearance?: unknown;
+    companionPrefs?: unknown;
+    companionPosition?: unknown;
+    preferencesUpdatedAt?: unknown;
     reports?: unknown;
     customColumns?: unknown;
     activityLogs?: unknown;
@@ -1170,19 +1467,72 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
 
     const existing = directExisting;
 
+    const incomingPrefsTs = sanitizeSafeIsoTimestamp(params.preferencesUpdatedAt);
+    const incomingPrefsMs = parseIsoTimestampMs(incomingPrefsTs);
+    const allKnownWorkspaces = [existing, ...siblingMatches].filter(
+      (w): w is StoredUserWorkspace => Boolean(w)
+    );
+    const newestExistingPrefSource = [...allKnownWorkspaces].sort(
+      (a, b) =>
+        parseIsoTimestampMs(b.preferencesUpdatedAt || b.lastSyncedAt) -
+        parseIsoTimestampMs(a.preferencesUpdatedAt || a.lastSyncedAt)
+    )[0];
+    const existingPrefsMs = parseIsoTimestampMs(
+      newestExistingPrefSource?.preferencesUpdatedAt || newestExistingPrefSource?.lastSyncedAt
+    );
+    const incomingPrefsNewer =
+      incomingPrefsMs > 0
+        ? incomingPrefsMs >= existingPrefsMs
+        : !newestExistingPrefSource;
+
+    const incomingProgName = sanitizeTextField(params.programName, 80);
+    const incomingColTitles = sanitizeColumnTitlesMap(params.columnTitles);
+    const incomingColumnOrder = sanitizeStringArrayList(params.columnOrder, 100, 80);
+    const incomingHiddenColumns = sanitizeStringArrayList(params.hiddenColumns, 100, 80);
+    const incomingAnalyticsPanels = sanitizeAnalyticsPanelsSnapshot(params.analyticsPanels);
+    const incomingAppearance = sanitizeAppearanceSnapshot(params.appearance);
+    const incomingCompanionPrefs = sanitizeCompanionPrefsSnapshot(params.companionPrefs);
+    const incomingCompanionPosition = sanitizeCompanionPositionSnapshot(params.companionPosition);
+
     const firstSiblingProgram = siblingMatches.find((s) => s.programName)?.programName;
     const firstSiblingTitles = siblingMatches.find((s) => s.columnTitles)?.columnTitles;
 
-    const cleanProgramName =
-      sanitizeTextField(params.programName, 80) ||
-      existing?.programName ||
-      firstSiblingProgram ||
-      'نظام متابعة البلاغات';
+    const cleanProgramName = incomingPrefsNewer
+      ? incomingProgName || existing?.programName || firstSiblingProgram || 'نظام متابعة البلاغات'
+      : newestExistingPrefSource?.programName || incomingProgName || existing?.programName || 'نظام متابعة البلاغات';
 
-    const cleanColumnTitles =
-      sanitizeColumnTitlesMap(params.columnTitles) ||
-      existing?.columnTitles ||
-      firstSiblingTitles;
+    const cleanColumnTitles = incomingPrefsNewer
+      ? incomingColTitles || existing?.columnTitles || firstSiblingTitles
+      : newestExistingPrefSource?.columnTitles || incomingColTitles || existing?.columnTitles || firstSiblingTitles;
+
+    const cleanColumnOrder = incomingPrefsNewer
+      ? incomingColumnOrder || newestExistingPrefSource?.columnOrder
+      : newestExistingPrefSource?.columnOrder || incomingColumnOrder;
+
+    const cleanHiddenColumns = incomingPrefsNewer
+      ? incomingHiddenColumns || newestExistingPrefSource?.hiddenColumns
+      : newestExistingPrefSource?.hiddenColumns || incomingHiddenColumns;
+
+    const cleanAnalyticsPanels = incomingPrefsNewer
+      ? incomingAnalyticsPanels || newestExistingPrefSource?.analyticsPanels
+      : newestExistingPrefSource?.analyticsPanels || incomingAnalyticsPanels;
+
+    const mergedAppearance = pickNewerSection([
+      ...allKnownWorkspaces.map((w) => w.appearance),
+      incomingAppearance,
+    ]);
+    const mergedCompanionPrefs = pickNewerSection([
+      ...allKnownWorkspaces.map((w) => w.companionPrefs),
+      incomingCompanionPrefs,
+    ]);
+    const mergedCompanionPosition = pickNewerSection([
+      ...allKnownWorkspaces.map((w) => w.companionPosition),
+      incomingCompanionPosition,
+    ]);
+    const mergedPrefsUpdatedAt =
+      incomingPrefsMs >= existingPrefsMs
+        ? incomingPrefsTs || newestExistingPrefSource?.preferencesUpdatedAt
+        : newestExistingPrefSource?.preferencesUpdatedAt || incomingPrefsTs;
 
     const ownerDeletedSet = new Set(existing?.ownerDeletedReportIds || []);
     const pendingDualSet = new Set(existing?.pendingDualDeleteIds || []);
@@ -1200,22 +1550,32 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
 
     // CRITICAL PERMISSION RULE: Main-app user snapshots NEVER delete existing records
     // from the Owner Dashboard. Only Owner actions (`deleteWorkspaceReport`) can remove them.
+    // Timestamp-aware conflict resolution: newest updatedAt/createdAt wins per report ID.
     const mergedReportsMap = new Map<string, StoredWorkspaceReport>();
     for (const sib of siblingMatches) {
       for (const sibRep of sib.reports || []) {
         if (!ownerDeletedSet.has(sibRep.id)) {
-          mergedReportsMap.set(sibRep.id, sibRep);
+          mergedReportsMap.set(
+            sibRep.id,
+            pickNewerWorkspaceReport(mergedReportsMap.get(sibRep.id), sibRep)
+          );
         }
       }
     }
     for (const prevRep of existing?.reports || []) {
       if (!ownerDeletedSet.has(prevRep.id)) {
-        mergedReportsMap.set(prevRep.id, prevRep);
+        mergedReportsMap.set(
+          prevRep.id,
+          pickNewerWorkspaceReport(mergedReportsMap.get(prevRep.id), prevRep)
+        );
       }
     }
     for (const rep of incomingReports) {
       if (ownerDeletedSet.has(rep.id)) continue;
-      mergedReportsMap.set(rep.id, rep);
+      mergedReportsMap.set(
+        rep.id,
+        pickNewerWorkspaceReport(mergedReportsMap.get(rep.id), rep)
+      );
     }
     const reports = Array.from(mergedReportsMap.values()).slice(0, MAX_REPORTS_PER_WORKSPACE);
 
@@ -1252,48 +1612,91 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     const incomingNotes = sanitizeNotesPayloadList(params.notes);
 
     const existingTemplates = existing?.customTemplates || siblingMatches.find((s) => s.customTemplates?.length)?.customTemplates || [];
-    const mergedCustomTemplates =
-      params.customTemplates !== undefined ? incomingTemplates : existingTemplates;
+    const mergedCustomTemplates = (() => {
+      const byTplId = new Map<string, unknown>();
+      for (const t of existingTemplates) {
+        if (t && typeof t === 'object' && !Array.isArray(t)) {
+          const tid = sanitizeTextField((t as Record<string, unknown>).id, 80);
+          if (tid) byTplId.set(tid, t);
+        }
+      }
+      for (const t of incomingTemplates) {
+        if (t && typeof t === 'object' && !Array.isArray(t)) {
+          const tid = sanitizeTextField((t as Record<string, unknown>).id, 80);
+          if (tid) byTplId.set(tid, t);
+        }
+      }
+      return Array.from(byTplId.values()).slice(0, 50);
+    })();
 
-    const mergedTemplateSchemas =
-      incomingSchemas || existing?.templateSchemas || siblingMatches.find((s) => s.templateSchemas)?.templateSchemas;
+    const mergedTemplateSchemas = (() => {
+      const base = existing?.templateSchemas || siblingMatches.find((s) => s.templateSchemas)?.templateSchemas;
+      if (!base && !incomingSchemas) return undefined;
+      if (base && !Array.isArray(base) && incomingSchemas && !Array.isArray(incomingSchemas)) {
+        return { ...base, ...incomingSchemas };
+      }
+      return incomingSchemas || base;
+    })();
 
     const mergedTemplateReports = (() => {
       const merged: Record<string, StoredWorkspaceReport[]> = {};
+      const foldList = (tabId: string, list: StoredWorkspaceReport[]) => {
+        const byRepId = new Map<string, StoredWorkspaceReport>();
+        for (const prevR of merged[tabId] || []) {
+          if (!ownerDeletedSet.has(prevR.id)) {
+            byRepId.set(prevR.id, prevR);
+          }
+        }
+        for (const nextR of list) {
+          if (!ownerDeletedSet.has(nextR.id)) {
+            byRepId.set(nextR.id, pickNewerWorkspaceReport(byRepId.get(nextR.id), nextR));
+          }
+        }
+        merged[tabId] = Array.from(byRepId.values()).slice(0, 2000);
+      };
       for (const sib of siblingMatches) {
         if (sib.templateReports) {
           for (const [k, list] of Object.entries(sib.templateReports)) {
-            merged[k] = list.filter((r) => !ownerDeletedSet.has(r.id));
+            foldList(k, list);
           }
         }
       }
       if (existing?.templateReports) {
         for (const [k, list] of Object.entries(existing.templateReports)) {
-          merged[k] = list.filter((r) => !ownerDeletedSet.has(r.id));
+          foldList(k, list);
         }
       }
       if (incomingTemplateReports) {
         for (const [k, list] of Object.entries(incomingTemplateReports)) {
-          const prevList = merged[k] || [];
-          const byRepId = new Map<string, StoredWorkspaceReport>();
-          for (const prevR of prevList) {
-            if (!ownerDeletedSet.has(prevR.id)) byRepId.set(prevR.id, prevR);
-          }
-          for (const nextR of list) {
-            if (!ownerDeletedSet.has(nextR.id)) byRepId.set(nextR.id, nextR);
-          }
-          merged[k] = Array.from(byRepId.values()).slice(0, 2000);
+          foldList(k, list);
         }
       }
       return Object.keys(merged).length > 0 ? merged : undefined;
     })();
 
-    const mergedNotes =
-      incomingNotes.length > 0
-        ? incomingNotes
-        : params.notes !== undefined
-        ? []
-        : existing?.notes || siblingMatches.find((s) => s.notes?.length)?.notes || [];
+    const mergedNotes = (() => {
+      const baseNotes = existing?.notes || siblingMatches.find((s) => s.notes?.length)?.notes || [];
+      const notesMap = new Map<string, unknown>();
+      const considerNote = (n: unknown) => {
+        if (!n || typeof n !== 'object' || Array.isArray(n)) return;
+        const rec = n as Record<string, unknown>;
+        const nid = sanitizeTextField(rec.id, 80);
+        if (!nid) return;
+        const prev = notesMap.get(nid) as Record<string, unknown> | undefined;
+        if (!prev) {
+          notesMap.set(nid, n);
+          return;
+        }
+        const prevTs = parseIsoTimestampMs(prev.updatedAt) || parseIsoTimestampMs(prev.createdAt);
+        const nextTs = parseIsoTimestampMs(rec.updatedAt) || parseIsoTimestampMs(rec.createdAt);
+        if (nextTs >= prevTs) {
+          notesMap.set(nid, n);
+        }
+      };
+      for (const n of baseNotes) considerNote(n);
+      for (const n of incomingNotes) considerNote(n);
+      return Array.from(notesMap.values()).slice(0, 100);
+    })();
 
     const record: StoredUserWorkspace = {
       userKey,
@@ -1303,6 +1706,13 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
       version: cleanVersion,
       programName: cleanProgramName,
       ...(cleanColumnTitles ? { columnTitles: cleanColumnTitles } : {}),
+      ...(cleanColumnOrder ? { columnOrder: cleanColumnOrder } : {}),
+      ...(cleanHiddenColumns ? { hiddenColumns: cleanHiddenColumns } : {}),
+      ...(cleanAnalyticsPanels ? { analyticsPanels: cleanAnalyticsPanels } : {}),
+      ...(mergedAppearance ? { appearance: mergedAppearance } : {}),
+      ...(mergedCompanionPrefs ? { companionPrefs: mergedCompanionPrefs } : {}),
+      ...(mergedCompanionPosition ? { companionPosition: mergedCompanionPosition } : {}),
+      ...(mergedPrefsUpdatedAt ? { preferencesUpdatedAt: mergedPrefsUpdatedAt } : {}),
       lastSyncedAt,
       reports,
       customColumns,
@@ -1466,6 +1876,14 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     operatorPhone: string;
     programName: string;
     columnTitles: Record<string, string>;
+    columnOrder?: string[];
+    hiddenColumns?: string[];
+    analyticsPanels?: StoredAnalyticsPanelSnapshot[];
+    appearance?: StoredAppearanceSnapshot;
+    companionPrefs?: StoredCompanionPrefsSnapshot;
+    companionPosition?: StoredCompanionPositionSnapshot;
+    preferencesUpdatedAt?: string;
+    lastSyncedAt?: string;
     reports: StoredWorkspaceReport[];
     customColumns: StoredWorkspaceCustomColumn[];
     templateSchemas: Record<string, unknown>;
@@ -1533,27 +1951,42 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     const colsById = new Map<string, StoredWorkspaceCustomColumn>();
     const restoredTemplatesById = new Map<string, unknown>();
     const restoredSchemas: Record<string, unknown> = {};
-    const restoredTemplateReports: Record<string, StoredWorkspaceReport[]> = {};
+    const restoredTemplateReportsMap = new Map<string, Map<string, StoredWorkspaceReport>>();
     const restoredNotesById = new Map<string, unknown>();
 
-    let latestProgramName = matchingWorkspaces[0].programName || 'نظام متابعة البلاغات';
-    let latestColumnTitles: Record<string, string> = matchingWorkspaces[0].columnTitles || {};
+    const prefOrderedWorkspaces = [...matchingWorkspaces].sort(
+      (a, b) =>
+        parseIsoTimestampMs(b.preferencesUpdatedAt || b.lastSyncedAt) -
+        parseIsoTimestampMs(a.preferencesUpdatedAt || a.lastSyncedAt)
+    );
 
-    // Iterate newest -> oldest so newest updates win per id
-    for (const w of matchingWorkspaces) {
+    let latestProgramName = prefOrderedWorkspaces[0].programName || 'نظام متابعة البلاغات';
+    let latestColumnTitles: Record<string, string> = prefOrderedWorkspaces[0].columnTitles || {};
+    const latestColumnOrder = prefOrderedWorkspaces.find((w) => Array.isArray(w.columnOrder) && w.columnOrder.length > 0)?.columnOrder;
+    const latestHiddenColumns = prefOrderedWorkspaces.find((w) => Array.isArray(w.hiddenColumns))?.hiddenColumns;
+    const latestAnalyticsPanels = prefOrderedWorkspaces.find((w) => Array.isArray(w.analyticsPanels) && w.analyticsPanels.length > 0)?.analyticsPanels;
+    const latestAppearance = pickNewerSection(matchingWorkspaces.map((w) => w.appearance));
+    const latestCompanionPrefs = pickNewerSection(matchingWorkspaces.map((w) => w.companionPrefs));
+    const latestCompanionPosition = pickNewerSection(matchingWorkspaces.map((w) => w.companionPosition));
+    const latestPrefsUpdatedAt = prefOrderedWorkspaces[0].preferencesUpdatedAt || prefOrderedWorkspaces[0].lastSyncedAt;
+
+    for (const w of prefOrderedWorkspaces) {
       if (w.programName && !latestProgramName) latestProgramName = w.programName;
       if (w.columnTitles && Object.keys(latestColumnTitles).length === 0) {
         latestColumnTitles = w.columnTitles;
       }
+    }
+
+    // Iterate all matched workspaces and keep newest updatedAt/createdAt per ID
+    for (const w of matchingWorkspaces) {
       for (const rep of w.reports) {
         if (deletedTombstones.has(rep.id)) continue;
-        if (!reportsById.has(rep.id)) {
-          reportsById.set(rep.id, {
-            ...rep,
-            ...(rep.programName ? {} : w.programName ? { programName: w.programName } : {}),
-            ...(rep.columnTitles ? {} : w.columnTitles ? { columnTitles: w.columnTitles } : {}),
-          });
-        }
+        const enriched: StoredWorkspaceReport = {
+          ...rep,
+          ...(rep.programName ? {} : w.programName ? { programName: w.programName } : {}),
+          ...(rep.columnTitles ? {} : w.columnTitles ? { columnTitles: w.columnTitles } : {}),
+        };
+        reportsById.set(rep.id, pickNewerWorkspaceReport(reportsById.get(rep.id), enriched));
       }
       for (const col of w.customColumns) {
         if (!colsById.has(col.id)) colsById.set(col.id, col);
@@ -1578,27 +2011,37 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
       if (w.templateReports && typeof w.templateReports === 'object') {
         for (const [tid, list] of Object.entries(w.templateReports)) {
           if (!Array.isArray(list)) continue;
-          const existingList = restoredTemplateReports[tid] || [];
-          const seen = new Set(existingList.map((r) => r.id));
+          const byId = restoredTemplateReportsMap.get(tid) || new Map<string, StoredWorkspaceReport>();
           for (const r of list) {
-            if (!deletedTombstones.has(r.id) && !seen.has(r.id)) {
-              existingList.push(r);
-              seen.add(r.id);
+            if (!deletedTombstones.has(r.id)) {
+              byId.set(r.id, pickNewerWorkspaceReport(byId.get(r.id), r));
             }
           }
-          restoredTemplateReports[tid] = existingList;
+          restoredTemplateReportsMap.set(tid, byId);
         }
       }
       if (Array.isArray(w.notes)) {
         for (const n of w.notes) {
           if (n && typeof n === 'object' && !Array.isArray(n)) {
-            const nid = sanitizeTextField((n as Record<string, unknown>).id, 80);
-            if (nid && !restoredNotesById.has(nid)) {
+            const rec = n as Record<string, unknown>;
+            const nid = sanitizeTextField(rec.id, 80);
+            if (!nid) continue;
+            const prev = restoredNotesById.get(nid) as Record<string, unknown> | undefined;
+            if (!prev) {
               restoredNotesById.set(nid, n);
+            } else {
+              const prevTs = parseIsoTimestampMs(prev.updatedAt) || parseIsoTimestampMs(prev.createdAt);
+              const nextTs = parseIsoTimestampMs(rec.updatedAt) || parseIsoTimestampMs(rec.createdAt);
+              if (nextTs >= prevTs) restoredNotesById.set(nid, n);
             }
           }
         }
       }
+    }
+
+    const restoredTemplateReports: Record<string, StoredWorkspaceReport[]> = {};
+    for (const [tid, byId] of restoredTemplateReportsMap.entries()) {
+      restoredTemplateReports[tid] = Array.from(byId.values());
     }
 
     return {
@@ -1607,6 +2050,14 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
       operatorPhone: matchingWorkspaces[0].operatorPhone,
       programName: latestProgramName,
       columnTitles: latestColumnTitles,
+      ...(latestColumnOrder ? { columnOrder: latestColumnOrder } : {}),
+      ...(latestHiddenColumns ? { hiddenColumns: latestHiddenColumns } : {}),
+      ...(latestAnalyticsPanels ? { analyticsPanels: latestAnalyticsPanels } : {}),
+      ...(latestAppearance ? { appearance: latestAppearance } : {}),
+      ...(latestCompanionPrefs ? { companionPrefs: latestCompanionPrefs } : {}),
+      ...(latestCompanionPosition ? { companionPosition: latestCompanionPosition } : {}),
+      ...(latestPrefsUpdatedAt ? { preferencesUpdatedAt: latestPrefsUpdatedAt } : {}),
+      lastSyncedAt: matchingWorkspaces[0].lastSyncedAt,
       reports: Array.from(reportsById.values()),
       customColumns: Array.from(colsById.values()),
       templateSchemas: restoredSchemas,

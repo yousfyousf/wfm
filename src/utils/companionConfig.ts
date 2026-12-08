@@ -40,10 +40,24 @@ export interface CustomCompanionCharacter {
   userNickname?: string;
 }
 
+export interface AvatarPresetDefinition {
+  id: string;
+  characterId: string;
+  baseShape: BuiltInCharacterId;
+  nameAr: string;
+  nameEn: string;
+  descAr: string;
+  descEn: string;
+  colorMode: CompanionColorMode;
+  accentHex: string;
+  usesAttachedWameedSprite: boolean;
+}
+
 export interface CompanionPreferences {
   isVisible: boolean;
   selectedCharacterId: string;
   avatarShape: BuiltInCharacterId;
+  avatarPresetId: string;
   companionName: string;
   userNickname: string;
   colorMode: CompanionColorMode;
@@ -178,10 +192,98 @@ export function getTodayDateIso(now: Date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
+export const AVATAR_PRESETS: AvatarPresetDefinition[] = [
+  {
+    id: 'wameed-ethereal',
+    characterId: 'wameed',
+    baseShape: 'wameed',
+    nameAr: 'وميض الأصلي (الأساسي)',
+    nameEn: 'Wameed Ethereal (Default)',
+    descAr: 'الشخصية الرسمية المعتمدة بهالتها السماوية المضيئة',
+    descEn: 'Official crystal-blue wispy Wameed avatar with luminous halo',
+    colorMode: 'theme',
+    accentHex: '#0ea5e9',
+    usesAttachedWameedSprite: true,
+  },
+  {
+    id: 'wameed-aurora',
+    characterId: 'wameed',
+    baseShape: 'wameed',
+    nameAr: 'وميض الشفق الزمردي',
+    nameEn: 'Wameed Aurora Emerald',
+    descAr: 'شخصية وميض المعتمدة مع هالة زمردية هادئة',
+    descEn: 'Official Wameed sprite surrounded by an emerald aurora glow',
+    colorMode: 'preset',
+    accentHex: '#10b981',
+    usesAttachedWameedSprite: true,
+  },
+  {
+    id: 'wameed-nebula',
+    characterId: 'wameed',
+    baseShape: 'wameed',
+    nameAr: 'وميض السديم البنفسجي',
+    nameEn: 'Wameed Violet Nebula',
+    descAr: 'شخصية وميض المعتمدة مع توهج بنفسجي أثيري',
+    descEn: 'Official Wameed sprite with soft violet nebula aura',
+    colorMode: 'preset',
+    accentHex: '#8b5cf6',
+    usesAttachedWameedSprite: true,
+  },
+  {
+    id: 'wameed-amber',
+    characterId: 'wameed',
+    baseShape: 'wameed',
+    nameAr: 'وميض الشعلة الكهرمانية',
+    nameEn: 'Wameed Amber Glow',
+    descAr: 'شخصية وميض المعتمدة بإضاءة كهرمانية دافئة',
+    descEn: 'Official Wameed sprite with warm amber halo',
+    colorMode: 'preset',
+    accentHex: '#f97316',
+    usesAttachedWameedSprite: true,
+  },
+  {
+    id: 'rased-beacon',
+    characterId: 'rased',
+    baseShape: 'rased',
+    nameAr: 'راصد الإسناد',
+    nameEn: 'Observer Beacon',
+    descAr: 'أيقونة راصد الهندسية لمتابعة البلاغات والتأخير',
+    descEn: 'Precision geometric observer emblem for field alerts',
+    colorMode: 'preset',
+    accentHex: '#6366f1',
+    usesAttachedWameedSprite: false,
+  },
+  {
+    id: 'sharara-nova',
+    characterId: 'sharara',
+    baseShape: 'sharara',
+    nameAr: 'شرارة النشاط',
+    nameEn: 'Solar Flare Spark',
+    descAr: 'شعلة هندسية متقدة بنبض سريع ولعب تفاعلي',
+    descEn: 'Lively faceted flare avatar tuned for energetic play',
+    colorMode: 'preset',
+    accentHex: '#ec4899',
+    usesAttachedWameedSprite: false,
+  },
+  {
+    id: 'sukoon-pearl',
+    characterId: 'sukoon',
+    baseShape: 'sukoon',
+    nameAr: 'سكون الدائري',
+    nameEn: 'Serene Pearl Orb',
+    descAr: 'أفاتار دائري هادئ بإضاءة تيل مريحة للعين',
+    descEn: 'Minimalist calm orb avatar with soft teal luminescence',
+    colorMode: 'preset',
+    accentHex: '#14b8a6',
+    usesAttachedWameedSprite: false,
+  },
+];
+
 export const DEFAULT_COMPANION_PREFERENCES: CompanionPreferences = {
   isVisible: true,
   selectedCharacterId: 'wameed',
   avatarShape: 'wameed',
+  avatarPresetId: 'wameed-ethereal',
   companionName: '',
   userNickname: '',
   colorMode: 'theme',
@@ -301,11 +403,18 @@ export function mergeWithDefaultPreferences(
     ? obj.avatarShape
     : fallbackShape;
 
+  const candidatePresetId = sanitizeCompanionLabel(obj.avatarPresetId, 40);
+  const presetMatch = AVATAR_PRESETS.find((p) => p.id === candidatePresetId);
+  const resolvedPresetId = presetMatch
+    ? presetMatch.id
+    : AVATAR_PRESETS.find((p) => p.baseShape === avatarShape)?.id || 'wameed-ethereal';
+
   return {
     // Anti-hidden invariant: default is always visible unless explicitly hidden (isVisible === false)
     isVisible: obj.isVisible === false ? false : true,
     selectedCharacterId: resolvedCharId,
     avatarShape,
+    avatarPresetId: resolvedPresetId,
     companionName: sanitizeCompanionLabel(obj.companionName, 26),
     userNickname: sanitizeCompanionLabel(obj.userNickname, 24),
     colorMode,
@@ -521,11 +630,13 @@ export function selectCompanionCharacter(
 ): CompanionPreferences {
   const builtIn = BUILT_IN_CHARACTERS.find((c) => c.id === characterId);
   if (builtIn) {
+    const matchingPreset = AVATAR_PRESETS.find((p) => p.baseShape === builtIn.baseShape);
     return saveCompanionPreferences({
       ...prefs,
       isVisible: true,
       selectedCharacterId: builtIn.id,
       avatarShape: builtIn.baseShape,
+      avatarPresetId: matchingPreset?.id || prefs.avatarPresetId,
     });
   }
   const custom = prefs.customCharacters.find((c) => c.id === characterId);
@@ -548,6 +659,23 @@ export function selectCompanionCharacter(
   return prefs;
 }
 
+export function applyAvatarPreset(
+  prefs: CompanionPreferences,
+  presetId: string
+): CompanionPreferences {
+  const preset = AVATAR_PRESETS.find((p) => p.id === presetId);
+  if (!preset) return prefs;
+  return saveCompanionPreferences({
+    ...prefs,
+    isVisible: true,
+    selectedCharacterId: preset.characterId,
+    avatarShape: preset.baseShape,
+    avatarPresetId: preset.id,
+    colorMode: preset.colorMode,
+    presetColor: preset.accentHex,
+  });
+}
+
 export function setCompanionAvatarShape(
   prefs: CompanionPreferences,
   shape: BuiltInCharacterId
@@ -555,9 +683,11 @@ export function setCompanionAvatarShape(
   const updatedCustoms = prefs.customCharacters.map((c) =>
     c.id === prefs.selectedCharacterId ? { ...c, baseShape: shape } : c
   );
+  const matchingPreset = AVATAR_PRESETS.find((p) => p.baseShape === shape);
   return saveCompanionPreferences({
     ...prefs,
     avatarShape: shape,
+    avatarPresetId: matchingPreset?.id || prefs.avatarPresetId,
     customCharacters: updatedCustoms,
   });
 }

@@ -182,8 +182,27 @@ test('createOwnerSessionStore persists hashed sessions across reloads and revoke
 
     const store2 = createOwnerSessionStore({ persistFilePath: filePath, maxSessions: 5 });
     assert.equal(store2.getSession(tok)?.email, 'owner@example.com');
-    assert.equal(store2.revokeSession(tok), true);
-    assert.equal(store2.getSession(tok), null);
+    assert.equal(store2.getSession(tok)?.isContinuous, true);
+
+    const fourDaysMs = 4 * 86_400_000;
+    const tok4d = store2.createSession('owner@example.com', { ttlMs: fourDaysMs });
+    const info4d = store2.getSession(tok4d);
+    assert.ok(info4d);
+    assert.equal(info4d.isContinuous, false);
+    assert.equal(info4d.ttlMs, fourDaysMs);
+
+    const upgraded = store2.updateSessionTtl(tok4d, 0);
+    assert.ok(upgraded);
+    assert.equal(upgraded.isContinuous, true);
+
+    const store3 = createOwnerSessionStore({
+      persistFilePath: filePath,
+      maxSessions: 5,
+      ttlMs: fourDaysMs,
+    });
+    assert.equal(store3.getSession(tok4d)?.isContinuous, true);
+    assert.equal(store3.revokeSession(tok), true);
+    assert.equal(store3.getSession(tok), null);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

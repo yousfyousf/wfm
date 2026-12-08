@@ -140,6 +140,15 @@ interface StoredOwnerSessionHash {
   createdAt: string;
   expiresAt: string;
   lastSeenAt?: string;
+  ttlMs?: number;
+}
+
+export interface OwnerSessionInfo {
+  email: string;
+  createdAt: string;
+  expiresAt: string;
+  ttlMs: number;
+  isContinuous: boolean;
 }
 
 const NON_EXPIRING_SESSION_ISO = '2099-12-31T23:59:59.000Z';
@@ -159,15 +168,20 @@ export function createOwnerSessionStore(options?: {
 }) {
   const persistFilePath = options?.persistFilePath;
   const maxSessions = options?.maxSessions ?? 50;
-  const hasExplicitTtl = typeof options?.ttlMs === 'number' && options.ttlMs > 0;
-  const ttlMs = hasExplicitTtl ? (options!.ttlMs as number) : 0;
+  const defaultTtlMs =
+    typeof options?.ttlMs === 'number' && Number.isFinite(options.ttlMs) && options.ttlMs > 0
+      ? Math.trunc(options.ttlMs)
+      : 0;
   const signingSecret = options?.signingSecret?.trim() || '';
   let sessions: StoredOwnerSessionHash[] = [];
 
+  const isEntryContinuous = (entry: StoredOwnerSessionHash): boolean =>
+    entry.ttlMs === 0 || (entry.ttlMs === undefined && entry.expiresAt === NON_EXPIRING_SESSION_ISO);
+
   const pruneExpired = (nowMs: number = Date.now()): boolean => {
-    if (!hasExplicitTtl) return false;
     const prevLen = sessions.length;
     sessions = sessions.filter((entry) => {
+      if (isEntryContinuous(entry)) return true;
       const expMs = Date.parse(entry.expiresAt);
       return Number.isFinite(expMs) && expMs > nowMs;
     });
@@ -201,11 +215,18 @@ export function createOwnerSessionStore(options?: {
                 : new Date(nowMs).toISOString();
             const parsedExp =
               typeof item.expiresAt === 'string' ? Date.parse(item.expiresAt) : NaN;
-            const expiresIso = hasExplicitTtl
-              ? Number.isFinite(parsedExp)
+            const explicitEntryTtl =
+              typeof item.ttlMs === 'number' && Number.isFinite(item.ttlMs) && item.ttlMs >= 0
+                ? Math.trunc(item.ttlMs)
+                : item.expiresAt === NON_EXPIRING_SESSION_ISO
+                ? 0
+                : defaultTtlMs;
+            const expiresIso =
+              explicitEntryTtl === 0
+                ? NON_EXPIRING_SESSION_ISO
+                : Number.isFinite(parsedExp)
                 ? new Date(parsedExp).toISOString()
-                : new Date(Date.parse(createdIso) + ttlMs).toISOString()
-              : NON_EXPIRING_SESSION_ISO;
+                : new Date(Date.parse(createdIso) + explicitEntryTtl).toISOString();
             const lastSeenIso =
               typeof item.lastSeenAt === 'string' && !Number.isNaN(Date.parse(item.lastSeenAt))
                 ? new Date(item.lastSeenAt).toISOString()
@@ -216,9 +237,10 @@ export function createOwnerSessionStore(options?: {
               createdAt: createdIso,
               expiresAt: expiresIso,
               lastSeenAt: lastSeenIso,
+              ttlMs: explicitEntryTtl,
             };
           })
-          .filter((entry) => !hasExplicitTtl || Date.parse(entry.expiresAt) > nowMs)
+          .filter((entry) => isEntryContinuous(entry) || Date.parse(entry.expiresAt) > nowMs)
           .slice(-maxSessions);
       }
     } catch {
@@ -242,21 +264,27 @@ export function createOwnerSessionStore(options?: {
 
   loadFromDisk();
 
-  const createSession = (email: string): string => {
+  const createSession = (email: string, createOpts?: { ttlMs?: number }): string => {
     const nowMs = Date.now();
     pruneExpired(nowMs);
+    const effectiveTtl =
+      typeof createOpts?.ttlMs === 'number' && Number.isFinite(createOpts.ttlMs) && createOpts.ttlMs >= 0
+        ? Math.trunc(createOpts.ttlMs)
+        : defaultTtlMs;
     const token = `sess_${crypto.randomBytes(32).toString('hex')}`;
     const hash = hashSessionToken(token, signingSecret);
     const nowIso = new Date(nowMs).toISOString();
-    const expiresAt = hasExplicitTtl
-      ? new Date(nowMs + ttlMs).toISOString()
-      : NON_EXPIRING_SESSION_ISO;
+    const expiresAt =
+      effectiveTtl === 0
+        ? NON_EXPIRING_SESSION_ISO
+        : new Date(nowMs + effectiveTtl).toISOString();
     sessions.push({
       hash,
       email: email.trim().toLowerCase(),
       createdAt: nowIso,
       expiresAt,
       lastSeenAt: nowIso,
+      ttlMs: effectiveTtl,
     });
     if (sessions.length > maxSessions) {
       sessions = sessions.slice(-maxSessions);
@@ -273,45 +301,91 @@ export function createOwnerSessionStore(options?: {
     return out;
   };
 
-  const getSession = (
-    token: string,
-    opts?: { touch?: boolean }
-  ): { email: string; createdAt: string; expiresAt: string } | null => {
+  const findSessionEntry = (token: string): StoredOwnerSessionHash | null => {
     if (!token || token.length < 16) return null;
-    const nowMs = Date.now();
-    if (pruneExpired(nowMs)) {
-      saveToDisk();
-    }
     const candidates = getTokenCandidateHashes(token);
     for (const entry of sessions) {
       const storedBuf = Buffer.from(entry.hash, 'utf8');
       const matches = candidates.some(
         (cand) => storedBuf.length === cand.length && crypto.timingSafeEqual(storedBuf, cand)
       );
-      if (matches) {
-        if (hasExplicitTtl) {
-          const expMs = Date.parse(entry.expiresAt);
-          if (!Number.isFinite(expMs) || expMs <= nowMs) {
-            pruneExpired(nowMs);
-            saveToDisk();
-            return null;
-          }
-          if (opts?.touch) {
-            entry.lastSeenAt = new Date(nowMs).toISOString();
-            if (expMs - nowMs < ttlMs / 2) {
-              entry.expiresAt = new Date(nowMs + ttlMs).toISOString();
-            }
-            saveToDisk();
-          }
-        } else if (opts?.touch) {
-          entry.lastSeenAt = new Date(nowMs).toISOString();
-          entry.expiresAt = NON_EXPIRING_SESSION_ISO;
-          saveToDisk();
-        }
-        return { email: entry.email, createdAt: entry.createdAt, expiresAt: entry.expiresAt };
-      }
+      if (matches) return entry;
     }
     return null;
+  };
+
+  const toSessionInfo = (entry: StoredOwnerSessionHash): OwnerSessionInfo => {
+    const continuous = isEntryContinuous(entry);
+    const effectiveTtl = continuous
+      ? 0
+      : typeof entry.ttlMs === 'number' && entry.ttlMs > 0
+      ? entry.ttlMs
+      : defaultTtlMs;
+    return {
+      email: entry.email,
+      createdAt: entry.createdAt,
+      expiresAt: continuous ? NON_EXPIRING_SESSION_ISO : entry.expiresAt,
+      ttlMs: effectiveTtl,
+      isContinuous: continuous,
+    };
+  };
+
+  const getSession = (token: string, opts?: { touch?: boolean; nowMs?: number }): OwnerSessionInfo | null => {
+    if (!token || token.length < 16) return null;
+    const nowMs = opts?.nowMs ?? Date.now();
+    if (pruneExpired(nowMs)) {
+      saveToDisk();
+    }
+    const entry = findSessionEntry(token);
+    if (!entry) return null;
+
+    if (!isEntryContinuous(entry)) {
+      const expMs = Date.parse(entry.expiresAt);
+      if (!Number.isFinite(expMs) || expMs <= nowMs) {
+        pruneExpired(nowMs);
+        saveToDisk();
+        return null;
+      }
+      const entryTtl = entry.ttlMs && entry.ttlMs > 0 ? entry.ttlMs : defaultTtlMs;
+      if (opts?.touch) {
+        entry.lastSeenAt = new Date(nowMs).toISOString();
+        if (entryTtl > 0 && expMs - nowMs < entryTtl * 0.75) {
+          entry.expiresAt = new Date(nowMs + entryTtl).toISOString();
+        }
+        saveToDisk();
+      }
+    } else if (opts?.touch) {
+      entry.lastSeenAt = new Date(nowMs).toISOString();
+      entry.expiresAt = NON_EXPIRING_SESSION_ISO;
+      entry.ttlMs = 0;
+      saveToDisk();
+    }
+
+    return toSessionInfo(entry);
+  };
+
+  const updateSessionTtl = (token: string, nextTtlMs: number): OwnerSessionInfo | null => {
+    const nowMs = Date.now();
+    const entry = findSessionEntry(token);
+    if (!entry) return null;
+    if (!isEntryContinuous(entry)) {
+      const expMs = Date.parse(entry.expiresAt);
+      if (!Number.isFinite(expMs) || expMs <= nowMs) {
+        pruneExpired(nowMs);
+        saveToDisk();
+        return null;
+      }
+    }
+    const normalizedTtl =
+      Number.isFinite(nextTtlMs) && nextTtlMs > 0 ? Math.trunc(nextTtlMs) : 0;
+    entry.ttlMs = normalizedTtl;
+    entry.lastSeenAt = new Date(nowMs).toISOString();
+    entry.expiresAt =
+      normalizedTtl === 0
+        ? NON_EXPIRING_SESSION_ISO
+        : new Date(nowMs + normalizedTtl).toISOString();
+    saveToDisk();
+    return toSessionInfo(entry);
   };
 
   const revokeSession = (token: string): boolean => {
@@ -333,24 +407,23 @@ export function createOwnerSessionStore(options?: {
 
   const rotateSession = (
     oldToken: string
-  ): { token: string; email: string; createdAt: string; expiresAt: string } | null => {
+  ): (OwnerSessionInfo & { token: string }) | null => {
     const current = getSession(oldToken);
     if (!current) return null;
     revokeSession(oldToken);
-    const nextToken = createSession(current.email);
+    const nextToken = createSession(current.email, { ttlMs: current.ttlMs });
     const nextInfo = getSession(nextToken);
     if (!nextInfo) return null;
     return {
       token: nextToken,
-      email: nextInfo.email,
-      createdAt: nextInfo.createdAt,
-      expiresAt: nextInfo.expiresAt,
+      ...nextInfo,
     };
   };
 
   return {
     createSession,
     getSession,
+    updateSessionTtl,
     revokeSession,
     rotateSession,
     size: () => {

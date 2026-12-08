@@ -23,6 +23,8 @@ import {
   Eye,
   EyeOff,
   FileCheck2,
+  FileText,
+  Layers,
   PieChart as PieChartIcon,
   RotateCcw,
   SlidersHorizontal,
@@ -51,6 +53,12 @@ import {
 import { useLanguage } from '../utils/i18n';
 import type { PendingSaveFileRequest } from './SaveFileAsModal';
 
+export interface ComprehensiveAnalyticsTemplateOption {
+  id: string;
+  name: string;
+  reports: ReportRecord[];
+}
+
 interface ComprehensiveAnalyticsViewProps {
   reports: ReportRecord[];
   selectedMonth: string;
@@ -59,6 +67,7 @@ interface ComprehensiveAnalyticsViewProps {
   onRequestSaveFile?: (request: PendingSaveFileRequest) => void;
   analyticsPanels?: AnalyticsPanelConfigItem[];
   onAnalyticsPanelsChange?: (panels: AnalyticsPanelConfigItem[]) => void;
+  templateOptions?: ComprehensiveAnalyticsTemplateOption[];
 }
 
 const PALETTE_LIGHT = [
@@ -81,6 +90,8 @@ const PALETTE_DARK = [
   '#94A3B8',
 ];
 
+const ANALYTICS_TEMPLATE_STORAGE_KEY = 'balaghat_analytics_selected_template_v1';
+
 export const ComprehensiveAnalyticsView: React.FC<
   ComprehensiveAnalyticsViewProps
 > = ({
@@ -91,6 +102,7 @@ export const ComprehensiveAnalyticsView: React.FC<
   onRequestSaveFile,
   analyticsPanels: controlledPanels,
   onAnalyticsPanelsChange,
+  templateOptions,
 }) => {
   const { language, isRtl, t } = useLanguage();
   const isEn = language === 'en';
@@ -107,6 +119,49 @@ export const ComprehensiveAnalyticsView: React.FC<
     loadAnalyticsPanelsConfig()
   );
   const panels = controlledPanels ?? localPanels;
+
+  const templateList = useMemo(() => {
+    if (templateOptions && templateOptions.length > 0) return templateOptions;
+    return [
+      {
+        id: 'workspace_main',
+        name: isEn ? 'Main Reports Board (لوحة البلاغات)' : 'لوحة البلاغات الرئيسية',
+        reports: reports,
+      },
+    ];
+  }, [templateOptions, reports, isEn]);
+
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>(() => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const saved = localStorage.getItem(ANALYTICS_TEMPLATE_STORAGE_KEY);
+        if (saved) return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'workspace_main';
+  });
+
+  const resolvedTemplateId = templateList.some((t) => t.id === selectedTemplateId)
+    ? selectedTemplateId
+    : templateList[0]?.id || 'workspace_main';
+
+  const handleSelectTemplate = (id: string) => {
+    setSelectedTemplateId(id);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(ANALYTICS_TEMPLATE_STORAGE_KEY, id);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const activeTemplateReports = useMemo(() => {
+    const found = templateList.find((t) => t.id === resolvedTemplateId);
+    return found ? found.reports : reports;
+  }, [templateList, resolvedTemplateId, reports]);
 
   const updatePanels = (next: AnalyticsPanelConfigItem[]) => {
     const saved = saveAnalyticsPanelsConfig(next);
@@ -145,9 +200,9 @@ export const ComprehensiveAnalyticsView: React.FC<
   const scopedReports = useMemo(
     () =>
       scopedMonth
-        ? reports.filter((r) => r.monthYear === scopedMonth)
-        : reports,
-    [reports, scopedMonth]
+        ? activeTemplateReports.filter((r) => r.monthYear === scopedMonth)
+        : activeTemplateReports,
+    [activeTemplateReports, scopedMonth]
   );
 
   const reportTypeData = useMemo(() => {
@@ -164,11 +219,11 @@ export const ComprehensiveAnalyticsView: React.FC<
   const contractorPerformance = useMemo(
     () =>
       buildContractorPerformanceComparison(
-        reports,
+        activeTemplateReports,
         effectiveThreshold,
         scopedMonth
       ),
-    [reports, effectiveThreshold, scopedMonth]
+    [activeTemplateReports, effectiveThreshold, scopedMonth]
   );
 
   const contractorPieData = useMemo(
@@ -214,12 +269,12 @@ export const ComprehensiveAnalyticsView: React.FC<
 
   const availableYears = useMemo(() => {
     const set = new Set<string>([String(new Date().getFullYear())]);
-    for (const r of reports) {
+    for (const r of activeTemplateReports) {
       const yr = r.monthYear?.split('-')[1];
       if (yr && /^\d{4}$/.test(yr)) set.add(yr);
     }
     return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [reports]);
+  }, [activeTemplateReports]);
 
   const activeYear = availableYears.includes(selectedYear)
     ? selectedYear
@@ -228,11 +283,11 @@ export const ComprehensiveAnalyticsView: React.FC<
   const yearlyComparison = useMemo(
     () =>
       buildMonthlyOnTimeVsDelayedChartData(
-        reports,
+        activeTemplateReports,
         effectiveThreshold,
         activeYear
       ),
-    [reports, effectiveThreshold, activeYear]
+    [activeTemplateReports, effectiveThreshold, activeYear]
   );
 
   const palette = isDarkMode ? PALETTE_DARK : PALETTE_LIGHT;
@@ -361,7 +416,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              {isEn ? `All Months (${reports.length})` : `جميع الأشهر (${reports.length})`}
+              {isEn ? `All Months (${activeTemplateReports.length})` : `جميع الأشهر (${activeTemplateReports.length})`}
             </button>
             <button
               type="button"
@@ -378,6 +433,63 @@ export const ComprehensiveAnalyticsView: React.FC<
           </div>
         </div>
       </div>
+
+      {/* Analysis Template Selector Card */}
+      <div
+        data-testid="analysis-template-selector-card"
+        className="glass-surface rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 border border-sky-500/30"
+      >
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-[#1E3A5F] text-white flex items-center justify-center shrink-0">
+            <Layers className="w-5 h-5 text-sky-400" aria-hidden="true" />
+          </div>
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              {isEn ? 'Analysis Template Selector' : 'اختيار قالب التحليل'}
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {isEn
+                ? 'Select a template workspace to analyze records, metrics, and charts.'
+                : 'اختر القالب أو لوحة العمل المراد تحليل بياناتها ومؤشراتها بدقة.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 min-w-[260px] flex-1 sm:flex-initial">
+          <select
+            aria-label={isEn ? 'Analysis template' : 'قالب التحليل'}
+            data-testid="analysis-template-selector-select"
+            value={resolvedTemplateId}
+            onChange={(e) => handleSelectTemplate(e.target.value)}
+            className="w-full sm:w-auto min-w-[240px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs font-bold text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] focus:outline-none"
+          >
+            {templateList.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.name} ({opt.reports.length} {isEn ? 'reports' : 'بلاغ'})
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {activeTemplateReports.length === 0 && (
+        <div
+          data-testid="analytics-template-empty-state"
+          className="glass-surface rounded-2xl p-8 text-center space-y-3 border border-dashed border-slate-300 dark:border-slate-700"
+        >
+          <div className="w-12 h-12 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center mx-auto">
+            <FileText className="w-6 h-6" />
+          </div>
+          <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200">
+            {isEn ? 'No records found in this template yet' : 'لا توجد سجلات أو بلاغات مسجلة في هذا القالب بعد'}
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+            {isEn
+              ? 'Switch back to the Main Reports Board or add records to this template workspace to view complete statistical analytics.'
+              : 'قم بإضافة بعض البلاغات والسجلات إلى هذا القالب أو اختر لوحة البلاغات الرئيسية لعرض التحليلات الشاملة.'}
+          </p>
+        </div>
+      )}
 
       {customizerOpen && (
         <div

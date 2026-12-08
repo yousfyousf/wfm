@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AVATAR_PRESETS,
   AVATAR_SHAPES,
   BUILT_IN_CHARACTERS,
   DEFAULT_COMPANION_PREFERENCES,
   addCustomCharacter,
+  applyAvatarPreset,
   markDailyCompanionTaskDone,
   mergeWithDefaultPreferences,
   normalizeHexColor,
@@ -148,5 +150,26 @@ test('typingSoundEnabled persists safely and playTypingKeySound no-ops outside b
   assert.equal(saved.typingSoundEnabled, false);
   assert.equal(loadCompanionPreferences().typingSoundEnabled, false);
   assert.equal(resetCompanionPreferences().typingSoundEnabled, true);
+});
+
+test('AVATAR_PRESETS provides curated shapes with wameed-ethereal default and persists applyAvatarPreset', () => {
+  assert.ok(AVATAR_PRESETS.length >= 6);
+  assert.equal(AVATAR_PRESETS[0].id, 'wameed-ethereal');
+  assert.equal(AVATAR_PRESETS[0].usesAttachedWameedSprite, true);
+  assert.equal(DEFAULT_COMPANION_PREFERENCES.avatarPresetId, 'wameed-ethereal');
+
+  const base = resetCompanionPreferences();
+  const applied = applyAvatarPreset(base, 'rased-beacon');
+  assert.equal(applied.avatarPresetId, 'rased-beacon');
+  assert.equal(applied.selectedCharacterId, 'rased');
+  assert.equal(applied.avatarShape, 'rased');
+  assert.equal(applied.colorMode, 'preset');
+  assert.equal(loadCompanionPreferences().avatarPresetId, 'rased-beacon');
+
+  const restoredWameed = applyAvatarPreset(applied, 'wameed-ethereal');
+  assert.equal(restoredWameed.avatarPresetId, 'wameed-ethereal');
+  assert.equal(restoredWameed.selectedCharacterId, 'wameed');
+  assert.equal(restoredWameed.avatarShape, 'wameed');
+  resetCompanionPreferences();
 });
 

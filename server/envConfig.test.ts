@@ -4,6 +4,7 @@ import {
   getOptionalIntegrationsStatus,
   parseBooleanEnv,
   parseCsvEnvList,
+  parseDashboardSessionTtlDays,
   parsePortEnv,
   resolveServerEnvConfig,
 } from './envConfig';
@@ -26,6 +27,7 @@ test('resolveServerEnvConfig supplies safe defaults when optional env vars are u
   assert.equal(cfg.sqlConfigured, false);
   assert.equal(cfg.githubTokenConfigured, false);
   assert.equal(cfg.geminiConfigured, false);
+  assert.equal(cfg.dashboardSessionTtlDays, 7);
   assert.equal(cfg.appUrl, '');
   assert.equal(cfg.githubRepo, 'yousfyousf/wfm');
 });
@@ -43,6 +45,7 @@ test('resolveServerEnvConfig honors explicit DASHBOARD_SECRET_KEY and merges CSV
     SQL_HOST: '10.0.0.5',
     COMPOSIO_API_KEY: 'cmp_test',
     GEMINI_API_KEY: 'MY_GEMINI_API_KEY',
+    DASHBOARD_SESSION_TTL_DAYS: '4',
   });
 
   assert.equal(cfg.isProduction, true);
@@ -50,6 +53,7 @@ test('resolveServerEnvConfig honors explicit DASHBOARD_SECRET_KEY and merges CSV
   assert.equal(cfg.isDashboardSecretConfigured, true);
   assert.equal(cfg.isDashboardSecretEphemeral, false);
   assert.equal(cfg.dashboardSigningSecret, 'super_secret_key_for_test_only');
+  assert.equal(cfg.dashboardSessionTtlDays, 4);
 
   assert.deepEqual(cfg.allowedOrigins, [
     'https://example.com',
@@ -92,6 +96,10 @@ test('env parser utilities handle edge values gracefully', () => {
   assert.equal(parsePortEnv('invalid', 3000), 3000);
   assert.equal(parsePortEnv('-5', 3000), 3000);
   assert.equal(parsePortEnv('4500', 3000), 4500);
+  assert.equal(parseDashboardSessionTtlDays(undefined, 7), 7);
+  assert.equal(parseDashboardSessionTtlDays('0', 7), 0);
+  assert.equal(parseDashboardSessionTtlDays('continuous', 7), 0);
+  assert.equal(parseDashboardSessionTtlDays('14', 7), 14);
   assert.equal(parseBooleanEnv([undefined, '', 'false'], true), false);
   assert.equal(parseBooleanEnv([undefined, 'true'], false), true);
   assert.deepEqual(parseCsvEnvList([' a , b ', 'b, c']), ['a', 'b', 'c']);

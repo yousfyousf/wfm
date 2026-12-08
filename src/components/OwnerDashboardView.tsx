@@ -217,6 +217,25 @@ interface OwnerDashboardViewProps {
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
 const LEGACY_STORAGE_SESSION_KEY = 'balaghat_owner_session_token_v1';
 const VERIFIED_SESSION_STORAGE_KEY = 'balaghat_owner_dashboard_session_v2';
+type DashboardSessionStayDays = 0 | 4 | 7 | 30;
+
+interface PersistedOwnerSession {
+  token: string;
+  stayDays: DashboardSessionStayDays;
+  isContinuous?: boolean;
+  expiresAt?: string;
+}
+
+function purgeLegacyV1SessionOnly(): void {
+  if (typeof window === 'undefined') return;
+  for (const storage of [window.localStorage, window.sessionStorage]) {
+    try {
+      storage.removeItem(LEGACY_STORAGE_SESSION_KEY);
+    } catch {
+      // ignore storage access issues
+    }
+  }
+}
 
 function purgeLegacyClientSessionStorage(): void {
   if (typeof window === 'undefined') return;
@@ -227,6 +246,51 @@ function purgeLegacyClientSessionStorage(): void {
     } catch {
       // ignore storage access issues
     }
+  }
+}
+
+function loadPersistedOwnerSession(): PersistedOwnerSession | null {
+  if (typeof window === 'undefined') return null;
+  for (const storage of [window.localStorage, window.sessionStorage]) {
+    try {
+      const raw = storage.getItem(VERIFIED_SESSION_STORAGE_KEY);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const token = typeof parsed?.token === 'string' ? parsed.token.trim() : '';
+      if (!token || token.length < 16) continue;
+      const expiresAt = typeof parsed?.expiresAt === 'string' ? parsed.expiresAt : undefined;
+      const isContinuous = Boolean(parsed?.isContinuous) || Number(parsed?.stayDays) === 0;
+      if (!isContinuous && expiresAt) {
+        const expMs = Date.parse(expiresAt);
+        if (Number.isFinite(expMs) && expMs <= Date.now()) {
+          storage.removeItem(VERIFIED_SESSION_STORAGE_KEY);
+          continue;
+        }
+      }
+      const rawDays = Number(parsed?.stayDays);
+      const stayDays: DashboardSessionStayDays =
+        rawDays === 0 || rawDays === 4 || rawDays === 7 || rawDays === 30 ? rawDays : 7;
+      return { token, stayDays, isContinuous, expiresAt };
+    } catch {
+      // ignore malformed storage entry
+    }
+  }
+  return null;
+}
+
+function savePersistedOwnerSession(payload: PersistedOwnerSession): void {
+  if (typeof window === 'undefined' || !payload.token) return;
+  const serialized = JSON.stringify({
+    token: payload.token,
+    stayDays: payload.stayDays,
+    isContinuous: Boolean(payload.isContinuous || payload.stayDays === 0),
+    expiresAt: payload.expiresAt,
+    savedAt: new Date().toISOString(),
+  });
+  try {
+    window.localStorage.setItem(VERIFIED_SESSION_STORAGE_KEY, serialized);
+  } catch {
+    // ignore storage quota failures
   }
 }
 
@@ -421,8 +485,15 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const seenDashPostIdsRef = useRef<Set<string> | null>(null);
   const seenDashChatIdsRef = useRef<Set<string> | null>(null);
 
-  // Authentication Guard: server-verified HttpOnly cookie + optional in-memory Bearer token for packaged apps.
-  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  // Authentication Guard: server-verified HttpOnly cookie + persistent opaque token for packaged/cross-origin apps.
+  const [sessionToken, setSessionToken] = useState<string | null>(() => loadPersistedOwnerSession()?.token ?? null);
+  const [sessionStayDays, setSessionStayDays] = useState<DashboardSessionStayDays>(
+    () => loadPersistedOwnerSession()?.stayDays ?? 7
+  );
+  const [sessionExpiresAt, setSessionExpiresAt] = useState<string | null>(
+    () => loadPersistedOwnerSession()?.expiresAt ?? null
+  );
+  const [extendingSession, setExtendingSession] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [isCheckingSession, setIsCheckingSession] = useState<boolean>(true);
 
@@ -669,9 +740,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     confirmDeleteChatTarget,
   ]);
 
-  // Purge any legacy client-side session tokens and verify server-managed HttpOnly cookie session on mount
+  // Restore verified HttpOnly cookie or persistent signed token session on mount
   useEffect(() => {
-    purgeLegacyClientSessionStorage();
+    purgeLegacyV1SessionOnly();
+    const persisted = loadPersistedOwnerSession();
     let cancelled = false;
     (async () => {
       try {
@@ -679,14 +751,44 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           ok?: boolean;
           authenticated?: boolean;
           email?: string;
-          expiresAt?: number;
-        }>('/api/dashboard/session', { timeoutMs: 8_000 });
-        if (!cancelled && outcome.ok && outcome.data?.authenticated) {
+          expiresAt?: string;
+          isContinuous?: boolean;
+          sessionTtlDays?: number;
+        }>('/api/dashboard/session', {
+          headers: persisted?.token ? { Authorization: `Bearer ${persisted.token}` } : undefined,
+          timeoutMs: 8_000,
+        });
+        if (cancelled) return;
+        if (outcome.ok && outcome.data?.authenticated) {
+          const restoredDays: DashboardSessionStayDays =
+            outcome.data.isContinuous || outcome.data.sessionTtlDays === 0
+              ? 0
+              : outcome.data.sessionTtlDays === 4 ||
+                outcome.data.sessionTtlDays === 7 ||
+                outcome.data.sessionTtlDays === 30
+              ? outcome.data.sessionTtlDays
+              : persisted?.stayDays ?? 7;
+          if (persisted?.token) {
+            sessionTokenRef.current = persisted.token;
+            setSessionToken(persisted.token);
+            savePersistedOwnerSession({
+              token: persisted.token,
+              stayDays: restoredDays,
+              isContinuous: outcome.data.isContinuous,
+              expiresAt: outcome.data.expiresAt,
+            });
+          }
+          setSessionStayDays(restoredDays);
+          setSessionExpiresAt(outcome.data.expiresAt || null);
           isAuthenticatedRef.current = true;
           setIsAuthenticated(true);
+        } else if (outcome.ok && outcome.data?.authenticated === false) {
+          purgeLegacyClientSessionStorage();
+          sessionTokenRef.current = null;
+          setSessionToken(null);
         }
       } catch {
-        // stay on login guard if no active server cookie session
+        // Keep stored token on transient offline error while server is unreachable
       } finally {
         if (!cancelled) {
           setIsCheckingSession(false);
@@ -770,12 +872,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         ok?: boolean;
         sessionToken?: string;
         token?: string;
+        expiresAt?: string;
+        isContinuous?: boolean;
+        sessionTtlDays?: number;
         error?: string;
       }>(
         '/api/dashboard/verify-otp',
         {
           email: emailInput.trim().toLowerCase(),
           code: cleanCode,
+          stayDays: sessionStayDays,
         },
         { timeoutMs: 15_000 }
       );
@@ -788,7 +894,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         );
       }
 
-      purgeLegacyClientSessionStorage();
+      purgeLegacyV1SessionOnly();
+      if (token) {
+        savePersistedOwnerSession({
+          token,
+          stayDays: sessionStayDays,
+          isContinuous: outcome.data?.isContinuous ?? sessionStayDays === 0,
+          expiresAt: outcome.data?.expiresAt,
+        });
+      }
+      setSessionExpiresAt(outcome.data?.expiresAt || null);
       setOtpCode('');
       setInfoMsg(null);
       sessionTokenRef.current = token;
@@ -865,13 +980,22 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         found?: boolean;
         status?: string;
         sessionToken?: string;
+        expiresAt?: string;
+        isContinuous?: boolean;
         message?: string;
         error?: string;
-      }>('/api/dashboard/check-request-status', { phone: cleanPhone }, { timeoutMs: 15_000 });
+      }>('/api/dashboard/check-request-status', { phone: cleanPhone, stayDays: sessionStayDays }, { timeoutMs: 15_000 });
       if (!outcome.ok) {
         throw new Error(outcome.error || (isEn ? 'Could not check request status.' : 'تعذر فحص حالة الطلب.'));
       }
       if (outcome.data?.status === 'approved' && outcome.data?.sessionToken) {
+        savePersistedOwnerSession({
+          token: outcome.data.sessionToken,
+          stayDays: sessionStayDays,
+          isContinuous: outcome.data?.isContinuous ?? sessionStayDays === 0,
+          expiresAt: outcome.data?.expiresAt,
+        });
+        setSessionExpiresAt(outcome.data?.expiresAt || null);
         sessionTokenRef.current = outcome.data.sessionToken;
         isAuthenticatedRef.current = true;
         setSessionToken(outcome.data.sessionToken);
@@ -1227,12 +1351,57 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     }
   };
 
+  const handleUpdateSessionStayDays = async (nextDays: DashboardSessionStayDays) => {
+    setSessionStayDays(nextDays);
+    if (!isAuthenticatedRef.current) return;
+    setExtendingSession(true);
+    try {
+      const outcome = await postJsonToBackendEndpoints<{
+        ok?: boolean;
+        expiresAt?: string;
+        isContinuous?: boolean;
+        sessionTtlDays?: number;
+      }>(
+        '/api/dashboard/session/extend',
+        { stayDays: nextDays },
+        { headers: buildAuthHeaders(), timeoutMs: 10_000 }
+      );
+      if (outcome.ok && outcome.data?.ok) {
+        const nextExp = outcome.data.expiresAt || null;
+        setSessionExpiresAt(nextExp);
+        if (sessionTokenRef.current) {
+          savePersistedOwnerSession({
+            token: sessionTokenRef.current,
+            stayDays: nextDays,
+            isContinuous: outcome.data.isContinuous ?? nextDays === 0,
+            expiresAt: nextExp || undefined,
+          });
+        }
+        showToast(
+          'success',
+          nextDays === 0
+            ? isEn
+              ? 'Dashboard session set to stay open continuously.'
+              : 'تم ضبط جلسة الداشبورد للبقاء مفتوحة باستمرار.'
+            : isEn
+            ? `Dashboard session extended for ${nextDays} days.`
+            : `تم تمديد صلاحية جلسة الداشبورد إلى ${nextDays} أيام.`
+        );
+      }
+    } catch {
+      // ignore extend failure silently
+    } finally {
+      setExtendingSession(false);
+    }
+  };
+
   const handleLogout = () => {
     const activeToken = sessionTokenRef.current;
     purgeLegacyClientSessionStorage();
     sessionTokenRef.current = null;
     isAuthenticatedRef.current = false;
     setSessionToken(null);
+    setSessionExpiresAt(null);
     setIsAuthenticated(false);
     setEvents([]);
     setUserWorkspaces([]);
@@ -2825,6 +2994,27 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </div>
               </div>
 
+              <div className="rounded-xl glass-subtle p-3 space-y-2">
+                <label
+                  htmlFor="owner-otp-stay-days"
+                  className="block text-[11px] font-bold text-slate-700 dark:text-slate-200"
+                >
+                  {isEn ? 'Keep Dashboard Signed In For' : 'مدة بقاء جلسة الداشبورد مفتوحة تلقائياً'}
+                </label>
+                <select
+                  id="owner-otp-stay-days"
+                  data-testid="owner-otp-stay-days"
+                  value={sessionStayDays}
+                  onChange={(e) => setSessionStayDays(Number(e.target.value) as DashboardSessionStayDays)}
+                  className="w-full min-h-[38px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                >
+                  <option value={7}>{isEn ? '7 Days (Recommended)' : '7 أيام متواصلة (موصى به)'}</option>
+                  <option value={4}>{isEn ? '4 Days' : '4 أيام متواصلة'}</option>
+                  <option value={30}>{isEn ? '30 Days' : '30 يوماً متواصلة'}</option>
+                  <option value={0}>{isEn ? 'Continuous (Until Manual Sign Out)' : 'مفتوحة باستمرار (حتى تسجيل الخروج)'}</option>
+                </select>
+              </div>
+
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                 <button
                   type="submit"
@@ -3066,6 +3256,40 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 <span>{isEn ? 'Main App' : 'البرنامج الرئيسي'}</span>
               </button>
             )}
+
+            <div
+              className="flex items-center gap-1.5 rounded-xl glass-subtle px-2.5 py-1.5"
+              title={
+                sessionExpiresAt && sessionStayDays !== 0
+                  ? `${isEn ? 'Expires:' : 'صالح حتى:'} ${new Date(sessionExpiresAt).toLocaleDateString(dateLocale)}`
+                  : isEn
+                  ? 'Continuous protected session'
+                  : 'جلسة محمية مستمرة'
+              }
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <select
+                aria-label={isEn ? 'Session duration' : 'مدة الجلسة'}
+                data-testid="dashboard-session-ttl-select"
+                disabled={extendingSession}
+                value={sessionStayDays}
+                onChange={(e) => void handleUpdateSessionStayDays(Number(e.target.value) as DashboardSessionStayDays)}
+                className="bg-transparent text-[11px] font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+              >
+                <option className="bg-white dark:bg-slate-900" value={7}>
+                  {isEn ? 'Session: 7 Days' : 'الجلسة: 7 أيام'}
+                </option>
+                <option className="bg-white dark:bg-slate-900" value={4}>
+                  {isEn ? 'Session: 4 Days' : 'الجلسة: 4 أيام'}
+                </option>
+                <option className="bg-white dark:bg-slate-900" value={30}>
+                  {isEn ? 'Session: 30 Days' : 'الجلسة: 30 يوماً'}
+                </option>
+                <option className="bg-white dark:bg-slate-900" value={0}>
+                  {isEn ? 'Session: Continuous' : 'الجلسة: مفتوحة باستمرار'}
+                </option>
+              </select>
+            </div>
 
             <button
               type="button"

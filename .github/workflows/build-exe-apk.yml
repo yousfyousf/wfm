@@ -41,8 +41,17 @@ jobs:
           npx tsx --test src/utils/*.test.ts src/components/*.test.ts server/*.test.ts
           python3 -m unittest discover -s python_app/tests -v
 
+      - name: Run cross-platform UI tests (Chrome + Windows + Android)
+        run: npm run test:ui
+
       - name: TypeScript check
         run: npm run lint
+
+      - name: Setup Rust & test rust-core crate
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path rust-core/Cargo.toml --verbose
 
       - name: Build production web bundle
         run: npm run build

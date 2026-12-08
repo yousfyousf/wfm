@@ -1,4 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  applyCursorAttributesToDocument,
+  sanitizeCursorStyle,
+  type CustomCursorStyle,
+} from './cursor.ts';
+
+import {
+  collectDeviceCapabilitySnapshot,
+  evaluateDeviceCapabilities,
+  measureStartupFpsSample,
+  type DeviceCapabilityEvaluation,
+} from './deviceCapabilities.ts';
 
 export type ThemePresetId =
   | 'dark-glass'
@@ -19,6 +31,7 @@ export type BrandIconId =
   | 'building';
 
 export type GlassIntensity = 'subtle' | 'balanced' | 'vivid';
+export type LowSpecModeSource = 'auto' | 'manual';
 
 export interface AppearancePreferences {
   preset: ThemePresetId;
@@ -26,6 +39,9 @@ export interface AppearancePreferences {
   brandIcon: BrandIconId;
   glassIntensity: GlassIntensity;
   lowSpecMode: boolean;
+  lowSpecModeSource: LowSpecModeSource;
+  cursorStyle: CustomCursorStyle;
+  cursorEnabled: boolean;
 }
 
 export interface ThemePresetDefinition {
@@ -162,7 +178,16 @@ export const DEFAULT_APPEARANCE: AppearancePreferences = {
   brandIcon: 'shield',
   glassIntensity: 'balanced',
   lowSpecMode: false,
+  lowSpecModeSource: 'auto',
+  cursorStyle: 'ethereal-orb',
+  cursorEnabled: true,
 };
+
+let lastAutoLowSpecEvaluation: DeviceCapabilityEvaluation | null = null;
+
+export function getLastAutoLowSpecEvaluation(): DeviceCapabilityEvaluation | null {
+  return lastAutoLowSpecEvaluation;
+}
 
 export function sanitizeHexColor(input: unknown, fallback = '#0ea5e9'): string {
   if (typeof input !== 'string') return fallback;
@@ -220,12 +245,21 @@ export function normalizeAppearance(
       ? glassCandidate
       : 'balanced';
 
+  const cursorStyle = sanitizeCursorStyle(raw?.cursorStyle, 'ethereal-orb');
+  const cursorEnabled =
+    typeof raw?.cursorEnabled === 'boolean' ? raw.cursorEnabled : cursorStyle !== 'system';
+  const lowSpecModeSource: LowSpecModeSource =
+    raw?.lowSpecModeSource === 'manual' ? 'manual' : 'auto';
+
   return {
     preset: validPreset,
     accentColor: sanitizeHexColor(raw?.accentColor, presetDef.defaultAccent),
     brandIcon: validIcon,
     glassIntensity: validGlass,
     lowSpecMode: Boolean(raw?.lowSpecMode),
+    lowSpecModeSource,
+    cursorStyle,
+    cursorEnabled,
   };
 }
 
@@ -233,27 +267,43 @@ export function loadAppearancePreferences(): AppearancePreferences {
   if (typeof window === 'undefined') return DEFAULT_APPEARANCE;
   try {
     const saved = window.localStorage.getItem(APPEARANCE_STORAGE_KEY);
+    let resolved: AppearancePreferences;
     if (saved) {
       const parsed = JSON.parse(saved) as Partial<AppearancePreferences>;
-      return normalizeAppearance(parsed);
+      resolved = normalizeAppearance(parsed);
+    } else {
+      const legacyTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (legacyTheme === 'light') {
+        resolved = {
+          ...DEFAULT_APPEARANCE,
+          preset: 'light-glass',
+          accentColor: '#1E3A5F',
+        };
+      } else if (legacyTheme === 'dark') {
+        resolved = {
+          ...DEFAULT_APPEARANCE,
+          preset: 'dark-glass',
+          accentColor: '#0ea5e9',
+        };
+      } else {
+        const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+        resolved = normalizeAppearance(undefined, prefersDark);
+      }
     }
-    const legacyTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
-    if (legacyTheme === 'light') {
-      return {
-        ...DEFAULT_APPEARANCE,
-        preset: 'light-glass',
-        accentColor: '#1E3A5F',
-      };
+
+    // Immediate startup hardware check when user has not manually locked Low-Spec mode
+    if (resolved.lowSpecModeSource === 'auto') {
+      const evaluation = evaluateDeviceCapabilities(collectDeviceCapabilitySnapshot());
+      lastAutoLowSpecEvaluation = evaluation;
+      if (evaluation.isLowSpec) {
+        return {
+          ...resolved,
+          lowSpecMode: true,
+          lowSpecModeSource: 'auto',
+        };
+      }
     }
-    if (legacyTheme === 'dark') {
-      return {
-        ...DEFAULT_APPEARANCE,
-        preset: 'dark-glass',
-        accentColor: '#0ea5e9',
-      };
-    }
-    const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
-    return normalizeAppearance(undefined, prefersDark);
+    return resolved;
   } catch {
     return DEFAULT_APPEARANCE;
   }
@@ -317,6 +367,8 @@ export function applyAppearanceToDocument(prefs: AppearancePreferences): void {
   root.dataset.themePreset = prefs.preset;
   root.dataset.glassIntensity = prefs.glassIntensity;
   root.dataset.lowSpecMode = String(prefs.lowSpecMode);
+  root.dataset.lowSpecSource = prefs.lowSpecModeSource;
+  applyCursorAttributesToDocument(prefs.cursorStyle, undefined, prefs.cursorEnabled);
 
   const glassAlpha =
     prefs.glassIntensity === 'vivid'
@@ -422,12 +474,65 @@ export function useAppearance() {
   const [appearance, setAppearanceState] = useState<AppearancePreferences>(() =>
     loadAppearancePreferences()
   );
+  const [autoLowSpecEvaluation, setAutoLowSpecEvaluation] =
+    useState<DeviceCapabilityEvaluation | null>(() => lastAutoLowSpecEvaluation);
   const appearanceRef = useRef<AppearancePreferences>(appearance);
   appearanceRef.current = appearance;
 
   useEffect(() => {
     applyAppearanceToDocument(appearance);
   }, [appearance]);
+
+  // Background startup capability + short FPS probe for Auto Low-Spec Mode
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let cancelled = false;
+
+    const runAutoProbe = async () => {
+      const initialEval = evaluateDeviceCapabilities(collectDeviceCapabilitySnapshot());
+      if (cancelled) return;
+      if (initialEval.isLowSpec) {
+        lastAutoLowSpecEvaluation = initialEval;
+        setAutoLowSpecEvaluation(initialEval);
+        if (appearanceRef.current.lowSpecModeSource === 'auto' && !appearanceRef.current.lowSpecMode) {
+          const updated = saveAppearancePreferences({
+            ...appearanceRef.current,
+            lowSpecMode: true,
+            lowSpecModeSource: 'auto',
+          });
+          appearanceRef.current = updated;
+          setAppearanceState(updated);
+        }
+        return;
+      }
+
+      const fps = await measureStartupFpsSample(1050);
+      if (cancelled) return;
+      const fpsEval = evaluateDeviceCapabilities(
+        collectDeviceCapabilitySnapshot(fps ?? undefined)
+      );
+      lastAutoLowSpecEvaluation = fpsEval;
+      setAutoLowSpecEvaluation(fpsEval);
+      if (
+        fpsEval.isLowSpec &&
+        appearanceRef.current.lowSpecModeSource === 'auto' &&
+        !appearanceRef.current.lowSpecMode
+      ) {
+        const updated = saveAppearancePreferences({
+          ...appearanceRef.current,
+          lowSpecMode: true,
+          lowSpecModeSource: 'auto',
+        });
+        appearanceRef.current = updated;
+        setAppearanceState(updated);
+      }
+    };
+
+    void runAutoProbe();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const handleSyncEvent = (event: Event) => {
@@ -458,6 +563,20 @@ export function useAppearance() {
     const saved = saveAppearancePreferences(next);
     appearanceRef.current = saved;
     setAppearanceState(saved);
+  }, []);
+
+  const recheckAutoLowSpec = useCallback(() => {
+    const evaluation = evaluateDeviceCapabilities(collectDeviceCapabilitySnapshot());
+    lastAutoLowSpecEvaluation = evaluation;
+    setAutoLowSpecEvaluation(evaluation);
+    const next = saveAppearancePreferences({
+      ...appearanceRef.current,
+      lowSpecMode: evaluation.isLowSpec,
+      lowSpecModeSource: 'auto',
+    });
+    appearanceRef.current = next;
+    setAppearanceState(next);
+    return evaluation;
   }, []);
 
   const selectPreset = useCallback((presetId: ThemePresetId) => {
@@ -498,7 +617,9 @@ export function useAppearance() {
   return {
     appearance,
     isDarkMode,
+    autoLowSpecEvaluation,
     updateAppearance,
+    recheckAutoLowSpec,
     selectPreset,
     toggleLightDark,
     resetAppearance,

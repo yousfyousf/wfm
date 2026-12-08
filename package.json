@@ -15,7 +15,13 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "bump": "node scripts/bump-version.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "npx tsx --test src/utils/*.test.ts src/components/*.test.ts server/*.test.ts && npm run test:ui",
+    "test:ui": "vitest run",
+    "test:ui:chrome": "vitest run --project=chrome",
+    "test:ui:windows": "vitest run --project=windows",
+    "test:ui:android": "vitest run --project=android",
+    "test:ui:browser": "bash scripts/test-ui-browser.sh"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

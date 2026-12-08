@@ -4,6 +4,7 @@ import {
   processAssistantQuery,
   AssistantContext,
   clampFlamePosition,
+  snapFlamePositionToSideEdge,
   getDefaultFlamePosition,
   computeAssistantPanelPosition,
   computeGuideNearRectPosition,
@@ -17,6 +18,12 @@ import {
   getHidingReactionSpeech,
   getWaterReactionSpeech,
   getTimeOfDayGreeting,
+  getResponsiveCompanionSize,
+  COMPANION_TOUR_DESTINATIONS,
+  loadCompanionOnboardingState,
+  saveCompanionOnboardingState,
+  resetCompanionOnboardingState,
+  buildOnboardingGreetingText,
 } from './inAppAssistantLogic';
 import { ReportRecord } from './reportLogic';
 import {
@@ -341,9 +348,18 @@ test('non-owner workflow never promotes Owner Dashboard, and new mood bubbles re
   assert.ok(offscreen.position.x <= 390 - 62 - 8);
   assert.ok(offscreen.position.y >= 68);
 
-  const valid = resolveValidSavedPosition({ x: 120, y: 220 }, 1280, 800, true, 62);
-  assert.equal(valid.wasCorrected, false);
-  assert.deepEqual(valid.position, { x: 120, y: 220 });
+  // Strict edge-snapping: saved positions snap cleanly to nearest left or right screen edge (never left centered)
+  const leftSide = resolveValidSavedPosition({ x: 18, y: 220 }, 1280, 800, true, 62);
+  assert.equal(leftSide.wasCorrected, false);
+  assert.deepEqual(leftSide.position, { x: 18, y: 220 });
+
+  const midToLeft = resolveValidSavedPosition({ x: 300, y: 220 }, 1280, 800, true, 62);
+  assert.equal(midToLeft.wasCorrected, true);
+  assert.deepEqual(midToLeft.position, { x: 18, y: 220 });
+
+  const midToRight = resolveValidSavedPosition({ x: 900, y: 220 }, 1280, 800, true, 62);
+  assert.equal(midToRight.wasCorrected, true);
+  assert.deepEqual(midToRight.position, { x: 1280 - 62 - 18, y: 220 });
 });
 
 test('autoGuide triggers on location questions, panel stays compact, and water speech reacts cleanly', () => {
@@ -366,5 +382,51 @@ test('autoGuide triggers on location questions, panel stays compact, and water s
   assert.ok(arWater.length > 0 && !arWater.includes('undefined'));
   const enWater = getWaterReactionSpeech('en', 'friendly_fun', 'Youssef', 1);
   assert.ok(enWater.includes('Youssef'));
+});
+
+test('getResponsiveCompanionSize scales up cleanly on Windows/Desktop while remaining compact on Android/mobile', () => {
+  assert.equal(getResponsiveCompanionSize(390, false), 62);
+  assert.equal(getResponsiveCompanionSize(767, false), 62);
+  assert.equal(getResponsiveCompanionSize(820, false), 76);
+  assert.equal(getResponsiveCompanionSize(900, true), 88);
+  assert.equal(getResponsiveCompanionSize(1440, false), 88);
+  assert.equal(getResponsiveCompanionSize(0, false), 62);
+
+  const desktopSize = getResponsiveCompanionSize(1440, true);
+  const desktopDefault = getDefaultFlamePosition(1440, 900, true, desktopSize);
+  assert.ok(desktopDefault.x >= 18);
+  assert.ok(desktopDefault.y >= 72);
+  assert.ok(desktopDefault.y <= 900 - desktopSize - 24);
+});
+
+test('snapFlamePositionToSideEdge prevents companion from ever staying parked at center of viewport', () => {
+  // Dragging directly to horizontal center on 1440px desktop snaps strictly to left or right edge
+  const centerSnap = snapFlamePositionToSideEdge(680, 400, 1440, 900, 88);
+  assert.equal(centerSnap.x === 18 || centerSnap.x === 1440 - 88 - 18, true);
+
+  const mobileRightSnap = snapFlamePositionToSideEdge(250, 380, 390, 844, 62);
+  assert.equal(mobileRightSnap.x, 390 - 62 - 10);
+});
+
+test('Onboarding tour destinations, friendly nickname prompt, and skip/complete persistence work properly', () => {
+  assert.ok(COMPANION_TOUR_DESTINATIONS.length >= 5);
+  assert.ok(COMPANION_TOUR_DESTINATIONS.some((d) => d.id === 'workspace'));
+  assert.ok(COMPANION_TOUR_DESTINATIONS.some((d) => d.id === 'settings'));
+
+  const freshPrompt = buildOnboardingGreetingText('ar', 'وميض', '');
+  assert.ok(freshPrompt.includes('بماذا نناديك؟'));
+  assert.ok(freshPrompt.includes('اسمك إيه؟'));
+
+  const namedPrompt = buildOnboardingGreetingText('ar', 'وميض', 'يوسف');
+  assert.ok(namedPrompt.includes('يوسف'));
+
+  resetCompanionOnboardingState();
+  assert.equal(loadCompanionOnboardingState().completed, false);
+
+  const saved = saveCompanionOnboardingState({ completed: true, skipped: true });
+  assert.equal(saved.completed, true);
+  assert.equal(saved.skipped, true);
+  assert.equal(loadCompanionOnboardingState().completed, true);
+  resetCompanionOnboardingState();
 });
 
