@@ -5,18 +5,34 @@ function parseDateInput(input: string | number | Date | undefined | null): Date 
   return date;
 }
 
-export function formatArabicRelativeTime(
+export function formatRelativeTimeLocalized(
   input: string | number | Date | undefined | null,
+  isEn = false,
   nowMs: number = Date.now()
 ): string {
   const date = parseDateInput(input);
   if (!date) return '—';
 
   const diffSeconds = Math.floor((nowMs - date.getTime()) / 1000);
-  if (diffSeconds < 0) return 'الآن';
-  if (diffSeconds < 45) return 'الآن';
+  if (diffSeconds < 45) return isEn ? 'Just now' : 'الآن';
 
   const diffMinutes = Math.floor(diffSeconds / 60);
+  if (isEn) {
+    if (diffMinutes === 1) return '1 min ago';
+    if (diffMinutes < 60) return `${diffMinutes} mins ago`;
+    const diffHours = Math.floor(diffMinutes / 60);
+    if (diffHours === 1) return '1 hr ago';
+    if (diffHours < 24) return `${diffHours} hrs ago`;
+    const diffDays = Math.floor(diffHours / 24);
+    if (diffDays === 1) return 'Yesterday';
+    if (diffDays < 30) return `${diffDays} days ago`;
+    const diffMonths = Math.floor(diffDays / 30);
+    if (diffMonths === 1) return '1 month ago';
+    if (diffMonths < 12) return `${diffMonths} months ago`;
+    const diffYears = Math.floor(diffDays / 365);
+    return diffYears === 1 ? '1 year ago' : `${diffYears} years ago`;
+  }
+
   if (diffMinutes === 1) return 'منذ دقيقة';
   if (diffMinutes === 2) return 'منذ دقيقتين';
   if (diffMinutes >= 3 && diffMinutes <= 10) return `منذ ${diffMinutes} دقائق`;
@@ -44,6 +60,13 @@ export function formatArabicRelativeTime(
   if (diffYears === 1) return 'منذ سنة';
   if (diffYears === 2) return 'منذ سنتين';
   return `منذ ${diffYears} سنوات`;
+}
+
+export function formatArabicRelativeTime(
+  input: string | number | Date | undefined | null,
+  nowMs: number = Date.now()
+): string {
+  return formatRelativeTimeLocalized(input, false, nowMs);
 }
 
 export function formatFullArabicDateTime(

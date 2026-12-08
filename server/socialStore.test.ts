@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSocialStore, normalizeCanonicalPhoneDigits } from './socialStore';
-import { getCustomProfanityRules, setCustomProfanityRules } from '../src/utils/profanityFilter';
+import {
+  getCustomProfanityRules,
+  getScopedProfanityRules,
+  setCustomProfanityRules,
+  setScopedProfanityRules,
+} from '../src/utils/profanityFilter';
 
 test('normalizeCanonicalPhoneDigits standardizes Egyptian/Saudi/Arabic-numeral numbers', () => {
   assert.equal(normalizeCanonicalPhoneDigits('٠٥٠١٢٣٤٥٦٧'), '966501234567');
@@ -70,7 +75,7 @@ test('chat messages enforce runtime profanity filter and support owner update/de
           recipientName: 'خالد',
           text: 'هذا النص يحتوي على كلمة_محظورة_اختبار مرفوضة',
         }),
-      /ألفاظ مسيئة/
+      /فلتر المحادثات/
     );
 
     const msg = store.sendMessage({
@@ -98,6 +103,61 @@ test('chat messages enforce runtime profanity filter and support owner update/de
     assert.equal(store.deleteChatMessage(msg.id), true);
     assert.equal(store.listAllChatMessages().length, 0);
   } finally {
-    setCustomProfanityRules(previousRules);
+    setScopedProfanityRules({
+      posts: { enabled: true, blockedWords: previousRules.blockedWords, allowedWords: previousRules.allowedWords },
+      chat: { enabled: true, blockedWords: previousRules.blockedWords, allowedWords: previousRules.allowedWords },
+    });
   }
 });
+
+test('createSocialStore enforces separate posts vs chat filter scopes and deduplicates offline post retries via clientTempId', () => {
+  const prevScoped = getScopedProfanityRules();
+  try {
+    setScopedProfanityRules({
+      posts: { enabled: true, blockedWords: ['ممنوع_بوست'], allowedWords: [] },
+      chat: { enabled: true, blockedWords: ['ممنوع_شات'], allowedWords: [] },
+    });
+
+    const store = createSocialStore();
+
+    // Post filter blocks post-specific word while chat allows it
+    assert.throws(
+      () =>
+        store.createPost({
+          deviceId: 'dev_1',
+          operatorName: 'فني',
+          text: 'تجربة ممنوع_بوست هنا',
+        }),
+      /فلتر البوستات/
+    );
+    const chatWithPostWord = store.sendMessage({
+      callerKey: 'phone_966501111111',
+      senderName: 'فني',
+      recipientKey: 'phone_966502222222',
+      recipientName: 'مشرف',
+      text: 'كلمة ممنوع_بوست مسموحة في المحادثة',
+    });
+    assert.ok(chatWithPostWord.id);
+
+    // Offline outbox flush deduplication on clientTempId
+    const first = store.createPost({
+      deviceId: 'dev_1',
+      operatorName: 'فني',
+      operatorPhone: '0501111111',
+      text: 'بوست من طابور عدم الاتصال',
+      clientTempId: 'offline_temp_1',
+    });
+    const duplicate = store.createPost({
+      deviceId: 'dev_1',
+      operatorName: 'فني',
+      operatorPhone: '0501111111',
+      text: 'بوست من طابور عدم الاتصال',
+      clientTempId: 'offline_temp_1',
+    });
+    assert.equal(first.id, duplicate.id);
+    assert.equal(store.listPosts().length, 1);
+  } finally {
+    setScopedProfanityRules(prevScoped);
+  }
+});
+

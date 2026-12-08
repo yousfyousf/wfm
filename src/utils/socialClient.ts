@@ -7,7 +7,22 @@ import {
   putJsonToBackendEndpoints,
 } from './telemetrySync';
 import { loadOperatorProfile } from './operatorProfile';
-import { setCustomProfanityRules } from './profanityFilter';
+import {
+  getCustomProfanityRules,
+  getScopedProfanityRules,
+  setCustomProfanityRules,
+  setScopedProfanityRules,
+  type ScopedProfanityRulesConfig,
+} from './profanityFilter';
+import {
+  IDB_CHAT_OUTBOX_KEY,
+  IDB_POSTS_OUTBOX_KEY,
+  notifyOutboxChanged,
+  readStorageArrayWithFallback,
+  setMemoryPendingCount,
+  upsertFifoQueueItem,
+  writeStorageJsonResilient,
+} from './outboxQueue';
 
 export interface SocialUserProfile {
   userKey: string;
@@ -65,6 +80,48 @@ export interface InternalChatMessage {
 
 export const PROFILE_LOCAL_CACHE_KEY = 'balaghat_social_profile_cache_v1';
 export const CHAT_OUTBOX_STORAGE_KEY = 'balaghat_chat_offline_outbox_v1';
+export const POSTS_OUTBOX_STORAGE_KEY = 'balaghat_posts_offline_outbox_v1';
+
+export interface QueuedOfflinePost {
+  clientTempId: string;
+  text: string;
+  imageDataUrl?: string;
+  createdAt: string;
+}
+
+let postsOutboxMemory: QueuedOfflinePost[] = [];
+
+export function loadPostsOfflineOutbox(): QueuedOfflinePost[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(POSTS_OUTBOX_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (Array.isArray(parsed)) {
+      return parsed.length >= postsOutboxMemory.length ? parsed : postsOutboxMemory;
+    }
+  } catch {
+    // ignore storage read error
+  }
+  return postsOutboxMemory;
+}
+
+export function savePostsOfflineOutbox(items: QueuedOfflinePost[]): void {
+  const bounded = items.slice(-50);
+  postsOutboxMemory = bounded;
+  if (typeof window === 'undefined') return;
+  writeStorageJsonResilient(POSTS_OUTBOX_STORAGE_KEY, IDB_POSTS_OUTBOX_KEY, bounded, {
+    trackArrayCount: true,
+  });
+}
+
+export function enqueueOfflinePost(post: QueuedOfflinePost): QueuedOfflinePost[] {
+  const current = loadPostsOfflineOutbox();
+  const next = upsertFifoQueueItem(current, post, 50);
+  if (next !== current) {
+    savePostsOfflineOutbox(next);
+  }
+  return next;
+}
 
 function buildActorQuery(): string {
   const profile = loadOperatorProfile();
@@ -236,35 +293,40 @@ export async function saveOwnSocialProfile(params: {
 
 let lastProfanitySyncAt = 0;
 
-export async function syncRemoteProfanityRules(force = false): Promise<{
-  ok: boolean;
-  blockedWords: string[];
-  allowedWords: string[];
-}> {
+export async function syncRemoteProfanityRules(
+  force = false
+): Promise<{ ok: boolean; blockedWords: string[]; allowedWords: string[] } & ScopedProfanityRulesConfig> {
   const now = Date.now();
   if (!force && now - lastProfanitySyncAt < 8_000) {
-    const { getCustomProfanityRules } = await import('./profanityFilter');
-    return { ok: true, ...getCustomProfanityRules() };
+    return { ok: true, ...getScopedProfanityRules(), ...getCustomProfanityRules() };
   }
   try {
     const outcome = await getJsonFromBackendEndpoints<{
       ok?: boolean;
+      posts?: { enabled?: boolean; blockedWords?: string[]; allowedWords?: string[] };
+      chat?: { enabled?: boolean; blockedWords?: string[]; allowedWords?: string[] };
       blockedWords?: string[];
       allowedWords?: string[];
     }>('/api/social/profanity-rules', { timeoutMs: 4_500 });
     if (outcome.ok && outcome.data) {
       lastProfanitySyncAt = Date.now();
-      const updated = setCustomProfanityRules({
+      if (outcome.data.posts || outcome.data.chat) {
+        const scoped = setScopedProfanityRules({
+          ...(outcome.data.posts ? { posts: outcome.data.posts } : {}),
+          ...(outcome.data.chat ? { chat: outcome.data.chat } : {}),
+        });
+        return { ok: true, ...scoped, ...getCustomProfanityRules() };
+      }
+      const flat = setCustomProfanityRules({
         blockedWords: Array.isArray(outcome.data.blockedWords) ? outcome.data.blockedWords : [],
         allowedWords: Array.isArray(outcome.data.allowedWords) ? outcome.data.allowedWords : [],
       });
-      return { ok: true, ...updated };
+      return { ok: true, ...getScopedProfanityRules(), ...flat };
     }
   } catch {
     // ignore offline errors
   }
-  const { getCustomProfanityRules } = await import('./profanityFilter');
-  return { ok: false, ...getCustomProfanityRules() };
+  return { ok: false, ...getScopedProfanityRules(), ...getCustomProfanityRules() };
 }
 
 export async function fetchDirectoryProfiles(): Promise<{
@@ -306,10 +368,29 @@ export async function fetchPostsFeed(): Promise<{
 export async function createSocialPost(params: {
   text: string;
   imageDataUrl?: string;
-}): Promise<{ ok: boolean; post?: SocialPostItem; error?: string }> {
+  clientTempId?: string;
+}): Promise<{ ok: boolean; queuedOffline?: boolean; post?: SocialPostItem; error?: string }> {
   await syncRemoteProfanityRules();
   const profile = loadOperatorProfile();
   const deviceId = getOrCreateDeviceId();
+  const clientTempId =
+    params.clientTempId ||
+    `post_tmp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    enqueueOfflinePost({
+      clientTempId,
+      text: params.text,
+      ...(params.imageDataUrl ? { imageDataUrl: params.imageDataUrl } : {}),
+      createdAt: new Date().toISOString(),
+    });
+    return {
+      ok: false,
+      queuedOffline: true,
+      error: 'لا يوجد اتصال — تم حفظ المنشور في صندوق الانتظار وسيُنشر فور عودة الاتصال.',
+    };
+  }
+
   const outcome = await postJsonToBackendEndpoints<{
     ok: boolean;
     post?: SocialPostItem;
@@ -320,15 +401,72 @@ export async function createSocialPost(params: {
       operatorName: profile.name || 'مستخدم_عام',
       operatorPhone: profile.phone || '',
       text: params.text,
+      clientTempId,
       ...(params.imageDataUrl ? { imageDataUrl: params.imageDataUrl } : {}),
     },
     { headers: buildActorHeaders() }
   );
+
+  if (!outcome.ok && outcome.retriable) {
+    enqueueOfflinePost({
+      clientTempId,
+      text: params.text,
+      ...(params.imageDataUrl ? { imageDataUrl: params.imageDataUrl } : {}),
+      createdAt: new Date().toISOString(),
+    });
+    return {
+      ok: false,
+      queuedOffline: true,
+      error: 'تعذر الوصول للخادم حالياً — تم حفظ البوست في صندوق الانتظار وسيرفع تلقائياً.',
+    };
+  }
+
   return {
     ok: outcome.ok,
     post: outcome.data?.post,
     error: outcome.error,
   };
+}
+
+let isFlushingPosts = false;
+
+export async function flushPostsOfflineOutbox(): Promise<number> {
+  if (isFlushingPosts) return 0;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return 0;
+  const queued = await readStorageArrayWithFallback<QueuedOfflinePost>(
+    POSTS_OUTBOX_STORAGE_KEY,
+    IDB_POSTS_OUTBOX_KEY
+  );
+  if (queued.length === 0) {
+    if (postsOutboxMemory.length > 0) savePostsOfflineOutbox([]);
+    return 0;
+  }
+
+  isFlushingPosts = true;
+  const remaining: QueuedOfflinePost[] = [];
+  let flushedCount = 0;
+
+  try {
+    for (let i = 0; i < queued.length; i += 1) {
+      const item = queued[i];
+      const res = await createSocialPost({
+        text: item.text,
+        imageDataUrl: item.imageDataUrl,
+        clientTempId: item.clientTempId,
+      });
+      if (res.ok) {
+        flushedCount += 1;
+      } else if (res.queuedOffline) {
+        // Strict FIFO: pause on connectivity failure and keep remaining items in exact order
+        remaining.push(item, ...queued.slice(i + 1));
+        break;
+      }
+    }
+    savePostsOfflineOutbox(remaining);
+    return flushedCount;
+  } finally {
+    isFlushingPosts = false;
+  }
 }
 
 export async function updateSocialPost(
@@ -380,37 +518,69 @@ export interface QueuedOfflineChatMessage {
   createdAt: string;
 }
 
+let chatOutboxMemory: QueuedOfflineChatMessage[] = [];
+
 export function loadChatOfflineOutbox(): QueuedOfflineChatMessage[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem(CHAT_OUTBOX_STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (Array.isArray(parsed)) {
+      return parsed.length >= chatOutboxMemory.length ? parsed : chatOutboxMemory;
+    }
   } catch {
-    return [];
+    // ignore storage read error
   }
+  return chatOutboxMemory;
 }
 
 export function saveChatOfflineOutbox(items: QueuedOfflineChatMessage[]): void {
+  const bounded = items.slice(-100);
+  chatOutboxMemory = bounded;
   if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(
-      CHAT_OUTBOX_STORAGE_KEY,
-      JSON.stringify(items.slice(0, 100))
-    );
-  } catch {
-    // ignore
-  }
+  writeStorageJsonResilient(CHAT_OUTBOX_STORAGE_KEY, IDB_CHAT_OUTBOX_KEY, bounded, {
+    trackArrayCount: true,
+  });
 }
 
 export function enqueueOfflineChatMessage(
   msg: QueuedOfflineChatMessage
 ): QueuedOfflineChatMessage[] {
   const current = loadChatOfflineOutbox();
-  if (current.some((m) => m.clientTempId === msg.clientTempId)) return current;
-  const next = [...current, msg];
-  saveChatOfflineOutbox(next);
+  const next = upsertFifoQueueItem(current, msg, 100);
+  if (next !== current) {
+    saveChatOfflineOutbox(next);
+  }
   return next;
+}
+
+export async function hydrateSocialOutboxesFromIdb(): Promise<{
+  postsCount: number;
+  chatCount: number;
+}> {
+  if (typeof window === 'undefined') return { postsCount: 0, chatCount: 0 };
+  const [posts, chats] = await Promise.all([
+    readStorageArrayWithFallback<QueuedOfflinePost>(
+      POSTS_OUTBOX_STORAGE_KEY,
+      IDB_POSTS_OUTBOX_KEY
+    ),
+    readStorageArrayWithFallback<QueuedOfflineChatMessage>(
+      CHAT_OUTBOX_STORAGE_KEY,
+      IDB_CHAT_OUTBOX_KEY
+    ),
+  ]);
+  if (posts.length > 0) {
+    postsOutboxMemory = posts;
+    setMemoryPendingCount(POSTS_OUTBOX_STORAGE_KEY, posts.length);
+  }
+  if (chats.length > 0) {
+    chatOutboxMemory = chats;
+    setMemoryPendingCount(CHAT_OUTBOX_STORAGE_KEY, chats.length);
+  }
+  if (posts.length > 0 || chats.length > 0) {
+    notifyOutboxChanged();
+  }
+  return { postsCount: posts.length, chatCount: chats.length };
 }
 
 export async function fetchChatThreads(): Promise<{
@@ -528,30 +698,45 @@ export async function sendChatMessage(params: {
   };
 }
 
-export async function flushChatOfflineOutbox(): Promise<number> {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return 0;
-  const queued = loadChatOfflineOutbox();
-  if (queued.length === 0) return 0;
+let isFlushingChat = false;
 
+export async function flushChatOfflineOutbox(): Promise<number> {
+  if (isFlushingChat) return 0;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return 0;
+  const queued = await readStorageArrayWithFallback<QueuedOfflineChatMessage>(
+    CHAT_OUTBOX_STORAGE_KEY,
+    IDB_CHAT_OUTBOX_KEY
+  );
+  if (queued.length === 0) {
+    if (chatOutboxMemory.length > 0) saveChatOfflineOutbox([]);
+    return 0;
+  }
+
+  isFlushingChat = true;
   const remaining: QueuedOfflineChatMessage[] = [];
   let flushedCount = 0;
 
-  for (const item of queued) {
-    const res = await sendChatMessage({
-      recipientKey: item.recipientKey,
-      recipientName: item.recipientName,
-      text: item.text,
-      clientTempId: item.clientTempId,
-    });
-    if (res.ok) {
-      flushedCount += 1;
-    } else if (res.queuedOffline) {
-      remaining.push(item);
+  try {
+    for (let i = 0; i < queued.length; i += 1) {
+      const item = queued[i];
+      const res = await sendChatMessage({
+        recipientKey: item.recipientKey,
+        recipientName: item.recipientName,
+        text: item.text,
+        clientTempId: item.clientTempId,
+      });
+      if (res.ok) {
+        flushedCount += 1;
+      } else if (res.queuedOffline) {
+        remaining.push(item, ...queued.slice(i + 1));
+        break;
+      }
     }
+    saveChatOfflineOutbox(remaining);
+    return flushedCount;
+  } finally {
+    isFlushingChat = false;
   }
-
-  saveChatOfflineOutbox(remaining);
-  return flushedCount;
 }
 
 export async function markChatThreadRead(peerKey: string): Promise<boolean> {

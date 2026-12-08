@@ -30,6 +30,7 @@ import {
 } from '../utils/socialClient';
 import { containsProfanity } from '../utils/profanityFilter';
 import { useLanguage } from '../utils/i18n';
+import { subscribeOutboxStatus, type OutboxStatusSnapshot } from '../utils/outboxQueue';
 
 interface InternalChatViewProps {
   operatorProfile: OperatorProfile;
@@ -116,6 +117,8 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
   const [isLoadingChat, setIsLoadingChat] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [pendingOutboxVersion, setPendingOutboxVersion] = useState(0);
+  const [outboxStatus, setOutboxStatus] = useState<OutboxStatusSnapshot | null>(null);
+  const prevChatQueuedRef = useRef<number>(loadChatOfflineOutbox().length);
 
   const messagesBottomRef = useRef<HTMLDivElement>(null);
   const composerInputRef = useRef<HTMLInputElement>(null);
@@ -180,17 +183,16 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
   }, [messages, selectedPeerKey, pendingOutboxVersion]);
 
   useEffect(() => {
-    const handleOnline = () => {
-      void flushChatOfflineOutbox().then((sent) => {
-        if (sent > 0) {
-          setPendingOutboxVersion((v) => v + 1);
-          void loadSidebar();
-          if (selectedPeerKey) void loadActiveConversation(selectedPeerKey);
-        }
-      });
-    };
-    window.addEventListener('online', handleOnline);
-    return () => window.removeEventListener('online', handleOnline);
+    return subscribeOutboxStatus((snap) => {
+      setOutboxStatus(snap);
+      const prevQueued = prevChatQueuedRef.current;
+      prevChatQueuedRef.current = snap.counts.chat;
+      if (prevQueued > 0 && snap.counts.chat === 0 && snap.isOnline) {
+        setPendingOutboxVersion((v) => v + 1);
+        void loadSidebar();
+        if (selectedPeerKey) void loadActiveConversation(selectedPeerKey);
+      }
+    });
   }, [selectedPeerKey, loadSidebar, loadActiveConversation]);
 
   // Merge threads + directory contacts (excluding self)
@@ -277,11 +279,11 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
     const text = draftText.trim();
     setSendError(null);
 
-    if (containsProfanity(text)) {
+    if (containsProfanity(text, 'chat')) {
       setSendError(
         isEn
-          ? 'Message blocked: contains inappropriate or abusive language.'
-          : 'تعذر الإرسال: تحتوي الرسالة على ألفاظ غير لائقة أو تحايل يخالف معايير النظام.'
+          ? 'Message blocked by chat filter rules.'
+          : 'تعذر الإرسال: تحتوي الرسالة على ألفاظ محظورة أو تحايل وفق قواعد فلتر المحادثات.'
       );
       return;
     }
@@ -351,16 +353,36 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
             </div>
 
             {offlineOutboxCount > 0 ? (
-              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 font-mono-num shrink-0">
-                {offlineOutboxCount} {isEn ? 'queued' : 'معلق'}
+              <span
+                data-testid="chat-sync-status-badge"
+                className="text-[10px] font-semibold px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 font-mono-num shrink-0"
+              >
+                {offlineOutboxCount} {isEn ? 'queued' : 'بانتظار المزامنة'}
+              </span>
+            ) : !outboxStatus?.isOnline ? (
+              <span
+                data-testid="chat-sync-status-badge"
+                className="inline-flex items-center gap-1 text-[10px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-500/15 px-2 py-0.5 rounded-lg shrink-0"
+              >
+                <WifiOff className="w-3 h-3" />
+                <span>{isEn ? 'Local' : 'محلي'}</span>
               </span>
             ) : (
               <span
-                title={isEn ? 'Synced with Operator Identity' : 'مربوط بالمزامنة وفلتر الحماية'}
+                data-testid="chat-sync-status-badge"
+                title={isEn ? 'Synced with Operator Identity' : 'متزامن ومربوط بفلتر الحماية'}
                 className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 px-2 py-0.5 rounded-lg shrink-0"
               >
                 <ShieldCheck className="w-3 h-3" />
-                <span>{isEn ? 'Synced' : 'متصل'}</span>
+                <span>
+                  {outboxStatus?.isSyncing
+                    ? isEn
+                      ? 'Syncing'
+                      : 'جاري المزامنة'
+                    : isEn
+                    ? 'Synced'
+                    : 'متزامن'}
+                </span>
               </span>
             )}
           </div>

@@ -172,11 +172,113 @@ export function normalizeArabicText(text: string): string {
     .trim();
 }
 
-let customBlockedWords: string[] = [];
-let customAllowedWords: string[] = [];
+export type ProfanityScope = 'posts' | 'chat';
+
+export interface ScopedProfanityRuleSet {
+  enabled: boolean;
+  blockedWords: string[];
+  allowedWords: string[];
+}
+
+export interface ScopedProfanityRulesConfig {
+  posts: ScopedProfanityRuleSet;
+  chat: ScopedProfanityRuleSet;
+}
+
+const DEFAULT_SCOPE_RULE_SET = (): ScopedProfanityRuleSet => ({
+  enabled: true,
+  blockedWords: [],
+  allowedWords: [],
+});
+
+let scopedProfanityRules: ScopedProfanityRulesConfig = {
+  posts: DEFAULT_SCOPE_RULE_SET(),
+  chat: DEFAULT_SCOPE_RULE_SET(),
+};
+
+function normalizeRuleWordList(list: unknown): string[] {
+  if (!Array.isArray(list)) return [];
+  const unique = new Set<string>();
+  const seenLower = new Set<string>();
+  for (const item of list) {
+    const clean = String(item || '').trim().slice(0, 80);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seenLower.has(key)) continue;
+    seenLower.add(key);
+    unique.add(clean);
+  }
+  return Array.from(unique).slice(0, 500);
+}
+
+function normalizeScopeRuleSet(
+  raw: Partial<ScopedProfanityRuleSet> | undefined,
+  fallback: ScopedProfanityRuleSet
+): ScopedProfanityRuleSet {
+  return {
+    enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : fallback.enabled,
+    blockedWords:
+      raw?.blockedWords !== undefined
+        ? normalizeRuleWordList(raw.blockedWords)
+        : [...fallback.blockedWords],
+    allowedWords:
+      raw?.allowedWords !== undefined
+        ? normalizeRuleWordList(raw.allowedWords)
+        : [...fallback.allowedWords],
+  };
+}
 
 function normalizeWhitelistToken(raw: string): string {
   return normalizeArabicText(raw || '');
+}
+
+export function getScopedProfanityRules(): ScopedProfanityRulesConfig {
+  return {
+    posts: {
+      enabled: scopedProfanityRules.posts.enabled,
+      blockedWords: [...scopedProfanityRules.posts.blockedWords],
+      allowedWords: [...scopedProfanityRules.posts.allowedWords],
+    },
+    chat: {
+      enabled: scopedProfanityRules.chat.enabled,
+      blockedWords: [...scopedProfanityRules.chat.blockedWords],
+      allowedWords: [...scopedProfanityRules.chat.allowedWords],
+    },
+  };
+}
+
+export function setScopedProfanityRules(
+  next: Partial<{
+    posts: Partial<ScopedProfanityRuleSet>;
+    chat: Partial<ScopedProfanityRuleSet>;
+    blockedWords: string[];
+    allowedWords: string[];
+  }>
+): ScopedProfanityRulesConfig {
+  if (next.posts || next.chat) {
+    scopedProfanityRules = {
+      posts: normalizeScopeRuleSet(next.posts, scopedProfanityRules.posts),
+      chat: normalizeScopeRuleSet(next.chat, scopedProfanityRules.chat),
+    };
+  } else {
+    const blocked =
+      next.blockedWords !== undefined ? normalizeRuleWordList(next.blockedWords) : undefined;
+    const allowed =
+      next.allowedWords !== undefined ? normalizeRuleWordList(next.allowedWords) : undefined;
+    scopedProfanityRules = {
+      posts: {
+        enabled: scopedProfanityRules.posts.enabled,
+        blockedWords: blocked ?? [...scopedProfanityRules.posts.blockedWords],
+        allowedWords: allowed ?? [...scopedProfanityRules.posts.allowedWords],
+      },
+      chat: {
+        enabled: scopedProfanityRules.chat.enabled,
+        blockedWords: blocked ?? [...scopedProfanityRules.chat.blockedWords],
+        allowedWords: allowed ?? [...scopedProfanityRules.chat.allowedWords],
+      },
+    };
+  }
+  return getScopedProfanityRules();
 }
 
 export function getCustomProfanityRules(): {
@@ -184,38 +286,34 @@ export function getCustomProfanityRules(): {
   allowedWords: string[];
 } {
   return {
-    blockedWords: [...customBlockedWords],
-    allowedWords: [...customAllowedWords],
+    blockedWords: normalizeRuleWordList([
+      ...scopedProfanityRules.posts.blockedWords,
+      ...scopedProfanityRules.chat.blockedWords,
+    ]),
+    allowedWords: normalizeRuleWordList([
+      ...scopedProfanityRules.posts.allowedWords,
+      ...scopedProfanityRules.chat.allowedWords,
+    ]),
   };
 }
 
 export function setCustomProfanityRules(rules: {
   blockedWords?: string[];
   allowedWords?: string[];
+  posts?: Partial<ScopedProfanityRuleSet>;
+  chat?: Partial<ScopedProfanityRuleSet>;
 }): { blockedWords: string[]; allowedWords: string[] } {
-  if (Array.isArray(rules.blockedWords)) {
-    const unique = new Set<string>();
-    for (const item of rules.blockedWords) {
-      const clean = String(item || '').trim().slice(0, 80);
-      if (clean) unique.add(clean);
-    }
-    customBlockedWords = Array.from(unique).slice(0, 500);
-  }
-  if (Array.isArray(rules.allowedWords)) {
-    const unique = new Set<string>();
-    for (const item of rules.allowedWords) {
-      const clean = String(item || '').trim().slice(0, 80);
-      if (clean) unique.add(clean);
-    }
-    customAllowedWords = Array.from(unique).slice(0, 500);
-  }
+  setScopedProfanityRules(rules);
   return getCustomProfanityRules();
 }
 
-function stripAllowedWordsFromNormalized(normalizedText: string): string {
-  if (!normalizedText || customAllowedWords.length === 0) return normalizedText;
+function stripAllowedWordsFromNormalized(
+  normalizedText: string,
+  allowedWords: string[]
+): string {
+  if (!normalizedText || allowedWords.length === 0) return normalizedText;
   let masked = normalizedText;
-  for (const allowed of customAllowedWords) {
+  for (const allowed of allowedWords) {
     const normAllowed = normalizeWhitelistToken(allowed);
     if (!normAllowed) continue;
     const re = new RegExp(escapeRegExp(normAllowed), 'giu');
@@ -224,7 +322,10 @@ function stripAllowedWordsFromNormalized(normalizedText: string): string {
   return masked.replace(/\s+/g, ' ').trim();
 }
 
-function matchesNormalizedCandidate(candidate: string): boolean {
+function matchesNormalizedCandidate(
+  candidate: string,
+  customBlockedWords: string[]
+): boolean {
   if (!candidate) return false;
   const words = candidate.split(/\s+/).filter(Boolean);
   const singleDedupe = candidate.replace(/(.)\1+/g, '$1');
@@ -265,28 +366,31 @@ function matchesNormalizedCandidate(candidate: string): boolean {
   return false;
 }
 
-/**
- * Checks whether the given text contains any forbidden abusive or profanity term,
- * including obfuscation via zero-width chars, tatweel, punctuation, spaced letters, or leetspeak.
- */
-export function containsProfanity(text: string): boolean {
-  if (!text || typeof text !== 'string') return false;
+function containsProfanityForRuleSet(
+  text: string,
+  ruleSet: ScopedProfanityRuleSet
+): boolean {
+  if (!ruleSet.enabled) return false;
 
-  const normalized = stripAllowedWordsFromNormalized(normalizeArabicText(text));
+  const normalized = stripAllowedWordsFromNormalized(
+    normalizeArabicText(text),
+    ruleSet.allowedWords
+  );
   const collapsedSpaces = stripAllowedWordsFromNormalized(
-    collapseSpacedSingleLetters(normalizeArabicText(text))
+    collapseSpacedSingleLetters(normalizeArabicText(text)),
+    ruleSet.allowedWords
   );
 
   if (
-    matchesNormalizedCandidate(normalized) ||
-    matchesNormalizedCandidate(collapsedSpaces)
+    matchesNormalizedCandidate(normalized, ruleSet.blockedWords) ||
+    matchesNormalizedCandidate(collapsedSpaces, ruleSet.blockedWords)
   ) {
     return true;
   }
 
   // English + Leetspeak + Spaced Latin + custom Latin check
   let strippedRaw = stripInvisibleChars(text).toLowerCase();
-  for (const allowed of customAllowedWords) {
+  for (const allowed of ruleSet.allowedWords) {
     const cleanAllowed = stripInvisibleChars(allowed).trim().toLowerCase();
     if (!cleanAllowed) continue;
     strippedRaw = strippedRaw.replace(new RegExp(escapeRegExp(cleanAllowed), 'gi'), ' ');
@@ -308,7 +412,7 @@ export function containsProfanity(text: string): boolean {
     }
   }
 
-  for (const customWord of customBlockedWords) {
+  for (const customWord of ruleSet.blockedWords) {
     const cleanLatin = stripInvisibleChars(customWord).trim().toLowerCase();
     if (!cleanLatin || !/[a-z]/.test(cleanLatin)) continue;
     const re = new RegExp(`\\b${escapeRegExp(cleanLatin)}\\b`, 'i');
@@ -323,12 +427,49 @@ export function containsProfanity(text: string): boolean {
 }
 
 /**
- * Replaces any detected profanity in text with asterisks (***).
+ * Checks whether the given text contains any forbidden abusive or profanity term
+ * for a given scope ('posts' | 'chat' | 'all').
  */
-export function censorProfanity(text: string): string {
+export function containsProfanity(
+  text: string,
+  scope: ProfanityScope | 'all' = 'all'
+): boolean {
+  if (!text || typeof text !== 'string') return false;
+  if (scope === 'posts') {
+    return containsProfanityForRuleSet(text, scopedProfanityRules.posts);
+  }
+  if (scope === 'chat') {
+    return containsProfanityForRuleSet(text, scopedProfanityRules.chat);
+  }
+  return (
+    containsProfanityForRuleSet(text, scopedProfanityRules.posts) ||
+    containsProfanityForRuleSet(text, scopedProfanityRules.chat)
+  );
+}
+
+/**
+ * Replaces any detected profanity in text with asterisks (***) for a given scope.
+ */
+export function censorProfanity(
+  text: string,
+  scope: ProfanityScope | 'all' = 'all'
+): string {
   if (!text || typeof text !== 'string') return '';
+
+  const activeRuleSets: ScopedProfanityRuleSet[] =
+    scope === 'posts'
+      ? [scopedProfanityRules.posts]
+      : scope === 'chat'
+      ? [scopedProfanityRules.chat]
+      : [scopedProfanityRules.posts, scopedProfanityRules.chat];
+
+  const enabledSets = activeRuleSets.filter((r) => r.enabled);
+  if (enabledSets.length === 0) return text;
+
   let result = stripInvisibleChars(text);
-  const allowedNorms = new Set(customAllowedWords.map((w) => normalizeArabicText(w)).filter(Boolean));
+  const blockedCustom = normalizeRuleWordList(enabledSets.flatMap((r) => r.blockedWords));
+  const allowedList = normalizeRuleWordList(enabledSets.flatMap((r) => r.allowedWords));
+  const allowedNorms = new Set(allowedList.map((w) => normalizeArabicText(w)).filter(Boolean));
 
   for (const root of SUBSTRING_AR_ROOTS) {
     if (allowedNorms.has(normalizeArabicText(root))) continue;
@@ -348,7 +489,7 @@ export function censorProfanity(text: string): string {
     result = result.replace(re, '***');
   }
 
-  for (const customWord of customBlockedWords) {
+  for (const customWord of blockedCustom) {
     const clean = customWord.trim();
     if (!clean || allowedNorms.has(normalizeArabicText(clean))) continue;
     const re = new RegExp(escapeRegExp(clean), 'giu');

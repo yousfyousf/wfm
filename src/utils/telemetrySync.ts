@@ -8,15 +8,23 @@
 
 import { CURRENT_APP_VERSION } from './versionTracker.ts';
 import { loadOperatorProfile } from './operatorProfile.ts';
+import {
+  IDB_TELEMETRY_QUEUE_KEY,
+  notifyOutboxChanged,
+  readStorageArrayWithFallback,
+  setMemoryPendingCount,
+  upsertFifoQueueItem,
+  writeStorageJsonResilient,
+} from './outboxQueue.ts';
 
 export const PRIMARY_CLOUD_BACKEND =
-  'https://ais-pre-xbsff7yjxcuwog4rpkttwp-893107686929.europe-west2.run.app';
+  'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
 export const SHARED_CLOUD_BACKEND =
   'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
 export const DEV_CLOUD_BACKEND =
-  'https://ais-dev-xbsff7yjxcuwog4rpkttwp-893107686929.europe-west2.run.app';
-export const LEGACY_DEV_CLOUD_BACKEND =
   'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
+export const LEGACY_DEV_CLOUD_BACKEND =
+  'https://ais-pre-xbsff7yjxcuwog4rpkttwp-893107686929.europe-west2.run.app';
 const CUSTOM_BACKEND_STORAGE_KEY = 'balaghat_custom_backend_url';
 
 const STORAGE_DEVICE_ID_KEY = 'balaghat_device_id_v2';
@@ -544,28 +552,45 @@ export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
   };
 }
 
+let telemetryMemoryQueue: TelemetryPayload[] = [];
+
 function loadQueue(): TelemetryPayload[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = localStorage.getItem(STORAGE_OFFLINE_QUEUE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
+      if (Array.isArray(parsed)) {
+        return parsed.length >= telemetryMemoryQueue.length ? parsed : telemetryMemoryQueue;
+      }
     }
   } catch {
     // ignore
   }
-  return [];
+  return telemetryMemoryQueue;
 }
 
 function saveQueue(queue: TelemetryPayload[]): void {
+  const bounded = queue.slice(-50);
+  telemetryMemoryQueue = bounded;
   if (typeof window === 'undefined') return;
-  try {
-    // Keep max 50 pending events to prevent unbounded storage
-    localStorage.setItem(STORAGE_OFFLINE_QUEUE_KEY, JSON.stringify(queue.slice(0, 50)));
-  } catch {
-    // ignore
+  writeStorageJsonResilient(STORAGE_OFFLINE_QUEUE_KEY, IDB_TELEMETRY_QUEUE_KEY, bounded, {
+    trackArrayCount: true,
+  });
+}
+
+export async function hydrateTelemetryQueueFromIdb(): Promise<TelemetryPayload[]> {
+  if (typeof window === 'undefined') return [];
+  const hydrated = await readStorageArrayWithFallback<TelemetryPayload>(
+    STORAGE_OFFLINE_QUEUE_KEY,
+    IDB_TELEMETRY_QUEUE_KEY
+  );
+  if (hydrated.length > 0) {
+    telemetryMemoryQueue = hydrated;
+    setMemoryPendingCount(STORAGE_OFFLINE_QUEUE_KEY, hydrated.length);
+    notifyOutboxChanged();
   }
+  return hydrated;
 }
 
 let isFlushing = false;
@@ -573,33 +598,44 @@ let isFlushing = false;
 export async function flushTelemetryQueue(): Promise<void> {
   if (isFlushing || typeof window === 'undefined') return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-  const queue = loadQueue();
-  if (queue.length === 0) return;
+  const queue = await readStorageArrayWithFallback<TelemetryPayload>(
+    STORAGE_OFFLINE_QUEUE_KEY,
+    IDB_TELEMETRY_QUEUE_KEY
+  );
+  if (queue.length === 0) {
+    saveQueue([]);
+    return;
+  }
 
   isFlushing = true;
   const remaining: TelemetryPayload[] = [];
   const profile = loadOperatorProfile();
 
-  for (const item of queue) {
-    const enrichedItem: TelemetryPayload = {
-      ...item,
-      operatorName: (item.operatorName || profile.name || 'مستخدم_عام').trim(),
-      operatorPhone: (item.operatorPhone || profile.phone || '').trim(),
-    };
-    const outcome = await postJsonToBackendEndpoints('/api/telemetry/report', enrichedItem);
-    if (!outcome.ok) {
-      if (outcome.statusCode === 403 && (outcome.data as { banned?: boolean } | undefined)?.banned) {
-        remaining.length = 0;
-        break;
-      }
-      if (outcome.retriable) {
-        remaining.push(enrichedItem);
+  try {
+    for (let i = 0; i < queue.length; i += 1) {
+      const item = queue[i];
+      const enrichedItem: TelemetryPayload = {
+        ...item,
+        operatorName: (item.operatorName || profile.name || 'مستخدم_عام').trim(),
+        operatorPhone: (item.operatorPhone || profile.phone || '').trim(),
+      };
+      const outcome = await postJsonToBackendEndpoints('/api/telemetry/report', enrichedItem);
+      if (!outcome.ok) {
+        if (outcome.statusCode === 403 && (outcome.data as { banned?: boolean } | undefined)?.banned) {
+          remaining.length = 0;
+          break;
+        }
+        if (outcome.retriable) {
+          // Preserve strict FIFO ordering: pause and keep current + subsequent items
+          remaining.push(enrichedItem, ...queue.slice(i + 1));
+          break;
+        }
       }
     }
+    saveQueue(remaining);
+  } finally {
+    isFlushing = false;
   }
-
-  saveQueue(remaining);
-  isFlushing = false;
 }
 
 /**
@@ -663,21 +699,18 @@ export async function sendTelemetryAction(params: {
   if (!outcome.ok) {
     if (outcome.retriable) {
       const queue = loadQueue();
-      queue.push(payload);
-      saveQueue(queue);
+      const next = upsertFifoQueueItem(
+        queue.map((q) => ({ ...q, id: q.eventId || `${q.timestamp}_${q.actionType}` })),
+        { ...payload, id: payload.eventId || `${payload.timestamp}_${payload.actionType}` },
+        50
+      ).map(({ id: _omit, ...rest }) => rest as TelemetryPayload);
+      saveQueue(next);
     }
   } else {
     void flushTelemetryQueue();
   }
 
   return outcome.ok;
-}
-
-// Auto-flush on reconnection
-if (typeof window !== 'undefined') {
-  window.addEventListener('online', () => {
-    void flushTelemetryQueue();
-  });
 }
 
 export function neutralizeCsvCell(raw: unknown): string {
@@ -693,7 +726,69 @@ export function sanitizeTelHref(rawPhone: unknown): string {
   return raw.replace(/[^+\d]/g, '');
 }
 
-const MAX_SNAPSHOT_IMAGE_LEN = 32_768;
+const MAX_SNAPSHOT_IMAGE_LEN = 260_000;
+
+export const STORAGE_WORKSPACE_SNAPSHOT_DIRTY_KEY =
+  'balaghat_workspace_snapshot_dirty_v1';
+
+export function hasDirtyWorkspaceSnapshot(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(STORAGE_WORKSPACE_SNAPSHOT_DIRTY_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setDirtyWorkspaceSnapshot(dirty: boolean): void {
+  if (typeof window === 'undefined') return;
+  setMemoryPendingCount(STORAGE_WORKSPACE_SNAPSHOT_DIRTY_KEY, dirty ? 1 : 0);
+  try {
+    if (dirty) {
+      window.localStorage.setItem(STORAGE_WORKSPACE_SNAPSHOT_DIRTY_KEY, 'true');
+    } else {
+      window.localStorage.removeItem(STORAGE_WORKSPACE_SNAPSHOT_DIRTY_KEY);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+  notifyOutboxChanged();
+}
+
+function sanitizeLightReportItem(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object') return raw;
+  const r = raw as Record<string, unknown>;
+  const beforeImg = typeof r.beforeImageDataUrl === 'string' ? r.beforeImageDataUrl : '';
+  const afterImg = typeof r.afterImageDataUrl === 'string' ? r.afterImageDataUrl : '';
+  let lightCustomValues = r.customValues;
+  if (r.customValues && typeof r.customValues === 'object' && !Array.isArray(r.customValues)) {
+    const cvCopy: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(r.customValues as Record<string, unknown>)) {
+      if (
+        typeof v === 'string' &&
+        v.startsWith('data:image/') &&
+        v.length > MAX_SNAPSHOT_IMAGE_LEN
+      ) {
+        cvCopy[k] = '';
+      } else {
+        cvCopy[k] = v;
+      }
+    }
+    lightCustomValues = cvCopy;
+  }
+  return {
+    ...r,
+    beforeImageDataUrl:
+      beforeImg.startsWith('data:image/') && beforeImg.length <= MAX_SNAPSHOT_IMAGE_LEN
+        ? beforeImg
+        : '',
+    afterImageDataUrl:
+      afterImg.startsWith('data:image/') && afterImg.length <= MAX_SNAPSHOT_IMAGE_LEN
+        ? afterImg
+        : '',
+    ...(lightCustomValues ? { customValues: lightCustomValues } : {}),
+  };
+}
 
 export async function syncUserWorkspaceSnapshot(params: {
   operatorName?: string;
@@ -703,11 +798,18 @@ export async function syncUserWorkspaceSnapshot(params: {
   reports: unknown[];
   customColumns?: unknown[];
   activityLogs?: unknown[];
+  templateSchemas?: Record<string, unknown> | unknown[];
+  customTemplates?: unknown[];
+  templateReports?: Record<string, unknown[]>;
+  notes?: unknown[];
   version?: string;
   onPendingDualDeleteIds?: (ids: string[]) => void;
 }): Promise<boolean> {
   if (typeof window === 'undefined') return false;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    setDirtyWorkspaceSnapshot(true);
+    return false;
+  }
 
   const deviceId = getOrCreateDeviceId();
   const profile = loadOperatorProfile();
@@ -717,40 +819,19 @@ export async function syncUserWorkspaceSnapshot(params: {
 
   const lightReports = (Array.isArray(params.reports) ? params.reports : [])
     .slice(0, 10_000)
-    .map((raw) => {
-      if (!raw || typeof raw !== 'object') return raw;
-      const r = raw as Record<string, unknown>;
-      const beforeImg = typeof r.beforeImageDataUrl === 'string' ? r.beforeImageDataUrl : '';
-      const afterImg = typeof r.afterImageDataUrl === 'string' ? r.afterImageDataUrl : '';
-      let lightCustomValues = r.customValues;
-      if (r.customValues && typeof r.customValues === 'object' && !Array.isArray(r.customValues)) {
-        const cvCopy: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(r.customValues as Record<string, unknown>)) {
-          if (
-            typeof v === 'string' &&
-            v.startsWith('data:image/') &&
-            v.length > MAX_SNAPSHOT_IMAGE_LEN
-          ) {
-            cvCopy[k] = '';
-          } else {
-            cvCopy[k] = v;
-          }
-        }
-        lightCustomValues = cvCopy;
-      }
-      return {
-        ...r,
-        beforeImageDataUrl:
-          beforeImg.startsWith('data:image/') && beforeImg.length <= MAX_SNAPSHOT_IMAGE_LEN
-            ? beforeImg
-            : '',
-        afterImageDataUrl:
-          afterImg.startsWith('data:image/') && afterImg.length <= MAX_SNAPSHOT_IMAGE_LEN
-            ? afterImg
-            : '',
-        ...(lightCustomValues ? { customValues: lightCustomValues } : {}),
-      };
-    });
+    .map(sanitizeLightReportItem);
+
+  let lightTemplateReports: Record<string, unknown[]> | undefined;
+  if (params.templateReports && typeof params.templateReports === 'object') {
+    const mapOut: Record<string, unknown[]> = {};
+    for (const [tabId, list] of Object.entries(params.templateReports)) {
+      if (!Array.isArray(list)) continue;
+      mapOut[tabId] = list.slice(0, 2000).map(sanitizeLightReportItem);
+    }
+    if (Object.keys(mapOut).length > 0) {
+      lightTemplateReports = mapOut;
+    }
+  }
 
   const payload = {
     deviceId,
@@ -762,6 +843,10 @@ export async function syncUserWorkspaceSnapshot(params: {
     reports: lightReports,
     customColumns: Array.isArray(params.customColumns) ? params.customColumns.slice(0, 60) : [],
     activityLogs: Array.isArray(params.activityLogs) ? params.activityLogs.slice(0, 500) : [],
+    ...(params.templateSchemas ? { templateSchemas: params.templateSchemas } : {}),
+    ...(Array.isArray(params.customTemplates) ? { customTemplates: params.customTemplates } : {}),
+    ...(lightTemplateReports ? { templateReports: lightTemplateReports } : {}),
+    ...(Array.isArray(params.notes) ? { notes: params.notes.slice(0, 100) } : {}),
   };
 
   const outcome = await postJsonToBackendEndpoints<{
@@ -770,6 +855,8 @@ export async function syncUserWorkspaceSnapshot(params: {
   }>('/api/telemetry/snapshot', payload, {
     timeoutMs: 15_000,
   });
+
+  setDirtyWorkspaceSnapshot(!outcome.ok);
 
   if (
     outcome.ok &&
@@ -802,6 +889,10 @@ export interface WorkspaceRestoreResult {
   columnTitles?: Record<string, string>;
   reports: Array<Record<string, unknown> & { id: string }>;
   customColumns: Array<{ id: string; name: string; type?: string }>;
+  templateSchemas?: Record<string, unknown>;
+  customTemplates?: unknown[];
+  templateReports?: Record<string, Array<Record<string, unknown> & { id: string }>>;
+  notes?: unknown[];
   pendingDualDeleteIds: string[];
   matchedWorkspacesCount: number;
   error?: string;
@@ -821,6 +912,10 @@ export async function restoreUserWorkspaceFromDashboard(params: {
     columnTitles?: Record<string, string>;
     reports?: Array<Record<string, unknown> & { id: string }>;
     customColumns?: Array<{ id: string; name: string; type?: string }>;
+    templateSchemas?: Record<string, unknown>;
+    customTemplates?: unknown[];
+    templateReports?: Record<string, Array<Record<string, unknown> & { id: string }>>;
+    notes?: unknown[];
     pendingDualDeleteIds?: string[];
     matchedWorkspacesCount?: number;
   }>('/api/workspace/restore', {
@@ -850,6 +945,22 @@ export async function restoreUserWorkspaceFromDashboard(params: {
     columnTitles: outcome.data.columnTitles,
     reports: Array.isArray(outcome.data.reports) ? outcome.data.reports : [],
     customColumns: Array.isArray(outcome.data.customColumns) ? outcome.data.customColumns : [],
+    templateSchemas:
+      outcome.data.templateSchemas &&
+      typeof outcome.data.templateSchemas === 'object' &&
+      !Array.isArray(outcome.data.templateSchemas)
+        ? outcome.data.templateSchemas
+        : undefined,
+    customTemplates: Array.isArray(outcome.data.customTemplates)
+      ? outcome.data.customTemplates
+      : undefined,
+    templateReports:
+      outcome.data.templateReports &&
+      typeof outcome.data.templateReports === 'object' &&
+      !Array.isArray(outcome.data.templateReports)
+        ? outcome.data.templateReports
+        : undefined,
+    notes: Array.isArray(outcome.data.notes) ? outcome.data.notes : undefined,
     pendingDualDeleteIds: Array.isArray(outcome.data.pendingDualDeleteIds)
       ? outcome.data.pendingDualDeleteIds
       : [],

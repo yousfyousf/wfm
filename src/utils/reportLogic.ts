@@ -257,6 +257,54 @@ export interface ReportDraft {
   columnTitles?: Record<string, string>;
 }
 
+export type AlertPriorityLevel = 'high' | 'medium' | 'low';
+
+export type CustomAlertSoundType = 'urgent_bell' | 'subtle_chime' | 'soft_ping';
+
+export interface CustomTypeAlertRule {
+  id: string;
+  reportType: string;
+  priority: AlertPriorityLevel;
+  soundEnabled: boolean;
+  visualAlert: boolean;
+  soundType: CustomAlertSoundType;
+}
+
+export const DEFAULT_CUSTOM_TYPE_ALERTS: CustomTypeAlertRule[] = [
+  {
+    id: 'rule_network_break',
+    reportType: 'كسر في الشبكة',
+    priority: 'high',
+    soundEnabled: true,
+    visualAlert: true,
+    soundType: 'urgent_bell',
+  },
+  {
+    id: 'rule_meter_leak',
+    reportType: 'تسرب عداد',
+    priority: 'medium',
+    soundEnabled: true,
+    visualAlert: true,
+    soundType: 'subtle_chime',
+  },
+  {
+    id: 'rule_water_outage',
+    reportType: 'انقطاع مياه',
+    priority: 'high',
+    soundEnabled: true,
+    visualAlert: true,
+    soundType: 'urgent_bell',
+  },
+  {
+    id: 'rule_valve_fault',
+    reportType: 'عطل محبس',
+    priority: 'low',
+    soundEnabled: true,
+    visualAlert: true,
+    soundType: 'soft_ping',
+  },
+];
+
 export interface OneDriveSettings {
   excelFilename: string;
   alertsEnabled: boolean;
@@ -276,6 +324,7 @@ export interface OneDriveSettings {
   emailSummaryRecipient?: string;
   lastEmailSummaryDate?: string;
   googleDriveWebhookUrl?: string;
+  customTypeAlerts?: CustomTypeAlertRule[];
 }
 
 
@@ -1325,6 +1374,11 @@ export interface ReportAlert {
   kind: 'exceeded_delay' | 'approaching_time' | 'approaching_limit';
   title: string;
   message: string;
+  priority?: AlertPriorityLevel;
+  reportType?: string;
+  soundType?: CustomAlertSoundType;
+  soundEnabled?: boolean;
+  visualAlert?: boolean;
 }
 
 export function evaluateReportAlerts(
@@ -1332,8 +1386,8 @@ export function evaluateReportAlerts(
   settings: Pick<
     OneDriveSettings,
     'alertsEnabled' | 'maxDelayMinutesThreshold' | 'approachingMinutesWindow'
-  >,
-  now: Date = new Date(),
+  > & { customTypeAlerts?: CustomTypeAlertRule[] },
+  _now: Date = new Date(),
   monthYearFilter?: string,
   onlyReportIds?: ReadonlySet<string>
 ): ReportAlert[] {
@@ -1341,7 +1395,9 @@ export function evaluateReportAlerts(
   if (onlyReportIds && onlyReportIds.size === 0) return [];
 
   const maxDelay = Math.max(0, Number(settings.maxDelayMinutesThreshold) || 0);
-  const windowMins = Math.max(0, Number(settings.approachingMinutesWindow) || 0);
+  const rules = Array.isArray(settings.customTypeAlerts)
+    ? settings.customTypeAlerts
+    : DEFAULT_CUSTOM_TYPE_ALERTS;
   const monthReports = monthYearFilter
     ? reports.filter((r) => r.monthYear === monthYearFilter)
     : reports;
@@ -1356,6 +1412,20 @@ export function evaluateReportAlerts(
       const reasonSuffix = rec.assignmentIssue?.trim()
         ? ''
         : ' — يجب كتابة إفادة (سبب التأخير).';
+      const detectedType = (rec.reportType || rec.customValues?.['نوع البلاغ'] || '').trim();
+      const detectedLower = detectedType.toLowerCase();
+      const matchedRule = detectedLower
+        ? rules.find((rule) => {
+            const ruleType = (rule.reportType || '').trim().toLowerCase();
+            return ruleType.length > 0 && (detectedLower === ruleType || detectedLower.includes(ruleType) || ruleType.includes(detectedLower));
+          })
+        : undefined;
+
+      const priority: AlertPriorityLevel = matchedRule?.priority ?? 'medium';
+      const soundType: CustomAlertSoundType = matchedRule?.soundType ?? (priority === 'high' ? 'urgent_bell' : priority === 'low' ? 'soft_ping' : 'subtle_chime');
+      const soundEnabled = matchedRule?.soundEnabled ?? true;
+      const visualAlert = matchedRule?.visualAlert ?? true;
+
       alerts.push({
         id: `exceeded-${rec.id}`,
         reportId: rec.id,
@@ -1363,8 +1433,13 @@ export function evaluateReportAlerts(
         location: rec.location,
         severity: 'exceeded',
         kind: 'exceeded_delay',
-        title: 'تجاوز مدة تأخير الإسناد',
+        title: priority === 'high' ? '🚨 بلاغ عاجل متجاوز مدة الإسناد' : 'تجاوز مدة تأخير الإسناد',
         message: `البلاغ ${rec.workOrder} (${rec.location}) استغرق ${rec.assignmentDelayMinutes} دقيقة، متجاوزاً مدة ${maxDelay} دقيقة بـ ${overBy} د${reasonSuffix}`,
+        priority,
+        reportType: detectedType || matchedRule?.reportType || undefined,
+        soundType,
+        soundEnabled,
+        visualAlert,
       });
     }
   }

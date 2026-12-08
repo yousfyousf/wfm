@@ -7,6 +7,7 @@ import {
   postJsonToBackendEndpoints,
 } from './telemetrySync';
 import { CURRENT_APP_VERSION } from './versionTracker';
+import { notifyOutboxChanged, setMemoryPendingCount } from './outboxQueue';
 
 export type RealtimeSyncActionType =
   | 'user_login'
@@ -202,6 +203,7 @@ export function saveSyncQueue(
   storageKey: string = STORAGE_SYNC_QUEUE_KEY
 ): void {
   const bounded = queue.slice(-MAX_SYNC_QUEUE_LENGTH);
+  setMemoryPendingCount(storageKey, bounded.length);
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.setItem(storageKey, JSON.stringify(bounded));
@@ -212,6 +214,7 @@ export function saveSyncQueue(
   idbQueueWriteChain = idbQueueWriteChain
     .catch(() => false)
     .then(() => saveIdbValue(IDB_SYNC_QUEUE_KEY, bounded));
+  notifyOutboxChanged();
 }
 
 export async function loadSyncQueueWithIdbFallback(): Promise<RealtimeSyncEvent[]> {

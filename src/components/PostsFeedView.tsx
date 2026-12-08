@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Clock,
   Edit3,
   ImagePlus,
   Loader2,
@@ -8,6 +9,7 @@ import {
   Search,
   Send,
   Trash2,
+  WifiOff,
   X,
   Check,
   AlertCircle,
@@ -19,11 +21,15 @@ import {
   deleteSocialPost,
   fetchOwnSocialProfile,
   fetchPostsFeed,
+  flushPostsOfflineOutbox,
+  loadPostsOfflineOutbox,
   SocialPostItem,
   updateSocialPost,
 } from '../utils/socialClient';
+import { containsProfanity } from '../utils/profanityFilter';
 import { getOrCreateDeviceId } from '../utils/telemetrySync';
 import { useLanguage } from '../utils/i18n';
+import { subscribeOutboxStatus, type OutboxStatusSnapshot } from '../utils/outboxQueue';
 
 interface PostsFeedViewProps {
   operatorProfile: OperatorProfile;
@@ -77,19 +83,27 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
   const [deletingPostId, setDeletingPostId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
+  const [queuedNotice, setQueuedNotice] = useState<string | null>(null);
+  const [outboxVersion, setOutboxVersion] = useState(0);
+  const [outboxStatus, setOutboxStatus] = useState<OutboxStatusSnapshot | null>(null);
+  const prevPostsQueuedRef = useRef<number>(loadPostsOfflineOutbox().length);
   const publishLockRef = useRef(false);
 
   const loadFeed = useCallback(async () => {
     setIsLoading(true);
     setErrorMsg(null);
     try {
+      const flushed = await flushPostsOfflineOutbox();
+      if (flushed > 0) {
+        setOutboxVersion((v) => v + 1);
+      }
       const [feedRes, meRes] = await Promise.all([fetchPostsFeed(), fetchOwnSocialProfile()]);
       if (meRes.ok && meRes.profile?.userKey) {
         setMyUserKey(meRes.profile.userKey);
       }
       if (feedRes.ok) {
         setPosts(feedRes.posts);
-      } else {
+      } else if (loadPostsOfflineOutbox().length === 0) {
         setErrorMsg(
           feedRes.error || (isEn ? 'Failed to load posts feed.' : 'تعذر تحميل البوستات الآن.')
         );
@@ -101,6 +115,19 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
 
   useEffect(() => {
     void loadFeed();
+  }, [loadFeed]);
+
+  useEffect(() => {
+    return subscribeOutboxStatus((snap) => {
+      setOutboxStatus(snap);
+      const prevQueued = prevPostsQueuedRef.current;
+      prevPostsQueuedRef.current = snap.counts.posts;
+      if (prevQueued > 0 && snap.counts.posts === 0 && snap.isOnline) {
+        setQueuedNotice(null);
+        setOutboxVersion((v) => v + 1);
+        void loadFeed();
+      }
+    });
   }, [loadFeed]);
 
   const handleImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -128,19 +155,40 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
   const handlePublishPost = async (e: React.FormEvent) => {
     e.preventDefault();
     if (publishLockRef.current || isPublishing) return;
-    if (!postText.trim() && !postImage) return;
+    const trimmed = postText.trim();
+    if (!trimmed && !postImage) return;
+    setErrorMsg(null);
+    setQueuedNotice(null);
+
+    if (trimmed && containsProfanity(trimmed, 'posts')) {
+      setErrorMsg(
+        isEn
+          ? 'Post blocked by Posts filter rules.'
+          : 'تعذر النشر: يحتوي البوست على كلمات محظورة أو غير لائقة وفق فلتر البوستات.'
+      );
+      return;
+    }
+
     publishLockRef.current = true;
     setIsPublishing(true);
-    setErrorMsg(null);
     try {
       const res = await createSocialPost({
-        text: postText.trim(),
+        text: trimmed,
         imageDataUrl: postImage,
       });
       if (res.ok && res.post) {
-        setPosts((prev) => [res.post!, ...prev]);
+        setPosts((prev) => [res.post!, ...prev.filter((p) => p.id !== res.post!.id)]);
         setPostText('');
         setPostImage(undefined);
+      } else if (res.queuedOffline) {
+        setPostText('');
+        setPostImage(undefined);
+        setOutboxVersion((v) => v + 1);
+        setQueuedNotice(
+          isEn
+            ? 'Offline: your post was saved in the outbox and will publish automatically when online.'
+            : 'لا يوجد اتصال — تم حفظ البوست في الطابور وسيُنشر تلقائياً فور عودة الإنترنت.'
+        );
       } else {
         setErrorMsg(res.error || (isEn ? 'Could not publish post.' : 'تعذر نشر البوست.'));
       }
@@ -151,8 +199,17 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
   };
 
   const handleSaveEdit = async (postId: string) => {
-    if (!editDraftText.trim()) return;
-    const res = await updateSocialPost(postId, { text: editDraftText.trim() });
+    const trimmed = editDraftText.trim();
+    if (!trimmed) return;
+    if (containsProfanity(trimmed, 'posts')) {
+      setErrorMsg(
+        isEn
+          ? 'Edit blocked by Posts filter rules.'
+          : 'تعذر حفظ التعديل: النص يحتوي على كلمات محظورة وفق فلتر البوستات.'
+      );
+      return;
+    }
+    const res = await updateSocialPost(postId, { text: trimmed });
     if (res.ok && res.post) {
       setPosts((prev) => prev.map((p) => (p.id === postId ? res.post! : p)));
       setEditingPostId(null);
@@ -214,15 +271,56 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void loadFeed()}
-            disabled={isLoading}
-            className="p-2 rounded-xl glass-subtle text-slate-600 dark:text-slate-300 hover:brightness-95 transition-all"
-            title={isEn ? 'Refresh feed' : 'تحديث البوستات'}
-          >
-            <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <span
+              data-testid="posts-sync-status-badge"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-semibold font-mono-num ${
+                !outboxStatus?.isOnline
+                  ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                  : (outboxStatus?.counts.posts || 0) > 0
+                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                  : outboxStatus?.isSyncing
+                  ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  !outboxStatus?.isOnline
+                    ? 'bg-rose-500'
+                    : (outboxStatus?.counts.posts || 0) > 0
+                    ? 'bg-amber-500'
+                    : outboxStatus?.isSyncing
+                    ? 'bg-sky-500 animate-pulse'
+                    : 'bg-emerald-500'
+                }`}
+              />
+              <span>
+                {!outboxStatus?.isOnline
+                  ? isEn
+                    ? 'Offline'
+                    : 'محلي'
+                  : (outboxStatus?.counts.posts || 0) > 0
+                  ? `${outboxStatus?.counts.posts} ${isEn ? 'queued' : 'بانتظار المزامنة'}`
+                  : outboxStatus?.isSyncing
+                  ? isEn
+                    ? 'Syncing'
+                    : 'جاري المزامنة'
+                  : isEn
+                  ? 'Synced'
+                  : 'متزامن'}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => void loadFeed()}
+              disabled={isLoading}
+              className="p-2 rounded-xl glass-subtle text-slate-600 dark:text-slate-300 hover:brightness-95 transition-all"
+              title={isEn ? 'Refresh feed' : 'تحديث البوستات'}
+            >
+              <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
 
         <form onSubmit={handlePublishPost} className="space-y-3">
@@ -258,9 +356,24 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
           )}
 
           {errorMsg && (
-            <div className="rounded-xl px-3 py-2 text-xs font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 flex items-center gap-2">
+            <div
+              role="alert"
+              data-testid="posts-error-banner"
+              className="rounded-xl px-3 py-2 text-xs font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 flex items-center gap-2"
+            >
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {queuedNotice && (
+            <div
+              role="status"
+              data-testid="posts-queued-banner"
+              className="rounded-xl px-3 py-2 text-xs font-semibold bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 flex items-center gap-2"
+            >
+              <WifiOff className="w-4 h-4 shrink-0" />
+              <span>{queuedNotice}</span>
             </div>
           )}
 
@@ -345,6 +458,52 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
           </span>
         </div>
       )}
+
+      {/* Offline Pending Outbox Posts */}
+      {(() => {
+        const queuedPosts = loadPostsOfflineOutbox();
+        if (queuedPosts.length === 0) return null;
+        return (
+          <div className="space-y-3" data-outbox-version={outboxVersion}>
+            {queuedPosts.map((qp) => (
+              <article
+                key={qp.clientTempId}
+                data-testid="queued-offline-post-card"
+                className="glass-surface rounded-3xl p-4 sm:p-5 space-y-2.5 border border-amber-400/50 bg-amber-50/40 dark:bg-amber-950/20"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-xl accent-btn text-white flex items-center justify-center text-xs font-bold shrink-0">
+                      {getInitials(operatorProfile.name)}
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                        {operatorProfile.name || (isEn ? 'Team Member' : 'مشغل ميداني')}
+                      </h3>
+                      <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 inline-flex items-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        <span>{isEn ? 'Pending reconnection...' : 'بانتظار عودة الاتصال...'}</span>
+                      </p>
+                    </div>
+                  </div>
+                </div>
+                {qp.text && (
+                  <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed">
+                    {qp.text}
+                  </p>
+                )}
+                {qp.imageDataUrl && (
+                  <img
+                    src={qp.imageDataUrl}
+                    alt="Queued post"
+                    className="w-full max-h-72 object-cover rounded-2xl border border-amber-300/60"
+                  />
+                )}
+              </article>
+            ))}
+          </div>
+        );
+      })()}
 
       {/* Feed List */}
       {isLoading && posts.length === 0 ? (

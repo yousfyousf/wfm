@@ -1,0 +1,394 @@
+import { loadIdbValue, saveIdbValue } from './appStorage';
+
+export const STORAGE_SYNC_QUEUE_KEY = 'balaghat_onedrive_realtime_queue_v1';
+export const STORAGE_TELEMETRY_QUEUE_KEY = 'balaghat_telemetry_queue_v2';
+export const STORAGE_POSTS_OUTBOX_KEY = 'balaghat_posts_offline_outbox_v1';
+export const STORAGE_CHAT_OUTBOX_KEY = 'balaghat_chat_offline_outbox_v1';
+export const STORAGE_NOTES_KEY = 'balaghat_samsung_notes_v1';
+export const STORAGE_NOTES_PENDING_KEY = 'balaghat_samsung_notes_pending_sync_v1';
+export const STORAGE_WORKSPACE_DIRTY_KEY = 'balaghat_workspace_snapshot_dirty_v1';
+
+export const IDB_TELEMETRY_QUEUE_KEY = 'balaghat_idb_offline_telemetry_queue_v1';
+export const IDB_POSTS_OUTBOX_KEY = 'balaghat_idb_posts_offline_outbox_v1';
+export const IDB_CHAT_OUTBOX_KEY = 'balaghat_idb_chat_offline_outbox_v1';
+export const IDB_NOTES_KEY = 'balaghat_idb_samsung_notes_v1';
+export const IDB_NOTES_PENDING_KEY = 'balaghat_idb_samsung_notes_pending_v1';
+export const IDB_CUSTOM_TEMPLATES_KEY = 'balaghat_idb_applied_template_tabs_v1';
+export const IDB_TEMPLATE_SCHEMAS_KEY = 'balaghat_idb_template_schemas_v1';
+
+export function getTemplateReportsStorageKey(tabId: string): string {
+  return `balaghat_tpl_workspace_${tabId}_reports`;
+}
+
+export function getTemplateReportsIdbKey(tabId: string): string {
+  return `balaghat_idb_tpl_workspace_${tabId}_reports`;
+}
+
+export const OUTBOX_STATUS_EVENT = 'balaghat:outbox-status-changed';
+
+export type OutboxSyncState = 'synced' | 'syncing' | 'pending' | 'offline';
+
+export interface OutboxCounts {
+  syncQueue: number;
+  telemetry: number;
+  posts: number;
+  chat: number;
+  notesPending: number;
+  snapshotDirty: number;
+  totalPending: number;
+}
+
+export interface OutboxStatusSnapshot {
+  status: OutboxSyncState;
+  isOnline: boolean;
+  isSyncing: boolean;
+  pendingCount: number;
+  lastSyncedAt: string | null;
+  lastError: string | null;
+  counts: OutboxCounts;
+}
+
+let isCoordinatorSyncing = false;
+let lastSyncedTimestamp: string | null = null;
+let lastSyncErrorMessage: string | null = null;
+let idbMirrorChain: Promise<unknown> = Promise.resolve();
+
+// In-memory counts mirror so even if localStorage hits quota, IDB-backed items stay counted
+const memoryPendingOverrides = new Map<string, number>();
+
+export function setMemoryPendingCount(channelKey: string, count: number): void {
+  if (count > 0) {
+    memoryPendingOverrides.set(channelKey, count);
+  } else {
+    memoryPendingOverrides.delete(channelKey);
+  }
+}
+
+function readLocalStorageArrayLength(lsKey: string): number {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
+    return memoryPendingOverrides.get(lsKey) || 0;
+  }
+  try {
+    const raw = localStorage.getItem(lsKey);
+    const parsed = raw ? JSON.parse(raw) : null;
+    const lsCount = Array.isArray(parsed) ? parsed.length : 0;
+    return Math.max(lsCount, memoryPendingOverrides.get(lsKey) || 0);
+  } catch {
+    return memoryPendingOverrides.get(lsKey) || 0;
+  }
+}
+
+function readLocalStorageBooleanFlag(lsKey: string): number {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
+    return memoryPendingOverrides.get(lsKey) ? 1 : 0;
+  }
+  try {
+    const raw = localStorage.getItem(lsKey) === 'true' ? 1 : 0;
+    return Math.max(raw, memoryPendingOverrides.get(lsKey) || 0);
+  } catch {
+    return memoryPendingOverrides.get(lsKey) ? 1 : 0;
+  }
+}
+
+export function computeOutboxCounts(): OutboxCounts {
+  const syncQueue = readLocalStorageArrayLength(STORAGE_SYNC_QUEUE_KEY);
+  const telemetry = readLocalStorageArrayLength(STORAGE_TELEMETRY_QUEUE_KEY);
+  const posts = readLocalStorageArrayLength(STORAGE_POSTS_OUTBOX_KEY);
+  const chat = readLocalStorageArrayLength(STORAGE_CHAT_OUTBOX_KEY);
+  const notesPending = readLocalStorageBooleanFlag(STORAGE_NOTES_PENDING_KEY);
+  const snapshotDirty = readLocalStorageBooleanFlag(STORAGE_WORKSPACE_DIRTY_KEY);
+  const totalPending = syncQueue + telemetry + posts + chat + notesPending + snapshotDirty;
+  return {
+    syncQueue,
+    telemetry,
+    posts,
+    chat,
+    notesPending,
+    snapshotDirty,
+    totalPending,
+  };
+}
+
+export function getOutboxStatusSnapshot(options?: { isOnline?: boolean }): OutboxStatusSnapshot {
+  const isOnline =
+    options?.isOnline !== undefined
+      ? options.isOnline
+      : typeof navigator !== 'undefined'
+      ? navigator.onLine !== false
+      : true;
+  const counts = computeOutboxCounts();
+  let status: OutboxSyncState = 'synced';
+  if (!isOnline) {
+    status = 'offline';
+  } else if (isCoordinatorSyncing) {
+    status = 'syncing';
+  } else if (counts.totalPending > 0) {
+    status = 'pending';
+  }
+  return {
+    status,
+    isOnline,
+    isSyncing: isCoordinatorSyncing,
+    pendingCount: counts.totalPending,
+    lastSyncedAt: lastSyncedTimestamp,
+    lastError: lastSyncErrorMessage,
+    counts,
+  };
+}
+
+const outboxListeners = new Set<(snapshot: OutboxStatusSnapshot) => void>();
+
+export function notifyOutboxChanged(): void {
+  const snapshot = getOutboxStatusSnapshot();
+  for (const listener of outboxListeners) {
+    try {
+      listener(snapshot);
+    } catch {
+      // isolate subscriber errors
+    }
+  }
+  if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(OUTBOX_STATUS_EVENT, { detail: snapshot }));
+  }
+}
+
+export function subscribeOutboxStatus(
+  listener: (snapshot: OutboxStatusSnapshot) => void
+): () => void {
+  outboxListeners.add(listener);
+  listener(getOutboxStatusSnapshot());
+  if (typeof window !== 'undefined') {
+    const onOnline = () => listener(getOutboxStatusSnapshot({ isOnline: true }));
+    const onOffline = () => listener(getOutboxStatusSnapshot({ isOnline: false }));
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      outboxListeners.delete(listener);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }
+  return () => {
+    outboxListeners.delete(listener);
+  };
+}
+
+/**
+ * Inserts an item into a queue strictly in chronological FIFO insertion order.
+ * If an item with the same `id` or `clientTempId` already exists, its entry stays in place cleanly.
+ */
+export function upsertFifoQueueItem<
+  T extends { id?: string; clientTempId?: string; createdAt?: string; queuedAt?: string }
+>(queue: T[], item: T, maxItems = 100): T[] {
+  const itemKey = (item.clientTempId || item.id || '').trim();
+  if (itemKey) {
+    const existingIdx = queue.findIndex(
+      (q) => (q.clientTempId || q.id || '').trim() === itemKey
+    );
+    if (existingIdx !== -1) {
+      return queue;
+    }
+  }
+  const next = [...queue, item];
+  if (next.length <= maxItems) return next;
+  return next.slice(next.length - maxItems);
+}
+
+export function writeStorageJsonResilient(
+  lsKey: string,
+  idbKey: string,
+  value: unknown,
+  options?: { trackArrayCount?: boolean; trackBooleanFlag?: boolean }
+): void {
+  if (options?.trackArrayCount && Array.isArray(value)) {
+    setMemoryPendingCount(lsKey, value.length);
+  } else if (options?.trackBooleanFlag) {
+    setMemoryPendingCount(lsKey, value === true || value === 'true' ? 1 : 0);
+  }
+
+  if (typeof localStorage !== 'undefined') {
+    try {
+      if (value === null || value === undefined || value === false) {
+        if (options?.trackBooleanFlag) {
+          localStorage.removeItem(lsKey);
+        } else {
+          localStorage.setItem(lsKey, JSON.stringify(value));
+        }
+      } else if (options?.trackBooleanFlag && value === true) {
+        localStorage.setItem(lsKey, 'true');
+      } else {
+        localStorage.setItem(lsKey, JSON.stringify(value));
+      }
+    } catch {
+      // localStorage quota exceeded — IDB holds full copy including attachments
+    }
+  }
+
+  idbMirrorChain = idbMirrorChain
+    .catch(() => false)
+    .then(() => saveIdbValue(idbKey, value));
+
+  notifyOutboxChanged();
+}
+
+export async function readStorageArrayWithFallback<T>(
+  lsKey: string,
+  idbKey: string
+): Promise<T[]> {
+  let lsItems: T[] = [];
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(lsKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          lsItems = parsed as T[];
+        }
+      }
+    } catch {
+      lsItems = [];
+    }
+  }
+
+  const idbItems = await loadIdbValue<T[]>(idbKey);
+  if (Array.isArray(idbItems) && idbItems.length > 0) {
+    if (lsItems.length === 0) {
+      return idbItems;
+    }
+    // Prefer whichever has more entries or preserve FIFO order with unique keys
+    if (idbItems.length > lsItems.length) {
+      return idbItems;
+    }
+  }
+  return lsItems;
+}
+
+export function writeTemplateReportsResilient<T>(tabId: string, reports: T[]): void {
+  const lsKey = getTemplateReportsStorageKey(tabId);
+  const idbKey = getTemplateReportsIdbKey(tabId);
+  writeStorageJsonResilient(lsKey, idbKey, reports);
+}
+
+export async function readTemplateReportsResilient<T>(tabId: string): Promise<T[]> {
+  return readStorageArrayWithFallback<T>(
+    getTemplateReportsStorageKey(tabId),
+    getTemplateReportsIdbKey(tabId)
+  );
+}
+
+export interface OrderedFlushStep {
+  name:
+    | 'telemetry'
+    | 'realtimeSync'
+    | 'workspaceSnapshot'
+    | 'posts'
+    | 'chat'
+    | 'notes';
+  run: () => Promise<boolean | number | void>;
+}
+
+export interface OrderedFlushResult {
+  executedSteps: string[];
+  failedSteps: string[];
+  skippedOffline: boolean;
+  finalStatus: OutboxSyncState;
+}
+
+let activeOrderedFlushPromise: Promise<OrderedFlushResult> | null = null;
+let queuedOrderedFlushAfterCurrent: OrderedFlushStep[] | null = null;
+
+/**
+ * Coordinates all offline outbox flushes strictly in sequential FIFO order
+ * under an async mutex guard so reconnecting never creates racing writes.
+ */
+export async function runOrderedOutboxFlush(
+  steps: OrderedFlushStep[],
+  options?: { isOnline?: () => boolean }
+): Promise<OrderedFlushResult> {
+  if (activeOrderedFlushPromise) {
+    queuedOrderedFlushAfterCurrent = steps;
+    return activeOrderedFlushPromise;
+  }
+
+  const executeBatch = async (batch: OrderedFlushStep[]): Promise<OrderedFlushResult> => {
+    const onlineCheck =
+      options?.isOnline ||
+      (() => (typeof navigator === 'undefined' ? true : navigator.onLine !== false));
+
+    if (!onlineCheck()) {
+      isCoordinatorSyncing = false;
+      notifyOutboxChanged();
+      return {
+        executedSteps: [],
+        failedSteps: [],
+        skippedOffline: true,
+        finalStatus: 'offline',
+      };
+    }
+
+    isCoordinatorSyncing = true;
+    lastSyncErrorMessage = null;
+    notifyOutboxChanged();
+
+    const executedSteps: string[] = [];
+    const failedSteps: string[] = [];
+
+    for (const step of batch) {
+      if (!onlineCheck()) {
+        failedSteps.push(step.name);
+        break;
+      }
+      executedSteps.push(step.name);
+      try {
+        const res = await step.run();
+        if (res === false) {
+          failedSteps.push(step.name);
+        }
+      } catch (err) {
+        failedSteps.push(step.name);
+        lastSyncErrorMessage = err instanceof Error ? err.message : 'sync_step_failed';
+      }
+    }
+
+    isCoordinatorSyncing = false;
+    const isNowOnline = onlineCheck();
+    if (isNowOnline && failedSteps.length === 0) {
+      lastSyncedTimestamp = new Date().toISOString();
+    }
+    const snap = getOutboxStatusSnapshot({ isOnline: isNowOnline });
+    notifyOutboxChanged();
+
+    return {
+      executedSteps,
+      failedSteps,
+      skippedOffline: !isNowOnline,
+      finalStatus: snap.status,
+    };
+  };
+
+  const runner = (async (): Promise<OrderedFlushResult> => {
+    let result = await executeBatch(steps);
+    while (queuedOrderedFlushAfterCurrent) {
+      const nextSteps = queuedOrderedFlushAfterCurrent;
+      queuedOrderedFlushAfterCurrent = null;
+      result = await executeBatch(nextSteps);
+    }
+    return result;
+  })().finally(() => {
+    if (activeOrderedFlushPromise === runner) {
+      activeOrderedFlushPromise = null;
+    }
+  });
+
+  activeOrderedFlushPromise = runner;
+  return runner;
+}
+
+export function resetOutboxCoordinatorStateForTests(): void {
+  isCoordinatorSyncing = false;
+  lastSyncedTimestamp = null;
+  lastSyncErrorMessage = null;
+  activeOrderedFlushPromise = null;
+  queuedOrderedFlushAfterCurrent = null;
+  memoryPendingOverrides.clear();
+}

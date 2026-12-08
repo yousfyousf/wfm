@@ -65,6 +65,7 @@ export interface StoredUserProfile {
 
 export interface StoredPost {
   id: string;
+  clientTempId?: string;
   authorKey: string;
   authorDeviceId: string;
   authorName: string;
@@ -179,6 +180,7 @@ export function createSocialStore(options?: {
         );
         return {
           id: sanitizeTextField(p.id, 64) || `post_${crypto.randomBytes(4).toString('hex')}`,
+          ...(p.clientTempId ? { clientTempId: sanitizeTextField(p.clientTempId, 64) } : {}),
           authorKey: sanitizeTextField(p.authorKey, 80) || 'unknown_user',
           authorDeviceId: sanitizeTextField(p.authorDeviceId, 64) || 'unknown_device',
           authorName: sanitizeTextField(p.authorName, 100) || 'مستخدم_عام',
@@ -320,14 +322,15 @@ export function createSocialStore(options?: {
     operatorPhone?: unknown;
     text?: unknown;
     imageDataUrl?: unknown;
+    clientTempId?: unknown;
   }): StoredPost => {
     const cleanText = sanitizeTextField(params.text, 1500);
     const cleanImage = sanitizeImageDataUrl(params.imageDataUrl, MAX_POST_IMAGE_DATA_URL_LEN);
     if (!cleanText && !cleanImage) {
       throw new Error('لا يمكن نشر بوست فارغ. أضف نصاً أو صورة.');
     }
-    if (cleanText && containsProfanity(cleanText)) {
-      throw new Error('تم رفض المنشور لاحتوائه على ألفاظ مسيئة أو غير لائقة تخالف معايير النظام.');
+    if (cleanText && containsProfanity(cleanText, 'posts')) {
+      throw new Error('تم رفض المنشور لاحتوائه على ألفاظ محظورة أو غير لائقة وفق فلتر البوستات.');
     }
     const cleanDeviceId = sanitizeTextField(params.deviceId, 64) || 'unknown_device';
     const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
@@ -336,10 +339,18 @@ export function createSocialStore(options?: {
       operatorPhone: cleanPhone,
       deviceId: cleanDeviceId,
     });
+    const cleanTempId = sanitizeTextField(params.clientTempId, 64);
+    if (cleanTempId) {
+      const existingDup = posts.find(
+        (p) => p.authorKey === authorKey && p.clientTempId === cleanTempId
+      );
+      if (existingDup) return existingDup;
+    }
     const existingProfile = profiles.get(authorKey);
 
     const post: StoredPost = {
       id: `post_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
+      ...(cleanTempId ? { clientTempId: cleanTempId } : {}),
       authorKey,
       authorDeviceId: cleanDeviceId,
       authorName: existingProfile?.operatorName || cleanName,
@@ -396,8 +407,8 @@ export function createSocialStore(options?: {
 
     const nextText =
       params.text !== undefined ? sanitizeTextField(params.text, 1500) : target.text;
-    if (nextText && containsProfanity(nextText)) {
-      return { ok: false, status: 400, error: 'تم رفض التعديل لاحتوائه على ألفاظ مسيئة.' };
+    if (nextText && containsProfanity(nextText, 'posts')) {
+      return { ok: false, status: 400, error: 'تم رفض التعديل لاحتوائه على ألفاظ محظورة وفق فلتر البوستات.' };
     }
     const nextImage = params.removeImage
       ? undefined
@@ -514,8 +525,8 @@ export function createSocialStore(options?: {
     if (senderKey === recipientKey) {
       throw new Error('لا يمكن إرسال رسالة لنفس الحساب.');
     }
-    if (containsProfanity(text)) {
-      throw new Error('تعذر إرسال الرسالة لاحتوائها على ألفاظ مسيئة أو غير لائقة تخالف قواعد النظام.');
+    if (containsProfanity(text, 'chat')) {
+      throw new Error('تعذر إرسال الرسالة لاحتوائها على ألفاظ محظورة وفق فلتر المحادثات.');
     }
 
     const cleanTempId = sanitizeTextField(params.clientTempId, 64);
@@ -568,8 +579,8 @@ export function createSocialStore(options?: {
 
     const nextText = sanitizeTextField(params.text, 1200);
     if (!nextText) return { ok: false, status: 400, error: 'نص الرسالة مطلوب.' };
-    if (containsProfanity(nextText)) {
-      return { ok: false, status: 400, error: 'تعذر حفظ التعديل لاحتوائه على ألفاظ مسيئة.' };
+    if (containsProfanity(nextText, 'chat')) {
+      return { ok: false, status: 400, error: 'تعذر حفظ التعديل لاحتوائه على ألفاظ محظورة وفق فلتر المحادثات.' };
     }
 
     const updated: StoredChatMessage = {

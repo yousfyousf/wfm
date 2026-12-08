@@ -17,7 +17,8 @@ test('resolveServerEnvConfig supplies safe defaults when optional env vars are u
   assert.equal(cfg.isDashboardSecretEphemeral, true);
   assert.ok(cfg.dashboardSigningSecret.length >= 32);
 
-  assert.deepEqual(cfg.allowedOrigins, []);
+  assert.ok(cfg.allowedOrigins.length > 0);
+  assert.ok(cfg.allowedOrigins.includes('http://localhost:3000'));
   assert.deepEqual(cfg.allowedSummaryRecipients, ['youssef.i.ahmed.dev@gmail.com']);
   assert.equal(cfg.syncAllowClientWebhooks, false);
   assert.equal(cfg.emailConfigured, false);

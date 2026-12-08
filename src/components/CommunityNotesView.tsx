@@ -22,6 +22,8 @@ import {
   countMatchesInNote,
   createEmptyNote,
   fetchCloudNotes,
+  hasNotesPendingSync,
+  hydrateNotesFromIdb,
   loadLocalNotes,
   mergeCloudAndLocalNotes,
   saveCloudNotes,
@@ -32,6 +34,7 @@ import {
   type NoteThemeColor,
   type SamsungNoteItem,
 } from '../utils/notesStorage';
+import { subscribeOutboxStatus } from '../utils/outboxQueue';
 
 const NOTE_COLOR_META: Record<
   NoteThemeColor,
@@ -141,11 +144,18 @@ export const CommunityNotesView: React.FC = () => {
   const [showHighlightPreview, setShowHighlightPreview] = useState(false);
   const [newTaskText, setNewTaskText] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [saveState, setSaveState] = useState<'saved' | 'saving' | 'offline'>('saved');
+  const [saveState, setSaveState] = useState<'saved' | 'saving' | 'offline'>(() =>
+    typeof navigator !== 'undefined' && navigator.onLine === false
+      ? 'offline'
+      : hasNotesPendingSync()
+      ? 'offline'
+      : 'saved'
+  );
 
   const cloudTimerRef = useRef<number | null>(null);
   const latestNotesRef = useRef(notes);
   latestNotesRef.current = notes;
+  const prevPendingRef = useRef<boolean>(hasNotesPendingSync());
 
   useEffect(() => {
     if (!activeNoteId && notes.length > 0) {
@@ -155,6 +165,11 @@ export const CommunityNotesView: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
+    void hydrateNotesFromIdb().then((idbNotes) => {
+      if (!cancelled && idbNotes.length > 0) {
+        setNotes((prev) => mergeCloudAndLocalNotes(prev, idbNotes));
+      }
+    });
     void fetchCloudNotes().then((res) => {
       if (cancelled || !res.ok || res.notes.length === 0) return;
       setNotes((prev) => {
@@ -182,7 +197,26 @@ export const CommunityNotesView: React.FC = () => {
   };
 
   useEffect(() => {
+    const unsubOutbox = subscribeOutboxStatus((snap) => {
+      if (!snap.isOnline) {
+        setSaveState('offline');
+      } else if (snap.counts.notesPending > 0 && snap.isSyncing) {
+        setSaveState('saving');
+      } else if (prevPendingRef.current && snap.counts.notesPending === 0 && snap.isOnline) {
+        setSaveState('saved');
+      }
+      prevPendingRef.current = snap.counts.notesPending > 0;
+    });
+    const handleNotesRestored = () => {
+      const next = loadLocalNotes();
+      if (next.length > 0) {
+        setNotes(next);
+      }
+    };
+    window.addEventListener('balaghat:notes-restored', handleNotesRestored);
     return () => {
+      unsubOutbox();
+      window.removeEventListener('balaghat:notes-restored', handleNotesRestored);
       if (cloudTimerRef.current) window.clearTimeout(cloudTimerRef.current);
     };
   }, []);
@@ -302,15 +336,15 @@ export const CommunityNotesView: React.FC = () => {
             <Cloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
             {saveState === 'saving'
               ? language === 'en'
-                ? 'Saving...'
-                : 'جاري الحفظ...'
+                ? 'Syncing...'
+                : 'جاري المزامنة...'
               : saveState === 'offline'
               ? language === 'en'
                 ? 'Saved locally'
                 : 'محفوظ محلياً'
               : language === 'en'
-              ? 'Auto-saved'
-              : 'حفظ تلقائي'}
+              ? 'Synced'
+              : 'متزامن'}
           </span>
 
           <button

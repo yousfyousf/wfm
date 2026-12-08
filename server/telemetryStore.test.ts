@@ -230,7 +230,8 @@ test('createUserWorkspacesStore stores, sanitizes, lists, retrieves, and deletes
 
   try {
     const store = createUserWorkspacesStore({ persistFilePath: storePath });
-    const hugeBase64 = 'data:image/png;base64,' + 'A'.repeat(40_000);
+    const hugeBase64 = 'data:image/png;base64,' + 'A'.repeat(270_000);
+    const normalBase64 = 'data:image/png;base64,' + 'B'.repeat(100_000);
 
     const s1 = store.upsertWorkspace({
       deviceId: 'dev_user_1',
@@ -254,7 +255,7 @@ test('createUserWorkspacesStore stores, sanitizes, lists, retrieves, and deletes
           assignmentIssue: '',
           beforeImageDataUrl: hugeBase64,
           beforeImageName: 'before.png',
-          afterImageDataUrl: 'data:image/png;base64,tiny',
+          afterImageDataUrl: normalBase64,
           afterImageName: 'after.png',
           customValues: {
             __proto__: 'evil',
@@ -301,10 +302,10 @@ test('createUserWorkspacesStore stores, sanitizes, lists, retrieves, and deletes
     assert.ok(u1);
     assert.equal(u1.operatorName, 'أحمد العتيبي');
     assert.equal(u1.reports.length, 1);
-    // Huge inline base64 >32KB must be stripped while metadata filename stays
+    // Huge inline base64 >260KB must be stripped while <=260KB base64 is retained
     assert.equal(u1.reports[0].beforeImageDataUrl, '');
     assert.equal(u1.reports[0].beforeImageName, 'before.png');
-    assert.equal(u1.reports[0].afterImageDataUrl, 'data:image/png;base64,tiny');
+    assert.equal(u1.reports[0].afterImageDataUrl, normalBase64);
     assert.equal(u1.reports[0].customValues?.col_1, 'قيمة مخصصة');
     assert.equal(Object.prototype.hasOwnProperty.call(u1.reports[0].customValues || {}, '__proto__'), false);
 
@@ -559,6 +560,103 @@ test('createUserWorkspacesStore folds 900+ reports across sessions/deviceIds sha
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('createUserWorkspacesStore persists and restores customTemplates, templateSchemas, templateReports, and notes across disk reloads', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-full-restore-'));
+  const storePath = path.join(tmpDir, 'workspaces.json');
+
+  try {
+    const store = createUserWorkspacesStore({ persistFilePath: storePath });
+    store.upsertWorkspace({
+      deviceId: 'dev_orig',
+      operatorName: 'خالد الميداني',
+      operatorPhone: '0507778899',
+      version: '2.0.17',
+      reports: [
+        {
+          id: 'main-rep-1',
+          contractor: 'الخريف',
+          reportType: 'تسرب عداد',
+          location: 'جدة',
+          workOrder: 'WO-771',
+          operationDate: '06-12-2026',
+          operationStartTime: '09:00',
+          whatsappReceivedTime: '09:02',
+          assignmentDate: '06-12-2026',
+          assignmentTime: '09:05',
+          reportIssue: '',
+          assignmentDelayMinutes: 5,
+          assignmentIssue: '',
+          monthYear: '12-2026',
+          createdAt: '2026-12-06T09:05:00.000Z',
+        },
+      ],
+      customTemplates: [
+        {
+          id: 'tpl_1',
+          name: 'قالب صيانة مضخات',
+          template: { id: 'tpl_1', name: 'قالب صيانة مضخات', customColumns: [] },
+        },
+      ],
+      templateSchemas: {
+        tpl_1: {
+          templateId: 'tpl_1',
+          customColumns: [{ id: 'col_pump', name: 'رقم المضخة', type: 'text' }],
+        },
+      },
+      templateReports: {
+        tpl_1: [
+          {
+            id: 'tpl-rep-1',
+            contractor: 'الخريف',
+            reportType: 'فحص مضخة',
+            location: 'جنوب الرياض',
+            workOrder: 'TPL-WO-1',
+            operationDate: '06-12-2026',
+            operationStartTime: '10:00',
+            whatsappReceivedTime: '10:02',
+            assignmentDate: '06-12-2026',
+            assignmentTime: '10:05',
+            reportIssue: '',
+            assignmentDelayMinutes: 5,
+            assignmentIssue: '',
+            monthYear: '12-2026',
+            createdAt: '2026-12-06T10:05:00.000Z',
+          },
+        ],
+      },
+      notes: [
+        {
+          id: 'note_1',
+          title: 'ملاحظة مهمة',
+          content: 'فحص الصمام الرئيسي',
+          color: 'sky',
+          pinned: true,
+          checklist: [{ id: 'chk_1', text: 'تأكيد الإغلاق', checked: false }],
+          createdAt: '2026-12-06T08:00:00.000Z',
+          updatedAt: '2026-12-06T08:05:00.000Z',
+        },
+      ],
+    });
+
+    const reloaded = createUserWorkspacesStore({ persistFilePath: storePath });
+    const restored = reloaded.restoreByIdentity({
+      operatorName: 'خالد الميداني',
+      operatorPhone: '+966 50 777 8899',
+    });
+
+    assert.equal(restored.matched, true);
+    assert.equal(restored.reports.length, 1);
+    assert.equal(restored.customTemplates.length, 1);
+    assert.ok(restored.templateSchemas.tpl_1);
+    assert.equal(restored.templateReports.tpl_1?.length, 1);
+    assert.equal(restored.templateReports.tpl_1?.[0].id, 'tpl-rep-1');
+    assert.equal(restored.notes.length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
 

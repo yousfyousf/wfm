@@ -79,6 +79,83 @@ export function playCommunityNotificationChime(
   }
 }
 
+export function playCustomAlertSound(
+  soundType: 'urgent_bell' | 'subtle_chime' | 'soft_ping' = 'urgent_bell',
+  enabled: boolean = true
+): void {
+  if (!enabled || typeof window === 'undefined') return;
+
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+
+    const t0 = ctx.currentTime + 0.01;
+
+    if (soundType === 'urgent_bell') {
+      const freqs = [880, 1174.66, 880, 1174.66];
+      freqs.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, t0 + idx * 0.12);
+
+        gain.gain.setValueAtTime(0.0001, t0 + idx * 0.12);
+        gain.gain.exponentialRampToValueAtTime(0.08, t0 + idx * 0.12 + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + idx * 0.12 + 0.22);
+
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t0 + idx * 0.12);
+        osc.stop(t0 + idx * 0.12 + 0.24);
+      });
+      setTimeout(() => void ctx.close().catch(() => {}), 700);
+    } else if (soundType === 'subtle_chime') {
+      const freqs = [523.25, 659.25, 783.99];
+      freqs.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t0 + idx * 0.1);
+
+        gain.gain.setValueAtTime(0.0001, t0 + idx * 0.1);
+        gain.gain.exponentialRampToValueAtTime(0.05, t0 + idx * 0.1 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + idx * 0.1 + 0.28);
+
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t0 + idx * 0.1);
+        osc.stop(t0 + idx * 0.1 + 0.3);
+      });
+      setTimeout(() => void ctx.close().catch(() => {}), 700);
+    } else {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(440, t0);
+
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(0.045, t0 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.35);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.38);
+      setTimeout(() => void ctx.close().catch(() => {}), 500);
+    }
+  } catch {
+    // ignore AudioContext blocked before interaction
+  }
+}
+
 export function detectNewCommunityItems(params: {
   posts: Array<{
     id: string;

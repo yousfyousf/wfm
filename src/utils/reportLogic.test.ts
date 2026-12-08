@@ -866,5 +866,66 @@ test('filterReports and matchesReportAttributes support custom dateFrom and date
   assert.equal(allUnfiltered.length, 3);
 });
 
+test('evaluateReportAlerts matches customTypeAlerts rules and assigns priority, sound, and visual flags', () => {
+  const sample = [
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'alert-high',
+      workOrder: '10000000000001',
+      reportType: 'كسر في الشبكة',
+      assignmentDelayMinutes: 25,
+      monthYear: '12-2026',
+    },
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'alert-low',
+      workOrder: '10000000000002',
+      reportType: 'عطل محبس',
+      assignmentDelayMinutes: 20,
+      monthYear: '12-2026',
+    },
+  ];
+
+  const alerts = evaluateReportAlerts(
+    sample,
+    {
+      alertsEnabled: true,
+      maxDelayMinutesThreshold: 15,
+      approachingMinutesWindow: 5,
+      customTypeAlerts: [
+        {
+          id: 'r1',
+          reportType: 'كسر في الشبكة',
+          priority: 'high',
+          soundEnabled: true,
+          visualAlert: true,
+          soundType: 'urgent_bell',
+        },
+        {
+          id: 'r2',
+          reportType: 'عطل محبس',
+          priority: 'low',
+          soundEnabled: false,
+          visualAlert: true,
+          soundType: 'soft_ping',
+        },
+      ],
+    },
+    new Date(),
+    '12-2026'
+  );
+
+  assert.equal(alerts.length, 2);
+  assert.equal(alerts[0].priority, 'high');
+  assert.equal(alerts[0].soundType, 'urgent_bell');
+  assert.equal(alerts[0].soundEnabled, true);
+  assert.match(alerts[0].title, /عاجل/);
+
+  assert.equal(alerts[1].priority, 'low');
+  assert.equal(alerts[1].soundType, 'soft_ping');
+  assert.equal(alerts[1].soundEnabled, false);
+});
+
+
 
 

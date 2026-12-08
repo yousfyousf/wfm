@@ -36,7 +36,11 @@ import {
   type ReportRecord,
 } from '../utils/reportLogic';
 import type { OperatorProfile } from '../utils/operatorProfile';
-import { sendTelemetryAction } from '../utils/telemetrySync';
+import { sendTelemetryAction, setDirtyWorkspaceSnapshot } from '../utils/telemetrySync';
+import {
+  readTemplateReportsResilient,
+  writeTemplateReportsResilient,
+} from '../utils/outboxQueue';
 import { exportReportsToExcelBlob } from '../utils/excelExport';
 import {
   parseExcelWorkbookBuffer,
@@ -164,30 +168,72 @@ export const ActiveTemplateInspectionView: React.FC<
     return [];
   });
 
-  // Reload reports cleanly if switching directly from one template tab to another
+  const hydratedTabIdRef = React.useRef<string>('');
+
+  // Reload reports cleanly if switching directly from one template tab to another or on external restore
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(`balaghat_tpl_workspace_${templateTab.id}_reports`);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          setReports(parsed);
-          return;
+    let cancelled = false;
+    hydratedTabIdRef.current = '';
+
+    const loadSyncFromLocalStorage = (): ReportRecord[] => {
+      try {
+        const raw = localStorage.getItem(`balaghat_tpl_workspace_${templateTab.id}_reports`);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) return parsed;
         }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
-    }
-    setReports([]);
+      return [];
+    };
+
+    const reloadAllSources = async () => {
+      const lsReports = loadSyncFromLocalStorage();
+      if (lsReports.length > 0) {
+        setReports(lsReports);
+      }
+      const idbFallback = await readTemplateReportsResilient<ReportRecord>(templateTab.id);
+      if (cancelled) return;
+      if (idbFallback.length > lsReports.length) {
+        setReports(idbFallback);
+      } else if (lsReports.length === 0) {
+        setReports(idbFallback);
+      }
+      hydratedTabIdRef.current = templateTab.id;
+    };
+
+    void reloadAllSources();
+
+    const handleRestored = (e: Event) => {
+      const custom = e as CustomEvent<{ tabId?: string }>;
+      if (!custom.detail?.tabId || custom.detail.tabId === templateTab.id) {
+        void reloadAllSources();
+      }
+    };
+    window.addEventListener('balaghat:template-reports-restored', handleRestored);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('balaghat:template-reports-restored', handleRestored);
+    };
   }, [templateTab.id]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(`${storageKey}_reports`, JSON.stringify(reports));
-    } catch {
-      // ignore quota errors
+    if (hydratedTabIdRef.current !== templateTab.id) return;
+    writeTemplateReportsResilient(templateTab.id, reports);
+    if (!isOnline) {
+      setDirtyWorkspaceSnapshot(true);
     }
-  }, [reports, storageKey]);
+    try {
+      window.dispatchEvent(
+        new CustomEvent('balaghat:template-reports-updated', {
+          detail: { tabId: templateTab.id },
+        })
+      );
+    } catch {
+      // ignore dispatch errors
+    }
+  }, [reports, storageKey, templateTab.id, isOnline]);
 
   const customColumns = templateSchema.customColumns;
   const columnOrder = templateSchema.columnOrder;
@@ -599,7 +645,20 @@ export const ActiveTemplateInspectionView: React.FC<
     }, 100);
   };
 
+  const recordDeletedIds = (ids: string[]) => {
+    if (ids.length === 0) return;
+    try {
+      const raw = localStorage.getItem('balaghat_deleted_report_ids_v1');
+      const existing: string[] = raw ? JSON.parse(raw) : [];
+      const merged = Array.from(new Set([...(Array.isArray(existing) ? existing : []), ...ids])).slice(-2000);
+      localStorage.setItem('balaghat_deleted_report_ids_v1', JSON.stringify(merged));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const handleDeleteRecord = (rec: ReportRecord) => {
+    recordDeletedIds([rec.id]);
     setReports((prev) => prev.filter((item) => item.id !== rec.id));
     if (editingId === rec.id) handleReset();
     onNotify?.('success', `تم حذف السجل (${rec.workOrder || rec.id}) من القالب.`);
@@ -607,7 +666,9 @@ export const ActiveTemplateInspectionView: React.FC<
 
   const handleBulkDeleteReports = (targetRecords: ReportRecord[]) => {
     if (!targetRecords || targetRecords.length === 0) return;
-    const idSet = new Set(targetRecords.map((r) => r.id));
+    const ids = targetRecords.map((r) => r.id);
+    recordDeletedIds(ids);
+    const idSet = new Set(ids);
     setReports((prev) => prev.filter((item) => !idSet.has(item.id)));
     if (editingId && idSet.has(editingId)) handleReset();
     onNotify?.('success', `تم حذف ${targetRecords.length} سجل محدد من القالب.`);
@@ -616,7 +677,9 @@ export const ActiveTemplateInspectionView: React.FC<
   const handleDeleteByContractor = () => {
     const contractor = selectedContractorToDelete.trim();
     if (!contractor) return;
-    const count = reports.filter((r) => r.contractor === contractor).length;
+    const targets = reports.filter((r) => r.contractor === contractor);
+    recordDeletedIds(targets.map((r) => r.id));
+    const count = targets.length;
     setReports((prev) => prev.filter((r) => r.contractor !== contractor));
     setDeleteContractorModalOpen(false);
     setSelectedContractorToDelete('');

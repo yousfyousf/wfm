@@ -1,5 +1,14 @@
 import { getJsonFromBackendEndpoints, getOrCreateDeviceId, putJsonToBackendEndpoints } from './telemetrySync';
 import { loadOperatorProfile } from './operatorProfile';
+import { loadIdbValue } from './appStorage';
+import {
+  IDB_NOTES_KEY,
+  IDB_NOTES_PENDING_KEY,
+  readStorageArrayWithFallback,
+  setMemoryPendingCount,
+  writeStorageJsonResilient,
+  notifyOutboxChanged,
+} from './outboxQueue';
 
 export type NoteThemeColor = 'amber' | 'sky' | 'emerald' | 'violet' | 'rose' | 'slate';
 
@@ -21,6 +30,27 @@ export interface SamsungNoteItem {
 }
 
 export const NOTES_LOCAL_STORAGE_KEY = 'balaghat_samsung_notes_v1';
+export const NOTES_PENDING_SYNC_KEY = 'balaghat_samsung_notes_pending_sync_v1';
+
+let memoryNotesPending = false;
+let memoryNotesCache: SamsungNoteItem[] = [];
+
+export function hasNotesPendingSync(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(NOTES_PENDING_SYNC_KEY) === 'true' || memoryNotesPending;
+  } catch {
+    return memoryNotesPending;
+  }
+}
+
+export function setNotesPendingSync(pending: boolean): void {
+  memoryNotesPending = pending;
+  if (typeof window === 'undefined') return;
+  writeStorageJsonResilient(NOTES_PENDING_SYNC_KEY, IDB_NOTES_PENDING_KEY, pending, {
+    trackBooleanFlag: true,
+  });
+}
 
 const VALID_COLORS = new Set<NoteThemeColor>([
   'amber',
@@ -102,23 +132,39 @@ export function loadLocalNotes(): SamsungNoteItem[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem(NOTES_LOCAL_STORAGE_KEY);
-    if (!raw) return [];
-    return normalizeNotesArray(JSON.parse(raw));
+    if (raw) {
+      const parsed = normalizeNotesArray(JSON.parse(raw));
+      return parsed.length >= memoryNotesCache.length ? parsed : memoryNotesCache;
+    }
   } catch {
-    return [];
+    // ignore storage read error
   }
+  return memoryNotesCache;
 }
 
 export function saveLocalNotes(notes: SamsungNoteItem[]): void {
+  const normalized = normalizeNotesArray(notes);
+  memoryNotesCache = normalized;
   if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(
-      NOTES_LOCAL_STORAGE_KEY,
-      JSON.stringify(normalizeNotesArray(notes))
-    );
-  } catch {
-    // ignore storage quota errors
+  writeStorageJsonResilient(NOTES_LOCAL_STORAGE_KEY, IDB_NOTES_KEY, normalized);
+}
+
+export async function hydrateNotesFromIdb(): Promise<SamsungNoteItem[]> {
+  if (typeof window === 'undefined') return [];
+  const [idbNotes, idbPending] = await Promise.all([
+    readStorageArrayWithFallback<SamsungNoteItem>(NOTES_LOCAL_STORAGE_KEY, IDB_NOTES_KEY),
+    loadIdbValue<boolean>(IDB_NOTES_PENDING_KEY),
+  ]);
+  const normalized = normalizeNotesArray(idbNotes);
+  if (normalized.length > 0) {
+    memoryNotesCache = normalized;
   }
+  if (idbPending === true) {
+    memoryNotesPending = true;
+    setMemoryPendingCount(NOTES_PENDING_SYNC_KEY, 1);
+    notifyOutboxChanged();
+  }
+  return normalized;
 }
 
 export function sortNotes(notes: SamsungNoteItem[]): SamsungNoteItem[] {
@@ -307,7 +353,10 @@ export async function fetchCloudNotes(): Promise<{
 }
 
 export async function saveCloudNotes(notes: SamsungNoteItem[]): Promise<boolean> {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    setNotesPendingSync(true);
+    return false;
+  }
   const profile = loadOperatorProfile();
   const deviceId = getOrCreateDeviceId();
   const outcome = await putJsonToBackendEndpoints<{ ok?: boolean }>(
@@ -326,5 +375,13 @@ export async function saveCloudNotes(notes: SamsungNoteItem[]): Promise<boolean>
       timeoutMs: 8_000,
     }
   );
+  setNotesPendingSync(!outcome.ok);
   return outcome.ok;
+}
+
+export async function flushCloudNotesSync(): Promise<boolean> {
+  if (!hasNotesPendingSync()) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  const local = loadLocalNotes();
+  return saveCloudNotes(local);
 }

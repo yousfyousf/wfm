@@ -50,6 +50,7 @@ import {
   MessageSquare,
   Volume2,
   VolumeX,
+  Languages,
 } from 'lucide-react';
 import { CURRENT_APP_VERSION, loadOperatorProfile } from '../utils/operatorProfile';
 import {
@@ -110,12 +111,16 @@ import {
   createTelemetryEventsExcelBlob,
   type TelemetryExportItem,
 } from '../utils/bulkExport';
-import { formatArabicRelativeTime } from '../utils/relativeTime';
+import { formatRelativeTimeLocalized, formatArabicRelativeTime } from '../utils/relativeTime';
 import {
   censorProfanity,
   containsProfanity,
   getCustomProfanityRules,
+  getScopedProfanityRules,
   setCustomProfanityRules,
+  setScopedProfanityRules,
+  type ProfanityScope,
+  type ScopedProfanityRulesConfig,
 } from '../utils/profanityFilter';
 import { useLanguage } from '../utils/i18n';
 import {
@@ -191,6 +196,10 @@ export interface StoredUserWorkspaceClient extends UserWorkspaceSummaryItem {
     contractor?: string;
     location?: string;
   }>;
+  templateSchemas?: Record<string, unknown>;
+  customTemplates?: unknown[];
+  templateReports?: Record<string, ReportRecord[]>;
+  notes?: unknown[];
 }
 
 interface OwnerDashboardViewProps {
@@ -279,7 +288,10 @@ function resolveActionCategory(actionType: string): Exclude<ActionCategory, 'ALL
   return 'UPDATE';
 }
 
-function getActionCategoryMeta(actionType: string): {
+function getActionCategoryMeta(
+  actionType: string,
+  isEn = false
+): {
   label: string;
   badgeClass: string;
 } {
@@ -287,43 +299,43 @@ function getActionCategoryMeta(actionType: string): {
   switch (cat) {
     case 'CREATE':
       return {
-        label: 'إضافة بلاغ',
+        label: isEn ? 'Add Report' : 'إضافة بلاغ',
         badgeClass:
           'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
       };
     case 'UPDATE':
       return {
-        label: 'تعديل / متابعة',
+        label: isEn ? 'Edit / Follow-up' : 'تعديل / متابعة',
         badgeClass:
           'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30',
       };
     case 'DELETE':
       return {
-        label: 'حذف',
+        label: isEn ? 'Delete' : 'حذف',
         badgeClass:
           'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
       };
     case 'LOGIN':
       return {
-        label: 'تسجيل دخول',
+        label: isEn ? 'Sign In' : 'تسجيل دخول',
         badgeClass:
           'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30',
       };
     case 'EXPORT':
       return {
-        label: 'استيراد / تصدير',
+        label: isEn ? 'Import / Export' : 'استيراد / تصدير',
         badgeClass:
           'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
       };
     case 'SETTINGS':
       return {
-        label: 'تحديث إعدادات',
+        label: isEn ? 'Settings Update' : 'تحديث إعدادات',
         badgeClass:
           'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30',
       };
     case 'SECURITY':
       return {
-        label: 'حظر / فك حظر',
+        label: isEn ? 'Ban / Unban' : 'حظر / فك حظر',
         badgeClass:
           'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
       };
@@ -399,7 +411,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     toggleLightDark,
     resetAppearance,
   } = useAppearance();
-  const { isRtl } = useLanguage();
+  const { language, toggleLanguage, isRtl } = useLanguage();
+  const isEn = language === 'en';
+  const dateLocale = isEn ? 'en-US' : 'ar-SA';
   const [appearanceModalOpen, setAppearanceModalOpen] = useState<boolean>(false);
   const [notifSoundEnabled, setNotifSoundEnabled] = useState<boolean>(() =>
     loadNotifSoundEnabled()
@@ -459,24 +473,24 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       if (ev.report && ev.report.id) {
         map.set(ev.report.id, {
           id: ev.report.id,
-          contractor: ev.report.contractor || 'غير محدد',
+          contractor: ev.report.contractor || (isEn ? 'Unspecified' : 'غير محدد'),
           monthYear: ev.report.monthYear || new Date().toISOString().slice(0, 7),
         });
       }
     }
     return Array.from(map.values());
-  }, [events]);
+  }, [events, isEn]);
 
   const contractorChartData = useMemo(() => {
     const counts = new Map<string, number>();
     for (const r of allAggregatedReports) {
-      const c = r.contractor.trim() || 'غير محدد';
+      const c = r.contractor.trim() || (isEn ? 'Unspecified' : 'غير محدد');
       counts.set(c, (counts.get(c) ?? 0) + 1);
     }
     return Array.from(counts.entries())
       .map(([name, value]) => ({ name, value }))
       .sort((a, b) => b.value - a.value);
-  }, [allAggregatedReports]);
+  }, [allAggregatedReports, isEn]);
 
   const monthlyChartData = useMemo(() => {
     const counts = new Map<string, number>();
@@ -581,15 +595,21 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [postSearchFilter, setPostSearchFilter] = useState('');
   const [chatSearchFilter, setChatSearchFilter] = useState('');
   const [moderationBusy, setModerationBusy] = useState(false);
-  const [profanityTestInput, setProfanityTestInput] = useState('');
-  const [profanityBlockedWords, setProfanityBlockedWords] = useState<string[]>(
-    () => getCustomProfanityRules().blockedWords
+  const [scopedProfanity, setScopedProfanity] = useState<ScopedProfanityRulesConfig>(() =>
+    getScopedProfanityRules()
   );
-  const [profanityAllowedWords, setProfanityAllowedWords] = useState<string[]>(
-    () => getCustomProfanityRules().allowedWords
-  );
-  const [newBlockedWordInput, setNewBlockedWordInput] = useState('');
-  const [newAllowedWordInput, setNewAllowedWordInput] = useState('');
+  const [postsBlockedInput, setPostsBlockedInput] = useState('');
+  const [postsAllowedInput, setPostsAllowedInput] = useState('');
+  const [chatBlockedInput, setChatBlockedInput] = useState('');
+  const [chatAllowedInput, setChatAllowedInput] = useState('');
+  const [postsTestInput, setPostsTestInput] = useState('');
+  const [chatTestInput, setChatTestInput] = useState('');
+  const [editingRuleWord, setEditingRuleWord] = useState<{
+    scope: ProfanityScope;
+    kind: 'blockedWords' | 'allowedWords';
+    original: string;
+  } | null>(null);
+  const [editingRuleValue, setEditingRuleValue] = useState('');
   const [savingProfanityRules, setSavingProfanityRules] = useState(false);
   const [directPullingKey, setDirectPullingKey] = useState<string | null>(null);
 
@@ -690,7 +710,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   // Request OTP
   const submitOtpRequest = async (cleanEmail: string) => {
     if (!cleanEmail) {
-      setErrorMsg('يرجى كتابة البريد الإلكتروني الخاص بك.');
+      setErrorMsg(isEn ? 'Please enter your email address.' : 'يرجى كتابة البريد الإلكتروني الخاص بك.');
       return;
     }
     setBusy(true);
@@ -705,17 +725,25 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       }>('/api/dashboard/request-otp', { email: cleanEmail }, { timeoutMs: 15_000 });
 
       if (!outcome.ok) {
-        throw new Error(outcome.error || 'تعذر إرسال كود التحقق.');
+        throw new Error(outcome.error || (isEn ? 'Could not send verification code.' : 'تعذر إرسال كود التحقق.'));
       }
 
       setInfoMsg(
         outcome.data?.message ||
-          'تم إرسال كود التحقق إلى بريدك الإلكتروني. يرجى مراجعة صندوق الوارد أو الرسائل غير المرغوب فيها.'
+          (isEn
+            ? 'Verification code sent to your email. Please check Inbox or Spam.'
+            : 'تم إرسال كود التحقق إلى بريدك الإلكتروني. يرجى مراجعة صندوق الوارد أو الرسائل غير المرغوب فيها.')
       );
       setStep('otp');
       setResendCooldownSec(45);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'حدث خطأ غير متوقع أثناء إرسال الكود.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : isEn
+          ? 'Unexpected error sending verification code.'
+          : 'حدث خطأ غير متوقع أثناء إرسال الكود.'
+      );
     } finally {
       setBusy(false);
     }
@@ -731,7 +759,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     e.preventDefault();
     const cleanCode = otpCode.replace(/\D/g, '').slice(0, 6);
     if (cleanCode.length < 6) {
-      setErrorMsg('يرجى إدخال كود التحقق المكون من 6 أرقام.');
+      setErrorMsg(isEn ? 'Please enter the 6-digit verification code.' : 'يرجى إدخال كود التحقق المكون من 6 أرقام.');
       return;
     }
     setBusy(true);
@@ -754,7 +782,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
       const token = outcome.data?.sessionToken || outcome.data?.token || null;
       if (!outcome.ok) {
-        throw new Error(outcome.error || 'كود التحقق غير صحيح أو انتهت صلاحيته.');
+        throw new Error(
+          outcome.error ||
+            (isEn ? 'Verification code is invalid or expired.' : 'كود التحقق غير صحيح أو انتهت صلاحيته.')
+        );
       }
 
       purgeLegacyClientSessionStorage();
@@ -765,7 +796,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       setSessionToken(token);
       setIsAuthenticated(true);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'فشل التحقق من الكود.');
+      setErrorMsg(
+        err instanceof Error ? err.message : isEn ? 'Failed to verify code.' : 'فشل التحقق من الكود.'
+      );
     } finally {
       setBusy(false);
     }
@@ -776,7 +809,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     const cleanName = reqName.trim();
     const cleanPhone = reqPhone.trim();
     if (!cleanName || !cleanPhone) {
-      setErrorMsg('يرجى إدخال الاسم ورقم التليفون بدقة.');
+      setErrorMsg(
+        isEn ? 'Please enter your full name and phone number.' : 'يرجى إدخال الاسم ورقم التليفون بدقة.'
+      );
       return;
     }
     setReqBusy(true);
@@ -795,16 +830,20 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         { timeoutMs: 15_000 }
       );
       if (!outcome.ok) {
-        throw new Error(outcome.error || 'تعذر إرسال طلب الدخول.');
+        throw new Error(outcome.error || (isEn ? 'Could not submit access request.' : 'تعذر إرسال طلب الدخول.'));
       }
       setReqStatusInfo({
         status: outcome.data?.status || 'pending',
         message:
           outcome.data?.message ||
-          'تم إرسال طلب الدخول بنجاح. طلبك قيد المراجعة وعليه الانتظار لمدة 24 ساعة حتى اعتماد المالك.',
+          (isEn
+            ? 'Access request submitted. Your request is under review—please wait up to 24 hours for owner approval.'
+            : 'تم إرسال طلب الدخول بنجاح. طلبك قيد المراجعة وعليه الانتظار لمدة 24 ساعة حتى اعتماد المالك.'),
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'تعذر إرسال طلب الدخول.');
+      setErrorMsg(
+        err instanceof Error ? err.message : isEn ? 'Could not submit access request.' : 'تعذر إرسال طلب الدخول.'
+      );
     } finally {
       setReqBusy(false);
     }
@@ -813,7 +852,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const handleCheckJoinRequestStatus = async () => {
     const cleanPhone = reqPhone.trim();
     if (!cleanPhone) {
-      setErrorMsg('أدخل رقم التليفون أولاً للتحقق من حالة الطلب.');
+      setErrorMsg(
+        isEn ? 'Enter your phone number first to check status.' : 'أدخل رقم التليفون أولاً للتحقق من حالة الطلب.'
+      );
       return;
     }
     setReqBusy(true);
@@ -828,7 +869,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         error?: string;
       }>('/api/dashboard/check-request-status', { phone: cleanPhone }, { timeoutMs: 15_000 });
       if (!outcome.ok) {
-        throw new Error(outcome.error || 'تعذر فحص حالة الطلب.');
+        throw new Error(outcome.error || (isEn ? 'Could not check request status.' : 'تعذر فحص حالة الطلب.'));
       }
       if (outcome.data?.status === 'approved' && outcome.data?.sessionToken) {
         sessionTokenRef.current = outcome.data.sessionToken;
@@ -841,10 +882,18 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         status: outcome.data?.status || 'pending',
         message:
           outcome.data?.message ||
-          'الطلب ما زال قيد المراجعة — يرجى الانتظار خلال نافذة الـ 24 ساعة.',
+          (isEn
+            ? 'Request is still under review — please wait within the 24-hour review window.'
+            : 'الطلب ما زال قيد المراجعة — يرجى الانتظار خلال نافذة الـ 24 ساعة.'),
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'تعذر التحقق من حالة الطلب.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : isEn
+          ? 'Could not verify request status.'
+          : 'تعذر التحقق من حالة الطلب.'
+      );
     } finally {
       setReqBusy(false);
     }
@@ -896,7 +945,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         });
         if (flushResult.flushedCount > 0) {
           setSyncStatusBanner(
-            `تمت مزامنة وإرسال ${flushResult.flushedCount} حركة معلّقة للوحة التحكم الآن.`
+            isEn
+              ? `Synced and pushed ${flushResult.flushedCount} queued operations to the dashboard.`
+              : `تمت مزامنة وإرسال ${flushResult.flushedCount} حركة معلّقة للوحة التحكم الآن.`
           );
         }
       }
@@ -955,6 +1006,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         }),
         getJsonFromBackendEndpoints<{
           ok?: boolean;
+          posts?: { enabled?: boolean; blockedWords?: string[]; allowedWords?: string[] };
+          chat?: { enabled?: boolean; blockedWords?: string[]; allowedWords?: string[] };
           blockedWords?: string[];
           allowedWords?: string[];
         }>('/api/dashboard/profanity-rules', {
@@ -968,7 +1021,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         usersOutcome.statusCode === 401 ||
         templatesOutcome.statusCode === 401
       ) {
-        resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        resetAuthToLoginGuard(
+          isEn
+            ? 'Session ended. Please verify via email to reconnect.'
+            : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.'
+        );
         return;
       }
 
@@ -1027,19 +1084,30 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         setJoinRequests(joinRequestsOutcome.data!.requests);
       }
       if (profanityOutcome?.ok && profanityOutcome.data) {
-        const nextBlocked = Array.isArray(profanityOutcome.data.blockedWords)
-          ? profanityOutcome.data.blockedWords
-          : [];
-        const nextAllowed = Array.isArray(profanityOutcome.data.allowedWords)
-          ? profanityOutcome.data.allowedWords
-          : [];
-        setProfanityBlockedWords(nextBlocked);
-        setProfanityAllowedWords(nextAllowed);
-        setCustomProfanityRules({ blockedWords: nextBlocked, allowedWords: nextAllowed });
+        if (profanityOutcome.data.posts || profanityOutcome.data.chat) {
+          const updatedScoped = setScopedProfanityRules({
+            ...(profanityOutcome.data.posts ? { posts: profanityOutcome.data.posts } : {}),
+            ...(profanityOutcome.data.chat ? { chat: profanityOutcome.data.chat } : {}),
+          });
+          setScopedProfanity(updatedScoped);
+        } else {
+          const nextBlocked = Array.isArray(profanityOutcome.data.blockedWords)
+            ? profanityOutcome.data.blockedWords
+            : [];
+          const nextAllowed = Array.isArray(profanityOutcome.data.allowedWords)
+            ? profanityOutcome.data.allowedWords
+            : [];
+          setCustomProfanityRules({ blockedWords: nextBlocked, allowedWords: nextAllowed });
+          setScopedProfanity(getScopedProfanityRules());
+        }
       }
     } catch (err) {
       if (!options?.silent) {
-        setSyncStatusBanner('تعذر الوصول إلى الخادم مؤقتاً؛ جاري الاحتفاظ بالجلسة الحالية.');
+        setSyncStatusBanner(
+          isEn
+            ? 'Server temporarily unreachable; preserving active session.'
+            : 'تعذر الوصول إلى الخادم مؤقتاً؛ جاري الاحتفاظ بالجلسة الحالية.'
+        );
       }
       console.warn('Dashboard fetch error:', err);
     } finally {
@@ -1141,10 +1209,18 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       }
 
       if (pushed > 0) {
-        setSyncStatusBanner(`تمت مزامنة ${pushed} حركة من سجل هذا الجهاز إلى لوحة التحكم.`);
+        setSyncStatusBanner(
+          isEn
+            ? `Synced ${pushed} operations from local device history to dashboard.`
+            : `تمت مزامنة ${pushed} حركة من سجل هذا الجهاز إلى لوحة التحكم.`
+        );
         await fetchDashboardData(sessionToken, { forceAuth: true });
       } else {
-        setSyncStatusBanner('تعذر رفع السجل المحلي حالياً، يرجى المحاولة لاحقاً.');
+        setSyncStatusBanner(
+          isEn
+            ? 'Could not upload local history right now; please retry shortly.'
+            : 'تعذر رفع السجل المحلي حالياً، يرجى المحاولة لاحقاً.'
+        );
       }
     } finally {
       setIsPushingLocalLogs(false);
@@ -1185,10 +1261,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const availablePrograms = useMemo(() => {
     const set = new Set<string>();
     for (const u of userWorkspaces) {
-      set.add((u.programName || '').trim() || 'نظام متابعة البلاغات');
+      set.add((u.programName || '').trim() || (isEn ? 'Reports System' : 'نظام متابعة البلاغات'));
     }
     return Array.from(set);
-  }, [userWorkspaces]);
+  }, [userWorkspaces, isEn]);
 
   const userCounts = useMemo(() => {
     let banned = 0;
@@ -1240,10 +1316,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       setTemplates((prev) => prev.map((t) => (t.id === tpl.id ? res.template! : t)));
       showToast(
         'success',
-        res.template.isActive ? `تم تفعيل القالب "${tpl.name}".` : `تم تعطيل القالب "${tpl.name}".`
+        res.template.isActive
+          ? isEn
+            ? `Enabled template "${tpl.name}".`
+            : `تم تفعيل القالب "${tpl.name}".`
+          : isEn
+          ? `Disabled template "${tpl.name}".`
+          : `تم تعطيل القالب "${tpl.name}".`
       );
     } else {
-      showToast('error', res.error || 'تعذر تحديث حالة القالب.');
+      showToast('error', res.error || (isEn ? 'Failed to update template status.' : 'تعذر تحديث حالة القالب.'));
     }
   };
 
@@ -1267,9 +1349,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         setTemplates((prev) => prev.map((t) => (t.id === res.template!.id ? res.template! : t)));
         setEditingTemplate(null);
         setEditTemplateDraft(null);
-        showToast('success', 'تم حفظ تعديلات القالب بنجاح.');
+        showToast('success', isEn ? 'Template changes saved successfully.' : 'تم حفظ تعديلات القالب بنجاح.');
       } else {
-        showToast('error', res.error || 'تعذر حفظ تعديلات القالب.');
+        showToast('error', res.error || (isEn ? 'Could not save template changes.' : 'تعذر حفظ تعديلات القالب.'));
       }
     } finally {
       setSavingTemplate(false);
@@ -1281,9 +1363,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     if (res.ok) {
       setTemplates((prev) => prev.filter((t) => t.id !== tplId));
       setConfirmDeleteTplId(null);
-      showToast('success', 'تم حذف القالب من النظام.');
+      showToast('success', isEn ? 'Template deleted from system.' : 'تم حذف القالب من النظام.');
     } else {
-      showToast('error', res.error || 'تعذر حذف القالب.');
+      showToast('error', res.error || (isEn ? 'Could not delete template.' : 'تعذر حذف القالب.'));
     }
   };
 
@@ -1305,12 +1387,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       );
 
       if (outcome.statusCode === 401) {
-        resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        resetAuthToLoginGuard(
+          isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.'
+        );
         return;
       }
 
       if (!outcome.ok) {
-        showToast('error', outcome.error || 'تعذر تنفيذ الحذف.');
+        showToast('error', outcome.error || (isEn ? 'Could not execute delete.' : 'تعذر تنفيذ الحذف.'));
         return;
       }
 
@@ -1334,7 +1418,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       showToast(
         'success',
         mode === 'dashboard_and_user'
-          ? 'تم حذف السجل من الداش بورد وجدولة حذفه من جهاز المستخدم فوراً.'
+          ? isEn
+            ? 'Deleted from dashboard and queued remote deletion on user device.'
+            : 'تم حذف السجل من الداش بورد وجدولة حذفه من جهاز المستخدم فوراً.'
+          : isEn
+          ? 'Deleted from dashboard only; kept on user device.'
           : 'تم حذف السجل من الداش بورد فقط مع بقائه على جهاز المستخدم.'
       );
       void fetchDashboardData(sessionTokenRef.current, { silent: true, forceAuth: true });
@@ -1356,7 +1444,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       const outcome = await banDashboardUser(
         banModalTarget.userKey,
         {
-          reason: banReasonInput.trim() || 'مخالفة سياسة التشغيل الميداني',
+          reason: banReasonInput.trim() || (isEn ? 'Field policy violation' : 'مخالفة سياسة التشغيل الميداني'),
           deviceId: banModalTarget.deviceId,
           operatorName: banModalTarget.operatorName,
           operatorPhone: banModalTarget.operatorPhone,
@@ -1364,15 +1452,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         buildAuthHeaders()
       );
       if (outcome.statusCode === 401) {
-        resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        resetAuthToLoginGuard(
+          isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.'
+        );
         return;
       }
       if (!outcome.ok) {
-        setSyncStatusBanner(outcome.error || 'تعذر حظر المستخدم المحدد.');
+        setSyncStatusBanner(outcome.error || (isEn ? 'Could not ban user.' : 'تعذر حظر المستخدم المحدد.'));
         return;
       }
       const label = banModalTarget.operatorName || banModalTarget.deviceId;
-      const reasonSaved = outcome.data?.ban?.reason || banReasonInput.trim() || 'حظر من المالك';
+      const reasonSaved = outcome.data?.ban?.reason || banReasonInput.trim() || (isEn ? 'Banned by owner' : 'حظر من المالك');
       setUserWorkspaces((prev) =>
         prev.map((u) =>
           u.userKey === banModalTarget.userKey
@@ -1398,7 +1488,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       );
       setBanModalTarget(null);
       setBanReasonInput('');
-      setSyncStatusBanner(`تم حظر حساب/جهاز (${label}) وإيقاف مزامنته بنجاح.`);
+      setSyncStatusBanner(
+        isEn
+          ? `Banned account/device (${label}) and halted sync.`
+          : `تم حظر حساب/جهاز (${label}) وإيقاف مزامنته بنجاح.`
+      );
       void fetchDashboardData(sessionTokenRef.current, { silent: true, forceAuth: true });
     } finally {
       setBanBusy(false);
@@ -1412,11 +1506,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     try {
       const outcome = await unbanDashboardUser(user.userKey, buildAuthHeaders());
       if (outcome.statusCode === 401) {
-        resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        resetAuthToLoginGuard(
+          isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.'
+        );
         return;
       }
       if (!outcome.ok) {
-        setSyncStatusBanner(outcome.error || 'تعذر فك الحظر عن المستخدم المحدد.');
+        setSyncStatusBanner(outcome.error || (isEn ? 'Could not unban user.' : 'تعذر فك الحظر عن المستخدم المحدد.'));
         return;
       }
       const label = user.operatorName || user.deviceId;
@@ -1432,7 +1528,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           ? { ...prev, isBanned: false, bannedAt: undefined, bannedReason: undefined, bannedBy: undefined }
           : prev
       );
-      setSyncStatusBanner(`تم فك الحظر عن (${label}) واستعادة صلاحية المزامنة.`);
+      setSyncStatusBanner(
+        isEn ? `Unbanned (${label}) and restored sync.` : `تم فك الحظر عن (${label}) واستعادة صلاحية المزامنة.`
+      );
       void fetchDashboardData(sessionTokenRef.current, { silent: true, forceAuth: true });
     } finally {
       setBanBusy(false);
@@ -1493,12 +1591,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         setSessionToken(null);
         setIsAuthenticated(false);
         setStep('email');
-        setErrorMsg('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        setErrorMsg(
+          isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.'
+        );
         return null;
       }
 
       if (!outcome.ok || !outcome.data?.workspace) {
-        setSyncStatusBanner(outcome.error || 'تعذر جلب بيانات المستخدم المحدد.');
+        setSyncStatusBanner(outcome.error || (isEn ? 'Could not fetch user workspace.' : 'تعذر جلب بيانات المستخدم المحدد.'));
         return null;
       }
       return outcome.data.workspace;
@@ -1535,11 +1635,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         { headers: buildAuthHeaders(), timeoutMs: 30_000 }
       );
       if (outcome.statusCode === 401) {
-        resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        resetAuthToLoginGuard(
+          isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.'
+        );
         return;
       }
       if (!outcome.ok || !outcome.data?.workspace) {
-        showToast('error', outcome.error || 'تعذر السحب المباشر لبيانات المستخدم.');
+        showToast('error', outcome.error || (isEn ? 'Direct pull failed.' : 'تعذر السحب المباشر لبيانات المستخدم.'));
         return;
       }
       const ws = outcome.data.workspace;
@@ -1559,7 +1661,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         setSelectedUserWorkspace(ws);
         setUserModalSearch('');
       }
-      showToast('success', `تم السحب المباشر (${count} بلاغ) للمستخدم "${ws.operatorName || userKey}" بنجاح.`);
+      showToast(
+        'success',
+        isEn
+          ? `Direct pull succeeded (${count} reports) for "${ws.operatorName || userKey}".`
+          : `تم السحب المباشر (${count} بلاغ) للمستخدم "${ws.operatorName || userKey}" بنجاح.`
+      );
     } finally {
       setDirectPullingKey(null);
     }
@@ -1575,14 +1682,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         { headers: buildAuthHeaders(), timeoutMs: 15_000 }
       );
       if (res.statusCode === 401) {
-        resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
+        resetAuthToLoginGuard(
+          isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.'
+        );
         return;
       }
       if (res.ok && res.data?.request) {
         setJoinRequests((prev) => prev.map((r) => (r.id === id ? res.data!.request : r)));
-        showToast('success', 'تم اعتماد طلب الدخول بنجاح.');
+        showToast('success', isEn ? 'Access request approved.' : 'تم اعتماد طلب الدخول بنجاح.');
       } else {
-        showToast('error', res.error || 'تعذر اعتماد الطلب.');
+        showToast('error', res.error || (isEn ? 'Could not approve request.' : 'تعذر اعتماد الطلب.'));
       }
     } finally {
       setJoinRequestBusyId(null);
@@ -1599,47 +1708,56 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         { headers: buildAuthHeaders(), timeoutMs: 15_000 }
       );
       if (res.statusCode === 401) {
-        resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
+        resetAuthToLoginGuard(
+          isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.'
+        );
         return;
       }
       if (res.ok && res.data?.request) {
         setJoinRequests((prev) => prev.map((r) => (r.id === id ? res.data!.request : r)));
-        showToast('info', 'تم رفض طلب الدخول.');
+        showToast('info', isEn ? 'Access request rejected.' : 'تم رفض طلب الدخول.');
       } else {
-        showToast('error', res.error || 'تعذر رفض الطلب.');
+        showToast('error', res.error || (isEn ? 'Could not reject request.' : 'تعذر رفض الطلب.'));
       }
     } finally {
       setJoinRequestBusyId(null);
     }
   };
 
-  const handleSaveProfanityRules = async (nextBlocked: string[], nextAllowed: string[]) => {
+  const handleSaveScopedProfanityRules = async (nextRules: ScopedProfanityRulesConfig) => {
     if (!isAuthenticated || savingProfanityRules) return;
     setSavingProfanityRules(true);
     try {
       const res = await putJsonToBackendEndpoints<{
         ok?: boolean;
-        blockedWords?: string[];
-        allowedWords?: string[];
+        posts?: ScopedProfanityRulesConfig['posts'];
+        chat?: ScopedProfanityRulesConfig['chat'];
         error?: string;
       }>(
         '/api/dashboard/profanity-rules',
-        { blockedWords: nextBlocked, allowedWords: nextAllowed },
+        { posts: nextRules.posts, chat: nextRules.chat },
         { headers: buildAuthHeaders(), timeoutMs: 15_000 }
       );
       if (res.statusCode === 401) {
-        resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
+        resetAuthToLoginGuard(
+          isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.'
+        );
         return;
       }
       if (res.ok && res.data) {
-        const updatedBlocked = Array.isArray(res.data.blockedWords) ? res.data.blockedWords : nextBlocked;
-        const updatedAllowed = Array.isArray(res.data.allowedWords) ? res.data.allowedWords : nextAllowed;
-        setProfanityBlockedWords(updatedBlocked);
-        setProfanityAllowedWords(updatedAllowed);
-        setCustomProfanityRules({ blockedWords: updatedBlocked, allowedWords: updatedAllowed });
-        showToast('success', 'تم تحديث وحفظ قواعد الفلتر وتعميمها فوراً.');
+        const synced = setScopedProfanityRules({
+          posts: res.data.posts || nextRules.posts,
+          chat: res.data.chat || nextRules.chat,
+        });
+        setScopedProfanity(synced);
+        showToast(
+          'success',
+          isEn
+            ? 'Saved and propagated Posts & Chat filter rules immediately.'
+            : 'تم حفظ وتحديث قواعد فلاتر البوستات والمحادثات وتعميمها فوراً.'
+        );
       } else {
-        showToast('error', res.error || 'تعذر حفظ قواعد الفلتر.');
+        showToast('error', res.error || (isEn ? 'Could not save filter rules.' : 'تعذر حفظ قواعد الفلتر.'));
       }
     } finally {
       setSavingProfanityRules(false);
@@ -1652,7 +1770,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     const label = pullConfirmTarget.operatorName || pullConfirmTarget.deviceId;
     setSyncStatusBanner(
       mode === 'replace'
-        ? `تم سحب واستبدال بياناتك ببيانات المستخدم (${label}) — ${res.totalCount} بلاغ.`
+        ? isEn
+          ? `Replaced your workspace with (${label}) — ${res.totalCount} reports.`
+          : `تم سحب واستبدال بياناتك ببيانات المستخدم (${label}) — ${res.totalCount} بلاغ.`
+        : isEn
+        ? `Merged data from (${label}): ${res.addedCount} new reports (${res.totalCount} total).`
         : `تم سحب ودمج بيانات المستخدم (${label}): ${res.addedCount} بلاغ جديد (الإجمالي ${res.totalCount}).`
     );
     setPullConfirmTarget(null);
@@ -1682,11 +1804,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       const stamp = new Date().toISOString().slice(0, 10);
       triggerBlobDownload(blob, `user_${safeName}_reports_${stamp}.xlsx`);
       setSyncStatusBanner(
-        `تم تصدير ${ws.reports?.length || 0} بلاغ للمستخدم (${ws.operatorName}) إلى Excel.`
+        isEn
+          ? `Exported ${ws.reports?.length || 0} reports for (${ws.operatorName}) to Excel.`
+          : `تم تصدير ${ws.reports?.length || 0} بلاغ للمستخدم (${ws.operatorName}) إلى Excel.`
       );
     } catch (err) {
       setSyncStatusBanner(
-        err instanceof Error ? err.message : 'تعذر تصدير ملف Excel للمستخدم.'
+        err instanceof Error
+          ? err.message
+          : isEn
+          ? 'Could not export Excel file for user.'
+          : 'تعذر تصدير ملف Excel للمستخدم.'
       );
     } finally {
       setExportingUserKey(null);
@@ -1784,7 +1912,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       }
 
       if (exportedCount === 0) {
-        setSyncStatusBanner('لا توجد بيانات بلاغات مسجلة لأي من المستخدمين للتصدير.');
+        setSyncStatusBanner(
+          isEn
+            ? 'No registered report data available for any user to export.'
+            : 'لا توجد بيانات بلاغات مسجلة لأي من المستخدمين للتصدير.'
+        );
         return;
       }
 
@@ -1794,10 +1926,18 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       });
       const stamp = new Date().toISOString().slice(0, 10);
       triggerBlobDownload(blob, `all_users_workspaces_export_${stamp}.xlsx`);
-      setSyncStatusBanner(`تم تصدير بيانات ${exportedCount} مستخدم في ملف Excel شامل بنجاح.`);
+      setSyncStatusBanner(
+        isEn
+          ? `Successfully exported ${exportedCount} user workspaces into one Excel workbook.`
+          : `تم تصدير بيانات ${exportedCount} مستخدم في ملف Excel شامل بنجاح.`
+      );
     } catch (err) {
       setSyncStatusBanner(
-        err instanceof Error ? err.message : 'تعذر تصدير بيانات المستخدمين دفعة واحدة.'
+        err instanceof Error
+          ? err.message
+          : isEn
+          ? 'Could not export all user workspaces at once.'
+          : 'تعذر تصدير بيانات المستخدمين دفعة واحدة.'
       );
     } finally {
       setIsExportingAllUsers(false);
@@ -1820,11 +1960,15 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         setSessionToken(null);
         setIsAuthenticated(false);
         setStep('email');
-        setErrorMsg('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        setErrorMsg(
+          isEn
+            ? 'Session ended. Please verify via email.'
+            : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.'
+        );
         return;
       }
       if (!outcome.ok) {
-        setSyncStatusBanner(outcome.error || 'تعذر حذف مساحة عمل المستخدم.');
+        setSyncStatusBanner(outcome.error || (isEn ? 'Could not delete user workspace.' : 'تعذر حذف مساحة عمل المستخدم.'));
         return;
       }
       setUserWorkspaces((prev) => prev.filter((u) => u.userKey !== userKey));
@@ -1832,7 +1976,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         setSelectedUserWorkspace(null);
       }
       setConfirmDeleteUserKey(null);
-      setSyncStatusBanner('تم حذف نسخة المستخدم من الخادم بنجاح.');
+      setSyncStatusBanner(isEn ? 'User workspace deleted from server.' : 'تم حذف نسخة المستخدم من الخادم بنجاح.');
     } finally {
       setLoadingUserKey(null);
     }
@@ -1844,10 +1988,18 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     try {
       const ok = await onPushCurrentDeviceSnapshot();
       if (ok) {
-        setSyncStatusBanner('تم رفع أحدث بيانات وبلاغات هذا الجهاز إلى سجل المستخدمين.');
+        setSyncStatusBanner(
+          isEn
+            ? 'Pushed latest data and reports from this device to users registry.'
+            : 'تم رفع أحدث بيانات وبلاغات هذا الجهاز إلى سجل المستخدمين.'
+        );
         await fetchDashboardData(sessionToken, { silent: true, forceAuth: true });
       } else {
-        setSyncStatusBanner('تعذر رفع بيانات الجهاز حالياً، تأكد من الاتصال.');
+        setSyncStatusBanner(
+          isEn
+            ? 'Could not upload device snapshot now; check connection.'
+            : 'تعذر رفع بيانات الجهاز حالياً، تأكد من الاتصال.'
+        );
       }
     } finally {
       setIsPushingSnapshot(false);
@@ -1905,19 +2057,19 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         return new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime();
       }
       if (sortBy === 'action') {
-        const cmp = getActionCategoryMeta(a.actionType).label.localeCompare(
-          getActionCategoryMeta(b.actionType).label,
-          'ar'
+        const cmp = getActionCategoryMeta(a.actionType, isEn).label.localeCompare(
+          getActionCategoryMeta(b.actionType, isEn).label,
+          isEn ? 'en' : 'ar'
         );
         if (cmp !== 0) return cmp;
       }
       if (sortBy === 'operator') {
-        const cmp = (a.operatorName || '').localeCompare(b.operatorName || '', 'ar');
+        const cmp = (a.operatorName || '').localeCompare(b.operatorName || '', isEn ? 'en' : 'ar');
         if (cmp !== 0) return cmp;
       }
       return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
     });
-  }, [events, searchFilter, typeFilter, dateFilterFrom, dateFilterTo, sortBy]);
+  }, [events, searchFilter, typeFilter, dateFilterFrom, dateFilterTo, sortBy, isEn]);
 
   const hasActiveEventFilters = Boolean(
     searchFilter.trim() || typeFilter !== 'ALL' || dateFilterFrom || dateFilterTo || sortBy !== 'newest'
@@ -1929,7 +2081,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     setDateFilterFrom('');
     setDateFilterTo('');
     setSortBy('newest');
-    showToast('info', 'تم مسح جميع الفلاتر وإعادة الترتيب للأحدث.');
+    showToast(
+      'info',
+      isEn ? 'Cleared all filters and reset sorting to newest.' : 'تم مسح جميع الفلاتر وإعادة الترتيب للأحدث.'
+    );
   };
 
   const handleQuickCopy = async (text: string, label: string, keyId: string) => {
@@ -1941,9 +2096,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       window.setTimeout(() => {
         setCopiedValueKey((prev) => (prev === keyId ? null : prev));
       }, 1800);
-      showToast('success', `تم نسخ ${label} بنجاح.`);
+      showToast('success', isEn ? `Copied ${label}.` : `تم نسخ ${label} بنجاح.`);
     } else {
-      showToast('error', `تعذر نسخ ${label} إلى الحافظة.`);
+      showToast('error', isEn ? `Could not copy ${label}.` : `تعذر نسخ ${label} إلى الحافظة.`);
     }
   };
 
@@ -1991,10 +2146,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       );
       showToast(
         'success',
-        `تم تصدير ${selectedEventsList.length} حركة محددة إلى ملف Excel بنجاح.`
+        isEn
+          ? `Exported ${selectedEventsList.length} selected actions to Excel.`
+          : `تم تصدير ${selectedEventsList.length} حركة محددة إلى ملف Excel بنجاح.`
       );
     } catch {
-      showToast('error', 'تعذر تصدير الحركات المحددة إلى ملف Excel.');
+      showToast('error', isEn ? 'Could not export selected actions to Excel.' : 'تعذر تصدير الحركات المحددة إلى ملف Excel.');
     } finally {
       setBulkBusy(false);
     }
@@ -2010,7 +2167,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     );
     showToast(
       'success',
-      `تم تصدير ${selectedEventsList.length} حركة محددة إلى ملف CSV بنجاح.`
+      isEn
+        ? `Exported ${selectedEventsList.length} selected actions to CSV.`
+        : `تم تصدير ${selectedEventsList.length} حركة محددة إلى ملف CSV بنجاح.`
     );
   };
 
@@ -2038,12 +2197,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
       if (outcome.statusCode === 401) {
         setBulkDeleteConfirmOpen(false);
-        resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        resetAuthToLoginGuard(
+          isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.'
+        );
         return;
       }
 
       if (!outcome.ok) {
-        throw new Error(outcome.error || 'تعذر حذف الحركات المحددة.');
+        throw new Error(outcome.error || (isEn ? 'Could not delete selected actions.' : 'تعذر حذف الحركات المحددة.'));
       }
 
       const idSet = new Set(ids);
@@ -2059,11 +2220,18 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       setSelectedEventIds(new Set());
       setBulkDeleteConfirmOpen(false);
       const countLabel = outcome.data?.deletedCount ?? ids.length;
-      showToast('success', `تم حذف ${countLabel} حركة محددة من لوحة التحكم بنجاح.`);
+      showToast(
+        'success',
+        isEn ? `Deleted ${countLabel} selected actions.` : `تم حذف ${countLabel} حركة محددة من لوحة التحكم بنجاح.`
+      );
     } catch (err) {
       showToast(
         'error',
-        err instanceof Error ? err.message : 'تعذر تنفيذ الحذف الجماعي للحركات.'
+        err instanceof Error
+          ? err.message
+          : isEn
+          ? 'Bulk delete failed.'
+          : 'تعذر تنفيذ الحذف الجماعي للحركات.'
       );
     } finally {
       setBulkBusy(false);
@@ -2094,11 +2262,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     if (!isAuthenticated || !selectedEvent || !editDraft) return;
     const targetId = resolveEventKeyId(selectedEvent);
     if (!targetId) {
-      setModalFeedback({ type: 'error', text: 'لا يوجد معرّف صالح لهذا السجل.' });
+      setModalFeedback({
+        type: 'error',
+        text: isEn ? 'No valid ID for this record.' : 'لا يوجد معرّف صالح لهذا السجل.',
+      });
       return;
     }
     if (!editDraft.actionSummary.trim()) {
-      setModalFeedback({ type: 'error', text: 'يرجى كتابة وصف أو ملخص الإجراء.' });
+      setModalFeedback({
+        type: 'error',
+        text: isEn ? 'Please enter an action description.' : 'يرجى كتابة وصف أو ملخص الإجراء.',
+      });
       return;
     }
 
@@ -2107,7 +2281,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
     try {
       const payload = {
-        operatorName: editDraft.operatorName.trim() || 'مستخدم_عام',
+        operatorName: editDraft.operatorName.trim() || (isEn ? 'Operator' : 'مستخدم_عام'),
         operatorPhone: editDraft.operatorPhone.trim(),
         actionType: editDraft.actionType,
         workOrder: editDraft.workOrder.trim(),
@@ -2147,12 +2321,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         setSessionToken(null);
         setIsAuthenticated(false);
         setStep('email');
-        setErrorMsg('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        setErrorMsg(
+          isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.'
+        );
         return;
       }
 
       if (!outcome.ok || !outcome.data?.event) {
-        throw new Error(outcome.error || 'تعذر حفظ التعديلات على الحركة.');
+        throw new Error(outcome.error || (isEn ? 'Could not save event changes.' : 'تعذر حفظ التعديلات على الحركة.'));
       }
 
       const updatedEv = outcome.data.event;
@@ -2162,12 +2338,15 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       setSelectedEvent(updatedEv);
       setEditDraft(buildEditDraftFromEvent(updatedEv));
       setIsEditMode(false);
-      setModalFeedback({ type: 'success', text: 'تم حفظ التعديلات بنجاح وتحديث السجل.' });
-      setSyncStatusBanner('تم حفظ التعديلات على الحركة المحددة بنجاح.');
+      setModalFeedback({
+        type: 'success',
+        text: isEn ? 'Changes saved and record updated.' : 'تم حفظ التعديلات بنجاح وتحديث السجل.',
+      });
+      setSyncStatusBanner(isEn ? 'Saved event edits.' : 'تم حفظ التعديلات على الحركة المحددة بنجاح.');
     } catch (err) {
       setModalFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'فشل حفظ التعديلات.',
+        text: err instanceof Error ? err.message : isEn ? 'Failed to save edits.' : 'فشل حفظ التعديلات.',
       });
     } finally {
       setModalBusy(false);
@@ -2198,12 +2377,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         setSessionToken(null);
         setIsAuthenticated(false);
         setStep('email');
-        setErrorMsg('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.');
+        setErrorMsg(
+          isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.'
+        );
         return;
       }
 
       if (!outcome.ok) {
-        throw new Error(outcome.error || 'تعذر حذف السجل المطلوب.');
+        throw new Error(outcome.error || (isEn ? 'Could not delete record.' : 'تعذر حذف السجل المطلوب.'));
       }
 
       setEvents((prev) => {
@@ -2216,11 +2397,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       if (selectedEvent && resolveEventKeyId(selectedEvent) === targetId) {
         closeEventDetailsModal();
       }
-      setSyncStatusBanner('تم حذف الحركة من لوحة التحكم بنجاح.');
+      setSyncStatusBanner(isEn ? 'Event deleted from dashboard.' : 'تم حذف الحركة من لوحة التحكم بنجاح.');
     } catch (err) {
       setModalFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'فشل حذف الحركة.',
+        text: err instanceof Error ? err.message : isEn ? 'Failed to delete event.' : 'فشل حذف الحركة.',
       });
     } finally {
       setModalBusy(false);
@@ -2236,10 +2417,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         blob,
         `owner_dashboard_actions_${new Date().toISOString().slice(0, 10)}.xlsx`
       );
-      setSyncStatusBanner(`تم تصدير ${filteredEvents.length} حركة إلى ملف Excel (.xlsx) بنجاح.`);
+      setSyncStatusBanner(
+        isEn
+          ? `Exported ${filteredEvents.length} actions to Excel (.xlsx).`
+          : `تم تصدير ${filteredEvents.length} حركة إلى ملف Excel (.xlsx) بنجاح.`
+      );
     } catch (err) {
       setSyncStatusBanner(
-        err instanceof Error ? err.message : 'تعذر إنشاء ملف Excel المطلوب.'
+        err instanceof Error ? err.message : isEn ? 'Could not build Excel file.' : 'تعذر إنشاء ملف Excel المطلوب.'
       );
     } finally {
       setIsExportingExcel(false);
@@ -2259,12 +2444,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         `action_details_${wo || 'event'}_${stamp}.xlsx`
       );
       setSyncStatusBanner(
-        `تم تصدير تفاصيل الحركة${wo ? ` (${wo})` : ''} إلى ملف Excel (.xlsx) بنجاح.`
+        isEn
+          ? `Exported action details${wo ? ` (${wo})` : ''} to Excel.`
+          : `تم تصدير تفاصيل الحركة${wo ? ` (${wo})` : ''} إلى ملف Excel (.xlsx) بنجاح.`
       );
     } catch (err) {
       setModalFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'تعذر تصدير ملف Excel للحركة.',
+        text: err instanceof Error ? err.message : isEn ? 'Could not export action Excel.' : 'تعذر تصدير ملف Excel للحركة.',
       });
     } finally {
       setExportingEventKey(null);
@@ -2273,27 +2460,19 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
   const handleExportCsv = () => {
     if (filteredEvents.length === 0) return;
-    const headers = [
-      'اسم المشغل',
-      'رقم الجوال',
-      'الإجراء',
-      'أمر العمل',
-      'التفاصيل',
-      'ملاحظات المالك',
-      'الجهاز',
-      'الإصدار',
-      'الوقت',
-    ];
+    const headers = isEn
+      ? ['Operator Name', 'Phone', 'Action', 'Work Order', 'Details', 'Owner Notes', 'Device ID', 'Version', 'Timestamp']
+      : ['اسم المشغل', 'رقم الجوال', 'الإجراء', 'أمر العمل', 'التفاصيل', 'ملاحظات المالك', 'الجهاز', 'الإصدار', 'الوقت'];
     const rows = filteredEvents.map((ev) => [
-      neutralizeCsvCell(ev.operatorName || 'مستخدم عام'),
+      neutralizeCsvCell(ev.operatorName || (isEn ? 'Operator' : 'مستخدم عام')),
       neutralizeCsvCell(ev.operatorPhone || ''),
-      neutralizeCsvCell(getActionCategoryMeta(ev.actionType).label),
+      neutralizeCsvCell(getActionCategoryMeta(ev.actionType, isEn).label),
       neutralizeCsvCell(ev.workOrder || ev.report?.workOrder || ''),
       neutralizeCsvCell(ev.actionSummary),
       neutralizeCsvCell(ev.ownerNotes || ''),
       neutralizeCsvCell(ev.deviceId),
       neutralizeCsvCell(ev.version || CURRENT_APP_VERSION),
-      neutralizeCsvCell(new Date(ev.timestamp).toLocaleString('ar-SA')),
+      neutralizeCsvCell(new Date(ev.timestamp).toLocaleString(dateLocale)),
     ]);
     const csvContent =
       '\uFEFF' + [headers.map(neutralizeCsvCell).join(','), ...rows.map((r) => r.join(','))].join('\n');
@@ -2302,7 +2481,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       blob,
       `owner_dashboard_events_${new Date().toISOString().slice(0, 10)}.csv`
     );
-    setSyncStatusBanner(`تم تصدير ${filteredEvents.length} حركة إلى ملف CSV بنجاح.`);
+    setSyncStatusBanner(
+      isEn
+        ? `Exported ${filteredEvents.length} actions to CSV.`
+        : `تم تصدير ${filteredEvents.length} حركة إلى ملف CSV بنجاح.`
+    );
   };
 
   const handleDownloadEventJson = (ev: TelemetryEventItem) => {
@@ -2327,7 +2510,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           >
             <RefreshCw className="w-6 h-6 text-emerald-500 animate-spin mx-auto" />
             <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-              جارِ التحقق من الجلسة النشطة...
+              {isEn ? 'Checking active session...' : 'جارِ التحقق من الجلسة النشطة...'}
             </p>
           </motion.div>
         </div>
@@ -2354,10 +2537,20 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4 pt-1">
             <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1.5">
               <Lock className="w-3.5 h-3.5 shrink-0" />
-              <span>دخول المالك المحمي</span>
+              <span>{isEn ? 'Protected Owner Access' : 'دخول المالك المحمي'}</span>
             </span>
 
             <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="dashboard-lang-toggle-btn"
+                onClick={toggleLanguage}
+                title={isEn ? 'Switch to Arabic (العربية)' : 'Switch to English'}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl glass-subtle text-xs font-bold text-slate-700 dark:text-slate-200 hover:opacity-90 transition-colors cursor-pointer"
+              >
+                <Languages className="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-400" />
+                <span>{isEn ? 'العربية' : 'English'}</span>
+              </button>
               <AppearanceTriggerButton
                 appearance={appearance}
                 compact
@@ -2370,8 +2563,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   onClick={onBackToApp}
                   className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl glass-subtle text-xs font-semibold text-slate-700 dark:text-slate-200 hover:opacity-90 transition-colors"
                 >
-                  <ArrowLeft className="w-4 h-4 shrink-0" />
-                  <span>البرنامج الرئيسي</span>
+                  <ArrowLeft className={`w-4 h-4 shrink-0 ${isEn ? 'rotate-180' : ''}`} />
+                  <span>{isEn ? 'Main App' : 'البرنامج الرئيسي'}</span>
                 </button>
               )}
             </div>
@@ -2386,7 +2579,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           </div>
 
           <h1 className="text-lg sm:text-xl font-bold text-center text-slate-900 dark:text-white mb-2">
-            لوحة المتابعة والتحكم المركزية
+            {isEn ? 'Central Operations & Monitoring Dashboard' : 'لوحة المتابعة والتحكم المركزية'}
           </h1>
 
           {/* Mode Toggle: Owner OTP vs User Join Request */}
@@ -2404,7 +2597,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              دخول المالك (OTP)
+              {isEn ? 'Owner Login (OTP)' : 'دخول المالك (OTP)'}
             </button>
             <button
               type="button"
@@ -2420,13 +2613,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              طلب دخول (الاسم والتليفون)
+              {isEn ? 'Access Request (Name & Phone)' : 'طلب دخول (الاسم والتليفون)'}
             </button>
           </div>
 
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 text-center mb-4 leading-relaxed">
             {loginMode === 'otp'
-              ? 'التحقق عبر البريد الإلكتروني مطلوب قبل عرض أي بيانات أو حركات. أدخل البريد المعتمد لإرسال كود التفعيل (OTP).'
+              ? isEn
+                ? 'Email verification is required before viewing operations data. Enter the authorized email to send an OTP.'
+                : 'التحقق عبر البريد الإلكتروني مطلوب قبل عرض أي بيانات أو حركات. أدخل البريد المعتمد لإرسال كود التفعيل (OTP).'
+              : isEn
+              ? 'Enter your name and phone number to request dashboard access; the owner reviews requests within 24 hours.'
               : 'أدخل الاسم ورقم التليفون لتقديم طلب صلاحية الدخول؛ يراجع المالك الطلب خلال مدة أقصاها 24 ساعة.'}
           </p>
 
@@ -2453,11 +2650,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           {loginMode === 'request' ? (
             <form onSubmit={handleSubmitJoinRequest} className="space-y-3.5" data-testid="dashboard-join-request-form">
               <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-[11px] font-semibold text-amber-800 dark:text-amber-200 leading-relaxed">
-                تنبيه المراجعة: بعد إرسال الطلب يُرجى الانتظار حتى مراجعة المالك والموافقة خلال 24 ساعة.
+                {isEn
+                  ? 'Review Notice: After submitting, please wait up to 24 hours for owner review and approval.'
+                  : 'تنبيه المراجعة: بعد إرسال الطلب يُرجى الانتظار حتى مراجعة المالك والموافقة خلال 24 ساعة.'}
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  الاسم الكامل *
+                  {isEn ? 'Full Name *' : 'الاسم الكامل *'}
                 </label>
                 <input
                   type="text"
@@ -2465,13 +2664,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   data-testid="join-request-name-input"
                   value={reqName}
                   onChange={(e) => setReqName(e.target.value)}
-                  placeholder="مثال: أحمد محمد"
+                  placeholder={isEn ? 'e.g. Ahmed Mohamed' : 'مثال: أحمد محمد'}
                   className="w-full min-h-[42px] rounded-xl glass-subtle px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
                 />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  رقم التليفون *
+                  {isEn ? 'Phone Number *' : 'رقم التليفون *'}
                 </label>
                 <input
                   type="tel"
@@ -2506,7 +2705,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   className="accent-btn flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl text-white font-bold px-4 py-2 text-xs disabled:opacity-50 cursor-pointer"
                 >
                   <UserPlus className="w-4 h-4" />
-                  <span>{reqBusy ? 'جاري الإرسال...' : 'إرسال طلب الدخول'}</span>
+                  <span>{reqBusy ? (isEn ? 'Submitting...' : 'جاري الإرسال...') : isEn ? 'Submit Request' : 'إرسال طلب الدخول'}</span>
                 </button>
                 <button
                   type="button"
@@ -2516,7 +2715,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl glass-subtle px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:opacity-90 cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${reqBusy ? 'animate-spin' : ''}`} />
-                  <span>تحقق من الحالة</span>
+                  <span>{isEn ? 'Check Status' : 'تحقق من الحالة'}</span>
                 </button>
               </div>
             </form>
@@ -2527,10 +2726,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   htmlFor="owner-dashboard-email"
                   className="block text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
                 >
-                  البريد الإلكتروني للمالك
+                  {isEn ? 'Owner Email Address' : 'البريد الإلكتروني للمالك'}
                 </label>
                 <div className="relative">
-                  <span className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-slate-400">
+                  <span
+                    className={`absolute inset-y-0 flex items-center pointer-events-none text-slate-400 ${
+                      isRtl ? 'right-0 pr-3.5' : 'left-0 pl-3.5'
+                    }`}
+                  >
                     <Mail className="w-4 h-4" />
                   </span>
                   <input
@@ -2546,7 +2749,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       if (errorMsg) setErrorMsg(null);
                     }}
                     placeholder="name@example.com"
-                    className="w-full min-h-[44px] rounded-xl glass-subtle pr-10 pl-3.5 py-2.5 text-base sm:text-sm text-left text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none"
+                    className={`w-full min-h-[44px] rounded-xl glass-subtle py-2.5 text-base sm:text-sm text-left text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none ${
+                      isRtl ? 'pr-10 pl-3.5' : 'pl-10 pr-3.5'
+                    }`}
                   />
                 </div>
               </div>
@@ -2559,9 +2764,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 {busy ? (
                   <RefreshCw className="w-4 h-4 animate-spin" />
                 ) : (
-                  <ArrowRight className="w-4 h-4" />
+                  <ArrowRight className={`w-4 h-4 ${isEn ? '' : 'rotate-180'}`} />
                 )}
-                <span>إرسال كود التحقق (OTP)</span>
+                <span>{isEn ? 'Send Verification Code (OTP)' : 'إرسال كود التحقق (OTP)'}</span>
               </button>
             </form>
           ) : (
@@ -2579,7 +2784,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   }}
                   className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline py-1 px-2"
                 >
-                  تغيير البريد
+                  {isEn ? 'Change Email' : 'تغيير البريد'}
                 </button>
               </div>
 
@@ -2588,10 +2793,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   htmlFor="owner-dashboard-otp"
                   className="block text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
                 >
-                  كود التحقق المكون من 6 أرقام
+                  {isEn ? '6-Digit Verification Code' : 'كود التحقق المكون من 6 أرقام'}
                 </label>
                 <div className="relative">
-                  <span className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-slate-400">
+                  <span
+                    className={`absolute inset-y-0 flex items-center pointer-events-none text-slate-400 ${
+                      isRtl ? 'right-0 pr-3.5' : 'left-0 pl-3.5'
+                    }`}
+                  >
                     <KeyRound className="w-4 h-4" />
                   </span>
                   <input
@@ -2609,7 +2818,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       if (errorMsg) setErrorMsg(null);
                     }}
                     placeholder="••••••"
-                    className="w-full min-h-[48px] rounded-xl glass-subtle pr-10 pl-4 py-2.5 text-lg font-mono tabular-nums tracking-[0.3em] text-center text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none"
+                    className={`w-full min-h-[48px] rounded-xl glass-subtle py-2.5 text-lg font-mono tabular-nums tracking-[0.3em] text-center text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none ${
+                      isRtl ? 'pr-10 pl-4' : 'pl-10 pr-4'
+                    }`}
                   />
                 </div>
               </div>
@@ -2625,7 +2836,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   ) : (
                     <CheckCircle2 className="w-4 h-4" />
                   )}
-                  <span>تحقق وفتح الداشبورد</span>
+                  <span>{isEn ? 'Verify & Open Dashboard' : 'تحقق وفتح الداشبورد'}</span>
                 </button>
                 <button
                   type="button"
@@ -2636,7 +2847,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   <RotateCw className="w-3.5 h-3.5" />
                   <span>
                     {resendCooldownSec > 0
-                      ? `إعادة الإرسال (${resendCooldownSec}ث)`
+                      ? isEn
+                        ? `Resend (${resendCooldownSec}s)`
+                        : `إعادة الإرسال (${resendCooldownSec}ث)`
+                      : isEn
+                      ? 'Resend Code'
                       : 'إعادة إرسال الكود'}
                   </span>
                 </button>
@@ -2646,7 +2861,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
           <div className="mt-6 pt-4 border-t border-slate-200/70 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
             <span className="font-mono font-semibold" data-testid="dashboard-login-version">v{CURRENT_APP_VERSION}</span>
-            <span>نظام متابعة البلاغات · جلسة محمية</span>
+            <span>{isEn ? 'Reports System · Protected Session' : 'نظام متابعة البلاغات · جلسة محمية'}</span>
           </div>
         </motion.div>
 
@@ -2667,14 +2882,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   }
 
   const categoryTabs: Array<{ key: ActionCategory; label: string }> = [
-    { key: 'ALL', label: 'الكل' },
-    { key: 'CREATE', label: 'إضافة' },
-    { key: 'UPDATE', label: 'تعديل' },
-    { key: 'DELETE', label: 'حذف' },
-    { key: 'EXPORT', label: 'تصدير / استيراد' },
-    { key: 'LOGIN', label: 'دخول' },
-    { key: 'SETTINGS', label: 'إعدادات' },
-    { key: 'SECURITY', label: 'حظر / فك حظر' },
+    { key: 'ALL', label: isEn ? 'All' : 'الكل' },
+    { key: 'CREATE', label: isEn ? 'Add' : 'إضافة' },
+    { key: 'UPDATE', label: isEn ? 'Edit' : 'تعديل' },
+    { key: 'DELETE', label: isEn ? 'Delete' : 'حذف' },
+    { key: 'EXPORT', label: isEn ? 'Import / Export' : 'تصدير / استيراد' },
+    { key: 'LOGIN', label: isEn ? 'Sign In' : 'دخول' },
+    { key: 'SETTINGS', label: isEn ? 'Settings' : 'إعدادات' },
+    { key: 'SECURITY', label: isEn ? 'Ban / Unban' : 'حظر / فك حظر' },
   ];
 
   // Authenticated Dashboard View (strictly mobile + APK responsive)
@@ -2694,7 +2909,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 accentColor={appearance.accentColor}
                 size="md"
               />
-              <div className="flex items-center gap-1.5 px-2 py-1 rounded-xl glass-subtle border border-emerald-500/25 shadow-sm" title="الشخصية التفاعلية «وميض» نشطة">
+              <div
+                className="flex items-center gap-1.5 px-2 py-1 rounded-xl glass-subtle border border-emerald-500/25 shadow-sm"
+                title={isEn ? 'Interactive companion Wameed active' : 'الشخصية التفاعلية «وميض» نشطة'}
+              >
                 <FlameCharacter
                   archetype="wameed"
                   state="idle"
@@ -2706,7 +2924,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
-                  لوحة التحكم والمتابعة المركزية
+                  {isEn ? 'Central Operations & Monitoring Dashboard' : 'لوحة التحكم والمتابعة المركزية'}
                 </h1>
                 <span
                   data-testid="dashboard-header-version"
@@ -2716,7 +2934,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-400 truncate mt-0.5">
-                المالك المعتمد:{' '}
+                {isEn ? 'Authorized Owner:' : 'المالك المعتمد:'}{' '}
                 <span className="font-mono text-slate-800 dark:text-slate-300" dir="ltr">
                   {OWNER_EMAIL}
                 </span>
@@ -2725,6 +2943,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           </div>
 
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="dashboard-lang-toggle-btn"
+              onClick={toggleLanguage}
+              title={isEn ? 'Switch to Arabic (العربية)' : 'Switch to English'}
+              className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl glass-subtle px-3 py-2 text-xs font-bold text-slate-800 dark:text-slate-200 hover:opacity-90 transition-colors cursor-pointer"
+            >
+              <Languages className="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-400" />
+              <span>{isEn ? 'العربية' : 'English'}</span>
+            </button>
+
             <button
               type="button"
               data-testid="dashboard-sound-toggle-btn"
@@ -2736,13 +2965,29 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   return next;
                 });
               }}
-              title={notifSoundEnabled ? 'صوت إشعارات المجتمع: مُفعّل' : 'صوت إشعارات المجتمع: صامت'}
+              title={
+                notifSoundEnabled
+                  ? isEn
+                    ? 'Community notifications sound: On'
+                    : 'صوت إشعارات المجتمع: مُفعّل'
+                  : isEn
+                  ? 'Community notifications sound: Muted'
+                  : 'صوت إشعارات المجتمع: صامت'
+              }
               className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl glass-subtle px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
                 notifSoundEnabled ? 'text-emerald-700 dark:text-emerald-300' : 'text-slate-400'
               }`}
             >
               {notifSoundEnabled ? <Volume2 className="w-4 h-4 shrink-0" /> : <VolumeX className="w-4 h-4 shrink-0" />}
-              <span>{notifSoundEnabled ? 'الصوت مُفعّل' : 'صامت'}</span>
+              <span>
+                {notifSoundEnabled
+                  ? isEn
+                    ? 'Sound On'
+                    : 'الصوت مُفعّل'
+                  : isEn
+                  ? 'Muted'
+                  : 'صامت'}
+              </span>
             </button>
 
             <AppearanceTriggerButton
@@ -2756,14 +3001,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               onClick={() => void fetchDashboardData(sessionToken)}
               disabled={isLoadingData}
               className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl glass-subtle px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:opacity-90 transition-colors"
-              title="مزامنة الصف المحلي وتحديث البيانات لحظياً"
+              title={isEn ? 'Sync local queue and refresh live data' : 'مزامنة الصف المحلي وتحديث البيانات لحظياً'}
             >
               <RefreshCw
                 className={`w-4 h-4 shrink-0 ${
                   isLoadingData ? 'animate-spin text-emerald-500' : ''
                 }`}
               />
-              <span>مزامنة وتحديث</span>
+              <span>{isEn ? 'Sync & Refresh' : 'مزامنة وتحديث'}</span>
             </button>
 
             <button
@@ -2772,12 +3017,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               disabled={filteredEvents.length === 0 || isExportingExcel}
               data-testid="dashboard-export-excel"
               className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-3.5 py-2 text-xs font-bold shadow-sm transition-colors disabled:opacity-45"
-              title="تصدير الحركات المعروضة إلى ملف إكسل منسق (.xlsx)"
+              title={isEn ? 'Export displayed actions to Excel (.xlsx)' : 'تصدير الحركات المعروضة إلى ملف إكسل منسق (.xlsx)'}
             >
               <FileSpreadsheet className="w-4 h-4 shrink-0" />
               <span>
                 {isExportingExcel
-                  ? 'جاري التصدير...'
+                  ? isEn
+                    ? 'Exporting...'
+                    : 'جاري التصدير...'
+                  : isEn
+                  ? `Export Excel (${filteredEvents.length})`
                   : `تصدير Excel (${filteredEvents.length})`}
               </span>
             </button>
@@ -2798,10 +3047,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 onClick={() => void handlePushLocalLogs()}
                 disabled={isPushingLocalLogs}
                 className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-indigo-300 dark:border-indigo-700 bg-indigo-50/80 dark:bg-indigo-950/50 px-3 py-2 text-xs font-semibold text-indigo-800 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 transition-colors"
-                title="مزامنة الإجراءات المسجلة محلياً على هذا الجهاز إلى الداشبورد"
+                title={isEn ? 'Push local device logs to dashboard' : 'مزامنة الإجراءات المسجلة محلياً على هذا الجهاز إلى الداشبورد'}
               >
                 <UploadCloud className="w-4 h-4 shrink-0" />
-                <span>جلب السجل المحلي ({unsyncedLocalLogs.length})</span>
+                <span>
+                  {isEn ? `Push Local Logs (${unsyncedLocalLogs.length})` : `جلب السجل المحلي (${unsyncedLocalLogs.length})`}
+                </span>
               </button>
             )}
 
@@ -2811,8 +3062,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 onClick={onBackToApp}
                 className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-300 dark:border-sky-800/60 bg-sky-50/80 dark:bg-sky-950/40 px-3 py-2 text-xs font-semibold text-sky-800 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/40 transition-colors"
               >
-                <ArrowLeft className="w-4 h-4 shrink-0" />
-                <span>البرنامج الرئيسي</span>
+                <ArrowLeft className={`w-4 h-4 shrink-0 ${isEn ? 'rotate-180' : ''}`} />
+                <span>{isEn ? 'Main App' : 'البرنامج الرئيسي'}</span>
               </button>
             )}
 
@@ -2820,10 +3071,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               type="button"
               onClick={handleLogout}
               className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-300 dark:border-rose-500/30 bg-rose-50/80 dark:bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-500/20 transition-colors"
-              title="تسجيل الخروج من لوحة التحكم"
+              title={isEn ? 'Sign out from dashboard' : 'تسجيل الخروج من لوحة التحكم'}
             >
               <LogOut className="w-4 h-4 shrink-0" />
-              <span>خروج</span>
+              <span>{isEn ? 'Logout' : 'خروج'}</span>
             </button>
           </div>
         </header>
@@ -2838,7 +3089,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               type="button"
               onClick={() => setSyncStatusBanner(null)}
               className="p-1 text-emerald-700 dark:text-emerald-300 hover:opacity-75"
-              aria-label="إغلاق الإشعار"
+              aria-label={isEn ? 'Dismiss notice' : 'إغلاق الإشعار'}
             >
               <X className="w-4 h-4" />
             </button>
@@ -2850,7 +3101,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           <div className="rounded-2xl glass-surface p-3.5 sm:p-5">
             <div className="flex items-center justify-between mb-1.5">
               <span className="text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300">
-                الأجهزة المتصلة
+                {isEn ? 'Connected Devices' : 'الأجهزة المتصلة'}
               </span>
               <Smartphone className="w-4 h-4 text-emerald-500 shrink-0" />
             </div>
@@ -2858,14 +3109,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               {uniqueDevices}
             </div>
             <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 truncate">
-              أجهزة ميدانية نشطة
+              {isEn ? 'Active field devices' : 'أجهزة ميدانية نشطة'}
             </div>
           </div>
 
           <div className="rounded-2xl glass-surface p-3.5 sm:p-5">
             <div className="flex items-center justify-between mb-1.5">
               <span className="text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300">
-                إجمالي الحركات
+                {isEn ? 'Total Actions' : 'إجمالي الحركات'}
               </span>
               <Activity className="w-4 h-4 text-sky-500 shrink-0" />
             </div>
@@ -2873,30 +3124,30 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               {totalActions}
             </div>
             <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 truncate">
-              إضافات وتعديلات وحذف
+              {isEn ? 'Creates, updates & deletes' : 'إضافات وتعديلات وحذف'}
             </div>
           </div>
 
           <div className="rounded-2xl glass-surface p-3.5 sm:p-5">
             <div className="flex items-center justify-between mb-1.5">
               <span className="text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300">
-                حالة القاعدة المركزية
+                {isEn ? 'Central Database' : 'حالة القاعدة المركزية'}
               </span>
               <Database className="w-4 h-4 text-indigo-500 shrink-0" />
             </div>
             <div className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-              <span className="truncate">متصل ومستقر</span>
+              <span className="truncate">{isEn ? 'Online & Synced' : 'متصل ومستقر'}</span>
             </div>
             <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 truncate">
-              تحديث تلقائي كل 5 ثوانٍ
+              {isEn ? 'Auto-refresh every 5s' : 'تحديث تلقائي كل 5 ثوانٍ'}
             </div>
           </div>
 
           <div className="rounded-2xl glass-surface p-3.5 sm:p-5">
             <div className="flex items-center justify-between mb-1.5">
               <span className="text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300">
-                إصدار النظام
+                {isEn ? 'System Version' : 'إصدار النظام'}
               </span>
               <Shield className="w-4 h-4 text-amber-500 shrink-0" />
             </div>
@@ -2904,7 +3155,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               v{CURRENT_APP_VERSION}
             </div>
             <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 truncate font-mono tabular-nums">
-              {lastUpdated ? lastUpdated.toLocaleTimeString('ar-SA') : 'الآن'}
+              {lastUpdated ? lastUpdated.toLocaleTimeString(dateLocale) : isEn ? 'Just now' : 'الآن'}
             </div>
           </div>
         </div>
@@ -2925,7 +3176,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             }`}
           >
             <ClipboardList className="w-4 h-4 shrink-0" />
-            <span>سجل الحركات والإجراءات</span>
+            <span>{isEn ? 'Operations Log' : 'سجل الحركات والإجراءات'}</span>
             <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
               {events.length}
             </span>
@@ -2943,7 +3194,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             }`}
           >
             <Users className="w-4 h-4 shrink-0" />
-            <span>بيانات المستخدمين (سحب حسب اليوزر)</span>
+            <span>{isEn ? 'User Workspaces (Pull)' : 'بيانات المستخدمين (سحب حسب اليوزر)'}</span>
             <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
               {userWorkspaces.length}
             </span>
@@ -2961,7 +3212,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             }`}
           >
             <LayoutTemplate className="w-4 h-4 shrink-0" />
-            <span>القوالب</span>
+            <span>{isEn ? 'Templates' : 'القوالب'}</span>
             <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
               {templates.length}
             </span>
@@ -2978,7 +3229,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             }`}
           >
             <Activity className="w-4 h-4 shrink-0" />
-            <span>التحليلات والرسوم البيانية</span>
+            <span>{isEn ? 'Analytics & Charts' : 'التحليلات والرسوم البيانية'}</span>
             <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
               {allAggregatedReports.length}
             </span>
@@ -2995,7 +3246,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             }`}
           >
             <Layers className="w-4 h-4 shrink-0" />
-            <span>إدارة البوستات</span>
+            <span>{isEn ? 'Manage Posts' : 'إدارة البوستات'}</span>
             <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
               {posts.length}
             </span>
@@ -3012,7 +3263,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             }`}
           >
             <Mail className="w-4 h-4 shrink-0" />
-            <span>إدارة الشاتات</span>
+            <span>{isEn ? 'Manage Chats' : 'إدارة الشاتات'}</span>
             <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
               {chats.length}
             </span>
@@ -3029,9 +3280,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             }`}
           >
             <ShieldAlert className="w-4 h-4 shrink-0" />
-            <span>فلتر الألفاظ المسيئة</span>
-            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-[10px] font-mono text-emerald-400">
-              نشط
+            <span>{isEn ? 'Posts & Chat Filters' : 'فلاتر البوستات والمحادثات'}</span>
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-[10px] font-mono text-emerald-700 dark:text-emerald-300">
+              {scopedProfanity.posts.enabled ? '✓' : '×'} / {scopedProfanity.chat.enabled ? '✓' : '×'}
             </span>
           </button>
 
@@ -3046,7 +3297,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             }`}
           >
             <UserPlus className="w-4 h-4 shrink-0" />
-            <span>طلبات الدخول</span>
+            <span>{isEn ? 'Access Requests' : 'طلبات الدخول'}</span>
             <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
               {joinRequests.filter((r) => r.status === 'pending').length}
             </span>
@@ -3059,19 +3310,29 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <UserPlus className="w-4.5 h-4.5 text-sky-500" />
-                  <span>طلبات دخول المستخدمين بالاسم ورقم التليفون (مراجعة حتى 24 ساعة)</span>
+                  <span>
+                    {isEn
+                      ? 'User Access Requests by Name & Phone (Up to 24h Review)'
+                      : 'طلبات دخول المستخدمين بالاسم ورقم التليفون (مراجعة حتى 24 ساعة)'}
+                  </span>
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  يمكنك قبول أو رفض أي طلب دخول قيد الانتظار ليتمكن صاحبه من الدخول عند فحص الحالة.
+                  {isEn
+                    ? 'Approve or reject any pending access request so the user can enter upon status check.'
+                    : 'يمكنك قبول أو رفض أي طلب دخول قيد الانتظار ليتمكن صاحبه من الدخول عند فحص الحالة.'}
                 </p>
               </div>
               <span className="text-xs font-mono font-bold text-slate-600 dark:text-slate-300">
-                الإجمالي: {joinRequests.length} | قيد الانتظار: {joinRequests.filter((r) => r.status === 'pending').length}
+                {isEn
+                  ? `Total: ${joinRequests.length} | Pending: ${joinRequests.filter((r) => r.status === 'pending').length}`
+                  : `الإجمالي: ${joinRequests.length} | قيد الانتظار: ${joinRequests.filter((r) => r.status === 'pending').length}`}
               </span>
             </div>
 
             {joinRequests.length === 0 ? (
-              <p className="text-xs text-slate-500 italic py-8 text-center">لا توجد طلبات دخول مسجلة حالياً.</p>
+              <p className="text-xs text-slate-500 italic py-8 text-center">
+                {isEn ? 'No access requests found right now.' : 'لا توجد طلبات دخول مسجلة حالياً.'}
+              </p>
             ) : (
               <div className="space-y-2.5">
                 {joinRequests.map((reqItem) => (
@@ -3096,14 +3357,21 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           }`}
                         >
                           {reqItem.status === 'approved'
-                            ? 'مقبول'
+                            ? isEn
+                              ? 'Approved'
+                              : 'مقبول'
                             : reqItem.status === 'rejected'
-                            ? 'مرفوض'
+                            ? isEn
+                              ? 'Rejected'
+                              : 'مرفوض'
+                            : isEn
+                            ? 'Pending Review (24h)'
                             : 'قيد المراجعة (24س)'}
                         </span>
                       </div>
                       <div className="text-[11px] font-mono text-slate-500">
-                        تاريخ الطلب: {new Date(reqItem.createdAt).toLocaleString('ar-SA')}
+                        {isEn ? 'Requested at:' : 'تاريخ الطلب:'}{' '}
+                        {new Date(reqItem.createdAt).toLocaleString(dateLocale)}
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -3114,7 +3382,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         onClick={() => void handleApproveJoinRequest(reqItem.id)}
                         className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
                       >
-                        موافقة
+                        {isEn ? 'Approve' : 'موافقة'}
                       </button>
                       <button
                         type="button"
@@ -3123,7 +3391,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         onClick={() => void handleRejectJoinRequest(reqItem.id)}
                         className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
                       >
-                        رفض
+                        {isEn ? 'Reject' : 'رفض'}
                       </button>
                     </div>
                   </div>
@@ -3137,17 +3405,23 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <Layers className="w-4.5 h-4.5 text-sky-500" />
-                  <span>إدارة ومراجعة بوستات المستخدمين (عرض، تعديل، وحذف من الطرفين)</span>
+                  <span>
+                    {isEn
+                      ? 'User Posts Moderation (View, Edit & Dual Delete)'
+                      : 'إدارة ومراجعة بوستات المستخدمين (عرض، تعديل، وحذف من الطرفين)'}
+                  </span>
                 </h2>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  أي تعديل أو حذف هنا يحدّث البوست في الداشبورد ويسري على أجهزة جميع المستخدمين في المزامنة.
+                  {isEn
+                    ? 'Edits or deletions here update the post on dashboard and sync to all user devices.'
+                    : 'أي تعديل أو حذف هنا يحدّث البوست في الداشبورد ويسري على أجهزة جميع المستخدمين في المزامنة.'}
                 </p>
               </div>
               <input
                 type="text"
                 value={postSearchFilter}
                 onChange={(e) => setPostSearchFilter(e.target.value)}
-                placeholder="بحث داخل البوستات..."
+                placeholder={isEn ? 'Search posts...' : 'بحث داخل البوستات...'}
                 className="sm:w-64 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
               />
             </div>
@@ -3166,8 +3440,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   visiblePosts.map((p) => (
                     <div key={p.id} className="glass-subtle rounded-xl p-4 space-y-2 border border-slate-200 dark:border-slate-800">
                       <div className="flex items-center justify-between text-xs text-slate-500">
-                        <span className="font-bold text-slate-800 dark:text-slate-200">{p.operatorName || 'مستخدم'} ({p.operatorPhone || 'بدون هاتف'})</span>
-                        <span className="font-mono">{new Date(p.createdAt).toLocaleString('ar-SA')}</span>
+                        <span className="font-bold text-slate-800 dark:text-slate-200">
+                          {p.operatorName || (isEn ? 'User' : 'مستخدم')} ({p.operatorPhone || (isEn ? 'No phone' : 'بدون هاتف')})
+                        </span>
+                        <span className="font-mono">{new Date(p.createdAt).toLocaleString(dateLocale)}</span>
                       </div>
                       <p className="text-sm text-slate-800 dark:text-slate-100 whitespace-pre-wrap">{p.text}</p>
                       <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
@@ -3184,7 +3460,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           }}
                           className="px-3 py-1.5 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold hover:bg-sky-500/25 cursor-pointer"
                         >
-                          تعديل البوست
+                          {isEn ? 'Edit Post' : 'تعديل البوست'}
                         </button>
                         <button
                           type="button"
@@ -3198,13 +3474,15 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           }}
                           className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/25 cursor-pointer"
                         >
-                          حذف نهائي بالكامل (من الطرفين)
+                          {isEn ? 'Delete Permanently (Both Sides)' : 'حذف نهائي بالكامل (من الطرفين)'}
                         </button>
                       </div>
                     </div>
                   ))
                 ) : (
-                  <p className="text-xs text-slate-500 italic py-6 text-center">لا توجد بوستات مطابقة للبحث حالياً.</p>
+                  <p className="text-xs text-slate-500 italic py-6 text-center">
+                    {isEn ? 'No matching posts found right now.' : 'لا توجد بوستات مطابقة للبحث حالياً.'}
+                  </p>
                 );
               })()}
             </div>
@@ -3215,17 +3493,23 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <MessageSquare className="w-4.5 h-4.5 text-emerald-500" />
-                  <span>رؤية وإدارة شاتات ومحادثات الناس (عرض، تعديل، وحذف)</span>
+                  <span>
+                    {isEn
+                      ? 'User Chats & Conversations Moderation (View, Edit & Delete)'
+                      : 'رؤية وإدارة شاتات ومحادثات الناس (عرض، تعديل، وحذف)'}
+                  </span>
                 </h2>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  متابعة شاتات المستخدمين المباشرة مع إمكانية تعديل نص الرسالة أو حذفها نهائياً.
+                  {isEn
+                    ? 'Monitor direct user messages with options to edit text or permanently delete.'
+                    : 'متابعة شاتات المستخدمين المباشرة مع إمكانية تعديل نص الرسالة أو حذفها نهائياً.'}
                 </p>
               </div>
               <input
                 type="text"
                 value={chatSearchFilter}
                 onChange={(e) => setChatSearchFilter(e.target.value)}
-                placeholder="بحث بالمرسل أو المستلم أو نص الرسالة..."
+                placeholder={isEn ? 'Search sender, recipient, or message...' : 'بحث بالمرسل أو المستلم أو نص الرسالة...'}
                 className="sm:w-64 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
               />
             </div>
@@ -3247,7 +3531,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         <span className="font-bold text-slate-800 dark:text-slate-200">
                           {m.senderName || m.senderKey} ➔ {m.recipientName || m.recipientKey}
                         </span>
-                        <span className="font-mono">{new Date(m.createdAt).toLocaleString('ar-SA')}</span>
+                        <span className="font-mono">{new Date(m.createdAt).toLocaleString(dateLocale)}</span>
                       </div>
                       <p className="text-sm text-slate-800 dark:text-slate-100 whitespace-pre-wrap">{m.text}</p>
                       <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
@@ -3265,7 +3549,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           }}
                           className="px-3 py-1.5 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold hover:bg-sky-500/25 cursor-pointer"
                         >
-                          تعديل الرسالة
+                          {isEn ? 'Edit Message' : 'تعديل الرسالة'}
                         </button>
                         <button
                           type="button"
@@ -3279,178 +3563,362 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           }}
                           className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/25 cursor-pointer"
                         >
-                          حذف الرسالة نهائياً
+                          {isEn ? 'Delete Permanently' : 'حذف الرسالة نهائياً'}
                         </button>
                       </div>
                     </div>
                   ))
                 ) : (
-                  <p className="text-xs text-slate-500 italic py-6 text-center">لا توجد رسائل شات مطابقة للبحث حالياً.</p>
+                  <p className="text-xs text-slate-500 italic py-6 text-center">
+                    {isEn ? 'No matching chat messages found.' : 'لا توجد رسائل شات مطابقة للبحث حالياً.'}
+                  </p>
                 );
               })()}
             </div>
           </section>
         ) : activeView === 'profanity' ? (
-          <section data-testid="dashboard-profanity-section" className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
-            <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <ShieldAlert className="w-4.5 h-4.5 text-amber-500" />
-              <span>إدارة وتخصيص فلتر الألفاظ المسيئة والنابية</span>
-            </h2>
-            <div className="glass-subtle rounded-xl p-4 space-y-4 text-xs text-slate-700 dark:text-slate-300">
-              <p className="leading-relaxed">
-                فلتر الألفاظ يعمل تلقائياً على مستوى الخادم والعميل، ويمكنك هنا إضافة كلمات محظورة جديدة أو استثناء كلمات مسموحة تُطبق فوراً على البوستات والشاتات.
-              </p>
-
-              {/* Editable Blocked & Allowed Word Rules */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="p-3.5 rounded-xl bg-white/75 dark:bg-slate-900/75 border border-rose-300/60 dark:border-rose-800/60 space-y-2.5">
-                  <div className="font-bold text-rose-700 dark:text-rose-300">
-                    الكلمات المحظورة المخصصة ({profanityBlockedWords.length})
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={newBlockedWordInput}
-                      onChange={(e) => setNewBlockedWordInput(e.target.value)}
-                      data-testid="profanity-add-blocked-input"
-                      placeholder="أضف كلمة لحظـرها فوراً..."
-                      className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs"
-                    />
-                    <button
-                      type="button"
-                      disabled={savingProfanityRules || !newBlockedWordInput.trim()}
-                      data-testid="profanity-add-blocked-btn"
-                      onClick={() => {
-                        const word = newBlockedWordInput.trim();
-                        if (!word) return;
-                        const nextBlocked = Array.from(new Set([...profanityBlockedWords, word]));
-                        setNewBlockedWordInput('');
-                        void handleSaveProfanityRules(nextBlocked, profanityAllowedWords);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white px-3 py-1.5 text-xs font-bold disabled:opacity-45 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>حظر</span>
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {profanityBlockedWords.length === 0 ? (
-                      <span className="text-[11px] text-slate-400">لا توجد كلمات إضافية حالياً (القائمة الافتراضية مفعّلة)</span>
-                    ) : (
-                      profanityBlockedWords.map((word) => (
-                        <span
-                          key={word}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 text-[11px] font-semibold"
-                        >
-                          <span>{word}</span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleSaveProfanityRules(
-                                profanityBlockedWords.filter((w) => w !== word),
-                                profanityAllowedWords
-                              )
-                            }
-                            aria-label={`إزالة ${word}`}
-                            className="hover:text-rose-900 dark:hover:text-white cursor-pointer"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </span>
-                      ))
-                    )}
-                  </div>
-                </div>
-
-                <div className="p-3.5 rounded-xl bg-white/75 dark:bg-slate-900/75 border border-emerald-300/60 dark:border-emerald-800/60 space-y-2.5">
-                  <div className="font-bold text-emerald-700 dark:text-emerald-300">
-                    الكلمات المسموحة المستثناة ({profanityAllowedWords.length})
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={newAllowedWordInput}
-                      onChange={(e) => setNewAllowedWordInput(e.target.value)}
-                      data-testid="profanity-add-allowed-input"
-                      placeholder="أضف كلمة طبيعية للسماح بها..."
-                      className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs"
-                    />
-                    <button
-                      type="button"
-                      disabled={savingProfanityRules || !newAllowedWordInput.trim()}
-                      data-testid="profanity-add-allowed-btn"
-                      onClick={() => {
-                        const word = newAllowedWordInput.trim();
-                        if (!word) return;
-                        const nextAllowed = Array.from(new Set([...profanityAllowedWords, word]));
-                        setNewAllowedWordInput('');
-                        void handleSaveProfanityRules(profanityBlockedWords, nextAllowed);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 text-xs font-bold disabled:opacity-45 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>سماح</span>
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {profanityAllowedWords.length === 0 ? (
-                      <span className="text-[11px] text-slate-400">لا توجد استثناءات مضافة بعد</span>
-                    ) : (
-                      profanityAllowedWords.map((word) => (
-                        <span
-                          key={word}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold"
-                        >
-                          <span>{word}</span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleSaveProfanityRules(
-                                profanityBlockedWords,
-                                profanityAllowedWords.filter((w) => w !== word)
-                              )
-                            }
-                            aria-label={`إزالة ${word}`}
-                            className="hover:text-emerald-900 dark:hover:text-white cursor-pointer"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </span>
-                      ))
-                    )}
-                  </div>
-                </div>
+          <section data-testid="dashboard-profanity-section" className="rounded-2xl glass-surface p-4 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <ShieldAlert className="w-4.5 h-4.5 text-amber-500 shrink-0" />
+                  <span>
+                    {isEn
+                      ? 'Posts & Chat Filters (Independent, Editable & Live)'
+                      : 'إدارة فلاتر البوستات والمحادثات (منفصلة، قابلة للتعديل والتعطيل)'}
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                  {isEn
+                    ? 'Control Posts and Chat filters independently: toggle active status, add/edit/remove blocked or allowed words, and live-test.'
+                    : 'يمكنك التحكم بشكل مستقل في فلتر البوستات وفلتر المحادثات: تفعيل/إيقاف كل فلتر، إضافة كلمات محظورة أو استثناءات، تعديل أي كلمة أو حذفها، واختبارها حياً.'}
+                </p>
               </div>
+            </div>
 
-              <div className="pt-3 border-t border-slate-200/70 dark:border-slate-700/70 space-y-2">
-                <label className="block font-bold text-slate-800 dark:text-slate-200">
-                  مختبر فحص الفلتر الفوري (يطبق القواعد النشطة الآن):
-                </label>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="text"
-                    value={profanityTestInput}
-                    onChange={(e) => setProfanityTestInput(e.target.value)}
-                    placeholder="أدخل أي نص أو محاولة تحايل لاختبار الاستجابة..."
-                    data-testid="dashboard-profanity-test-input"
-                    className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
-                  />
-                  {profanityTestInput.trim() && (
-                    <div
-                      data-testid="dashboard-profanity-test-result"
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold shrink-0 ${
-                        containsProfanity(profanityTestInput)
-                          ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30'
-                          : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
-                      }`}
-                    >
-                      {containsProfanity(profanityTestInput)
-                        ? `محظور (${censorProfanity(profanityTestInput)})`
-                        : 'نص سليم ومسموح به ✓'}
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+              {(
+                [
+                  {
+                    scope: 'posts' as ProfanityScope,
+                    title: isEn ? 'Posts Filter' : 'فلتر البوستات (Posts Filter)',
+                    subtitle: isEn
+                      ? 'Automatically enforced when creating or editing community posts.'
+                      : 'يُطبّق تلقائياً على نشر وتعديل البوستات في الخادم والبرنامج.',
+                    blockedInput: postsBlockedInput,
+                    setBlockedInput: setPostsBlockedInput,
+                    allowedInput: postsAllowedInput,
+                    setAllowedInput: setPostsAllowedInput,
+                    testInput: postsTestInput,
+                    setTestInput: setPostsTestInput,
+                    accentBorder: 'border-sky-300/70 dark:border-sky-800/70',
+                    testIdPrefix: 'posts-filter',
+                  },
+                  {
+                    scope: 'chat' as ProfanityScope,
+                    title: isEn ? 'Chat Filter' : 'فلتر المحادثات (Chat Filter)',
+                    subtitle: isEn
+                      ? 'Automatically enforced when sending or editing direct chat messages.'
+                      : 'يُطبّق تلقائياً على إرسال وتعديل رسائل الشات بين المستخدمين.',
+                    blockedInput: chatBlockedInput,
+                    setBlockedInput: setChatBlockedInput,
+                    allowedInput: chatAllowedInput,
+                    setAllowedInput: setChatAllowedInput,
+                    testInput: chatTestInput,
+                    setTestInput: setChatTestInput,
+                    accentBorder: 'border-indigo-300/70 dark:border-indigo-800/70',
+                    testIdPrefix: 'chat-filter',
+                  },
+                ] as const
+              ).map((panel) => {
+                const ruleSet = scopedProfanity[panel.scope];
+
+                const updateScopeList = (
+                  kind: 'blockedWords' | 'allowedWords',
+                  nextList: string[]
+                ) => {
+                  const nextRules: ScopedProfanityRulesConfig = {
+                    ...scopedProfanity,
+                    [panel.scope]: {
+                      ...ruleSet,
+                      [kind]: nextList,
+                    },
+                  };
+                  void handleSaveScopedProfanityRules(nextRules);
+                };
+
+                const renderWordBadges = (
+                  kind: 'blockedWords' | 'allowedWords',
+                  items: string[],
+                  emptyText: string,
+                  badgeColor: string
+                ) => {
+                  if (items.length === 0) {
+                    return <span className="text-[11px] text-slate-400">{emptyText}</span>;
+                  }
+                  return items.map((word) => {
+                    const isEditingThis =
+                      editingRuleWord?.scope === panel.scope &&
+                      editingRuleWord?.kind === kind &&
+                      editingRuleWord?.original === word;
+                    if (isEditingThis) {
+                      return (
+                        <form
+                          key={word}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const trimmed = editingRuleValue.trim();
+                            if (!trimmed) return;
+                            const nextList = Array.from(
+                              new Set(items.map((w) => (w === word ? trimmed : w)))
+                            );
+                            setEditingRuleWord(null);
+                            setEditingRuleValue('');
+                            updateScopeList(kind, nextList);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-white dark:bg-slate-950 border border-sky-500 px-1.5 py-0.5"
+                        >
+                          <input
+                            type="text"
+                            value={editingRuleValue}
+                            onChange={(e) => setEditingRuleValue(e.target.value)}
+                            data-testid={`${panel.testIdPrefix}-${kind}-edit-input`}
+                            className="w-24 bg-transparent text-[11px] text-slate-900 dark:text-white focus:outline-none"
+                            autoFocus
+                          />
+                          <button
+                            type="submit"
+                            aria-label={isEn ? 'Save edit' : 'حفظ التعديل'}
+                            data-testid={`${panel.testIdPrefix}-${kind}-edit-save`}
+                            className="text-emerald-600 hover:text-emerald-500 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={isEn ? 'Cancel edit' : 'إلغاء التعديل'}
+                            onClick={() => {
+                              setEditingRuleWord(null);
+                              setEditingRuleValue('');
+                            }}
+                            className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </form>
+                      );
+                    }
+                    return (
+                      <span
+                        key={word}
+                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-semibold ${badgeColor}`}
+                      >
+                        <span>{word}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingRuleWord({ scope: panel.scope, kind, original: word });
+                            setEditingRuleValue(word);
+                          }}
+                          aria-label={isEn ? `Edit ${word}` : `تعديل ${word}`}
+                          data-testid={`${panel.testIdPrefix}-edit-${word}`}
+                          className="opacity-75 hover:opacity-100 cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateScopeList(
+                              kind,
+                              items.filter((w) => w !== word)
+                            )
+                          }
+                          aria-label={isEn ? `Remove ${word}` : `إزالة ${word}`}
+                          data-testid={`${panel.testIdPrefix}-remove-${word}`}
+                          className="opacity-75 hover:opacity-100 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    );
+                  });
+                };
+
+                return (
+                  <div
+                    key={panel.scope}
+                    data-testid={`profanity-panel-${panel.scope}`}
+                    className={`glass-subtle rounded-2xl p-4 space-y-4 border ${panel.accentBorder}`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                          {panel.title}
+                        </h3>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {panel.subtitle}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={savingProfanityRules}
+                        data-testid={`${panel.testIdPrefix}-toggle-btn`}
+                        onClick={() =>
+                          void handleSaveScopedProfanityRules({
+                            ...scopedProfanity,
+                            [panel.scope]: {
+                              ...ruleSet,
+                              enabled: !ruleSet.enabled,
+                            },
+                          })
+                        }
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 transition-colors cursor-pointer ${
+                          ruleSet.enabled
+                            ? 'bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35'
+                            : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-300/60 dark:border-slate-700'
+                        }`}
+                      >
+                        {ruleSet.enabled ? (
+                          <ToggleRight className="w-4 h-4 text-emerald-500" />
+                        ) : (
+                          <ToggleLeft className="w-4 h-4" />
+                        )}
+                        <span>
+                          {ruleSet.enabled ? (isEn ? 'Enabled' : 'مُفعّل') : isEn ? 'Disabled' : 'معطّل'}
+                        </span>
+                      </button>
                     </div>
-                  )}
-                </div>
-              </div>
+
+                    {/* Blocked Words */}
+                    <div className="p-3 rounded-xl bg-white/80 dark:bg-slate-900/75 border border-rose-300/60 dark:border-rose-800/60 space-y-2.5">
+                      <div className="font-bold text-xs text-rose-700 dark:text-rose-300">
+                        {isEn ? `Blocked Words (${ruleSet.blockedWords.length})` : `الكلمات المحظورة (${ruleSet.blockedWords.length})`}
+                      </div>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={panel.blockedInput}
+                          onChange={(e) => panel.setBlockedInput(e.target.value)}
+                          data-testid={`${panel.testIdPrefix}-add-blocked-input`}
+                          placeholder={isEn ? 'Add word to block...' : 'أضف كلمة لحظرها...'}
+                          className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={savingProfanityRules || !panel.blockedInput.trim()}
+                          data-testid={`${panel.testIdPrefix}-add-blocked-btn`}
+                          onClick={() => {
+                            const word = panel.blockedInput.trim();
+                            if (!word) return;
+                            const next = Array.from(new Set([...ruleSet.blockedWords, word]));
+                            panel.setBlockedInput('');
+                            updateScopeList('blockedWords', next);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white px-3 py-1.5 text-xs font-bold disabled:opacity-45 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>{isEn ? 'Block' : 'حظر'}</span>
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {renderWordBadges(
+                          'blockedWords',
+                          ruleSet.blockedWords,
+                          isEn ? 'No custom words (base filter active)' : 'لا توجد كلمات مضافة (القائمة الأساسية مفعّلة)',
+                          'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Allowed Exceptions */}
+                    <div className="p-3 rounded-xl bg-white/80 dark:bg-slate-900/75 border border-emerald-300/60 dark:border-emerald-800/60 space-y-2.5">
+                      <div className="font-bold text-xs text-emerald-700 dark:text-emerald-300">
+                        {isEn ? `Allowed Exceptions (${ruleSet.allowedWords.length})` : `الكلمات المستثناة المسموحة (${ruleSet.allowedWords.length})`}
+                      </div>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={panel.allowedInput}
+                          onChange={(e) => panel.setAllowedInput(e.target.value)}
+                          data-testid={`${panel.testIdPrefix}-add-allowed-input`}
+                          placeholder={isEn ? 'Add allowed exception...' : 'أضف استثناءً مسموحاً...'}
+                          className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={savingProfanityRules || !panel.allowedInput.trim()}
+                          data-testid={`${panel.testIdPrefix}-add-allowed-btn`}
+                          onClick={() => {
+                            const word = panel.allowedInput.trim();
+                            if (!word) return;
+                            const next = Array.from(new Set([...ruleSet.allowedWords, word]));
+                            panel.setAllowedInput('');
+                            updateScopeList('allowedWords', next);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 text-xs font-bold disabled:opacity-45 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>{isEn ? 'Allow' : 'سماح'}</span>
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {renderWordBadges(
+                          'allowedWords',
+                          ruleSet.allowedWords,
+                          isEn ? 'No custom exceptions' : 'لا توجد استثناءات مضافة',
+                          'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Scoped Live Tester */}
+                    <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/70 space-y-2">
+                      <label className="block font-bold text-xs text-slate-800 dark:text-slate-200">
+                        {panel.scope === 'posts'
+                          ? isEn
+                            ? 'Live test for Posts Filter:'
+                            : 'اختبار فوري لـ فلتر البوستات:'
+                          : isEn
+                          ? 'Live test for Chat Filter:'
+                          : 'اختبار فوري لـ فلتر المحادثات:'}
+                      </label>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={panel.testInput}
+                          onChange={(e) => panel.setTestInput(e.target.value)}
+                          placeholder={isEn ? 'Type text to test live...' : 'اكتب نصاً للاختبار الفوري...'}
+                          data-testid={`${panel.testIdPrefix}-test-input`}
+                          className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                        />
+                        {panel.testInput.trim() && (
+                          <div
+                            data-testid={`${panel.testIdPrefix}-test-result`}
+                            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold shrink-0 ${
+                              containsProfanity(panel.testInput, panel.scope)
+                                ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30'
+                                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                            }`}
+                          >
+                            {containsProfanity(panel.testInput, panel.scope)
+                              ? isEn
+                                ? `Blocked (${censorProfanity(panel.testInput, panel.scope)})`
+                                : `محظور (${censorProfanity(panel.testInput, panel.scope)})`
+                              : ruleSet.enabled
+                              ? isEn
+                                ? 'Clean & Allowed ✓'
+                                : 'نص سليم ومسموح به ✓'
+                              : isEn
+                              ? 'Filter Disabled — Allowed'
+                              : 'الفلتر معطّل — مسموح'}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </section>
         ) : activeView === 'analytics' ? (
@@ -3461,10 +3929,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             <div>
               <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Activity className="w-4 h-4 text-emerald-500 shrink-0" />
-                <span>تحليلات أداء البلاغات والرسوم البيانية (Recharts)</span>
+                <span>
+                  {isEn
+                    ? 'Reports Performance Analytics & Charts (Recharts)'
+                    : 'تحليلات أداء البلاغات والرسوم البيانية (Recharts)'}
+                </span>
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                توزيع البلاغات والعمليات حسب المقاول وحسب الشهر لتحليل الأداء الإداري والتشغيلي بدقة.
+                {isEn
+                  ? 'Breakdown of field reports by contractor and month for operational insights.'
+                  : 'توزيع البلاغات والعمليات حسب المقاول وحسب الشهر لتحليل الأداء الإداري والتشغيلي بدقة.'}
               </p>
             </div>
 
@@ -3473,16 +3947,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               <div className="rounded-2xl glass-subtle p-4 sm:p-5 border border-slate-200/80 dark:border-white/10 space-y-4">
                 <div className="flex items-center justify-between">
                   <h3 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
-                    توزيع البلاغات حسب المقاول
+                    {isEn ? 'Reports by Contractor' : 'توزيع البلاغات حسب المقاول'}
                   </h3>
                   <span className="text-[11px] font-mono font-semibold text-emerald-700 dark:text-emerald-300">
-                    {contractorChartData.length} مقاول
+                    {isEn ? `${contractorChartData.length} contractors` : `${contractorChartData.length} مقاول`}
                   </span>
                 </div>
                 <div className="w-full h-72" dir="ltr">
                   {contractorChartData.length === 0 ? (
                     <div className="h-full flex items-center justify-center text-xs text-slate-400">
-                      لا توجد بيانات بلاغات متاحة للرسم البياني
+                      {isEn ? 'No report data available for chart' : 'لا توجد بيانات بلاغات متاحة للرسم البياني'}
                     </div>
                   ) : (
                     <ResponsiveContainer width="100%" height="100%">
@@ -3502,16 +3976,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               <div className="rounded-2xl glass-subtle p-4 sm:p-5 border border-slate-200/80 dark:border-white/10 space-y-4">
                 <div className="flex items-center justify-between">
                   <h3 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
-                    توزيع البلاغات حسب الشهر
+                    {isEn ? 'Reports by Month' : 'توزيع البلاغات حسب الشهر'}
                   </h3>
                   <span className="text-[11px] font-mono font-semibold text-sky-700 dark:text-sky-300">
-                    {monthlyChartData.length} شهر
+                    {isEn ? `${monthlyChartData.length} months` : `${monthlyChartData.length} شهر`}
                   </span>
                 </div>
                 <div className="w-full h-72" dir="ltr">
                   {monthlyChartData.length === 0 ? (
                     <div className="h-full flex items-center justify-center text-xs text-slate-400">
-                      لا توجد بيانات شهرية متاحة للرسم البياني
+                      {isEn ? 'No monthly data available for chart' : 'لا توجد بيانات شهرية متاحة للرسم البياني'}
                     </div>
                   ) : (
                     <ResponsiveContainer width="100%" height="100%">
@@ -3537,21 +4011,29 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <LayoutTemplate className="w-4 h-4 text-sky-500 shrink-0" />
-                  <span>إدارة القوالب المشتركة للنظام</span>
+                  <span>{isEn ? 'Shared System Templates Management' : 'إدارة القوالب المشتركة للنظام'}</span>
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  استعراض وتعديل وتفعيل/تعطيل القوالب التي أنشأها المستخدمون ومتابعة عدد ومن قام بتجربتها (بدون أي سجلات تشغيلية أو بيانات شخصية).
+                  {isEn
+                    ? 'Review, edit, enable/disable shared templates created by users and inspect trial counts.'
+                    : 'استعراض وتعديل وتفعيل/تعطيل القوالب التي أنشأها المستخدمون ومتابعة عدد ومن قام بتجربتها (بدون أي سجلات تشغيلية أو بيانات شخصية).'}
                 </p>
               </div>
 
               <div className="relative sm:min-w-[260px]">
-                <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search
+                  className={`w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 pointer-events-none ${
+                    isRtl ? 'right-3' : 'left-3'
+                  }`}
+                />
                 <input
                   type="text"
                   value={templateSearch}
                   onChange={(e) => setTemplateSearch(e.target.value)}
-                  placeholder="بحث باسم القالب، المنشئ، أو نوع البرنامج..."
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pr-9 pl-3 py-2 text-xs text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
+                  placeholder={isEn ? 'Search template, author, or program...' : 'بحث باسم القالب، المنشئ، أو نوع البرنامج...'}
+                  className={`w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 py-2 text-xs text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none ${
+                    isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3'
+                  }`}
                 />
               </div>
             </div>
@@ -3559,10 +4041,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             {filteredTemplates.length === 0 ? (
               <div className="py-12 px-4 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-800 text-slate-500 dark:text-slate-400 space-y-1.5">
                 <p className="font-semibold text-sm text-slate-700 dark:text-slate-300">
-                  لا توجد قوالب مشتركة مسجلة بعد
+                  {isEn ? 'No shared templates registered yet' : 'لا توجد قوالب مشتركة مسجلة بعد'}
                 </p>
                 <p className="text-xs">
-                  عند قيام المستخدمين بمشاركة قالب شكل أو تنسيق جدول إكسيل أو مسميات برنامج، سيظهر هنا فوراً للمتابعة والتحكم.
+                  {isEn
+                    ? 'When users share a theme, Excel format, or program template, it will appear here immediately.'
+                    : 'عند قيام المستخدمين بمشاركة قالب شكل أو تنسيق جدول إكسيل أو مسميات برنامج، سيظهر هنا فوراً للمتابعة والتحكم.'}
                 </p>
               </div>
             ) : (
@@ -3584,7 +4068,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             {tpl.name}
                           </h3>
                           <p className="text-[11px] text-sky-700 dark:text-sky-300 font-semibold truncate mt-0.5">
-                            {tpl.programName || 'نظام متابعة البلاغات'}
+                            {tpl.programName || (isEn ? 'Reports System' : 'نظام متابعة البلاغات')}
                           </p>
                         </div>
 
@@ -3595,7 +4079,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                               : 'bg-slate-500/15 text-slate-600 dark:text-slate-400 border border-slate-400/30'
                           }`}
                         >
-                          {tpl.isActive ? 'مفعل' : 'معطل'}
+                          {tpl.isActive ? (isEn ? 'Active' : 'مفعل') : isEn ? 'Disabled' : 'معطل'}
                         </span>
                       </div>
 
@@ -3607,10 +4091,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
                       <div className="flex flex-wrap gap-1.5 text-[10px]">
                         <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300">
-                          المنشئ: <strong>{tpl.createdByName}</strong>
+                          {isEn ? 'Author:' : 'المنشئ:'} <strong>{tpl.createdByName}</strong>
                         </span>
                         <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-800 dark:text-amber-200 border border-amber-500/25 font-mono-num">
-                          التجارب: <strong>{tpl.trialsCount || 0}</strong>
+                          {isEn ? 'Trials:' : 'التجارب:'} <strong>{tpl.trialsCount || 0}</strong>
                         </span>
                         {tpl.excelStyle?.headerColor && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700">
@@ -3633,7 +4117,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:underline"
                           >
                             {expandedTriedById === tpl.id
-                              ? 'إخفاء من جربوا القالب'
+                              ? isEn
+                                ? 'Hide trial users'
+                                : 'إخفاء من جربوا القالب'
+                              : isEn
+                              ? `Show trial users (${tpl.triedBy.length})`
                               : `عرض من جربوا القالب (${tpl.triedBy.length})`}
                           </button>
                           {expandedTriedById === tpl.id && (
@@ -3644,7 +4132,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                     {tb.operatorName}
                                   </span>
                                   <span className="text-slate-400 font-mono shrink-0">
-                                    {new Date(tb.triedAt).toLocaleDateString('ar-SA')}
+                                    {new Date(tb.triedAt).toLocaleDateString(dateLocale)}
                                   </span>
                                 </div>
                               ))}
@@ -3671,7 +4159,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           className="min-h-[34px] inline-flex items-center gap-1 rounded-lg bg-white/90 dark:bg-slate-900/80 border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
-                          <span>تعديل</span>
+                          <span>{isEn ? 'Edit' : 'تعديل'}</span>
                         </button>
                         <button
                           type="button"
@@ -3683,7 +4171,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           ) : (
                             <ToggleLeft className="w-4 h-4 text-slate-400" />
                           )}
-                          <span>{tpl.isActive ? 'تعطيل' : 'تفعيل'}</span>
+                          <span>{tpl.isActive ? (isEn ? 'Disable' : 'تعطيل') : isEn ? 'Enable' : 'تفعيل'}</span>
                         </button>
                       </div>
 
@@ -3694,7 +4182,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             onClick={() => void handleConfirmDeleteTemplate(tpl.id)}
                             className="font-bold text-rose-700 dark:text-rose-300"
                           >
-                            حذف نهائي
+                            {isEn ? 'Delete' : 'حذف نهائي'}
                           </button>
                           <span>|</span>
                           <button
@@ -3702,7 +4190,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             onClick={() => setConfirmDeleteTplId(null)}
                             className="text-slate-500"
                           >
-                            إلغاء
+                            {isEn ? 'Cancel' : 'إلغاء'}
                           </button>
                         </div>
                       ) : (
@@ -3710,7 +4198,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           type="button"
                           onClick={() => setConfirmDeleteTplId(tpl.id)}
                           className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-rose-300 dark:border-rose-700/60 px-2 py-1 text-[11px] text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                          title="حذف القالب"
+                          title={isEn ? 'Delete Template' : 'حذف القالب'}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -3730,22 +4218,30 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <Users className="w-4 h-4 text-emerald-500 shrink-0" />
-                  <span>سحب وعرض بيانات كل مستخدم على حدة</span>
+                  <span>{isEn ? 'Pull & Inspect Individual User Workspaces' : 'سحب وعرض بيانات كل مستخدم على حدة'}</span>
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  تستطيع استعراض بلاغات وتعديلات أي مستخدم منفرداً (بما في ذلك حسابك الشخصي) وفرزهم حسب البرنامج وتصديرها Excel أو حذف أي سجل بوضعين.
+                  {isEn
+                    ? 'Inspect each user workspace separately, filter by program name, export Excel, or delete records in two modes.'
+                    : 'تستطيع استعراض بلاغات وتعديلات أي مستخدم منفرداً (بما في ذلك حسابك الشخصي) وفرزهم حسب البرنامج وتصديرها Excel أو حذف أي سجل بوضعين.'}
                 </p>
               </div>
 
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                 <div className="relative flex-1 sm:min-w-[220px]">
-                  <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search
+                    className={`w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 pointer-events-none ${
+                      isRtl ? 'right-3' : 'left-3'
+                    }`}
+                  />
                   <input
                     type="text"
                     value={userSearchFilter}
                     onChange={(e) => setUserSearchFilter(e.target.value)}
-                    placeholder="بحث باسم اليوزر، الجوال، أو البرنامج..."
-                    className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pr-9 pl-3 py-2 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                    placeholder={isEn ? 'Search user, phone, or program...' : 'بحث باسم اليوزر، الجوال، أو البرنامج...'}
+                    className={`w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 py-2 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:border-emerald-500 focus:outline-none ${
+                      isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3'
+                    }`}
                   />
                 </div>
 
@@ -3753,10 +4249,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   <select
                     value={userProgramFilter}
                     onChange={(e) => setUserProgramFilter(e.target.value)}
-                    aria-label="تصفية حسب اسم البرنامج"
+                    aria-label={isEn ? 'Filter by program name' : 'تصفية حسب اسم البرنامج'}
                     className="min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-semibold text-slate-900 dark:text-white"
                   >
-                    <option value="ALL">جميع البرامج ({userWorkspaces.length})</option>
+                    <option value="ALL">
+                      {isEn ? `All Programs (${userWorkspaces.length})` : `جميع البرامج (${userWorkspaces.length})`}
+                    </option>
                     {availablePrograms.map((p) => (
                       <option key={p} value={p}>
                         {p}
@@ -3776,7 +4274,15 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     <UploadCloud
                       className={`w-4 h-4 shrink-0 ${isPushingSnapshot ? 'animate-pulse' : ''}`}
                     />
-                    <span>{isPushingSnapshot ? 'جارِ الرفع...' : 'رفع بيانات جهازي الحالي'}</span>
+                    <span>
+                      {isPushingSnapshot
+                        ? isEn
+                          ? 'Uploading...'
+                          : 'جارِ الرفع...'
+                        : isEn
+                        ? 'Upload This Device Data'
+                        : 'رفع بيانات جهازي الحالي'}
+                    </span>
                   </button>
                 )}
 
@@ -3788,7 +4294,15 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-3.5 py-2 text-xs font-bold shadow-sm transition-colors disabled:opacity-50"
                 >
                   <Download className={`w-4 h-4 shrink-0 ${isExportingAllUsers ? 'animate-spin' : ''}`} />
-                  <span>{isExportingAllUsers ? 'جارِ التصدير...' : 'تصدير كافة بيانات جميع اليوزرات دفعة واحدة'}</span>
+                  <span>
+                    {isExportingAllUsers
+                      ? isEn
+                        ? 'Exporting...'
+                        : 'جارِ التصدير...'
+                      : isEn
+                      ? 'Export All Users Excel'
+                      : 'تصدير كافة بيانات جميع اليوزرات دفعة واحدة'}
+                  </span>
                 </button>
               </div>
             </div>
@@ -3796,9 +4310,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               {(
                 [
-                  { id: 'all', label: 'الكل', count: userCounts.all },
-                  { id: 'active', label: 'النشطون', count: userCounts.active },
-                  { id: 'banned', label: 'المحظورون', count: userCounts.banned },
+                  { id: 'all', label: isEn ? 'All' : 'الكل', count: userCounts.all },
+                  { id: 'active', label: isEn ? 'Active' : 'النشطون', count: userCounts.active },
+                  { id: 'banned', label: isEn ? 'Banned' : 'المحظورون', count: userCounts.banned },
                 ] as const
               ).map((tab) => {
                 const isActive = userStatusFilter === tab.id;
@@ -3829,11 +4343,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               <div className="py-12 px-4 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-800 text-slate-500 dark:text-slate-400 space-y-2">
                 <p className="font-semibold text-sm text-slate-700 dark:text-slate-300">
                   {userStatusFilter === 'banned'
-                    ? 'لا يوجد مستخدمون محظورون حالياً'
+                    ? isEn
+                      ? 'No banned users currently'
+                      : 'لا يوجد مستخدمون محظورون حالياً'
+                    : isEn
+                    ? 'No synced user workspaces yet'
                     : 'لا توجد بيانات مستخدمين متزامنة بعد'}
                 </p>
                 <p className="text-xs">
-                  بمجرد إضافة أو تعديل بلاغ على أي جهاز، يتم حفظ لقطة بيانات المستخدم تلقائياً هنا لسحبها عند الحاجة.
+                  {isEn
+                    ? 'As soon as a report is added or updated on any device, its workspace snapshot appears here.'
+                    : 'بمجرد إضافة أو تعديل بلاغ على أي جهاز، يتم حفظ لقطة بيانات المستخدم تلقائياً هنا لسحبها عند الحاجة.'}
                 </p>
               </div>
             ) : (
@@ -3856,11 +4376,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           <div className="min-w-0 max-w-[calc(100%-80px)]">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <h3 className="font-bold text-sm text-slate-900 dark:text-white truncate">
-                                {user.operatorName || 'مستخدم_عام'}
+                                {user.operatorName || (isEn ? 'Operator' : 'مستخدم_عام')}
                               </h3>
                               {isOwnDevice && (
                                 <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30">
-                                  هذا الجهاز
+                                  {isEn ? 'This Device' : 'هذا الجهاز'}
                                 </span>
                               )}
                               {isBanned && (
@@ -3869,7 +4389,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30"
                                 >
                                   <Ban className="w-3 h-3 shrink-0" />
-                                  محظور
+                                  {isEn ? 'Banned' : 'محظور'}
                                 </span>
                               )}
                             </div>
@@ -3877,7 +4397,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20 max-w-full truncate">
                                 <SlidersHorizontal className="w-2.5 h-2.5 shrink-0" />
                                 <span className="truncate">
-                                  {user.programName || 'نظام متابعة البلاغات'}
+                                  {user.programName || (isEn ? 'Reports System' : 'نظام متابعة البلاغات')}
                                 </span>
                               </span>
                             </div>
@@ -3892,7 +4412,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                               </a>
                             ) : (
                               <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">
-                                بدون رقم جوال مسجل
+                                {isEn ? 'No phone registered' : 'بدون رقم جوال مسجل'}
                               </span>
                             )}
                           </div>
@@ -3903,7 +4423,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
                         {isBanned && user.bannedReason && (
                           <div className="rounded-lg border border-rose-300/60 dark:border-rose-800/60 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-800 dark:text-rose-200">
-                            السبب: {user.bannedReason}
+                            {isEn ? 'Reason:' : 'السبب:'} {user.bannedReason}
                           </div>
                         )}
 
@@ -3914,7 +4434,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                 ? Math.max(user.reportsCount || 0, localDeviceReportsCount || 0)
                                 : user.reportsCount}
                             </div>
-                            <div className="text-[10px] text-slate-600 dark:text-slate-400">بلاغ</div>
+                            <div className="text-[10px] text-slate-600 dark:text-slate-400">{isEn ? 'Reports' : 'بلاغ'}</div>
                           </div>
                           <div className="rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-200/70 dark:border-white/10 py-2 px-1">
                             <div className="text-base font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400">
@@ -3925,7 +4445,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                   )
                                 : user.activityLogsCount}
                             </div>
-                            <div className="text-[10px] text-slate-600 dark:text-slate-400">سجل حركة</div>
+                            <div className="text-[10px] text-slate-600 dark:text-slate-400">{isEn ? 'Actions' : 'سجل حركة'}</div>
                           </div>
                           <div className="rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-200/70 dark:border-white/10 py-2 px-1">
                             <div className="text-base font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
@@ -3936,7 +4456,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                   )
                                 : user.customColumnsCount}
                             </div>
-                            <div className="text-[10px] text-slate-600 dark:text-slate-400">أعمدة مخصصة</div>
+                            <div className="text-[10px] text-slate-600 dark:text-slate-400">{isEn ? 'Custom Cols' : 'أعمدة مخصصة'}</div>
                           </div>
                         </div>
 
@@ -3945,7 +4465,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             {user.deviceId.slice(0, 18)}
                           </span>
                           <span className="shrink-0">
-                            {new Date(user.lastSyncedAt).toLocaleString('ar-SA', {
+                            {new Date(user.lastSyncedAt).toLocaleString(dateLocale, {
                               month: 'numeric',
                               day: 'numeric',
                               hour: '2-digit',
@@ -3965,7 +4485,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-white/90 dark:bg-slate-900/80 border border-slate-300/80 dark:border-white/10 px-2.5 py-2 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
                           >
                             <Eye className="w-3.5 h-3.5 shrink-0" />
-                            <span>عرض البلاغات</span>
+                            <span>{isEn ? 'View Reports' : 'عرض البلاغات'}</span>
                           </button>
 
                           <button
@@ -3973,11 +4493,15 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             disabled={isBusyUser || directPullingKey === user.userKey}
                             onClick={() => void handleDirectPullUser(user.userKey, true)}
                             data-testid={`direct-pull-user-btn-${user.userKey}`}
-                            title="سحب مباشر لأحدث لقطة بيانات كاملة من الخادم (يدعم الأعداد الكبيرة حتى 10,000 بلاغ)"
+                            title={
+                              isEn
+                                ? 'Direct pull full latest workspace snapshot from server (supports up to 10,000 reports)'
+                                : 'سحب مباشر لأحدث لقطة بيانات كاملة من الخادم (يدعم الأعداد الكبيرة حتى 10,000 بلاغ)'
+                            }
                             className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white px-2.5 py-2 text-xs font-bold transition-colors disabled:opacity-50"
                           >
                             <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${directPullingKey === user.userKey ? 'animate-spin' : ''}`} />
-                            <span>سحب مباشر</span>
+                            <span>{isEn ? 'Direct Pull' : 'سحب مباشر'}</span>
                           </button>
 
                           {onPullUserWorkspace && (
@@ -3989,7 +4513,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                               className="col-span-2 sm:col-span-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1E3A5F] hover:bg-[#162d4b] dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white px-2.5 py-2 text-xs font-bold transition-colors disabled:opacity-50"
                             >
                               <ArrowDownToLine className="w-3.5 h-3.5 shrink-0" />
-                              <span>سحب لجهازي</span>
+                              <span>{isEn ? 'Pull to Device' : 'سحب لجهازي'}</span>
                             </button>
                           )}
                         </div>
@@ -4023,7 +4547,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                 className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-emerald-400 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 px-2.5 py-1 text-[11px] font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/50 disabled:opacity-45"
                               >
                                 <ShieldCheck className="w-3.5 h-3.5" />
-                                <span>فك الحظر</span>
+                                <span>{isEn ? 'Unban' : 'فك الحظر'}</span>
                               </button>
                             ) : (
                               !isOwnDevice && (
@@ -4035,7 +4559,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                   className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-rose-300 dark:border-rose-700/70 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 px-2.5 py-1 text-[11px] font-bold hover:bg-rose-100 dark:hover:bg-rose-900/50 disabled:opacity-45"
                                 >
                                   <Ban className="w-3.5 h-3.5" />
-                                  <span>حظر</span>
+                                  <span>{isEn ? 'Ban' : 'حظر'}</span>
                                 </button>
                               )
                             )}
@@ -4049,7 +4573,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                 onClick={() => void handleDeleteUserWorkspace(user.userKey)}
                                 className="font-bold text-rose-700 dark:text-rose-300"
                               >
-                                تأكيد الحذف
+                                {isEn ? 'Confirm Delete' : 'تأكيد الحذف'}
                               </button>
                               <span className="text-slate-400">|</span>
                               <button
@@ -4057,7 +4581,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                 onClick={() => setConfirmDeleteUserKey(null)}
                                 className="text-slate-600 dark:text-slate-300"
                               >
-                                إلغاء
+                                {isEn ? 'Cancel' : 'إلغاء'}
                               </button>
                             </div>
                           ) : (
@@ -4065,7 +4589,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                               type="button"
                               onClick={() => setConfirmDeleteUserKey(user.userKey)}
                               className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-rose-300 dark:border-rose-700/60 px-2 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                              title="حذف بيانات هذا المستخدم من الخادم"
+                              title={isEn ? 'Delete this user workspace from server' : 'حذف بيانات هذا المستخدم من الخادم'}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -4585,7 +5109,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                   </td>
                                   <td className="py-3 px-3.5 whitespace-nowrap">
                                     <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
-                                      {formatArabicRelativeTime(ev.timestamp)}
+                                      {formatRelativeTimeLocalized(ev.timestamp, isEn)}
                                     </div>
                                     <div className="font-mono tabular-nums text-[10px] text-slate-500">
                                       {new Date(ev.timestamp).toLocaleString('ar-SA')}
@@ -4978,7 +5502,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       >
                         <div>
                           <span className="font-semibold text-slate-700 dark:text-slate-200">
-                            {formatArabicRelativeTime(ev.timestamp)}
+                            {formatRelativeTimeLocalized(ev.timestamp, isEn)}
                           </span>
                           <span className="mx-1">·</span>
                           <span className="font-mono tabular-nums">
@@ -5562,7 +6086,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   <div className="rounded-xl glass-subtle p-3">
                     <dt className="text-slate-500 dark:text-slate-400 mb-1">الوقت والإصدار</dt>
                     <dd className="text-slate-900 dark:text-white space-y-0.5">
-                      <div className="font-semibold">{formatArabicRelativeTime(selectedEvent.timestamp)}</div>
+                      <div className="font-semibold">{formatRelativeTimeLocalized(selectedEvent.timestamp, isEn)}</div>
                       <div className="font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-300">
                         {new Date(selectedEvent.timestamp).toLocaleString('ar-SA')} · v
                         {selectedEvent.version || CURRENT_APP_VERSION}

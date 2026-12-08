@@ -14,6 +14,8 @@ import {
   Zap,
   Navigation,
   Layers,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { ReportRecord } from '../utils/reportLogic';
 import {
@@ -1175,14 +1177,55 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setIsOpen(false)}
-                aria-label="Close"
-                className="p-1.5 rounded-xl text-white/80 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  data-testid="assistant-typing-sound-toggle"
+                  onClick={() =>
+                    updatePrefs({
+                      ...prefs,
+                      typingSoundEnabled: !prefs.typingSoundEnabled,
+                    })
+                  }
+                  aria-label={
+                    isEn
+                      ? prefs.typingSoundEnabled
+                        ? 'Mute typing sound'
+                        : 'Enable typing sound'
+                      : prefs.typingSoundEnabled
+                      ? 'كتم صوت الكتابة'
+                      : 'تفعيل صوت الكتابة'
+                  }
+                  title={
+                    isEn
+                      ? prefs.typingSoundEnabled
+                        ? 'Typing sound: On'
+                        : 'Typing sound: Muted'
+                      : prefs.typingSoundEnabled
+                      ? 'صوت الكتابة: مُفعّل'
+                      : 'صوت الكتابة: صامت'
+                  }
+                  className={`p-1.5 rounded-xl transition-colors cursor-pointer ${
+                    prefs.typingSoundEnabled
+                      ? 'text-white/90 hover:text-white hover:bg-white/10'
+                      : 'text-white/50 hover:text-white hover:bg-white/10'
+                  }`}
+                >
+                  {prefs.typingSoundEnabled ? (
+                    <Volume2 className="w-4 h-4" />
+                  ) : (
+                    <VolumeX className="w-4 h-4" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsOpen(false)}
+                  aria-label="Close"
+                  className="p-1.5 rounded-xl text-white/80 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             {/* Concise Dialogue Stream (Transparent Background-Free Assistant Replies) */}

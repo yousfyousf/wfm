@@ -1,4 +1,5 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   X,
@@ -20,6 +21,7 @@ import {
   VolumeX,
   StickyNote,
   MessageSquare,
+  ChevronDown,
 } from 'lucide-react';
 import {
   CUSTOM_COLUMN_TYPE_LABELS,
@@ -33,6 +35,7 @@ import {
   removeCustomColumn,
   updateCustomColumnType,
   evaluateReportAlerts,
+  DEFAULT_CUSTOM_TYPE_ALERTS,
   extractMonthYear,
   extractUniqueIssueSuggestions,
   filterReports,
@@ -74,6 +77,8 @@ import { DelayReasonPromptModal } from './components/DelayReasonPromptModal';
 import {
   ackPendingDualDeletes,
   flushTelemetryQueue,
+  hasDirtyWorkspaceSnapshot,
+  hydrateTelemetryQueueFromIdb,
   mergeRestoredReportsSafely,
   sendTelemetryAction,
   subscribeDeviceBanned,
@@ -241,13 +246,33 @@ import { CommunityNotesView } from './components/CommunityNotesView';
 import {
   fetchChatThreads,
   fetchPostsFeed,
+  flushChatOfflineOutbox,
+  flushPostsOfflineOutbox,
+  hydrateSocialOutboxesFromIdb,
   syncRemoteProfanityRules,
 } from './utils/socialClient';
+import {
+  flushCloudNotesSync,
+  hydrateNotesFromIdb,
+  loadLocalNotes,
+  mergeCloudAndLocalNotes,
+  normalizeNotesArray,
+  saveLocalNotes,
+} from './utils/notesStorage';
+import {
+  IDB_CUSTOM_TEMPLATES_KEY,
+  IDB_TEMPLATE_SCHEMAS_KEY,
+  runOrderedOutboxFlush,
+  subscribeOutboxStatus,
+  writeTemplateReportsResilient,
+  type OutboxStatusSnapshot,
+} from './utils/outboxQueue';
 import { getOrCreateDeviceId } from './utils/telemetrySync';
 import {
   detectNewCommunityItems,
   loadNotifSoundEnabled,
   playCommunityNotificationChime,
+  playCustomAlertSound,
   saveNotifSoundEnabled,
   type CommunityNotificationItem,
 } from './utils/communityNotifications';
@@ -269,6 +294,33 @@ const IDB_COLUMN_TITLES_KEY = 'balaghat_idb_column_titles_v1';
 const STORAGE_HIDDEN_EXCEL_COLUMNS_KEY = 'balaghat_hidden_excel_columns_v1';
 const IDB_HIDDEN_EXCEL_COLUMNS_KEY = 'balaghat_idb_hidden_excel_columns_v1';
 const STORAGE_READ_ALERTS_KEY = 'balaghat_read_alert_ids_v1';
+const STORAGE_DELETED_REPORT_IDS_KEY = 'balaghat_deleted_report_ids_v1';
+
+function loadLocalDeletedReportIds(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(STORAGE_DELETED_REPORT_IDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordLocalDeletedReportIds(ids: string[]): void {
+  if (typeof window === 'undefined' || !Array.isArray(ids) || ids.length === 0) return;
+  try {
+    const clean = ids.filter((id) => typeof id === 'string' && id.trim().length > 0);
+    if (clean.length === 0) return;
+    const merged = Array.from(new Set([...loadLocalDeletedReportIds(), ...clean])).slice(-2000);
+    window.localStorage.setItem(STORAGE_DELETED_REPORT_IDS_KEY, JSON.stringify(merged));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 type ActiveTab = 'workspace' | 'analytics' | 'excel' | 'profile' | 'posts' | 'chat' | 'notes' | string;
 
@@ -309,6 +361,7 @@ const DEFAULT_ONEDRIVE_SETTINGS: OneDriveSettings = {
   browserDailyNotificationTime: '17:00',
   lastBrowserDailyNotificationDate: '',
   osPushNotificationsEnabled: true,
+  customTypeAlerts: DEFAULT_CUSTOM_TYPE_ALERTS,
 };
 
 const HIDE_DEFAULT_WORKSPACE_KEY = 'balaghat_hide_default_workspace_v1';
@@ -410,8 +463,37 @@ export default function App() {
   const [templateSchemasMap, setTemplateSchemasMap] = useState<
     Record<string, TemplateWorkspaceSchema>
   >(() => loadTemplateSchemasMap());
+  const templateSchemasMapRef = useRef(templateSchemasMap);
+  templateSchemasMapRef.current = templateSchemasMap;
+  const [templateReportsVersion, setTemplateReportsVersion] = useState(0);
+  const [communityDropdownOpen, setCommunityDropdownOpen] = useState(false);
+  const communityDropdownTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const communityDropdownMenuRef = useRef<HTMLDivElement | null>(null);
+  const [communityDropdownPos, setCommunityDropdownPos] = useState<{
+    top: number;
+    left: number;
+    minWidth: number;
+  }>({ top: 0, left: 0, minWidth: 196 });
   const [excelSpecTargetId, setExcelSpecTargetId] = useState<string>(MAIN_WORKSPACE_TEMPLATE_ID);
   const [excelStyleTargetId, setExcelStyleTargetId] = useState<string>('main_workspace');
+
+  const collectTemplateReportsMap = useCallback((): Record<string, unknown[]> => {
+    const out: Record<string, unknown[]> = {};
+    if (typeof window === 'undefined') return out;
+    for (const tab of appliedTemplateTabsRef.current) {
+      try {
+        const raw = window.localStorage.getItem(`balaghat_tpl_workspace_${tab.id}_reports`);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          out[tab.id] = parsed;
+        }
+      } catch {
+        // ignore storage read errors
+      }
+    }
+    return out;
+  }, []);
 
   const handleToggleNotifSound = useCallback(() => {
     setNotifSoundEnabled((prev) => {
@@ -430,9 +512,70 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onTemplateReportsUpdated = () => {
+      setTemplateReportsVersion((prev) => prev + 1);
+    };
+    window.addEventListener('balaghat:template-reports-updated', onTemplateReportsUpdated);
+    return () => {
+      window.removeEventListener('balaghat:template-reports-updated', onTemplateReportsUpdated);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!communityDropdownOpen) return;
+    const updatePosition = () => {
+      const trigger = communityDropdownTriggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const menuWidth = 210;
+      const clampedLeft = Math.max(
+        10,
+        Math.min(
+          window.innerWidth - menuWidth - 10,
+          isRtl ? rect.right - menuWidth : rect.left
+        )
+      );
+      const top = Math.min(window.innerHeight - 190, rect.bottom + 8);
+      setCommunityDropdownPos({
+        top: Math.max(8, top),
+        left: clampedLeft,
+        minWidth: Math.max(menuWidth, rect.width),
+      });
+    };
+    updatePosition();
+    const handlePointerDown = (event: MouseEvent | PointerEvent) => {
+      const target = event.target as Node | null;
+      if (
+        communityDropdownTriggerRef.current?.contains(target) ||
+        communityDropdownMenuRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setCommunityDropdownOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setCommunityDropdownOpen(false);
+      }
+    };
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [communityDropdownOpen, isRtl]);
+
+  useEffect(() => {
     if (activeTab === 'posts') {
       setUnreadPostsCount(0);
     }
+    setCommunityDropdownOpen(false);
   }, [activeTab]);
 
   useEffect(() => {
@@ -566,6 +709,9 @@ export default function App() {
     try {
       localStorage.setItem('balaghat_applied_template_tabs_v1', JSON.stringify(appliedTemplateTabs));
     } catch {}
+    if (storageHydratedRef.current) {
+      void saveIdbValue(IDB_CUSTOM_TEMPLATES_KEY, appliedTemplateTabs);
+    }
   }, [appliedTemplateTabs]);
 
   useEffect(() => {
@@ -594,6 +740,9 @@ export default function App() {
 
   useEffect(() => {
     saveTemplateSchemasMap(templateSchemasMap);
+    if (storageHydratedRef.current) {
+      void saveIdbValue(IDB_TEMPLATE_SCHEMAS_KEY, templateSchemasMap);
+    }
   }, [templateSchemasMap]);
 
   useEffect(() => {
@@ -727,6 +876,8 @@ export default function App() {
   const [syncQueue, setSyncQueue] = useState<RealtimeSyncEvent[]>(() => loadSyncQueue());
   const [isSyncFlushing, setIsSyncFlushing] = useState<boolean>(false);
   const [syncIssueMessage, setSyncIssueMessage] = useState<string | null>(null);
+  const [outboxStatus, setOutboxStatus] = useState<OutboxStatusSnapshot | null>(null);
+  useEffect(() => subscribeOutboxStatus(setOutboxStatus), []);
   const [notificationsOpen, setNotificationsOpen] = useState<boolean>(false);
   const notificationsContainerRef = useRef<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
@@ -1417,6 +1568,7 @@ export default function App() {
     const matching = reports.filter((r) => r.contractor === contractor);
     if (matching.length === 0) return;
 
+    recordLocalDeletedReportIds(matching.map((r) => r.id));
     const nextReports = reports.filter((r) => r.contractor !== contractor);
     setReports(nextReports);
 
@@ -1579,6 +1731,8 @@ export default function App() {
           idbOrder,
           idbTitles,
           idbHiddenCols,
+          idbTemplates,
+          idbSchemas,
         ] = await Promise.all([
           loadIdbValue<ReportRecord[]>(IDB_REPORTS_KEY),
           loadIdbValue<ActivityLogEntry[]>(IDB_ACTIVITY_LOGS_KEY),
@@ -1587,16 +1741,34 @@ export default function App() {
           loadIdbValue<string[]>(IDB_CUSTOM_EXCEL_ORDER_KEY),
           loadIdbValue<Record<string, string>>(IDB_COLUMN_TITLES_KEY),
           loadIdbValue<string[]>(IDB_HIDDEN_EXCEL_COLUMNS_KEY),
+          loadIdbValue<Array<{ id: string; name: string; template: PublicSharedTemplate }>>(IDB_CUSTOM_TEMPLATES_KEY),
+          loadIdbValue<Record<string, TemplateWorkspaceSchema>>(IDB_TEMPLATE_SCHEMAS_KEY),
+          hydrateTelemetryQueueFromIdb(),
+          hydrateSocialOutboxesFromIdb(),
+          hydrateNotesFromIdb(),
         ]);
         if (cancelled) return;
         if (!isDataLockEnabled() && Array.isArray(idbReports) && idbReports.length > 0) {
-          setReports((prev) => mergePreservedReports(prev, idbReports));
+          const localDeleted = new Set(loadLocalDeletedReportIds());
+          const filteredIdbReports =
+            localDeleted.size > 0
+              ? idbReports.filter((r) => !localDeleted.has(r.id))
+              : idbReports;
+          if (filteredIdbReports.length > 0) {
+            setReports((prev) => mergePreservedReports(prev, filteredIdbReports));
+          }
         }
         if (Array.isArray(idbActivityLogs) && idbActivityLogs.length > 0) {
           setActivityLogs((prev) => mergePreservedActivityLogs(prev, idbActivityLogs));
         }
         if (Array.isArray(idbCustomCols) && idbCustomCols.length > 0) {
           setCustomColumns((prev) => mergePreservedCustomColumns(prev, idbCustomCols));
+        }
+        if (Array.isArray(idbTemplates) && idbTemplates.length > 0) {
+          setAppliedTemplateTabs((prev) => (prev.length > 0 ? prev : idbTemplates));
+        }
+        if (idbSchemas && typeof idbSchemas === 'object' && Object.keys(idbSchemas).length > 0) {
+          setTemplateSchemasMap((prev) => ({ ...idbSchemas, ...prev }));
         }
         if (Array.isArray(idbOrder) && idbOrder.length > 0) {
           setColumnOrder(idbOrder);
@@ -1623,7 +1795,7 @@ export default function App() {
             hydratedQueue.length > 0 &&
             (typeof navigator === 'undefined' || navigator.onLine !== false)
           ) {
-            void flushSyncQueue(hydratedQueue);
+            void runOrderedReconnectSyncRef.current();
           }
         }
       } finally {
@@ -1660,6 +1832,8 @@ export default function App() {
       reports.length > 0 ||
       activityLogs.length > 0 ||
       customColumns.length > 0 ||
+      appliedTemplateTabs.length > 0 ||
+      Object.keys(templateSchemasMap).length > 0 ||
       operatorProfile.hasCompletedOnboarding ||
       Boolean(operatorProfile.name.trim());
     if (!hasIdentityOrData) return;
@@ -1674,6 +1848,10 @@ export default function App() {
         reports,
         customColumns,
         activityLogs,
+        customTemplates: appliedTemplateTabsRef.current,
+        templateSchemas: templateSchemasMapRef.current,
+        templateReports: collectTemplateReportsMap(),
+        notes: loadLocalNotes(),
         onPendingDualDeleteIds: handlePendingDualDeletes,
       });
     }, delayMs);
@@ -1684,12 +1862,16 @@ export default function App() {
     activityLogs,
     programName,
     columnTitles,
+    appliedTemplateTabs,
+    templateSchemasMap,
+    templateReportsVersion,
     operatorProfile.name,
     operatorProfile.phone,
     operatorProfile.hasCompletedOnboarding,
     storageHydrated,
     isAppLocked,
     isDashboardView,
+    collectTemplateReportsMap,
   ]);
 
   useEffect(() => {
@@ -2099,10 +2281,35 @@ export default function App() {
     [reports, settings, nowTick, alertsTargetMonth]
   );
 
-  const visibleAlerts = useMemo(
-    () => allAlerts.filter((a) => !dismissedAlertIds.includes(a.id)),
-    [allAlerts, dismissedAlertIds]
-  );
+  const visibleAlerts = useMemo(() => {
+    const priorityRank = { high: 0, medium: 1, low: 2 } as const;
+    return allAlerts
+      .filter((a) => !dismissedAlertIds.includes(a.id) && a.visualAlert !== false)
+      .sort((a, b) => {
+        const pA = priorityRank[a.priority || 'medium'];
+        const pB = priorityRank[b.priority || 'medium'];
+        return pA - pB;
+      });
+  }, [allAlerts, dismissedAlertIds]);
+
+  const seenAlertIdsRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (seenAlertIdsRef.current === null) {
+      seenAlertIdsRef.current = new Set(visibleAlerts.map((a) => a.id));
+      return;
+    }
+    const newlyTriggered = visibleAlerts.filter(
+      (a) => !seenAlertIdsRef.current!.has(a.id)
+    );
+    visibleAlerts.forEach((a) => seenAlertIdsRef.current!.add(a.id));
+
+    if (newlyTriggered.length > 0 && notifSoundEnabledRef.current) {
+      const soundAlert = newlyTriggered.find((a) => a.soundEnabled !== false);
+      if (soundAlert) {
+        playCustomAlertSound(soundAlert.soundType || 'urgent_bell', true);
+      }
+    }
+  }, [visibleAlerts]);
 
   const dismissedAlertsCount = allAlerts.length - visibleAlerts.length;
 
@@ -2145,23 +2352,153 @@ export default function App() {
   programNameRef.current = programName;
   const columnTitlesRef = useRef<Record<string, string>>(columnTitles);
   columnTitlesRef.current = columnTitles;
+  const activityLogsRef = useRef<ActivityLogEntry[]>(activityLogs);
+  activityLogsRef.current = activityLogs;
   const flushPromiseRef = useRef<Promise<void> | null>(null);
   const pendingFlushRequestedRef = useRef<boolean>(false);
   const initialLoginSyncedRef = useRef<boolean>(false);
   const initialLoginBackupSentRef = useRef<boolean>(false);
 
+  const applyFullWorkspaceExtras = useCallback(
+    (
+      payload: {
+        customTemplates?: unknown[];
+        templateSchemas?: Record<string, unknown>;
+        templateReports?: Record<string, unknown[]>;
+        notes?: unknown[];
+      },
+      mode: 'merge' | 'replace',
+      blockedIds: string[] = []
+    ) => {
+      const normalizedTemplates: Array<{ id: string; name: string; template: PublicSharedTemplate }> = [];
+      if (Array.isArray(payload.customTemplates)) {
+        for (const item of payload.customTemplates) {
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as Record<string, unknown>;
+          const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : '';
+          if (!id) continue;
+          const tplObj =
+            rec.template && typeof rec.template === 'object'
+              ? (rec.template as PublicSharedTemplate)
+              : (rec as unknown as PublicSharedTemplate);
+          const name =
+            (typeof rec.name === 'string' && rec.name.trim()) ||
+            (typeof tplObj.name === 'string' && tplObj.name.trim()) ||
+            id;
+          normalizedTemplates.push({ id, name, template: tplObj });
+        }
+      }
+
+      if (normalizedTemplates.length > 0 || mode === 'replace') {
+        setAppliedTemplateTabs((prev) => {
+          if (mode === 'replace') {
+            return normalizedTemplates;
+          }
+          const byId = new Map(prev.map((t) => [t.id, t]));
+          for (const t of normalizedTemplates) {
+            if (!byId.has(t.id)) {
+              byId.set(t.id, t);
+            }
+          }
+          return Array.from(byId.values());
+        });
+      }
+
+      if (payload.templateSchemas && typeof payload.templateSchemas === 'object') {
+        const incomingSchemas = payload.templateSchemas as Record<string, TemplateWorkspaceSchema>;
+        setTemplateSchemasMap((prev) =>
+          mode === 'replace' ? incomingSchemas : { ...incomingSchemas, ...prev }
+        );
+      }
+
+      if (payload.templateReports && typeof payload.templateReports === 'object' && typeof window !== 'undefined') {
+        const blocked = new Set(blockedIds);
+        for (const [tabId, rawList] of Object.entries(payload.templateReports)) {
+          if (!Array.isArray(rawList)) continue;
+          const incomingList = (rawList as unknown as ReportRecord[]).filter(
+            (r) => r && typeof r.id === 'string' && !blocked.has(r.id)
+          );
+          const storageKey = `balaghat_tpl_workspace_${tabId}_reports`;
+          try {
+            let nextList = incomingList;
+            if (mode === 'merge') {
+              const existingRaw = window.localStorage.getItem(storageKey);
+              const existingList: ReportRecord[] = existingRaw ? JSON.parse(existingRaw) : [];
+              const mergedRes = mergeRestoredReportsSafely(
+                Array.isArray(existingList) ? existingList : [],
+                incomingList,
+                blockedIds
+              );
+              nextList = mergedRes.merged;
+            }
+            writeTemplateReportsResilient(tabId, nextList);
+            window.dispatchEvent(
+              new CustomEvent('balaghat:template-reports-restored', {
+                detail: { tabId },
+              })
+            );
+          } catch {
+            // ignore storage quota errors
+          }
+        }
+      }
+
+      if (Array.isArray(payload.notes)) {
+        const normalizedIncomingNotes = normalizeNotesArray(payload.notes);
+        if (mode === 'replace') {
+          saveLocalNotes(normalizedIncomingNotes);
+          window.dispatchEvent(new CustomEvent('balaghat:notes-restored'));
+        } else if (normalizedIncomingNotes.length > 0) {
+          const mergedNotes = mergeCloudAndLocalNotes(loadLocalNotes(), normalizedIncomingNotes);
+          saveLocalNotes(mergedNotes);
+          window.dispatchEvent(new CustomEvent('balaghat:notes-restored'));
+        }
+      }
+    },
+    []
+  );
+
   const handlePendingDualDeletes = useCallback((ids: string[]) => {
     if (!Array.isArray(ids) || ids.length === 0) return;
+    recordLocalDeletedReportIds(ids);
     const idSet = new Set(ids);
     setReports((prev) => prev.filter((r) => !idSet.has(r.id)));
+    if (typeof window !== 'undefined') {
+      for (const tab of appliedTemplateTabsRef.current) {
+        try {
+          const storageKey = `balaghat_tpl_workspace_${tab.id}_reports`;
+          const raw = window.localStorage.getItem(storageKey);
+          if (!raw) continue;
+          const parsed = JSON.parse(raw);
+          if (!Array.isArray(parsed)) continue;
+          const filtered = parsed.filter(
+            (r) => !r || typeof r.id !== 'string' || !idSet.has(r.id)
+          );
+          if (filtered.length !== parsed.length) {
+            writeTemplateReportsResilient(tab.id, filtered);
+            window.dispatchEvent(
+              new CustomEvent('balaghat:template-reports-restored', {
+                detail: { tabId: tab.id },
+              })
+            );
+          }
+        } catch {
+          // ignore per-tab cleanup errors
+        }
+      }
+    }
     void ackPendingDualDeletes(ids);
   }, []);
 
   const handleWorkspaceRestored = useCallback(
     (result: WorkspaceRestoreResult): { addedCount: number; totalCount: number } => {
-      const blockedIds = Array.isArray(result.pendingDualDeleteIds)
+      const ownerBlockedIds = Array.isArray(result.pendingDualDeleteIds)
         ? result.pendingDualDeleteIds
         : [];
+      if (ownerBlockedIds.length > 0) {
+        recordLocalDeletedReportIds(ownerBlockedIds);
+      }
+      const blockedIds = Array.from(new Set([...ownerBlockedIds, ...loadLocalDeletedReportIds()]));
       const incomingReports = Array.isArray(result.reports)
         ? (result.reports as unknown as ReportRecord[])
         : [];
@@ -2192,12 +2529,22 @@ export default function App() {
       if (result.columnTitles && Object.keys(result.columnTitles).length > 0) {
         setColumnTitles((prev) => ({ ...result.columnTitles, ...prev }));
       }
-      if (blockedIds.length > 0) {
-        void ackPendingDualDeletes(blockedIds);
+      applyFullWorkspaceExtras(
+        {
+          customTemplates: result.customTemplates,
+          templateSchemas: result.templateSchemas,
+          templateReports: result.templateReports,
+          notes: result.notes,
+        },
+        'merge',
+        blockedIds
+      );
+      if (ownerBlockedIds.length > 0) {
+        void ackPendingDualDeletes(ownerBlockedIds);
       }
       return { addedCount, totalCount: merged.length };
     },
-    []
+    [applyFullWorkspaceExtras]
   );
 
   const mainWorkspaceSchema = useMemo<TemplateWorkspaceSchema>(
@@ -2492,6 +2839,46 @@ export default function App() {
     return wrappedPromise;
   };
 
+  const runOrderedReconnectSync = useCallback(async () => {
+    return runOrderedOutboxFlush([
+      { name: 'telemetry', run: () => flushTelemetryQueue() },
+      { name: 'realtimeSync', run: () => flushSyncQueue() },
+      {
+        name: 'workspaceSnapshot',
+        run: async () => {
+          if (
+            reportsRef.current.length > 0 ||
+            customColumnsRef.current.length > 0 ||
+            appliedTemplateTabsRef.current.length > 0 ||
+            hasDirtyWorkspaceSnapshot()
+          ) {
+            return syncUserWorkspaceSnapshot({
+              operatorName: operatorProfileRef.current.name,
+              operatorPhone: operatorProfileRef.current.phone,
+              programName: programNameRef.current,
+              columnTitles: columnTitlesRef.current,
+              reports: reportsRef.current,
+              customColumns: customColumnsRef.current,
+              activityLogs: activityLogsRef.current,
+              customTemplates: appliedTemplateTabsRef.current,
+              templateSchemas: templateSchemasMapRef.current,
+              templateReports: collectTemplateReportsMap(),
+              notes: loadLocalNotes(),
+              onPendingDualDeleteIds: handlePendingDualDeletes,
+            });
+          }
+          return true;
+        },
+      },
+      { name: 'posts', run: () => flushPostsOfflineOutbox() },
+      { name: 'chat', run: () => flushChatOfflineOutbox() },
+      { name: 'notes', run: () => flushCloudNotesSync() },
+    ]);
+  }, [collectTemplateReportsMap, handlePendingDualDeletes]);
+
+  const runOrderedReconnectSyncRef = useRef(runOrderedReconnectSync);
+  runOrderedReconnectSyncRef.current = runOrderedReconnectSync;
+
   const enqueueAndSyncAction = (params: {
     actionType: RealtimeSyncActionType;
     summary: string;
@@ -2619,20 +3006,7 @@ export default function App() {
 
     const handleOnline = () => {
       setSyncIssueMessage(null);
-      void flushSyncQueue();
-      void flushTelemetryQueue();
-      if (reportsRef.current.length > 0) {
-        void syncUserWorkspaceSnapshot({
-          operatorName: operatorProfileRef.current.name,
-          operatorPhone: operatorProfileRef.current.phone,
-          programName: programNameRef.current,
-          columnTitles: columnTitlesRef.current,
-          reports: reportsRef.current,
-          customColumns: customColumnsRef.current,
-          activityLogs,
-          onPendingDualDeleteIds: handlePendingDualDeletes,
-        });
-      }
+      void runOrderedReconnectSyncRef.current();
     };
 
     const handleOffline = () => {
@@ -2647,9 +3021,7 @@ export default function App() {
         document.visibilityState === 'visible' &&
         (typeof navigator === 'undefined' || navigator.onLine !== false)
       ) {
-        if (syncQueueRef.current.length > 0) {
-          void flushSyncQueue();
-        }
+        void runOrderedReconnectSyncRef.current();
       }
     };
 
@@ -2658,8 +3030,8 @@ export default function App() {
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     window.addEventListener('focus', handleVisibilityOrFocus);
 
-    if (syncQueueRef.current.length > 0) {
-      void flushSyncQueue(syncQueueRef.current);
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      void runOrderedReconnectSyncRef.current();
     }
 
     const storedOp = loadOperatorProfile();
@@ -2953,6 +3325,7 @@ export default function App() {
     const opName = (storedProfile.name || operatorProfile.name || '').trim();
     const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
 
+    recordLocalDeletedReportIds([rec.id]);
     setReports((prev) => prev.filter((item) => item.id !== rec.id));
     setNewlyAddedReportIds((prev) => prev.filter((id) => id !== rec.id));
     if (editingId === rec.id) {
@@ -3003,6 +3376,7 @@ export default function App() {
     const opName = (storedProfile.name || operatorProfile.name || '').trim();
     const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
 
+    recordLocalDeletedReportIds(targetRecords.map((r) => r.id));
     setReports((prev) => prev.filter((item) => !idSet.has(item.id)));
     setNewlyAddedReportIds((prev) => prev.filter((id) => !idSet.has(id)));
     if (editingId && idSet.has(editingId)) {
@@ -3767,6 +4141,10 @@ export default function App() {
             reports,
             customColumns,
             activityLogs,
+            customTemplates: appliedTemplateTabsRef.current,
+            templateSchemas: templateSchemasMapRef.current,
+            templateReports: collectTemplateReportsMap(),
+            notes: loadLocalNotes(),
             onPendingDualDeleteIds: handlePendingDualDeletes,
           });
         }}
@@ -3784,6 +4162,7 @@ export default function App() {
 
           let addedCount = 0;
           let nextTotalCount = incomingReports.length;
+          const localDeleted = loadLocalDeletedReportIds();
 
           if (mode === 'replace') {
             addedCount = incomingReports.length;
@@ -3793,15 +4172,29 @@ export default function App() {
               setCustomColumns(incomingCols);
             }
           } else {
-            const existingIds = new Set(reports.map((r) => r.id));
-            addedCount = incomingReports.filter((r) => !existingIds.has(r.id)).length;
-            const merged = mergePreservedReports(reports, incomingReports);
+            const { merged, addedCount: safeAdded } = mergeRestoredReportsSafely(
+              reports,
+              incomingReports,
+              localDeleted
+            );
+            addedCount = safeAdded;
             nextTotalCount = merged.length;
             setReports(merged);
             if (incomingCols.length > 0) {
               setCustomColumns((prev) => mergePreservedCustomColumns(prev, incomingCols));
             }
           }
+
+          applyFullWorkspaceExtras(
+            {
+              customTemplates: workspace.customTemplates,
+              templateSchemas: workspace.templateSchemas,
+              templateReports: workspace.templateReports,
+              notes: workspace.notes,
+            },
+            mode,
+            mode === 'merge' ? localDeleted : []
+          );
 
           const opName =
             operatorProfileRef.current.name.trim() || 'المالك';
@@ -4045,102 +4438,190 @@ export default function App() {
               );
             })}
 
-            <div
-              data-testid="nav-community-group"
-              role="group"
-              aria-label={t('communityLabel')}
-              className="inline-flex items-stretch rounded-xl bg-slate-100/85 dark:bg-slate-800/75 border border-slate-200/90 dark:border-slate-700/80 divide-x rtl:divide-x-reverse divide-slate-200/80 dark:divide-slate-700/70 overflow-hidden shrink-0"
-            >
-              <span className="px-2.5 inline-flex items-center text-[11px] font-bold text-slate-600 dark:text-slate-300 bg-slate-200/55 dark:bg-slate-900/45 select-none whitespace-nowrap">
-                {t('communityLabel')}
-              </span>
-              {(
-                [
-                  { id: 'posts', label: t('tabPosts'), testId: 'nav-posts-btn', actionAttr: 'tab-posts', badge: unreadPostsCount },
-                  { id: 'chat', label: t('tabChat'), testId: 'nav-chat-btn', actionAttr: 'tab-chat', badge: unreadChatCount },
-                  { id: 'notes', label: t('tabNotes'), testId: 'nav-notes-btn', actionAttr: 'tab-notes', badge: 0 },
-                ] as const
-              ).map((tab) => {
-                const isActive = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    data-action={tab.actionAttr}
-                    data-testid={tab.testId}
-                    onClick={() => {
-                      setActiveTab(tab.id);
-                      if (tab.id === 'posts') setUnreadPostsCount(0);
+            <div className="relative shrink-0">
+              <button
+                ref={communityDropdownTriggerRef}
+                type="button"
+                data-testid="nav-community-group"
+                aria-haspopup="menu"
+                aria-expanded={communityDropdownOpen}
+                onClick={() => setCommunityDropdownOpen((prev) => !prev)}
+                className={`relative whitespace-nowrap shrink-0 px-3 py-2 min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border transition-colors cursor-pointer ${
+                  activeTab === 'posts' || activeTab === 'chat' || activeTab === 'notes' || communityDropdownOpen
+                    ? 'bg-white/95 dark:bg-slate-900/85 border-slate-300/90 dark:border-slate-700 text-slate-900 dark:text-white font-semibold shadow-2xs'
+                    : 'bg-slate-100/80 dark:bg-slate-800/70 border-slate-200/80 dark:border-slate-700/70 text-slate-700 dark:text-slate-200 hover:bg-white/75 dark:hover:bg-slate-800'
+                }`}
+              >
+                <MessageSquare className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{t('communityLabel')}</span>
+                {(activeTab === 'posts' || activeTab === 'chat' || activeTab === 'notes') && (
+                  <span className="text-[11px] font-medium opacity-80">
+                    · {activeTab === 'posts' ? t('tabPosts') : activeTab === 'chat' ? t('tabChat') : t('tabNotes')}
+                  </span>
+                )}
+                {unreadPostsCount + unreadChatCount > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-num">
+                    {unreadPostsCount + unreadChatCount}
+                  </span>
+                )}
+                <ChevronDown
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                    communityDropdownOpen ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+                {(activeTab === 'posts' || activeTab === 'chat' || activeTab === 'notes') && (
+                  <motion.span
+                    layoutId="active-nav-tab-indicator"
+                    transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                    className="absolute inset-x-1 bottom-0 h-0.5 rounded-full"
+                    style={{ backgroundColor: appearance.accentColor }}
+                  />
+                )}
+              </button>
+
+              {typeof document !== 'undefined' &&
+                communityDropdownOpen &&
+                createPortal(
+                  <div
+                    ref={communityDropdownMenuRef}
+                    role="menu"
+                    dir={isRtl ? 'rtl' : 'ltr'}
+                    data-testid="nav-community-dropdown-menu"
+                    style={{
+                      position: 'fixed',
+                      top: communityDropdownPos.top,
+                      left: communityDropdownPos.left,
+                      minWidth: communityDropdownPos.minWidth,
                     }}
-                    className={`relative whitespace-nowrap shrink-0 px-2.5 sm:px-3 py-1.5 min-h-[36px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                      isActive
-                        ? 'bg-white/95 dark:bg-slate-900/85 text-slate-900 dark:text-white font-semibold'
-                        : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-800/90 hover:text-slate-900 dark:hover:text-white'
-                    }`}
+                    className="z-[90] rounded-2xl glass-surface border border-slate-200/90 dark:border-slate-700/80 shadow-xl p-1.5 space-y-1"
                   >
-                    <span>{tab.label}</span>
-                    {tab.badge > 0 && (
-                      <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-num">
-                        {tab.badge}
-                      </span>
-                    )}
-                    {isActive && (
-                      <motion.span
-                        layoutId="active-nav-tab-indicator"
-                        transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-                        className="absolute inset-x-0 bottom-0 h-0.5 rounded-full"
-                        style={{ backgroundColor: appearance.accentColor }}
-                      />
-                    )}
-                  </button>
-                );
-              })}
+                    {(
+                      [
+                        {
+                          id: 'posts',
+                          label: t('tabPosts'),
+                          testId: 'nav-posts-btn',
+                          actionAttr: 'tab-posts',
+                          badge: unreadPostsCount,
+                          Icon: Layers,
+                        },
+                        {
+                          id: 'chat',
+                          label: t('tabChat'),
+                          testId: 'nav-chat-btn',
+                          actionAttr: 'tab-chat',
+                          badge: unreadChatCount,
+                          Icon: MessageSquare,
+                        },
+                        {
+                          id: 'notes',
+                          label: t('tabNotes'),
+                          testId: 'nav-notes-btn',
+                          actionAttr: 'tab-notes',
+                          badge: 0,
+                          Icon: StickyNote,
+                        },
+                      ] as const
+                    ).map((item) => {
+                      const isActive = activeTab === item.id;
+                      const ItemIcon = item.Icon;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="menuitem"
+                          data-action={item.actionAttr}
+                          data-testid={item.testId}
+                          onClick={() => {
+                            setActiveTab(item.id);
+                            if (item.id === 'posts') setUnreadPostsCount(0);
+                            setCommunityDropdownOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-3 py-2 min-h-[38px] rounded-xl text-xs sm:text-sm transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 font-semibold'
+                              : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100/85 dark:hover:bg-slate-800/85'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <ItemIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>{item.label}</span>
+                          </span>
+                          {item.badge > 0 && (
+                            <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-num">
+                              {item.badge}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>,
+                  document.body
+                )}
             </div>
           </nav>
 
           <div className="order-2 flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button
-              type="button"
-              role="status"
-              data-testid="top-connection-status-cell"
-              data-online={String(isOnline)}
-              onClick={() => {
-                if (typeof navigator !== 'undefined' && navigator.onLine) {
-                  setIsOnline(true);
-                  setSyncIssueMessage(null);
-                  void flushSyncQueue(syncQueueRef.current);
-                }
-              }}
-              title={
-                !isOnline
-                  ? t('offlineStatus')
-                  : isSyncFlushing
-                  ? t('syncingStatus')
-                  : syncQueue.length > 0
-                  ? `${syncIssueMessage || 'توجد تغييرات في انتظار المزامنة'} · اضغط لإعادة المحاولة`
-                  : syncIssueMessage || t('onlineStatus')
-              }
-              className="inline-flex items-center gap-1.5 rounded-xl glass-subtle hover:opacity-95 px-2.5 sm:px-3 min-h-[40px] text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <span
-                className={`inline-flex rounded-full h-2 w-2 shrink-0 ${
-                  !isOnline
-                    ? 'bg-red-600'
-                    : isSyncFlushing || syncQueue.length > 0
-                    ? 'bg-amber-500'
-                    : 'bg-emerald-600'
-                }`}
-              />
-              <span className="font-mono-num">
-                {!isOnline
-                  ? t('offlineCompact')
-                  : isSyncFlushing
-                  ? t('syncingStatus')
-                  : syncQueue.length > 0
-                  ? `${t('retrySync')} (${syncQueue.length})`
-                  : t('onlineCompact')}
-              </span>
-            </button>
+            {(() => {
+              const pendingTotal = outboxStatus ? outboxStatus.pendingCount : syncQueue.length;
+              const isSyncActive = isSyncFlushing || Boolean(outboxStatus?.isSyncing);
+              const syncStateAttr = !isOnline
+                ? 'offline'
+                : isSyncActive
+                ? 'syncing'
+                : pendingTotal > 0
+                ? 'pending'
+                : 'synced';
+              return (
+                <button
+                  type="button"
+                  role="status"
+                  data-testid="top-connection-status-cell"
+                  data-online={String(isOnline)}
+                  data-sync-state={syncStateAttr}
+                  data-pending-count={String(pendingTotal)}
+                  onClick={() => {
+                    if (typeof navigator !== 'undefined' && navigator.onLine) {
+                      setIsOnline(true);
+                      setSyncIssueMessage(null);
+                      void runOrderedReconnectSyncRef.current();
+                    }
+                  }}
+                  title={
+                    !isOnline
+                      ? t('offlineStatus')
+                      : isSyncActive
+                      ? t('syncingStatus')
+                      : pendingTotal > 0
+                      ? `${syncIssueMessage || t('pendingSyncCompact')} · ${t('retrySync')}`
+                      : syncIssueMessage || t('syncedStatus')
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl glass-subtle hover:opacity-95 px-2.5 sm:px-3 min-h-[40px] text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <span
+                    className={`inline-flex rounded-full h-2 w-2 shrink-0 ${
+                      !isOnline
+                        ? 'bg-red-600'
+                        : isSyncActive
+                        ? 'bg-sky-500 animate-pulse'
+                        : pendingTotal > 0
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-600'
+                    }`}
+                  />
+                  <span className="font-mono-num">
+                    {!isOnline
+                      ? t('offlineCompact')
+                      : isSyncActive
+                      ? t('syncingStatus')
+                      : pendingTotal > 0
+                      ? `${t('pendingSyncCompact')} (${pendingTotal})`
+                      : t('syncedStatus')}
+                  </span>
+                </button>
+              );
+            })()}
 
             <motion.button
               whileTap={{ scale: 0.94 }}

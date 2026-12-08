@@ -209,22 +209,32 @@ export const AlertsBanner: React.FC<AlertsBannerProps> = ({
       ) : (
         <div className="grid grid-cols-1 gap-2.5 max-h-[380px] overflow-y-auto pl-0.5">
           {alerts.map((alert) => {
-            const isExceeded = alert.severity === 'exceeded';
+            const priority = alert.priority || (alert.severity === 'exceeded' ? 'high' : 'medium');
+            const isHigh = priority === 'high';
+            const isLow = priority === 'low';
             return (
               <div
                 key={alert.id}
                 role="status"
-                className={`rounded-lg border p-3 text-xs space-y-2 ${
-                  isExceeded
-                    ? 'border-red-200 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/40 text-red-900 dark:text-red-200'
+                data-priority={priority}
+                className={`rounded-lg border p-3 text-xs space-y-2 transition-colors ${
+                  isHigh
+                    ? 'border-red-400 dark:border-red-700 bg-red-50 dark:bg-red-950/60 text-red-950 dark:text-red-100 ring-1 ring-red-400/50 dark:ring-red-600/40'
+                    : isLow
+                    ? 'border-sky-200 dark:border-sky-800/70 bg-sky-50/80 dark:bg-sky-950/35 text-sky-950 dark:text-sky-100'
                     : 'border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/40 text-amber-950 dark:text-amber-200'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-1.5 font-bold min-w-0">
-                    {isExceeded ? (
+                    {isHigh ? (
                       <AlertTriangle
-                        className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0"
+                        className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 animate-pulse"
+                        aria-hidden="true"
+                      />
+                    ) : isLow ? (
+                      <Bell
+                        className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0"
                         aria-hidden="true"
                       />
                     ) : (
@@ -245,6 +255,30 @@ export const AlertsBanner: React.FC<AlertsBannerProps> = ({
                   </button>
                 </div>
 
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    data-testid={`alert-priority-badge-${priority}`}
+                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                      isHigh
+                        ? 'bg-red-600 text-white'
+                        : isLow
+                        ? 'bg-sky-600 text-white'
+                        : 'bg-amber-500 text-slate-950'
+                    }`}
+                  >
+                    {isHigh
+                      ? 'أولوية عاجلة (قصوى)'
+                      : isLow
+                      ? 'أولوية منخفضة'
+                      : 'أولوية متوسطة'}
+                  </span>
+                  {alert.reportType && (
+                    <span className="inline-flex items-center rounded border border-current/20 bg-white/70 dark:bg-slate-900/70 px-1.5 py-0.5 text-[10px] font-semibold">
+                      {alert.reportType}
+                    </span>
+                  )}
+                </div>
+
                 <p className="text-[11px] leading-relaxed opacity-90">
                   {alert.message}
                 </p>
@@ -257,8 +291,10 @@ export const AlertsBanner: React.FC<AlertsBannerProps> = ({
                       onFocusReport(alert.reportId);
                     }}
                     className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                      isExceeded
-                        ? 'border-red-300 dark:border-red-800 bg-white dark:bg-slate-900 text-red-800 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950'
+                      isHigh
+                        ? 'border-red-400 dark:border-red-700 bg-white dark:bg-slate-900 text-red-800 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950'
+                        : isLow
+                        ? 'border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 text-sky-800 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-950'
                         : 'border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-900 text-amber-900 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950'
                     }`}
                   >

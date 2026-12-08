@@ -49,7 +49,10 @@ import {
 } from './server/envConfig.js';
 import {
   getCustomProfanityRules,
+  getScopedProfanityRules,
   setCustomProfanityRules,
+  setScopedProfanityRules,
+  type ScopedProfanityRulesConfig,
 } from './src/utils/profanityFilter.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
@@ -65,7 +68,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.15';
+const APP_VERSION = '2.0.19';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -157,11 +160,20 @@ async function startServer() {
     'http://localhost',
     'capacitor://localhost',
     'ionic://localhost',
+    'app://.',
+    'file://',
   ]);
 
   const isAllowedOrigin = (origin: string, req: express.Request): boolean => {
     if (!origin || origin === 'null') return true;
-    if (origin.startsWith('file:') || origin.startsWith('capacitor:') || origin.startsWith('ionic:')) return true;
+    if (
+      origin.startsWith('file:') ||
+      origin.startsWith('capacitor:') ||
+      origin.startsWith('ionic:') ||
+      origin.startsWith('app:')
+    ) {
+      return true;
+    }
     if (staticAllowedOrigins.has(origin)) return true;
 
     try {
@@ -172,7 +184,12 @@ async function startServer() {
       ) {
         return true;
       }
-      if (parsed.protocol === 'capacitor:' || parsed.protocol === 'ionic:' || parsed.protocol === 'file:') {
+      if (
+        parsed.protocol === 'capacitor:' ||
+        parsed.protocol === 'ionic:' ||
+        parsed.protocol === 'file:' ||
+        parsed.protocol === 'app:'
+      ) {
         return true;
       }
     } catch {
@@ -1356,6 +1373,10 @@ async function startServer() {
         reports: body.reports,
         customColumns: body.customColumns,
         activityLogs: body.activityLogs,
+        templateSchemas: body.templateSchemas,
+        customTemplates: body.customTemplates,
+        templateReports: body.templateReports,
+        notes: body.notes,
       });
 
       res.json({
@@ -1795,9 +1816,12 @@ async function startServer() {
     const cleanDevice = sanitizeTextField(params.deviceId, 64);
     const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
     if (!cleanDevice && !cleanPhone) return true;
+    if ((!cleanDevice || cleanDevice === 'unknown_device' || cleanDevice === 'unknown') && !cleanPhone) {
+      return true;
+    }
     const ban = bannedUsersStore.isBanned({
-      userKey: cleanDevice || undefined,
-      deviceId: cleanDevice || undefined,
+      userKey: cleanDevice && cleanDevice !== 'unknown_device' && cleanDevice !== 'unknown' ? cleanDevice : undefined,
+      deviceId: cleanDevice && cleanDevice !== 'unknown_device' && cleanDevice !== 'unknown' ? cleanDevice : undefined,
       operatorPhone: cleanPhone || undefined,
     });
     if (ban) {
@@ -2138,6 +2162,7 @@ async function startServer() {
         operatorPhone: actor.operatorPhone,
         text: actor.body.text,
         imageDataUrl: actor.body.imageDataUrl,
+        clientTempId: actor.body.clientTempId,
       });
       res.json({ ok: true, post: toPublicPost(created) });
     } catch (err) {
@@ -2474,25 +2499,53 @@ async function startServer() {
     res.json({ ok: true, deletedId: req.params.id });
   });
 
-  // Live Profanity Rules Store & API
+  // Live Scoped Profanity Rules Store & API (Posts vs Chat)
   const profanityRulesFilePath = path.resolve(__dirname, '.data/profanity-rules.json');
+  const sanitizeScopeRuleInput = (raw: unknown) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const obj = raw as Record<string, unknown>;
+    return {
+      ...(typeof obj.enabled === 'boolean' ? { enabled: obj.enabled } : {}),
+      ...(Array.isArray(obj.blockedWords)
+        ? { blockedWords: obj.blockedWords.map((w) => sanitizeTextField(w, 80)).filter(Boolean) }
+        : {}),
+      ...(Array.isArray(obj.allowedWords)
+        ? { allowedWords: obj.allowedWords.map((w) => sanitizeTextField(w, 80)).filter(Boolean) }
+        : {}),
+    };
+  };
   const loadPersistedProfanityRules = () => {
     try {
       if (fs.existsSync(profanityRulesFilePath)) {
         const parsed = JSON.parse(fs.readFileSync(profanityRulesFilePath, 'utf-8')) as {
-          blockedWords?: string[];
-          allowedWords?: string[];
+          posts?: unknown;
+          chat?: unknown;
+          blockedWords?: unknown;
+          allowedWords?: unknown;
         };
-        setCustomProfanityRules({
-          blockedWords: Array.isArray(parsed?.blockedWords) ? parsed.blockedWords : [],
-          allowedWords: Array.isArray(parsed?.allowedWords) ? parsed.allowedWords : [],
-        });
+        const postsScope = sanitizeScopeRuleInput(parsed?.posts);
+        const chatScope = sanitizeScopeRuleInput(parsed?.chat);
+        if (postsScope || chatScope) {
+          setScopedProfanityRules({
+            ...(postsScope ? { posts: postsScope } : {}),
+            ...(chatScope ? { chat: chatScope } : {}),
+          });
+        } else {
+          setCustomProfanityRules({
+            blockedWords: Array.isArray(parsed?.blockedWords)
+              ? parsed.blockedWords.map((w) => sanitizeTextField(w, 80)).filter(Boolean)
+              : [],
+            allowedWords: Array.isArray(parsed?.allowedWords)
+              ? parsed.allowedWords.map((w) => sanitizeTextField(w, 80)).filter(Boolean)
+              : [],
+          });
+        }
       }
     } catch {
       // ignore
     }
   };
-  const savePersistedProfanityRules = (rules: { blockedWords: string[]; allowedWords: string[] }) => {
+  const savePersistedProfanityRules = (rules: ScopedProfanityRulesConfig) => {
     try {
       fs.mkdirSync(path.dirname(profanityRulesFilePath), { recursive: true });
       fs.writeFileSync(
@@ -2508,31 +2561,47 @@ async function startServer() {
 
   app.get('/api/social/profanity-rules', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true, ...getCustomProfanityRules() });
+    res.json({ ok: true, ...getScopedProfanityRules(), ...getCustomProfanityRules() });
   });
 
   app.get('/api/dashboard/profanity-rules', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!requireOwnerSession(req, res)) return;
-    res.json({ ok: true, ...getCustomProfanityRules() });
+    res.json({ ok: true, ...getScopedProfanityRules(), ...getCustomProfanityRules() });
   });
 
   app.put('/api/dashboard/profanity-rules', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!requireOwnerSession(req, res)) return;
-    const body = (req.body || {}) as { blockedWords?: unknown; allowedWords?: unknown };
-    const nextBlocked = Array.isArray(body.blockedWords)
-      ? body.blockedWords.map((w) => sanitizeTextField(w, 80)).filter(Boolean)
-      : getCustomProfanityRules().blockedWords;
-    const nextAllowed = Array.isArray(body.allowedWords)
-      ? body.allowedWords.map((w) => sanitizeTextField(w, 80)).filter(Boolean)
-      : getCustomProfanityRules().allowedWords;
-    const updated = setCustomProfanityRules({
-      blockedWords: nextBlocked,
-      allowedWords: nextAllowed,
-    });
+    const body = (req.body || {}) as {
+      posts?: unknown;
+      chat?: unknown;
+      blockedWords?: unknown;
+      allowedWords?: unknown;
+    };
+    const postsInput = sanitizeScopeRuleInput(body.posts);
+    const chatInput = sanitizeScopeRuleInput(body.chat);
+
+    let updated: ScopedProfanityRulesConfig;
+    if (postsInput || chatInput) {
+      updated = setScopedProfanityRules({
+        ...(postsInput ? { posts: postsInput } : {}),
+        ...(chatInput ? { chat: chatInput } : {}),
+      });
+    } else {
+      const nextBlocked = Array.isArray(body.blockedWords)
+        ? body.blockedWords.map((w) => sanitizeTextField(w, 80)).filter(Boolean)
+        : getCustomProfanityRules().blockedWords;
+      const nextAllowed = Array.isArray(body.allowedWords)
+        ? body.allowedWords.map((w) => sanitizeTextField(w, 80)).filter(Boolean)
+        : getCustomProfanityRules().allowedWords;
+      updated = setScopedProfanityRules({
+        blockedWords: nextBlocked,
+        allowedWords: nextAllowed,
+      });
+    }
     savePersistedProfanityRules(updated);
-    res.json({ ok: true, ...updated });
+    res.json({ ok: true, ...updated, ...getCustomProfanityRules() });
   });
 
   app.get(['/api/dashboard/:key', '/api/dashboard/:key/'], (_req, res) => {

@@ -202,41 +202,41 @@ export function getWameedStatusLabel(
   isDragging = false
 ): string {
   const isEn = language === 'en';
-  if (isDragging) return isEn ? 'Carried' : 'محمول';
+  if (isDragging) return isEn ? '● Carried' : '● محمول';
   switch (state) {
     case 'hover':
-      return isEn ? 'Welcoming' : 'يرحب';
+      return isEn ? '● Welcoming' : '● يرحب';
     case 'success':
     case 'petting':
-      return isEn ? 'Happy' : 'سعيد';
+      return isEn ? '● Happy' : '● سعيد';
     case 'angry':
-      return isEn ? 'Angry' : 'غاضب';
+      return isEn ? '● Angry' : '● غاضب';
     case 'playing':
     case 'watering':
-      return isEn ? 'Playing' : 'يلعب';
+      return isEn ? '● Playing' : '● يلعب';
     case 'dancing':
-      return isEn ? 'Dancing' : 'يرقص';
+      return isEn ? '● Dancing' : '● يرقص';
     case 'sparks':
-      return isEn ? 'Sparks!' : 'يرمي شرارات';
+      return isEn ? '● Sparks!' : '● يرمي شرارات';
     case 'hiding':
-      return isEn ? 'Hiding' : 'يختفي';
+      return isEn ? '● Hiding' : '● يختفي';
     case 'humming':
-      return isEn ? 'Humming' : 'يدندن';
+      return isEn ? '● Humming' : '● يدندن';
     case 'story':
-      return isEn ? 'Story Spark' : 'يحكي شرارة';
+      return isEn ? '● Story Spark' : '● يحكي شرارة';
     case 'flip':
-      return isEn ? 'Flipping' : 'يتشقلب';
+      return isEn ? '● Flipping' : '● يتشقلب';
     case 'sleeping':
-      return isEn ? 'Sleeping' : 'نائم';
+      return isEn ? '● Sleeping' : '● نائم';
     case 'guiding':
-      return isEn ? 'Guiding' : 'يرشدك';
+      return isEn ? '● Guiding' : '● يرشدك';
     case 'thinking':
-      return isEn ? 'Thinking' : 'يفكر';
+      return isEn ? '● Thinking' : '● يفكر';
     case 'bored':
-      return isEn ? 'Bored' : 'هادئ';
+      return isEn ? '● Bored' : '● هادئ';
     case 'idle':
     default:
-      return isEn ? 'Calm' : 'هادئ';
+      return isEn ? '● Calm' : '● هادئ';
   }
 }
 

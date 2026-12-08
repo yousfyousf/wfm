@@ -5,8 +5,10 @@ import {
   collapseSpacedSingleLetters,
   containsProfanity,
   getCustomProfanityRules,
+  getScopedProfanityRules,
   normalizeArabicText,
   setCustomProfanityRules,
+  setScopedProfanityRules,
 } from './profanityFilter';
 
 test('profanityFilter catches direct, tatweel, zero-width, spaced-letter, and leetspeak evasion', () => {
@@ -56,6 +58,38 @@ test('setCustomProfanityRules supports dynamic owner-defined blocked and allowed
     assert.equal(containsProfanity('هذا نص يحتوي كلمةممنوعة فقط'), true);
     assert.equal(containsProfanity('تم السماح بكلمة حقير استثنائياً'), false);
   } finally {
-    setCustomProfanityRules({ blockedWords: [], allowedWords: [] });
+    setScopedProfanityRules({
+      posts: { enabled: true, blockedWords: [], allowedWords: [] },
+      chat: { enabled: true, blockedWords: [], allowedWords: [] },
+    });
   }
 });
+
+test('setScopedProfanityRules enforces posts and chat scopes independently including enable/disable toggle', () => {
+  const prev = getScopedProfanityRules();
+  try {
+    setScopedProfanityRules({
+      posts: { enabled: true, blockedWords: ['بوست_ممنوع'], allowedWords: [] },
+      chat: { enabled: false, blockedWords: ['كلمة_دردشة'], allowedWords: [] },
+    });
+
+    assert.equal(containsProfanity('نص فيه بوست_ممنوع', 'posts'), true);
+    assert.equal(containsProfanity('نص فيه بوست_ممنوع', 'chat'), false);
+
+    // Chat filter disabled -> allows built-in and custom blocked words in chat, while posts still blocks
+    assert.equal(containsProfanity('هذا نص فيه حقير', 'chat'), false);
+    assert.equal(containsProfanity('هذا نص فيه حقير', 'posts'), true);
+
+    // Re-enable chat with independent blocked list and exception
+    setScopedProfanityRules({
+      posts: { enabled: true, blockedWords: ['بوست_ممنوع'], allowedWords: [] },
+      chat: { enabled: true, blockedWords: ['دردشة_خاصة'], allowedWords: ['بوست_ممنوع'] },
+    });
+    assert.equal(containsProfanity('نص فيه دردشة_خاصة', 'chat'), true);
+    assert.equal(containsProfanity('نص فيه دردشة_خاصة', 'posts'), false);
+    assert.equal(censorProfanity('رسالة فيها دردشة_خاصة فقط', 'chat').includes('***'), true);
+  } finally {
+    setScopedProfanityRules(prev);
+  }
+});
+

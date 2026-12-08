@@ -1484,12 +1484,12 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                     </div>
                     <div className="min-w-0">
                       <div className="font-bold text-slate-900 dark:text-white">
-                        {isEn ? 'Alerts & Backup Settings' : 'إعدادات التنبيهات والنسخ'}
+                        {isEn ? 'Alerts, Priority & Backup Settings' : 'إعدادات التنبيهات المخصصة والنسخ'}
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                         {isEn
-                          ? 'Delay thresholds, OneDrive / SQLite backups, email & browser alerts'
-                          : 'سقف التأخير، النسخ الاحتياطي السحابي وSQLite، وإشعارات النظام والبريد'}
+                          ? 'Custom alerts & priority by report type, delay thresholds, SQLite backups & email'
+                          : 'تنبيهات مخصصة حسب نوع البلاغ ومستوى الأولوية، سقف التأخير، والنسخ الاحتياطي'}
                       </div>
                     </div>
                   </button>

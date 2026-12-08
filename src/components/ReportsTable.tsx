@@ -68,7 +68,9 @@ export type ReportsSortOption =
   | 'oldest'
   | 'delay_desc'
   | 'delay_asc'
-  | 'contractor';
+  | 'contractor'
+  | 'op_date_desc'
+  | 'op_date_asc';
 
 interface ReportsTableProps {
   reports: ReportRecord[];
@@ -355,6 +357,12 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
         const cmp = a.contractor.localeCompare(b.contractor, 'ar');
         return cmp !== 0 ? cmp : parseRecordTimestamp(b) - parseRecordTimestamp(a);
       });
+    }
+    if (sortBy === 'op_date_desc') {
+      return copy.sort((a, b) => parseRecordTimestamp(b) - parseRecordTimestamp(a));
+    }
+    if (sortBy === 'op_date_asc') {
+      return copy.sort((a, b) => parseRecordTimestamp(a) - parseRecordTimestamp(b));
     }
     return copy;
   }, [reports, sortBy]);
@@ -665,21 +673,56 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             </select>
           </div>
 
-          <div className="sm:col-span-3 flex items-center gap-2 min-w-0">
-            <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
-            <select
-              data-testid="reports-sort-select"
-              aria-label={isEn ? 'Sort reports' : 'ترتيب البلاغات'}
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as ReportsSortOption)}
-              className="glass-subtle w-full min-w-0 min-h-[42px] rounded-xl px-2.5 py-2 text-xs font-semibold text-slate-900 dark:text-slate-100 focus:outline-none"
-            >
-              <option value="newest">{isEn ? 'Newest First' : 'الأحدث أولاً'}</option>
-              <option value="oldest">{isEn ? 'Oldest First' : 'الأقدم أولاً'}</option>
-              <option value="delay_desc">{isEn ? 'Highest Delay' : 'الأعلى تأخيراً أولاً'}</option>
-              <option value="delay_asc">{isEn ? 'Fastest Assigned' : 'الأسرع إسناداً أولاً'}</option>
-              <option value="contractor">{isEn ? `By ${contractorLabel}` : 'حسب اسم المقاول'}</option>
-            </select>
+          <div className="sm:col-span-3 flex flex-wrap items-center gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 flex-1 min-w-[180px]">
+              <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+              <select
+                data-testid="reports-sort-select"
+                aria-label={isEn ? 'Sort reports' : 'ترتيب البلاغات'}
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as ReportsSortOption)}
+                className="glass-subtle w-full min-w-0 min-h-[42px] rounded-xl px-2.5 py-2 text-xs font-semibold text-slate-900 dark:text-slate-100 focus:outline-none"
+              >
+                <option value="newest">{isEn ? 'Newest First' : 'الأحدث أولاً'}</option>
+                <option value="oldest">{isEn ? 'Oldest First' : 'الأقدم أولاً'}</option>
+                <option value="delay_desc">{isEn ? 'Highest Delay' : 'الأعلى تأخيراً أولاً'}</option>
+                <option value="delay_asc">{isEn ? 'Fastest Assigned' : 'الأسرع إسناداً أولاً'}</option>
+                <option value="op_date_desc">{isEn ? 'Operation Date (Newest)' : 'تاريخ العمليات (الأحدث)'}</option>
+                <option value="op_date_asc">{isEn ? 'Operation Date (Oldest)' : 'تاريخ العمليات (الأقدم)'}</option>
+                <option value="contractor">{isEn ? `By ${contractorLabel}` : 'حسب اسم المقاول'}</option>
+              </select>
+            </div>
+            {/* Quick Sort Buttons */}
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="sort-op-date-btn"
+                onClick={() => setSortBy(sortBy === 'op_date_desc' ? 'op_date_asc' : 'op_date_desc')}
+                className={`min-h-[42px] px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors inline-flex items-center gap-1 ${
+                  sortBy === 'op_date_desc' || sortBy === 'op_date_asc'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'glass-subtle text-slate-700 dark:text-slate-300 hover:bg-slate-200/50 dark:hover:bg-slate-800'
+                }`}
+                title={isEn ? 'Sort by Operation Date' : 'فرز حسب تاريخ العمليات'}
+              >
+                <span>{opDateLabel}</span>
+                {sortBy === 'op_date_desc' ? <ChevronDown className="w-3.5 h-3.5" /> : sortBy === 'op_date_asc' ? <ChevronUp className="w-3.5 h-3.5" /> : <ArrowUpDown className="w-3 h-3 opacity-60" />}
+              </button>
+              <button
+                type="button"
+                data-testid="sort-delay-btn"
+                onClick={() => setSortBy(sortBy === 'delay_desc' ? 'delay_asc' : 'delay_desc')}
+                className={`min-h-[42px] px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors inline-flex items-center gap-1 ${
+                  sortBy === 'delay_desc' || sortBy === 'delay_asc'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'glass-subtle text-slate-700 dark:text-slate-300 hover:bg-slate-200/50 dark:hover:bg-slate-800'
+                }`}
+                title={isEn ? 'Sort by Delay Duration' : 'فرز حسب مدة التأخير'}
+              >
+                <span>{isEn ? 'Delay' : 'التأخير'}</span>
+                {sortBy === 'delay_desc' ? <ChevronDown className="w-3.5 h-3.5" /> : sortBy === 'delay_asc' ? <ChevronUp className="w-3.5 h-3.5" /> : <ArrowUpDown className="w-3 h-3 opacity-60" />}
+              </button>
+            </div>
           </div>
         </div>
 

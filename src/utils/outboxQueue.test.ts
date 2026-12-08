@@ -1,0 +1,98 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  upsertFifoQueueItem,
+  setMemoryPendingCount,
+  computeOutboxCounts,
+  getOutboxStatusSnapshot,
+  runOrderedOutboxFlush,
+  resetOutboxCoordinatorStateForTests,
+} from './outboxQueue';
+
+test('upsertFifoQueueItem adds items in strict FIFO order and deduplicates by id/clientTempId', () => {
+  const q: Array<{ id?: string; clientTempId?: string; val: string }> = [];
+  const q1 = upsertFifoQueueItem(q, { id: '1', val: 'first' });
+  const q2 = upsertFifoQueueItem(q1, { clientTempId: 'tmp-2', val: 'second' });
+  
+  assert.equal(q2.length, 2);
+  assert.equal(q2[0].val, 'first');
+  assert.equal(q2[1].val, 'second');
+
+  // Duplicate id should not add
+  const q3 = upsertFifoQueueItem(q2, { id: '1', val: 'duplicate' });
+  assert.equal(q3.length, 2);
+
+  // Duplicate clientTempId should not add
+  const q4 = upsertFifoQueueItem(q3, { clientTempId: 'tmp-2', val: 'duplicate-tmp' });
+  assert.equal(q4.length, 2);
+});
+
+test('upsertFifoQueueItem respects maxItems limit by trimming oldest', () => {
+  let q: Array<{ id: string }> = [];
+  for (let i = 1; i <= 5; i++) {
+    q = upsertFifoQueueItem(q, { id: `item-${i}` }, 3);
+  }
+  assert.equal(q.length, 3);
+  assert.equal(q[0].id, 'item-3');
+  assert.equal(q[1].id, 'item-4');
+  assert.equal(q[2].id, 'item-5');
+});
+
+test('computeOutboxCounts and getOutboxStatusSnapshot incorporate memory overrides', () => {
+  resetOutboxCoordinatorStateForTests();
+  setMemoryPendingCount('balaghat_telemetry_queue_v2', 4);
+  setMemoryPendingCount('balaghat_posts_offline_outbox_v1', 2);
+
+  const counts = computeOutboxCounts();
+  assert.equal(counts.telemetry, 4);
+  assert.equal(counts.posts, 2);
+  assert.equal(counts.totalPending, 6);
+
+  const snapshot = getOutboxStatusSnapshot({ isOnline: true });
+  assert.equal(snapshot.status, 'pending');
+  assert.equal(snapshot.pendingCount, 6);
+  assert.equal(snapshot.isOnline, true);
+
+  const offlineSnap = getOutboxStatusSnapshot({ isOnline: false });
+  assert.equal(offlineSnap.status, 'offline');
+
+  setMemoryPendingCount('balaghat_telemetry_queue_v2', 0);
+  setMemoryPendingCount('balaghat_posts_offline_outbox_v1', 0);
+  resetOutboxCoordinatorStateForTests();
+});
+
+test('runOrderedOutboxFlush executes steps in strict sequential order and respects online state', async () => {
+  resetOutboxCoordinatorStateForTests();
+  const executed: string[] = [];
+
+  const steps = [
+    {
+      name: 'telemetry' as const,
+      run: async () => {
+        executed.push('telemetry');
+        return true;
+      },
+    },
+    {
+      name: 'posts' as const,
+      run: async () => {
+        executed.push('posts');
+        return true;
+      },
+    },
+  ];
+
+  const result = await runOrderedOutboxFlush(steps, { isOnline: () => true });
+  assert.deepEqual(executed, ['telemetry', 'posts']);
+  assert.equal(result.failedSteps.length, 0);
+  assert.equal(result.skippedOffline, false);
+
+  // When offline, steps should be skipped
+  executed.length = 0;
+  const offlineResult = await runOrderedOutboxFlush(steps, { isOnline: () => false });
+  assert.deepEqual(executed, []);
+  assert.equal(offlineResult.skippedOffline, true);
+  assert.equal(offlineResult.finalStatus, 'offline');
+
+  resetOutboxCoordinatorStateForTests();
+});

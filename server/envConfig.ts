@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 
 export interface ServerEnvConfig {
   nodeEnv: string;
@@ -40,14 +42,47 @@ export interface IntegrationsReadinessStatus {
 const DEFAULT_GITHUB_REPO = 'yousfyousf/wfm';
 const DEFAULT_SYNC_APP_NAME = 'نظام متابعة البلاغات';
 const DEFAULT_COMPOSIO_USER_ID = 'balaghat_operator';
+const DEFAULT_SECRET_FILE_PATH = path.join(process.cwd(), '.data', '.dashboard-signing-secret');
+const DEFAULT_ALLOWED_ORIGINS = [
+  'http://localhost:3000',
+  'https://localhost:3000',
+  'http://127.0.0.1:3000',
+  'https://127.0.0.1:3000',
+  'capacitor://localhost',
+  'ionic://localhost',
+  'app://.',
+  'file://',
+  'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app',
+  'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app',
+];
 
-let ephemeralDevSecretMemo: string | null = null;
+const persistentSecretMemo = new Map<string, string>();
 
-function getOrCreateEphemeralSecret(): string {
-  if (!ephemeralDevSecretMemo) {
-    ephemeralDevSecretMemo = crypto.randomBytes(32).toString('hex');
+function getOrCreatePersistentSecret(secretFilePath = DEFAULT_SECRET_FILE_PATH): string {
+  const cached = persistentSecretMemo.get(secretFilePath);
+  if (cached) return cached;
+
+  try {
+    if (fs.existsSync(secretFilePath)) {
+      const existing = fs.readFileSync(secretFilePath, 'utf-8').trim();
+      if (existing.length >= 32) {
+        persistentSecretMemo.set(secretFilePath, existing);
+        return existing;
+      }
+    }
+  } catch {
+    // ignore read failure and generate/persist fresh key
   }
-  return ephemeralDevSecretMemo;
+
+  const generated = crypto.randomBytes(32).toString('hex');
+  try {
+    fs.mkdirSync(path.dirname(secretFilePath), { recursive: true });
+    fs.writeFileSync(secretFilePath, `${generated}\n`, { encoding: 'utf-8', mode: 0o600 });
+  } catch {
+    // fallback cleanly to in-memory secret if filesystem is read-only
+  }
+  persistentSecretMemo.set(secretFilePath, generated);
+  return generated;
 }
 
 export function parseCsvEnvList(
@@ -95,7 +130,8 @@ function cleanOptionalEnv(raw: string | undefined, placeholder?: string): string
 
 export function resolveServerEnvConfig(
   env: Record<string, string | undefined> = process.env,
-  ownerEmail = 'youssef.i.ahmed.dev@gmail.com'
+  ownerEmail = 'youssef.i.ahmed.dev@gmail.com',
+  options?: { secretFilePath?: string }
 ): ServerEnvConfig {
   const nodeEnv = cleanOptionalEnv(env.NODE_ENV) || 'development';
   const isProduction = nodeEnv === 'production';
@@ -104,9 +140,14 @@ export function resolveServerEnvConfig(
   const isDashboardSecretConfigured = explicitDashboardSecret.length > 0;
   const dashboardSigningSecret = isDashboardSecretConfigured
     ? explicitDashboardSecret
-    : getOrCreateEphemeralSecret();
+    : getOrCreatePersistentSecret(options?.secretFilePath);
 
-  const allowedOrigins = parseCsvEnvList([env.ALLOWED_ORIGINS, env.ALLOWED_ORIGIN]);
+  const explicitOrigins = parseCsvEnvList([env.ALLOWED_ORIGINS, env.ALLOWED_ORIGIN]);
+  const appUrlClean = cleanOptionalEnv(env.APP_URL, 'MY_APP_URL');
+  const allowedOrigins =
+    explicitOrigins.length > 0
+      ? explicitOrigins
+      : parseCsvEnvList([...DEFAULT_ALLOWED_ORIGINS, appUrlClean || undefined]);
   const allowedSummaryRecipients = parseCsvEnvList(
     [ownerEmail, env.ALLOWED_SUMMARY_RECIPIENTS],
     { lowercase: true }
