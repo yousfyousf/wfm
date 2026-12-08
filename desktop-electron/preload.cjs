@@ -21,4 +21,30 @@ contextBridge.exposeInMainWorld('electronPlatform', {
     ipcRenderer.on('in-app-update-progress', listener);
     return () => ipcRenderer.removeListener('in-app-update-progress', listener);
   },
+  getRuntimeInfo: () =>
+    ipcRenderer.invoke('get-runtime-info'),
+  setBackgroundModeSettings: (payload) =>
+    ipcRenderer.invoke('set-background-mode-settings', payload),
+  getBackgroundModeState: () =>
+    ipcRenderer.invoke('get-background-mode-state'),
+  showMainWindow: () =>
+    ipcRenderer.invoke('show-main-window'),
+  quitAppFully: () =>
+    ipcRenderer.invoke('quit-app-fully'),
+  onBackgroundModeChanged: (callback) => {
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on('background-mode-changed', listener);
+    return () => ipcRenderer.removeListener('background-mode-changed', listener);
+  },
+  onTriggerBackgroundSync: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('trigger-background-sync', listener);
+    return () => ipcRenderer.removeListener('trigger-background-sync', listener);
+  },
+  onWindowBackgroundHidden: (callback) => {
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on('window-background-hidden', listener);
+    return () => ipcRenderer.removeListener('window-background-hidden', listener);
+  },
 });
+

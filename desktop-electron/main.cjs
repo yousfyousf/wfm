@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Notification, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Notification, dialog, ipcMain, shell, Tray, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -17,10 +17,27 @@ if (process.platform === 'win32') {
 }
 
 // Portable EXE support check for USER data directory
-const portableDir = process.env.PORTABLE_EXECUTABLE_DIR;
-const customDataPath = portableDir
-  ? path.join(portableDir, 'BalaghatTrackerData')
-  : path.join(app.getPath('userData'), 'BalaghatTrackerData');
+function isPortableRuntime() {
+  return Boolean(process.env.PORTABLE_EXECUTABLE_DIR);
+}
+
+function resolvePortableDataDir() {
+  const portableDir = process.env.PORTABLE_EXECUTABLE_DIR;
+  if (portableDir) {
+    return path.join(portableDir, 'BalaghatTrackerData');
+  }
+  return path.join(app.getPath('userData'), 'BalaghatTrackerData');
+}
+
+function resolveDefaultBackupDir() {
+  const portableDir = process.env.PORTABLE_EXECUTABLE_DIR;
+  if (portableDir) {
+    return path.join(portableDir, 'BalaghatTrackerData', 'Backups');
+  }
+  return path.join(app.getPath('documents'), 'BalaghatTrackerBackups');
+}
+
+const customDataPath = resolvePortableDataDir();
 try {
   fs.mkdirSync(customDataPath, { recursive: true });
   app.setPath('userData', customDataPath);
@@ -28,22 +45,167 @@ try {
   // ignore
 }
 
-let trayInstance = null;
+const BG_SETTINGS_FILE = path.join(customDataPath, 'desktop-background.json');
 
-function createSystemTray(mainWindow) {
+function loadDesktopBgSettings() {
   try {
-    const iconPath = resolveWindowIcon() || path.join(__dirname, 'assets', 'icon.png');
-    if (fs.existsSync(iconPath)) {
-      const tray = new Tray(iconPath);
-      trayInstance = tray;
+    if (fs.existsSync(BG_SETTINGS_FILE)) {
+      const data = JSON.parse(fs.readFileSync(BG_SETTINGS_FILE, 'utf8'));
+      return {
+        closeBehavior: data.closeBehavior === 'full_quit' ? 'full_quit' : 'background_tray',
+        minimizeToTray: Boolean(data.minimizeToTray),
+        lowSpecMode: Boolean(data.lowSpecMode),
+      };
     }
   } catch {
     // ignore
   }
+  return {
+    closeBehavior: 'background_tray',
+    minimizeToTray: false,
+    lowSpecMode: false,
+  };
 }
 
-ipcMain.handle('quit-app-fully', () => {
+function saveDesktopBgSettings(settings) {
+  try {
+    const clean = {
+      closeBehavior: settings.closeBehavior === 'full_quit' ? 'full_quit' : 'background_tray',
+      minimizeToTray: Boolean(settings.minimizeToTray),
+      lowSpecMode: Boolean(settings.lowSpecMode),
+    };
+    fs.writeFileSync(BG_SETTINGS_FILE, JSON.stringify(clean, null, 2), 'utf8');
+    return clean;
+  } catch {
+    return settings;
+  }
+}
+
+let desktopBgSettings = loadDesktopBgSettings();
+let mainWindowRef = null;
+let trayInstance = null;
+let isExplicitQuitting = false;
+
+function performFinalQuit() {
+  isExplicitQuitting = true;
+  if (trayInstance) {
+    try {
+      trayInstance.destroy();
+    } catch {
+      // ignore
+    }
+    trayInstance = null;
+  }
   app.quit();
+}
+
+function updateTrayContextMenu() {
+  if (!trayInstance) return;
+  const isBgEnabled = desktopBgSettings.closeBehavior === 'background_tray';
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: 'فتح نظام المتابعة',
+      click: () => {
+        focusMainWindow();
+      },
+    },
+    {
+      label: 'مزامنة البيانات الآن',
+      click: () => {
+        if (mainWindowRef && !mainWindowRef.isDestroyed()) {
+          mainWindowRef.webContents.send('trigger-background-sync');
+        }
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'الاستمرار في الخلفية عند الإغلاق',
+      type: 'checkbox',
+      checked: isBgEnabled,
+      click: (item) => {
+        desktopBgSettings.closeBehavior = item.checked ? 'background_tray' : 'full_quit';
+        saveDesktopBgSettings(desktopBgSettings);
+        if (mainWindowRef && !mainWindowRef.isDestroyed()) {
+          mainWindowRef.webContents.send('background-mode-changed', desktopBgSettings);
+        }
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'خروج نهائي من البرنامج',
+      click: () => {
+        performFinalQuit();
+      },
+    },
+  ]);
+  trayInstance.setContextMenu(contextMenu);
+}
+
+function createSystemTray(mainWindow) {
+  if (trayInstance) return trayInstance;
+  try {
+    const iconPath = resolveWindowIcon() || path.join(__dirname, 'assets', 'icon.png');
+    if (!fs.existsSync(iconPath)) return null;
+
+    const tray = new Tray(iconPath);
+    tray.setToolTip('نظام متابعة البلاغات');
+    trayInstance = tray;
+    updateTrayContextMenu();
+
+    tray.on('click', () => {
+      focusMainWindow();
+    });
+    tray.on('double-click', () => {
+      focusMainWindow();
+    });
+
+    return tray;
+  } catch {
+    return null;
+  }
+}
+
+ipcMain.handle('quit-app-fully', async () => {
+  performFinalQuit();
+  return { ok: true };
+});
+
+ipcMain.handle('show-main-window', async () => {
+  focusMainWindow();
+  return { ok: true };
+});
+
+ipcMain.handle('get-background-mode-state', async () => {
+  return {
+    settings: desktopBgSettings,
+    isTrayActive: Boolean(trayInstance),
+    isWindowVisible: Boolean(mainWindowRef && mainWindowRef.isVisible()),
+  };
+});
+
+ipcMain.handle('set-background-mode-settings', async (_event, payload) => {
+  if (payload && typeof payload === 'object') {
+    desktopBgSettings = saveDesktopBgSettings({
+      ...desktopBgSettings,
+      ...payload,
+    });
+    updateTrayContextMenu();
+    if (payload.lowSpecMode !== undefined && mainWindowRef && !mainWindowRef.isDestroyed()) {
+      mainWindowRef.webContents.setBackgroundThrottling(!payload.lowSpecMode);
+    }
+  }
+  return { ok: true, settings: desktopBgSettings };
+});
+
+ipcMain.handle('get-runtime-info', async () => {
+  return {
+    isElectron: true,
+    isPortable: isPortableRuntime(),
+    portableDir: process.env.PORTABLE_EXECUTABLE_DIR || '',
+    dataDir: customDataPath,
+    backupDir: resolveDefaultBackupDir(),
+    version: app.getVersion(),
+  };
 });
 
 function focusMainWindow() {
@@ -117,9 +279,61 @@ function createMainWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
+      backgroundThrottling: false,
     },
   });
   mainWindowRef = mainWindow;
+  try {
+    mainWindow.webContents.setBackgroundThrottling(false);
+  } catch {
+    // ignore
+  }
+
+  mainWindow.on('close', (event) => {
+    if (isExplicitQuitting) {
+      return;
+    }
+    if (desktopBgSettings.closeBehavior === 'background_tray') {
+      event.preventDefault();
+      mainWindow.hide();
+      if (!trayInstance) {
+        createSystemTray(mainWindow);
+      }
+      try {
+        mainWindow.webContents.send('window-background-hidden', {
+          pendingSyncCount: 0,
+        });
+      } catch {
+        // ignore
+      }
+      if (!desktopBgSettings.lowSpecMode && Notification.isSupported()) {
+        try {
+          const trayNotif = new Notification({
+            title: 'نظام المتابعة يعمل في الخلفية',
+            body: 'يواصل النظام مزامنة البلاغات واستقبال التنبيهات من شريط المهام.',
+            silent: true,
+          });
+          trayNotif.on('click', () => focusMainWindow());
+          trayNotif.show();
+        } catch {
+          // ignore
+        }
+      }
+    } else {
+      performFinalQuit();
+    }
+  });
+
+  mainWindow.on('minimize', (event) => {
+    if (desktopBgSettings.minimizeToTray) {
+      event.preventDefault();
+      mainWindow.hide();
+      if (!trayInstance) {
+        createSystemTray(mainWindow);
+      }
+    }
+  });
+
   mainWindow.once('ready-to-show', () => {
     try {
       mainWindow.setOpacity(1);
@@ -240,9 +454,7 @@ ipcMain.handle(
   'save-auto-backup',
   async (_event, { backupDate, localDir, sqlFilename, sqlDump, jsonPayload }) => {
     try {
-      const defaultDir = path.resolve(
-        path.join(app.getPath('documents'), 'BalaghatTrackerBackups')
-      );
+      const defaultDir = path.resolve(resolveDefaultBackupDir());
       let targetDir = defaultDir;
       if (typeof localDir === 'string' && localDir.trim()) {
         const cleaned = localDir.trim();
@@ -570,17 +782,27 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(() => {
     createMainWindow();
+    createSystemTray(mainWindowRef);
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
         createMainWindow();
+      } else {
+        focusMainWindow();
       }
     });
   });
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') {
-      app.quit();
+    if (desktopBgSettings.closeBehavior === 'background_tray') {
+      return;
     }
+    if (process.platform !== 'darwin') {
+      performFinalQuit();
+    }
+  });
+
+  app.on('before-quit', () => {
+    isExplicitQuitting = true;
   });
 }
