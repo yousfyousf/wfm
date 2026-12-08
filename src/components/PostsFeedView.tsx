@@ -27,9 +27,17 @@ import {
   updateSocialPost,
 } from '../utils/socialClient';
 import { containsProfanity } from '../utils/profanityFilter';
-import { getOrCreateDeviceId } from '../utils/telemetrySync';
+import {
+  formatSyncDiagnosticSummary,
+  getLastSyncDiagnostic,
+  getOrCreateDeviceId,
+} from '../utils/telemetrySync';
 import { useLanguage } from '../utils/i18n';
-import { subscribeOutboxStatus, type OutboxStatusSnapshot } from '../utils/outboxQueue';
+import {
+  setLastSyncError,
+  subscribeOutboxStatus,
+  type OutboxStatusSnapshot,
+} from '../utils/outboxQueue';
 
 interface PostsFeedViewProps {
   operatorProfile: OperatorProfile;
@@ -103,11 +111,26 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
       }
       if (feedRes.ok) {
         setPosts(feedRes.posts);
+        setLastSyncError(null, true);
       } else if (loadPostsOfflineOutbox().length === 0) {
-        setErrorMsg(
-          feedRes.error || (isEn ? 'Failed to load posts feed.' : 'تعذر تحميل البوستات الآن.')
-        );
+        const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
+        const baseErr =
+          feedRes.error || (isEn ? 'Failed to load posts feed.' : 'تعذر تحميل البوستات الآن.');
+        const fullErr = diag && !baseErr.includes(diag) ? `${baseErr} (${diag})` : baseErr;
+        setErrorMsg(fullErr);
+        setLastSyncError(fullErr, true);
       }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : isEn
+          ? 'Failed to load posts feed.'
+          : 'تعذر تحميل البوستات الآن.';
+      const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
+      const fullErr = diag ? `${msg} (${diag})` : msg;
+      setErrorMsg(fullErr);
+      setLastSyncError(fullErr, true);
     } finally {
       setIsLoading(false);
     }
@@ -180,18 +203,27 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
         setPosts((prev) => [res.post!, ...prev.filter((p) => p.id !== res.post!.id)]);
         setPostText('');
         setPostImage(undefined);
+        setLastSyncError(null, true);
       } else if (res.queuedOffline) {
         setPostText('');
         setPostImage(undefined);
         setOutboxVersion((v) => v + 1);
         setQueuedNotice(
-          isEn
-            ? 'Offline: your post was saved in the outbox and will publish automatically when online.'
-            : 'لا يوجد اتصال — تم حفظ البوست في الطابور وسيُنشر تلقائياً فور عودة الإنترنت.'
+          res.error ||
+            (isEn
+              ? 'Offline: your post was saved in the outbox and will publish automatically when online.'
+              : 'لا يوجد اتصال — تم حفظ البوست في الطابور وسيُنشر تلقائياً فور عودة الإنترنت.')
         );
       } else {
-        setErrorMsg(res.error || (isEn ? 'Could not publish post.' : 'تعذر نشر البوست.'));
+        const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
+        const baseErr = res.error || (isEn ? 'Could not publish post.' : 'تعذر نشر البوست.');
+        const fullErr = diag && !baseErr.includes(diag) ? `${baseErr} (${diag})` : baseErr;
+        setErrorMsg(fullErr);
       }
+    } catch (err) {
+      const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
+      const baseErr = err instanceof Error ? err.message : isEn ? 'Could not publish post.' : 'تعذر نشر البوست.';
+      setErrorMsg(diag ? `${baseErr} (${diag})` : baseErr);
     } finally {
       publishLockRef.current = false;
       setIsPublishing(false);
@@ -209,13 +241,19 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
       );
       return;
     }
-    const res = await updateSocialPost(postId, { text: trimmed });
-    if (res.ok && res.post) {
-      setPosts((prev) => prev.map((p) => (p.id === postId ? res.post! : p)));
-      setEditingPostId(null);
-      setEditDraftText('');
-    } else {
-      setErrorMsg(res.error || (isEn ? 'Could not update post.' : 'تعذر تعديل البوست.'));
+    try {
+      const res = await updateSocialPost(postId, { text: trimmed });
+      if (res.ok && res.post) {
+        setPosts((prev) => prev.map((p) => (p.id === postId ? res.post! : p)));
+        setEditingPostId(null);
+        setEditDraftText('');
+      } else {
+        const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
+        const baseErr = res.error || (isEn ? 'Could not update post.' : 'تعذر تعديل البوست.');
+        setErrorMsg(diag && !baseErr.includes(diag) ? `${baseErr} (${diag})` : baseErr);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : isEn ? 'Could not update post.' : 'تعذر تعديل البوست.');
     }
   };
 
@@ -228,8 +266,12 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
         setPosts((prev) => prev.filter((p) => p.id !== postId));
         setConfirmDeleteId(null);
       } else {
-        setErrorMsg(res.error || (isEn ? 'Could not delete post.' : 'تعذر حذف البوست.'));
+        const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
+        const baseErr = res.error || (isEn ? 'Could not delete post.' : 'تعذر حذف البوست.');
+        setErrorMsg(diag && !baseErr.includes(diag) ? `${baseErr} (${diag})` : baseErr);
       }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : isEn ? 'Could not delete post.' : 'تعذر حذف البوست.');
     } finally {
       setDeletingPostId(null);
     }
@@ -272,45 +314,68 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <span
-              data-testid="posts-sync-status-badge"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-semibold font-mono-num ${
-                !outboxStatus?.isOnline
-                  ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                  : (outboxStatus?.counts.posts || 0) > 0
-                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                  : outboxStatus?.isSyncing
-                  ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
-                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-              }`}
-            >
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  !outboxStatus?.isOnline
-                    ? 'bg-rose-500'
-                    : (outboxStatus?.counts.posts || 0) > 0
-                    ? 'bg-amber-500'
-                    : outboxStatus?.isSyncing
-                    ? 'bg-sky-500 animate-pulse'
-                    : 'bg-emerald-500'
-                }`}
-              />
-              <span>
-                {!outboxStatus?.isOnline
-                  ? isEn
-                    ? 'Offline'
-                    : 'محلي'
-                  : (outboxStatus?.counts.posts || 0) > 0
-                  ? `${outboxStatus?.counts.posts} ${isEn ? 'queued' : 'بانتظار المزامنة'}`
-                  : outboxStatus?.isSyncing
-                  ? isEn
-                    ? 'Syncing'
-                    : 'جاري المزامنة'
-                  : isEn
-                  ? 'Synced'
-                  : 'متزامن'}
-              </span>
-            </span>
+            {(() => {
+              const isOnlineNow = outboxStatus ? outboxStatus.isOnline : true;
+              const postsQueued = outboxStatus?.counts.posts || 0;
+              const isSyncingNow = Boolean(outboxStatus?.isSyncing);
+              const badgeError = outboxStatus?.lastError || errorMsg;
+              const hasSyncError = Boolean(
+                isOnlineNow &&
+                  !isSyncingNow &&
+                  postsQueued === 0 &&
+                  (outboxStatus?.status === 'error' || badgeError)
+              );
+              return (
+                <span
+                  data-testid="posts-sync-status-badge"
+                  title={badgeError || undefined}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-semibold font-mono-num ${
+                    !isOnlineNow
+                      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                      : postsQueued > 0
+                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      : isSyncingNow
+                      ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                      : hasSyncError
+                      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                      : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      !isOnlineNow
+                        ? 'bg-rose-500'
+                        : postsQueued > 0
+                        ? 'bg-amber-500'
+                        : isSyncingNow
+                        ? 'bg-sky-500 animate-pulse'
+                        : hasSyncError
+                        ? 'bg-rose-500'
+                        : 'bg-emerald-500'
+                    }`}
+                  />
+                  <span>
+                    {!isOnlineNow
+                      ? isEn
+                        ? 'Offline'
+                        : 'محلي'
+                      : postsQueued > 0
+                      ? `${postsQueued} ${isEn ? 'queued' : 'بانتظار المزامنة'}`
+                      : isSyncingNow
+                      ? isEn
+                        ? 'Syncing'
+                        : 'جاري المزامنة'
+                      : hasSyncError
+                      ? isEn
+                        ? 'Sync error'
+                        : 'تعذرت المزامنة'
+                      : isEn
+                      ? 'Synced'
+                      : 'متزامن'}
+                  </span>
+                </span>
+              );
+            })()}
             <button
               type="button"
               onClick={() => void loadFeed()}

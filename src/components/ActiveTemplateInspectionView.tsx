@@ -36,7 +36,15 @@ import {
   type ReportRecord,
 } from '../utils/reportLogic';
 import type { OperatorProfile } from '../utils/operatorProfile';
-import { sendTelemetryAction, setDirtyWorkspaceSnapshot } from '../utils/telemetrySync';
+import {
+  mergeRestoredReportsSafely,
+  sendTelemetryAction,
+  setDirtyWorkspaceSnapshot,
+} from '../utils/telemetrySync';
+import {
+  bindRecordToAccount,
+  classifyIncomingReport,
+} from '../utils/syncIdentityAndDedupe';
 import {
   readTemplateReportsResilient,
   writeTemplateReportsResilient,
@@ -299,6 +307,7 @@ export const ActiveTemplateInspectionView: React.FC<
     reviewRows: ExcelImportRowReview[];
     newCustomColumns: CustomColumn[];
     skippedBlankRows: number;
+    imageSyncWarnings?: string[];
   } | null>(null);
   const [importFeedback, setImportFeedback] = useState<{
     type: 'success' | 'error';
@@ -504,20 +513,21 @@ export const ActiveTemplateInspectionView: React.FC<
 
     if (editingId) {
       const oldRec = reports.find((rec) => rec.id === editingId);
-      const updatedRec: ReportRecord = {
-        ...(oldRec || ({} as ReportRecord)),
-        ...resolvedDraft,
-        id: editingId,
-        workOrder: resolvedDraft.workOrder.trim(),
-        assignmentIssue: resolvedDraft.assignmentIssue.trim(),
-        assignmentDelayMinutes: delayMins,
-        monthYear,
-        operatorName: oldRec?.operatorName || opName,
-        operatorPhone: oldRec?.operatorPhone || opPhone || undefined,
-        updatedByName: opName,
-        updatedByPhone: opPhone || undefined,
-        programName: templateTab.name,
-      };
+      const updatedRec = bindRecordToAccount(
+        {
+          ...(oldRec || ({} as ReportRecord)),
+          ...resolvedDraft,
+          id: editingId,
+          workOrder: resolvedDraft.workOrder.trim(),
+          assignmentIssue: resolvedDraft.assignmentIssue.trim(),
+          assignmentDelayMinutes: delayMins,
+          monthYear,
+          updatedAt: new Date().toISOString(),
+          programName: templateTab.name,
+        } as ReportRecord,
+        { operatorName: opName, operatorPhone: opPhone },
+        { isUpdate: true }
+      );
       setReports((prev) =>
         prev.map((rec) => (rec.id === editingId ? updatedRec : rec))
       );
@@ -526,31 +536,41 @@ export const ActiveTemplateInspectionView: React.FC<
         `تم تحديث السجل (${updatedRec.workOrder}) في قالب "${templateTab.name}".`
       );
     } else {
-      const newRecord: ReportRecord = {
-        id: `tpl-rec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        contractor: resolvedDraft.contractor.trim(),
-        reportType: resolvedDraft.reportType.trim(),
-        location: resolvedDraft.location.trim(),
-        workOrder: resolvedDraft.workOrder.trim(),
-        operationDate: resolvedDraft.operationDate.trim(),
-        operationStartTime: resolvedDraft.operationStartTime.trim(),
-        whatsappReceivedTime: resolvedDraft.whatsappReceivedTime.trim(),
-        assignmentDate: resolvedDraft.assignmentDate.trim(),
-        assignmentTime: resolvedDraft.assignmentTime.trim(),
-        reportIssue: resolvedDraft.reportIssue.trim(),
-        assignmentDelayMinutes: delayMins,
-        assignmentIssue: resolvedDraft.assignmentIssue.trim(),
-        beforeImageDataUrl: resolvedDraft.beforeImageDataUrl,
-        beforeImageName: resolvedDraft.beforeImageName,
-        afterImageDataUrl: resolvedDraft.afterImageDataUrl,
-        afterImageName: resolvedDraft.afterImageName,
-        customValues: resolvedDraft.customValues || {},
-        monthYear,
-        createdAt: new Date().toISOString(),
-        operatorName: opName,
-        operatorPhone: opPhone || undefined,
-        programName: templateTab.name,
-      };
+      const nowIso = new Date().toISOString();
+      const newRecord = bindRecordToAccount(
+        {
+          id: `tpl-rec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          contractor: resolvedDraft.contractor.trim(),
+          reportType: resolvedDraft.reportType.trim(),
+          location: resolvedDraft.location.trim(),
+          workOrder: resolvedDraft.workOrder.trim(),
+          operationDate: resolvedDraft.operationDate.trim(),
+          operationStartTime: resolvedDraft.operationStartTime.trim(),
+          whatsappReceivedTime: resolvedDraft.whatsappReceivedTime.trim(),
+          assignmentDate: resolvedDraft.assignmentDate.trim(),
+          assignmentTime: resolvedDraft.assignmentTime.trim(),
+          reportIssue: resolvedDraft.reportIssue.trim(),
+          assignmentDelayMinutes: delayMins,
+          assignmentIssue: resolvedDraft.assignmentIssue.trim(),
+          beforeImageDataUrl: resolvedDraft.beforeImageDataUrl,
+          beforeImageName: resolvedDraft.beforeImageName,
+          afterImageDataUrl: resolvedDraft.afterImageDataUrl,
+          afterImageName: resolvedDraft.afterImageName,
+          customValues: resolvedDraft.customValues || {},
+          monthYear,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          programName: templateTab.name,
+        } as ReportRecord,
+        { operatorName: opName, operatorPhone: opPhone }
+      );
+      const dedupeCls = classifyIncomingReport(reports, newRecord);
+      if (dedupeCls.action === 'skip_exact_duplicate') {
+        setValidationErrors([
+          'هذا السجل مسجل ومطابق تماماً في المحتوى والتاريخ بالفعل (تم منع التكرار تلقائياً).',
+        ]);
+        return;
+      }
       setReports((prev) => [...prev, newRecord]);
       void sendTelemetryAction({
         actionType: 'template_record_added',
@@ -581,6 +601,15 @@ export const ActiveTemplateInspectionView: React.FC<
       errs.push(
         `${workOrderTitle} (${draft.workOrder.trim()}) مسجل مسبقاً في هذا القالب (${duplicateRec.location} · ${duplicateRec.operationDate}).`
       );
+    }
+    if (!editingId && !duplicateRec && errs.length === 0) {
+      const cls = classifyIncomingReport(reports, {
+        ...draft,
+        monthYear: extractMonthYear(draft.operationDate),
+      } as unknown as Record<string, unknown>);
+      if (cls.action === 'skip_exact_duplicate') {
+        errs.push('تم رصد سجل مطابق تماماً في البيانات والتاريخ — تم منعه لمنع التكرار.');
+      }
     }
     if (errs.length > 0) {
       setValidationErrors(errs);
@@ -881,26 +910,44 @@ export const ActiveTemplateInspectionView: React.FC<
           reviewRows: result.reviewRows,
           newCustomColumns: result.newCustomColumns,
           skippedBlankRows: result.skippedRows,
+          imageSyncWarnings: result.imageSyncWarnings,
         });
         return;
       }
 
       const opName = operatorProfile.name?.trim() || 'مستخدم القالب';
       const opPhone = operatorProfile.phone?.trim() || '';
-      const stampedRecords = result.records.map((rec) => ({
-        ...rec,
-        operatorName: opName,
-        operatorPhone: opPhone || undefined,
-        programName: templateTab.name,
-      }));
-      setReports((prev) => [...prev, ...stampedRecords]);
+      const stampedRecords = result.records.map((rec) =>
+        bindRecordToAccount(
+          {
+            ...rec,
+            updatedAt: rec.updatedAt || rec.createdAt || new Date().toISOString(),
+            programName: templateTab.name,
+          },
+          { operatorName: opName, operatorPhone: opPhone }
+        )
+      );
+      const importedImagesCount = result.embeddedImagesCount;
+      const mergedTpl = mergeRestoredReportsSafely(
+        reports,
+        stampedRecords,
+        [],
+        { operatorName: opName, operatorPhone: opPhone }
+      );
+      setReports(mergedTpl.merged);
       const importedMonthSet = new Set(
         stampedRecords.map((r) => r.monthYear).filter(Boolean)
       );
       if (importedMonthSet.size > 1) setShowAllMonths(true);
       setImportFeedback({
         type: 'success',
-        message: `تم استيراد ${stampedRecords.length} سجل من "${file.name}" إلى قالب "${templateTab.name}" بنجاح.`,
+        message:
+          `تم استيراد ${mergedTpl.addedCount} سجل جديد${
+            mergedTpl.skippedDuplicatesCount > 0
+              ? ` (منع تكرار ${mergedTpl.skippedDuplicatesCount})`
+              : ''
+          }${importedImagesCount > 0 ? ` مع ${importedImagesCount} صورة مدمجة` : ''} من "${file.name}" إلى قالب "${templateTab.name}" بنجاح.` +
+          (result.imageSyncWarnings.length > 0 ? ` · ${result.imageSyncWarnings[0]}` : ''),
       });
     } catch {
       setImportFeedback({
@@ -921,36 +968,42 @@ export const ActiveTemplateInspectionView: React.FC<
     const updated = reports.map((rec) => {
       const replacement = updateMap.get(rec.id);
       return replacement
-        ? {
-            ...replacement,
-            id: rec.id,
-            operatorName: rec.operatorName || opName,
-            operatorPhone: rec.operatorPhone || opPhone || undefined,
-            updatedByName: opName,
-            updatedByPhone: opPhone || undefined,
-            programName: templateTab.name,
-          }
+        ? bindRecordToAccount(
+            {
+              ...replacement,
+              id: rec.id,
+              operatorName: rec.operatorName || undefined,
+              operatorPhone: rec.operatorPhone || undefined,
+              updatedAt: new Date().toISOString(),
+              programName: templateTab.name,
+            },
+            { operatorName: opName, operatorPhone: opPhone },
+            { isUpdate: true }
+          )
         : rec;
     });
 
-    const existingWoSet = new Set(updated.map((r) => r.workOrder.trim()));
-    const dedupedToAdd: ReportRecord[] = [];
-    for (const rec of payload.recordsToAdd || []) {
-      const wo = rec.workOrder.trim();
-      if (!wo || existingWoSet.has(wo)) continue;
-      existingWoSet.add(wo);
-      dedupedToAdd.push({
-        ...rec,
-        operatorName: opName,
-        operatorPhone: opPhone || undefined,
-        programName: templateTab.name,
-      });
-    }
+    const toAddCandidates = (payload.recordsToAdd || []).map((rec) =>
+      bindRecordToAccount(
+        {
+          ...rec,
+          updatedAt: rec.updatedAt || rec.createdAt || new Date().toISOString(),
+          programName: templateTab.name,
+        },
+        { operatorName: opName, operatorPhone: opPhone }
+      )
+    );
+    const mergedReview = mergeRestoredReportsSafely(
+      updated,
+      toAddCandidates,
+      [],
+      { operatorName: opName, operatorPhone: opPhone }
+    );
 
-    setReports([...updated, ...dedupedToAdd]);
+    setReports(mergedReview.merged);
     setImportFeedback({
       type: 'success',
-      message: `تم اعتماد استيراد "${pendingImportReview.fileName}": إضافة ${dedupedToAdd.length} سجل وتحديث ${payload.recordsToUpdate.length} سجل في القالب.`,
+      message: `تم اعتماد استيراد "${pendingImportReview.fileName}": إضافة ${mergedReview.addedCount} سجل وتحديث ${payload.recordsToUpdate.length} سجل في القالب.`,
     });
     setPendingImportReview(null);
   };
@@ -1244,6 +1297,7 @@ export const ActiveTemplateInspectionView: React.FC<
         newCustomColumns={[]}
         maxDelayThreshold={alertSettings.maxDelayMinutesThreshold || 15}
         knownAssignmentIssues={knownAssignmentIssues}
+        imageSyncWarnings={pendingImportReview?.imageSyncWarnings}
         onClose={() => setPendingImportReview(null)}
         onConfirm={handleConfirmImportReview}
       />

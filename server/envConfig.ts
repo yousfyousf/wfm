@@ -49,12 +49,16 @@ const DEFAULT_ALLOWED_ORIGINS = [
   'https://localhost:3000',
   'http://127.0.0.1:3000',
   'https://127.0.0.1:3000',
+  'https://localhost',
+  'http://localhost',
   'capacitor://localhost',
   'ionic://localhost',
   'app://.',
   'file://',
   'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app',
   'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app',
+  'https://ais-dev-6fzr6u57hpponr4nvkrr3a-637089368129.europe-west3.run.app',
+  'https://ais-pre-6fzr6u57hpponr4nvkrr3a-637089368129.europe-west3.run.app',
 ];
 
 const persistentSecretMemo = new Map<string, string>();

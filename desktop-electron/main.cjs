@@ -16,7 +16,35 @@ if (process.platform === 'win32') {
   app.setAppUserModelId(APP_ID);
 }
 
-let mainWindowRef = null;
+// Portable EXE support check for USER data directory
+const portableDir = process.env.PORTABLE_EXECUTABLE_DIR;
+const customDataPath = portableDir
+  ? path.join(portableDir, 'BalaghatTrackerData')
+  : path.join(app.getPath('userData'), 'BalaghatTrackerData');
+try {
+  fs.mkdirSync(customDataPath, { recursive: true });
+  app.setPath('userData', customDataPath);
+} catch {
+  // ignore
+}
+
+let trayInstance = null;
+
+function createSystemTray(mainWindow) {
+  try {
+    const iconPath = resolveWindowIcon() || path.join(__dirname, 'assets', 'icon.png');
+    if (fs.existsSync(iconPath)) {
+      const tray = new Tray(iconPath);
+      trayInstance = tray;
+    }
+  } catch {
+    // ignore
+  }
+}
+
+ipcMain.handle('quit-app-fully', () => {
+  app.quit();
+});
 
 function focusMainWindow() {
   if (!mainWindowRef) return;

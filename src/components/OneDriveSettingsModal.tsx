@@ -59,6 +59,19 @@ import {
   type DriveSyncTestResult,
 } from '../utils/realtimeOneDriveSync';
 import { useLanguage } from '../utils/i18n';
+import {
+  isDesktopElectronAvailable,
+  loadDesktopBackgroundSettings,
+  requestDesktopAppFullQuit,
+  saveDesktopBackgroundSettings,
+  type DesktopBackgroundSettings,
+} from '../utils/desktopBackgroundMode';
+import {
+  isAndroidCapacitorRuntime,
+  loadAndroidBackgroundSettings,
+  saveAndroidBackgroundSettings,
+  type AndroidBackgroundSyncSettings,
+} from '../utils/androidBackgroundSync';
 
 
 interface OneDriveSettingsModalProps {
@@ -95,6 +108,10 @@ interface OneDriveSettingsModalProps {
   onOpenComposio?: () => void;
   isAppLockEnabled?: boolean;
   onOpenAppLockSettings?: () => void;
+  desktopBgSettings?: DesktopBackgroundSettings;
+  onSaveDesktopBgSettings?: (next: DesktopBackgroundSettings) => void;
+  androidBgSettings?: AndroidBackgroundSyncSettings;
+  onSaveAndroidBgSettings?: (next: AndroidBackgroundSyncSettings) => void;
 }
 
 export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
@@ -124,11 +141,21 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
   onOpenComposio,
   isAppLockEnabled = false,
   onOpenAppLockSettings,
+  desktopBgSettings,
+  onSaveDesktopBgSettings,
+  androidBgSettings,
+  onSaveAndroidBgSettings,
 }) => {
   const { language, isRtl } = useLanguage();
   const isEn = language === 'en';
   const appDownloadLinks = getAppDownloadLinks();
   const [draft, setDraft] = useState<OneDriveSettings>(settings);
+  const [bgDraft, setBgDraft] = useState<DesktopBackgroundSettings>(
+    () => desktopBgSettings || loadDesktopBackgroundSettings()
+  );
+  const [androidBgDraft, setAndroidBgDraft] = useState<AndroidBackgroundSyncSettings>(
+    () => androidBgSettings || loadAndroidBackgroundSettings()
+  );
   const [notifPermission, setNotifPermission] = useState<
     NotificationPermission | 'unsupported'
   >(() => getBrowserNotificationPermission());
@@ -153,6 +180,8 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
           ? settings.customTypeAlerts
           : DEFAULT_CUSTOM_TYPE_ALERTS,
       });
+      setBgDraft(desktopBgSettings || loadDesktopBackgroundSettings());
+      setAndroidBgDraft(androidBgSettings || loadAndroidBackgroundSettings());
       setNotifPermission(getBrowserNotificationPermission());
       setEmailStatus(null);
       setEmailCopied(false);
@@ -172,7 +201,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
       }));
     }
     wasOpenRef.current = isOpen;
-  }, [isOpen, settings]);
+  }, [isOpen, settings, desktopBgSettings, androidBgSettings]);
 
   const dailyPreview = useMemo(
     () =>
@@ -259,6 +288,10 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const savedBg = saveDesktopBackgroundSettings(bgDraft);
+    onSaveDesktopBgSettings?.(savedBg);
+    const savedAndroidBg = saveAndroidBackgroundSettings(androidBgDraft);
+    onSaveAndroidBgSettings?.(savedAndroidBg);
     onSave(draft);
     onClose();
   };
@@ -1369,6 +1402,224 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                   </button>
                 )}
               </div>
+            </div>
+
+            <div
+              data-testid="desktop-background-mode-card"
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                  <Monitor className="w-4 h-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                  <span>
+                    {isEn
+                      ? 'Windows Background Mode & System Tray'
+                      : 'العمل في الخلفية وأيقونة شريط النظام (نسخة ويندوز EXE / Portable)'}
+                  </span>
+                </div>
+                {isDesktopElectronAvailable() && (
+                  <button
+                    type="button"
+                    data-testid="desktop-quit-fully-btn"
+                    onClick={() => void requestDesktopAppFullQuit()}
+                    className="rounded-lg border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/40 px-2.5 py-1 text-[11px] font-bold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50"
+                  >
+                    {isEn ? 'Quit App Completely' : 'خروج نهائي الآن'}
+                  </button>
+                )}
+              </div>
+
+              <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                {isEn
+                  ? 'Choose what happens when closing the Windows app window so pending Outbox sync & account updates complete safely.'
+                  : 'اختر سلوك البرنامج عند إغلاق النافذة في ويندوز لضمان استمرار مزامنة السجلات والصور المرتبطة بحسابك دون توقف مفاجئ.'}
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label
+                  className={`flex items-start gap-2 rounded-lg border p-2.5 text-xs cursor-pointer transition-colors ${
+                    bgDraft.closeBehavior === 'background_tray'
+                      ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30 text-slate-900 dark:text-slate-100 font-semibold'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="desktop-close-behavior"
+                    data-testid="desktop-bg-tray-radio"
+                    checked={bgDraft.closeBehavior === 'background_tray'}
+                    onChange={() =>
+                      setBgDraft((prev) => ({ ...prev, closeBehavior: 'background_tray' }))
+                    }
+                    className="mt-0.5 text-emerald-600"
+                  />
+                  <div>
+                    <div>
+                      {isEn
+                        ? 'Keep running in background (System Tray)'
+                        : 'الاستمرار في الخلفية لإكمال المزامنة (Tray)'}
+                    </div>
+                    <div className="text-[10px] font-normal text-slate-500 dark:text-slate-400 mt-0.5">
+                      {isEn
+                        ? 'Hides window to taskbar tray and finishes sync smoothly.'
+                        : 'يخفي النافذة لشريط المهام ويكمل المزامنة، ويمكن الخروج النهائي من الأيقونة.'}
+                    </div>
+                  </div>
+                </label>
+
+                <label
+                  className={`flex items-start gap-2 rounded-lg border p-2.5 text-xs cursor-pointer transition-colors ${
+                    bgDraft.closeBehavior === 'full_quit'
+                      ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/30 text-slate-900 dark:text-slate-100 font-semibold'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="desktop-close-behavior"
+                    data-testid="desktop-bg-quit-radio"
+                    checked={bgDraft.closeBehavior === 'full_quit'}
+                    onChange={() =>
+                      setBgDraft((prev) => ({
+                        ...prev,
+                        closeBehavior: 'full_quit',
+                        minimizeToTray: false,
+                      }))
+                    }
+                    className="mt-0.5 text-amber-600"
+                  />
+                  <div>
+                    <div>
+                      {isEn ? 'Full quit on close' : 'إغلاق كامل للبرنامج عند الضغط على ×'}
+                    </div>
+                    <div className="text-[10px] font-normal text-slate-500 dark:text-slate-400 mt-0.5">
+                      {isEn
+                        ? 'Stops the desktop process completely when the window closes.'
+                        : 'يُنهي العملية بالكامل فوراً عند إغلاق النافذة.'}
+                    </div>
+                  </div>
+                </label>
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  data-testid="desktop-minimize-tray-checkbox"
+                  disabled={bgDraft.closeBehavior !== 'background_tray'}
+                  checked={Boolean(bgDraft.minimizeToTray)}
+                  onChange={(e) =>
+                    setBgDraft((prev) => ({ ...prev, minimizeToTray: e.target.checked }))
+                  }
+                  className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-sky-600 disabled:opacity-40"
+                />
+                <span>
+                  {isEn
+                    ? 'Also hide to System Tray when minimizing window'
+                    : 'إخفاء النافذة إلى شريط النظام عند الضغط على زر التصغير (_)'}
+                </span>
+              </label>
+
+              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                {isEn
+                  ? 'Respects Auto Low-Spec Mode automatically (skips extra tray notifications and uses longer intervals).'
+                  : 'يحترم تلقائياً وضع الأجهزة الضعيفة (Auto Low-Spec Mode) عبر إيقاف الإشعارات الزائدة وإطالة فترات الفحص.'}
+              </p>
+            </div>
+
+            <div
+              data-testid="android-background-sync-card"
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                  <Smartphone className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  <span>
+                    {isEn
+                      ? 'Android APK Background & Resume Sync'
+                      : 'العمل في الخلفية والاستئناف التلقائي للمزامنة (نسخة الأندرويد APK)'}
+                  </span>
+                </div>
+                <span className="rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                  {isAndroidCapacitorRuntime()
+                    ? isEn ? 'Active on Android' : 'نشط على الأندرويد'
+                    : isEn ? 'Android APK Ready' : 'جاهز لنسخة APK'}
+                </span>
+              </div>
+
+              <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                {isEn
+                  ? 'Handles pause/resume & offline-to-online transitions safely so the Outbox finishes and syncs your (name + phone) records without getting stuck.'
+                  : 'يراقب تصغير التطبيق وعودة الواجهة وحالة الشبكة لاستكمال المزامنة وجلب أحدث بياناتك وصورك المرتبطة بالاسم ورقم الهاتف دون تكرار أو تعليق المؤشر.'}
+              </p>
+
+              <div className="space-y-2">
+                <label className="flex items-start gap-2 text-xs text-slate-800 dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="android-bg-resume-checkbox"
+                    checked={Boolean(androidBgDraft.resumeSyncEnabled)}
+                    onChange={(e) =>
+                      setAndroidBgDraft((prev) => ({
+                        ...prev,
+                        resumeSyncEnabled: e.target.checked,
+                      }))
+                    }
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600"
+                  />
+                  <span>
+                    {isEn
+                      ? 'Auto-resume sync immediately when returning to app or restoring network'
+                      : 'استكمال المزامنة تلقائياً فور العودة للتطبيق أو استعادة الإنترنت'}
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2 text-xs text-slate-800 dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="android-bg-pause-flush-checkbox"
+                    checked={Boolean(androidBgDraft.backgroundFlushOnPause)}
+                    onChange={(e) =>
+                      setAndroidBgDraft((prev) => ({
+                        ...prev,
+                        backgroundFlushOnPause: e.target.checked,
+                      }))
+                    }
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600"
+                  />
+                  <span>
+                    {isEn
+                      ? 'Attempt safe bounded Outbox flush on background/minimize and reset stuck indicator'
+                      : 'محاولة إكمال الطابور وحفظ البيانات بأمان عند تصغير التطبيق ومنع تعليق المؤشر'}
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2 text-xs text-slate-800 dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="android-bg-pull-delta-checkbox"
+                    disabled={!androidBgDraft.resumeSyncEnabled}
+                    checked={Boolean(androidBgDraft.pullDeltaOnResume)}
+                    onChange={(e) =>
+                      setAndroidBgDraft((prev) => ({
+                        ...prev,
+                        pullDeltaOnResume: e.target.checked,
+                      }))
+                    }
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600 disabled:opacity-40"
+                  />
+                  <span>
+                    {isEn
+                      ? 'Pull latest account-bound reports & embedded images on resume (strict deduplication)'
+                      : 'جلب أحدث البلاغات والصور المربوطة بالاسم ورقم الهاتف عند العودة دون تكرار السجلات'}
+                  </span>
+                </label>
+              </div>
+
+              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                {isEn
+                  ? 'Respects Auto Low-Spec Mode (2-minute resume cooldown + exponential failure backoff to save battery and data).'
+                  : 'يحترم وضع الأجهزة الضعيفة تلقائياً (فترة تهدئة دقيقتان وتأجيل أُسّي عند انقطاع الشبكة لتوفير البطارية والإنترنت).'}
+              </p>
             </div>
 
             <div

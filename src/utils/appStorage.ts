@@ -344,3 +344,22 @@ export function runSafeUpgradeMigrationIfNeeded(
   };
 }
 
+export function saveReports(reports: ReportRecord[]): void {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem('balaghat_reports_v1', JSON.stringify(reports));
+  } catch {
+    // ignore
+  }
+}
+
+export function saveSyncQueue(queue: any[]): void {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem('balaghat_sync_queue_v1', JSON.stringify(queue));
+  } catch {
+    // ignore
+  }
+}
+
+

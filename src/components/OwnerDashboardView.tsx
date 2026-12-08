@@ -128,6 +128,7 @@ import {
   playCommunityNotificationChime,
   saveNotifSoundEnabled,
 } from '../utils/communityNotifications';
+import { UserExcelSheetPanel } from './UserExcelSheetPanel';
 
 interface TelemetryEventItem {
   id?: string;
@@ -616,7 +617,6 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [loadingUserKey, setLoadingUserKey] = useState<string | null>(null);
   const [selectedUserWorkspace, setSelectedUserWorkspace] =
     useState<StoredUserWorkspaceClient | null>(null);
-  const [userModalSearch, setUserModalSearch] = useState('');
   const [pullConfirmTarget, setPullConfirmTarget] =
     useState<StoredUserWorkspaceClient | null>(null);
   const [confirmDeleteUserKey, setConfirmDeleteUserKey] = useState<string | null>(null);
@@ -1780,7 +1780,6 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     const ws = await fetchSingleUserWorkspace(userKey);
     if (!ws) return;
     setSelectedUserWorkspace(ws);
-    setUserModalSearch('');
   };
 
   const handlePreparePullUser = async (userKey: string) => {
@@ -1828,7 +1827,6 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       );
       if (openAfter || selectedUserWorkspace?.userKey === userKey) {
         setSelectedUserWorkspace(ws);
-        setUserModalSearch('');
       }
       showToast(
         'success',
@@ -4591,7 +4589,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     <article
                       key={user.userKey}
                       data-testid={`dashboard-user-card-${user.userKey}`}
-                      className={`rounded-2xl glass-subtle p-4 space-y-3 flex flex-col justify-between min-w-0 transition-colors ${
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => void handleInspectUser(user.userKey)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          void handleInspectUser(user.userKey);
+                        }
+                      }}
+                      title={isEn ? 'Click to open user Excel sheet workspace' : 'اضغط لفتح لوحة الإكسيل الكاملة لبيانات هذا المستخدم'}
+                      className={`rounded-2xl glass-subtle p-4 space-y-3 flex flex-col justify-between min-w-0 transition-colors cursor-pointer hover:border-emerald-400/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/60 ${
                         isBanned ? 'border-rose-400/60 dark:border-rose-700/60' : ''
                       }`}
                     >
@@ -4629,6 +4637,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                               <a
                                 href={`tel:${safeTel}`}
                                 dir="ltr"
+                                onClick={(e) => e.stopPropagation()}
                                 className="inline-flex items-center gap-1 text-xs font-mono tabular-nums text-emerald-700 dark:text-emerald-400 hover:underline mt-0.5"
                               >
                                 <Phone className="w-3 h-3 shrink-0" />
@@ -4699,7 +4708,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         </div>
                       </div>
 
-                      <div className="pt-2 border-t border-slate-200/70 dark:border-white/10 space-y-2">
+                      <div className="pt-2 border-t border-slate-200/70 dark:border-white/10 space-y-2" onClick={(e) => e.stopPropagation()}>
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                           <button
                             type="button"
@@ -5309,9 +5318,38 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                     {location}
                                   </td>
                                   <td className="py-3 px-3.5 whitespace-nowrap">
-                                    <div className="font-semibold text-slate-900 dark:text-white">
-                                      {ev.operatorName || 'مستخدم عام'}
-                                    </div>
+                                    {(() => {
+                                      const matchedWs = userWorkspaces.find(
+                                        (u) =>
+                                          (ev.deviceId && u.deviceId === ev.deviceId) ||
+                                          (ev.operatorPhone &&
+                                            u.operatorPhone &&
+                                            u.operatorPhone === ev.operatorPhone) ||
+                                          (ev.operatorName &&
+                                            u.operatorName &&
+                                            u.operatorName === ev.operatorName)
+                                      );
+                                      if (matchedWs) {
+                                        return (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              void handleInspectUser(matchedWs.userKey);
+                                            }}
+                                            title={isEn ? 'Open user Excel workspace' : 'عرض بيانات المستخدم كلوحة إكسيل'}
+                                            className="font-semibold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer text-right"
+                                          >
+                                            {ev.operatorName || 'مستخدم عام'}
+                                          </button>
+                                        );
+                                      }
+                                      return (
+                                        <div className="font-semibold text-slate-900 dark:text-white">
+                                          {ev.operatorName || 'مستخدم عام'}
+                                        </div>
+                                      );
+                                    })()}
                                     {ev.editedAt && (
                                       <span className="inline-block mt-0.5 text-[10px] font-normal text-amber-700 dark:text-amber-300">
                                         معدّل من المالك
@@ -6546,278 +6584,42 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       )}
       </AnimatePresence>
 
-      {/* Inspect Individual User Workspace Modal */}
+      {/* Inspect Individual User Workspace Excel-Sheet Panel */}
       <AnimatePresence>
-      {selectedUserWorkspace && (
-        <motion.div
-          key="user-workspace-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.16 }}
-          role="dialog"
-          aria-modal="true"
-          data-testid="dashboard-user-workspace-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-md p-3 sm:p-4"
-          onClick={() => setSelectedUserWorkspace(null)}
-        >
-          <motion.div
-            initial={{ opacity: 0, scale: 0.97, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 8 }}
-            transition={{ duration: 0.18 }}
-            className="w-full max-w-5xl max-h-[90dvh] overflow-y-auto rounded-2xl glass-surface p-4 sm:p-6 space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 dark:border-white/10 pb-3 sticky top-0 glass-subtle rounded-xl px-3 py-2 z-10">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                    بيانات وبلاغات المستخدم: {selectedUserWorkspace.operatorName || 'مستخدم_عام'}
-                  </h3>
-                  {selectedUserWorkspace.isBanned && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30">
-                      <Ban className="w-3 h-3" />
-                      محظور
-                    </span>
-                  )}
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
-                  {selectedUserWorkspace.operatorPhone ? `${selectedUserWorkspace.operatorPhone} · ` : ''}
-                  {selectedUserWorkspace.deviceId} · {selectedUserWorkspace.reports?.length || 0} بلاغ
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {selectedUserWorkspace.isBanned ? (
-                  <button
-                    type="button"
-                    disabled={banBusy}
-                    onClick={() => void handleUnbanUser(selectedUserWorkspace)}
-                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-emerald-400 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 px-3 py-1.5 text-xs font-bold"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>فك الحظر</span>
-                  </button>
-                ) : (
-                  selectedUserWorkspace.deviceId !== localDeviceId && (
-                    <button
-                      type="button"
-                      disabled={banBusy}
-                      onClick={() => openBanModal(selectedUserWorkspace)}
-                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 px-3 py-1.5 text-xs font-bold"
-                    >
-                      <Ban className="w-3.5 h-3.5" />
-                      <span>حظر</span>
-                    </button>
-                  )
-                )}
-                <button
-                  type="button"
-                  disabled={directPullingKey === selectedUserWorkspace.userKey}
-                  data-testid="direct-pull-modal-btn"
-                  onClick={() => void handleDirectPullUser(selectedUserWorkspace.userKey, true)}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white px-3 py-1.5 text-xs font-bold disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${directPullingKey === selectedUserWorkspace.userKey ? 'animate-spin' : ''}`} />
-                  <span>سحب مباشر</span>
-                </button>
-                {onPullUserWorkspace && (
-                  <button
-                    type="button"
-                    onClick={() => setPullConfirmTarget(selectedUserWorkspace)}
-                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-[#1E3A5F] hover:bg-[#162d4b] dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white px-3 py-1.5 text-xs font-bold"
-                  >
-                    <ArrowDownToLine className="w-3.5 h-3.5" />
-                    <span>سحب لجهازي</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={!selectedUserWorkspace.reports?.length}
-                  onClick={() => void handleExportUserExcel(selectedUserWorkspace.userKey)}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 text-xs font-bold disabled:opacity-45"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  <span>Excel (.xlsx)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedUserWorkspace(null)}
-                  className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-                  aria-label="إغلاق بيانات المستخدم"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={userModalSearch}
-                onChange={(e) => setUserModalSearch(e.target.value)}
-                placeholder="بحث داخل بلاغات هذا المستخدم (أمر العمل، المقاول، الموقع، المشكلة)..."
-                className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pr-9 pl-3 py-2 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
-              />
-            </div>
-
-            {(() => {
-              const uq = userModalSearch.trim().toLowerCase();
-              const userReports = (selectedUserWorkspace.reports || []).filter((r) => {
-                if (!uq) return true;
-                return (
-                  (r.workOrder || '').toLowerCase().includes(uq) ||
-                  (r.contractor || '').toLowerCase().includes(uq) ||
-                  (r.location || '').toLowerCase().includes(uq) ||
-                  (r.reportType || '').toLowerCase().includes(uq) ||
-                  (r.reportIssue || '').toLowerCase().includes(uq) ||
-                  (r.assignmentIssue || '').toLowerCase().includes(uq)
-                );
-              });
-
-              if (userReports.length === 0) {
-                return (
-                  <div className="py-10 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-800 text-xs text-slate-500">
-                    لا توجد بلاغات مطابقة لدى هذا المستخدم حالياً.
-                  </div>
-                );
-              }
-
-              const colMap = selectedUserWorkspace.columnTitles || {};
-              const lblContractor = colMap['المقاول'] || 'المقاول';
-              const lblType = colMap['نوع البلاغ'] || 'نوع البلاغ';
-              const lblLocation = colMap['الموقع'] || 'الموقع';
-              const lblWorkOrder = colMap['أمر العمل \\ العملية'] || 'أمر العمل';
-              const lblIssue = colMap['مشكلة البلاغ'] || 'مشكلة البلاغ';
-              const lblAssign = colMap['مشكلة الإسناد'] || 'مشكلة الإسناد';
-
-              return (
-                <div className="w-full max-w-full overflow-x-auto overscroll-x-contain scroll-smooth touch-pan-x [-webkit-overflow-scrolling:touch] rounded-xl border border-slate-200 dark:border-slate-800">
-                  <table className="w-full min-w-max text-right text-xs border-collapse">
-                    <thead className="bg-slate-100 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
-                      <tr>
-                        <th className="py-2.5 px-3 font-semibold">#</th>
-                        <th className="py-2.5 px-3 font-semibold">{lblContractor}</th>
-                        <th className="py-2.5 px-3 font-semibold">{lblType}</th>
-                        <th className="py-2.5 px-3 font-semibold">{lblLocation}</th>
-                        <th className="py-2.5 px-3 font-semibold">{lblWorkOrder}</th>
-                        <th className="py-2.5 px-3 font-semibold">تاريخ العملية</th>
-                        <th className="py-2.5 px-3 font-semibold">تاريخ الإسناد</th>
-                        <th className="py-2.5 px-3 font-semibold">التأخير (د)</th>
-                        <th className="py-2.5 px-3 font-semibold">{lblIssue}</th>
-                        <th className="py-2.5 px-3 font-semibold">{lblAssign}</th>
-                        <th className="py-2.5 px-3 font-semibold">إدارة الداش بورد</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
-                      {userReports.map((rep, idx) => (
-                        <tr
-                          key={rep.id || `${idx}`}
-                          className="hover:bg-slate-50 dark:hover:bg-slate-800/50"
-                        >
-                          <td className="py-2.5 px-3 font-mono tabular-nums text-slate-500">
-                            {idx + 1}
-                          </td>
-                          <td className="py-2.5 px-3 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
-                            {rep.contractor || '—'}
-                          </td>
-                          <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                            {rep.reportType || '—'}
-                          </td>
-                          <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                            {rep.location || '—'}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                            {rep.workOrder || '—'}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                            {rep.operationDate || '—'} {rep.operationStartTime || ''}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                            {rep.assignmentDate || '—'} {rep.assignmentTime || ''}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono font-bold tabular-nums whitespace-nowrap">
-                            {rep.assignmentDelayMinutes ?? 0}
-                          </td>
-                          <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300 max-w-xs break-words">
-                            {rep.reportIssue || '—'}
-                          </td>
-                          <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300 max-w-xs break-words">
-                            {rep.assignmentIssue || '—'}
-                          </td>
-                          <td className="py-2.5 px-3 whitespace-nowrap">
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setPendingReportDelete({
-                                    userKey: selectedUserWorkspace.userKey,
-                                    reportId: rep.id,
-                                    workOrder: rep.workOrder,
-                                    mode: 'dashboard_only',
-                                  })
-                                }
-                                title="حذف من الداش بورد فقط دون المساس بجهاز المستخدم"
-                                className="px-2 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 border border-amber-500/30 text-[10px] font-bold"
-                              >
-                                حذف هنا فقط
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setPendingReportDelete({
-                                    userKey: selectedUserWorkspace.userKey,
-                                    reportId: rep.id,
-                                    workOrder: rep.workOrder,
-                                    mode: 'dashboard_and_user',
-                                  })
-                                }
-                                title="حذف من الداش بورد ومن جهاز المستخدم معاً"
-                                className="px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 text-[10px] font-bold"
-                              >
-                                حذف من الجهتين
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              );
-            })()}
-
-            {selectedUserWorkspace.activityLogs && selectedUserWorkspace.activityLogs.length > 0 && (
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-2">
-                <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                  آخر حركات هذا المستخدم ({selectedUserWorkspace.activityLogs.length})
-                </h4>
-                <div className="max-h-48 overflow-y-auto space-y-1.5 text-xs">
-                  {selectedUserWorkspace.activityLogs.slice(0, 30).map((log, i) => (
-                    <div
-                      key={log.id || `${i}`}
-                      className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1"
-                    >
-                      <span className="text-slate-800 dark:text-slate-200 font-medium break-words">
-                        {log.summary || log.title}
-                      </span>
-                      <span className="text-[11px] font-mono text-slate-500 shrink-0">
-                        {new Date(log.timestamp).toLocaleString('ar-SA', {
-                          month: 'numeric',
-                          day: 'numeric',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </motion.div>
-        </motion.div>
-      )}
+        {selectedUserWorkspace && (
+          <UserExcelSheetPanel
+            key={selectedUserWorkspace.userKey}
+            workspace={{
+              ...selectedUserWorkspace,
+              customTemplates: Array.isArray(selectedUserWorkspace.customTemplates)
+                ? (selectedUserWorkspace.customTemplates as Array<{ id?: string; name?: string }>)
+                : [],
+              templateSchemas:
+                selectedUserWorkspace.templateSchemas &&
+                typeof selectedUserWorkspace.templateSchemas === 'object' &&
+                !Array.isArray(selectedUserWorkspace.templateSchemas)
+                  ? (selectedUserWorkspace.templateSchemas as Record<string, unknown>)
+                  : undefined,
+            }}
+            lowSpecMode={appearance.lowSpecMode}
+            localDeviceId={localDeviceId}
+            directPulling={directPullingKey === selectedUserWorkspace.userKey}
+            banBusy={banBusy}
+            isEn={isEn}
+            hasPullToDevice={Boolean(onPullUserWorkspace)}
+            onClose={() => setSelectedUserWorkspace(null)}
+            onDirectPull={(k) => void handleDirectPullUser(k, true)}
+            onPullToDevice={(ws) =>
+              setPullConfirmTarget(ws as StoredUserWorkspaceClient)
+            }
+            onExportExcel={(k) => void handleExportUserExcel(k)}
+            onBanUser={(ws) => openBanModal(ws as StoredUserWorkspaceClient)}
+            onUnbanUser={(ws) =>
+              void handleUnbanUser(ws as StoredUserWorkspaceClient)
+            }
+            onRequestDeleteReport={(payload) => setPendingReportDelete(payload)}
+          />
+        )}
       </AnimatePresence>
 
       {/* Pull Mode Choice Modal (Merge vs Replace) */}

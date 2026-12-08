@@ -77,15 +77,50 @@ import { DelayReasonPromptModal } from './components/DelayReasonPromptModal';
 import {
   ackPendingDualDeletes,
   flushTelemetryQueue,
+  formatSyncDiagnosticSummary,
+  getLastSyncDiagnostic,
   hasDirtyWorkspaceSnapshot,
   hydrateTelemetryQueueFromIdb,
   mergeRestoredReportsSafely,
+  restoreUserWorkspaceFromDashboard,
   sendTelemetryAction,
   subscribeDeviceBanned,
   syncUserWorkspaceSnapshot,
   type DeviceBanEventPayload,
   type WorkspaceRestoreResult,
 } from './utils/telemetrySync.ts';
+import {
+  bindRecordToAccount,
+  classifyIncomingReport,
+  deduplicateRecordsStrict,
+} from './utils/syncIdentityAndDedupe.ts';
+import {
+  createInitialBackgroundUpdateState,
+  evaluateUpdateResultToBackgroundState,
+  resolveBackgroundUpdateIntervalMs,
+  savePersistedBackgroundUpdateMeta,
+  shouldRunBackgroundUpdateCheck,
+  verifyLocalSessionIntegrityForUpdate,
+  type BackgroundUpdateState,
+} from './utils/backgroundUpdateCoordinator.ts';
+import {
+  loadDesktopBackgroundSettings,
+  saveDesktopBackgroundSettings,
+  subscribeDesktopBackgroundEvents,
+  syncDesktopBackgroundSettingsToElectron,
+  type DesktopBackgroundSettings,
+} from './utils/desktopBackgroundMode.ts';
+import {
+  createInitialAndroidBackgroundRuntimeState,
+  executeAndroidBoundedPauseFlush,
+  executeAndroidResumeSyncCycle,
+  loadAndroidBackgroundSettings,
+  saveAndroidBackgroundSettings,
+  subscribeAndroidLifecycleAndNetworkEvents,
+  type AndroidBackgroundRuntimeState,
+  type AndroidBackgroundSyncSettings,
+  type AndroidResumeTriggerReason,
+} from './utils/androidBackgroundSync.ts';
 import { OwnerDashboardView } from './components/OwnerDashboardView.tsx';
 import { InAppAssistant } from './components/InAppAssistant';
 import { useLanguage } from './utils/i18n';
@@ -111,6 +146,7 @@ import {
   mergePreservedReports,
   runSafeUpgradeMigrationIfNeeded,
   saveIdbValue,
+  saveReports,
 } from './utils/appStorage';
 import {
   buildMonthExcelFilename,
@@ -262,7 +298,10 @@ import {
 import {
   IDB_CUSTOM_TEMPLATES_KEY,
   IDB_TEMPLATE_SCHEMAS_KEY,
+  computeOutboxCounts,
+  releaseSyncingIndicatorSafe,
   runOrderedOutboxFlush,
+  setLastSyncError,
   subscribeOutboxStatus,
   writeTemplateReportsResilient,
   type OutboxStatusSnapshot,
@@ -868,7 +907,25 @@ export default function App() {
     null
   );
   const [updateChecking, setUpdateChecking] = useState<boolean>(false);
+  const [bgUpdateState, setBgUpdateState] = useState<BackgroundUpdateState>(() =>
+    createInitialBackgroundUpdateState({ currentVersion: CURRENT_APP_VERSION })
+  );
+  const bgUpdateStateRef = useRef<BackgroundUpdateState>(bgUpdateState);
+  bgUpdateStateRef.current = bgUpdateState;
   const [updateModalOpen, setUpdateModalOpen] = useState<boolean>(false);
+  const [desktopBgSettings, setDesktopBgSettings] = useState<DesktopBackgroundSettings>(
+    () => loadDesktopBackgroundSettings()
+  );
+  const desktopBgSettingsRef = useRef<DesktopBackgroundSettings>(desktopBgSettings);
+  desktopBgSettingsRef.current = desktopBgSettings;
+  const [androidBgSettings, setAndroidBgSettings] = useState<AndroidBackgroundSyncSettings>(
+    () => loadAndroidBackgroundSettings()
+  );
+  const androidBgSettingsRef = useRef<AndroidBackgroundSyncSettings>(androidBgSettings);
+  androidBgSettingsRef.current = androidBgSettings;
+  const androidBgRuntimeRef = useRef<AndroidBackgroundRuntimeState>(
+    createInitialAndroidBackgroundRuntimeState()
+  );
   const [inAppUpdating, setInAppUpdating] = useState<boolean>(false);
   const [inAppUpdateProgress, setInAppUpdateProgress] =
     useState<InAppUpdateProgress | null>(null);
@@ -913,6 +970,7 @@ export default function App() {
     reviewRows: ExcelImportRowReview[];
     newCustomColumns: CustomColumn[];
     skippedBlankRows: number;
+    imageSyncWarnings?: string[];
   } | null>(null);
   const [importFeedback, setImportFeedback] = useState<{
     type: 'success' | 'error';
@@ -1027,31 +1085,92 @@ export default function App() {
     }
   };
 
-  const runVersionUpdateCheck = async (
-    openModalIfUpdate: boolean,
-    forceGithub: boolean = false
-  ) => {
-    setUpdateChecking(true);
-    try {
-      const result = await checkAppUpdates(CURRENT_APP_VERSION, undefined, {
-        forceGithub,
+  const runVersionUpdateCheck = useCallback(
+    async (
+      openModalIfUpdate: boolean,
+      forceGithub: boolean = false,
+      options?: { silentBackground?: boolean }
+    ) => {
+      const gate = shouldRunBackgroundUpdateCheck({
+        isOnline: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+        isVisible: typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
+        autoCheckEnabled: operatorProfileRef.current.autoCheckUpdates !== false,
+        lowSpecMode: Boolean(appearance.lowSpecMode),
+        state: bgUpdateStateRef.current,
+        force: !options?.silentBackground || forceGithub,
       });
-      setUpdateCheckResult(result);
-      if (openModalIfUpdate && result.hasUpdate) {
-        setSettingsOpen(false);
-        setUpdateModalOpen(true);
-      } else if (openModalIfUpdate && !result.hasUpdate && !result.noticeMessage && !forceGithub) {
-        // Silent when already up-to-date on startup
+      if (!gate.allowed) {
+        return;
       }
-    } finally {
-      setUpdateChecking(false);
-    }
-  };
+
+      setUpdateChecking(true);
+      setBgUpdateState((prev) => ({
+        ...prev,
+        status: 'checking',
+        message: 'جاري التحقق في الخلفية من وجود تحديثات...',
+        preservesLocalSession: true,
+      }));
+      try {
+        const result = await checkAppUpdates(CURRENT_APP_VERSION, undefined, {
+          forceGithub,
+        });
+        setUpdateCheckResult(result);
+        const evaluated = evaluateUpdateResultToBackgroundState(
+          bgUpdateStateRef.current,
+          result,
+          { lowSpecMode: Boolean(appearance.lowSpecMode) }
+        );
+        setBgUpdateState(evaluated);
+        savePersistedBackgroundUpdateMeta(evaluated);
+
+        if (openModalIfUpdate && result.hasUpdate) {
+          setSettingsOpen(false);
+          setUpdateModalOpen(true);
+        } else if (options?.silentBackground && result.hasUpdate) {
+          setDriveBackupToast((prev) =>
+            prev || {
+              type: 'info',
+              message: `يتوفر تحديث جديد (${result.latestVersion}) في الخلفية — بياناتك المحلية وهويتك محفوظة بالكامل عند التثبيت أو إعادة التشغيل.`,
+            }
+          );
+        }
+      } catch {
+        const failed = evaluateUpdateResultToBackgroundState(
+          bgUpdateStateRef.current,
+          {
+            currentVersion: CURRENT_APP_VERSION,
+            latestVersion: CURRENT_APP_VERSION,
+            hasUpdate: false,
+            releaseTitle: '',
+            releaseNotes: '',
+            exeDownloadUrl: '',
+            apkDownloadUrl: '',
+            publishedDate: '',
+            checkedAt: new Date().toISOString(),
+            source: 'offline',
+          },
+          { lowSpecMode: Boolean(appearance.lowSpecMode) }
+        );
+        setBgUpdateState(failed);
+        savePersistedBackgroundUpdateMeta(failed);
+      } finally {
+        setUpdateChecking(false);
+      }
+    },
+    [appearance.lowSpecMode]
+  );
 
   const handleInstallInAppUpdate = async () => {
     if (inAppUpdating) return;
     setInAppUpdating(true);
     setInAppUpdateError(null);
+    verifyLocalSessionIntegrityForUpdate();
+    setBgUpdateState((prev) => ({
+      ...prev,
+      status: 'updating',
+      message: 'جاري تنزيل التحديث في الخلفية مع الحفاظ على بياناتك...',
+      preservesLocalSession: true,
+    }));
     setInAppUpdateProgress({
       percent: 10,
       message: 'جاري الاتصال بمستودع GitHub لجلب أحدث إصدار...',
@@ -1090,6 +1209,13 @@ export default function App() {
 
       if (!outcome.ok) {
         setInAppUpdateError(outcome.message);
+        setBgUpdateState((prev) => ({
+          ...prev,
+          status: 'restart_required',
+          requiresRestart: true,
+          message: outcome.message,
+          preservesLocalSession: true,
+        }));
         setInAppUpdating(false);
         return;
       }
@@ -1099,6 +1225,13 @@ export default function App() {
         hasUpdate: false,
       });
       if (outcome.mode === 'already_latest') {
+        setBgUpdateState((prev) => ({
+          ...prev,
+          status: 'up_to_date',
+          requiresRestart: false,
+          message: outcome.message,
+          preservesLocalSession: true,
+        }));
         setDriveBackupToast({
           type: 'info',
           message: outcome.message,
@@ -1116,6 +1249,15 @@ export default function App() {
           summary: `تحديث تلقائي داخل البرنامج إلى الإصدار v${latestGithubRelease.latestVersion} من GitHub`,
         })
       );
+      const needsRestartNow = outcome.mode === 'electron_installer';
+      setBgUpdateState((prev) => ({
+        ...prev,
+        status: needsRestartNow ? 'restart_required' : 'updated',
+        latestVersion: latestGithubRelease.latestVersion,
+        requiresRestart: needsRestartNow,
+        message: outcome.message,
+        preservesLocalSession: true,
+      }));
       setDriveBackupToast({
         type: 'success',
         message: outcome.message,
@@ -1127,6 +1269,13 @@ export default function App() {
       setInAppUpdateError(
         err instanceof Error ? err.message : 'تعذر إتمام التحديث من مستودع GitHub.'
       );
+      setBgUpdateState((prev) => ({
+        ...prev,
+        status: 'backoff_waiting',
+        consecutiveFailures: prev.consecutiveFailures + 1,
+        nextAllowedCheckAt: Date.now() + 5 * 60 * 1000,
+        preservesLocalSession: true,
+      }));
       setInAppUpdating(false);
     }
   };
@@ -1136,22 +1285,42 @@ export default function App() {
       const updatedVer = sessionStorage.getItem(SESSION_UPDATED_TOAST_KEY);
       if (updatedVer) {
         sessionStorage.removeItem(SESSION_UPDATED_TOAST_KEY);
+        verifyLocalSessionIntegrityForUpdate();
+        setBgUpdateState((prev) => ({
+          ...prev,
+          status: 'updated',
+          latestVersion: updatedVer,
+          requiresRestart: false,
+          preservesLocalSession: true,
+          message: `تم التحديث إلى الإصدار v${updatedVer} مع الحفاظ على جلسة المستخدم وبياناتك`,
+        }));
         setDriveBackupToast({
           type: 'success',
-          message: `تم تحديث البرنامج داخل التطبيق بنجاح إلى الإصدار v${updatedVer}.`,
+          message: `تم تحديث البرنامج داخل التطبيق بنجاح إلى الإصدار v${updatedVer} مع الحفاظ على كافة البيانات والجلسة.`,
         });
       }
     } catch {
       // ignore storage errors
     }
     if (operatorProfile.autoCheckUpdates !== false) {
-      void runVersionUpdateCheck(true);
+      void runVersionUpdateCheck(false, false, { silentBackground: true });
     }
     void sendTelemetryAction({
       actionSummary: `تشغيل البرنامج والاتصال بلوحة المتابعة المركزية (الإصدار v${CURRENT_APP_VERSION})`,
       actionType: 'startup',
     });
   }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || operatorProfile.autoCheckUpdates === false) {
+      return;
+    }
+    const intervalMs = resolveBackgroundUpdateIntervalMs(Boolean(appearance.lowSpecMode));
+    const timer = window.setInterval(() => {
+      void runVersionUpdateCheck(false, false, { silentBackground: true });
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [appearance.lowSpecMode, operatorProfile.autoCheckUpdates, runVersionUpdateCheck]);
 
   const runScheduledDailyBackupCheck = useCallback(
     async (options?: { forceAlert?: boolean }) => {
@@ -1854,7 +2023,30 @@ export default function App() {
         templateReports: collectTemplateReportsMap(),
         notes: loadLocalNotes(),
         onPendingDualDeleteIds: handlePendingDualDeletes,
-      });
+        onImageSyncWarning: (warnMsg) => {
+          setDriveBackupToast((prev) => prev || { type: 'info', message: warnMsg });
+        },
+      })
+        .then((ok) => {
+          if (ok) {
+            if (syncQueueRef.current.length === 0) {
+              setSyncIssueMessage(null);
+              setLastSyncError(null, true);
+            }
+          } else if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+            const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
+            const msg = diag || 'تعذرت مزامنة مساحة العمل مع الخادم';
+            setSyncIssueMessage(msg);
+            setLastSyncError(msg, true);
+          }
+        })
+        .catch((err) => {
+          if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+            const msg = err instanceof Error ? err.message : 'تعذرت مزامنة مساحة العمل مع الخادم';
+            setSyncIssueMessage(msg);
+            setLastSyncError(msg, true);
+          }
+        });
     }, delayMs);
     return () => window.clearTimeout(timer);
   }, [
@@ -2357,6 +2549,8 @@ export default function App() {
   activityLogsRef.current = activityLogs;
   const flushPromiseRef = useRef<Promise<void> | null>(null);
   const pendingFlushRequestedRef = useRef<boolean>(false);
+  const flushChainDepthRef = useRef<number>(0);
+  const lastVisibilitySyncAtRef = useRef<number>(0);
   const initialLoginSyncedRef = useRef<boolean>(false);
   const initialLoginBackupSentRef = useRef<boolean>(false);
 
@@ -2503,12 +2697,20 @@ export default function App() {
       const incomingReports = Array.isArray(result.reports)
         ? (result.reports as unknown as ReportRecord[])
         : [];
-      const { merged, addedCount } = mergeRestoredReportsSafely(
+      const currentOp = loadOperatorProfile();
+      const opIdentity = {
+        operatorName: (currentOp.name || operatorProfileRef.current.name || result.operatorName || '').trim(),
+        operatorPhone: (currentOp.phone || operatorProfileRef.current.phone || result.operatorPhone || '').trim(),
+      };
+      const { merged, addedCount, updatedCount, hasChanges } = mergeRestoredReportsSafely(
         reportsRef.current,
         incomingReports,
-        blockedIds
+        blockedIds,
+        opIdentity
       );
-      setReports(merged);
+      if (hasChanges || merged.length !== reportsRef.current.length) {
+        setReports(merged);
+      }
       if (Array.isArray(result.customColumns) && result.customColumns.length > 0) {
         const normalizedCols: CustomColumn[] = result.customColumns.map((c) => ({
           id: c.id,
@@ -2543,10 +2745,123 @@ export default function App() {
       if (ownerBlockedIds.length > 0) {
         void ackPendingDualDeletes(ownerBlockedIds);
       }
-      return { addedCount, totalCount: merged.length };
+      return { addedCount: addedCount + updatedCount, totalCount: merged.length };
     },
     [applyFullWorkspaceExtras]
   );
+
+  const accountDeltaSyncInFlightRef = useRef<boolean>(false);
+  const runBackgroundAccountDeltaSync = useCallback(
+    async (opName?: string, opPhone?: string) => {
+      if (accountDeltaSyncInFlightRef.current) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const profile = loadOperatorProfile();
+      const name = (opName || profile.name || operatorProfileRef.current.name || '').trim();
+      const phone = (opPhone || profile.phone || operatorProfileRef.current.phone || '').trim();
+      if (!name || !phone || isAppLocked) return;
+
+      accountDeltaSyncInFlightRef.current = true;
+      try {
+        const restored = await restoreUserWorkspaceFromDashboard({
+          operatorName: name,
+          operatorPhone: phone,
+        });
+        if (restored.ok && restored.matched) {
+          const outcome = handleWorkspaceRestored(restored);
+          if (outcome.addedCount > 0) {
+            setDriveBackupToast((prev) =>
+              prev || {
+                type: 'success',
+                message: `تمت مزامنة ${outcome.addedCount} تحديث/سجل مرتبط بحسابك (${name}) دون أي تكرار.`,
+              }
+            );
+          }
+        }
+      } catch {
+        // non-blocking silent delta check
+      } finally {
+        accountDeltaSyncInFlightRef.current = false;
+      }
+    },
+    [handleWorkspaceRestored, isAppLocked]
+  );
+
+  const runBackgroundAccountDeltaSyncRef = useRef(runBackgroundAccountDeltaSync);
+  runBackgroundAccountDeltaSyncRef.current = runBackgroundAccountDeltaSync;
+
+  const initialAccountDeltaSyncedRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (!storageHydrated || isAppLocked || initialAccountDeltaSyncedRef.current) return;
+    const stored = loadOperatorProfile();
+    if (stored.name.trim() && stored.phone.trim()) {
+      initialAccountDeltaSyncedRef.current = true;
+      void runBackgroundAccountDeltaSync(stored.name.trim(), stored.phone.trim());
+    }
+  }, [storageHydrated, isAppLocked, runBackgroundAccountDeltaSync]);
+
+  useEffect(() => {
+    const pendingTotal = outboxStatus ? outboxStatus.pendingCount : syncQueue.length;
+    const isSyncActive = isSyncFlushing || Boolean(outboxStatus?.isSyncing);
+    const activeSyncStatus = !isOnline
+      ? 'offline'
+      : isSyncActive
+      ? 'syncing'
+      : pendingTotal > 0
+      ? 'pending'
+      : outboxStatus?.status === 'error' || syncIssueMessage
+      ? 'error'
+      : 'synced';
+    const accountLabel = operatorProfile.name.trim()
+      ? `${operatorProfile.name.trim()}${
+          operatorProfile.phone.trim() ? ` (${operatorProfile.phone.trim()})` : ''
+        }`
+      : '';
+    void syncDesktopBackgroundSettingsToElectron(
+      {
+        ...desktopBgSettings,
+        lowSpecMode: Boolean(appearance.lowSpecMode),
+      },
+      {
+        pendingCount: pendingTotal,
+        syncStatus: activeSyncStatus,
+        accountLabel,
+      }
+    );
+  }, [
+    desktopBgSettings,
+    appearance.lowSpecMode,
+    isOnline,
+    isSyncFlushing,
+    outboxStatus,
+    syncQueue.length,
+    syncIssueMessage,
+    operatorProfile.name,
+    operatorProfile.phone,
+  ]);
+
+  useEffect(() => {
+    return subscribeDesktopBackgroundEvents({
+      onBackgroundModeChanged: (next) => {
+        const saved = saveDesktopBackgroundSettings({
+          ...next,
+          lowSpecMode: Boolean(appearance.lowSpecMode),
+        });
+        setDesktopBgSettings(saved);
+      },
+      onTriggerBackgroundSync: () => {
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          void runOrderedReconnectSyncRef.current();
+          void runBackgroundAccountDeltaSyncRef.current();
+        }
+      },
+      onWindowBackgroundHidden: () => {
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          void runOrderedReconnectSyncRef.current();
+          void runBackgroundAccountDeltaSyncRef.current();
+        }
+      },
+    });
+  }, [appearance.lowSpecMode]);
 
   const mainWorkspaceSchema = useMemo<TemplateWorkspaceSchema>(
     () => ({
@@ -2798,17 +3113,25 @@ export default function App() {
     saveSyncQueue(syncQueue);
   }, [syncQueue]);
 
-  const flushSyncQueue = async (overrideQueue?: RealtimeSyncEvent[]) => {
+  const flushSyncQueue = async (overrideQueue?: RealtimeSyncEvent[]): Promise<boolean> => {
     if (flushPromiseRef.current) {
       pendingFlushRequestedRef.current = true;
-      return flushPromiseRef.current;
+      await flushPromiseRef.current;
+      return syncQueueRef.current.length === 0;
     }
 
     const initialQueue = overrideQueue || syncQueueRef.current;
-    if (!initialQueue || initialQueue.length === 0) return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (!initialQueue || initialQueue.length === 0) {
+      setIsSyncFlushing(false);
+      return true;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setIsSyncFlushing(false);
+      return false;
+    }
 
     let shouldChainNextFlush = false;
+    let flushSucceeded = true;
     setIsSyncFlushing(true);
     const runner = (async () => {
       const activeWebhookUrl = resolveEffectiveDriveWebhookUrl(
@@ -2837,17 +3160,41 @@ export default function App() {
           saveSyncQueue(workingQueue);
         },
         onIssue: (msg) => {
-          setSyncIssueMessage(msg);
+          if (!msg) {
+            setSyncIssueMessage(null);
+            setLastSyncError(null);
+            return;
+          }
+          const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
+          const fullMsg = diag && !msg.includes(diag) ? `${msg} · ${diag}` : msg;
+          setSyncIssueMessage(fullMsg);
+          setLastSyncError(fullMsg);
         },
       });
 
+      if (result.failedCount > 0 || (result.remainingQueue?.length ?? 0) > 0) {
+        flushSucceeded = false;
+      } else {
+        flushSucceeded = true;
+        setSyncIssueMessage(null);
+        setLastSyncError(null);
+      }
+
       if (
         result.failedCount === 0 &&
+        flushChainDepthRef.current < 1 &&
         (syncQueueRef.current.length > 0 || pendingFlushRequestedRef.current)
       ) {
         shouldChainNextFlush = true;
       }
-    })();
+    })().catch((err) => {
+      flushSucceeded = false;
+      const errMsg = err instanceof Error ? err.message : 'تعذرت مزامنة الطابور';
+      const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
+      const fullMsg = diag ? `${errMsg} · ${diag}` : errMsg;
+      setSyncIssueMessage(fullMsg);
+      setLastSyncError(fullMsg);
+    });
 
     const wrappedPromise = runner.finally(() => {
       if (flushPromiseRef.current === wrappedPromise) {
@@ -2857,19 +3204,25 @@ export default function App() {
       const hadPending = pendingFlushRequestedRef.current;
       pendingFlushRequestedRef.current = false;
       if (
-        (shouldChainNextFlush || hadPending) &&
+        (shouldChainNextFlush || (hadPending && flushSucceeded)) &&
+        flushChainDepthRef.current < 1 &&
         syncQueueRef.current.length > 0 &&
         (typeof navigator === 'undefined' || navigator.onLine !== false)
       ) {
+        flushChainDepthRef.current += 1;
         void flushSyncQueue();
+      } else {
+        flushChainDepthRef.current = 0;
       }
     });
     flushPromiseRef.current = wrappedPromise;
-    return wrappedPromise;
+    await wrappedPromise;
+    return flushSucceeded;
   };
 
   const runOrderedReconnectSync = useCallback(async () => {
-    return runOrderedOutboxFlush([
+    lastVisibilitySyncAtRef.current = Date.now();
+    const res = await runOrderedOutboxFlush([
       { name: 'telemetry', run: () => flushTelemetryQueue() },
       { name: 'realtimeSync', run: () => flushSyncQueue() },
       {
@@ -2881,7 +3234,7 @@ export default function App() {
             appliedTemplateTabsRef.current.length > 0 ||
             hasDirtyWorkspaceSnapshot()
           ) {
-            return syncUserWorkspaceSnapshot({
+            const ok = await syncUserWorkspaceSnapshot({
               operatorName: operatorProfileRef.current.name,
               operatorPhone: operatorProfileRef.current.phone,
               programName: programNameRef.current,
@@ -2895,6 +3248,11 @@ export default function App() {
               notes: loadLocalNotes(),
               onPendingDualDeleteIds: handlePendingDualDeletes,
             });
+            if (!ok) {
+              const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
+              if (diag) setLastSyncError(diag);
+            }
+            return ok;
           }
           return true;
         },
@@ -2903,6 +3261,15 @@ export default function App() {
       { name: 'chat', run: () => flushChatOfflineOutbox() },
       { name: 'notes', run: () => flushCloudNotesSync() },
     ]);
+    if (!res.skippedOffline && res.failedSteps.length === 0 && res.finalStatus === 'synced') {
+      setSyncIssueMessage(null);
+    } else if (!res.skippedOffline && res.failedSteps.length > 0) {
+      const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
+      if (diag) {
+        setSyncIssueMessage(diag);
+      }
+    }
+    return res;
   }, [collectTemplateReportsMap, handlePendingDualDeletes]);
 
   const runOrderedReconnectSyncRef = useRef(runOrderedReconnectSync);
@@ -3033,31 +3400,120 @@ export default function App() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    const handleOnline = () => {
-      setSyncIssueMessage(null);
-      void runOrderedReconnectSyncRef.current();
+    const triggerAndroidAwareResumeSync = async (
+      reason: AndroidResumeTriggerReason,
+      force = false
+    ) => {
+      const storedOp = loadOperatorProfile();
+      const opName = (storedOp.name || operatorProfileRef.current.name || '').trim();
+      const opPhone = (storedOp.phone || operatorProfileRef.current.phone || '').trim();
+      const onlineNow =
+        typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+      const pendingCount = computeOutboxCounts().totalPending + syncQueueRef.current.length;
+
+      const outcome = await executeAndroidResumeSyncCycle({
+        reason,
+        isOnline: onlineNow,
+        hasPendingOutbox: pendingCount > 0,
+        settings: {
+          ...androidBgSettingsRef.current,
+          lowSpecMode: Boolean(appearance.lowSpecMode),
+        },
+        state: androidBgRuntimeRef.current,
+        operatorName: opName,
+        operatorPhone: opPhone,
+        force,
+        flushOutbox: async () => {
+          lastVisibilitySyncAtRef.current = Date.now();
+          const flushRes = await runOrderedReconnectSyncRef.current();
+          return !flushRes.skippedOffline && flushRes.failedSteps.length === 0;
+        },
+        pullAccountDelta: async ({ operatorName: aName, operatorPhone: aPhone }) => {
+          await runBackgroundAccountDeltaSyncRef.current(aName, aPhone);
+          return { ok: true, addedCount: 0, updatedCount: 0 };
+        },
+        onGuaranteeUiReset: () => {
+          setIsSyncFlushing(false);
+          releaseSyncingIndicatorSafe();
+        },
+      });
+      androidBgRuntimeRef.current = outcome.nextState;
     };
 
-    const handleOffline = () => {
-      setSyncIssueMessage(
-        'لا يوجد اتصال بالإنترنت · يتم حفظ التعديلات محلياً وسيتم إرسالها فور عودة الاتصال'
-      );
-    };
-
-    const handleVisibilityOrFocus = () => {
-      if (
-        typeof document !== 'undefined' &&
-        document.visibilityState === 'visible' &&
-        (typeof navigator === 'undefined' || navigator.onLine !== false)
-      ) {
-        void runOrderedReconnectSyncRef.current();
-      }
-    };
-
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
-    window.addEventListener('focus', handleVisibilityOrFocus);
+    const unsubscribeLifecycle = subscribeAndroidLifecycleAndNetworkEvents({
+      onOnline: () => {
+        setIsOnline(true);
+        setSyncIssueMessage(null);
+        androidBgRuntimeRef.current = {
+          ...androidBgRuntimeRef.current,
+          isOnline: true,
+          consecutiveFailures: 0,
+          nextAllowedSyncAt: 0,
+        };
+        void triggerAndroidAwareResumeSync('network_restored', true);
+      },
+      onOffline: () => {
+        setIsOnline(false);
+        setIsSyncFlushing(false);
+        releaseSyncingIndicatorSafe();
+        androidBgRuntimeRef.current = {
+          ...androidBgRuntimeRef.current,
+          isOnline: false,
+          isRunning: false,
+          status: 'paused_offline',
+        };
+        setSyncIssueMessage(
+          'لا يوجد اتصال بالإنترنت · يتم حفظ التعديلات محلياً وسيتم إرسالها فور عودة الاتصال'
+        );
+      },
+      onPause: () => {
+        const pendingCount = computeOutboxCounts().totalPending + syncQueueRef.current.length;
+        const onlineNow =
+          typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+        void executeAndroidBoundedPauseFlush({
+          settings: {
+            ...androidBgSettingsRef.current,
+            lowSpecMode: Boolean(appearance.lowSpecMode),
+          },
+          isOnline: onlineNow,
+          pendingCount,
+          persistLocalSnapshot: () => {
+            saveReports(reportsRef.current);
+            saveSyncQueue(syncQueueRef.current);
+          },
+          flushOutbox: async () => {
+            const flushRes = await runOrderedReconnectSyncRef.current();
+            return !flushRes.skippedOffline && flushRes.failedSteps.length === 0;
+          },
+          onGuaranteeUiReset: () => {
+            setIsSyncFlushing(false);
+            releaseSyncingIndicatorSafe();
+          },
+        }).then((pauseOutcome) => {
+          androidBgRuntimeRef.current = {
+            ...androidBgRuntimeRef.current,
+            isActive: false,
+            isRunning: false,
+            lastPausedAt: pauseOutcome.pausedAt,
+            status: pauseOutcome.flushed ? 'flushed_on_pause' : androidBgRuntimeRef.current.status,
+          };
+        });
+      },
+      onResume: (source) => {
+        if (
+          source === 'visibility_visible' &&
+          typeof document !== 'undefined' &&
+          document.visibilityState !== 'visible'
+        ) {
+          return;
+        }
+        const reason: AndroidResumeTriggerReason =
+          source === 'capacitor_resume' || source === 'capacitor_appStateChange'
+            ? 'app_resumed'
+            : 'visibility_visible';
+        void triggerAndroidAwareResumeSync(reason, false);
+      },
+    });
 
     if (typeof navigator === 'undefined' || navigator.onLine !== false) {
       void runOrderedReconnectSyncRef.current();
@@ -3077,12 +3533,9 @@ export default function App() {
     }
 
     return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
-      window.removeEventListener('focus', handleVisibilityOrFocus);
+      unsubscribeLifecycle();
     };
-  }, []);
+  }, [appearance.lowSpecMode]);
 
   useEffect(() => {
     if (!storageHydrated || initialLoginBackupSentRef.current) return;
@@ -3149,19 +3602,20 @@ export default function App() {
 
     if (editingId) {
       const oldRec = reports.find((rec) => rec.id === editingId);
-      const updatedRec: ReportRecord = {
-        ...(oldRec || ({} as ReportRecord)),
-        ...resolvedDraft,
-        id: editingId,
-        workOrder: resolvedDraft.workOrder.trim(),
-        assignmentIssue: resolvedDraft.assignmentIssue.trim(),
-        assignmentDelayMinutes: delayMins,
-        monthYear,
-        operatorName: oldRec?.operatorName || opName || undefined,
-        operatorPhone: oldRec?.operatorPhone || opPhone || undefined,
-        updatedByName: opName || undefined,
-        updatedByPhone: opPhone || undefined,
-      };
+      const updatedRec = bindRecordToAccount(
+        {
+          ...(oldRec || ({} as ReportRecord)),
+          ...resolvedDraft,
+          id: editingId,
+          workOrder: resolvedDraft.workOrder.trim(),
+          assignmentIssue: resolvedDraft.assignmentIssue.trim(),
+          assignmentDelayMinutes: delayMins,
+          monthYear,
+          updatedAt: new Date().toISOString(),
+        } as ReportRecord,
+        { operatorName: opName, operatorPhone: opPhone },
+        { isUpdate: true }
+      );
       if (oldRec) {
         const changes = compareReportChanges(oldRec, updatedRec, customColumns);
         if (changes.length > 0) {
@@ -3199,30 +3653,40 @@ export default function App() {
       setDismissedAlertIds([]);
       void triggerOsPushForReports([updatedRec]);
     } else {
-      const newRecord: ReportRecord = {
-        id: `rep-${Date.now()}`,
-        contractor: resolvedDraft.contractor.trim(),
-        reportType: resolvedDraft.reportType.trim(),
-        location: resolvedDraft.location.trim(),
-        workOrder: resolvedDraft.workOrder.trim(),
-        operationDate: resolvedDraft.operationDate.trim(),
-        operationStartTime: resolvedDraft.operationStartTime.trim(),
-        whatsappReceivedTime: resolvedDraft.whatsappReceivedTime.trim(),
-        assignmentDate: resolvedDraft.assignmentDate.trim(),
-        assignmentTime: resolvedDraft.assignmentTime.trim(),
-        reportIssue: resolvedDraft.reportIssue.trim(),
-        assignmentDelayMinutes: delayMins,
-        assignmentIssue: resolvedDraft.assignmentIssue.trim(),
-        beforeImageDataUrl: resolvedDraft.beforeImageDataUrl,
-        beforeImageName: resolvedDraft.beforeImageName,
-        afterImageDataUrl: resolvedDraft.afterImageDataUrl,
-        afterImageName: resolvedDraft.afterImageName,
-        customValues: resolvedDraft.customValues || {},
-        monthYear,
-        createdAt: new Date().toISOString(),
-        operatorName: opName || undefined,
-        operatorPhone: opPhone || undefined,
-      };
+      const nowIso = new Date().toISOString();
+      const newRecord = bindRecordToAccount(
+        {
+          id: `rep-${Date.now()}`,
+          contractor: resolvedDraft.contractor.trim(),
+          reportType: resolvedDraft.reportType.trim(),
+          location: resolvedDraft.location.trim(),
+          workOrder: resolvedDraft.workOrder.trim(),
+          operationDate: resolvedDraft.operationDate.trim(),
+          operationStartTime: resolvedDraft.operationStartTime.trim(),
+          whatsappReceivedTime: resolvedDraft.whatsappReceivedTime.trim(),
+          assignmentDate: resolvedDraft.assignmentDate.trim(),
+          assignmentTime: resolvedDraft.assignmentTime.trim(),
+          reportIssue: resolvedDraft.reportIssue.trim(),
+          assignmentDelayMinutes: delayMins,
+          assignmentIssue: resolvedDraft.assignmentIssue.trim(),
+          beforeImageDataUrl: resolvedDraft.beforeImageDataUrl,
+          beforeImageName: resolvedDraft.beforeImageName,
+          afterImageDataUrl: resolvedDraft.afterImageDataUrl,
+          afterImageName: resolvedDraft.afterImageName,
+          customValues: resolvedDraft.customValues || {},
+          monthYear,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        } as ReportRecord,
+        { operatorName: opName, operatorPhone: opPhone }
+      );
+      const dedupeCheck = classifyIncomingReport(reports, newRecord);
+      if (dedupeCheck.action === 'skip_exact_duplicate') {
+        setValidationErrors([
+          'هذا البلاغ مسجل ومطابق تماماً في المحتوى والتاريخ بالفعل (تم منع التكرار تلقائياً).',
+        ]);
+        return;
+      }
       setReports((prev) => [...prev, newRecord]);
       setNewlyAddedReportIds([newRecord.id]);
       setDismissedAlertIds([]);
@@ -3263,6 +3727,23 @@ export default function App() {
       errs.push(
         `رقم CCB / أمر العمل (${draft.workOrder.trim()}) مسجل مسبقاً في بلاغ آخر (${duplicateRec.location} · ${duplicateRec.operationDate}) ولا يمكن إضافته أكثر من مرة.`
       );
+    }
+    if (!editingId && !duplicateRec && errs.length === 0) {
+      const probeCandidate = {
+        ...draft,
+        monthYear: extractMonthYear(draft.operationDate),
+        assignmentDelayMinutes:
+          calculateAssignmentMinutes(
+            draft.operationDate,
+            draft.operationStartTime,
+            draft.assignmentDate,
+            draft.assignmentTime
+          ) ?? 0,
+      };
+      const cls = classifyIncomingReport(reports, probeCandidate as unknown as Record<string, unknown>);
+      if (cls.action === 'skip_exact_duplicate') {
+        errs.push('تم رصد سجل مطابق تماماً في البيانات والتاريخ — تم منعه لحفظ التطابق ومنع التكرار.');
+      }
     }
     if (errs.length > 0) {
       setValidationErrors(errs);
@@ -3899,6 +4380,7 @@ export default function App() {
           reviewRows: result.reviewRows,
           newCustomColumns: result.newCustomColumns,
           skippedBlankRows: result.skippedRows,
+          imageSyncWarnings: result.imageSyncWarnings,
         });
         return;
       }
@@ -3906,18 +4388,29 @@ export default function App() {
       const storedProfile = loadOperatorProfile();
       const opName = (storedProfile.name || operatorProfileRef.current.name || '').trim();
       const opPhone = (storedProfile.phone || operatorProfileRef.current.phone || '').trim();
-      const stampedRecords = result.records.map((rec) => ({
-        ...rec,
-        operatorName: opName || rec.operatorName || undefined,
-        operatorPhone: opPhone || rec.operatorPhone || undefined,
-      }));
+      const stampedRecords = result.records.map((rec) =>
+        bindRecordToAccount(
+          {
+            ...rec,
+            updatedAt: rec.updatedAt || rec.createdAt || new Date().toISOString(),
+          },
+          { operatorName: opName, operatorPhone: opPhone }
+        )
+      );
 
-      const nextReports = [...reports, ...stampedRecords];
-      setReports(nextReports);
-      void triggerOsPushForReports(stampedRecords);
+      const mergedImport = mergeRestoredReportsSafely(
+        reports,
+        stampedRecords,
+        loadLocalDeletedReportIds(),
+        { operatorName: opName, operatorPhone: opPhone }
+      );
+      setReports(mergedImport.merged);
+      if (stampedRecords.length > 0) {
+        void triggerOsPushForReports(stampedRecords);
+      }
       const nextMonth = stampedRecords.some((r) => r.monthYear === selectedMonth)
         ? selectedMonth
-        : stampedRecords[0].monthYear;
+        : stampedRecords[0]?.monthYear || selectedMonth;
       setSelectedMonth(nextMonth);
       const importedMonthSet = new Set(
         stampedRecords.map((r) => r.monthYear).filter(Boolean)
@@ -3937,15 +4430,24 @@ export default function App() {
         .join(' · ');
 
       const parts = [
-        `تم استيراد ${stampedRecords.length} بلاغ من "${file.name}" عبر ${
+        `تم استيراد ${mergedImport.addedCount} سجل جديد من "${file.name}" عبر ${
           result.sheetSummaries.length || 1
         } صفحة وحفظ جدول الإكسيل داخل البرنامج`,
       ];
+      if (mergedImport.skippedDuplicatesCount > 0) {
+        parts.push(`(تم منع تكرار ${mergedImport.skippedDuplicatesCount} سجل متطابق تماماً)`);
+      }
+      if (result.embeddedImagesCount > 0) {
+        parts.push(`مع استخراج ومزامنة ${result.embeddedImagesCount} صورة مدمجة`);
+      }
       if (monthNamesSummary) {
         parts.push(`وتوزيعها على الأشهر: ${monthNamesSummary}`);
       }
       if (result.skippedRows > 0) {
         parts.push(`(تجاهل ${result.skippedRows} صف فارغ/بدون CCB)`);
+      }
+      if (result.imageSyncWarnings.length > 0) {
+        parts.push(`· تنبيه الصور: ${result.imageSyncWarnings[0]}`);
       }
 
       setImportFeedback({
@@ -3956,7 +4458,7 @@ export default function App() {
         action: 'import',
         operatorName: opName || undefined,
         operatorPhone: opPhone || undefined,
-        summary: `استيراد وحفظ جدول "${file.name}" (${stampedRecords.length} بلاغ عبر ${result.sheetSummaries.length || 1} صفحة)`,
+        summary: `استيراد وحفظ جدول "${file.name}" (${mergedImport.addedCount} جديد، ${result.embeddedImagesCount} صورة مدمجة)`,
       });
       logActivity(importEntry, { skipRemoteTelemetry: true });
       enqueueAndSyncAction({
@@ -3967,7 +4469,10 @@ export default function App() {
         overridePhone: opPhone || undefined,
         metadata: {
           fileName: file.name,
-          importedCount: stampedRecords.length,
+          importedCount: mergedImport.addedCount,
+          skippedDuplicatesCount: mergedImport.skippedDuplicatesCount,
+          embeddedImagesCount: result.embeddedImagesCount,
+          imageSyncWarnings: result.imageSyncWarnings,
           importedBy: opName || undefined,
         },
       });
@@ -4045,33 +4550,48 @@ export default function App() {
     const updated = reports.map((rec) => {
       const replacement = updateMap.get(rec.id);
       return replacement
-        ? {
-            ...replacement,
-            id: rec.id,
-            operatorName: rec.operatorName || opName || undefined,
-            operatorPhone: rec.operatorPhone || opPhone || undefined,
-            updatedByName: opName || undefined,
-            updatedByPhone: opPhone || undefined,
-          }
+        ? bindRecordToAccount(
+            {
+              ...replacement,
+              id: rec.id,
+              operatorName: rec.operatorName || undefined,
+              operatorPhone: rec.operatorPhone || undefined,
+              updatedAt: new Date().toISOString(),
+            },
+            { operatorName: opName, operatorPhone: opPhone },
+            { isUpdate: true }
+          )
         : rec;
     });
-    // Guarantee uniqueness & strict sanitization: never append any record whose CCB already exists or fails validation
-    const existingWoSet = new Set(updated.map((r) => r.workOrder.trim()));
-    const dedupedToAdd: ReportRecord[] = [];
+    // Guarantee uniqueness & strict deduplication by CCB + content + date + attachments
+    const candidatesToAdd: ReportRecord[] = [];
     for (const rec of payload.recordsToAdd || []) {
       const sanitized = sanitizeReportRecord(rec);
       if (!sanitized) continue;
-      const wo = sanitized.workOrder.trim();
-      if (!wo || existingWoSet.has(wo)) continue;
-      existingWoSet.add(wo);
-      dedupedToAdd.push({
-        ...sanitized,
-        operatorName: opName || sanitized.operatorName || undefined,
-        operatorPhone: opPhone || sanitized.operatorPhone || undefined,
-      });
+      candidatesToAdd.push(
+        bindRecordToAccount(
+          {
+            ...sanitized,
+            updatedAt: sanitized.updatedAt || sanitized.createdAt || new Date().toISOString(),
+          },
+          { operatorName: opName, operatorPhone: opPhone }
+        )
+      );
     }
-    const nextReports = [...updated, ...dedupedToAdd];
+    const { merged: dedupedCombined, addedCount: strictAddedCount } = mergeRestoredReportsSafely(
+      updated,
+      candidatesToAdd,
+      [],
+      { operatorName: opName, operatorPhone: opPhone }
+    );
+    const existingIds = new Set(updated.map((r) => r.id));
+    const dedupedToAdd = dedupedCombined.filter((r) => !existingIds.has(r.id));
+    const nextReports = deduplicateRecordsStrict(dedupedCombined, {
+      operatorName: opName,
+      operatorPhone: opPhone,
+    }).deduped;
     setReports(nextReports);
+    void strictAddedCount;
     void triggerOsPushForReports([
       ...sanitizedToUpdate.map((u) => ({ ...u.record, id: u.targetId })),
       ...dedupedToAdd,
@@ -4097,6 +4617,19 @@ export default function App() {
       setShowAllMonths(true);
     }
 
+    const importedImagesCount = [...sanitizedToUpdate.map((u) => u.record), ...dedupedToAdd].reduce(
+      (acc, rec) => {
+        let count = (rec.beforeImageDataUrl ? 1 : 0) + (rec.afterImageDataUrl ? 1 : 0);
+        if (rec.customValues) {
+          for (const val of Object.values(rec.customValues)) {
+            if (typeof val === 'string' && val.startsWith('data:image/')) count += 1;
+          }
+        }
+        return acc + count;
+      },
+      0
+    );
+
     setSearchQuery('');
     const parts = [
       `تم اعتماد استيراد ملف "${pendingImportReview.fileName}": إضافة ${dedupedToAdd.length} بلاغ`,
@@ -4104,8 +4637,14 @@ export default function App() {
     if (payload.recordsToUpdate.length > 0) {
       parts.push(`تحديث ${payload.recordsToUpdate.length} سجل`);
     }
+    if (importedImagesCount > 0) {
+      parts.push(`مزامنة ${importedImagesCount} صورة مدمجة`);
+    }
     if (payload.skippedCount > 0) {
       parts.push(`تجاهل ${payload.skippedCount} صف بناءً على اختيارك`);
+    }
+    if (pendingImportReview.imageSyncWarnings && pendingImportReview.imageSyncWarnings.length > 0) {
+      parts.push(pendingImportReview.imageSyncWarnings[0]);
     }
 
     setImportFeedback({
@@ -4119,6 +4658,9 @@ export default function App() {
     }
     if (payload.recordsToUpdate.length > 0) {
       summaryParts.push(`تحديث ${payload.recordsToUpdate.length} سجل`);
+    }
+    if (importedImagesCount > 0) {
+      summaryParts.push(`${importedImagesCount} صورة مدمجة`);
     }
     if (payload.skippedCount > 0) {
       summaryParts.push(`تجاهل ${payload.skippedCount}`);
@@ -4140,6 +4682,7 @@ export default function App() {
         fileName: pendingImportReview.fileName,
         addedCount: dedupedToAdd.length,
         updatedCount: payload.recordsToUpdate.length,
+        embeddedImagesCount: importedImagesCount,
         importedBy: opName || undefined,
       },
     });
@@ -4315,19 +4858,50 @@ export default function App() {
               data-action="update-modal"
               data-testid="app-header-version-badge"
               onClick={() => setUpdateModalOpen(true)}
-              title={t('btnUpdates')}
+              title={bgUpdateState.message || t('btnUpdates')}
               aria-label={t('btnUpdates')}
               className={`inline-flex items-center gap-1 rounded-xl glass-subtle hover:opacity-90 px-2 py-1 text-[10px] sm:text-[11px] font-mono font-semibold shrink-0 cursor-pointer transition-opacity whitespace-nowrap ${
-                updateCheckResult?.hasUpdate
+                updateCheckResult?.hasUpdate || bgUpdateState.requiresRestart
                   ? 'text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
                   : 'text-slate-700 dark:text-slate-200'
               }`}
             >
               <span>v{CURRENT_APP_VERSION}</span>
-              {updateCheckResult?.hasUpdate && (
+              {(updateCheckResult?.hasUpdate || bgUpdateState.requiresRestart) && (
                 <span className="text-[10px] font-bold">↑</span>
               )}
             </button>
+            {(bgUpdateState.status === 'checking' ||
+              bgUpdateState.status === 'updating' ||
+              bgUpdateState.status === 'updated' ||
+              bgUpdateState.status === 'restart_required') && (
+              <button
+                type="button"
+                data-testid="background-update-status"
+                data-update-status={bgUpdateState.status}
+                onClick={() => setUpdateModalOpen(true)}
+                title={bgUpdateState.message || ''}
+                className={`hidden sm:inline-flex items-center gap-1 rounded-xl px-2 py-1 text-[10px] font-semibold shrink-0 cursor-pointer whitespace-nowrap border ${
+                  bgUpdateState.status === 'restart_required'
+                    ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-400/50'
+                    : bgUpdateState.status === 'updated'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-400/50'
+                    : 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-400/40'
+                }`}
+              >
+                {bgUpdateState.status === 'checking' || bgUpdateState.status === 'updating'
+                  ? language === 'en'
+                    ? 'Checking in background...'
+                    : 'جاري التحقق في الخلفية...'
+                  : bgUpdateState.status === 'restart_required'
+                  ? language === 'en'
+                    ? 'Restart / Install Update'
+                    : 'يتطلب التثبيت / إعادة التشغيل'
+                  : language === 'en'
+                  ? 'Updated'
+                  : 'تم التحديث'}
+              </button>
+            )}
           </div>
 
           <nav
@@ -4595,12 +5169,21 @@ export default function App() {
             {(() => {
               const pendingTotal = outboxStatus ? outboxStatus.pendingCount : syncQueue.length;
               const isSyncActive = isSyncFlushing || Boolean(outboxStatus?.isSyncing);
+              const activeErrorText = outboxStatus?.lastError || syncIssueMessage;
+              const hasSyncError = Boolean(
+                isOnline &&
+                  !isSyncActive &&
+                  pendingTotal === 0 &&
+                  (outboxStatus?.status === 'error' || activeErrorText)
+              );
               const syncStateAttr = !isOnline
                 ? 'offline'
                 : isSyncActive
                 ? 'syncing'
                 : pendingTotal > 0
                 ? 'pending'
+                : hasSyncError
+                ? 'error'
                 : 'synced';
               return (
                 <button
@@ -4611,9 +5194,10 @@ export default function App() {
                   data-sync-state={syncStateAttr}
                   data-pending-count={String(pendingTotal)}
                   onClick={() => {
-                    if (typeof navigator !== 'undefined' && navigator.onLine) {
+                    if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
                       setIsOnline(true);
                       setSyncIssueMessage(null);
+                      setLastSyncError(null, true);
                       void runOrderedReconnectSyncRef.current();
                     }
                   }}
@@ -4623,8 +5207,10 @@ export default function App() {
                       : isSyncActive
                       ? t('syncingStatus')
                       : pendingTotal > 0
-                      ? `${syncIssueMessage || t('pendingSyncCompact')} · ${t('retrySync')}`
-                      : syncIssueMessage || t('syncedStatus')
+                      ? `${activeErrorText || t('pendingSyncCompact')} · ${t('retrySync')}`
+                      : hasSyncError
+                      ? `${activeErrorText} · ${t('retrySync')}`
+                      : t('syncedStatus')
                   }
                   className="inline-flex items-center gap-1.5 rounded-xl glass-subtle hover:opacity-95 px-2.5 sm:px-3 min-h-[40px] text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
@@ -4636,6 +5222,8 @@ export default function App() {
                         ? 'bg-sky-500 animate-pulse'
                         : pendingTotal > 0
                         ? 'bg-amber-500'
+                        : hasSyncError
+                        ? 'bg-rose-500'
                         : 'bg-emerald-600'
                     }`}
                   />
@@ -4646,6 +5234,10 @@ export default function App() {
                       ? t('syncingStatus')
                       : pendingTotal > 0
                       ? `${t('pendingSyncCompact')} (${pendingTotal})`
+                      : hasSyncError
+                      ? language === 'en'
+                        ? 'Sync error'
+                        : 'تعذرت المزامنة'
                       : t('syncedStatus')}
                   </span>
                 </button>
@@ -5486,6 +6078,22 @@ export default function App() {
         inAppUpdateError={inAppUpdateError}
         isAppLockEnabled={appLockEnabled}
         onOpenAppLockSettings={() => setAppLockModalOpen(true)}
+        desktopBgSettings={desktopBgSettings}
+        onSaveDesktopBgSettings={(nextBg) => {
+          const savedBg = saveDesktopBackgroundSettings({
+            ...nextBg,
+            lowSpecMode: Boolean(appearance.lowSpecMode),
+          });
+          setDesktopBgSettings(savedBg);
+        }}
+        androidBgSettings={androidBgSettings}
+        onSaveAndroidBgSettings={(nextAndroidBg) => {
+          const savedAndroid = saveAndroidBackgroundSettings({
+            ...nextAndroidBg,
+            lowSpecMode: Boolean(appearance.lowSpecMode),
+          });
+          setAndroidBgSettings(savedAndroid);
+        }}
         onOpenComposio={() => {
           setSettingsOpen(false);
           setComposioModalOpen(true);
@@ -5655,6 +6263,7 @@ export default function App() {
         newCustomColumns={[]}
         maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
         knownAssignmentIssues={knownAssignmentIssues}
+        imageSyncWarnings={pendingImportReview?.imageSyncWarnings}
         onClose={() => setPendingImportReview(null)}
         onConfirm={handleConfirmImportReview}
       />
@@ -5884,6 +6493,7 @@ export default function App() {
               overridePhone: cleanPhone,
             });
             void triggerLoginBackup(cleanName, cleanPhone);
+            void runBackgroundAccountDeltaSync(cleanName, cleanPhone);
           }
         }}
         onClose={() => setUserRegModalOpen(false)}
@@ -5918,6 +6528,7 @@ export default function App() {
               overridePhone: cleanPhone,
             });
             void triggerLoginBackup(cleanName, cleanPhone);
+            void runBackgroundAccountDeltaSync(cleanName, cleanPhone);
           }
         }}
         onClose={() => setSplashWelcomeGuideOpen(false)}

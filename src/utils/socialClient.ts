@@ -1,5 +1,6 @@
 import {
   deleteJsonFromBackendEndpoints,
+  formatSyncDiagnosticSummary,
   getJsonFromBackendEndpoints,
   getOrCreateDeviceId,
   patchJsonToBackendEndpoints,
@@ -19,6 +20,7 @@ import {
   IDB_POSTS_OUTBOX_KEY,
   notifyOutboxChanged,
   readStorageArrayWithFallback,
+  setLastSyncError,
   setMemoryPendingCount,
   upsertFifoQueueItem,
   writeStorageJsonResilient,
@@ -135,10 +137,11 @@ function buildActorQuery(): string {
 
 function buildActorHeaders(): Record<string, string> {
   const profile = loadOperatorProfile();
-  const deviceId = getOrCreateDeviceId();
+  const deviceId = getOrCreateDeviceId().replace(/[^\x20-\x7E]/g, '');
+  const cleanPhone = (profile.phone || '').replace(/[^\x20-\x7E]/g, '').trim();
   return {
     'X-Device-Id': deviceId,
-    ...(profile.phone ? { 'X-Operator-Phone': profile.phone } : {}),
+    ...(cleanPhone ? { 'X-Operator-Phone': cleanPhone } : {}),
   };
 }
 
@@ -296,6 +299,9 @@ let lastProfanitySyncAt = 0;
 export async function syncRemoteProfanityRules(
   force = false
 ): Promise<{ ok: boolean; blockedWords: string[]; allowedWords: string[] } & ScopedProfanityRulesConfig> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { ok: false, ...getScopedProfanityRules(), ...getCustomProfanityRules() };
+  }
   const now = Date.now();
   if (!force && now - lastProfanitySyncAt < 8_000) {
     return { ok: true, ...getScopedProfanityRules(), ...getCustomProfanityRules() };
@@ -307,7 +313,7 @@ export async function syncRemoteProfanityRules(
       chat?: { enabled?: boolean; blockedWords?: string[]; allowedWords?: string[] };
       blockedWords?: string[];
       allowedWords?: string[];
-    }>('/api/social/profanity-rules', { timeoutMs: 4_500 });
+    }>('/api/social/profanity-rules', { timeoutMs: 2_500 });
     if (outcome.ok && outcome.data) {
       lastProfanitySyncAt = Date.now();
       if (outcome.data.posts || outcome.data.chat) {
@@ -370,7 +376,6 @@ export async function createSocialPost(params: {
   imageDataUrl?: string;
   clientTempId?: string;
 }): Promise<{ ok: boolean; queuedOffline?: boolean; post?: SocialPostItem; error?: string }> {
-  await syncRemoteProfanityRules();
   const profile = loadOperatorProfile();
   const deviceId = getOrCreateDeviceId();
   const clientTempId =
@@ -391,6 +396,8 @@ export async function createSocialPost(params: {
     };
   }
 
+  await syncRemoteProfanityRules();
+
   const outcome = await postJsonToBackendEndpoints<{
     ok: boolean;
     post?: SocialPostItem;
@@ -408,6 +415,9 @@ export async function createSocialPost(params: {
   );
 
   if (!outcome.ok && outcome.retriable) {
+    const diag = formatSyncDiagnosticSummary();
+    const reasonText = [outcome.error, diag].filter(Boolean).join(' · ');
+    setLastSyncError(reasonText || 'تعذر الوصول للخادم أثناء نشر البوست');
     enqueueOfflinePost({
       clientTempId,
       text: params.text,
@@ -417,8 +427,16 @@ export async function createSocialPost(params: {
     return {
       ok: false,
       queuedOffline: true,
-      error: 'تعذر الوصول للخادم حالياً — تم حفظ البوست في صندوق الانتظار وسيرفع تلقائياً.',
+      error: reasonText
+        ? `تعذر الوصول للخادم (${reasonText}) — تم حفظ البوست في صندوق الانتظار وسيرفع تلقائياً.`
+        : 'تعذر الوصول للخادم حالياً — تم حفظ البوست في صندوق الانتظار وسيرفع تلقائياً.',
     };
+  }
+
+  if (outcome.ok) {
+    setLastSyncError(null);
+  } else if (outcome.error) {
+    setLastSyncError(outcome.error);
   }
 
   return {
@@ -637,7 +655,6 @@ export async function sendChatMessage(params: {
   message?: InternalChatMessage;
   error?: string;
 }> {
-  await syncRemoteProfanityRules();
   const profile = loadOperatorProfile();
   const deviceId = getOrCreateDeviceId();
   const clientTempId =
@@ -659,6 +676,8 @@ export async function sendChatMessage(params: {
     };
   }
 
+  await syncRemoteProfanityRules();
+
   const outcome = await postJsonToBackendEndpoints<{
     ok: boolean;
     message?: InternalChatMessage;
@@ -677,6 +696,9 @@ export async function sendChatMessage(params: {
   );
 
   if (!outcome.ok && outcome.retriable) {
+    const diag = formatSyncDiagnosticSummary();
+    const reasonText = [outcome.error, diag].filter(Boolean).join(' · ');
+    setLastSyncError(reasonText || 'تعذر الوصول للخادم أثناء إرسال الرسالة');
     enqueueOfflineChatMessage({
       clientTempId,
       recipientKey: params.recipientKey,
@@ -687,8 +709,14 @@ export async function sendChatMessage(params: {
     return {
       ok: false,
       queuedOffline: true,
-      error: outcome.error,
+      error: reasonText || outcome.error,
     };
+  }
+
+  if (outcome.ok) {
+    setLastSyncError(null);
+  } else if (outcome.error) {
+    setLastSyncError(outcome.error);
   }
 
   return {

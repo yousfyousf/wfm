@@ -16,13 +16,27 @@ import {
   saveCompanionOnboardingState,
   snapFlamePositionToSideEdge,
 } from '../../src/utils/inAppAssistantLogic';
+import { InternalChatView } from '../../src/components/InternalChatView';
+import { OneDriveSettingsModal } from '../../src/components/OneDriveSettingsModal';
+import { PostsFeedView } from '../../src/components/PostsFeedView';
+import { UserExcelSheetPanel } from '../../src/components/UserExcelSheetPanel';
+import {
+  DEFAULT_ANDROID_BACKGROUND_SETTINGS,
+  createInitialAndroidBackgroundRuntimeState,
+  executeAndroidBoundedPauseFlush,
+  executeAndroidResumeSyncCycle,
+  isAndroidCapacitorRuntime,
+} from '../../src/utils/androidBackgroundSync';
 import {
   DEFAULT_OPERATOR_PROFILE,
   STORAGE_OPERATOR_PROFILE_KEY,
   loadOperatorProfile,
   saveOperatorProfile,
 } from '../../src/utils/operatorProfile';
+import { INITIAL_SEED_REPORTS } from '../../src/utils/reportLogic';
 import { GITHUB_RELEASES_URL, getAppDownloadLinks, isStandaloneApp } from '../../src/utils/runtimeEnv';
+import { detectClientRuntimeKind, resolveApiEndpoints } from '../../src/utils/telemetrySync';
+import { USER_SHEET_LOW_SPEC_PAGE_SIZE, paginateUserSheetRows } from '../../src/utils/userExcelSheetLogic';
 import { readProjectTextFile, withEmulatedUiEnvironment } from './uiTestHarness';
 
 describe('UI Environment [Android Mobile Touch / Capacitor APK WebView — 390x844]', () => {
@@ -146,6 +160,158 @@ describe('UI Environment [Android Mobile Touch / Capacitor APK WebView — 390x8
       const androidConfigScript = readProjectTextFile('mobile-android/scripts/configure-android.mjs');
       expect(androidConfigScript).toContain("ensureAttribute('application', 'android:supportsRtl', 'true')");
       expect(androidConfigScript).toContain('setUseWideViewPort(true)');
+    });
+  });
+
+  test('routes APK social/sync traffic cleanly to cloud HTTPS, renders Posts/Chat & Low-Spec UserSheet, and verifies Android CI build', () => {
+    withEmulatedUiEnvironment('android', () => {
+      expect(detectClientRuntimeKind()).toBe('capacitor');
+      const postEndpoints = resolveApiEndpoints('/api/social/posts');
+      expect(postEndpoints[0].startsWith('https://')).toBe(true);
+      expect(postEndpoints.includes('/api/social/posts')).toBe(false);
+
+      const androidProfile = {
+        ...DEFAULT_OPERATOR_PROFILE,
+        name: 'أحمد الميداني',
+        phone: '0551234567',
+        hasCompletedOnboarding: true,
+        hideSplashOnStartup: true,
+      };
+
+      // Posts & Chat render cleanly on 390x844 mobile WebView
+      const postsHtml = renderToString(
+        React.createElement(PostsFeedView, {
+          operatorProfile: androidProfile,
+          isOwner: false,
+        })
+      );
+      expect(postsHtml).toContain('textarea');
+
+      const chatHtml = renderToString(
+        React.createElement(InternalChatView, {
+          operatorProfile: androidProfile,
+        })
+      );
+      expect(chatHtml.length).toBeGreaterThan(100);
+
+      // Low-Spec UserExcelSheetPanel caps page size to 50 rows & renders without backdrop-blur lag
+      const samplePng =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+      const paged = paginateUserSheetRows(
+        Array.from({ length: 70 }, (_, i) => ({
+          ...INITIAL_SEED_REPORTS[0],
+          id: `mob-${i}`,
+        })),
+        1,
+        true
+      );
+      expect(paged.pageSize).toBe(USER_SHEET_LOW_SPEC_PAGE_SIZE);
+      expect(paged.visibleRows.length).toBe(50);
+
+      const mobileSheetHtml = renderToString(
+        React.createElement(UserExcelSheetPanel, {
+          workspace: {
+            userKey: 'mob_user',
+            deviceId: 'mob_dev',
+            operatorName: 'أحمد الميداني',
+            operatorPhone: '0551234567',
+            reports: [{ ...INITIAL_SEED_REPORTS[0], beforeImageDataUrl: samplePng, beforeImageName: 'قبل.jpg' }],
+            customColumns: [],
+          },
+          lowSpecMode: true,
+          localDeviceId: 'owner',
+          directPulling: false,
+          banBusy: false,
+          isEn: false,
+          onClose: () => {},
+          onDirectPull: () => {},
+          onExportExcel: () => {},
+          onBanUser: () => {},
+          onUnbanUser: () => {},
+        })
+      );
+      expect(mobileSheetHtml).toContain('data-testid="user-excel-sheet-panel"');
+      expect(mobileSheetHtml).not.toContain('backdrop-blur');
+      expect(mobileSheetHtml).toContain('قبل.jpg');
+
+      // Android CapacitorHttp + CI APK verification
+      const capConfig = readProjectTextFile('mobile-android/capacitor.config.json');
+      expect(capConfig).toContain('"CapacitorHttp"');
+      expect(capConfig).toContain('"enabled": true');
+
+      const ciYaml = readProjectTextFile('.github/workflows/build-exe-apk.yml');
+      expect(ciYaml).toContain('test -s ../out/BalaghatTracker-Android.apk');
+      expect(ciYaml).toContain('androidBackgroundSync.test.ts');
+    });
+  });
+
+  test('renders Android Background & Resume Sync settings card and handles pause/resume/network-restore cleanly', async () => {
+    await withEmulatedUiEnvironment('android', async ({ windowMock }) => {
+      expect(isAndroidCapacitorRuntime(windowMock as never)).toBe(true);
+
+      const settingsHtml = renderToString(
+        React.createElement(OneDriveSettingsModal, {
+          isOpen: true,
+          settings: {
+            excelFilename: 'balaghat.xlsx',
+            alertsEnabled: true,
+            dailyReminderEnabled: true,
+            maxDelayMinutesThreshold: 15,
+            approachingMinutesWindow: 5,
+          },
+          androidBgSettings: { ...DEFAULT_ANDROID_BACKGROUND_SETTINGS, lowSpecMode: true },
+          onClose: () => {},
+          onSave: () => {},
+        })
+      );
+      expect(settingsHtml).toContain('data-testid="android-background-sync-card"');
+      expect(settingsHtml).toContain('data-testid="android-bg-resume-checkbox"');
+      expect(settingsHtml).toContain('data-testid="android-bg-pause-flush-checkbox"');
+      expect(settingsHtml).toContain('data-testid="android-bg-pull-delta-checkbox"');
+      expect(settingsHtml).toContain('نشط على الأندرويد');
+
+      const androidConfigScript = readProjectTextFile('mobile-android/scripts/configure-android.mjs');
+      expect(androidConfigScript).toContain('android.permission.ACCESS_NETWORK_STATE');
+
+      let indicatorResetCount = 0;
+      const pauseOutcome = await executeAndroidBoundedPauseFlush({
+        settings: { ...DEFAULT_ANDROID_BACKGROUND_SETTINGS, lowSpecMode: true },
+        isOnline: false,
+        pendingCount: 2,
+        flushOutbox: async () => true,
+        onGuaranteeUiReset: () => {
+          indicatorResetCount += 1;
+        },
+      });
+      expect(pauseOutcome.uiResetApplied).toBe(true);
+      expect(indicatorResetCount).toBe(1);
+
+      let resumedFlush = false;
+      const resumeOutcome = await executeAndroidResumeSyncCycle({
+        reason: 'network_restored',
+        isOnline: true,
+        hasPendingOutbox: true,
+        settings: { ...DEFAULT_ANDROID_BACKGROUND_SETTINGS, lowSpecMode: true },
+        state: createInitialAndroidBackgroundRuntimeState(),
+        operatorName: 'فهد الجنوبي',
+        operatorPhone: '0559876543',
+        flushOutbox: async () => {
+          resumedFlush = true;
+          return true;
+        },
+        pullAccountDelta: async ({ accountKey }) => {
+          expect(accountKey).toContain('966559876543');
+          return { ok: true, addedCount: 2, updatedCount: 0 };
+        },
+        onGuaranteeUiReset: () => {
+          indicatorResetCount += 1;
+        },
+      });
+      expect(resumeOutcome.executed).toBe(true);
+      expect(resumedFlush).toBe(true);
+      expect(resumeOutcome.addedCount).toBe(2);
+      expect(resumeOutcome.nextState.status).toBe('synced');
+      expect(indicatorResetCount).toBe(2);
     });
   });
 });

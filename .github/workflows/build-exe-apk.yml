@@ -54,7 +54,9 @@ jobs:
         run: cargo test --manifest-path rust-core/Cargo.toml --verbose
 
       - name: Build production web bundle
-        run: npm run build
+        run: |
+          npm run build
+          test -s dist/index.html
 
   prepare-release:
     name: Prepare GitHub release
@@ -136,7 +138,18 @@ jobs:
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Build web bundle for desktop
-        run: npm run build:electron
+        env:
+          VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL || 'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
+          VITE_SHARED_CLOUD_BACKEND: ${{ vars.VITE_SHARED_CLOUD_BACKEND || 'https://ais-pre-6fzr6u57hpponr4nvkrr3a-637089368129.europe-west3.run.app' }}
+        run: |
+          npm run build:electron
+          test -s desktop-electron/dist/index.html
+
+      - name: Run Windows Desktop & Portable verification tests
+        shell: bash
+        run: |
+          npx tsx --test src/utils/desktopBackgroundMode.test.ts src/utils/telemetrySync.test.ts src/utils/backgroundUpdateCoordinator.test.ts
+          npm run test:ui:windows
 
       - name: Install Electron build tools
         working-directory: desktop-electron
@@ -156,6 +169,8 @@ jobs:
         run: |
           npx electron-builder --win --x64 --publish never
           ls -la release
+          test -s release/BalaghatTracker-Setup-x64.exe
+          test -s release/BalaghatTracker-Portable-x64.exe
 
       - name: Upload installer to the release
         shell: bash
@@ -231,9 +246,17 @@ jobs:
           ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools"
 
       - name: Build web bundle
+        env:
+          VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL || 'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
+          VITE_SHARED_CLOUD_BACKEND: ${{ vars.VITE_SHARED_CLOUD_BACKEND || 'https://ais-pre-6fzr6u57hpponr4nvkrr3a-637089368129.europe-west3.run.app' }}
         run: |
           npm install --legacy-peer-deps --no-audit --no-fund
           npm run build
+
+      - name: Run Android APK & Background Resume verification tests
+        run: |
+          npx tsx --test src/utils/androidBackgroundSync.test.ts src/utils/syncIdentityAndDedupe.test.ts src/utils/outboxQueue.test.ts
+          npm run test:ui:android
 
       - name: Install Capacitor & configure Android project
         working-directory: mobile-android
@@ -252,6 +275,7 @@ jobs:
           ./gradlew assembleDebug --no-daemon
           mkdir -p ../out
           cp app/build/outputs/apk/debug/app-debug.apk ../out/BalaghatTracker-Android.apk
+          test -s ../out/BalaghatTracker-Android.apk
 
       - name: Upload APK to the release
         env:

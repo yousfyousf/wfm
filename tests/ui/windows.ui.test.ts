@@ -11,6 +11,15 @@ import {
   getResponsiveCompanionSize,
   snapFlamePositionToSideEdge,
 } from '../../src/utils/inAppAssistantLogic';
+import { OneDriveSettingsModal } from '../../src/components/OneDriveSettingsModal';
+import { UserExcelSheetPanel } from '../../src/components/UserExcelSheetPanel';
+import {
+  DEFAULT_DESKTOP_BACKGROUND_SETTINGS,
+  isDesktopElectronAvailable,
+  resolveWindowCloseDecision,
+} from '../../src/utils/desktopBackgroundMode';
+import { INITIAL_SEED_REPORTS } from '../../src/utils/reportLogic';
+import { detectClientRuntimeKind, resolveApiEndpoints } from '../../src/utils/telemetrySync';
 import {
   GITHUB_RELEASES_URL,
   getAppDownloadLinks,
@@ -18,7 +27,7 @@ import {
 } from '../../src/utils/runtimeEnv';
 import { readProjectTextFile, withEmulatedUiEnvironment } from './uiTestHarness';
 
-describe('UI Environment [Windows Desktop / Electron EXE / WebView2 — 1400x880]', () => {
+describe('UI Environment [Windows Desktop / Electron EXE & Portable / WebView2 — 1400x880]', () => {
   test('detects Electron standalone runtime, verifies EXE window geometry, and resolves GitHub Releases links', () => {
     withEmulatedUiEnvironment('windows', ({ windowMock }) => {
       expect(isStandaloneApp(windowMock as never)).toBe(true);
@@ -140,6 +149,104 @@ describe('UI Environment [Windows Desktop / Electron EXE / WebView2 — 1400x880
       expect(modalHtml).toContain('data-testid="cursor-settings-panel"');
       expect(modalHtml).toContain('data-testid="appearance-cursor-wameed-mini"');
       expect(modalHtml).toContain('data-testid="appearance-cursor-soft-ring"');
+    });
+  });
+
+  test('verifies Windows Portable EXE runtime, System Tray background mode settings UI, and CI build outputs', () => {
+    withEmulatedUiEnvironment('windows', () => {
+      expect(isDesktopElectronAvailable()).toBe(true);
+      expect(detectClientRuntimeKind()).toBe('electron');
+
+      // file:// Electron skips broken relative URLs and goes directly to cloud endpoints
+      const endpoints = resolveApiEndpoints('/api/social/posts');
+      expect(endpoints[0].startsWith('https://')).toBe(true);
+      expect(endpoints.includes('/api/social/posts')).toBe(false);
+
+      // Background Tray mode closes window to System Tray unless user chooses full_quit
+      expect(
+        resolveWindowCloseDecision({
+          isQuitting: false,
+          closeBehavior: 'background_tray',
+          platform: 'win32',
+          pendingSyncCount: 2,
+          lowSpecMode: false,
+        })
+      ).toMatchObject({
+        action: 'hide_to_tray',
+        shouldFlushBeforeAction: true,
+        shouldNotifyTray: true,
+        preserveSession: true,
+      });
+      expect(
+        resolveWindowCloseDecision({
+          isQuitting: false,
+          closeBehavior: 'full_quit',
+          platform: 'win32',
+        }).action
+      ).toBe('quit');
+
+      // OneDriveSettingsModal exposes Windows Background Mode & Quit App controls when running in Electron
+      const settingsHtml = renderToString(
+        React.createElement(OneDriveSettingsModal, {
+          isOpen: true,
+          settings: {
+            excelFilename: 'reports.xlsx',
+            alertsEnabled: true,
+            dailyReminderEnabled: true,
+            maxDelayMinutesThreshold: 15,
+            approachingMinutesWindow: 5,
+          },
+          onClose: () => {},
+          onSave: () => {},
+          desktopBgSettings: DEFAULT_DESKTOP_BACKGROUND_SETTINGS,
+        })
+      );
+      expect(settingsHtml).toContain('data-testid="desktop-background-mode-card"');
+      expect(settingsHtml).toContain('data-testid="desktop-bg-tray-radio"');
+      expect(settingsHtml).toContain('data-testid="desktop-bg-quit-radio"');
+      expect(settingsHtml).toContain('data-testid="desktop-minimize-tray-checkbox"');
+      expect(settingsHtml).toContain('data-testid="desktop-quit-fully-btn"');
+
+      // Portable build config & main.cjs Portable paths + CI workflow checks
+      const electronPkg = readProjectTextFile('desktop-electron/package.json');
+      expect(electronPkg).toContain('"portable"');
+      expect(electronPkg).toContain('${productName}-Portable-${arch}.${ext}');
+
+      const electronMain = readProjectTextFile('desktop-electron/main.cjs');
+      expect(electronMain).toContain('PORTABLE_EXECUTABLE_DIR');
+      expect(electronMain).toContain('BalaghatTrackerData');
+      expect(electronMain).toContain('new Tray(');
+      expect(electronMain).toContain('quit-app-fully');
+
+      const ciYaml = readProjectTextFile('.github/workflows/build-exe-apk.yml');
+      expect(ciYaml).toContain('test -s release/BalaghatTracker-Setup-x64.exe');
+      expect(ciYaml).toContain('test -s release/BalaghatTracker-Portable-x64.exe');
+
+      // User Excel Sheet panel renders smoothly on 1400x880 Windows viewport
+      const sheetHtml = renderToString(
+        React.createElement(UserExcelSheetPanel, {
+          workspace: {
+            userKey: 'win_user',
+            deviceId: 'win_dev',
+            operatorName: 'م. سالم',
+            operatorPhone: '0559988776',
+            reports: INITIAL_SEED_REPORTS,
+            customColumns: [],
+          },
+          lowSpecMode: false,
+          localDeviceId: 'owner',
+          directPulling: false,
+          banBusy: false,
+          isEn: false,
+          onClose: () => {},
+          onDirectPull: () => {},
+          onExportExcel: () => {},
+          onBanUser: () => {},
+          onUnbanUser: () => {},
+        })
+      );
+      expect(sheetHtml).toContain('data-testid="user-excel-sheet-panel"');
+      expect(sheetHtml).toContain('15027062015550');
     });
   });
 });

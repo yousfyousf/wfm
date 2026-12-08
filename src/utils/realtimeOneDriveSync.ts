@@ -55,27 +55,36 @@ export const IDB_SYNC_QUEUE_KEY = 'balaghat_idb_onedrive_realtime_queue_v1';
 export const MAX_SYNC_QUEUE_LENGTH = 500;
 export const MAX_SYNC_RETRIES = 15;
 export const SYNC_REQUEST_TIMEOUT_MS = 12_000;
-const MAX_SYNC_IMAGE_DATA_URL_LENGTH = 32_768;
+const MAX_SYNC_IMAGE_DATA_URL_LENGTH = 250_000;
+const MAX_APPS_SCRIPT_CELL_IMAGE_LEN = 38_000;
 
 let idbQueueWriteChain: Promise<unknown> = Promise.resolve();
 
-function sanitizeReportForSync(report?: ReportRecord): ReportRecord | undefined {
-  if (!report) return undefined;
+function sanitizeReportForSync(
+  report?: ReportRecord,
+  maxImageLen = MAX_SYNC_IMAGE_DATA_URL_LENGTH
+): { report?: ReportRecord; omittedImages: number } {
+  if (!report) return { report: undefined, omittedImages: 0 };
+  let omittedImages = 0;
   const beforeTooLarge =
     typeof report.beforeImageDataUrl === 'string' &&
-    report.beforeImageDataUrl.length > MAX_SYNC_IMAGE_DATA_URL_LENGTH;
+    report.beforeImageDataUrl.length > maxImageLen;
+  if (beforeTooLarge) omittedImages += 1;
+
   const afterTooLarge =
     typeof report.afterImageDataUrl === 'string' &&
-    report.afterImageDataUrl.length > MAX_SYNC_IMAGE_DATA_URL_LENGTH;
+    report.afterImageDataUrl.length > maxImageLen;
+  if (afterTooLarge) omittedImages += 1;
 
   let customValuesChanged = false;
   let nextCustomValues = report.customValues;
   if (report.customValues && typeof report.customValues === 'object') {
     const cloned: Record<string, string> = {};
     for (const [k, v] of Object.entries(report.customValues)) {
-      if (typeof v === 'string' && v.length > MAX_SYNC_IMAGE_DATA_URL_LENGTH && v.startsWith('data:image/')) {
+      if (typeof v === 'string' && v.length > maxImageLen && v.startsWith('data:image/')) {
         cloned[k] = '[omitted_large_image]';
         customValuesChanged = true;
+        omittedImages += 1;
       } else {
         cloned[k] = v;
       }
@@ -86,17 +95,20 @@ function sanitizeReportForSync(report?: ReportRecord): ReportRecord | undefined 
   }
 
   if (!beforeTooLarge && !afterTooLarge && !customValuesChanged) {
-    return report;
+    return { report, omittedImages: 0 };
   }
   return {
-    ...report,
-    beforeImageDataUrl: beforeTooLarge
-      ? '[omitted_large_image]'
-      : report.beforeImageDataUrl,
-    afterImageDataUrl: afterTooLarge
-      ? '[omitted_large_image]'
-      : report.afterImageDataUrl,
-    customValues: nextCustomValues,
+    report: {
+      ...report,
+      beforeImageDataUrl: beforeTooLarge
+        ? '[omitted_large_image]'
+        : report.beforeImageDataUrl,
+      afterImageDataUrl: afterTooLarge
+        ? '[omitted_large_image]'
+        : report.afterImageDataUrl,
+      customValues: nextCustomValues,
+    },
+    omittedImages,
   };
 }
 
@@ -121,6 +133,7 @@ export function createRealtimeSyncEvent(params: {
   const displayTime = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
   const id = `sync-${now.getTime()}-${Math.random().toString(36).slice(2, 7)}`;
 
+  const sanitized = sanitizeReportForSync(params.report, MAX_SYNC_IMAGE_DATA_URL_LENGTH);
   return {
     id,
     actionType: params.actionType,
@@ -133,10 +146,13 @@ export function createRealtimeSyncEvent(params: {
     description: params.description || params.summary,
     reportId: params.reportId,
     workOrder: params.workOrder,
-    report: sanitizeReportForSync(params.report),
+    report: sanitized.report,
     changes: params.changes,
     activityLog: params.activityLog,
-    metadata: params.metadata,
+    metadata:
+      sanitized.omittedImages > 0
+        ? { ...(params.metadata || {}), omittedLargeImages: sanitized.omittedImages }
+        : params.metadata,
     retryCount: 0,
     queuedAt: iso,
   };
@@ -261,9 +277,25 @@ export interface WebhookSyncBody {
   };
 }
 
-export function buildWebhookSyncBody(event: RealtimeSyncEvent): WebhookSyncBody {
-  const safeReport = sanitizeReportForSync(event.report);
+export function buildWebhookSyncBody(
+  event: RealtimeSyncEvent,
+  options?: { forAppsScriptCellLimit?: boolean }
+): WebhookSyncBody {
+  const maxImgLen = options?.forAppsScriptCellLimit
+    ? MAX_APPS_SCRIPT_CELL_IMAGE_LEN
+    : MAX_SYNC_IMAGE_DATA_URL_LENGTH;
+  const sanitized = sanitizeReportForSync(event.report, maxImgLen);
+  const safeReport = sanitized.report;
   const arabicDesc = event.description || event.summary;
+  const metadata =
+    sanitized.omittedImages > 0
+      ? {
+          ...(event.metadata || {}),
+          omittedLargeImagesForDriveCell: sanitized.omittedImages,
+          imageAttachmentNote:
+            'تم حفظ الصور محلياً وفي الداشبورد السحابي؛ تم اختصار الصور الكبيرة في Google Apps Script لتفادي حد حجم الخلية دون فقدان أي سجل.',
+        }
+      : event.metadata;
   return {
     appName: SYNC_APP_NAME,
     username: event.username,
@@ -284,29 +316,30 @@ export function buildWebhookSyncBody(event: RealtimeSyncEvent): WebhookSyncBody 
       ...(safeReport ? { report: safeReport } : {}),
       ...(event.changes ? { changes: event.changes } : {}),
       ...(event.activityLog ? { activityLog: event.activityLog } : {}),
-      ...(event.metadata ? { metadata: event.metadata } : {}),
+      ...(metadata ? { metadata } : {}),
     },
   };
 }
-
-
 
 export interface DispatchSyncOutcome {
   ok: boolean;
   statusCode?: number;
   retriable?: boolean;
   error?: string;
+  imageWarning?: string;
 }
 
 const NON_RETRIABLE_HTTP_STATUSES = new Set([400, 404, 405, 413, 415, 422]);
 
 function isPackagedStaticOrigin(): boolean {
   if (typeof window === 'undefined' || !window.location?.protocol) return false;
-  return (
-    window.location.protocol === 'file:' ||
-    window.location.protocol === 'capacitor:' ||
-    window.location.protocol === 'ionic:'
-  );
+  const proto = window.location.protocol.toLowerCase();
+  if (proto === 'file:' || proto === 'capacitor:' || proto === 'ionic:') {
+    return true;
+  }
+  const hostname = (window.location.hostname || '').toLowerCase();
+  const isLoopback = hostname === 'localhost' || hostname === '127.0.0.1';
+  return proto === 'https:' && isLoopback && !window.location.port;
 }
 
 export function resolveEffectiveDriveWebhookUrl(customUrl?: string): string {
@@ -333,7 +366,7 @@ export async function dispatchRealtimeSyncEvent(
   event: RealtimeSyncEvent,
   options?: { timeoutMs?: number; googleDriveWebhookUrl?: string }
 ): Promise<DispatchSyncOutcome> {
-  const webhookBody = buildWebhookSyncBody(event);
+  const webhookBody = buildWebhookSyncBody(event, { forAppsScriptCellLimit: true });
   const targetWebhookUrl = resolveEffectiveDriveWebhookUrl(options?.googleDriveWebhookUrl);
   if (!targetWebhookUrl) {
     return {
@@ -494,7 +527,14 @@ export async function performLoginBackupToDrive(params: {
   const description = `نسخة احتياطية شاملة لملف الإكسيل وسجل الدخول وآخر التعديلات عند تسجيل الدخول (عدد البلاغات: ${recordsCount}) - ${username}`;
   const expectedPath = `نظام متابعة البلاغات / ${username} / Backups / ${filename}`;
 
-  const safeReports = params.reports.map((r) => sanitizeReportForSync(r));
+  let omittedDriveImages = 0;
+  const safeReports = params.reports
+    .map((r) => {
+      const sanitized = sanitizeReportForSync(r, MAX_APPS_SCRIPT_CELL_IMAGE_LEN);
+      omittedDriveImages += sanitized.omittedImages;
+      return sanitized.report;
+    })
+    .filter((r): r is ReportRecord => Boolean(r));
   const recentLogs = (params.activityLogs || []).slice(0, 100);
   const customCols = params.customColumns || [];
 
@@ -513,6 +553,13 @@ export async function performLoginBackupToDrive(params: {
       reports: safeReports,
       customColumns: customCols,
       activityLogs: recentLogs,
+      ...(omittedDriveImages > 0
+        ? {
+            omittedLargeImagesForDriveCell: omittedDriveImages,
+            imageAttachmentNote:
+              'تم حفظ الصور المدمجة محلياً وفي الداشبورد السحابي، وتم اختصار الصور الكبيرة في نسخة Apps Script فقط.',
+          }
+        : {}),
       loginRecord: {
         username,
         userPhone: params.userPhone || '',
@@ -534,7 +581,10 @@ export async function performLoginBackupToDrive(params: {
   if (outcome.ok) {
     return {
       ok: true,
-      message: `تم حفظ النسخة الاحتياطية بنجاح على Google Drive (${recordsCount} بلاغ)`,
+      message:
+        omittedDriveImages > 0
+          ? `تم حفظ النسخة الاحتياطية على Google Drive (${recordsCount} بلاغ) مع اختصار ${omittedDriveImages} صورة كبيرة لحدود Apps Script دون فقدان أي سجل`
+          : `تم حفظ النسخة الاحتياطية بنجاح على Google Drive (${recordsCount} بلاغ)`,
       statusCode: outcome.statusCode,
       filename,
       recordsCount,
@@ -630,16 +680,18 @@ export async function dispatchDashboardWebhookEvent(
     { timeoutMs }
   );
 
-  // Best-effort mirror to /api/sync-webhook (triggers external SYNC_WEBHOOK_URL if configured)
-  void postJsonToBackendEndpoints(
-    '/api/sync-webhook',
-    {
-      ...webhookBody,
-      deviceId,
-      version: CURRENT_APP_VERSION,
-    },
-    { timeoutMs }
-  ).catch(() => undefined);
+  // Best-effort mirror to /api/sync-webhook only when primary delivery succeeded (avoids cascading fallback stalls)
+  if (dashboardOutcome.ok) {
+    void postJsonToBackendEndpoints(
+      '/api/sync-webhook',
+      {
+        ...webhookBody,
+        deviceId,
+        version: CURRENT_APP_VERSION,
+      },
+      { timeoutMs: Math.min(timeoutMs, 5_000) }
+    ).catch(() => undefined);
+  }
 
   // Optional personal Google Drive Apps Script webhook delivery
   const activeDriveUrl = resolveEffectiveDriveWebhookUrl(
@@ -727,7 +779,11 @@ export async function flushSyncQueue(
         workingQueue = dequeueSyncEvent(workingQueue, item.id);
         saveSyncQueue(workingQueue);
         opts?.onQueueUpdated?.(workingQueue);
-        opts?.onIssue?.('تعذرت المزامنة عن بُعد مع الخادم وتم الاحتفاظ بالبيانات محلياً.');
+        opts?.onIssue?.(
+          outcome.error
+            ? `تعذرت المزامنة عن بُعد (${outcome.error}) وتم الاحتفاظ بالبيانات محلياً.`
+            : 'تعذرت المزامنة عن بُعد مع الخادم وتم الاحتفاظ بالبيانات محلياً.'
+        );
         failedCount += 1;
       } else {
         workingQueue = markSyncEventFailed(
@@ -737,7 +793,11 @@ export async function flushSyncQueue(
         );
         saveSyncQueue(workingQueue);
         opts?.onQueueUpdated?.(workingQueue);
-        opts?.onIssue?.('بانتظار استقرار الاتصال لإعادة المزامنة مع لوحة التحكم...');
+        opts?.onIssue?.(
+          outcome.error
+            ? `بانتظار استقرار الاتصال (${outcome.error})`
+            : 'بانتظار استقرار الاتصال لإعادة المزامنة مع لوحة التحكم...'
+        );
         failedCount += 1;
         break;
       }

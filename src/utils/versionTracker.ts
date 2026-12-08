@@ -126,11 +126,16 @@ export async function fetchRemoteVersionJson(options?: {
 
   // 1) First attempt: Local server proxy endpoint (/api/github-updates)
   const isStaticOrigin =
-    typeof window !== 'undefined' && (
-      window.location?.protocol === 'file:' ||
-      window.location?.protocol === 'capacitor:' ||
-      window.location?.protocol === 'ionic:'
-    );
+    typeof window !== 'undefined' &&
+    (() => {
+      const proto = (window.location?.protocol || '').toLowerCase();
+      if (proto === 'file:' || proto === 'capacitor:' || proto === 'ionic:') {
+        return true;
+      }
+      const hostname = (window.location?.hostname || '').toLowerCase();
+      const isLoopback = hostname === 'localhost' || hostname === '127.0.0.1';
+      return proto === 'https:' && isLoopback && !window.location?.port;
+    })();
 
   if (!isStaticOrigin && typeof fetch !== 'undefined') {
     try {

@@ -18,7 +18,24 @@ import {
   getResponsiveCompanionSize,
   snapFlamePositionToSideEdge,
 } from '../../src/utils/inAppAssistantLogic';
-import { getAppDownloadLinks, isStandaloneApp } from '../../src/utils/runtimeEnv';
+import { ComprehensiveAnalyticsView } from '../../src/components/ComprehensiveAnalyticsView';
+import { UserExcelSheetPanel } from '../../src/components/UserExcelSheetPanel';
+import {
+  DEFAULT_COMPANION_PREFERENCES,
+  playTypingKeySound,
+  saveCompanionPreferences,
+} from '../../src/utils/companionConfig';
+import {
+  bindRecordToAccount,
+  buildCanonicalAccountKey,
+  classifyIncomingReport,
+  deduplicateRecordsStrict,
+} from '../../src/utils/syncIdentityAndDedupe';
+import {
+  getAppDownloadLinks,
+  isStandaloneApp,
+} from '../../src/utils/runtimeEnv';
+import { INITIAL_SEED_REPORTS } from '../../src/utils/reportLogic';
 import { readProjectTextFile, withEmulatedUiEnvironment } from './uiTestHarness';
 
 describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
@@ -74,7 +91,7 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
     });
   });
 
-  test('enforces left/right edge-snap on center drags and provides interactive onboarding tour + nickname prompt', () => {
+  test('enforces left/right edge-snap on center drags, typing feedback sound preferences, and reading duration controls', () => {
     withEmulatedUiEnvironment('chrome', ({ profile }) => {
       resetCompanionPreferences();
       const size = getResponsiveCompanionSize(profile.viewport.width, false);
@@ -94,6 +111,17 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
       expect(greeting).toContain('اسمك إيه؟');
       expect(COMPANION_TOUR_DESTINATIONS.length).toBeGreaterThanOrEqual(5);
 
+      // Typing sound helper safely handles Web Audio unavailability & muted states without throwing
+      expect(() => playTypingKeySound(true)).not.toThrow();
+      expect(() => playTypingKeySound(false)).not.toThrow();
+      saveCompanionPreferences({ ...DEFAULT_COMPANION_PREFERENCES, typingSoundEnabled: true });
+
+      const assistantSource = readProjectTextFile('src/components/InAppAssistant.tsx');
+      expect(assistantSource).toContain('data-testid="assistant-typing-sound-toggle"');
+      expect(assistantSource).toContain('data-testid="focus-reading-mode-toggle"');
+      expect(assistantSource).toContain('playTypingKeySound(prefs.typingSoundEnabled)');
+      expect(assistantSource).toContain("setTimeout(() => setCharacterSpeech(''), 3600)");
+
       const assistantHtml = renderToString(
         React.createElement(InAppAssistant, {
           reports: [],
@@ -104,6 +132,7 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
       );
       expect(assistantHtml).toContain('data-testid="in-app-assistant-toggle-btn"');
       expect(assistantHtml).toContain('width:88px;height:88px');
+      resetCompanionPreferences();
     });
   });
 
@@ -150,6 +179,83 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
       for (const preset of AVATAR_PRESETS) {
         expect(companionTabHtml).toContain(`data-testid="avatar-preset-${preset.id}"`);
       }
+    });
+  });
+
+  test('renders Analytics Template Selector & User Excel-Sheet Dashboard Panel with embedded images and strict (name+phone) dedupe', () => {
+    withEmulatedUiEnvironment('chrome', () => {
+      const samplePng =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+      // 1) ComprehensiveAnalyticsView exposes template selector with multiple isolated workspaces
+      const analyticsHtml = renderToString(
+        React.createElement(ComprehensiveAnalyticsView, {
+          reports: INITIAL_SEED_REPORTS,
+          selectedMonth: '11-2026',
+          templateOptions: [
+            { id: 'workspace_main', name: 'لوحة البلاغات الرئيسية', reports: INITIAL_SEED_REPORTS },
+            { id: 'tpl_pump', name: 'كميات الضخ', reports: [] },
+          ],
+        })
+      );
+      expect(analyticsHtml).toContain('data-testid="analysis-template-selector-card"');
+      expect(analyticsHtml).toContain('data-testid="analysis-template-selector-select"');
+      expect(analyticsHtml).toContain('لوحة البلاغات الرئيسية');
+      expect(analyticsHtml).toContain('كميات الضخ');
+
+      // 2) UserExcelSheetPanel renders Excel A/B/C headers, embedded image attachment badge, and template sheets
+      const boundReport = bindRecordToAccount(
+        { ...INITIAL_SEED_REPORTS[0], beforeImageDataUrl: samplePng, beforeImageName: 'صورة_مدمجة.jpg' },
+        { operatorName: 'م. أحمد', operatorPhone: '0551234567' }
+      );
+      const userSheetHtml = renderToString(
+        React.createElement(UserExcelSheetPanel, {
+          workspace: {
+            userKey: 'u_ahmed',
+            deviceId: 'dev_1',
+            operatorName: 'م. أحمد',
+            operatorPhone: '0551234567',
+            programName: 'نظام المتابعة',
+            reports: [boundReport],
+            customColumns: [],
+            activityLogs: [],
+          },
+          lowSpecMode: false,
+          localDeviceId: 'owner_dev',
+          directPulling: false,
+          banBusy: false,
+          isEn: false,
+          onClose: () => {},
+          onDirectPull: () => {},
+          onExportExcel: () => {},
+          onBanUser: () => {},
+          onUnbanUser: () => {},
+        })
+      );
+      expect(userSheetHtml).toContain('data-testid="user-excel-sheet-panel"');
+      expect(userSheetHtml).toContain('data-testid="user-excel-sheet-table"');
+      expect(userSheetHtml).toContain('15027062015550');
+      expect(userSheetHtml).toContain('0551234567');
+      expect(userSheetHtml).toContain('صورة_مدمجة.jpg');
+
+      // 3) Strict identity binding + duplicate prevention across IDs & sync
+      expect(buildCanonicalAccountKey('م. أحمد', '٠٥٥١٢٣٤٥٦٧')).toBe(
+        buildCanonicalAccountKey('م. أحمد', '0551234567')
+      );
+      const cls = classifyIncomingReport([boundReport], {
+        ...boundReport,
+        id: 'dup-id-99',
+      });
+      expect(cls.action).toBe('skip_exact_duplicate');
+      expect(
+        deduplicateRecordsStrict([boundReport, { ...boundReport, id: 'dup-id-99' }]).deduped.length
+      ).toBe(1);
+
+      // 4) GitHub Actions workflow runs web tests + lint + build verification
+      const ciYaml = readProjectTextFile('.github/workflows/build-exe-apk.yml');
+      expect(ciYaml).toContain('npm run test:ui');
+      expect(ciYaml).toContain('npm run lint');
+      expect(ciYaml).toContain('test -s dist/index.html');
     });
   });
 });

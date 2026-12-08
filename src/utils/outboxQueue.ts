@@ -26,7 +26,7 @@ export function getTemplateReportsIdbKey(tabId: string): string {
 
 export const OUTBOX_STATUS_EVENT = 'balaghat:outbox-status-changed';
 
-export type OutboxSyncState = 'synced' | 'syncing' | 'pending' | 'offline';
+export type OutboxSyncState = 'synced' | 'syncing' | 'pending' | 'offline' | 'error';
 
 export interface OutboxCounts {
   syncQueue: number;
@@ -52,6 +52,18 @@ let isCoordinatorSyncing = false;
 let lastSyncedTimestamp: string | null = null;
 let lastSyncErrorMessage: string | null = null;
 let idbMirrorChain: Promise<unknown> = Promise.resolve();
+
+export function setLastSyncError(message: string | null, notify = false): void {
+  const normalized = typeof message === 'string' && message.trim() ? message.trim() : null;
+  lastSyncErrorMessage = normalized;
+  if (notify) {
+    notifyOutboxChanged();
+  }
+}
+
+export function getLastSyncError(): string | null {
+  return lastSyncErrorMessage;
+}
 
 // In-memory counts mirror so even if localStorage hits quota, IDB-backed items stay counted
 const memoryPendingOverrides = new Map<string, number>();
@@ -124,6 +136,8 @@ export function getOutboxStatusSnapshot(options?: { isOnline?: boolean }): Outbo
     status = 'syncing';
   } else if (counts.totalPending > 0) {
     status = 'pending';
+  } else if (lastSyncErrorMessage) {
+    status = 'error';
   }
   return {
     status,
@@ -297,18 +311,44 @@ export interface OrderedFlushResult {
 let activeOrderedFlushPromise: Promise<OrderedFlushResult> | null = null;
 let queuedOrderedFlushAfterCurrent: OrderedFlushStep[] | null = null;
 
+async function runStepWithTimeout(
+  step: OrderedFlushStep,
+  timeoutMs: number
+): Promise<boolean | number | void> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return step.run();
+  }
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      step.run(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`انتهت مهلة المزامنة للخطوة (${step.name})`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 /**
  * Coordinates all offline outbox flushes strictly in sequential FIFO order
  * under an async mutex guard so reconnecting never creates racing writes.
  */
 export async function runOrderedOutboxFlush(
   steps: OrderedFlushStep[],
-  options?: { isOnline?: () => boolean }
+  options?: { isOnline?: () => boolean; stepTimeoutMs?: number }
 ): Promise<OrderedFlushResult> {
   if (activeOrderedFlushPromise) {
     queuedOrderedFlushAfterCurrent = steps;
     return activeOrderedFlushPromise;
   }
+
+  const stepTimeoutMs = options?.stepTimeoutMs ?? 25_000;
 
   const executeBatch = async (batch: OrderedFlushStep[]): Promise<OrderedFlushResult> => {
     const onlineCheck =
@@ -333,27 +373,34 @@ export async function runOrderedOutboxFlush(
     const executedSteps: string[] = [];
     const failedSteps: string[] = [];
 
-    for (const step of batch) {
-      if (!onlineCheck()) {
-        failedSteps.push(step.name);
-        break;
-      }
-      executedSteps.push(step.name);
-      try {
-        const res = await step.run();
-        if (res === false) {
+    try {
+      for (const step of batch) {
+        if (!onlineCheck()) {
           failedSteps.push(step.name);
+          break;
         }
-      } catch (err) {
-        failedSteps.push(step.name);
-        lastSyncErrorMessage = err instanceof Error ? err.message : 'sync_step_failed';
+        executedSteps.push(step.name);
+        try {
+          const res = await runStepWithTimeout(step, stepTimeoutMs);
+          if (res === false) {
+            failedSteps.push(step.name);
+            if (!lastSyncErrorMessage) {
+              lastSyncErrorMessage = `تعذرت مزامنة (${step.name})`;
+            }
+          }
+        } catch (err) {
+          failedSteps.push(step.name);
+          lastSyncErrorMessage = err instanceof Error ? err.message : 'sync_step_failed';
+        }
       }
+    } finally {
+      isCoordinatorSyncing = false;
     }
 
-    isCoordinatorSyncing = false;
     const isNowOnline = onlineCheck();
     if (isNowOnline && failedSteps.length === 0) {
       lastSyncedTimestamp = new Date().toISOString();
+      lastSyncErrorMessage = null;
     }
     const snap = getOutboxStatusSnapshot({ isOnline: isNowOnline });
     notifyOutboxChanged();
@@ -368,20 +415,35 @@ export async function runOrderedOutboxFlush(
 
   const runner = (async (): Promise<OrderedFlushResult> => {
     let result = await executeBatch(steps);
-    while (queuedOrderedFlushAfterCurrent) {
+    let followUpPasses = 0;
+    while (
+      queuedOrderedFlushAfterCurrent &&
+      followUpPasses < 1 &&
+      !result.skippedOffline &&
+      result.failedSteps.length === 0
+    ) {
+      followUpPasses += 1;
       const nextSteps = queuedOrderedFlushAfterCurrent;
       queuedOrderedFlushAfterCurrent = null;
       result = await executeBatch(nextSteps);
     }
+    queuedOrderedFlushAfterCurrent = null;
     return result;
   })().finally(() => {
+    isCoordinatorSyncing = false;
     if (activeOrderedFlushPromise === runner) {
       activeOrderedFlushPromise = null;
     }
+    notifyOutboxChanged();
   });
 
   activeOrderedFlushPromise = runner;
   return runner;
+}
+
+export function releaseSyncingIndicatorSafe(): void {
+  isCoordinatorSyncing = false;
+  notifyOutboxChanged();
 }
 
 export function resetOutboxCoordinatorStateForTests(): void {

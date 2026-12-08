@@ -190,9 +190,13 @@ export const CommunityNotesView: React.FC = () => {
       window.clearTimeout(cloudTimerRef.current);
     }
     cloudTimerRef.current = window.setTimeout(() => {
-      void saveCloudNotes(latestNotesRef.current).then((ok) => {
-        setSaveState(ok ? 'saved' : 'offline');
-      });
+      void saveCloudNotes(latestNotesRef.current)
+        .then((ok) => {
+          setSaveState(ok ? 'saved' : 'offline');
+        })
+        .catch(() => {
+          setSaveState('offline');
+        });
     }, 650);
   };
 

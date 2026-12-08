@@ -16,20 +16,28 @@ import {
   upsertFifoQueueItem,
   writeStorageJsonResilient,
 } from './outboxQueue.ts';
+import {
+  bindRecordToAccount,
+  buildCanonicalAccountKey,
+  computeAccountSnapshotDigest,
+  deduplicateRecordsStrict,
+  mergeAccountDeltaRecords,
+} from './syncIdentityAndDedupe.ts';
 
 export const PRIMARY_CLOUD_BACKEND =
-  'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
-export const SHARED_CLOUD_BACKEND =
   'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
-export const DEV_CLOUD_BACKEND =
-  'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
+export const SHARED_CLOUD_BACKEND =
+  'https://ais-pre-6fzr6u57hpponr4nvkrr3a-637089368129.europe-west3.run.app';
 export const LEGACY_DEV_CLOUD_BACKEND =
   'https://ais-pre-xbsff7yjxcuwog4rpkttwp-893107686929.europe-west2.run.app';
+export const DEV_CLOUD_BACKEND =
+  'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
 const CUSTOM_BACKEND_STORAGE_KEY = 'balaghat_custom_backend_url';
 
 const STORAGE_DEVICE_ID_KEY = 'balaghat_device_id_v2';
 const STORAGE_OFFLINE_QUEUE_KEY = 'balaghat_telemetry_queue_v2';
-const DEFAULT_REQUEST_TIMEOUT_MS = 12_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+const MAX_DIAGNOSTIC_ENTRIES = 60;
 
 export interface TelemetryPayload {
   eventId?: string;
@@ -120,12 +128,107 @@ export function getOrCreateDeviceId(): string {
   }
 }
 
-function getValidatedCustomBackendOrigin(): string | null {
-  if (typeof window === 'undefined') return null;
+export type ClientRuntimeKind = 'web' | 'electron' | 'capacitor' | 'node';
+
+export interface SyncDiagnosticEntry {
+  id: string;
+  timestamp: string;
+  runtime: ClientRuntimeKind;
+  method: string;
+  path: string;
+  endpoint: string;
+  ok: boolean;
+  statusCode?: number;
+  durationMs: number;
+  reason: string;
+}
+
+const syncDiagnosticEntries: SyncDiagnosticEntry[] = [];
+let rememberedWorkingOrigin: string | null = null;
+
+export function detectClientRuntimeKind(): ClientRuntimeKind {
+  if (typeof window === 'undefined') return 'node';
+  const win = window as unknown as {
+    location?: { protocol?: string; hostname?: string; port?: string };
+    electronPlatform?: { isElectron?: boolean };
+    Capacitor?: { isNativePlatform?: () => boolean };
+  };
+  if (win.electronPlatform?.isElectron || win.location?.protocol === 'file:') {
+    return 'electron';
+  }
   try {
-    const raw = localStorage.getItem(CUSTOM_BACKEND_STORAGE_KEY)?.trim();
-    if (!raw) return null;
-    const parsed = new URL(raw);
+    if (win.Capacitor?.isNativePlatform?.()) return 'capacitor';
+  } catch {
+    // ignore
+  }
+  const proto = (win.location?.protocol || '').toLowerCase();
+  const host = (win.location?.hostname || '').toLowerCase();
+  if (
+    proto === 'capacitor:' ||
+    proto === 'ionic:' ||
+    (proto === 'https:' &&
+      (host === 'localhost' || host === '127.0.0.1') &&
+      !win.location?.port)
+  ) {
+    return 'capacitor';
+  }
+  return 'web';
+}
+
+function recordSyncDiagnostic(entry: Omit<SyncDiagnosticEntry, 'id' | 'timestamp' | 'runtime'>): void {
+  const fullEntry: SyncDiagnosticEntry = {
+    id: `diag_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: new Date().toISOString(),
+    runtime: detectClientRuntimeKind(),
+    ...entry,
+  };
+  syncDiagnosticEntries.push(fullEntry);
+  if (syncDiagnosticEntries.length > MAX_DIAGNOSTIC_ENTRIES) {
+    syncDiagnosticEntries.splice(0, syncDiagnosticEntries.length - MAX_DIAGNOSTIC_ENTRIES);
+  }
+  if (!fullEntry.ok && typeof console !== 'undefined' && typeof console.warn === 'function') {
+    console.warn(
+      `[SyncDiag][${fullEntry.runtime}] ${fullEntry.method} ${fullEntry.endpoint} -> ${
+        fullEntry.statusCode ?? 'ERR'
+      } (${fullEntry.reason}) [${fullEntry.durationMs}ms]`
+    );
+  }
+}
+
+export function getSyncDiagnostics(): SyncDiagnosticEntry[] {
+  return [...syncDiagnosticEntries];
+}
+
+export function getLastSyncDiagnostic(): SyncDiagnosticEntry | null {
+  return syncDiagnosticEntries.length > 0
+    ? syncDiagnosticEntries[syncDiagnosticEntries.length - 1]
+    : null;
+}
+
+export function clearSyncDiagnostics(): void {
+  syncDiagnosticEntries.length = 0;
+}
+
+export function formatSyncDiagnosticSummary(entry: SyncDiagnosticEntry | null = getLastSyncDiagnostic()): string {
+  if (!entry) return '';
+  const statusPart = entry.statusCode ? `HTTP ${entry.statusCode}` : 'NET_ERR';
+  return `[${entry.runtime}] ${entry.method} ${entry.path} (${statusPart}: ${entry.reason})`;
+}
+
+export function resetBackendClientStateForTests(): void {
+  rememberedWorkingOrigin = null;
+  syncDiagnosticEntries.length = 0;
+  lastSyncedAccountDigestMap.clear();
+}
+
+const lastSyncedAccountDigestMap = new Map<string, string>();
+
+function validateBackendOrigin(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
     if (parsed.protocol === 'https:') {
       return parsed.origin;
     }
@@ -139,6 +242,60 @@ function getValidatedCustomBackendOrigin(): string | null {
     return null;
   }
   return null;
+}
+
+function getValidatedCustomBackendOrigin(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return validateBackendOrigin(localStorage.getItem(CUSTOM_BACKEND_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function getConfiguredEnvBackends(): string[] {
+  const candidates: unknown[] = [];
+  if (typeof window !== 'undefined') {
+    const winCfg = window as unknown as { __BALAGHAT_BACKEND_URL__?: unknown };
+    if (winCfg.__BALAGHAT_BACKEND_URL__) {
+      candidates.push(winCfg.__BALAGHAT_BACKEND_URL__);
+    }
+  }
+  try {
+    const metaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env;
+    if (metaEnv) {
+      candidates.push(
+        metaEnv.VITE_API_BASE_URL,
+        metaEnv.VITE_BACKEND_URL,
+        metaEnv.VITE_SHARED_CLOUD_BACKEND
+      );
+    }
+  } catch {
+    // ignore in non-ESM/Node environments without import.meta.env
+  }
+  const out: string[] = [];
+  for (const c of candidates) {
+    const valid = validateBackendOrigin(c);
+    if (valid && !out.includes(valid)) {
+      out.push(valid);
+    }
+  }
+  return out;
+}
+
+function sanitizeHttpHeaderValue(raw: string): string {
+  return String(raw || '').replace(/[^\x20-\x7E]/g, '').trim();
+}
+
+function sanitizeHeadersRecord(headers: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    const clean = sanitizeHttpHeaderValue(v);
+    if (clean) {
+      out[k] = clean;
+    }
+  }
+  return out;
 }
 
 export function resolveApiEndpoints(apiPath: string): string[] {
@@ -172,16 +329,30 @@ export function resolveApiEndpoints(apiPath: string): string[] {
     endpoints.push(`${customOrigin}${normalizedPath}`);
   }
 
+  for (const envOrigin of getConfiguredEnvBackends()) {
+    endpoints.push(`${envOrigin}${normalizedPath}`);
+  }
+
   endpoints.push(`${PRIMARY_CLOUD_BACKEND}${normalizedPath}`);
   endpoints.push(`${SHARED_CLOUD_BACKEND}${normalizedPath}`);
-  endpoints.push(`${DEV_CLOUD_BACKEND}${normalizedPath}`);
   endpoints.push(`${LEGACY_DEV_CLOUD_BACKEND}${normalizedPath}`);
+  endpoints.push(`${DEV_CLOUD_BACKEND}${normalizedPath}`);
 
   if (packagedOrNative) {
     endpoints.push(`http://127.0.0.1:3000${normalizedPath}`);
   }
 
-  return [...new Set(endpoints)];
+  const unique = [...new Set(endpoints)];
+  if (rememberedWorkingOrigin) {
+    const preferred =
+      rememberedWorkingOrigin === 'same-origin'
+        ? normalizedPath
+        : `${rememberedWorkingOrigin}${normalizedPath}`;
+    if (unique.includes(preferred)) {
+      return [preferred, ...unique.filter((item) => item !== preferred)];
+    }
+  }
+  return unique;
 }
 
 function resolveFetchCredentialsForEndpoint(endpoint: string): RequestCredentials {
@@ -205,7 +376,21 @@ interface ElectronBackendProxyBridge {
     headers?: Record<string, string>;
     body?: string;
     timeoutMs?: number;
-  }) => Promise<{ ok: boolean; status: number; text: string; error?: string }>;
+  }) => Promise<{
+    ok: boolean;
+    status: number;
+    text: string;
+    redirectedToAuth?: boolean;
+    contentType?: string;
+    error?: string;
+  }>;
+}
+
+function isLikelyHtmlOrAuthPage(text: string, contentType = '', finalUrl = ''): boolean {
+  if (finalUrl.toLowerCase().includes('accounts.google.com')) return true;
+  if (contentType.toLowerCase().includes('text/html')) return true;
+  const trimmed = text.trimStart().slice(0, 128).toLowerCase();
+  return trimmed.startsWith('<!doctype html') || trimmed.startsWith('<html');
 }
 
 async function performEndpointHttpRequest(params: {
@@ -214,8 +399,9 @@ async function performEndpointHttpRequest(params: {
   headers: Record<string, string>;
   bodyText?: string;
   timeoutMs: number;
-}): Promise<{ ok: boolean; status: number; text: string }> {
+}): Promise<{ ok: boolean; status: number; text: string; authBlocked?: boolean; proxyError?: string }> {
   const { endpoint, method, headers, bodyText, timeoutMs } = params;
+  const cleanHeaders = sanitizeHeadersRecord(headers);
   const electronBridge =
     typeof window !== 'undefined'
       ? (window as unknown as { electronPlatform?: ElectronBackendProxyBridge }).electronPlatform
@@ -232,15 +418,21 @@ async function performEndpointHttpRequest(params: {
     const proxied = await electronBridge.backendRequest({
       url: endpoint,
       method,
-      headers,
+      headers: cleanHeaders,
       body: bodyText,
       timeoutMs,
     });
     if (proxied && typeof proxied.status === 'number') {
+      const text = typeof proxied.text === 'string' ? proxied.text : '';
+      const htmlAuth =
+        Boolean(proxied.redirectedToAuth) ||
+        isLikelyHtmlOrAuthPage(text, proxied.contentType || '');
       return {
-        ok: Boolean(proxied.ok),
-        status: proxied.status,
-        text: typeof proxied.text === 'string' ? proxied.text : '',
+        ok: Boolean(proxied.ok) && !htmlAuth,
+        status: htmlAuth && proxied.status < 400 ? 401 : proxied.status,
+        text,
+        authBlocked: htmlAuth,
+        proxyError: proxied.error,
       };
     }
   }
@@ -250,25 +442,72 @@ async function performEndpointHttpRequest(params: {
     ? setTimeout(() => controller.abort(), timeoutMs)
     : undefined;
 
+  const isCrossOriginAbsolute = /^https?:\/\//i.test(endpoint);
+
   try {
     const res = await fetch(endpoint, {
       method,
       credentials: resolveFetchCredentialsForEndpoint(endpoint),
-      headers,
+      headers: cleanHeaders,
       ...(bodyText !== undefined ? { body: bodyText } : {}),
       mode: 'cors',
+      ...(isCrossOriginAbsolute ? { redirect: 'manual' as RequestRedirect } : {}),
       ...(controller ? { signal: controller.signal } : {}),
     });
     if (timer) clearTimeout(timer);
+
+    // Cross-origin 3xx redirects under redirect:'manual' produce opaqueredirect (status 0)
+    if (res.type === 'opaqueredirect' || res.status === 0) {
+      return {
+        ok: false,
+        status: 401,
+        text: '',
+        authBlocked: true,
+        proxyError: 'auth_redirect_blocked',
+      };
+    }
+
     const text = await res.text();
+    const contentType =
+      typeof res.headers?.get === 'function' ? res.headers.get('content-type') || '' : '';
+    const htmlAuth = isLikelyHtmlOrAuthPage(text, contentType, res.url || '');
+
     return {
-      ok: res.ok,
-      status: res.status,
+      ok: res.ok && !htmlAuth,
+      status: htmlAuth && res.status < 400 ? 401 : res.status,
       text,
+      authBlocked: htmlAuth,
     };
   } catch (err) {
     if (timer) clearTimeout(timer);
     throw err;
+  }
+}
+
+function rememberWorkingEndpointOrigin(endpoint: string): void {
+  if (endpoint.startsWith('/')) {
+    rememberedWorkingOrigin = 'same-origin';
+    return;
+  }
+  try {
+    rememberedWorkingOrigin = new URL(endpoint).origin;
+  } catch {
+    // ignore
+  }
+}
+
+function clearRememberedIfMatched(endpoint: string): void {
+  if (!rememberedWorkingOrigin) return;
+  if (endpoint.startsWith('/') && rememberedWorkingOrigin === 'same-origin') {
+    rememberedWorkingOrigin = null;
+    return;
+  }
+  try {
+    if (new URL(endpoint).origin === rememberedWorkingOrigin) {
+      rememberedWorkingOrigin = null;
+    }
+  } catch {
+    // ignore
   }
 }
 
@@ -288,6 +527,7 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
   let sawNonRetriableClientError = false;
 
   for (const ep of endpoints) {
+    const startedAt = Date.now();
     try {
       const hasBody = payload !== undefined && method !== 'DELETE';
       const bodyText = hasBody ? JSON.stringify(payload) : undefined;
@@ -314,6 +554,16 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
       }
 
       if (res.ok && parsed && parsed.ok !== false) {
+        rememberWorkingEndpointOrigin(ep);
+        recordSyncDiagnostic({
+          method,
+          path: apiPath,
+          endpoint: ep,
+          ok: true,
+          statusCode: res.status,
+          durationMs: Date.now() - startedAt,
+          reason: 'ok',
+        });
         return {
           ok: true,
           statusCode: res.status,
@@ -322,13 +572,29 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
         };
       }
 
-      if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+      clearRememberedIfMatched(ep);
+
+      if (res.authBlocked) {
+        lastError = 'تم توجيه الطلب إلى بوابة تسجيل الدخول بدلاً من الخادم — جاري تجربة المسار البديل';
+      } else if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
         lastError = parsed.error.trim();
       } else if (parsed && typeof parsed.message === 'string' && parsed.message.trim()) {
         lastError = parsed.message.trim();
+      } else if (res.proxyError) {
+        lastError = `${res.proxyError} (HTTP ${res.status})`;
       } else {
         lastError = `HTTP ${res.status}`;
       }
+
+      recordSyncDiagnostic({
+        method,
+        path: apiPath,
+        endpoint: ep,
+        ok: false,
+        statusCode: res.status,
+        durationMs: Date.now() - startedAt,
+        reason: res.authBlocked ? 'auth_redirect_blocked' : parsed ? lastError : 'non_json_or_http_error',
+      });
 
       if (res.status === 401 && parsed) {
         return {
@@ -375,17 +641,32 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
         };
       }
 
-      // Non-JSON 401/403 from an intermediate proxy (like Cloud Run preview auth HTML) must keep retrying fallbacks
+      // Structured 4xx rejection from any public API endpoint (e.g. profanity block, validation error)
       if (parsed && res.status >= 400 && res.status < 500 && res.status !== 404 && res.status !== 429) {
-        sawNonRetriableClientError = true;
+        return {
+          ok: false,
+          statusCode: res.status,
+          retriable: false,
+          error: lastError,
+          data: parsed as T,
+        };
       }
     } catch (err) {
+      clearRememberedIfMatched(ep);
       lastError =
         err instanceof Error && err.name === 'AbortError'
           ? 'انتهت مهلة الاتصال بالخادم'
           : err instanceof Error
           ? err.message
           : 'خطأ في الشبكة';
+      recordSyncDiagnostic({
+        method,
+        path: apiPath,
+        endpoint: ep,
+        ok: false,
+        durationMs: Date.now() - startedAt,
+        reason: lastError,
+      });
     }
   }
 
@@ -453,6 +734,7 @@ export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
   let lastError = 'تعذر الاتصال بالخادم المركزي';
 
   for (const ep of endpoints) {
+    const startedAt = Date.now();
     try {
       const res = await performEndpointHttpRequest({
         endpoint: ep,
@@ -475,6 +757,16 @@ export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
       }
 
       if (res.ok && parsed && parsed.ok !== false) {
+        rememberWorkingEndpointOrigin(ep);
+        recordSyncDiagnostic({
+          method: 'GET',
+          path: apiPath,
+          endpoint: ep,
+          ok: true,
+          statusCode: res.status,
+          durationMs: Date.now() - startedAt,
+          reason: 'ok',
+        });
         return {
           ok: true,
           statusCode: res.status,
@@ -482,6 +774,28 @@ export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
           data: parsed as T,
         };
       }
+
+      clearRememberedIfMatched(ep);
+
+      if (res.authBlocked) {
+        lastError = 'تم توجيه الطلب إلى بوابة تسجيل الدخول بدلاً من الخادم — جاري تجربة المسار البديل';
+      } else if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+        lastError = parsed.error.trim();
+      } else if (res.proxyError) {
+        lastError = `${res.proxyError} (HTTP ${res.status})`;
+      } else {
+        lastError = `HTTP ${res.status}`;
+      }
+
+      recordSyncDiagnostic({
+        method: 'GET',
+        path: apiPath,
+        endpoint: ep,
+        ok: false,
+        statusCode: res.status,
+        durationMs: Date.now() - startedAt,
+        reason: res.authBlocked ? 'auth_redirect_blocked' : parsed ? lastError : 'non_json_or_http_error',
+      });
 
       if (res.status === 401 && parsed) {
         return {
@@ -493,12 +807,6 @@ export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
             'انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً.',
           data: parsed as T,
         };
-      }
-
-      if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
-        lastError = parsed.error.trim();
-      } else {
-        lastError = `HTTP ${res.status}`;
       }
 
       if (res.status === 403 && parsed?.banned === true) {
@@ -535,12 +843,21 @@ export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
         };
       }
     } catch (err) {
+      clearRememberedIfMatched(ep);
       lastError =
         err instanceof Error && err.name === 'AbortError'
           ? 'انتهت مهلة الاتصال بالخادم'
           : err instanceof Error
           ? err.message
           : 'خطأ في الشبكة';
+      recordSyncDiagnostic({
+        method: 'GET',
+        path: apiPath,
+        endpoint: ep,
+        ok: false,
+        durationMs: Date.now() - startedAt,
+        reason: lastError,
+      });
     }
   }
 
@@ -755,27 +1072,93 @@ export function setDirtyWorkspaceSnapshot(dirty: boolean): void {
   notifyOutboxChanged();
 }
 
-function sanitizeLightReportItem(raw: unknown): unknown {
+let lastImageSyncWarning: string | null = null;
+
+export function getLastImageSyncWarning(): string | null {
+  return lastImageSyncWarning;
+}
+
+async function compressSnapshotImageDataUrl(dataUrl: string): Promise<string> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) return '';
+  if (dataUrl.length <= MAX_SNAPSHOT_IMAGE_LEN) return dataUrl;
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return dataUrl;
+  }
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('decode_failed'));
+      el.src = dataUrl;
+    });
+    let width = img.naturalWidth || img.width || 900;
+    let height = img.naturalHeight || img.height || 900;
+    const maxSide = 900;
+    if (width > maxSide || height > maxSide) {
+      const ratio = Math.min(maxSide / width, maxSide / height);
+      width = Math.max(1, Math.round(width * ratio));
+      height = Math.max(1, Math.round(height * ratio));
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return dataUrl;
+    ctx.drawImage(img, 0, 0, width, height);
+    let quality = 0.76;
+    let out = canvas.toDataURL('image/jpeg', quality);
+    while (out.length > MAX_SNAPSHOT_IMAGE_LEN && quality > 0.32) {
+      quality = Math.max(0.3, quality - 0.14);
+      out = canvas.toDataURL('image/jpeg', quality);
+    }
+    return out;
+  } catch {
+    return dataUrl;
+  }
+}
+
+async function sanitizeLightReportItemAsync(
+  raw: unknown,
+  onOmittedImage?: () => void
+): Promise<unknown> {
   if (!raw || typeof raw !== 'object') return raw;
   const r = raw as Record<string, unknown>;
-  const beforeImg = typeof r.beforeImageDataUrl === 'string' ? r.beforeImageDataUrl : '';
-  const afterImg = typeof r.afterImageDataUrl === 'string' ? r.afterImageDataUrl : '';
+  const rawBefore = typeof r.beforeImageDataUrl === 'string' ? r.beforeImageDataUrl : '';
+  const rawAfter = typeof r.afterImageDataUrl === 'string' ? r.afterImageDataUrl : '';
+
+  const beforeImg = rawBefore.startsWith('data:image/')
+    ? await compressSnapshotImageDataUrl(rawBefore)
+    : '';
+  const afterImg = rawAfter.startsWith('data:image/')
+    ? await compressSnapshotImageDataUrl(rawAfter)
+    : '';
+
+  if (beforeImg && beforeImg.length > MAX_SNAPSHOT_IMAGE_LEN) {
+    onOmittedImage?.();
+  }
+  if (afterImg && afterImg.length > MAX_SNAPSHOT_IMAGE_LEN) {
+    onOmittedImage?.();
+  }
+
   let lightCustomValues = r.customValues;
   if (r.customValues && typeof r.customValues === 'object' && !Array.isArray(r.customValues)) {
     const cvCopy: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(r.customValues as Record<string, unknown>)) {
-      if (
-        typeof v === 'string' &&
-        v.startsWith('data:image/') &&
-        v.length > MAX_SNAPSHOT_IMAGE_LEN
-      ) {
-        cvCopy[k] = '';
+      if (typeof v === 'string' && v.startsWith('data:image/')) {
+        const compressedCv = await compressSnapshotImageDataUrl(v);
+        if (compressedCv.length > MAX_SNAPSHOT_IMAGE_LEN) {
+          cvCopy[k] = '';
+          onOmittedImage?.();
+        } else {
+          cvCopy[k] = compressedCv;
+        }
       } else {
         cvCopy[k] = v;
       }
     }
     lightCustomValues = cvCopy;
   }
+
   return {
     ...r,
     beforeImageDataUrl:
@@ -804,6 +1187,7 @@ export async function syncUserWorkspaceSnapshot(params: {
   notes?: unknown[];
   version?: string;
   onPendingDualDeleteIds?: (ids: string[]) => void;
+  onImageSyncWarning?: (warning: string) => void;
 }): Promise<boolean> {
   if (typeof window === 'undefined') return false;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -817,26 +1201,86 @@ export async function syncUserWorkspaceSnapshot(params: {
     (params.operatorName || profile.name || 'مستخدم_عام').trim() || 'مستخدم_عام';
   const operatorPhone = (params.operatorPhone || profile.phone || '').trim();
 
-  const lightReports = (Array.isArray(params.reports) ? params.reports : [])
-    .slice(0, 10_000)
-    .map(sanitizeLightReportItem);
+  const identityCtx = {
+    operatorName,
+    operatorPhone,
+  };
+  const accountKey = buildCanonicalAccountKey(operatorName, operatorPhone);
+
+  const boundSourceReports = deduplicateRecordsStrict(
+    (Array.isArray(params.reports) ? params.reports : [])
+      .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+      .map((r) => bindRecordToAccount(r, identityCtx)),
+    identityCtx
+  ).deduped;
+
+  let omittedImagesCount = 0;
+  const markOmitted = () => {
+    omittedImagesCount += 1;
+  };
+
+  const lightReports = await Promise.all(
+    boundSourceReports
+      .slice(0, 10_000)
+      .map((item) => sanitizeLightReportItemAsync(item, markOmitted))
+  );
 
   let lightTemplateReports: Record<string, unknown[]> | undefined;
   if (params.templateReports && typeof params.templateReports === 'object') {
     const mapOut: Record<string, unknown[]> = {};
     for (const [tabId, list] of Object.entries(params.templateReports)) {
       if (!Array.isArray(list)) continue;
-      mapOut[tabId] = list.slice(0, 2000).map(sanitizeLightReportItem);
+      const boundTpl = deduplicateRecordsStrict(
+        list
+          .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+          .map((r) => bindRecordToAccount(r, identityCtx)),
+        identityCtx
+      ).deduped;
+      mapOut[tabId] = await Promise.all(
+        boundTpl.slice(0, 2000).map((item) => sanitizeLightReportItemAsync(item, markOmitted))
+      );
     }
     if (Object.keys(mapOut).length > 0) {
       lightTemplateReports = mapOut;
     }
   }
 
+  if (omittedImagesCount > 0) {
+    const warnMsg = `تمت مزامنة السجلات بنجاح مع استثناء ${omittedImagesCount} صورة كبيرة تتجاوز الحد المسموح (${Math.round(
+      MAX_SNAPSHOT_IMAGE_LEN / 1024
+    )}KB)، بينما تبقى الصور محفوظة محلياً على جهازك.`;
+    lastImageSyncWarning = warnMsg;
+    params.onImageSyncWarning?.(warnMsg);
+  } else {
+    lastImageSyncWarning = null;
+  }
+
+  const snapshotDigest = accountKey
+    ? computeAccountSnapshotDigest({
+        accountKey,
+        reports: lightReports,
+        customColumns: Array.isArray(params.customColumns) ? params.customColumns.slice(0, 60) : [],
+        templateReports: lightTemplateReports,
+        notes: Array.isArray(params.notes) ? params.notes.slice(0, 100) : [],
+        programName: params.programName,
+        columnTitles: params.columnTitles,
+      })
+    : '';
+
+  if (
+    accountKey &&
+    snapshotDigest &&
+    !hasDirtyWorkspaceSnapshot() &&
+    lastSyncedAccountDigestMap.get(accountKey) === snapshotDigest
+  ) {
+    return true;
+  }
+
   const payload = {
     deviceId,
     operatorName,
     operatorPhone,
+    ...(accountKey ? { accountKey } : {}),
     version: params.version || CURRENT_APP_VERSION,
     ...(params.programName ? { programName: params.programName } : {}),
     ...(params.columnTitles ? { columnTitles: params.columnTitles } : {}),
@@ -855,6 +1299,10 @@ export async function syncUserWorkspaceSnapshot(params: {
   }>('/api/telemetry/snapshot', payload, {
     timeoutMs: 15_000,
   });
+
+  if (outcome.ok && accountKey && snapshotDigest) {
+    lastSyncedAccountDigestMap.set(accountKey, snapshotDigest);
+  }
 
   setDirtyWorkspaceSnapshot(!outcome.ok);
 
@@ -969,33 +1417,28 @@ export async function restoreUserWorkspaceFromDashboard(params: {
 }
 
 /**
- * Merges restored records into existing local records without deleting any local record,
- * skipping any records flagged in owner pendingDualDeleteIds.
+ * Merges restored records into existing local records using strict exact-match
+ * deduplication (ID + workOrder + operationDate + full content/attachments),
+ * updating only when a strictly newer updatedAt or missing attachment exists.
  */
-export function mergeRestoredReportsSafely<T extends { id: string }>(
+export function mergeRestoredReportsSafely<T extends object>(
   localReports: T[],
   restoredReports: T[],
-  blockedIds: string[] = []
-): { merged: T[]; addedCount: number } {
-  const blocked = new Set(blockedIds);
-  const byId = new Map<string, T>();
-  for (const item of localReports) {
-    if (!blocked.has(item.id)) {
-      byId.set(item.id, item);
-    }
-  }
-  let addedCount = 0;
-  for (const remote of restoredReports) {
-    if (blocked.has(remote.id)) continue;
-    if (!byId.has(remote.id)) {
-      byId.set(remote.id, remote);
-      addedCount += 1;
-    }
-  }
-  return {
-    merged: Array.from(byId.values()),
-    addedCount,
-  };
+  blockedIds: string[] = [],
+  identity?: { operatorName?: string; operatorPhone?: string }
+): {
+  merged: T[];
+  addedCount: number;
+  updatedCount: number;
+  skippedDuplicatesCount: number;
+  hasChanges: boolean;
+} {
+  return mergeAccountDeltaRecords<T>(
+    localReports,
+    restoredReports,
+    blockedIds,
+    identity
+  );
 }
 
 

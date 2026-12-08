@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
 import {
   calculateAssignmentMinutes,
   createCustomColumn,
@@ -59,6 +60,8 @@ export interface ExcelImportResult {
   sheetCount: number;
   sheetSummaries: ImportedSheetSummary[];
   hasIssues: boolean;
+  embeddedImagesCount: number;
+  imageSyncWarnings: string[];
 }
 
 type StandardFieldKey =
@@ -249,12 +252,15 @@ function matchStandardHeader(headerText: string): StandardFieldKey | null {
     return 'reportType';
   }
   if (
-    norm.includes('موقع') ||
-    norm.includes('منطقه') ||
-    norm.includes('الحي') ||
-    norm.includes('حي') ||
-    norm.includes('عنوان') ||
-    norm.includes('location')
+    !norm.includes('صوره') &&
+    !norm.includes('photo') &&
+    !norm.includes('image') &&
+    (norm.includes('موقع') ||
+      norm.includes('منطقه') ||
+      norm.includes('الحي') ||
+      norm.includes('حي') ||
+      norm.includes('عنوان') ||
+      norm.includes('location'))
   ) {
     return 'location';
   }
@@ -456,6 +462,134 @@ function arrayBufferToBase64(buffer: ArrayBuffer | Uint8Array): string {
   return Buffer.from(bytes).toString('base64');
 }
 
+function resolveImageExtension(rawExt?: string): 'png' | 'jpeg' | 'webp' | 'gif' {
+  const lower = String(rawExt || '').toLowerCase().replace('.', '');
+  if (lower === 'png') return 'png';
+  if (lower === 'webp') return 'webp';
+  if (lower === 'gif') return 'gif';
+  return 'jpeg';
+}
+
+const MAX_IMPORTED_SYNC_IMAGE_LEN = 240_000;
+
+export async function compressEmbeddedImageDataUrl(
+  dataUrl: string,
+  maxSide = 960,
+  maxLength = MAX_IMPORTED_SYNC_IMAGE_LEN
+): Promise<{ dataUrl: string; compressed: boolean; oversized: boolean }> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) {
+    return { dataUrl: '', compressed: false, oversized: false };
+  }
+  if (dataUrl.length <= maxLength) {
+    return { dataUrl, compressed: false, oversized: false };
+  }
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return {
+      dataUrl,
+      compressed: false,
+      oversized: dataUrl.length > 260_000,
+    };
+  }
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('image_decode_failed'));
+      el.src = dataUrl;
+    });
+    let width = img.naturalWidth || img.width || maxSide;
+    let height = img.naturalHeight || img.height || maxSide;
+    if (width > maxSide || height > maxSide) {
+      const ratio = Math.min(maxSide / width, maxSide / height);
+      width = Math.max(1, Math.round(width * ratio));
+      height = Math.max(1, Math.round(height * ratio));
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return { dataUrl, compressed: false, oversized: dataUrl.length > 260_000 };
+    }
+    ctx.drawImage(img, 0, 0, width, height);
+    let quality = 0.78;
+    let out = canvas.toDataURL('image/jpeg', quality);
+    while (out.length > maxLength && quality > 0.32) {
+      quality = Math.max(0.3, quality - 0.14);
+      out = canvas.toDataURL('image/jpeg', quality);
+    }
+    if (out.length > maxLength) {
+      const small = document.createElement('canvas');
+      small.width = Math.max(64, Math.round(width * 0.65));
+      small.height = Math.max(64, Math.round(height * 0.65));
+      const sCtx = small.getContext('2d');
+      if (sCtx) {
+        sCtx.drawImage(canvas, 0, 0, small.width, small.height);
+        out = small.toDataURL('image/jpeg', 0.65);
+      }
+    }
+    return {
+      dataUrl: out,
+      compressed: true,
+      oversized: out.length > 260_000,
+    };
+  } catch {
+    return {
+      dataUrl,
+      compressed: false,
+      oversized: dataUrl.length > 260_000,
+    };
+  }
+}
+
+async function extractDispImgMapFromXlsx(
+  buffer: ArrayBuffer | Uint8Array
+): Promise<Map<string, string>> {
+  const dispMap = new Map<string, string>();
+  try {
+    const zip = await JSZip.loadAsync(buffer);
+    const cellImagesFile = zip.file('xl/cellimages.xml');
+    const relsFile = zip.file('xl/_rels/cellimages.xml.rels');
+    if (!cellImagesFile || !relsFile) return dispMap;
+
+    const [cellXml, relsXml] = await Promise.all([
+      cellImagesFile.async('string'),
+      relsFile.async('string'),
+    ]);
+
+    const rIdToTarget = new Map<string, string>();
+    const relMatches = relsXml.matchAll(/<Relationship\b[^>]*>/gi);
+    for (const m of relMatches) {
+      const tag = m[0];
+      const idMatch = /\bId="([^"]+)"/i.exec(tag);
+      const targetMatch = /\bTarget="([^"]+)"/i.exec(tag);
+      if (idMatch && targetMatch) {
+        const cleanTarget = targetMatch[1].replace(/^\/+/, '').replace(/^\.\.\//, 'xl/');
+        rIdToTarget.set(idMatch[1], cleanTarget.startsWith('xl/') ? cleanTarget : `xl/${cleanTarget}`);
+      }
+    }
+
+    const picBlocks = cellXml.matchAll(/<etc:cellImage>[\s\S]*?<\/etc:cellImage>/gi);
+    for (const block of picBlocks) {
+      const xml = block[0];
+      const nameMatch = /\bname="(ID_[A-Za-z0-9_-]+)"/i.exec(xml);
+      const embedMatch = /\br:embed="([^"]+)"/i.exec(xml);
+      if (!nameMatch || !embedMatch) continue;
+      const targetPath = rIdToTarget.get(embedMatch[1]);
+      if (!targetPath) continue;
+      const mediaFile = zip.file(targetPath);
+      if (!mediaFile) continue;
+      const bytes = await mediaFile.async('uint8array');
+      const ext = resolveImageExtension(targetPath.split('.').pop());
+      const base64 = arrayBufferToBase64(bytes);
+      dispMap.set(nameMatch[1], `data:image/${ext};base64,${base64}`);
+    }
+  } catch {
+    // non-WPS/standard workbooks simply ignore
+  }
+  return dispMap;
+}
+
 export interface ExcelImportOptions {
   requireDelayReason?: boolean;
   maxDelayThreshold?: number;
@@ -473,6 +607,11 @@ export async function parseExcelWorkbookBuffer(
   await workbook.xlsx.load(
     loadTarget as Parameters<typeof workbook.xlsx.load>[0]
   );
+
+  const dispImgMap = await extractDispImgMapFromXlsx(loadTarget);
+  const imageSyncWarnings: string[] = [];
+  let embeddedImagesCount = 0;
+  let oversizedImagesCount = 0;
 
   const reviewRows: ExcelImportRowReview[] = [];
   const allCustomCols = [...existingColumns];
@@ -533,18 +672,18 @@ export async function parseExcelWorkbookBuffer(
       headerRow.eachCell((cell, colNumber) => {
         const headerName = formatCellAsText(cell.value);
         if (!headerName) return;
+        // Explicit custom columns always take priority over fuzzy standard column matching
+        const existingMatch = allCustomCols.find(
+          (c) => normalizeHeaderText(c.name) === normalizeHeaderText(headerName)
+        );
+        if (existingMatch) {
+          customColIndex.set(colNumber, existingMatch);
+          return;
+        }
         const std = matchStandardHeader(headerName);
         if (std) {
           if (!stdColIndex.has(std)) {
             stdColIndex.set(std, colNumber);
-          }
-        } else {
-          // Match only explicitly existing custom columns; never auto-add extra columns
-          const existingMatch = allCustomCols.find(
-            (c) => normalizeHeaderText(c.name) === normalizeHeaderText(headerName)
-          );
-          if (existingMatch) {
-            customColIndex.set(colNumber, existingMatch);
           }
         }
       });
@@ -564,16 +703,59 @@ export async function parseExcelWorkbookBuffer(
 
     const beforeColIdx = stdColIndex.get('beforeImage');
     const afterColIdx = stdColIndex.get('afterImage');
-    const rowImages = new Map<string, string>();
+    const customImageColSet = new Set<number>();
+    for (const [colNum, customCol] of customColIndex.entries()) {
+      if (customCol.type === 'image') {
+        customImageColSet.add(colNum);
+      }
+    }
+
+    const rowColImages = new Map<string, string>();
+    const rowFallbackImages = new Map<number, string[]>();
+
     for (const imgPlacement of ws.getImages()) {
       const imgIdNum = Number(imgPlacement.imageId);
       const imgData = workbook.getImage(imgIdNum);
       if (!imgData || !imgData.buffer) continue;
-      const row1 = Math.floor(imgPlacement.range.tl.nativeRow) + 1;
-      const col1 = Math.floor(imgPlacement.range.tl.nativeCol) + 1;
-      const ext = imgData.extension === 'png' ? 'png' : 'jpeg';
+
+      const tlObj = imgPlacement.range?.tl as { nativeRow?: number; nativeCol?: number; row?: number; col?: number } | undefined;
+      const brObj = (imgPlacement.range as { br?: { nativeRow?: number; nativeCol?: number; row?: number; col?: number } })?.br;
+      const tlRow = Number(tlObj?.nativeRow ?? tlObj?.row ?? 0);
+      const tlCol = Number(tlObj?.nativeCol ?? tlObj?.col ?? 0);
+      const brRowRaw = brObj?.nativeRow ?? brObj?.row;
+      const brColRaw = brObj?.nativeCol ?? brObj?.col;
+
+      const effectiveRow0 =
+        typeof brRowRaw === 'number' && brRowRaw > tlRow
+          ? tlRow + (brRowRaw - tlRow) * 0.45
+          : tlRow + 0.15;
+      const effectiveCol0 =
+        typeof brColRaw === 'number' && brColRaw > tlCol
+          ? tlCol + (brColRaw - tlCol) * 0.45
+          : tlCol + 0.15;
+
+      const row1 = Math.max(1, Math.floor(effectiveRow0) + 1);
+      const col1 = Math.max(1, Math.floor(effectiveCol0) + 1);
+      const ext = resolveImageExtension(imgData.extension);
       const base64 = arrayBufferToBase64(imgData.buffer as ArrayBuffer | Uint8Array);
-      rowImages.set(`${row1}:${col1}`, `data:image/${ext};base64,${base64}`);
+      const rawDataUrl = `data:image/${ext};base64,${base64}`;
+      const compressed = await compressEmbeddedImageDataUrl(rawDataUrl);
+      if (compressed.oversized) {
+        oversizedImagesCount += 1;
+      }
+      const finalDataUrl = compressed.dataUrl;
+      if (!finalDataUrl) continue;
+
+      rowColImages.set(`${row1}:${col1}`, finalDataUrl);
+      const isMappedSpecificCol =
+        col1 === beforeColIdx ||
+        col1 === afterColIdx ||
+        customImageColSet.has(col1);
+      if (!isMappedSpecificCol) {
+        const list = rowFallbackImages.get(row1) || [];
+        list.push(finalDataUrl);
+        rowFallbackImages.set(row1, list);
+      }
     }
 
     const sheetMonthYear = parseMonthYearFromSheetName(ws.name);
@@ -587,6 +769,17 @@ export async function parseExcelWorkbookBuffer(
       const getVal = (key: StandardFieldKey): ExcelJS.CellValue => {
         const c = stdColIndex.get(key);
         return c ? row.getCell(c).value : null;
+      };
+
+      const resolveDispImgCell = async (cellVal: ExcelJS.CellValue): Promise<string> => {
+        const text = formatCellAsText(cellVal);
+        const match = /DISPIMG\s*\(\s*["']?(ID_[A-Za-z0-9_-]+)["']?/i.exec(text);
+        if (!match) return '';
+        const raw = dispImgMap.get(match[1]);
+        if (!raw) return '';
+        const comp = await compressEmbeddedImageDataUrl(raw);
+        if (comp.oversized) oversizedImagesCount += 1;
+        return comp.dataUrl;
       };
 
       const rawContractor = formatCellAsText(getVal('contractor'));
@@ -607,19 +800,45 @@ export async function parseExcelWorkbookBuffer(
       const customValues: Record<string, string> = {};
       let hasCustomVal = false;
       for (const [colNumber, customCol] of customColIndex.entries()) {
+        if (customCol.type === 'image') {
+          const cellImg =
+            rowColImages.get(`${r}:${colNumber}`) ||
+            (await resolveDispImgCell(row.getCell(colNumber).value));
+          if (cellImg) {
+            customValues[customCol.id] = cellImg;
+            hasCustomVal = true;
+            embeddedImagesCount += 1;
+            continue;
+          }
+        }
         const val = formatCellAsText(row.getCell(colNumber).value);
-        if (val) {
+        if (val && !/^=?DISPIMG\s*\(/i.test(val)) {
           customValues[customCol.id] = val;
           hasCustomVal = true;
         }
       }
 
-      const beforeImageDataUrl = beforeColIdx
-        ? rowImages.get(`${r}:${beforeColIdx}`) || ''
+      const unmappedForRow = rowFallbackImages.get(r) || [];
+      let beforeImageDataUrl = beforeColIdx
+        ? rowColImages.get(`${r}:${beforeColIdx}`) ||
+          (await resolveDispImgCell(row.getCell(beforeColIdx).value))
         : '';
-      const afterImageDataUrl = afterColIdx
-        ? rowImages.get(`${r}:${afterColIdx}`) || ''
+      let afterImageDataUrl = afterColIdx
+        ? rowColImages.get(`${r}:${afterColIdx}`) ||
+          (await resolveDispImgCell(row.getCell(afterColIdx).value))
         : '';
+
+      if (!beforeImageDataUrl && unmappedForRow.length > 0) {
+        beforeImageDataUrl = unmappedForRow[0];
+      }
+      if (!afterImageDataUrl && unmappedForRow.length > (beforeColIdx ? 0 : 1)) {
+        const nextIdx = beforeColIdx ? 0 : 1;
+        if (unmappedForRow[nextIdx] && unmappedForRow[nextIdx] !== beforeImageDataUrl) {
+          afterImageDataUrl = unmappedForRow[nextIdx];
+        }
+      }
+      if (beforeImageDataUrl) embeddedImagesCount += 1;
+      if (afterImageDataUrl) embeddedImagesCount += 1;
 
       const isCompletelyBlank =
         !rawContractor &&
@@ -921,6 +1140,12 @@ export async function parseExcelWorkbookBuffer(
     .filter((item) => item.issues.length === 0)
     .map((item) => item.suggestedRecord);
 
+  if (oversizedImagesCount > 0) {
+    imageSyncWarnings.push(
+      `تم رصد ${oversizedImagesCount} صورة مدمجة بحجم كبير تتجاوز حد المزامنة الفورية — تم الاحتفاظ بجميع السجلات وقد تُستثنى الصور الكبيرة عند الرفع السحابي.`
+    );
+  }
+
   return {
     records: cleanRecords,
     reviewRows,
@@ -929,5 +1154,7 @@ export async function parseExcelWorkbookBuffer(
     sheetCount: workbook.worksheets.length,
     sheetSummaries,
     hasIssues: reviewRows.some((item) => item.issues.length > 0),
+    embeddedImagesCount,
+    imageSyncWarnings,
   };
 }

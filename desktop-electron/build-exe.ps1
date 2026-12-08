@@ -18,6 +18,8 @@ if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
 $root = Resolve-Path (Join-Path $PSScriptRoot "..")
 Push-Location $root
 try {
+    if (-not $env:VITE_BACKEND_URL) { $env:VITE_BACKEND_URL = "https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app" }
+    if (-not $env:VITE_SHARED_CLOUD_BACKEND) { $env:VITE_SHARED_CLOUD_BACKEND = "https://ais-pre-6fzr6u57hpponr4nvkrr3a-637089368129.europe-west3.run.app" }
     Invoke-Step "1) Installing web app packages..." { npm install --no-audit --no-fund }
     Invoke-Step "2) Building web bundle into desktop-electron\dist ..." { npm run build:electron }
 

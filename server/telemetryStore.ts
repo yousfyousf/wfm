@@ -1128,6 +1128,53 @@ function getWorkspaceReportTimestampMs(rep: { updatedAt?: string; createdAt?: st
   return parseIsoTimestampMs(rep.updatedAt) || parseIsoTimestampMs(rep.createdAt) || 0;
 }
 
+function buildServerReportContentDateKey(rep: StoredWorkspaceReport): string {
+  const wo = (rep.workOrder || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const opDate = (rep.operationDate || '').trim();
+  if (wo && wo !== '—' && opDate) {
+    return `wod::${wo}::${opDate}`;
+  }
+  return [
+    (rep.contractor || '').trim().toLowerCase(),
+    (rep.reportType || '').trim().toLowerCase(),
+    (rep.location || '').trim().toLowerCase(),
+    wo,
+    opDate,
+    (rep.operationStartTime || '').trim(),
+    (rep.assignmentDate || '').trim(),
+    (rep.assignmentTime || '').trim(),
+  ].join('§');
+}
+
+function enrichReportImagesIfMissing(
+  winner: StoredWorkspaceReport,
+  loser: StoredWorkspaceReport
+): StoredWorkspaceReport {
+  const merged = { ...winner };
+  if (!merged.beforeImageDataUrl && loser.beforeImageDataUrl) {
+    merged.beforeImageDataUrl = loser.beforeImageDataUrl;
+    if (!merged.beforeImageName && loser.beforeImageName) {
+      merged.beforeImageName = loser.beforeImageName;
+    }
+  }
+  if (!merged.afterImageDataUrl && loser.afterImageDataUrl) {
+    merged.afterImageDataUrl = loser.afterImageDataUrl;
+    if (!merged.afterImageName && loser.afterImageName) {
+      merged.afterImageName = loser.afterImageName;
+    }
+  }
+  if (loser.customValues) {
+    const cv = { ...(merged.customValues || {}) };
+    for (const [k, v] of Object.entries(loser.customValues)) {
+      if (typeof v === 'string' && v.startsWith('data:image/') && !cv[k]) {
+        cv[k] = v;
+      }
+    }
+    if (Object.keys(cv).length > 0) merged.customValues = cv;
+  }
+  return merged;
+}
+
 function pickNewerWorkspaceReport(
   current: StoredWorkspaceReport | undefined,
   candidate: StoredWorkspaceReport
@@ -1135,7 +1182,44 @@ function pickNewerWorkspaceReport(
   if (!current) return candidate;
   const currentTs = getWorkspaceReportTimestampMs(current);
   const candidateTs = getWorkspaceReportTimestampMs(candidate);
-  return candidateTs >= currentTs ? candidate : current;
+  const winner = candidateTs > currentTs ? candidate : current;
+  const loser = winner === candidate ? current : candidate;
+  return enrichReportImagesIfMissing(winner, loser);
+}
+
+function foldDeduplicatedWorkspaceReports(
+  targetList: StoredWorkspaceReport[],
+  ownerDeletedSet: Set<string>,
+  identity: { operatorName: string; operatorPhone: string },
+  limit = MAX_REPORTS_PER_WORKSPACE
+): StoredWorkspaceReport[] {
+  const byId = new Map<string, StoredWorkspaceReport>();
+  const idByContentKey = new Map<string, string>();
+
+  for (const rawRep of targetList) {
+    if (!rawRep || !rawRep.id || ownerDeletedSet.has(rawRep.id)) continue;
+    const stamped: StoredWorkspaceReport = {
+      ...rawRep,
+      operatorName: rawRep.operatorName || identity.operatorName || undefined,
+      operatorPhone: rawRep.operatorPhone || identity.operatorPhone || undefined,
+    };
+    const contentKey = buildServerReportContentDateKey(stamped);
+    const existingByContentId = contentKey ? idByContentKey.get(contentKey) : undefined;
+    const canonicalId = byId.has(stamped.id)
+      ? stamped.id
+      : existingByContentId || stamped.id;
+
+    const merged = pickNewerWorkspaceReport(byId.get(canonicalId), {
+      ...stamped,
+      id: canonicalId,
+    });
+    byId.set(canonicalId, merged);
+    if (contentKey) {
+      idByContentKey.set(contentKey, canonicalId);
+    }
+  }
+
+  return Array.from(byId.values()).slice(0, limit);
 }
 
 function sanitizeSafeIsoTimestamp(raw: unknown): string | undefined {
@@ -1550,34 +1634,23 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
 
     // CRITICAL PERMISSION RULE: Main-app user snapshots NEVER delete existing records
     // from the Owner Dashboard. Only Owner actions (`deleteWorkspaceReport`) can remove them.
-    // Timestamp-aware conflict resolution: newest updatedAt/createdAt wins per report ID.
-    const mergedReportsMap = new Map<string, StoredWorkspaceReport>();
-    for (const sib of siblingMatches) {
-      for (const sibRep of sib.reports || []) {
-        if (!ownerDeletedSet.has(sibRep.id)) {
-          mergedReportsMap.set(
-            sibRep.id,
-            pickNewerWorkspaceReport(mergedReportsMap.get(sibRep.id), sibRep)
-          );
-        }
-      }
-    }
-    for (const prevRep of existing?.reports || []) {
-      if (!ownerDeletedSet.has(prevRep.id)) {
-        mergedReportsMap.set(
-          prevRep.id,
-          pickNewerWorkspaceReport(mergedReportsMap.get(prevRep.id), prevRep)
-        );
-      }
-    }
-    for (const rep of incomingReports) {
-      if (ownerDeletedSet.has(rep.id)) continue;
-      mergedReportsMap.set(
-        rep.id,
-        pickNewerWorkspaceReport(mergedReportsMap.get(rep.id), rep)
-      );
-    }
-    const reports = Array.from(mergedReportsMap.values()).slice(0, MAX_REPORTS_PER_WORKSPACE);
+    // Strict deduplication: deduplicate by both ID and (workOrder + operationDate + content)
+    // and bind strictly to the logged-in (operatorName, operatorPhone) identity.
+    const identityStamp = {
+      operatorName: cleanName,
+      operatorPhone: cleanPhone || existing?.operatorPhone || '',
+    };
+    const allCandidateReports: StoredWorkspaceReport[] = [
+      ...siblingMatches.flatMap((sib) => sib.reports || []),
+      ...(existing?.reports || []),
+      ...incomingReports,
+    ];
+    const reports = foldDeduplicatedWorkspaceReports(
+      allCandidateReports,
+      ownerDeletedSet,
+      identityStamp,
+      MAX_REPORTS_PER_WORKSPACE
+    );
 
     const incomingCols = sanitizeWorkspaceCustomColumns(params.customColumns);
     const mergedColsMap = new Map<string, StoredWorkspaceCustomColumn>();
@@ -1640,36 +1713,30 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
 
     const mergedTemplateReports = (() => {
       const merged: Record<string, StoredWorkspaceReport[]> = {};
-      const foldList = (tabId: string, list: StoredWorkspaceReport[]) => {
-        const byRepId = new Map<string, StoredWorkspaceReport>();
-        for (const prevR of merged[tabId] || []) {
-          if (!ownerDeletedSet.has(prevR.id)) {
-            byRepId.set(prevR.id, prevR);
-          }
-        }
-        for (const nextR of list) {
-          if (!ownerDeletedSet.has(nextR.id)) {
-            byRepId.set(nextR.id, pickNewerWorkspaceReport(byRepId.get(nextR.id), nextR));
-          }
-        }
-        merged[tabId] = Array.from(byRepId.values()).slice(0, 2000);
-      };
+      const allTabIds = new Set<string>();
       for (const sib of siblingMatches) {
         if (sib.templateReports) {
-          for (const [k, list] of Object.entries(sib.templateReports)) {
-            foldList(k, list);
-          }
+          for (const k of Object.keys(sib.templateReports)) allTabIds.add(k);
         }
       }
       if (existing?.templateReports) {
-        for (const [k, list] of Object.entries(existing.templateReports)) {
-          foldList(k, list);
-        }
+        for (const k of Object.keys(existing.templateReports)) allTabIds.add(k);
       }
       if (incomingTemplateReports) {
-        for (const [k, list] of Object.entries(incomingTemplateReports)) {
-          foldList(k, list);
-        }
+        for (const k of Object.keys(incomingTemplateReports)) allTabIds.add(k);
+      }
+      for (const tabId of allTabIds) {
+        const combinedTabReports: StoredWorkspaceReport[] = [
+          ...siblingMatches.flatMap((sib) => sib.templateReports?.[tabId] || []),
+          ...(existing?.templateReports?.[tabId] || []),
+          ...(incomingTemplateReports?.[tabId] || []),
+        ];
+        merged[tabId] = foldDeduplicatedWorkspaceReports(
+          combinedTabReports,
+          ownerDeletedSet,
+          identityStamp,
+          2000
+        );
       }
       return Object.keys(merged).length > 0 ? merged : undefined;
     })();
@@ -2039,9 +2106,26 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
       }
     }
 
+    const restoredReports = foldDeduplicatedWorkspaceReports(
+      Array.from(reportsById.values()),
+      deletedTombstones,
+      {
+        operatorName: matchingWorkspaces[0].operatorName,
+        operatorPhone: matchingWorkspaces[0].operatorPhone,
+      },
+      MAX_REPORTS_PER_WORKSPACE
+    );
     const restoredTemplateReports: Record<string, StoredWorkspaceReport[]> = {};
     for (const [tid, byId] of restoredTemplateReportsMap.entries()) {
-      restoredTemplateReports[tid] = Array.from(byId.values());
+      restoredTemplateReports[tid] = foldDeduplicatedWorkspaceReports(
+        Array.from(byId.values()),
+        deletedTombstones,
+        {
+          operatorName: matchingWorkspaces[0].operatorName,
+          operatorPhone: matchingWorkspaces[0].operatorPhone,
+        },
+        2000
+      );
     }
 
     return {
@@ -2058,7 +2142,7 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
       ...(latestCompanionPosition ? { companionPosition: latestCompanionPosition } : {}),
       ...(latestPrefsUpdatedAt ? { preferencesUpdatedAt: latestPrefsUpdatedAt } : {}),
       lastSyncedAt: matchingWorkspaces[0].lastSyncedAt,
-      reports: Array.from(reportsById.values()),
+      reports: restoredReports,
       customColumns: Array.from(colsById.values()),
       templateSchemas: restoredSchemas,
       customTemplates: Array.from(restoredTemplatesById.values()),

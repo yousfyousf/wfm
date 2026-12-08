@@ -94,5 +94,30 @@ test('runOrderedOutboxFlush executes steps in strict sequential order and respec
   assert.equal(offlineResult.skippedOffline, true);
   assert.equal(offlineResult.finalStatus, 'offline');
 
+  // Step failure or return(false) MUST reset isCoordinatorSyncing=false and finish in 'error' (never stuck 'syncing')
+  const errorResult = await runOrderedOutboxFlush(
+    [
+      {
+        name: 'telemetry',
+        run: async () => true,
+      },
+      {
+        name: 'posts',
+        run: async () => {
+          throw new Error('network_reset_502');
+        },
+      },
+    ],
+    { isOnline: () => true }
+  );
+  assert.deepEqual(errorResult.failedSteps, ['posts']);
+  assert.equal(errorResult.finalStatus, 'error');
+
+  const postErrorSnap = getOutboxStatusSnapshot({ isOnline: true });
+  assert.equal(postErrorSnap.isSyncing, false);
+  assert.equal(postErrorSnap.status, 'error');
+  assert.equal(postErrorSnap.lastError, 'network_reset_502');
+
   resetOutboxCoordinatorStateForTests();
 });
+
