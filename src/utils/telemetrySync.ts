@@ -33,9 +33,9 @@ import {
 export const OPERATOR_SESSION_STORAGE_KEY = 'balaghat_operator_session_token_v1';
 
 export const PRIMARY_CLOUD_BACKEND =
-  'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
+  'https://service-99999999999999999-171805764837.asia-southeast1.run.app';
 export const SHARED_CLOUD_BACKEND =
-  'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
+  'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
 export const LEGACY_SHARED_CLOUD_BACKEND =
   'https://ais-pre-6fzr6u57hpponr4nvkrr3a-637089368129.europe-west3.run.app';
 export const LEGACY_DEV_CLOUD_BACKEND =

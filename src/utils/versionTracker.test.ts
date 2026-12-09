@@ -224,11 +224,11 @@ test('all package/public manifests share consistent version 2.0.21 and Capacitor
   const readVersion = (rel: string) =>
     JSON.parse(fs.readFileSync(path.join(process.cwd(), rel), 'utf-8')).version;
 
-  assert.equal(CURRENT_APP_VERSION, '2.0.21');
-  assert.equal(readVersion('package.json'), '2.0.21');
-  assert.equal(readVersion('desktop-electron/package.json'), '2.0.21');
-  assert.equal(readVersion('mobile-android/package.json'), '2.0.21');
-  assert.equal(readVersion('public/version.json'), '2.0.21');
+  assert.equal(CURRENT_APP_VERSION, '2.0.22');
+  assert.equal(readVersion('package.json'), '2.0.22');
+  assert.equal(readVersion('desktop-electron/package.json'), '2.0.22');
+  assert.equal(readVersion('mobile-android/package.json'), '2.0.22');
+  assert.equal(readVersion('public/version.json'), '2.0.22');
 
   const prevWindow = (globalThis as { window?: unknown }).window;
   const prevFetch = globalThis.fetch;

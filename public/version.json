@@ -1,7 +1,7 @@
 {
-  "version": "2.0.21",
-  "releaseTitle": "الإصدار الثاني v2.0.21 — نظام متابعة البلاغات الميدانية",
-  "releaseNotes": "توجيه كافة مسارات الشبكة للسحابة الآمنة HTTPS في الأندرويد والويندوز وإزالة مسارات 127.0.0.1 المحلية ومنع تداخل وميض مع شريط التنقل على الجوال",
+  "version": "2.0.22",
+  "releaseTitle": "الإصدار الثاني v2.0.22 — نظام متابعة البلاغات الميدانية",
+  "releaseNotes": "Release v2.0.22: Published URL & Dashboard Cloud Core integration, Android APK In-App Installer, and multi-workspace Google Workspace scopes sync",
   "exeDownloadUrl": "/api/download-exe",
   "apkDownloadUrl": "/api/download-apk",
   "publishedDate": "2026-12-09"

@@ -144,7 +144,7 @@ test('Capacitor & Electron exclude 127.0.0.1 / relative /api paths and route pos
   try {
     assert.equal(
       PRIMARY_CLOUD_BACKEND,
-      'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app'
+      'https://service-99999999999999999-171805764837.asia-southeast1.run.app'
     );
 
     (globalThis as { localStorage?: unknown }).localStorage = mockLocalStorage;
