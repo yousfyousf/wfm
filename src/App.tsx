@@ -22,6 +22,7 @@ import {
   StickyNote,
   MessageSquare,
   ChevronDown,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   CUSTOM_COLUMN_TYPE_LABELS,
@@ -75,7 +76,9 @@ import { WhatsAppShareModal } from './components/WhatsAppShareModal';
 import { ActivityLogModal } from './components/ActivityLogModal';
 import { DelayReasonPromptModal } from './components/DelayReasonPromptModal';
 import {
+  OPERATOR_SESSION_STORAGE_KEY,
   ackPendingDualDeletes,
+  ensureOperatorSessionToken,
   flushTelemetryQueue,
   formatSyncDiagnosticSummary,
   getLastSyncDiagnostic,
@@ -89,6 +92,7 @@ import {
   type DeviceBanEventPayload,
   type WorkspaceRestoreResult,
 } from './utils/telemetrySync.ts';
+import { hydrateSecureTokenStorage } from './utils/secureTokenStorage.ts';
 import {
   bindRecordToAccount,
   classifyIncomingReport,
@@ -315,6 +319,16 @@ import {
   saveNotifSoundEnabled,
   type CommunityNotificationItem,
 } from './utils/communityNotifications';
+import { DashboardLoginModal } from './components/DashboardLoginModal';
+import {
+  DASHBOARD_SESSION_STORAGE_KEY,
+  checkDashboardServerSession,
+  isDashboardPathRequested,
+  loadPersistedDashboardSession,
+  logoutDashboardServerSession,
+  subscribeDashboardSessionChanged,
+  syncDashboardLocationBar,
+} from './utils/dashboardAuth';
 
 const STORAGE_REPORTS_KEY = 'balaghat_reports_v1';
 const STORAGE_SETTINGS_KEY = 'balaghat_onedrive_settings_v2';
@@ -457,12 +471,19 @@ export default function App() {
     useState<PendingSaveFileRequest | null>(null);
   const [isDashboardView, setIsDashboardView] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    return (
-      window.location.pathname.startsWith('/dashboard') ||
-      window.location.hash.startsWith('#dashboard') ||
-      window.location.hash.startsWith('#/dashboard') ||
-      window.location.search.includes('dashboard=1')
-    );
+    return isDashboardPathRequested(window);
+  });
+  const [dashboardLoginModalOpen, setDashboardLoginModalOpen] = useState<boolean>(false);
+  const [isDashboardOwnerVerified, setIsDashboardOwnerVerified] = useState<boolean>(false);
+  const [dashboardSessionMeta, setDashboardSessionMeta] = useState<{
+    email?: string | null;
+    expiresAt?: string | null;
+  }>(() => {
+    const persisted = loadPersistedDashboardSession();
+    return {
+      email: persisted?.email || null,
+      expiresAt: persisted?.expiresAt || null,
+    };
   });
 
   const {
@@ -652,6 +673,8 @@ export default function App() {
     const pollCommunityUpdates = async () => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       try {
+        await hydrateSecureTokenStorage([DASHBOARD_SESSION_STORAGE_KEY, OPERATOR_SESSION_STORAGE_KEY]);
+        await ensureOperatorSessionToken().catch(() => null);
         const [postsRes, threadsRes] = await Promise.all([
           fetchPostsFeed(),
           fetchChatThreads(),
@@ -744,6 +767,51 @@ export default function App() {
       window.removeEventListener('focus', onFocus);
     };
   }, [isDashboardView, deviceBanNotice, language, activeTab]);
+
+  // Synchronize & verify Owner Dashboard authentication state across Web / Electron / Android
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let cancelled = false;
+
+    const revalidateSession = async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const res = await checkDashboardServerSession({ timeoutMs: 8_000 });
+      if (cancelled) return;
+      if (res.authenticated) {
+        setIsDashboardOwnerVerified(true);
+        setDashboardSessionMeta({
+          email: res.email || null,
+          expiresAt: res.expiresAt || null,
+        });
+      } else if (!res.offlineOrUnreachable) {
+        setIsDashboardOwnerVerified(false);
+        setDashboardSessionMeta({ email: null, expiresAt: null });
+      }
+    };
+
+    void revalidateSession();
+
+    const unsub = subscribeDashboardSessionChanged((detail) => {
+      setIsDashboardOwnerVerified(Boolean(detail.authenticated));
+      setDashboardSessionMeta({
+        email: detail.authenticated ? detail.email || null : null,
+        expiresAt: detail.authenticated ? detail.expiresAt || null : null,
+      });
+    });
+
+    const onResumeCheck = () => {
+      void revalidateSession();
+    };
+    window.addEventListener('online', onResumeCheck);
+    window.addEventListener('focus', onResumeCheck);
+
+    return () => {
+      cancelled = true;
+      unsub();
+      window.removeEventListener('online', onResumeCheck);
+      window.removeEventListener('focus', onResumeCheck);
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -1305,10 +1373,18 @@ export default function App() {
     if (operatorProfile.autoCheckUpdates !== false) {
       void runVersionUpdateCheck(false, false, { silentBackground: true });
     }
-    void sendTelemetryAction({
-      actionSummary: `تشغيل البرنامج والاتصال بلوحة المتابعة المركزية (الإصدار v${CURRENT_APP_VERSION})`,
-      actionType: 'startup',
-    });
+    void hydrateSecureTokenStorage([
+      DASHBOARD_SESSION_STORAGE_KEY,
+      OPERATOR_SESSION_STORAGE_KEY,
+    ])
+      .then(() => ensureOperatorSessionToken())
+      .catch(() => null)
+      .then(() =>
+        sendTelemetryAction({
+          actionSummary: `تشغيل البرنامج والاتصال بلوحة المتابعة المركزية (الإصدار v${CURRENT_APP_VERSION})`,
+          actionType: 'startup',
+        })
+      );
   }, []);
 
   useEffect(() => {
@@ -1916,6 +1992,9 @@ export default function App() {
           hydrateTelemetryQueueFromIdb(),
           hydrateSocialOutboxesFromIdb(),
           hydrateNotesFromIdb(),
+          hydrateSecureTokenStorage([DASHBOARD_SESSION_STORAGE_KEY, OPERATOR_SESSION_STORAGE_KEY]).then(
+            () => ensureOperatorSessionToken()
+          ),
         ]);
         if (cancelled) return;
         if (!isDataLockEnabled() && Array.isArray(idbReports) && idbReports.length > 0) {
@@ -3512,6 +3591,17 @@ export default function App() {
             ? 'app_resumed'
             : 'visibility_visible';
         void triggerAndroidAwareResumeSync(reason, false);
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          void checkDashboardServerSession({ timeoutMs: 8_000, emitOnVerify: true }).then((res) => {
+            if (res.authenticated) {
+              setIsDashboardOwnerVerified(true);
+              setDashboardSessionMeta({
+                email: res.email || null,
+                expiresAt: res.expiresAt || null,
+              });
+            }
+          });
+        }
       },
     });
 
@@ -4698,9 +4788,7 @@ export default function App() {
         localDeviceActivityLogsCount={activityLogs.length}
         localDeviceCustomColumnsCount={customColumns.length}
         onBackToApp={() => {
-          if (typeof window !== 'undefined') {
-            window.history.replaceState(null, '', '/');
-          }
+          syncDashboardLocationBar(false);
           setIsDashboardView(false);
         }}
         onPushCurrentDeviceSnapshot={async () => {
@@ -4788,7 +4876,7 @@ export default function App() {
       />
       <InAppAssistant
         reports={reports}
-        isOwner={true}
+        isOwner={isDashboardOwnerVerified}
         currentVersion={CURRENT_APP_VERSION}
         accentColor={appearance.accentColor}
         isDark={isDarkMode}
@@ -5274,6 +5362,38 @@ export default function App() {
               <User className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span className="hidden md:inline text-xs font-semibold whitespace-nowrap">
                 {operatorProfile.name.trim() || t('tabProfile')}
+              </span>
+            </motion.button>
+
+            <motion.button
+              whileTap={{ scale: 0.94 }}
+              type="button"
+              data-action="dashboard-direct-login"
+              data-testid="header-dashboard-login-btn"
+              data-dashboard-authenticated={String(isDashboardOwnerVerified)}
+              onClick={() => {
+                if (isDashboardOwnerVerified) {
+                  syncDashboardLocationBar(true);
+                  setIsDashboardView(true);
+                } else {
+                  setDashboardLoginModalOpen(true);
+                }
+              }}
+              title={
+                isDashboardOwnerVerified ? t('btnOpenDashboard') : t('btnDashboardLogin')
+              }
+              aria-label={
+                isDashboardOwnerVerified ? t('btnOpenDashboard') : t('btnDashboardLogin')
+              }
+              className={`inline-flex items-center gap-1.5 h-10 px-2.5 sm:px-3 rounded-xl glass-subtle transition-colors cursor-pointer shrink-0 ${
+                isDashboardOwnerVerified
+                  ? 'border border-emerald-400/70 dark:border-emerald-700/70 text-emerald-700 dark:text-emerald-300 font-bold'
+                  : 'text-[#1E3A5F] dark:text-sky-300 hover:opacity-95 font-semibold'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline text-xs whitespace-nowrap">
+                {isDashboardOwnerVerified ? t('btnOpenDashboard') : t('btnDashboardLogin')}
               </span>
             </motion.button>
 
@@ -5934,6 +6054,11 @@ export default function App() {
                   setOperatorProfile(nextProfile);
                   operatorProfileRef.current = nextProfile;
                   saveOperatorProfile(nextProfile);
+                  void ensureOperatorSessionToken({
+                    forceRefresh: true,
+                    operatorPhone: nextProfile.phone,
+                    operatorName: nextProfile.name,
+                  });
                 }}
                 onWorkspaceRestored={handleWorkspaceRestored}
               />
@@ -5950,7 +6075,7 @@ export default function App() {
             >
               <PostsFeedView
                 operatorProfile={operatorProfile}
-                isOwner={isDashboardView}
+                isOwner={isDashboardOwnerVerified}
               />
             </motion.div>
           )}
@@ -6097,6 +6222,28 @@ export default function App() {
         onOpenComposio={() => {
           setSettingsOpen(false);
           setComposioModalOpen(true);
+        }}
+        isDashboardAuthenticated={isDashboardOwnerVerified}
+        dashboardSessionEmail={dashboardSessionMeta.email}
+        onOpenDashboardLogin={() => {
+          if (isDashboardOwnerVerified) {
+            syncDashboardLocationBar(true);
+            setIsDashboardView(true);
+          } else {
+            setDashboardLoginModalOpen(true);
+          }
+        }}
+        onLogoutDashboard={async () => {
+          await logoutDashboardServerSession();
+          setIsDashboardOwnerVerified(false);
+          setDashboardSessionMeta({ email: null, expiresAt: null });
+          setDriveBackupToast({
+            type: 'info',
+            message:
+              language === 'en'
+                ? 'Signed out of Dashboard session.'
+                : 'تم تسجيل الخروج من جلسة الداشبورد بنجاح.',
+          });
         }}
         onClose={() => setSettingsOpen(false)}
         onSave={(next) => {
@@ -6472,6 +6619,11 @@ export default function App() {
           setOperatorProfile(nextProfile);
           operatorProfileRef.current = nextProfile;
           saveOperatorProfile(nextProfile);
+          void ensureOperatorSessionToken({
+            forceRefresh: true,
+            operatorPhone: nextProfile.phone,
+            operatorName: nextProfile.name,
+          });
           const cleanName = nextProfile.name.trim();
           const cleanPhone = nextProfile.phone.trim();
           if (cleanName) {
@@ -6507,6 +6659,11 @@ export default function App() {
           setOperatorProfile(nextProfile);
           operatorProfileRef.current = nextProfile;
           saveOperatorProfile(nextProfile);
+          void ensureOperatorSessionToken({
+            forceRefresh: true,
+            operatorPhone: nextProfile.phone,
+            operatorName: nextProfile.name,
+          });
           const cleanName = nextProfile.name.trim();
           const cleanPhone = nextProfile.phone.trim();
           if (cleanName) {
@@ -6931,9 +7088,26 @@ export default function App() {
         onClose={() => setPendingSaveFileRequest(null)}
       />
 
+      <DashboardLoginModal
+        isOpen={dashboardLoginModalOpen}
+        isAlreadyAuthenticated={isDashboardOwnerVerified}
+        authenticatedEmail={dashboardSessionMeta.email}
+        sessionExpiresAt={dashboardSessionMeta.expiresAt}
+        onClose={() => setDashboardLoginModalOpen(false)}
+        onOpenDashboard={() => {
+          syncDashboardLocationBar(true);
+          setIsDashboardView(true);
+        }}
+        onLogout={async () => {
+          await logoutDashboardServerSession();
+          setIsDashboardOwnerVerified(false);
+          setDashboardSessionMeta({ email: null, expiresAt: null });
+        }}
+      />
+
       <InAppAssistant
         reports={reports}
-        isOwner={isDashboardView}
+        isOwner={isDashboardOwnerVerified}
         currentVersion={CURRENT_APP_VERSION}
         accentColor={appearance.accentColor}
         isDark={isDarkMode}

@@ -112,6 +112,10 @@ interface OneDriveSettingsModalProps {
   onSaveDesktopBgSettings?: (next: DesktopBackgroundSettings) => void;
   androidBgSettings?: AndroidBackgroundSyncSettings;
   onSaveAndroidBgSettings?: (next: AndroidBackgroundSyncSettings) => void;
+  isDashboardAuthenticated?: boolean;
+  dashboardSessionEmail?: string | null;
+  onOpenDashboardLogin?: () => void;
+  onLogoutDashboard?: () => Promise<void> | void;
 }
 
 export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
@@ -145,6 +149,10 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
   onSaveDesktopBgSettings,
   androidBgSettings,
   onSaveAndroidBgSettings,
+  isDashboardAuthenticated = false,
+  dashboardSessionEmail,
+  onOpenDashboardLogin,
+  onLogoutDashboard,
 }) => {
   const { language, isRtl } = useLanguage();
   const isEn = language === 'en';
@@ -307,7 +315,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
       aria-modal="true"
       aria-labelledby="onedrive-modal-title"
       dir={isRtl ? 'rtl' : 'ltr'}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4"
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/55 p-4"
     >
       <form
         onSubmit={handleSubmit}
@@ -1403,6 +1411,71 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                 )}
               </div>
             </div>
+
+            {onOpenDashboardLogin && (
+              <div
+                data-testid="settings-dashboard-access-card"
+                className="rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/40 dark:bg-emerald-950/20 p-4 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                    <span>
+                      {isEn ? 'Owner Dashboard Direct Login' : 'دخول مالك النظام للداشبورد'}
+                    </span>
+                  </div>
+                  <span
+                    data-testid="settings-dashboard-status-badge"
+                    className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${
+                      isDashboardAuthenticated
+                        ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-100/80 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-200'
+                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {isDashboardAuthenticated
+                      ? isEn ? 'Verified Session' : 'جلسة موثقة'
+                      : isEn ? 'Not Signed In' : 'غير مسجل'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {isDashboardAuthenticated
+                    ? isEn
+                      ? `Signed in as (${dashboardSessionEmail || 'Owner'}). Separate from operator profile & personal Google Drive.`
+                      : `مسجل الدخول بصلاحية المالك (${dashboardSessionEmail || 'المالك'}) بشكل مستقل عن ملف المشغل وDrive.`
+                    : isEn
+                    ? 'Sign in with owner credentials (OTP or approved request) to open the Central Dashboard directly from inside the app.'
+                    : 'سجل الدخول بصلاحية المالك لفتح لوحة التحكم المركزية مباشرة من داخل البرنامج بشكل مستقل عن هوية المشغل.'}
+                </p>
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    data-testid="settings-dashboard-login-btn"
+                    onClick={() => {
+                      onClose();
+                      onOpenDashboardLogin();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] hover:bg-[#162D4A] dark:bg-emerald-600 dark:hover:bg-emerald-500 px-3.5 py-1.5 text-[11px] font-bold text-white transition-colors cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      {isDashboardAuthenticated
+                        ? isEn ? 'Open Dashboard Now' : 'فتح الداشبورد الآن'
+                        : isEn ? 'Dashboard Login' : 'تسجيل الدخول للداشبورد'}
+                    </span>
+                  </button>
+                  {isDashboardAuthenticated && onLogoutDashboard && (
+                    <button
+                      type="button"
+                      data-testid="settings-dashboard-logout-btn"
+                      onClick={() => void onLogoutDashboard()}
+                      className="rounded-lg border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/40 px-3 py-1.5 text-[11px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 cursor-pointer"
+                    >
+                      {isEn ? 'Sign Out Dashboard' : 'تسجيل الخروج'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div
               data-testid="desktop-background-mode-card"

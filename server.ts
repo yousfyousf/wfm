@@ -17,16 +17,19 @@ import {
 } from './server/composioClient.js';
 import { createComposioAiAgent } from './server/composioAiAgent.js';
 import {
+  buildContentSecurityPolicy,
   createOwnerSessionStore,
   createRateLimiter,
   extractBearerToken,
   hasValidCsrfGuard,
   isLoopbackSocketRequest,
   isStrictSixDigitOtp,
+  issueOperatorSessionToken,
   parseCookieValue,
   sanitizeAttachmentFilename,
   sanitizePhoneField,
   sanitizeTextField,
+  verifyOperatorSessionToken,
 } from './server/securityUtils.js';
 import {
   createBannedUsersStore,
@@ -40,9 +43,17 @@ import {
 } from './server/templatesStore.js';
 import {
   createSocialStore,
+  normalizeCanonicalPhoneDigits,
   resolveCanonicalUserKey,
   toPublicPost,
 } from './server/socialStore.js';
+import {
+  atomicWriteJsonSync,
+  atomicWriteTextSync,
+  createCloudBackupManager,
+  readJsonWithBackupFallback,
+  resolveServerDataDir,
+} from './server/persistentJsonStore.js';
 import {
   getOptionalIntegrationsStatus,
   resolveServerEnvConfig,
@@ -235,9 +246,17 @@ async function startServer() {
     });
   };
 
+  const serverCspHeader = buildContentSecurityPolicy({
+    isProduction: serverEnv.isProduction,
+  });
+
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Security-Policy', serverCspHeader);
+    if (req.path.startsWith('/api')) {
+      res.setHeader('X-Frame-Options', 'DENY');
+    }
     // cross-origin ensures packaged Electron .exe, Android APK, and external web builds never hit CORS/CORP blocks
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
@@ -250,7 +269,7 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, X-Requested-With, X-Device-Id, X-Operator-Phone, Cache-Control'
+        'Content-Type, Authorization, X-Requested-With, X-Device-Id, X-Operator-Phone, X-Operator-Token, Cache-Control'
       );
       res.setHeader('Access-Control-Max-Age', '600');
     } else if (isAllowedOrigin(origin, req)) {
@@ -259,7 +278,7 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, X-Requested-With, X-Device-Id, X-Operator-Phone, Cache-Control'
+        'Content-Type, Authorization, X-Requested-With, X-Device-Id, X-Operator-Phone, X-Operator-Token, Cache-Control'
       );
       res.setHeader('Access-Control-Max-Age', '600');
     }
@@ -270,35 +289,76 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json({ limit: '50mb' }));
+  const LARGE_PAYLOAD_ROUTES = [
+    '/api/telemetry/snapshot',
+    '/api/auto-backup',
+    '/api/users/sync',
+    '/api/posts',
+    '/api/profile',
+    '/api/workspace/restore',
+    '/api/composio/sync-reports',
+  ];
+  const largeJsonParser = express.json({ limit: '50mb' });
+  const standardJsonParser = express.json({ limit: '1mb' });
+
+  app.use((req, res, next) => {
+    const reqPath = (req.path || '').toLowerCase();
+    const isLargeRoute = LARGE_PAYLOAD_ROUTES.some(
+      (prefix) => reqPath === prefix || reqPath.startsWith(`${prefix}/`)
+    );
+    const parser = isLargeRoute ? largeJsonParser : standardJsonParser;
+    parser(req, res, (err: unknown) => {
+      if (err) {
+        const status =
+          typeof (err as { status?: unknown }).status === 'number'
+            ? (err as { status: number }).status
+            : 400;
+        if (status === 413 || (err as { type?: unknown }).type === 'entity.too.large') {
+          res.status(413).json({
+            ok: false,
+            error: 'حجم البيانات المرسلة يتجاوز الحد المسموح لهذا المسار.',
+          });
+          return;
+        }
+        res.status(400).json({
+          ok: false,
+          error: 'صيغة JSON المرسلة غير صالحة.',
+        });
+        return;
+      }
+      next();
+    });
+  });
 
   const defaultSessionTtlMs =
     serverEnv.dashboardSessionTtlDays > 0
       ? serverEnv.dashboardSessionTtlDays * 86_400_000
       : 0;
 
+  const serverDataDir = resolveServerDataDir(process.env, path.resolve(__dirname, '.data'));
+
   const ownerSessionStore = createOwnerSessionStore({
-    persistFilePath: path.resolve(__dirname, '.data/owner-sessions.json'),
+    persistFilePath: path.join(serverDataDir, 'owner-sessions.json'),
     maxSessions: 50,
     ttlMs: defaultSessionTtlMs,
     signingSecret: serverEnv.dashboardSigningSecret,
   });
   const telemetryStore = createTelemetryStore({
-    persistFilePath: path.resolve(__dirname, '.data/telemetry-events.json'),
+    persistFilePath: path.join(serverDataDir, 'telemetry-events.json'),
   });
   const userWorkspacesStore = createUserWorkspacesStore({
-    persistFilePath: path.resolve(__dirname, '.data/user-workspaces.json'),
+    persistFilePath: path.join(serverDataDir, 'user-workspaces.json'),
   });
   const bannedUsersStore = createBannedUsersStore({
-    persistFilePath: path.resolve(__dirname, '.data/banned-users.json'),
+    persistFilePath: path.join(serverDataDir, 'banned-users.json'),
   });
   const templatesStore = createTemplatesStore({
-    persistFilePath: path.resolve(__dirname, '.data/templates.json'),
+    persistFilePath: path.join(serverDataDir, 'templates.json'),
   });
   const socialStore = createSocialStore({
-    profilesFilePath: path.resolve(__dirname, '.data/social-profiles.json'),
-    postsFilePath: path.resolve(__dirname, '.data/social-posts.json'),
-    chatsFilePath: path.resolve(__dirname, '.data/social-chats.json'),
+    profilesFilePath: path.join(serverDataDir, 'social-profiles.json'),
+    postsFilePath: path.join(serverDataDir, 'social-posts.json'),
+    chatsFilePath: path.join(serverDataDir, 'social-chats.json'),
   });
 
   const isHttpsRequest = (req: express.Request): boolean => {
@@ -664,7 +724,7 @@ async function startServer() {
         res.status(400).json({ error: 'اسم ملف النسخ الاحتياطي غير مسموح به.' });
         return;
       }
-      fs.writeFileSync(sqlPath, body.sqlDump, 'utf-8');
+      atomicWriteTextSync(sqlPath, body.sqlDump, { keepBackup: false, mode: 0o600 });
 
       if (typeof body.jsonPayload === 'string') {
         let safeJsonPayload = body.jsonPayload;
@@ -684,7 +744,7 @@ async function startServer() {
           // keep string if not parseable JSON
         }
         const jsonPath = sqlPath.replace(/\.sql$/i, '.json');
-        fs.writeFileSync(jsonPath, safeJsonPayload, 'utf-8');
+        atomicWriteTextSync(jsonPath, safeJsonPayload, { keepBackup: false, mode: 0o600 });
       }
 
       const sqlFiles = fs
@@ -1087,7 +1147,7 @@ async function startServer() {
   });
 
   // Join Requests Store & Endpoints
-  const joinRequestsFilePath = path.resolve(__dirname, '.data/join-requests.json');
+  const joinRequestsFilePath = path.join(serverDataDir, 'join-requests.json');
   let joinRequests: Array<{
     id: string;
     name: string;
@@ -1099,19 +1159,15 @@ async function startServer() {
 
   const loadJoinRequests = () => {
     try {
-      if (fs.existsSync(joinRequestsFilePath)) {
-        const raw = fs.readFileSync(joinRequestsFilePath, 'utf-8');
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) joinRequests = parsed;
-      }
+      const { data: parsed } = readJsonWithBackupFallback<unknown>(joinRequestsFilePath);
+      if (Array.isArray(parsed)) joinRequests = parsed;
     } catch {
       // ignore
     }
   };
   const saveJoinRequests = () => {
     try {
-      fs.mkdirSync(path.dirname(joinRequestsFilePath), { recursive: true });
-      fs.writeFileSync(joinRequestsFilePath, JSON.stringify(joinRequests, null, 2), 'utf-8');
+      atomicWriteJsonSync(joinRequestsFilePath, joinRequests);
     } catch {
       // ignore
     }
@@ -1121,6 +1177,10 @@ async function startServer() {
   app.post('/api/dashboard/join-requests', (req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
+      if (!takeRateLimitSlot(`dashboard-join-req:${getRequestIp(req)}`, 8, 15 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'تم إرسال عدة طلبات مؤخراً. يرجى الانتظار قليلاً.' });
+        return;
+      }
       const body = (req.body || {}) as Record<string, unknown>;
       const name = sanitizeTextField(body.name, 100);
       const phone = sanitizePhoneField(body.phone, 30);
@@ -1202,6 +1262,10 @@ async function startServer() {
       const phone = sanitizePhoneField(body.phone, 30);
       if (!phone) {
         res.status(400).json({ ok: false, error: 'يرجى إدخال رقم التليفون للتحقق.' });
+        return;
+      }
+      if (!takeRateLimitSlot(`dashboard-check-req:${getRequestIp(req)}:${phone}`, 12, 10 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز عدد محاولات فحص الطلب. يرجى الانتظار قليلاً.' });
         return;
       }
       const target = joinRequests.find((r) => r.phone === phone);
@@ -1324,6 +1388,209 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  interface VerifiedOperatorActor {
+    isOwner: boolean;
+    callerKey: string;
+    deviceId: string;
+    operatorPhone: string;
+    operatorName: string;
+    body: Record<string, unknown>;
+  }
+
+  const requireOperatorOrOwnerSession = (
+    req: express.Request,
+    res: express.Response,
+    opts?: { nestedBody?: Record<string, unknown> }
+  ): VerifiedOperatorActor | null => {
+    const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+      ? req.body
+      : {}) as Record<string, unknown>;
+    const nested = opts?.nestedBody;
+
+    const claimedDeviceId = sanitizeTextField(
+      body.deviceId ||
+        nested?.deviceId ||
+        body.createdByDeviceId ||
+        req.headers['x-device-id'] ||
+        (typeof req.query.deviceId === 'string' ? req.query.deviceId : ''),
+      64
+    );
+    const claimedPhoneRaw =
+      body.operatorPhone ||
+      body.phone ||
+      body.userPhone ||
+      nested?.operatorPhone ||
+      body.createdByPhone ||
+      req.headers['x-operator-phone'] ||
+      (typeof req.query.operatorPhone === 'string' ? req.query.operatorPhone : '');
+    const claimedPhone = sanitizePhoneField(claimedPhoneRaw, 30);
+    const claimedOperatorName =
+      sanitizeTextField(
+        body.operatorName ||
+          body.username ||
+          nested?.operatorName ||
+          body.createdByName ||
+          (typeof req.query.operatorName === 'string' ? req.query.operatorName : ''),
+        100
+      ) || '';
+
+    const ownerAuth = resolveOwnerAuth(req);
+    if (ownerAuth.session) {
+      const csrfValid = hasValidCsrfGuard({
+        method: req.method,
+        authSource: ownerAuth.authSource,
+        xRequestedWith: req.headers['x-requested-with'],
+        origin: getRequestOrigin(req),
+        isAllowedOrigin: (o) => isAllowedOrigin(o, req),
+      });
+      if (!csrfValid) {
+        res.status(403).json({ ok: false, error: 'تعذر التحقق من أمان الجلسة.' });
+        return null;
+      }
+      const ownerDevice = claimedDeviceId || 'owner_dashboard';
+      return {
+        isOwner: true,
+        callerKey: resolveCanonicalUserKey({
+          operatorPhone: claimedPhone,
+          deviceId: ownerDevice,
+        }),
+        deviceId: ownerDevice,
+        operatorPhone: claimedPhone,
+        operatorName: claimedOperatorName || 'مالك النظام',
+        body,
+      };
+    }
+
+    const rawOpToken = req.headers['x-operator-token'];
+    const tokenStr = Array.isArray(rawOpToken) ? rawOpToken[0] : rawOpToken;
+    const claims = verifyOperatorSessionToken(tokenStr, serverEnv.dashboardSigningSecret);
+    if (!claims) {
+      res.status(401).json({
+        ok: false,
+        code: 'operator_token_required',
+        error: 'يلزم توثيق جلسة المستخدم عبر رمز الجلسة الموقع.',
+      });
+      return null;
+    }
+
+    const activeBan = bannedUsersStore.isBanned({
+      userKey: claims.sub,
+      deviceId: claims.dev,
+      operatorPhone: claims.ph,
+    });
+    if (activeBan) {
+      res.status(403).json({
+        ok: false,
+        banned: true,
+        reason: activeBan.reason,
+        error: 'تم حظر هذا الحساب أو الجهاز من المزامنة والخدمات.',
+      });
+      return null;
+    }
+
+    if (
+      claimedDeviceId &&
+      claimedDeviceId !== 'unknown_device' &&
+      claimedDeviceId !== 'unknown' &&
+      claims.dev !== 'unknown_device' &&
+      claimedDeviceId !== claims.dev
+    ) {
+      res.status(403).json({
+        ok: false,
+        code: 'operator_identity_mismatch',
+        error: 'تم رفض الطلب: معرف الجهاز المرسل لا يطابق هوية الجلسة الموقعة.',
+      });
+      return null;
+    }
+
+    const claimedCanonicalPhone = normalizeCanonicalPhoneDigits(claimedPhoneRaw);
+    if (claimedCanonicalPhone && claimedCanonicalPhone !== claims.ph) {
+      res.status(403).json({
+        ok: false,
+        code: 'operator_identity_mismatch',
+        error: 'تم رفض الطلب: رقم الهاتف المرسل لا يطابق هوية الجلسة الموقعة.',
+      });
+      return null;
+    }
+
+    return {
+      isOwner: false,
+      callerKey: claims.sub,
+      deviceId: claims.dev,
+      operatorPhone: claimedPhone || claims.ph,
+      operatorName: claimedOperatorName,
+      body,
+    };
+  };
+
+  app.post('/api/operator/session', (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!takeRateLimitSlot(`operator-session:${getRequestIp(req)}`, 60, 10 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز عدد محاولات توثيق الجلسة مؤقتاً.' });
+        return;
+      }
+
+      const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? req.body
+        : {}) as Record<string, unknown>;
+      const rawDeviceId = sanitizeTextField(body.deviceId || req.headers['x-device-id'], 64);
+      const rawPhone = body.operatorPhone ?? body.phone ?? req.headers['x-operator-phone'];
+      const cleanPhone = sanitizePhoneField(rawPhone, 30);
+      const canonicalPhone = normalizeCanonicalPhoneDigits(cleanPhone);
+
+      const hasValidDevice = Boolean(
+        rawDeviceId && rawDeviceId !== 'unknown_device' && rawDeviceId !== 'unknown'
+      );
+      if (!hasValidDevice && !canonicalPhone) {
+        res.status(400).json({
+          ok: false,
+          error: 'معرف الجهاز أو رقم الهاتف مطلوبان لإصدار رمز جلسة المستخدم.',
+        });
+        return;
+      }
+
+      const deviceId = hasValidDevice ? rawDeviceId : `phone_${canonicalPhone}`;
+      const canonicalKey = resolveCanonicalUserKey({
+        operatorPhone: cleanPhone,
+        deviceId,
+      });
+
+      const activeBan = bannedUsersStore.isBanned({
+        userKey: canonicalKey,
+        deviceId,
+        operatorPhone: cleanPhone,
+      });
+      if (activeBan) {
+        res.status(403).json({
+          ok: false,
+          banned: true,
+          reason: activeBan.reason,
+          error: 'تم حظر هذا الحساب أو الجهاز من المزامنة والخدمات.',
+        });
+        return;
+      }
+
+      const issued = issueOperatorSessionToken({
+        canonicalKey,
+        deviceId,
+        canonicalPhone,
+        signingSecret: serverEnv.dashboardSigningSecret,
+      });
+
+      res.json({
+        ok: true,
+        operatorToken: issued.token,
+        canonicalKey,
+        deviceId: issued.claims.dev,
+        expiresAt: issued.expiresAt,
+      });
+    } catch (err) {
+      console.error('Operator session issue error:', err);
+      res.status(500).json({ ok: false, error: 'تعذر إصدار رمز جلسة المستخدم.' });
+    }
+  });
+
   app.post('/api/telemetry/report', (req, res) => {
     try {
       const body = req.body as Record<string, unknown> | undefined;
@@ -1337,38 +1604,17 @@ async function startServer() {
           ? (body.payload as Record<string, unknown>)
           : undefined;
 
-      const deviceId =
-        sanitizeTextField(body.deviceId || nested?.deviceId, 64) || 'unknown_device';
+      const verifiedActor = requireOperatorOrOwnerSession(req, res, { nestedBody: nested });
+      if (!verifiedActor) return;
+
+      const deviceId = verifiedActor.deviceId;
       if (!takeRateLimitSlot(`telemetry:${getRequestIp(req)}:${deviceId}`, 180, 5 * 60 * 1000)) {
         res.status(429).json({ ok: false, error: 'تم تجاوز عدد الحركات المسموح بها مؤقتاً.' });
         return;
       }
 
-      const operatorName =
-        sanitizeTextField(body.operatorName || body.username || nested?.operatorName, 100) ||
-        'مستخدم_عام';
-      const operatorPhone = sanitizePhoneField(
-        body.operatorPhone || body.phone || body.userPhone || nested?.operatorPhone,
-        30
-      );
-
-      const ownerAuth = resolveOwnerAuth(req);
-      if (!ownerAuth.session) {
-        const activeBan = bannedUsersStore.isBanned({
-          userKey: deviceId,
-          deviceId,
-          operatorPhone,
-        });
-        if (activeBan) {
-          res.status(403).json({
-            ok: false,
-            banned: true,
-            reason: activeBan.reason,
-            error: 'تم حظر هذا الجهاز من إرسال البلاغات والمزامنة. تواصل مع مالك النظام.',
-          });
-          return;
-        }
-      }
+      const operatorName = verifiedActor.operatorName || 'مستخدم_عام';
+      const operatorPhone = verifiedActor.operatorPhone;
 
       const actionSummary =
         sanitizeTextField(body.actionSummary || body.description || body.summary, 400) ||
@@ -1436,7 +1682,10 @@ async function startServer() {
         return;
       }
 
-      const deviceId = sanitizeTextField(body.deviceId, 64) || 'unknown_device';
+      const verifiedActor = requireOperatorOrOwnerSession(req, res);
+      if (!verifiedActor) return;
+
+      const deviceId = verifiedActor.deviceId;
       if (
         !takeRateLimitSlot(`telemetry-snapshot:${getRequestIp(req)}:${deviceId}`, 40, 5 * 60 * 1000)
       ) {
@@ -1444,28 +1693,10 @@ async function startServer() {
         return;
       }
 
-      const ownerAuth = resolveOwnerAuth(req);
-      if (!ownerAuth.session) {
-        const activeBan = bannedUsersStore.isBanned({
-          userKey: deviceId,
-          deviceId,
-          operatorPhone: body.operatorPhone,
-        });
-        if (activeBan) {
-          res.status(403).json({
-            ok: false,
-            banned: true,
-            reason: activeBan.reason,
-            error: 'تم حظر هذا الجهاز من المزامنة السحابية.',
-          });
-          return;
-        }
-      }
-
       const summary = userWorkspacesStore.upsertWorkspace({
         deviceId,
-        operatorName: body.operatorName,
-        operatorPhone: body.operatorPhone,
+        operatorName: verifiedActor.operatorName || body.operatorName,
+        operatorPhone: verifiedActor.operatorPhone || body.operatorPhone,
         version: body.version || APP_VERSION,
         programName: body.programName,
         columnTitles: body.columnTitles,
@@ -2001,14 +2232,15 @@ async function startServer() {
 
   app.post('/api/workspace/ack-dual-deletes', (req, res) => {
     try {
-      const body = (req.body || {}) as { deviceId?: unknown; ids?: unknown };
-      const deviceId = sanitizeTextField(body.deviceId, 64);
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      const body = actor.body as { ids?: unknown };
       const ids = Array.isArray(body.ids) ? body.ids.map((v) => String(v)) : [];
-      if (!deviceId || ids.length === 0) {
+      if (!actor.deviceId || ids.length === 0) {
         res.status(400).json({ ok: false });
         return;
       }
-      const acknowledged = userWorkspacesStore.ackDualDeletes(deviceId, ids);
+      const acknowledged = userWorkspacesStore.ackDualDeletes(actor.deviceId, ids);
       res.json({ ok: true, acknowledged });
     } catch {
       res.status(500).json({ ok: false });
@@ -2032,7 +2264,9 @@ async function startServer() {
 
   app.post('/api/templates', (req, res) => {
     try {
-      const body = (req.body || {}) as Record<string, unknown>;
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      const body = actor.body;
       if (
         !takeRateLimitSlot(
           `templates-create:${getRequestIp(req)}`,
@@ -2041,14 +2275,6 @@ async function startServer() {
         )
       ) {
         res.status(429).json({ ok: false, error: 'تم تجاوز عدد محاولات حفظ القوالب.' });
-        return;
-      }
-      if (
-        !enforceBanForDeviceOrPhone(req, res, {
-          deviceId: body.createdByDeviceId || body.deviceId,
-          operatorPhone: body.createdByPhone || body.operatorPhone,
-        })
-      ) {
         return;
       }
 
@@ -2061,9 +2287,9 @@ async function startServer() {
         customColumns: body.customColumns,
         excelStyle: body.excelStyle,
         analyticsLayout: body.analyticsLayout,
-        createdByName: body.createdByName || body.operatorName,
-        createdByPhone: body.createdByPhone || body.operatorPhone,
-        createdByDeviceId: body.createdByDeviceId || body.deviceId,
+        createdByName: actor.operatorName || body.createdByName || body.operatorName,
+        createdByPhone: actor.operatorPhone,
+        createdByDeviceId: actor.deviceId,
       });
 
       res.json({
@@ -2079,20 +2305,13 @@ async function startServer() {
   });
 
   app.post('/api/templates/:id/try', (req, res) => {
-    const body = (req.body || {}) as Record<string, unknown>;
-    if (
-      !enforceBanForDeviceOrPhone(req, res, {
-        deviceId: body.deviceId,
-        operatorPhone: body.operatorPhone,
-      })
-    ) {
-      return;
-    }
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
 
     const updated = templatesStore.recordTrial(req.params.id, {
-      deviceId: body.deviceId,
-      operatorName: body.operatorName,
-      operatorPhone: body.operatorPhone,
+      deviceId: actor.deviceId,
+      operatorName: actor.operatorName,
+      operatorPhone: actor.operatorPhone,
     });
     if (!updated) {
       res.status(404).json({ ok: false, error: 'القالب المطلوب غير متاح أو غير نشط.' });
@@ -2190,8 +2409,8 @@ async function startServer() {
 
   app.put('/api/profile', (req, res) => {
     try {
-      const actor = extractSocialActor(req);
-      if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
       if (
         !takeRateLimitSlot(
           `profile-put:${getRequestIp(req)}:${actor.callerKey}`,
@@ -2249,8 +2468,8 @@ async function startServer() {
 
   app.post('/api/posts', (req, res) => {
     try {
-      const actor = extractSocialActor(req);
-      if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
       if (
         !takeRateLimitSlot(
           `posts-create:${getRequestIp(req)}:${actor.callerKey}`,
@@ -2280,15 +2499,14 @@ async function startServer() {
   });
 
   app.patch('/api/posts/:id', (req, res) => {
-    const actor = extractSocialActor(req);
-    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
-    const ownerAuth = resolveOwnerAuth(req);
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
     const outcome = socialStore.updatePost({
       postId: req.params.id,
       callerKey: actor.callerKey,
-      callerDeviceId: sanitizeTextField(actor.deviceId, 64),
-      callerPhone: sanitizePhoneField(actor.operatorPhone, 30),
-      isOwner: Boolean(ownerAuth.session),
+      callerDeviceId: actor.deviceId,
+      callerPhone: actor.operatorPhone,
+      isOwner: actor.isOwner,
       text: actor.body.text,
       imageDataUrl: actor.body.imageDataUrl,
       removeImage: actor.body.removeImage === true,
@@ -2301,15 +2519,14 @@ async function startServer() {
   });
 
   app.delete('/api/posts/:id', (req, res) => {
-    const actor = extractSocialActor(req);
-    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
-    const ownerAuth = resolveOwnerAuth(req);
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
     const outcome = socialStore.deletePost({
       postId: req.params.id,
       callerKey: actor.callerKey,
-      callerDeviceId: sanitizeTextField(actor.deviceId, 64),
-      callerPhone: sanitizePhoneField(actor.operatorPhone, 30),
-      isOwner: Boolean(ownerAuth.session),
+      callerDeviceId: actor.deviceId,
+      callerPhone: actor.operatorPhone,
+      isOwner: actor.isOwner,
     });
     if (!outcome.ok) {
       res.status(outcome.status).json({ ok: false, error: outcome.error });
@@ -2319,8 +2536,8 @@ async function startServer() {
   });
 
   app.get('/api/chat/threads', (req, res) => {
-    const actor = extractSocialActor(req);
-    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
     if (actor.callerKey === 'unknown_user') {
       res.status(400).json({ ok: false, error: 'هوية المستخدم مطلوبة لعرض المحادثات.' });
       return;
@@ -2333,8 +2550,8 @@ async function startServer() {
   });
 
   app.get('/api/chat/messages', (req, res) => {
-    const actor = extractSocialActor(req);
-    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
     const peerKey = typeof req.query.peerKey === 'string' ? req.query.peerKey : '';
     if (actor.callerKey === 'unknown_user' || !peerKey.trim()) {
       res.status(400).json({ ok: false, error: 'يرجى تحديد الطرفين لعرض المحادثة.' });
@@ -2354,8 +2571,8 @@ async function startServer() {
 
   app.post('/api/chat/messages', (req, res) => {
     try {
-      const actor = extractSocialActor(req);
-      if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
       if (actor.callerKey === 'unknown_user') {
         res.status(400).json({ ok: false, error: 'أكمل تسجيل بياناتك قبل إرسال الرسائل.' });
         return;
@@ -2389,8 +2606,8 @@ async function startServer() {
   });
 
   app.post('/api/chat/read', (req, res) => {
-    const actor = extractSocialActor(req);
-    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
     const peerKey = sanitizeTextField(actor.body.peerKey, 80);
     if (actor.callerKey === 'unknown_user' || !peerKey) {
       res.status(400).json({ ok: false });
@@ -2401,7 +2618,7 @@ async function startServer() {
   });
 
   // ---------------- User Samsung-Notes Cloud Auto-Save ----------------
-  const userNotesFilePath = path.resolve(__dirname, '.data/user-notes.json');
+  const userNotesFilePath = path.join(serverDataDir, 'user-notes.json');
   const sanitizeStoredNotesArray = (rawList: unknown): Array<{
     id: string;
     title: string;
@@ -2459,8 +2676,7 @@ async function startServer() {
 
   const readUserNotesMap = (): Record<string, ReturnType<typeof sanitizeStoredNotesArray>> => {
     try {
-      if (!fs.existsSync(userNotesFilePath)) return {};
-      const parsed = JSON.parse(fs.readFileSync(userNotesFilePath, 'utf-8')) as unknown;
+      const { data: parsed } = readJsonWithBackupFallback<unknown>(userNotesFilePath);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
       const out: Record<string, ReturnType<typeof sanitizeStoredNotesArray>> = {};
       for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
@@ -2476,8 +2692,7 @@ async function startServer() {
 
   const writeUserNotesMap = (map: Record<string, ReturnType<typeof sanitizeStoredNotesArray>>) => {
     try {
-      fs.mkdirSync(path.dirname(userNotesFilePath), { recursive: true });
-      fs.writeFileSync(userNotesFilePath, JSON.stringify(map, null, 2), 'utf-8');
+      atomicWriteJsonSync(userNotesFilePath, map);
     } catch {
       // ignore disk write issues
     }
@@ -2485,8 +2700,8 @@ async function startServer() {
 
   app.get('/api/notes', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const actor = extractSocialActor(req);
-    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
     if (actor.callerKey === 'unknown_user') {
       res.json({ ok: true, notes: [] });
       return;
@@ -2502,8 +2717,8 @@ async function startServer() {
   app.put('/api/notes', (req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
-      const actor = extractSocialActor(req);
-      if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
       if (actor.callerKey === 'unknown_user') {
         res.status(400).json({ ok: false, error: 'هوية المستخدم مطلوبة لمزامنة الملاحظات.' });
         return;
@@ -2606,7 +2821,7 @@ async function startServer() {
   });
 
   // Live Scoped Profanity Rules Store & API (Posts vs Chat)
-  const profanityRulesFilePath = path.resolve(__dirname, '.data/profanity-rules.json');
+  const profanityRulesFilePath = path.join(serverDataDir, 'profanity-rules.json');
   const sanitizeScopeRuleInput = (raw: unknown) => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
     const obj = raw as Record<string, unknown>;
@@ -2622,13 +2837,13 @@ async function startServer() {
   };
   const loadPersistedProfanityRules = () => {
     try {
-      if (fs.existsSync(profanityRulesFilePath)) {
-        const parsed = JSON.parse(fs.readFileSync(profanityRulesFilePath, 'utf-8')) as {
-          posts?: unknown;
-          chat?: unknown;
-          blockedWords?: unknown;
-          allowedWords?: unknown;
-        };
+      const { data: parsed } = readJsonWithBackupFallback<{
+        posts?: unknown;
+        chat?: unknown;
+        blockedWords?: unknown;
+        allowedWords?: unknown;
+      }>(profanityRulesFilePath);
+      if (parsed) {
         const postsScope = sanitizeScopeRuleInput(parsed?.posts);
         const chatScope = sanitizeScopeRuleInput(parsed?.chat);
         if (postsScope || chatScope) {
@@ -2653,17 +2868,32 @@ async function startServer() {
   };
   const savePersistedProfanityRules = (rules: ScopedProfanityRulesConfig) => {
     try {
-      fs.mkdirSync(path.dirname(profanityRulesFilePath), { recursive: true });
-      fs.writeFileSync(
-        profanityRulesFilePath,
-        JSON.stringify({ ...rules, updatedAt: new Date().toISOString() }, null, 2),
-        'utf-8'
-      );
+      atomicWriteJsonSync(profanityRulesFilePath, {
+        ...rules,
+        updatedAt: new Date().toISOString(),
+      });
     } catch {
       // ignore
     }
   };
   loadPersistedProfanityRules();
+
+  const cloudBackupManager = createCloudBackupManager({
+    dataDir: serverDataDir,
+    intervalMs: 10 * 60 * 1000,
+    maxSnapshots: 12,
+    collectSnapshot: () => ({
+      telemetry: telemetryStore.listAll().slice(0, 1000),
+      workspaces: userWorkspacesStore.listSummaries(),
+      templates: templatesStore.listOwnerTemplates(),
+      bannedUsers: bannedUsersStore.listBans(),
+      posts: socialStore.listPosts(),
+      profiles: socialStore.listDirectoryProfiles(),
+      joinRequests,
+      userNotes: readUserNotesMap(),
+    }),
+  });
+  cloudBackupManager.start();
 
   app.get('/api/social/profanity-rules', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');

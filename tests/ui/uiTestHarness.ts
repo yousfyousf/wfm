@@ -253,6 +253,122 @@ export function withEmulatedUiEnvironment<T>(
   }
 }
 
+export async function withEmulatedUiEnvironmentAsync<T>(
+  envId: UiTargetEnvironment,
+  fn: (handles: EmulatedDomHandles) => Promise<T>,
+  overrides?: {
+    viewportWidth?: number;
+    viewportHeight?: number;
+    prefersReducedMotion?: boolean;
+    hasFinePointer?: boolean;
+    canHover?: boolean;
+  }
+): Promise<T> {
+  const profile = UI_ENVIRONMENT_PROFILES[envId];
+  const width = overrides?.viewportWidth ?? profile.viewport.width;
+  const height = overrides?.viewportHeight ?? profile.viewport.height;
+  const hasFinePointer = overrides?.hasFinePointer ?? Boolean(profile.cursorCaps.hasFinePointer);
+  const canHover = overrides?.canHover ?? Boolean(profile.cursorCaps.canHover);
+  const prefersReducedMotion = overrides?.prefersReducedMotion ?? false;
+
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const prevLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const prevSessionStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+
+  const dataset: Record<string, string> = {};
+  const classList = new Set<string>();
+  const localStore = new MemoryWebStorage();
+  const sessionStore = new MemoryWebStorage();
+
+  const matchMedia = (query: string) => ({
+    matches:
+      (query.includes('pointer: fine') && hasFinePointer) ||
+      (query.includes('pointer: coarse') && profile.hasTouch) ||
+      (query.includes('hover: hover') && canHover) ||
+      (query.includes('prefers-reduced-motion: reduce') && prefersReducedMotion) ||
+      query.includes('prefers-color-scheme: dark'),
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+  });
+
+  const windowMock: Record<string, unknown> = {
+    innerWidth: width,
+    innerHeight: height,
+    screen: { width, height },
+    devicePixelRatio: profile.isMobile ? 2.5 : 1,
+    location: { protocol: profile.protocol, search: '', href: `${profile.protocol}//localhost/` },
+    matchMedia,
+    localStorage: localStore,
+    sessionStorage: sessionStore,
+    dispatchEvent: () => true,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    electronPlatform: profile.isElectron
+      ? { isElectron: true, platform: 'win32' }
+      : undefined,
+    Capacitor: profile.isCapacitorNative
+      ? { isNativePlatform: () => true, getPlatform: () => 'android' }
+      : undefined,
+  };
+
+  const documentMock = {
+    documentElement: {
+      dataset,
+      classList: {
+        add: (...tokens: string[]) => tokens.forEach((t) => classList.add(t)),
+        remove: (...tokens: string[]) => tokens.forEach((t) => classList.delete(t)),
+        contains: (token: string) => classList.has(token),
+      },
+      style: { setProperty: () => {} },
+    },
+    getElementById: () => null,
+    querySelector: () => null,
+  };
+
+  const navigatorMock = {
+    userAgent: profile.userAgent,
+    maxTouchPoints: profile.hasTouch ? 5 : 0,
+    hardwareConcurrency: profile.isMobile ? 6 : 8,
+    deviceMemory: profile.isMobile ? 4 : 16,
+  };
+
+  Object.defineProperty(globalThis, 'window', { value: windowMock, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'document', { value: documentMock, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'navigator', { value: navigatorMock, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'localStorage', { value: localStore, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'sessionStorage', { value: sessionStore, configurable: true, writable: true });
+
+  const restoreProp = (key: string, desc: PropertyDescriptor | undefined) => {
+    if (desc) {
+      Object.defineProperty(globalThis, key, desc);
+    } else {
+      delete (globalThis as Record<string, unknown>)[key];
+    }
+  };
+
+  try {
+    return await fn({
+      profile,
+      dataset,
+      classList,
+      localStorage: localStore,
+      sessionStorage: sessionStore,
+      windowMock,
+    });
+  } finally {
+    restoreProp('window', prevWindow);
+    restoreProp('document', prevDocument);
+    restoreProp('navigator', prevNavigator);
+    restoreProp('localStorage', prevLocalStorage);
+    restoreProp('sessionStorage', prevSessionStorage);
+  }
+}
+
 export function readProjectTextFile(relativePath: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), relativePath), 'utf8');
 }

@@ -1,10 +1,11 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
 import { sanitizePhoneField, sanitizeTextField } from './securityUtils.js';
 import { containsProfanity } from '../src/utils/profanityFilter.ts';
+import {
+  atomicWriteJsonSync,
+  readJsonWithBackupFallback,
+} from './persistentJsonStore.js';
 
-const DISALLOWED_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_PROFILES = 600;
 const MAX_POSTS = 300;
 const MAX_CHAT_MESSAGES = 2000;
@@ -123,24 +124,14 @@ export function createSocialStore(options?: {
 
   const readJsonArray = (filePath?: string): unknown[] => {
     if (!filePath) return [];
-    try {
-      if (!fs.existsSync(filePath)) return [];
-      const raw = fs.readFileSync(filePath, 'utf-8');
-      if (!raw) return [];
-      const parsed = JSON.parse(raw, (k, v) =>
-        DISALLOWED_OBJECT_KEYS.has(k) ? undefined : v
-      ) as unknown;
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
+    const { data: parsed } = readJsonWithBackupFallback<unknown>(filePath);
+    return Array.isArray(parsed) ? parsed : [];
   };
 
   const writeJsonArray = (filePath: string | undefined, data: unknown[]) => {
     if (!filePath) return;
     try {
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
+      atomicWriteJsonSync(filePath, data);
     } catch {
       // ignore write errors
     }

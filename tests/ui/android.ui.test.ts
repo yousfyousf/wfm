@@ -314,4 +314,88 @@ describe('UI Environment [Android Mobile Touch / Capacitor APK WebView — 390x8
       expect(indicatorResetCount).toBe(2);
     });
   });
+
+  test('renders Direct Dashboard Login modal & Settings access card on Android WebView and revalidates session on Capacitor resume', async () => {
+    await withEmulatedUiEnvironment('android', async ({ windowMock }) => {
+      const { DashboardLoginModal } = await import('../../src/components/DashboardLoginModal');
+      const { syncDashboardLocationBar } = await import('../../src/utils/dashboardAuth');
+
+      const loginModalHtml = renderToString(
+        React.createElement(DashboardLoginModal, {
+          isOpen: true,
+          isAlreadyAuthenticated: false,
+          onClose: () => {},
+          onOpenDashboard: () => {},
+        })
+      );
+      expect(loginModalHtml).toContain('data-testid="dashboard-direct-login-modal"');
+      expect(loginModalHtml).toContain('data-testid="dashboard-role-separation-notice"');
+      expect(loginModalHtml).toContain('data-testid="direct-login-mode-otp"');
+      expect(loginModalHtml).toContain('data-testid="direct-login-mode-request"');
+
+      const settingsWithDashboardHtml = renderToString(
+        React.createElement(OneDriveSettingsModal, {
+          isOpen: true,
+          settings: {
+            excelFilename: 'balaghat.xlsx',
+            alertsEnabled: true,
+            dailyReminderEnabled: true,
+            maxDelayMinutesThreshold: 15,
+            approachingMinutesWindow: 5,
+          },
+          androidBgSettings: { ...DEFAULT_ANDROID_BACKGROUND_SETTINGS, lowSpecMode: true },
+          isDashboardAuthenticated: false,
+          onOpenDashboardLogin: () => {},
+          onClose: () => {},
+          onSave: () => {},
+        })
+      );
+      expect(settingsWithDashboardHtml).toContain('data-testid="settings-dashboard-access-card"');
+      expect(settingsWithDashboardHtml).toContain('data-testid="settings-dashboard-login-btn"');
+
+      // Capacitor uses capacitor:// or https://localhost: preserve index.html asset base and use #dashboard hash
+      const capHistoryCalls: string[] = [];
+      const mockCapWin = {
+        ...windowMock,
+        location: {
+          protocol: 'capacitor:',
+          pathname: '/index.html',
+          search: '',
+          hash: '',
+          href: 'capacitor://localhost/index.html',
+        },
+        history: {
+          replaceState: (_s: unknown, _t: string, url: string) => {
+            capHistoryCalls.push(url);
+          },
+        },
+      };
+      syncDashboardLocationBar(true, mockCapWin as never);
+      expect(capHistoryCalls[0]).toBe('capacitor://localhost/index.html#dashboard');
+      syncDashboardLocationBar(false, mockCapWin as never);
+      expect(capHistoryCalls[1]).toBe('capacitor://localhost/index.html');
+
+      const appSource = readProjectTextFile('src/App.tsx');
+      expect(appSource).toContain('checkDashboardServerSession');
+      expect(appSource).toContain('dashboardLoginModalOpen');
+    });
+  });
+
+  test('enforces HTTPS-only Capacitor transport and usesCleartextTraffic=false by default in Android builds', () => {
+    withEmulatedUiEnvironment('android', () => {
+      const capConfigRaw = readProjectTextFile('mobile-android/capacitor.config.json');
+      const capConfig = JSON.parse(capConfigRaw) as {
+        server?: { cleartext?: boolean; androidScheme?: string };
+        android?: { allowMixedContent?: boolean };
+      };
+      expect(capConfig.server?.androidScheme).toBe('https');
+      expect(capConfig.server?.cleartext).toBeUndefined();
+      expect(capConfig.android?.allowMixedContent).toBe(false);
+
+      const configureScript = readProjectTextFile('mobile-android/scripts/configure-android.mjs');
+      expect(configureScript).toContain("Boolean(options?.allowCleartextDev) || process.env.CAPACITOR_DEV_CLEARTEXT === 'true'");
+      expect(configureScript).toContain("allowCleartext ? 'true' : 'false'");
+    });
+  });
 });
+

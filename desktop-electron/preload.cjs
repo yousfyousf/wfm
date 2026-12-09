@@ -23,6 +23,14 @@ contextBridge.exposeInMainWorld('electronPlatform', {
   },
   getRuntimeInfo: () =>
     ipcRenderer.invoke('get-runtime-info'),
+  backendRequest: (payload) =>
+    ipcRenderer.invoke('backend-request', payload),
+  secureStorageGet: (key) =>
+    ipcRenderer.invoke('secure-storage-get', key),
+  secureStorageSet: (key, value) =>
+    ipcRenderer.invoke('secure-storage-set', key, value),
+  secureStorageDelete: (key) =>
+    ipcRenderer.invoke('secure-storage-delete', key),
   setBackgroundModeSettings: (payload) =>
     ipcRenderer.invoke('set-background-mode-settings', payload),
   getBackgroundModeState: () =>

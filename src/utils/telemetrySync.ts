@@ -23,6 +23,14 @@ import {
   deduplicateRecordsStrict,
   mergeAccountDeltaRecords,
 } from './syncIdentityAndDedupe.ts';
+import {
+  deleteSecureToken,
+  getSecureTokenSync,
+  resetSecureTokenCacheForTests,
+  setSecureToken,
+} from './secureTokenStorage.ts';
+
+export const OPERATOR_SESSION_STORAGE_KEY = 'balaghat_operator_session_token_v1';
 
 export const PRIMARY_CLOUD_BACKEND =
   'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
@@ -215,10 +223,128 @@ export function formatSyncDiagnosticSummary(entry: SyncDiagnosticEntry | null = 
   return `[${entry.runtime}] ${entry.method} ${entry.path} (${statusPart}: ${entry.reason})`;
 }
 
+interface StoredOperatorTokenEnvelope {
+  token: string;
+  deviceId: string;
+  phone: string;
+  expiresAt?: string;
+}
+
+function normalizePhoneDigitsForToken(raw?: string): string {
+  const digits = String(raw || '')
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/\D/g, '');
+  if (digits.length < 7) return '';
+  if (digits.startsWith('00966') && digits.length >= 14) return `966${digits.slice(5)}`;
+  if (digits.startsWith('05') && digits.length === 10) return `966${digits.slice(1)}`;
+  if (digits.startsWith('5') && digits.length === 9) return `966${digits}`;
+  return digits;
+}
+
+function loadMatchingOperatorToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  const raw = getSecureTokenSync(OPERATOR_SESSION_STORAGE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredOperatorTokenEnvelope>;
+    const token = typeof parsed?.token === 'string' ? parsed.token.trim() : '';
+    if (!token) return null;
+    if (parsed.expiresAt) {
+      const expMs = Date.parse(parsed.expiresAt);
+      if (Number.isFinite(expMs) && expMs <= Date.now()) {
+        deleteSecureToken(OPERATOR_SESSION_STORAGE_KEY);
+        return null;
+      }
+    }
+    const currentDeviceId = getOrCreateDeviceId();
+    const currentPhone = normalizePhoneDigitsForToken(loadOperatorProfile().phone);
+    if (parsed.deviceId && currentDeviceId && parsed.deviceId !== currentDeviceId) {
+      return null;
+    }
+    if ((parsed.phone || '') !== currentPhone) {
+      return null;
+    }
+    return sanitizeHttpHeaderValue(token) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function getCachedOperatorTokenHeader(): Record<string, string> {
+  const token = loadMatchingOperatorToken();
+  return token ? { 'X-Operator-Token': token } : {};
+}
+
+let inFlightOperatorTokenPromise: Promise<string | null> | null = null;
+
+export async function ensureOperatorSessionToken(opts?: {
+  forceRefresh?: boolean;
+  deviceId?: string;
+  operatorPhone?: string;
+  operatorName?: string;
+}): Promise<string | null> {
+  if (typeof window === 'undefined') return null;
+  if (!opts?.forceRefresh) {
+    const existing = loadMatchingOperatorToken();
+    if (existing) return existing;
+  }
+  if (inFlightOperatorTokenPromise && !opts?.forceRefresh) {
+    return inFlightOperatorTokenPromise;
+  }
+
+  let run: Promise<string | null> | null = null;
+  run = (async () => {
+    try {
+      const profile = loadOperatorProfile();
+      const deviceId = (opts?.deviceId || getOrCreateDeviceId()).trim();
+      const operatorPhone = (opts?.operatorPhone ?? profile.phone ?? '').trim();
+      const operatorName = (opts?.operatorName ?? profile.name ?? '').trim();
+      if (!deviceId || deviceId === 'server_node') return null;
+
+      const outcome = await sendJsonWithMethodToBackendEndpoints<{
+        ok?: boolean;
+        operatorToken?: string;
+        expiresAt?: string;
+      }>(
+        'POST',
+        '/api/operator/session',
+        { deviceId, operatorPhone, operatorName },
+        { timeoutMs: 8_000, skipOperatorTokenRetry: true }
+      );
+      const token =
+        outcome.ok && typeof outcome.data?.operatorToken === 'string'
+          ? outcome.data.operatorToken.trim()
+          : '';
+      if (!token) return null;
+
+      const env: StoredOperatorTokenEnvelope = {
+        token,
+        deviceId,
+        phone: normalizePhoneDigitsForToken(operatorPhone),
+        expiresAt: outcome.data?.expiresAt,
+      };
+      setSecureToken(OPERATOR_SESSION_STORAGE_KEY, JSON.stringify(env));
+      return sanitizeHttpHeaderValue(token) || null;
+    } catch {
+      return null;
+    } finally {
+      if (inFlightOperatorTokenPromise === run) {
+        inFlightOperatorTokenPromise = null;
+      }
+    }
+  })();
+
+  inFlightOperatorTokenPromise = run;
+  return run;
+}
+
 export function resetBackendClientStateForTests(): void {
   rememberedWorkingOrigin = null;
   syncDiagnosticEntries.length = 0;
   lastSyncedAccountDigestMap.clear();
+  inFlightOperatorTokenPromise = null;
+  resetSecureTokenCacheForTests();
 }
 
 const lastSyncedAccountDigestMap = new Map<string, string>();
@@ -511,6 +637,11 @@ function clearRememberedIfMatched(endpoint: string): void {
   }
 }
 
+function shouldAttachOperatorTokenHeader(apiPath: string): boolean {
+  const clean = (apiPath || '').toLowerCase();
+  return !clean.startsWith('/api/operator/session') && !clean.startsWith('/api/dashboard/');
+}
+
 async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>(
   method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   apiPath: string,
@@ -518,6 +649,7 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
   options?: {
     timeoutMs?: number;
     headers?: Record<string, string>;
+    skipOperatorTokenRetry?: boolean;
   }
 ): Promise<BackendRequestOutcome<T>> {
   const endpoints = resolveApiEndpoints(apiPath);
@@ -525,6 +657,9 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
   let lastStatusCode: number | undefined;
   let lastError = 'تعذر الاتصال بالخادم المركزي';
   let sawNonRetriableClientError = false;
+  const cachedOpHeaders = shouldAttachOperatorTokenHeader(apiPath)
+    ? getCachedOperatorTokenHeader()
+    : {};
 
   for (const ep of endpoints) {
     const startedAt = Date.now();
@@ -537,6 +672,7 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
         headers: {
           'X-Requested-With': 'XMLHttpRequest',
           ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+          ...cachedOpHeaders,
           ...(options?.headers || {}),
         },
         bodyText,
@@ -573,6 +709,25 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
       }
 
       clearRememberedIfMatched(ep);
+
+      if (
+        !options?.skipOperatorTokenRetry &&
+        shouldAttachOperatorTokenHeader(apiPath) &&
+        ((res.status === 401 && parsed?.code === 'operator_token_required') ||
+          (res.status === 403 && parsed?.code === 'operator_identity_mismatch'))
+      ) {
+        const freshToken = await ensureOperatorSessionToken({ forceRefresh: true });
+        if (freshToken) {
+          return sendJsonWithMethodToBackendEndpoints<T>(method, apiPath, payload, {
+            ...options,
+            headers: {
+              ...(options?.headers || {}),
+              'X-Operator-Token': freshToken,
+            },
+            skipOperatorTokenRetry: true,
+          });
+        }
+      }
 
       if (res.authBlocked) {
         lastError = 'تم توجيه الطلب إلى بوابة تسجيل الدخول بدلاً من الخادم — جاري تجربة المسار البديل';
@@ -726,12 +881,16 @@ export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
   options?: {
     timeoutMs?: number;
     headers?: Record<string, string>;
+    skipOperatorTokenRetry?: boolean;
   }
 ): Promise<BackendRequestOutcome<T>> {
   const endpoints = resolveApiEndpoints(apiPath);
   const timeoutMs = options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   let lastStatusCode: number | undefined;
   let lastError = 'تعذر الاتصال بالخادم المركزي';
+  const cachedOpHeaders = shouldAttachOperatorTokenHeader(apiPath)
+    ? getCachedOperatorTokenHeader()
+    : {};
 
   for (const ep of endpoints) {
     const startedAt = Date.now();
@@ -741,6 +900,7 @@ export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
         method: 'GET',
         headers: {
           'X-Requested-With': 'XMLHttpRequest',
+          ...cachedOpHeaders,
           ...(options?.headers || {}),
         },
         timeoutMs,
@@ -776,6 +936,25 @@ export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
       }
 
       clearRememberedIfMatched(ep);
+
+      if (
+        !options?.skipOperatorTokenRetry &&
+        shouldAttachOperatorTokenHeader(apiPath) &&
+        ((res.status === 401 && parsed?.code === 'operator_token_required') ||
+          (res.status === 403 && parsed?.code === 'operator_identity_mismatch'))
+      ) {
+        const freshToken = await ensureOperatorSessionToken({ forceRefresh: true });
+        if (freshToken) {
+          return getJsonFromBackendEndpoints<T>(apiPath, {
+            ...options,
+            headers: {
+              ...(options?.headers || {}),
+              'X-Operator-Token': freshToken,
+            },
+            skipOperatorTokenRetry: true,
+          });
+        }
+      }
 
       if (res.authBlocked) {
         lastError = 'تم توجيه الطلب إلى بوابة تسجيل الدخول بدلاً من الخادم — جاري تجربة المسار البديل';
@@ -1011,6 +1190,7 @@ export async function sendTelemetryAction(params: {
       : {}),
   };
 
+  await ensureOperatorSessionToken({ operatorName, operatorPhone }).catch(() => null);
   const outcome = await postJsonToBackendEndpoints('/api/telemetry/report', payload);
 
   if (!outcome.ok) {
@@ -1293,6 +1473,7 @@ export async function syncUserWorkspaceSnapshot(params: {
     ...(Array.isArray(params.notes) ? { notes: params.notes.slice(0, 100) } : {}),
   };
 
+  await ensureOperatorSessionToken({ operatorName, operatorPhone }).catch(() => null);
   const outcome = await postJsonToBackendEndpoints<{
     ok?: boolean;
     pendingDualDeleteIds?: string[];

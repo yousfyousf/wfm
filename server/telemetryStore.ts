@@ -1,6 +1,8 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
+import {
+  atomicWriteJsonSync,
+  readJsonWithBackupFallback,
+} from './persistentJsonStore.js';
 import { sanitizePhoneField, sanitizeTextField } from './securityUtils.js';
 
 export interface TelemetryFieldChange {
@@ -185,12 +187,10 @@ export function createTelemetryStore(options?: { persistFilePath?: string }) {
   const loadFromDisk = () => {
     if (!persistFilePath) return;
     try {
-      if (!fs.existsSync(persistFilePath)) return;
-      const raw = fs.readFileSync(persistFilePath, 'utf-8');
-      if (!raw) return;
-      const parsed = JSON.parse(raw, (key, value) =>
-        DISALLOWED_OBJECT_KEYS.has(key) ? undefined : value
-      ) as { events?: unknown; deletedIds?: unknown };
+      const { data: parsed } = readJsonWithBackupFallback<{ events?: unknown; deletedIds?: unknown }>(
+        persistFilePath
+      );
+      if (!parsed || typeof parsed !== 'object') return;
 
       if (Array.isArray(parsed.events)) {
         events = parsed.events
@@ -235,16 +235,10 @@ export function createTelemetryStore(options?: { persistFilePath?: string }) {
   const saveToDisk = () => {
     if (!persistFilePath) return;
     try {
-      fs.mkdirSync(path.dirname(persistFilePath), { recursive: true });
-      const payload = JSON.stringify(
-        {
-          events: events.slice(0, MAX_STORED_EVENTS).map(toPublicTelemetryEvent),
-          deletedIds: deletedIds.slice(-MAX_DELETED_TOMBSTONES),
-        },
-        null,
-        2
-      );
-      fs.writeFileSync(persistFilePath, payload, 'utf-8');
+      atomicWriteJsonSync(persistFilePath, {
+        events: events.slice(0, MAX_STORED_EVENTS).map(toPublicTelemetryEvent),
+        deletedIds: deletedIds.slice(-MAX_DELETED_TOMBSTONES),
+      });
     } catch {
       // ignore disk persistence failures
     }
@@ -1424,12 +1418,7 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
   const loadFromDisk = () => {
     if (!persistFilePath) return;
     try {
-      if (!fs.existsSync(persistFilePath)) return;
-      const raw = fs.readFileSync(persistFilePath, 'utf-8');
-      if (!raw) return;
-      const parsed = JSON.parse(raw, (key, value) =>
-        DISALLOWED_OBJECT_KEYS.has(key) ? undefined : value
-      ) as unknown;
+      const { data: parsed } = readJsonWithBackupFallback<unknown>(persistFilePath);
       if (Array.isArray(parsed)) {
         for (const entry of parsed.slice(0, MAX_USER_WORKSPACES)) {
           if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
@@ -1494,9 +1483,8 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
   const saveToDisk = () => {
     if (!persistFilePath) return;
     try {
-      fs.mkdirSync(path.dirname(persistFilePath), { recursive: true });
       const list = Array.from(workspaces.values()).slice(0, MAX_USER_WORKSPACES);
-      fs.writeFileSync(persistFilePath, JSON.stringify(list, null, 2), 'utf-8');
+      atomicWriteJsonSync(persistFilePath, list);
     } catch {
       // ignore disk write errors
     }
@@ -2189,12 +2177,7 @@ export function createBannedUsersStore(options?: { persistFilePath?: string }) {
   const loadFromDisk = () => {
     if (!persistFilePath) return;
     try {
-      if (!fs.existsSync(persistFilePath)) return;
-      const raw = fs.readFileSync(persistFilePath, 'utf-8');
-      if (!raw) return;
-      const parsed = JSON.parse(raw, (key, value) =>
-        DISALLOWED_OBJECT_KEYS.has(key) ? undefined : value
-      ) as unknown;
+      const { data: parsed } = readJsonWithBackupFallback<unknown>(persistFilePath);
       if (Array.isArray(parsed)) {
         for (const item of parsed.slice(0, MAX_BANNED_USERS)) {
           if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
@@ -2224,9 +2207,8 @@ export function createBannedUsersStore(options?: { persistFilePath?: string }) {
   const saveToDisk = () => {
     if (!persistFilePath) return;
     try {
-      fs.mkdirSync(path.dirname(persistFilePath), { recursive: true });
       const list = Array.from(bans.values()).slice(0, MAX_BANNED_USERS);
-      fs.writeFileSync(persistFilePath, JSON.stringify(list, null, 2), 'utf-8');
+      atomicWriteJsonSync(persistFilePath, list);
     } catch {
       // ignore disk persistence failures
     }

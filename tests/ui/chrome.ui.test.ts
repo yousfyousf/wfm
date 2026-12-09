@@ -2,8 +2,10 @@ import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { describe, expect, test } from 'vitest';
 import { AppearanceModal, AppearanceTriggerButton } from '../../src/components/AppearanceModal';
+import { DashboardLoginModal } from '../../src/components/DashboardLoginModal';
 import { FlameCharacter } from '../../src/components/FlameCharacter';
 import { InAppAssistant } from '../../src/components/InAppAssistant';
+import { OneDriveSettingsModal } from '../../src/components/OneDriveSettingsModal';
 import { DEFAULT_APPEARANCE } from '../../src/utils/appearance';
 import { AVATAR_PRESETS, resetCompanionPreferences } from '../../src/utils/companionConfig';
 import {
@@ -258,4 +260,84 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
       expect(ciYaml).toContain('test -s dist/index.html');
     });
   });
+
+  test('renders Direct Dashboard Login entry in App header & Settings modal with strict role isolation', () => {
+    withEmulatedUiEnvironment('chrome', () => {
+      const appSource = readProjectTextFile('src/App.tsx');
+      expect(appSource).toContain('data-testid="header-dashboard-login-btn"');
+      expect(appSource).toContain('<DashboardLoginModal');
+      expect(appSource).toContain('isOwner={isDashboardOwnerVerified}');
+
+      const unauthModalHtml = renderToString(
+        React.createElement(DashboardLoginModal, {
+          isOpen: true,
+          isAlreadyAuthenticated: false,
+          onClose: () => {},
+          onOpenDashboard: () => {},
+        })
+      );
+      expect(unauthModalHtml).toContain('data-testid="dashboard-direct-login-modal"');
+      expect(unauthModalHtml).toContain('data-testid="dashboard-role-separation-notice"');
+      expect(unauthModalHtml).toContain('data-testid="direct-login-mode-otp"');
+      expect(unauthModalHtml).toContain('data-testid="direct-login-mode-request"');
+      expect(unauthModalHtml).toContain('data-testid="direct-dashboard-email-input"');
+      expect(unauthModalHtml).toContain('data-testid="dashboard-modal-open-full-guard-btn"');
+
+      const authModalHtml = renderToString(
+        React.createElement(DashboardLoginModal, {
+          isOpen: true,
+          isAlreadyAuthenticated: true,
+          authenticatedEmail: 'youssef.i.ahmed.dev@gmail.com',
+          onClose: () => {},
+          onOpenDashboard: () => {},
+          onLogout: () => {},
+        })
+      );
+      expect(authModalHtml).toContain('data-testid="dashboard-already-authenticated-panel"');
+      expect(authModalHtml).toContain('data-testid="dashboard-modal-enter-btn"');
+      expect(authModalHtml).toContain('data-testid="dashboard-modal-logout-btn"');
+
+      const settingsHtml = renderToString(
+        React.createElement(OneDriveSettingsModal, {
+          isOpen: true,
+          settings: {
+            excelFilename: 'balaghat.xlsx',
+            alertsEnabled: true,
+            dailyReminderEnabled: true,
+            maxDelayMinutesThreshold: 15,
+            approachingMinutesWindow: 5,
+          },
+          isDashboardAuthenticated: false,
+          onOpenDashboardLogin: () => {},
+          onClose: () => {},
+          onSave: () => {},
+        })
+      );
+      expect(settingsHtml).toContain('data-testid="settings-dashboard-access-card"');
+      expect(settingsHtml).toContain('data-testid="settings-dashboard-status-badge"');
+      expect(settingsHtml).toContain('data-testid="settings-dashboard-login-btn"');
+    });
+  });
+
+  test('clears green infoMsg banner when submitting or failing OTP verification and hydrates session vault cleanly', () => {
+    withEmulatedUiEnvironment('chrome', () => {
+      const loginModalSource = readProjectTextFile('src/components/DashboardLoginModal.tsx');
+      const modalVerifySlice = loginModalSource.slice(
+        loginModalSource.indexOf('const handleVerifyOtp'),
+        loginModalSource.indexOf('const handleSubmitRequest')
+      );
+      expect(modalVerifySlice).toContain('setInfoMsg(null)');
+      expect(modalVerifySlice).toContain('setErrorMsg(');
+
+      const ownerDashSource = readProjectTextFile('src/components/OwnerDashboardView.tsx');
+      const dashVerifySlice = ownerDashSource.slice(
+        ownerDashSource.indexOf('const handleVerifyOtp'),
+        ownerDashSource.indexOf('const handleSubmitJoinRequest')
+      );
+      expect(dashVerifySlice).toContain('setInfoMsg(null)');
+      expect(dashVerifySlice).toContain('setErrorMsg(');
+      expect(ownerDashSource).toContain('await hydrateDashboardSessionVault()');
+    });
+  });
 });
+

@@ -1,6 +1,9 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import {
+  atomicWriteJsonSync,
+  readJsonWithBackupFallback,
+} from './persistentJsonStore.js';
 
 const CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 
@@ -191,10 +194,7 @@ export function createOwnerSessionStore(options?: {
   const loadFromDisk = () => {
     if (!persistFilePath) return;
     try {
-      if (!fs.existsSync(persistFilePath)) return;
-      const raw = fs.readFileSync(persistFilePath, 'utf-8');
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as unknown;
+      const { data: parsed } = readJsonWithBackupFallback<unknown>(persistFilePath);
       if (Array.isArray(parsed)) {
         const nowMs = Date.now();
         sessions = parsed
@@ -251,12 +251,7 @@ export function createOwnerSessionStore(options?: {
   const saveToDisk = () => {
     if (!persistFilePath) return;
     try {
-      fs.mkdirSync(path.dirname(persistFilePath), { recursive: true });
-      fs.writeFileSync(
-        persistFilePath,
-        JSON.stringify(sessions.slice(-maxSessions), null, 2),
-        'utf-8'
-      );
+      atomicWriteJsonSync(persistFilePath, sessions.slice(-maxSessions), { mode: 0o600 });
     } catch {
       // ignore persistence failures
     }
@@ -432,3 +427,119 @@ export function createOwnerSessionStore(options?: {
     },
   };
 }
+
+export interface OperatorSessionClaims {
+  v: 1;
+  sub: string;
+  dev: string;
+  ph: string;
+  iat: number;
+  exp: number;
+}
+
+const DEFAULT_OPERATOR_TOKEN_TTL_MS = 30 * 86_400_000;
+
+export function issueOperatorSessionToken(params: {
+  canonicalKey: string;
+  deviceId: string;
+  canonicalPhone?: string;
+  signingSecret: string;
+  ttlMs?: number;
+  nowMs?: number;
+}): { token: string; expiresAt: string; claims: OperatorSessionClaims } {
+  const nowMs = params.nowMs ?? Date.now();
+  const ttlMs =
+    typeof params.ttlMs === 'number' && Number.isFinite(params.ttlMs) && params.ttlMs > 0
+      ? Math.trunc(params.ttlMs)
+      : DEFAULT_OPERATOR_TOKEN_TTL_MS;
+  const claims: OperatorSessionClaims = {
+    v: 1,
+    sub: sanitizeTextField(params.canonicalKey, 80) || 'unknown_user',
+    dev: sanitizeTextField(params.deviceId, 64) || 'unknown_device',
+    ph: sanitizeTextField(params.canonicalPhone || '', 30),
+    iat: nowMs,
+    exp: nowMs + ttlMs,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(claims), 'utf8').toString('base64url');
+  const sigB64 = crypto
+    .createHmac('sha256', params.signingSecret)
+    .update(`op1.${payloadB64}`, 'utf8')
+    .digest('base64url');
+  return {
+    token: `op1.${payloadB64}.${sigB64}`,
+    expiresAt: new Date(claims.exp).toISOString(),
+    claims,
+  };
+}
+
+export function verifyOperatorSessionToken(
+  token: unknown,
+  signingSecret: string,
+  nowMs: number = Date.now()
+): OperatorSessionClaims | null {
+  if (typeof token !== 'string' || !signingSecret) return null;
+  const trimmed = token.trim();
+  const parts = trimmed.split('.');
+  if (parts.length !== 3 || parts[0] !== 'op1' || !parts[1] || !parts[2]) return null;
+
+  const expectedSigB64 = crypto
+    .createHmac('sha256', signingSecret)
+    .update(`op1.${parts[1]}`, 'utf8')
+    .digest('base64url');
+
+  const actualBuf = Buffer.from(parts[2], 'utf8');
+  const expectedBuf = Buffer.from(expectedSigB64, 'utf8');
+  if (actualBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(actualBuf, expectedBuf)) {
+    return null;
+  }
+
+  try {
+    const rawJson = Buffer.from(parts[1], 'base64url').toString('utf8');
+    const parsed = JSON.parse(rawJson) as Partial<OperatorSessionClaims>;
+    if (
+      !parsed ||
+      parsed.v !== 1 ||
+      typeof parsed.sub !== 'string' ||
+      !parsed.sub ||
+      parsed.sub === 'unknown_user' ||
+      typeof parsed.dev !== 'string' ||
+      !parsed.dev ||
+      typeof parsed.exp !== 'number' ||
+      !Number.isFinite(parsed.exp) ||
+      parsed.exp <= nowMs
+    ) {
+      return null;
+    }
+    return {
+      v: 1,
+      sub: sanitizeTextField(parsed.sub, 80),
+      dev: sanitizeTextField(parsed.dev, 64),
+      ph: sanitizeTextField(parsed.ph || '', 30),
+      iat: typeof parsed.iat === 'number' && Number.isFinite(parsed.iat) ? parsed.iat : 0,
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function buildContentSecurityPolicy(options?: { isProduction?: boolean }): string {
+  const isProd = Boolean(options?.isProduction);
+  const scriptSrc = isProd
+    ? "script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com"
+    : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://www.gstatic.com";
+
+  return [
+    "default-src 'self'",
+    scriptSrc,
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https:",
+    "connect-src 'self' https://*.run.app https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.github.com https://raw.githubusercontent.com https://backend.composio.dev ws: wss:",
+    "frame-ancestors 'self' https://aistudio.google.com https://*.google.com",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join('; ');
+}
+

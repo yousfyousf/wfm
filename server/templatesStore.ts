@@ -1,7 +1,9 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
 import { sanitizePhoneField, sanitizeTextField } from './securityUtils.js';
+import {
+  atomicWriteJsonSync,
+  readJsonWithBackupFallback,
+} from './persistentJsonStore.js';
 
 export type TemplateCategory =
   | 'complaints'
@@ -211,12 +213,7 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
   const loadFromDisk = () => {
     if (!persistFilePath) return;
     try {
-      if (!fs.existsSync(persistFilePath)) return;
-      const raw = fs.readFileSync(persistFilePath, 'utf-8');
-      if (!raw) return;
-      const parsed = JSON.parse(raw, (key, value) =>
-        DISALLOWED_OBJECT_KEYS.has(key) ? undefined : value
-      ) as unknown;
+      const { data: parsed } = readJsonWithBackupFallback<unknown>(persistFilePath);
       if (!Array.isArray(parsed)) return;
       for (const item of parsed.slice(0, MAX_TEMPLATES)) {
         if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
@@ -266,9 +263,8 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
   const saveToDisk = () => {
     if (!persistFilePath) return;
     try {
-      fs.mkdirSync(path.dirname(persistFilePath), { recursive: true });
       const list = Array.from(templates.values()).slice(0, MAX_TEMPLATES);
-      fs.writeFileSync(persistFilePath, JSON.stringify(list, null, 2), 'utf-8');
+      atomicWriteJsonSync(persistFilePath, list);
     } catch {
       // ignore disk write errors
     }

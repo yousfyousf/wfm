@@ -1,8 +1,10 @@
-const { app, BrowserWindow, Notification, dialog, ipcMain, shell, Tray, Menu } = require('electron');
+const { app, BrowserWindow, Notification, dialog, ipcMain, shell, Tray, Menu, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const http = require('http');
 const https = require('https');
+const net = require('net');
 const { spawn } = require('child_process');
 
 // Must match "appId" in desktop-electron/package.json: Windows only shows
@@ -206,6 +208,402 @@ ipcMain.handle('get-runtime-info', async () => {
     backupDir: resolveDefaultBackupDir(),
     version: app.getVersion(),
   };
+});
+
+const SECURE_VAULT_FILE = path.join(customDataPath, 'secure-vault.json');
+
+function getVaultFallbackKey() {
+  const seed = `${app.getPath('userData')}|${process.platform}|${APP_ID}`;
+  return crypto.createHash('sha256').update(seed, 'utf8').digest();
+}
+
+function readSecureVaultMap() {
+  try {
+    if (!fs.existsSync(SECURE_VAULT_FILE)) return {};
+    const raw = fs.readFileSync(SECURE_VAULT_FILE, 'utf8');
+    if (!raw || !raw.trim()) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSecureVaultMap(map) {
+  fs.mkdirSync(path.dirname(SECURE_VAULT_FILE), { recursive: true });
+  const tmpPath = `${SECURE_VAULT_FILE}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(map, null, 2), { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmpPath, SECURE_VAULT_FILE);
+}
+
+function encryptVaultValue(plainText) {
+  const text = String(plainText || '');
+  if (safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable()) {
+    const buf = safeStorage.encryptString(text);
+    return `dpapi:${buf.toString('base64')}`;
+  }
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getVaultFallbackKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `aes:${iv.toString('base64')}:${tag.toString('base64')}:${encrypted.toString('base64')}`;
+}
+
+function decryptVaultValue(stored) {
+  if (typeof stored !== 'string' || !stored) return null;
+  if (stored.startsWith('dpapi:')) {
+    if (!safeStorage || typeof safeStorage.decryptString !== 'function') return null;
+    try {
+      const buf = Buffer.from(stored.slice(6), 'base64');
+      return safeStorage.decryptString(buf);
+    } catch {
+      return null;
+    }
+  }
+  if (stored.startsWith('aes:')) {
+    try {
+      const parts = stored.slice(4).split(':');
+      if (parts.length !== 3) return null;
+      const iv = Buffer.from(parts[0], 'base64');
+      const tag = Buffer.from(parts[1], 'base64');
+      const data = Buffer.from(parts[2], 'base64');
+      const decipher = crypto.createDecipheriv('aes-256-gcm', getVaultFallbackKey(), iv);
+      decipher.setAuthTag(tag);
+      const decrypted = Buffer.concat([decipher.update(data), decipher.final()]);
+      return decrypted.toString('utf8');
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+ipcMain.handle('secure-storage-get', async (_event, key) => {
+  try {
+    const cleanKey = typeof key === 'string' ? key.trim().slice(0, 120) : '';
+    if (!cleanKey) return null;
+    const map = readSecureVaultMap();
+    if (!Object.prototype.hasOwnProperty.call(map, cleanKey)) return null;
+    return decryptVaultValue(map[cleanKey]);
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('secure-storage-set', async (_event, key, value) => {
+  try {
+    const cleanKey = typeof key === 'string' ? key.trim().slice(0, 120) : '';
+    if (!cleanKey || typeof value !== 'string') return false;
+    const map = readSecureVaultMap();
+    map[cleanKey] = encryptVaultValue(value);
+    writeSecureVaultMap(map);
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('secure-storage-delete', async (_event, key) => {
+  try {
+    const cleanKey = typeof key === 'string' ? key.trim().slice(0, 120) : '';
+    if (!cleanKey) return false;
+    const map = readSecureVaultMap();
+    if (Object.prototype.hasOwnProperty.call(map, cleanKey)) {
+      delete map[cleanKey];
+      writeSecureVaultMap(map);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+const ALLOWED_BACKEND_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
+const ALLOWED_FORWARDED_HEADER_KEYS = new Set([
+  'content-type',
+  'authorization',
+  'x-requested-with',
+  'x-device-id',
+  'x-operator-phone',
+  'x-operator-token',
+  'accept',
+  'cache-control',
+]);
+const MAX_BACKEND_RESPONSE_BYTES = 15 * 1024 * 1024;
+
+function isPrivateOrBlockedHostname(hostname) {
+  const lower = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!lower) return true;
+  if (
+    lower === 'localhost' ||
+    lower === 'metadata.google.internal' ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const ipVer = net.isIP(lower);
+  if (ipVer === 4) {
+    const octets = lower.split('.').map((n) => Number(n));
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return true;
+    }
+    const [a, b] = octets;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (ipVer === 6) {
+    if (
+      lower === '::' ||
+      lower === '::1' ||
+      lower.startsWith('fc') ||
+      lower.startsWith('fd') ||
+      lower.startsWith('fe80') ||
+      lower.startsWith('::ffff:')
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+function isAllowedBackendRequestUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return false;
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (parsed.protocol === 'http:') {
+    const isLocalDevHost = hostname === 'localhost' || hostname === '127.0.0.1';
+    const isLocalDevPort = parsed.port === '3000' || parsed.port === '5173';
+    return isLocalDevHost && isLocalDevPort;
+  }
+  if (parsed.protocol !== 'https:') {
+    return false;
+  }
+  return !isPrivateOrBlockedHostname(hostname);
+}
+
+function sanitizeBackendHeaders(rawHeaders) {
+  const clean = {
+    'User-Agent': `BalaghatTracker-Electron/${app.getVersion() || '2.0'}`,
+    Accept: 'application/json, text/plain, */*',
+  };
+  if (!rawHeaders || typeof rawHeaders !== 'object' || Array.isArray(rawHeaders)) {
+    return clean;
+  }
+  for (const [k, v] of Object.entries(rawHeaders)) {
+    const keyLower = String(k || '').trim().toLowerCase();
+    if (!ALLOWED_FORWARDED_HEADER_KEYS.has(keyLower)) continue;
+    if (typeof v !== 'string') continue;
+    const safeVal = v.replace(/[\r\n\0]/g, '').trim();
+    if (!safeVal) continue;
+    clean[keyLower] = safeVal;
+  }
+  return clean;
+}
+
+function executeMainBackendRequest(options, redirectsLeft = 2) {
+  const { url: rawUrl, method, headers, body, timeoutMs } = options;
+  return new Promise((resolve) => {
+    if (!isAllowedBackendRequestUrl(rawUrl)) {
+      resolve({
+        ok: false,
+        status: 403,
+        text: '',
+        contentType: '',
+        error: 'Blocked disallowed backend URL',
+      });
+      return;
+    }
+
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      resolve({
+        ok: false,
+        status: 400,
+        text: '',
+        contentType: '',
+        error: 'Invalid backend URL',
+      });
+      return;
+    }
+
+    const transport = parsed.protocol === 'http:' ? http : https;
+    const clampedTimeout = Math.max(1500, Math.min(45_000, Number(timeoutMs) || 15_000));
+    const reqHeaders = sanitizeBackendHeaders(headers);
+    const hasBody = typeof body === 'string' && method !== 'GET' && method !== 'DELETE';
+    if (hasBody) {
+      reqHeaders['content-length'] = String(Buffer.byteLength(body, 'utf8'));
+    }
+
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    const req = transport.request(
+      parsed,
+      {
+        method,
+        headers: reqHeaders,
+        timeout: clampedTimeout,
+      },
+      (res) => {
+        const status = Number(res.statusCode || 500);
+        const contentType = String(res.headers['content-type'] || '');
+
+        if (status >= 300 && status < 400 && res.headers.location) {
+          res.resume();
+          let nextUrl = '';
+          try {
+            nextUrl = new URL(res.headers.location, parsed).toString();
+          } catch {
+            nextUrl = '';
+          }
+          if (
+            !nextUrl ||
+            nextUrl.toLowerCase().includes('accounts.google.com') ||
+            !isAllowedBackendRequestUrl(nextUrl)
+          ) {
+            finish({
+              ok: false,
+              status: 401,
+              text: '',
+              redirectedToAuth: true,
+              contentType,
+            });
+            return;
+          }
+          const nextOrigin = new URL(nextUrl).origin;
+          if (nextOrigin === parsed.origin && redirectsLeft > 0) {
+            const nextMethod = status === 307 || status === 308 ? method : 'GET';
+            const nextBody = nextMethod === 'GET' ? undefined : body;
+            executeMainBackendRequest(
+              { url: nextUrl, method: nextMethod, headers, body: nextBody, timeoutMs: clampedTimeout },
+              redirectsLeft - 1
+            ).then(finish);
+            return;
+          }
+          finish({
+            ok: false,
+            status: 401,
+            text: '',
+            redirectedToAuth: true,
+            contentType,
+          });
+          return;
+        }
+
+        const chunks = [];
+        let totalBytes = 0;
+        let overflowed = false;
+        res.on('data', (chunk) => {
+          totalBytes += chunk.length;
+          if (totalBytes > MAX_BACKEND_RESPONSE_BYTES) {
+            overflowed = true;
+            res.destroy();
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('end', () => {
+          if (overflowed) {
+            finish({
+              ok: false,
+              status: 413,
+              text: '',
+              contentType,
+              error: 'Backend response exceeded size limit',
+            });
+            return;
+          }
+          const text = Buffer.concat(chunks).toString('utf8');
+          const lowerCt = contentType.toLowerCase();
+          const trimmed = text.trimStart().slice(0, 128).toLowerCase();
+          const looksLikeHtmlAuth =
+            lowerCt.includes('text/html') ||
+            trimmed.startsWith('<!doctype html') ||
+            trimmed.startsWith('<html');
+          finish({
+            ok: status >= 200 && status < 300 && !looksLikeHtmlAuth,
+            status: looksLikeHtmlAuth && status < 400 ? 401 : status,
+            text,
+            redirectedToAuth: looksLikeHtmlAuth,
+            contentType,
+          });
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('timeout'));
+      finish({
+        ok: false,
+        status: 504,
+        text: '',
+        contentType: '',
+        error: 'Request timeout',
+      });
+    });
+
+    req.on('error', (err) => {
+      finish({
+        ok: false,
+        status: 502,
+        text: '',
+        contentType: '',
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+
+    if (hasBody) {
+      req.write(body, 'utf8');
+    }
+    req.end();
+  });
+}
+
+ipcMain.handle('backend-request', async (_event, payload) => {
+  if (!payload || typeof payload !== 'object') {
+    return {
+      ok: false,
+      status: 400,
+      text: '',
+      contentType: '',
+      error: 'Invalid request payload',
+    };
+  }
+  const method = String(payload.method || 'GET').toUpperCase();
+  if (!ALLOWED_BACKEND_METHODS.has(method)) {
+    return {
+      ok: false,
+      status: 405,
+      text: '',
+      contentType: '',
+      error: 'Disallowed HTTP method',
+    };
+  }
+  return executeMainBackendRequest({
+    url: typeof payload.url === 'string' ? payload.url : '',
+    method,
+    headers: payload.headers,
+    body: typeof payload.body === 'string' ? payload.body : undefined,
+    timeoutMs: typeof payload.timeoutMs === 'number' ? payload.timeoutMs : 15_000,
+  });
 });
 
 function focusMainWindow() {

@@ -3,11 +3,10 @@
   "appName": "نظام متابعة البلاغات",
   "webDir": "../dist",
   "server": {
-    "androidScheme": "https",
-    "cleartext": true
+    "androidScheme": "https"
   },
   "android": {
-    "allowMixedContent": true,
+    "allowMixedContent": false,
     "backgroundColor": "#0f172a",
     "captureInput": true,
     "webContentsDebuggingEnabled": false

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { atomicWriteTextSync, resolveServerDataDir } from './persistentJsonStore.js';
 
 export interface ServerEnvConfig {
   nodeEnv: string;
@@ -43,7 +44,7 @@ export interface IntegrationsReadinessStatus {
 const DEFAULT_GITHUB_REPO = 'yousfyousf/wfm';
 const DEFAULT_SYNC_APP_NAME = 'نظام متابعة البلاغات';
 const DEFAULT_COMPOSIO_USER_ID = 'balaghat_operator';
-const DEFAULT_SECRET_FILE_PATH = path.join(process.cwd(), '.data', '.dashboard-signing-secret');
+const DEFAULT_SECRET_FILE_PATH = path.join(resolveServerDataDir(), '.dashboard-signing-secret');
 const DEFAULT_ALLOWED_ORIGINS = [
   'http://localhost:3000',
   'https://localhost:3000',
@@ -68,11 +69,13 @@ function getOrCreatePersistentSecret(secretFilePath = DEFAULT_SECRET_FILE_PATH):
   if (cached) return cached;
 
   try {
-    if (fs.existsSync(secretFilePath)) {
-      const existing = fs.readFileSync(secretFilePath, 'utf-8').trim();
-      if (existing.length >= 32) {
-        persistentSecretMemo.set(secretFilePath, existing);
-        return existing;
+    for (const candidate of [secretFilePath, `${secretFilePath}.bak`]) {
+      if (fs.existsSync(candidate)) {
+        const existing = fs.readFileSync(candidate, 'utf-8').trim();
+        if (existing.length >= 32) {
+          persistentSecretMemo.set(secretFilePath, existing);
+          return existing;
+        }
       }
     }
   } catch {
@@ -81,8 +84,7 @@ function getOrCreatePersistentSecret(secretFilePath = DEFAULT_SECRET_FILE_PATH):
 
   const generated = crypto.randomBytes(32).toString('hex');
   try {
-    fs.mkdirSync(path.dirname(secretFilePath), { recursive: true });
-    fs.writeFileSync(secretFilePath, `${generated}\n`, { encoding: 'utf-8', mode: 0o600 });
+    atomicWriteTextSync(secretFilePath, `${generated}\n`, { mode: 0o600 });
   } catch {
     // fallback cleanly to in-memory secret if filesystem is read-only
   }
@@ -159,11 +161,13 @@ export function resolveServerEnvConfig(
   const nodeEnv = cleanOptionalEnv(env.NODE_ENV) || 'development';
   const isProduction = nodeEnv === 'production';
 
+  const resolvedSecretPath =
+    options?.secretFilePath || path.join(resolveServerDataDir(env), '.dashboard-signing-secret');
   const explicitDashboardSecret = cleanOptionalEnv(env.DASHBOARD_SECRET_KEY);
   const isDashboardSecretConfigured = explicitDashboardSecret.length > 0;
   const dashboardSigningSecret = isDashboardSecretConfigured
     ? explicitDashboardSecret
-    : getOrCreatePersistentSecret(options?.secretFilePath);
+    : getOrCreatePersistentSecret(resolvedSecretPath);
 
   const explicitOrigins = parseCsvEnvList([env.ALLOWED_ORIGINS, env.ALLOWED_ORIGIN]);
   const appUrlClean = cleanOptionalEnv(env.APP_URL, 'MY_APP_URL');

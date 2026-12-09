@@ -7,8 +7,10 @@ const __dirname = path.dirname(__filename);
 const mobileRoot = path.join(__dirname, '..');
 const androidDir = path.join(mobileRoot, 'android');
 
-export function patchAndroidManifest(manifestInput) {
+export function patchAndroidManifest(manifestInput, options = {}) {
   let manifest = String(manifestInput || '');
+  const allowCleartext =
+    Boolean(options?.allowCleartextDev) || process.env.CAPACITOR_DEV_CLEARTEXT === 'true';
 
   const ensureAttribute = (tagName, attrName, attrValue) => {
     const tagRegex = new RegExp(`<${tagName}\\b([^>]*)>`, 'm');
@@ -25,7 +27,7 @@ export function patchAndroidManifest(manifestInput) {
 
   ensureAttribute('application', 'android:supportsRtl', 'true');
   ensureAttribute('application', 'android:hardwareAccelerated', 'true');
-  ensureAttribute('application', 'android:usesCleartextTraffic', 'true');
+  ensureAttribute('application', 'android:usesCleartextTraffic', allowCleartext ? 'true' : 'false');
 
   ensureAttribute('activity', 'android:windowSoftInputMode', 'adjustResize');
   ensureAttribute(

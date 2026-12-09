@@ -4,16 +4,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  buildContentSecurityPolicy,
   createOwnerSessionStore,
   createRateLimiter,
   extractBearerToken,
   hasValidCsrfGuard,
   isLoopbackSocketRequest,
   isStrictSixDigitOtp,
+  issueOperatorSessionToken,
   parseCookieValue,
   sanitizeAttachmentFilename,
   sanitizePhoneField,
   sanitizeTextField,
+  verifyOperatorSessionToken,
 } from './securityUtils.js';
 import { createTelemetryStore, toPublicTelemetryEvent } from './telemetryStore.js';
 import { createEmailSummarySender } from './emailSummary.js';
@@ -244,3 +247,48 @@ test('createTelemetryStore omits raw IP in public events and persists edits/dele
   assert.equal(del.deleted, true);
   assert.equal(store.mergeWithSqlEvents([], '1.3.4').length, 0);
 });
+
+test('issueOperatorSessionToken and verifyOperatorSessionToken bind identity and reject tampering/expiry', () => {
+  const secret = 'test-signing-secret-0123456789abcdef';
+  const now = 1_700_000_000_000;
+  const issued = issueOperatorSessionToken({
+    canonicalKey: '966551234567',
+    deviceId: 'dev_win_1',
+    canonicalPhone: '966551234567',
+    signingSecret: secret,
+    ttlMs: 60_000,
+    nowMs: now,
+  });
+
+  assert.ok(issued.token.startsWith('op1.'));
+  const verified = verifyOperatorSessionToken(issued.token, secret, now + 10_000);
+  assert.ok(verified);
+  assert.equal(verified.sub, '966551234567');
+  assert.equal(verified.dev, 'dev_win_1');
+  assert.equal(verified.ph, '966551234567');
+
+  // Expired token rejected
+  assert.equal(verifyOperatorSessionToken(issued.token, secret, now + 65_000), null);
+  // Wrong signing secret rejected
+  assert.equal(verifyOperatorSessionToken(issued.token, 'wrong-secret', now + 10_000), null);
+  // Tampered payload rejected
+  const [prefix, payloadB64, sigB64] = issued.token.split('.');
+  const forgedPayload = Buffer.from(
+    JSON.stringify({ v: 1, sub: 'victim_user', dev: 'dev_win_1', ph: '966500000000', iat: now, exp: now + 60_000 }),
+    'utf8'
+  ).toString('base64url');
+  assert.equal(verifyOperatorSessionToken(`${prefix}.${forgedPayload}.${sigB64}`, secret, now + 1000), null);
+  assert.equal(verifyOperatorSessionToken(`${prefix}.${payloadB64}.tampered_sig`, secret, now + 1000), null);
+  assert.equal(verifyOperatorSessionToken('bad-token-format', secret, now + 1000), null);
+});
+
+test('buildContentSecurityPolicy restricts unsafe-eval in production while preserving AI Studio framing', () => {
+  const prodCsp = buildContentSecurityPolicy({ isProduction: true });
+  assert.ok(!prodCsp.includes("'unsafe-eval'"));
+  assert.ok(prodCsp.includes("frame-ancestors 'self' https://aistudio.google.com https://*.google.com"));
+  assert.ok(prodCsp.includes("object-src 'none'"));
+
+  const devCsp = buildContentSecurityPolicy({ isProduction: false });
+  assert.ok(devCsp.includes("'unsafe-eval'"));
+});
+

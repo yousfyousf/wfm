@@ -25,7 +25,11 @@ import {
   getAppDownloadLinks,
   isStandaloneApp,
 } from '../../src/utils/runtimeEnv';
-import { readProjectTextFile, withEmulatedUiEnvironment } from './uiTestHarness';
+import {
+  readProjectTextFile,
+  withEmulatedUiEnvironment,
+  withEmulatedUiEnvironmentAsync,
+} from './uiTestHarness';
 
 describe('UI Environment [Windows Desktop / Electron EXE & Portable / WebView2 — 1400x880]', () => {
   test('detects Electron standalone runtime, verifies EXE window geometry, and resolves GitHub Releases links', () => {
@@ -247,6 +251,111 @@ describe('UI Environment [Windows Desktop / Electron EXE & Portable / WebView2 �
       );
       expect(sheetHtml).toContain('data-testid="user-excel-sheet-panel"');
       expect(sheetHtml).toContain('15027062015550');
+
+      // Direct Dashboard Login IPC proxy + file:// hash-safe routing check
+      const preloadSource = readProjectTextFile('desktop-electron/preload.cjs');
+      expect(electronMain).toContain("ipcMain.handle('backend-request'");
+      expect(electronMain).toContain('isAllowedBackendRequestUrl');
+      expect(preloadSource).toContain('backendRequest:');
+    });
+  });
+
+  test('renders Direct Dashboard Login modal & preserves Electron file:// path during dashboard navigation', async () => {
+    await withEmulatedUiEnvironment('windows', async ({ windowMock }) => {
+      const { DashboardLoginModal } = await import('../../src/components/DashboardLoginModal');
+      const { syncDashboardLocationBar } = await import('../../src/utils/dashboardAuth');
+
+      const loginModalHtml = renderToString(
+        React.createElement(DashboardLoginModal, {
+          isOpen: true,
+          isAlreadyAuthenticated: false,
+          onClose: () => {},
+          onOpenDashboard: () => {},
+        })
+      );
+      expect(loginModalHtml).toContain('data-testid="dashboard-direct-login-modal"');
+      expect(loginModalHtml).toContain('data-testid="dashboard-role-separation-notice"');
+      expect(loginModalHtml).toContain('تسجيل الدخول للداشبورد');
+
+      // Ensure file:// path is preserved instead of mutating pathname to '/'
+      const fakeHistoryCalls: string[] = [];
+      const mockWin = {
+        ...windowMock,
+        location: {
+          protocol: 'file:',
+          pathname: '/C:/BalaghatTracker/resources/app/dist/index.html',
+          search: '',
+          hash: '',
+          href: 'file:///C:/BalaghatTracker/resources/app/dist/index.html',
+        },
+        history: {
+          replaceState: (_s: unknown, _t: string, url: string) => {
+            fakeHistoryCalls.push(url);
+          },
+        },
+      };
+      syncDashboardLocationBar(true, mockWin as never);
+      expect(fakeHistoryCalls[0]).toBe('file:///C:/BalaghatTracker/resources/app/dist/index.html#dashboard');
+
+      syncDashboardLocationBar(false, mockWin as never);
+      expect(fakeHistoryCalls[1]).toBe('file:///C:/BalaghatTracker/resources/app/dist/index.html');
+    });
+  });
+
+  test('encrypts dashboard/operator tokens via Electron safeStorage IPC without leaving plaintext copies in WebStorage', async () => {
+    await withEmulatedUiEnvironmentAsync('windows', async ({ windowMock, localStorage }) => {
+      const electronMain = readProjectTextFile('desktop-electron/main.cjs');
+      expect(electronMain).toContain('safeStorage');
+      expect(electronMain).toContain("'x-operator-token'");
+      expect(electronMain).toContain("ipcMain.handle('secure-storage-get'");
+      expect(electronMain).toContain("ipcMain.handle('secure-storage-set'");
+      expect(electronMain).toContain("ipcMain.handle('secure-storage-delete'");
+
+      const electronPreload = readProjectTextFile('desktop-electron/preload.cjs');
+      expect(electronPreload).toContain('secureStorageGet:');
+      expect(electronPreload).toContain('secureStorageSet:');
+      expect(electronPreload).toContain('secureStorageDelete:');
+
+      const vaultMap = new Map<string, string>();
+      (windowMock as unknown as { electronPlatform: Record<string, unknown> }).electronPlatform = {
+        isElectron: true,
+        platform: 'win32',
+        secureStorageGet: async (k: string) => vaultMap.get(k) ?? null,
+        secureStorageSet: async (k: string, v: string) => {
+          vaultMap.set(k, v);
+          return true;
+        },
+        secureStorageDelete: async (k: string) => {
+          vaultMap.delete(k);
+          return true;
+        },
+      };
+
+      const {
+        deleteSecureToken,
+        getSecureTokenSync,
+        hydrateSecureTokenStorage,
+        resetSecureTokenCacheForTests,
+        setSecureToken,
+      } = await import('../../src/utils/secureTokenStorage');
+
+      resetSecureTokenCacheForTests();
+      // Legacy plaintext key present before hydration gets migrated into vault and purged from localStorage
+      localStorage.setItem('balaghat_owner_dashboard_session_v2', '{"token":"sess_legacy_plain_123456"}');
+      await hydrateSecureTokenStorage(['balaghat_owner_dashboard_session_v2']);
+
+      expect(getSecureTokenSync('balaghat_owner_dashboard_session_v2')).toContain('sess_legacy_plain_123456');
+      expect(localStorage.getItem('balaghat_owner_dashboard_session_v2')).toBeNull();
+      expect(vaultMap.get('balaghat_owner_dashboard_session_v2')).toContain('sess_legacy_plain_123456');
+
+      setSecureToken('balaghat_operator_session_v1', 'op1.abc.def');
+      expect(localStorage.getItem('balaghat_operator_session_v1')).toBeNull();
+      expect(getSecureTokenSync('balaghat_operator_session_v1')).toBe('op1.abc.def');
+
+      deleteSecureToken('balaghat_operator_session_v1');
+      expect(getSecureTokenSync('balaghat_operator_session_v1')).toBeNull();
+      resetSecureTokenCacheForTests();
     });
   });
 });
+

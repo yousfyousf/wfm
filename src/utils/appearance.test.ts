@@ -107,7 +107,12 @@ test('patchAndroidManifest enables RTL, hardware acceleration, adjustResize, and
   const patched = patchAndroidManifest(rawManifest);
   assert.ok(patched.includes('android:supportsRtl="true"'));
   assert.ok(patched.includes('android:hardwareAccelerated="true"'));
-  assert.ok(patched.includes('android:usesCleartextTraffic="true"'));
+  assert.ok(patched.includes('android:usesCleartextTraffic="false"'));
+  assert.ok(
+    patchAndroidManifest(rawManifest, { allowCleartextDev: true }).includes(
+      'android:usesCleartextTraffic="true"'
+    )
+  );
   assert.ok(patched.includes('android:windowSoftInputMode="adjustResize"'));
   assert.ok(patched.includes('com.whatsapp'));
 });

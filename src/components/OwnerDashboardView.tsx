@@ -129,6 +129,25 @@ import {
   saveNotifSoundEnabled,
 } from '../utils/communityNotifications';
 import { UserExcelSheetPanel } from './UserExcelSheetPanel';
+import {
+  OWNER_EMAIL,
+  buildDashboardAuthHeaders,
+  checkDashboardAccessRequestStatus,
+  checkDashboardServerSession,
+  clearDashboardSessionStorage,
+  emitDashboardSessionChanged,
+  extendDashboardSessionDuration,
+  hydrateDashboardSessionVault,
+  loadPersistedDashboardSession,
+  logoutDashboardServerSession,
+  purgeLegacyDashboardV1SessionOnly,
+  requestDashboardOtpCode,
+  savePersistedDashboardSession,
+  submitDashboardAccessRequest,
+  subscribeDashboardSessionChanged,
+  verifyDashboardOtpCode,
+  type DashboardSessionStayDays,
+} from '../utils/dashboardAuth';
 
 interface TelemetryEventItem {
   id?: string;
@@ -215,85 +234,11 @@ interface OwnerDashboardViewProps {
   localDeviceCustomColumnsCount?: number;
 }
 
-const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const LEGACY_STORAGE_SESSION_KEY = 'balaghat_owner_session_token_v1';
-const VERIFIED_SESSION_STORAGE_KEY = 'balaghat_owner_dashboard_session_v2';
-type DashboardSessionStayDays = 0 | 4 | 7 | 30;
-
-interface PersistedOwnerSession {
-  token: string;
-  stayDays: DashboardSessionStayDays;
-  isContinuous?: boolean;
-  expiresAt?: string;
-}
-
-function purgeLegacyV1SessionOnly(): void {
-  if (typeof window === 'undefined') return;
-  for (const storage of [window.localStorage, window.sessionStorage]) {
-    try {
-      storage.removeItem(LEGACY_STORAGE_SESSION_KEY);
-    } catch {
-      // ignore storage access issues
-    }
-  }
-}
-
-function purgeLegacyClientSessionStorage(): void {
-  if (typeof window === 'undefined') return;
-  for (const storage of [window.localStorage, window.sessionStorage]) {
-    try {
-      storage.removeItem(LEGACY_STORAGE_SESSION_KEY);
-      storage.removeItem(VERIFIED_SESSION_STORAGE_KEY);
-    } catch {
-      // ignore storage access issues
-    }
-  }
-}
-
-function loadPersistedOwnerSession(): PersistedOwnerSession | null {
-  if (typeof window === 'undefined') return null;
-  for (const storage of [window.localStorage, window.sessionStorage]) {
-    try {
-      const raw = storage.getItem(VERIFIED_SESSION_STORAGE_KEY);
-      if (!raw) continue;
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      const token = typeof parsed?.token === 'string' ? parsed.token.trim() : '';
-      if (!token || token.length < 16) continue;
-      const expiresAt = typeof parsed?.expiresAt === 'string' ? parsed.expiresAt : undefined;
-      const isContinuous = Boolean(parsed?.isContinuous) || Number(parsed?.stayDays) === 0;
-      if (!isContinuous && expiresAt) {
-        const expMs = Date.parse(expiresAt);
-        if (Number.isFinite(expMs) && expMs <= Date.now()) {
-          storage.removeItem(VERIFIED_SESSION_STORAGE_KEY);
-          continue;
-        }
-      }
-      const rawDays = Number(parsed?.stayDays);
-      const stayDays: DashboardSessionStayDays =
-        rawDays === 0 || rawDays === 4 || rawDays === 7 || rawDays === 30 ? rawDays : 7;
-      return { token, stayDays, isContinuous, expiresAt };
-    } catch {
-      // ignore malformed storage entry
-    }
-  }
-  return null;
-}
-
-function savePersistedOwnerSession(payload: PersistedOwnerSession): void {
-  if (typeof window === 'undefined' || !payload.token) return;
-  const serialized = JSON.stringify({
-    token: payload.token,
-    stayDays: payload.stayDays,
-    isContinuous: Boolean(payload.isContinuous || payload.stayDays === 0),
-    expiresAt: payload.expiresAt,
-    savedAt: new Date().toISOString(),
-  });
-  try {
-    window.localStorage.setItem(VERIFIED_SESSION_STORAGE_KEY, serialized);
-  } catch {
-    // ignore storage quota failures
-  }
-}
+// Session persistence & OWNER_EMAIL imported from ../utils/dashboardAuth
+const purgeLegacyV1SessionOnly = purgeLegacyDashboardV1SessionOnly;
+const purgeLegacyClientSessionStorage = clearDashboardSessionStorage;
+const loadPersistedOwnerSession = loadPersistedDashboardSession;
+const savePersistedOwnerSession = savePersistedDashboardSession;
 
 type ActionCategory =
   | 'ALL'
@@ -740,52 +685,35 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     confirmDeleteChatTarget,
   ]);
 
-  // Restore verified HttpOnly cookie or persistent signed token session on mount
+  // Restore verified HttpOnly cookie or persistent signed token session on mount & revalidate on resume/focus
   useEffect(() => {
     purgeLegacyV1SessionOnly();
-    const persisted = loadPersistedOwnerSession();
     let cancelled = false;
     (async () => {
       try {
-        const outcome = await getJsonFromBackendEndpoints<{
-          ok?: boolean;
-          authenticated?: boolean;
-          email?: string;
-          expiresAt?: string;
-          isContinuous?: boolean;
-          sessionTtlDays?: number;
-        }>('/api/dashboard/session', {
-          headers: persisted?.token ? { Authorization: `Bearer ${persisted.token}` } : undefined,
+        await hydrateDashboardSessionVault();
+        if (cancelled) return;
+        const persisted = loadPersistedOwnerSession();
+        const res = await checkDashboardServerSession({
+          tokenOverride: persisted?.token ?? null,
           timeoutMs: 8_000,
+          emitOnVerify: true,
         });
         if (cancelled) return;
-        if (outcome.ok && outcome.data?.authenticated) {
-          const restoredDays: DashboardSessionStayDays =
-            outcome.data.isContinuous || outcome.data.sessionTtlDays === 0
-              ? 0
-              : outcome.data.sessionTtlDays === 4 ||
-                outcome.data.sessionTtlDays === 7 ||
-                outcome.data.sessionTtlDays === 30
-              ? outcome.data.sessionTtlDays
-              : persisted?.stayDays ?? 7;
-          if (persisted?.token) {
-            sessionTokenRef.current = persisted.token;
-            setSessionToken(persisted.token);
-            savePersistedOwnerSession({
-              token: persisted.token,
-              stayDays: restoredDays,
-              isContinuous: outcome.data.isContinuous,
-              expiresAt: outcome.data.expiresAt,
-            });
+        if (res.authenticated) {
+          if (res.token) {
+            sessionTokenRef.current = res.token;
+            setSessionToken(res.token);
           }
-          setSessionStayDays(restoredDays);
-          setSessionExpiresAt(outcome.data.expiresAt || null);
+          setSessionStayDays(res.stayDays);
+          setSessionExpiresAt(res.expiresAt || null);
           isAuthenticatedRef.current = true;
           setIsAuthenticated(true);
-        } else if (outcome.ok && outcome.data?.authenticated === false) {
-          purgeLegacyClientSessionStorage();
+        } else if (!res.offlineOrUnreachable) {
           sessionTokenRef.current = null;
           setSessionToken(null);
+          isAuthenticatedRef.current = false;
+          setIsAuthenticated(false);
         }
       } catch {
         // Keep stored token on transient offline error while server is unreachable
@@ -795,10 +723,49 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         }
       }
     })();
+
+    const unsubSession = subscribeDashboardSessionChanged((detail) => {
+      if (!detail.authenticated && isAuthenticatedRef.current) {
+        sessionTokenRef.current = null;
+        isAuthenticatedRef.current = false;
+        setSessionToken(null);
+        setSessionExpiresAt(null);
+        setIsAuthenticated(false);
+      }
+    });
+
+    const handleResumeRevalidate = () => {
+      if (!isAuthenticatedRef.current) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      void checkDashboardServerSession({
+        tokenOverride: sessionTokenRef.current,
+        timeoutMs: 8_000,
+      }).then((res) => {
+        if (!cancelled && !res.authenticated && !res.offlineOrUnreachable) {
+          resetAuthToLoginGuard(
+            isEn
+              ? 'Session ended. Please verify via email to reconnect.'
+              : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني لإعادة ربط الجلسة.'
+          );
+        }
+      });
+    };
+
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        handleResumeRevalidate();
+      }
+    };
+    window.addEventListener('focus', handleResumeRevalidate);
+    document.addEventListener('visibilitychange', handleVisibility);
+
     return () => {
       cancelled = true;
+      unsubSession();
+      window.removeEventListener('focus', handleResumeRevalidate);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, []);
+  }, [isEn]);
 
   // Resend cooldown timer
   useEffect(() => {
@@ -820,18 +787,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     setInfoMsg(null);
 
     try {
-      const outcome = await postJsonToBackendEndpoints<{
-        ok?: boolean;
-        message?: string;
-        error?: string;
-      }>('/api/dashboard/request-otp', { email: cleanEmail }, { timeoutMs: 15_000 });
-
+      const outcome = await requestDashboardOtpCode(cleanEmail, isEn);
       if (!outcome.ok) {
         throw new Error(outcome.error || (isEn ? 'Could not send verification code.' : 'تعذر إرسال كود التحقق.'));
       }
 
       setInfoMsg(
-        outcome.data?.message ||
+        outcome.message ||
           (isEn
             ? 'Verification code sent to your email. Please check Inbox or Spam.'
             : 'تم إرسال كود التحقق إلى بريدك الإلكتروني. يرجى مراجعة صندوق الوارد أو الرسائل غير المرغوب فيها.')
@@ -859,58 +821,35 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   // Verify OTP
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanCode = otpCode.replace(/\D/g, '').slice(0, 6);
-    if (cleanCode.length < 6) {
-      setErrorMsg(isEn ? 'Please enter the 6-digit verification code.' : 'يرجى إدخال كود التحقق المكون من 6 أرقام.');
-      return;
-    }
     setBusy(true);
     setErrorMsg(null);
+    setInfoMsg(null);
 
     try {
-      const outcome = await postJsonToBackendEndpoints<{
-        ok?: boolean;
-        sessionToken?: string;
-        token?: string;
-        expiresAt?: string;
-        isContinuous?: boolean;
-        sessionTtlDays?: number;
-        error?: string;
-      }>(
-        '/api/dashboard/verify-otp',
-        {
-          email: emailInput.trim().toLowerCase(),
-          code: cleanCode,
-          stayDays: sessionStayDays,
-        },
-        { timeoutMs: 15_000 }
-      );
+      const outcome = await verifyDashboardOtpCode({
+        email: emailInput.trim().toLowerCase(),
+        code: otpCode,
+        stayDays: sessionStayDays,
+        isEn,
+      });
 
-      const token = outcome.data?.sessionToken || outcome.data?.token || null;
       if (!outcome.ok) {
+        setInfoMsg(null);
         throw new Error(
           outcome.error ||
             (isEn ? 'Verification code is invalid or expired.' : 'كود التحقق غير صحيح أو انتهت صلاحيته.')
         );
       }
 
-      purgeLegacyV1SessionOnly();
-      if (token) {
-        savePersistedOwnerSession({
-          token,
-          stayDays: sessionStayDays,
-          isContinuous: outcome.data?.isContinuous ?? sessionStayDays === 0,
-          expiresAt: outcome.data?.expiresAt,
-        });
-      }
-      setSessionExpiresAt(outcome.data?.expiresAt || null);
+      setSessionExpiresAt(outcome.expiresAt || null);
       setOtpCode('');
       setInfoMsg(null);
-      sessionTokenRef.current = token;
+      sessionTokenRef.current = outcome.token;
       isAuthenticatedRef.current = true;
-      setSessionToken(token);
+      setSessionToken(outcome.token);
       setIsAuthenticated(true);
     } catch (err) {
+      setInfoMsg(null);
       setErrorMsg(
         err instanceof Error ? err.message : isEn ? 'Failed to verify code.' : 'فشل التحقق من الكود.'
       );
@@ -921,39 +860,22 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
   const handleSubmitJoinRequest = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanName = reqName.trim();
-    const cleanPhone = reqPhone.trim();
-    if (!cleanName || !cleanPhone) {
-      setErrorMsg(
-        isEn ? 'Please enter your full name and phone number.' : 'يرجى إدخال الاسم ورقم التليفون بدقة.'
-      );
-      return;
-    }
     setReqBusy(true);
     setErrorMsg(null);
     setInfoMsg(null);
     setReqStatusInfo(null);
     try {
-      const outcome = await postJsonToBackendEndpoints<{
-        ok?: boolean;
-        status?: string;
-        message?: string;
-        error?: string;
-      }>(
-        '/api/dashboard/join-requests',
-        { name: cleanName, phone: cleanPhone },
-        { timeoutMs: 15_000 }
-      );
+      const outcome = await submitDashboardAccessRequest({
+        name: reqName,
+        phone: reqPhone,
+        isEn,
+      });
       if (!outcome.ok) {
         throw new Error(outcome.error || (isEn ? 'Could not submit access request.' : 'تعذر إرسال طلب الدخول.'));
       }
       setReqStatusInfo({
-        status: outcome.data?.status || 'pending',
-        message:
-          outcome.data?.message ||
-          (isEn
-            ? 'Access request submitted. Your request is under review—please wait up to 24 hours for owner approval.'
-            : 'تم إرسال طلب الدخول بنجاح. طلبك قيد المراجعة وعليه الانتظار لمدة 24 ساعة حتى اعتماد المالك.'),
+        status: outcome.status || 'pending',
+        message: outcome.message,
       });
     } catch (err) {
       setErrorMsg(
@@ -965,50 +887,28 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   };
 
   const handleCheckJoinRequestStatus = async () => {
-    const cleanPhone = reqPhone.trim();
-    if (!cleanPhone) {
-      setErrorMsg(
-        isEn ? 'Enter your phone number first to check status.' : 'أدخل رقم التليفون أولاً للتحقق من حالة الطلب.'
-      );
-      return;
-    }
     setReqBusy(true);
     setErrorMsg(null);
     try {
-      const outcome = await postJsonToBackendEndpoints<{
-        ok?: boolean;
-        found?: boolean;
-        status?: string;
-        sessionToken?: string;
-        expiresAt?: string;
-        isContinuous?: boolean;
-        message?: string;
-        error?: string;
-      }>('/api/dashboard/check-request-status', { phone: cleanPhone, stayDays: sessionStayDays }, { timeoutMs: 15_000 });
+      const outcome = await checkDashboardAccessRequestStatus({
+        phone: reqPhone,
+        stayDays: sessionStayDays,
+        isEn,
+      });
       if (!outcome.ok) {
         throw new Error(outcome.error || (isEn ? 'Could not check request status.' : 'تعذر فحص حالة الطلب.'));
       }
-      if (outcome.data?.status === 'approved' && outcome.data?.sessionToken) {
-        savePersistedOwnerSession({
-          token: outcome.data.sessionToken,
-          stayDays: sessionStayDays,
-          isContinuous: outcome.data?.isContinuous ?? sessionStayDays === 0,
-          expiresAt: outcome.data?.expiresAt,
-        });
-        setSessionExpiresAt(outcome.data?.expiresAt || null);
-        sessionTokenRef.current = outcome.data.sessionToken;
+      if (outcome.status === 'approved' && outcome.token) {
+        setSessionExpiresAt(outcome.expiresAt || null);
+        sessionTokenRef.current = outcome.token;
         isAuthenticatedRef.current = true;
-        setSessionToken(outcome.data.sessionToken);
+        setSessionToken(outcome.token);
         setIsAuthenticated(true);
         return;
       }
       setReqStatusInfo({
-        status: outcome.data?.status || 'pending',
-        message:
-          outcome.data?.message ||
-          (isEn
-            ? 'Request is still under review — please wait within the 24-hour review window.'
-            : 'الطلب ما زال قيد المراجعة — يرجى الانتظار خلال نافذة الـ 24 ساعة.'),
+        status: outcome.status || 'pending',
+        message: outcome.message,
       });
     } catch (err) {
       setErrorMsg(
@@ -1025,11 +925,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
   const buildAuthHeaders = (tokenOverride?: string | null): Record<string, string> | undefined => {
     const activeToken = tokenOverride !== undefined ? tokenOverride : sessionTokenRef.current;
-    return activeToken ? { Authorization: `Bearer ${activeToken}` } : undefined;
+    return buildDashboardAuthHeaders(activeToken);
   };
 
   const resetAuthToLoginGuard = (message: string) => {
     purgeLegacyClientSessionStorage();
+    emitDashboardSessionChanged({ authenticated: false, expiresAt: null, reason: 'expired' });
     sessionTokenRef.current = null;
     isAuthenticatedRef.current = false;
     setSessionToken(null);
@@ -1356,27 +1257,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     if (!isAuthenticatedRef.current) return;
     setExtendingSession(true);
     try {
-      const outcome = await postJsonToBackendEndpoints<{
-        ok?: boolean;
-        expiresAt?: string;
-        isContinuous?: boolean;
-        sessionTtlDays?: number;
-      }>(
-        '/api/dashboard/session/extend',
-        { stayDays: nextDays },
-        { headers: buildAuthHeaders(), timeoutMs: 10_000 }
-      );
-      if (outcome.ok && outcome.data?.ok) {
-        const nextExp = outcome.data.expiresAt || null;
-        setSessionExpiresAt(nextExp);
-        if (sessionTokenRef.current) {
-          savePersistedOwnerSession({
-            token: sessionTokenRef.current,
-            stayDays: nextDays,
-            isContinuous: outcome.data.isContinuous ?? nextDays === 0,
-            expiresAt: nextExp || undefined,
-          });
-        }
+      const outcome = await extendDashboardSessionDuration({
+        token: sessionTokenRef.current,
+        stayDays: nextDays,
+      });
+      if (outcome.ok) {
+        setSessionExpiresAt(outcome.expiresAt || null);
         showToast(
           'success',
           nextDays === 0
@@ -1397,7 +1283,6 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
   const handleLogout = () => {
     const activeToken = sessionTokenRef.current;
-    purgeLegacyClientSessionStorage();
     sessionTokenRef.current = null;
     isAuthenticatedRef.current = false;
     setSessionToken(null);
@@ -1417,14 +1302,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     setOtpCode('');
     setInfoMsg(null);
     setErrorMsg(null);
-    void postJsonToBackendEndpoints(
-      '/api/dashboard/logout',
-      {},
-      {
-        headers: activeToken ? { Authorization: `Bearer ${activeToken}` } : undefined,
-        timeoutMs: 8_000,
-      }
-    ).catch(() => undefined);
+    void logoutDashboardServerSession(activeToken);
   };
 
   const availablePrograms = useMemo(() => {
