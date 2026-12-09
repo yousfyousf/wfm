@@ -82,6 +82,7 @@ describe('UI Environment [Windows Desktop / Electron EXE & Portable / WebView2 â
           isOwner: false,
           currentVersion: '2.0.24',
           language: 'ar',
+          isVisible: true,
         })
       );
       expect(assistantHtml).toContain('data-testid="in-app-assistant-toggle-btn"');

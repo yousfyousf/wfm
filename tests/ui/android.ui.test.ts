@@ -108,6 +108,7 @@ describe('UI Environment [Android Mobile Touch / Capacitor APK WebView — 390x8
           isOwner: false,
           currentVersion: '2.0.24',
           language: 'ar',
+          isVisible: true,
         })
       );
       expect(assistantHtml).toContain('data-testid="in-app-assistant-toggle-btn"');

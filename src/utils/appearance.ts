@@ -247,7 +247,7 @@ export function normalizeAppearance(
 
   const cursorStyle = sanitizeCursorStyle(raw?.cursorStyle, 'ethereal-orb');
   const cursorEnabled =
-    typeof raw?.cursorEnabled === 'boolean' ? raw.cursorEnabled : cursorStyle !== 'system';
+    typeof raw?.cursorEnabled === 'boolean' ? raw.cursorEnabled : false;
   const lowSpecModeSource: LowSpecModeSource =
     raw?.lowSpecModeSource === 'manual' ? 'manual' : 'auto';
 

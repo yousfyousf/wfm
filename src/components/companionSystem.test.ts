@@ -211,6 +211,7 @@ test('InAppAssistant renders visible companion strictly for guiding/chat (no ext
       currentVersion: '2.0.12',
       language: 'ar',
       lowSpecMode: false,
+      isVisible: true,
     })
   );
   assert.ok(visibleHtml.includes('data-testid="in-app-assistant-toggle-btn"'));
@@ -234,6 +235,7 @@ test('InAppAssistant renders visible companion strictly for guiding/chat (no ext
       currentVersion: '2.0.0',
       language: 'ar',
       lowSpecMode: true,
+      isVisible: true,
     })
   );
   assert.ok(lowSpecHtml.includes('data-testid="companion-avatar-svg"'));

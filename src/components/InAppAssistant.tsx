@@ -70,6 +70,7 @@ export interface InAppAssistantProps {
   columnTitles?: Record<string, string>;
   onOpenReportDetails?: (report: ReportRecord) => void;
   onTriggerAction?: (actionKey: string) => void;
+  isVisible?: boolean;
 }
 
 export const ASSISTANT_NAME_STORAGE_KEY = 'balaghat_assistant_name_v1';
@@ -202,6 +203,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
   columnTitles,
   onOpenReportDetails,
   onTriggerAction,
+  isVisible: propIsVisible,
 }) => {
   const { language: hookLanguage, isRtl } = useLanguage();
   const activeLang: SupportedLanguage = propLanguage || hookLanguage || 'ar';
@@ -1227,8 +1229,10 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       ? 'Calm'
       : 'هادئ';
 
-  // Explicit Hide-Only Opt-Out (default is always visible)
-  if (!prefs.isVisible) {
+  const effectiveIsVisible = propIsVisible !== undefined ? propIsVisible : prefs.isVisible;
+
+  // Explicit Hide-Only Opt-Out (default is hidden on start unless enabled or passed via prop)
+  if (!effectiveIsVisible) {
     return null;
   }
 
