@@ -173,14 +173,14 @@ export const BRAND_ICON_OPTIONS: Array<{ id: BrandIconId; label: string; labelEn
 ];
 
 export const DEFAULT_APPEARANCE: AppearancePreferences = {
-  preset: 'dark-glass',
-  accentColor: '#0ea5e9',
+  preset: 'violet-glass',
+  accentColor: '#8b5cf6',
   brandIcon: 'shield',
   glassIntensity: 'balanced',
   lowSpecMode: false,
   lowSpecModeSource: 'auto',
   cursorStyle: 'ethereal-orb',
-  cursorEnabled: true,
+  cursorEnabled: false,
 };
 
 let lastAutoLowSpecEvaluation: DeviceCapabilityEvaluation | null = null;
@@ -229,7 +229,7 @@ export function normalizeAppearance(
   fallbackSystemDark?: boolean
 ): AppearancePreferences {
   const defaultPreset: ThemePresetId =
-    fallbackSystemDark === false ? 'light-glass' : 'dark-glass';
+    fallbackSystemDark === false ? 'light-glass' : 'violet-glass';
   const presetCandidate = raw?.preset;
   const validPreset = THEME_PRESETS.some((p) => p.id === presetCandidate)
     ? (presetCandidate as ThemePresetId)

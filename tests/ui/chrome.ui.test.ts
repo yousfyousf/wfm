@@ -128,7 +128,7 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
         React.createElement(InAppAssistant, {
           reports: [],
           isOwner: false,
-          currentVersion: '2.0.19',
+          currentVersion: '2.0.24',
           language: 'ar',
         })
       );

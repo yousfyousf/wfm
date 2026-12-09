@@ -34,7 +34,7 @@ test('normalizeAppearance handles valid presets, invalid fallbacks, and system t
     lowSpecMode: false,
     lowSpecModeSource: 'auto',
     cursorStyle: 'ethereal-orb',
-    cursorEnabled: true,
+    cursorEnabled: false,
   });
 
   const manualDisabledCursor = normalizeAppearance({

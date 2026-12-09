@@ -1,7 +1,7 @@
 {
-  "version": "2.0.22",
-  "releaseTitle": "الإصدار الثاني v2.0.22 — نظام متابعة البلاغات الميدانية",
-  "releaseNotes": "Release v2.0.22: Published URL & Dashboard Cloud Core integration, Android APK In-App Installer, and multi-workspace Google Workspace scopes sync",
+  "version": "2.0.24",
+  "releaseTitle": "الإصدار الثاني v2.0.24 — نظام متابعة البلاغات الميدانية",
+  "releaseNotes": "Release v2.0.24: Luxury Purple default theme, disabled custom cursor & hidden companion by default, weak-network adaptive backoff synchronization, and Google Slides report summaries",
   "exeDownloadUrl": "/api/download-exe",
   "apkDownloadUrl": "/api/download-apk",
   "publishedDate": "2026-12-09"

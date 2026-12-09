@@ -106,7 +106,7 @@ describe('UI Environment [Android Mobile Touch / Capacitor APK WebView — 390x8
         React.createElement(InAppAssistant, {
           reports: [],
           isOwner: false,
-          currentVersion: '2.0.21',
+          currentVersion: '2.0.24',
           language: 'ar',
         })
       );

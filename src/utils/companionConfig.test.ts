@@ -40,9 +40,9 @@ test('built-in Companion World offers five pure flame characters/shapes with zer
   assert.equal(legacyAnimalMigrated.avatarShape, 'wameed');
 });
 
-test('Anti-Hidden invariant keeps isVisible true by default and restore restores visibility', () => {
+test('Default startup state keeps companion hidden (isVisible: false) and restore restores visibility', () => {
   const fresh = mergeWithDefaultPreferences(null);
-  assert.equal(fresh.isVisible, true);
+  assert.equal(fresh.isVisible, false);
   assert.equal(fresh.avatarShape, 'wameed');
 
   const hidden = saveCompanionPreferences({
@@ -129,7 +129,7 @@ test('daily tasks reset cleanly on new date and resetCompanionPreferences restor
   assert.equal(loadCompanionPreferences().userNickname, 'يوسف');
 
   const restored = resetCompanionPreferences();
-  assert.equal(restored.isVisible, true);
+  assert.equal(restored.isVisible, false);
   assert.equal(restored.selectedCharacterId, 'wameed');
   assert.equal(restored.avatarShape, 'wameed');
   assert.equal(restored.userNickname, '');

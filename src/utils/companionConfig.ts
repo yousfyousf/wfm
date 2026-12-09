@@ -280,7 +280,7 @@ export const AVATAR_PRESETS: AvatarPresetDefinition[] = [
 ];
 
 export const DEFAULT_COMPANION_PREFERENCES: CompanionPreferences = {
-  isVisible: true,
+  isVisible: false,
   selectedCharacterId: 'wameed',
   avatarShape: 'wameed',
   avatarPresetId: 'wameed-ethereal',

@@ -80,7 +80,7 @@ describe('UI Environment [Windows Desktop / Electron EXE & Portable / WebView2 â
         React.createElement(InAppAssistant, {
           reports: [],
           isOwner: false,
-          currentVersion: '2.0.21',
+          currentVersion: '2.0.24',
           language: 'ar',
         })
       );
