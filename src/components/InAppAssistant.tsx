@@ -124,9 +124,39 @@ function detectDesktopElectronEnv(): boolean {
   );
 }
 
-function loadSavedFlamePosition(isRtl: boolean): FlamePosition {
+function measureHeaderClearancePx(): number {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
+  const fallback = vw < 768 ? 168 : 82;
+  if (typeof document === 'undefined' || typeof window === 'undefined') return fallback;
+  try {
+    let maxBottom = 0;
+    const selectors = [
+      'header.sticky',
+      'header',
+      '[data-testid="bottom-nav-bar"]',
+      '[data-testid="nav-community-group"]',
+    ];
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (r.height > 0 && r.bottom > 0 && r.top >= -10 && r.bottom < window.innerHeight * 0.55) {
+        maxBottom = Math.max(maxBottom, r.bottom);
+      }
+    }
+    if (maxBottom > 0) {
+      return Math.max(fallback, Math.ceil(maxBottom) + 12);
+    }
+  } catch {
+    // ignore DOM measurement errors in constrained test environments
+  }
+  return fallback;
+}
+
+function loadSavedFlamePosition(isRtl: boolean, minTopClearance?: number): FlamePosition {
   const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const clearance = minTopClearance ?? measureHeaderClearancePx();
   const targetSize =
     typeof window !== 'undefined' ? getResponsiveCompanionSize(vw, detectDesktopElectronEnv()) : FLAME_SIZE;
   try {
@@ -134,7 +164,7 @@ function loadSavedFlamePosition(isRtl: boolean): FlamePosition {
       const raw = localStorage.getItem(FLAME_POSITION_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        const resolved = resolveValidSavedPosition(parsed, vw, vh, isRtl, targetSize);
+        const resolved = resolveValidSavedPosition(parsed, vw, vh, isRtl, targetSize, clearance);
         if (resolved.wasCorrected) {
           saveFlamePosition(resolved.position);
         }
@@ -144,7 +174,7 @@ function loadSavedFlamePosition(isRtl: boolean): FlamePosition {
   } catch {
     // ignore corrupt localStorage payloads and fall back safely
   }
-  return getDefaultFlamePosition(vw, vh, isRtl, targetSize);
+  return getDefaultFlamePosition(vw, vh, isRtl, targetSize, clearance);
 }
 
 function saveFlamePosition(pos: FlamePosition): void {
@@ -208,7 +238,10 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
         : getResponsiveCompanionSize(viewport.w, isElectronDesktop),
     [viewport.w, isElectronDesktop]
   );
-  const [flamePos, setFlamePos] = useState<FlamePosition>(() => loadSavedFlamePosition(isRtl));
+  const [topClearance, setTopClearance] = useState<number>(() => measureHeaderClearancePx());
+  const [flamePos, setFlamePos] = useState<FlamePosition>(() =>
+    loadSavedFlamePosition(isRtl, measureHeaderClearancePx())
+  );
   const [isDragging, setIsDragging] = useState(false);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
 
@@ -308,12 +341,14 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const nextSize = getResponsiveCompanionSize(vw, detectDesktopElectronEnv());
+      const clearance = measureHeaderClearancePx();
       setViewport({ w: vw, h: vh });
+      setTopClearance((prev) => (prev === clearance ? prev : clearance));
       setFlamePos((prev) => {
         if (!hasUserCustomPosRef.current) {
-          return getDefaultFlamePosition(vw, vh, isRtl, nextSize);
+          return getDefaultFlamePosition(vw, vh, isRtl, nextSize, clearance);
         }
-        const snapped = snapFlamePositionToSideEdge(prev.x, prev.y, vw, vh, nextSize);
+        const snapped = snapFlamePositionToSideEdge(prev.x, prev.y, vw, vh, nextSize, clearance);
         if (snapped.x !== prev.x || snapped.y !== prev.y) {
           saveFlamePosition(snapped);
         }
@@ -324,10 +359,26 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
     window.addEventListener('resize', handleViewportUpdate);
     window.addEventListener('orientationchange', handleViewportUpdate);
     window.visualViewport?.addEventListener('resize', handleViewportUpdate);
+
+    let headerResizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && typeof document !== 'undefined') {
+      const headerEl =
+        document.querySelector('header.sticky') ||
+        document.querySelector('header') ||
+        document.querySelector('[data-testid="bottom-nav-bar"]');
+      if (headerEl) {
+        headerResizeObserver = new ResizeObserver(() => {
+          handleViewportUpdate();
+        });
+        headerResizeObserver.observe(headerEl);
+      }
+    }
+
     return () => {
       window.removeEventListener('resize', handleViewportUpdate);
       window.removeEventListener('orientationchange', handleViewportUpdate);
       window.visualViewport?.removeEventListener('resize', handleViewportUpdate);
+      headerResizeObserver?.disconnect();
     };
   }, [isRtl]);
 
@@ -345,9 +396,11 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const nextSize = getResponsiveCompanionSize(vw, detectDesktopElectronEnv());
+      const clearance = measureHeaderClearancePx();
+      setTopClearance(clearance);
       setFlamePos((prev) => {
         const mirroredX = Math.max(10, vw - nextSize - prev.x);
-        const snapped = snapFlamePositionToSideEdge(mirroredX, prev.y, vw, vh, nextSize);
+        const snapped = snapFlamePositionToSideEdge(mirroredX, prev.y, vw, vh, nextSize, clearance);
         saveFlamePosition(snapped);
         return snapped;
       });
@@ -361,8 +414,10 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const nextSize = getResponsiveCompanionSize(vw, detectDesktopElectronEnv());
-      const defaultPos = getDefaultFlamePosition(vw, vh, isRtl, nextSize);
+      const clearance = measureHeaderClearancePx();
+      const defaultPos = getDefaultFlamePosition(vw, vh, isRtl, nextSize, clearance);
       setViewport({ w: vw, h: vh });
+      setTopClearance(clearance);
       setFlamePos(defaultPos);
       saveFlamePosition(defaultPos);
       setIsDragging(false);
@@ -455,6 +510,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       });
     };
 
+    let modalCheckRaf: number | null = null;
     const checkOpenModals = () => {
       const modals = Array.from(
         document.querySelectorAll(
@@ -470,13 +526,28 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
       setHasOpenModal(visibleModals.length > 0);
     };
 
+    const scheduleCheckOpenModals = () => {
+      if (modalCheckRaf !== null) return;
+      modalCheckRaf = window.requestAnimationFrame(() => {
+        modalCheckRaf = null;
+        checkOpenModals();
+      });
+    };
+
     checkOpenModals();
-    const observer = new MutationObserver(checkOpenModals);
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true });
+    const observer = new MutationObserver(scheduleCheckOpenModals);
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ['role', 'aria-modal', 'open', 'hidden'],
+    });
 
     document.addEventListener('focusin', handleFocusIn);
     document.addEventListener('focusout', handleFocusOut);
     return () => {
+      if (modalCheckRaf !== null) {
+        window.cancelAnimationFrame(modalCheckRaf);
+      }
       observer.disconnect();
       document.removeEventListener('focusin', handleFocusIn);
       document.removeEventListener('focusout', handleFocusOut);
@@ -695,7 +766,8 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
         meta.originY + dy,
         window.innerWidth,
         window.innerHeight,
-        companionSize
+        companionSize,
+        topClearance
       );
       setFlamePos(next);
       recordTrailPoint(next);
@@ -721,7 +793,8 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
         meta.originY + (e.clientY - meta.startClientY),
         window.innerWidth,
         window.innerHeight,
-        companionSize
+        companionSize,
+        topClearance
       );
       setFlamePos(snappedEdge);
       saveFlamePosition(snappedEdge);
@@ -878,7 +951,8 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
           flamePos.y,
           typeof window !== 'undefined' ? window.innerWidth : 1024,
           typeof window !== 'undefined' ? window.innerHeight : 768,
-          companionSize
+          companionSize,
+          topClearance
         );
       preGuideEdgePosRef.current = currentEdge;
 
@@ -891,11 +965,19 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
           setTimeout(() => {
             try {
               const rect = el.getBoundingClientRect();
-              const nextPos = computeGuideNearRectPosition(
+              const rawGuidePos = computeGuideNearRectPosition(
                 rect,
                 window.innerWidth,
                 window.innerHeight,
                 companionSize
+              );
+              const nextPos = clampFlamePosition(
+                rawGuidePos.x,
+                rawGuidePos.y,
+                window.innerWidth,
+                window.innerHeight,
+                companionSize,
+                topClearance
               );
               recordTrailPoint(currentEdge);
               recordTrailPoint(nextPos);
@@ -926,7 +1008,8 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
             preGuideEdgePosRef.current.y,
             typeof window !== 'undefined' ? window.innerWidth : 1024,
             typeof window !== 'undefined' ? window.innerHeight : 768,
-            companionSize
+            companionSize,
+            topClearance
           );
           preGuideEdgePosRef.current = null;
           setFlamePos(returnEdge);
@@ -934,7 +1017,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
         }
       }, 4200);
     },
-    [markInteraction, companionSize, flamePos, recordTrailPoint]
+    [markInteraction, companionSize, flamePos, recordTrailPoint, topClearance]
   );
 
   const handleSaveOnboardingNickname = useCallback(
@@ -1052,8 +1135,9 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
         hasOpenModal: hasOpenModal && !isOpen,
         activeInputRect,
         isRtl,
+        minTopClearance: topClearance,
       }),
-    [flamePos, viewport, companionSize, isInputFocused, hasOpenModal, isOpen, activeInputRect, isRtl]
+    [flamePos, viewport, companionSize, isInputFocused, hasOpenModal, isOpen, activeInputRect, isRtl, topClearance]
   );
 
   const effectivePos = isDragging ? flamePos : smartFlame.position;
@@ -1061,13 +1145,21 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
 
   const panelPlacement = useMemo(
     () =>
-      computeAssistantPanelPosition(effectivePos, viewport.w, viewport.h, 330, 400, companionSize),
-    [effectivePos, viewport, companionSize]
+      computeAssistantPanelPosition(
+        effectivePos,
+        viewport.w,
+        viewport.h,
+        330,
+        400,
+        companionSize,
+        topClearance
+      ),
+    [effectivePos, viewport, companionSize, topClearance]
   );
 
   const bubbleAlign: 'left' | 'right' | 'center' =
     effectivePos.x < 140 ? 'left' : effectivePos.x > viewport.w - 200 ? 'right' : 'center';
-  const bubblePlacement = computeFlameBubblePlacement(effectivePos.y);
+  const bubblePlacement = computeFlameBubblePlacement(effectivePos.y, 132, topClearance);
 
   const wayLabel =
     prefs.interactionWay === 'practical_ops'

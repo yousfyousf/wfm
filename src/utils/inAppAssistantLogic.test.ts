@@ -430,3 +430,25 @@ test('Onboarding tour destinations, friendly nickname prompt, and skip/complete 
   resetCompanionOnboardingState();
 });
 
+test('Mobile 390x844 layout keeps companion and speech bubble strictly below wrapped header/community nav bar', () => {
+  const clamped = clampFlamePosition(10, 40, 390, 844, 62, 174);
+  assert.ok(clamped.y >= 174);
+
+  const focusedSmart = computeSmartFlamePosition({
+    preferredPos: { x: 10, y: 740 },
+    viewportWidth: 390,
+    viewportHeight: 844,
+    flameSize: 62,
+    isInputFocused: true,
+    isRtl: true,
+    minTopClearance: 174,
+  });
+  assert.equal(focusedSmart.isAvoidingOverlay, true);
+  assert.ok(focusedSmart.position.y >= 174);
+
+  // Bubble should flip below when Wameed sits close to the header boundary so the speech bubble never climbs over "المجتمع · المحادثات"
+  assert.equal(computeFlameBubblePlacement(180, 132, 174), 'bottom');
+  assert.equal(computeFlameBubblePlacement(420, 132, 174), 'top');
+});
+
+

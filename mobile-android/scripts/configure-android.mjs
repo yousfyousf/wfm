@@ -155,7 +155,7 @@ export function runConfigureAndroid() {
 
   const buildGradlePath = path.join(androidDir, 'app', 'build.gradle');
   if (fs.existsSync(buildGradlePath)) {
-    let appVersion = '2.0.08';
+    let appVersion = '2.0.21';
     try {
       const mobilePkg = JSON.parse(fs.readFileSync(path.join(mobileRoot, 'package.json'), 'utf-8'));
       if (mobilePkg && typeof mobilePkg.version === 'string' && mobilePkg.version.trim()) {

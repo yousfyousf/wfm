@@ -139,8 +139,8 @@ jobs:
 
       - name: Build web bundle for desktop
         env:
-          VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL || 'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
-          VITE_SHARED_CLOUD_BACKEND: ${{ vars.VITE_SHARED_CLOUD_BACKEND || 'https://ais-pre-6fzr6u57hpponr4nvkrr3a-637089368129.europe-west3.run.app' }}
+          VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL || 'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
+          VITE_SHARED_CLOUD_BACKEND: ${{ vars.VITE_SHARED_CLOUD_BACKEND || 'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
         run: |
           npm run build:electron
           test -s desktop-electron/dist/index.html
@@ -247,8 +247,8 @@ jobs:
 
       - name: Build web bundle
         env:
-          VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL || 'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
-          VITE_SHARED_CLOUD_BACKEND: ${{ vars.VITE_SHARED_CLOUD_BACKEND || 'https://ais-pre-6fzr6u57hpponr4nvkrr3a-637089368129.europe-west3.run.app' }}
+          VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL || 'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
+          VITE_SHARED_CLOUD_BACKEND: ${{ vars.VITE_SHARED_CLOUD_BACKEND || 'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
         run: |
           npm install --legacy-peer-deps --no-audit --no-fund
           npm run build

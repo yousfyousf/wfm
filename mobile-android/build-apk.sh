@@ -4,8 +4,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-export VITE_BACKEND_URL="${VITE_BACKEND_URL:-https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app}"
-export VITE_SHARED_CLOUD_BACKEND="${VITE_SHARED_CLOUD_BACKEND:-https://ais-pre-6fzr6u57hpponr4nvkrr3a-637089368129.europe-west3.run.app}"
+export VITE_BACKEND_URL="${VITE_BACKEND_URL:-https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app}"
+export VITE_SHARED_CLOUD_BACKEND="${VITE_SHARED_CLOUD_BACKEND:-https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app}"
 echo "1) Building web assets..."
 cd "$ROOT_DIR"
 npm install

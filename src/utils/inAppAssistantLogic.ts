@@ -101,14 +101,21 @@ export function clampFlamePosition(
   y: number,
   viewportWidth: number,
   viewportHeight: number,
-  flameSize = 62
+  flameSize = 62,
+  minTopClearance?: number
 ): FlamePosition {
   const safeW = Math.max(320, Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1024);
   const safeH = Math.max(360, Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 768);
   const safeSize = Math.max(24, Number.isFinite(flameSize) && flameSize > 0 ? flameSize : 62);
   const minX = safeW >= 1024 ? 18 : 10;
   const maxX = Math.max(minX, safeW - safeSize - minX);
-  const minY = safeW < 768 ? 124 : 74; // Keep clear of single-row desktop header & two-row mobile nav bar
+  const defaultMinY = safeW < 768 ? 168 : 82; // Keep clear of single-row desktop header & wrapped mobile header+nav bar
+  const minY = Math.max(
+    defaultMinY,
+    typeof minTopClearance === 'number' && Number.isFinite(minTopClearance)
+      ? Math.ceil(minTopClearance)
+      : defaultMinY
+  );
   const bottomPad = safeW >= 1024 ? 24 : 16;
   const maxY = Math.max(minY, safeH - safeSize - bottomPad);
 
@@ -126,11 +133,12 @@ export function snapFlamePositionToSideEdge(
   y: number,
   viewportWidth: number,
   viewportHeight: number,
-  flameSize = 62
+  flameSize = 62,
+  minTopClearance?: number
 ): FlamePosition {
   const safeW = Math.max(320, Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1024);
   const safeSize = Math.max(24, Number.isFinite(flameSize) && flameSize > 0 ? flameSize : 62);
-  const clamped = clampFlamePosition(x, y, safeW, viewportHeight, safeSize);
+  const clamped = clampFlamePosition(x, y, safeW, viewportHeight, safeSize, minTopClearance);
   const minX = safeW >= 1024 ? 18 : 10;
   const maxX = Math.max(minX, safeW - safeSize - minX);
   const centerX = clamped.x + safeSize / 2;
@@ -143,16 +151,19 @@ export function snapFlamePositionToSideEdge(
 
 export function computeFlameBubblePlacement(
   y: number,
-  topThreshold = 132
+  topThreshold = 132,
+  minTopClearance = 0
 ): 'top' | 'bottom' {
-  return y < topThreshold ? 'bottom' : 'top';
+  const effectiveThreshold = Math.max(topThreshold, Math.ceil(minTopClearance) + 74);
+  return y < effectiveThreshold ? 'bottom' : 'top';
 }
 
 export function getDefaultFlamePosition(
   viewportWidth: number,
   viewportHeight: number,
   isRtl: boolean,
-  flameSize = 62
+  flameSize = 62,
+  minTopClearance?: number
 ): FlamePosition {
   const safeW = Math.max(320, Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1024);
   const safeH = Math.max(360, Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 768);
@@ -161,7 +172,7 @@ export function getDefaultFlamePosition(
   // Start cleanly anchored on left or right edge well clear of center form titles and inputs
   const rawX = isRtl ? sideInset : safeW - flameSize - sideInset;
   const rawY = safeH - flameSize - bottomInset;
-  return snapFlamePositionToSideEdge(rawX, rawY, safeW, safeH, flameSize);
+  return snapFlamePositionToSideEdge(rawX, rawY, safeW, safeH, flameSize, minTopClearance);
 }
 
 export function resolveValidSavedPosition(
@@ -169,9 +180,10 @@ export function resolveValidSavedPosition(
   viewportWidth: number,
   viewportHeight: number,
   isRtl: boolean,
-  flameSize = 62
+  flameSize = 62,
+  minTopClearance?: number
 ): { position: FlamePosition; wasCorrected: boolean } {
-  const fallback = getDefaultFlamePosition(viewportWidth, viewportHeight, isRtl, flameSize);
+  const fallback = getDefaultFlamePosition(viewportWidth, viewportHeight, isRtl, flameSize, minTopClearance);
   if (!raw || typeof raw !== 'object') {
     return { position: fallback, wasCorrected: true };
   }
@@ -184,7 +196,7 @@ export function resolveValidSavedPosition(
   ) {
     return { position: fallback, wasCorrected: true };
   }
-  const snapped = snapFlamePositionToSideEdge(obj.x, obj.y, viewportWidth, viewportHeight, flameSize);
+  const snapped = snapFlamePositionToSideEdge(obj.x, obj.y, viewportWidth, viewportHeight, flameSize, minTopClearance);
   const wasCorrected = snapped.x !== Math.round(obj.x) || snapped.y !== Math.round(obj.y);
   return { position: snapped, wasCorrected };
 }
@@ -195,14 +207,16 @@ export function computeAssistantPanelPosition(
   viewportHeight: number,
   desiredWidth = 330,
   desiredHeight = 400,
-  flameSize = 62
+  flameSize = 62,
+  minTopClearance = 64
 ): AssistantPanelPlacement {
   const safeW = Math.max(320, viewportWidth || 1024);
   const safeH = Math.max(420, viewportHeight || 768);
   const margin = 12;
+  const minTop = Math.max(64, Math.ceil(minTopClearance || 64));
 
   const width = Math.min(desiredWidth, safeW - margin * 2);
-  const height = Math.min(desiredHeight, Math.round(safeH * 0.62));
+  const height = Math.min(desiredHeight, Math.max(240, Math.round(safeH - minTop - margin * 2)), Math.round(safeH * 0.62));
 
   const flameCenterX = flamePos.x + flameSize / 2;
   const preferRightOfFlame = flameCenterX < safeW / 2;
@@ -220,10 +234,10 @@ export function computeAssistantPanelPosition(
   }
 
   let top = flamePos.y + flameSize - height;
-  if (top < 64) {
+  if (top < minTop) {
     top = Math.min(flamePos.y, safeH - height - margin);
   }
-  top = Math.min(Math.max(64, top), Math.max(64, safeH - height - margin));
+  top = Math.min(Math.max(minTop, top), Math.max(minTop, safeH - height - margin));
 
   return {
     left: Math.round(left),
@@ -274,6 +288,7 @@ export function computeSmartFlamePosition(params: {
   hasOpenModal?: boolean;
   activeInputRect?: { left: number; top: number; right: number; bottom: number } | null;
   isRtl?: boolean;
+  minTopClearance?: number;
 }): { position: FlamePosition; isAvoidingOverlay: boolean } {
   const flameSize = params.flameSize ?? 62;
   const safeW = Math.max(320, params.viewportWidth || 1024);
@@ -283,17 +298,25 @@ export function computeSmartFlamePosition(params: {
     params.preferredPos.y,
     safeW,
     safeH,
-    flameSize
+    flameSize,
+    params.minTopClearance
   );
 
   if (!params.isInputFocused && !params.hasOpenModal) {
     return { position: clampedPref, isAvoidingOverlay: false };
   }
 
-  // Park neatly in upper edge clear of header buttons/nav tabs and modal footers / mobile keyboards
+  // Park neatly strictly below header/nav tabs and away from active inputs & modal footers
+  const defaultMinY = safeW < 768 ? 168 : 82;
+  const safeTopClearance = Math.max(
+    defaultMinY,
+    typeof params.minTopClearance === 'number' && Number.isFinite(params.minTopClearance)
+      ? Math.ceil(params.minTopClearance)
+      : defaultMinY
+  );
   const preferLeftCorner = Boolean(params.isRtl);
-  const candidateX = preferLeftCorner ? (safeW >= 1024 ? 18 : 12) : safeW - flameSize - (safeW >= 1024 ? 18 : 12);
-  let candidateY = safeW < 768 ? 126 : 78;
+  const candidateX = preferLeftCorner ? (safeW >= 1024 ? 18 : 10) : safeW - flameSize - (safeW >= 1024 ? 18 : 10);
+  const candidateY = Math.max(safeTopClearance, safeW < 768 ? 172 : 84);
 
   if (params.activeInputRect) {
     const overlapsCandidate =
@@ -303,16 +326,16 @@ export function computeSmartFlamePosition(params: {
       candidateY + flameSize > params.activeInputRect.top - 16;
 
     if (overlapsCandidate) {
-      const altX = preferLeftCorner ? safeW - flameSize - 12 : 12;
+      const altX = preferLeftCorner ? safeW - flameSize - (safeW >= 1024 ? 18 : 10) : (safeW >= 1024 ? 18 : 10);
       return {
-        position: clampFlamePosition(altX, candidateY, safeW, safeH, flameSize),
+        position: clampFlamePosition(altX, candidateY, safeW, safeH, flameSize, safeTopClearance),
         isAvoidingOverlay: true,
       };
     }
   }
 
   return {
-    position: clampFlamePosition(candidateX, candidateY, safeW, safeH, flameSize),
+    position: clampFlamePosition(candidateX, candidateY, safeW, safeH, flameSize, safeTopClearance),
     isAvoidingOverlay: true,
   };
 }

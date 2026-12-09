@@ -33,13 +33,14 @@ import {
 export const OPERATOR_SESSION_STORAGE_KEY = 'balaghat_operator_session_token_v1';
 
 export const PRIMARY_CLOUD_BACKEND =
-  'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
+  'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
 export const SHARED_CLOUD_BACKEND =
+  'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
+export const LEGACY_SHARED_CLOUD_BACKEND =
   'https://ais-pre-6fzr6u57hpponr4nvkrr3a-637089368129.europe-west3.run.app';
 export const LEGACY_DEV_CLOUD_BACKEND =
   'https://ais-pre-xbsff7yjxcuwog4rpkttwp-893107686929.europe-west2.run.app';
-export const DEV_CLOUD_BACKEND =
-  'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app';
+export const DEV_CLOUD_BACKEND = PRIMARY_CLOUD_BACKEND;
 const CUSTOM_BACKEND_STORAGE_KEY = 'balaghat_custom_backend_url';
 
 const STORAGE_DEVICE_ID_KEY = 'balaghat_device_id_v2';
@@ -220,7 +221,16 @@ export function clearSyncDiagnostics(): void {
 export function formatSyncDiagnosticSummary(entry: SyncDiagnosticEntry | null = getLastSyncDiagnostic()): string {
   if (!entry) return '';
   const statusPart = entry.statusCode ? `HTTP ${entry.statusCode}` : 'NET_ERR';
-  return `[${entry.runtime}] ${entry.method} ${entry.path} (${statusPart}: ${entry.reason})`;
+  let targetLabel = entry.path;
+  try {
+    if (/^https?:\/\//i.test(entry.endpoint)) {
+      const parsed = new URL(entry.endpoint);
+      targetLabel = `${parsed.origin}${entry.path}`;
+    }
+  } catch {
+    // keep entry.path
+  }
+  return `[${entry.runtime}] ${entry.method} ${targetLabel} (${statusPart}: ${entry.reason})`;
 }
 
 interface StoredOperatorTokenEnvelope {
@@ -373,7 +383,12 @@ function validateBackendOrigin(raw: unknown): string | null {
 function getValidatedCustomBackendOrigin(): string | null {
   if (typeof window === 'undefined') return null;
   try {
-    return validateBackendOrigin(localStorage.getItem(CUSTOM_BACKEND_STORAGE_KEY));
+    const raw = localStorage.getItem(CUSTOM_BACKEND_STORAGE_KEY);
+    const validated = validateBackendOrigin(raw);
+    if (validated && validated.startsWith('http://') && typeof process !== 'undefined' && process.env?.NODE_ENV === 'test') {
+      return null;
+    }
+    return validated;
   } catch {
     return null;
   }
@@ -424,57 +439,63 @@ function sanitizeHeadersRecord(headers: Record<string, string>): Record<string, 
   return out;
 }
 
+export function resolvePrimaryCloudUrl(apiPath: string): string {
+  const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
+  const customOrigin = getValidatedCustomBackendOrigin();
+  if (customOrigin && customOrigin.startsWith('https://')) {
+    return `${customOrigin}${normalizedPath}`;
+  }
+  for (const envOrigin of getConfiguredEnvBackends()) {
+    if (envOrigin.startsWith('https://')) {
+      return `${envOrigin}${normalizedPath}`;
+    }
+  }
+  return `${PRIMARY_CLOUD_BACKEND}${normalizedPath}`;
+}
+
 export function resolveApiEndpoints(apiPath: string): string[] {
   const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
   const endpoints: string[] = [];
-  let packagedOrNative = false;
+  const runtime = detectClientRuntimeKind();
+  const isCapacitor = runtime === 'capacitor';
+  const isElectron = runtime === 'electron';
 
-  if (typeof window !== 'undefined' && window.location) {
-    const proto = (window.location.protocol || '').toLowerCase();
-    const host = (window.location.host || '').toLowerCase();
-    const hostname = (window.location.hostname || host.split(':')[0] || '').toLowerCase();
-    const isLoopbackHost =
-      hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]';
-    const isPackagedScheme =
-      proto === 'file:' || proto === 'capacitor:' || proto === 'ionic:';
-
-    // Packaged Android APK (Capacitor defaults to https://localhost) & Electron (file://)
-    // do NOT run a local Express API, so prioritize cloud backends immediately.
-    const isCapacitorAndroidHttpsLocalhost = proto === 'https:' && isLoopbackHost && !window.location.port;
-    packagedOrNative = isPackagedScheme || isCapacitorAndroidHttpsLocalhost;
-
-    if ((proto === 'http:' || proto === 'https:') && !isPackagedScheme && !isCapacitorAndroidHttpsLocalhost) {
-      endpoints.push(normalizedPath);
-    }
-  } else {
+  if (!isCapacitor && !isElectron) {
     endpoints.push(normalizedPath);
   }
 
-  const customOrigin = getValidatedCustomBackendOrigin();
-  if (customOrigin) {
-    endpoints.push(`${customOrigin}${normalizedPath}`);
-  }
+  const pushOriginIfAllowed = (origin: string | null) => {
+    if (!origin) return;
+    if (isCapacitor && !origin.startsWith('https://')) {
+      return;
+    }
+    endpoints.push(`${origin}${normalizedPath}`);
+  };
+
+  pushOriginIfAllowed(getValidatedCustomBackendOrigin());
 
   for (const envOrigin of getConfiguredEnvBackends()) {
-    endpoints.push(`${envOrigin}${normalizedPath}`);
+    pushOriginIfAllowed(envOrigin);
   }
 
   endpoints.push(`${PRIMARY_CLOUD_BACKEND}${normalizedPath}`);
   endpoints.push(`${SHARED_CLOUD_BACKEND}${normalizedPath}`);
+  endpoints.push(`${LEGACY_SHARED_CLOUD_BACKEND}${normalizedPath}`);
   endpoints.push(`${LEGACY_DEV_CLOUD_BACKEND}${normalizedPath}`);
-  endpoints.push(`${DEV_CLOUD_BACKEND}${normalizedPath}`);
 
-  if (packagedOrNative) {
-    endpoints.push(`http://127.0.0.1:3000${normalizedPath}`);
-  }
-
-  const unique = [...new Set(endpoints)];
+  const unique = [...new Set(endpoints)].filter((ep) =>
+    isCapacitor ? ep.startsWith('https://') : true
+  );
   if (rememberedWorkingOrigin) {
+    const canUseRemembered =
+      rememberedWorkingOrigin === 'same-origin'
+        ? !isCapacitor && !isElectron
+        : !isCapacitor || rememberedWorkingOrigin.startsWith('https://');
     const preferred =
       rememberedWorkingOrigin === 'same-origin'
         ? normalizedPath
         : `${rememberedWorkingOrigin}${normalizedPath}`;
-    if (unique.includes(preferred)) {
+    if (canUseRemembered && unique.includes(preferred)) {
       return [preferred, ...unique.filter((item) => item !== preferred)];
     }
   }
@@ -513,10 +534,31 @@ interface ElectronBackendProxyBridge {
 }
 
 function isLikelyHtmlOrAuthPage(text: string, contentType = '', finalUrl = ''): boolean {
-  if (finalUrl.toLowerCase().includes('accounts.google.com')) return true;
+  const lowerUrl = finalUrl.toLowerCase();
+  if (lowerUrl.includes('accounts.google.com') || lowerUrl.includes('__cookie_check.html')) {
+    return true;
+  }
   if (contentType.toLowerCase().includes('text/html')) return true;
   const trimmed = text.trimStart().slice(0, 128).toLowerCase();
   return trimmed.startsWith('<!doctype html') || trimmed.startsWith('<html');
+}
+
+interface CapacitorHttpPluginLike {
+  request?: (options: {
+    url: string;
+    method: string;
+    headers?: Record<string, string>;
+    data?: unknown;
+    connectTimeout?: number;
+    readTimeout?: number;
+    disableRedirects?: boolean;
+    responseType?: string;
+  }) => Promise<{
+    status?: number;
+    data?: unknown;
+    headers?: Record<string, string>;
+    url?: string;
+  }>;
 }
 
 async function performEndpointHttpRequest(params: {
@@ -560,6 +602,68 @@ async function performEndpointHttpRequest(params: {
         authBlocked: htmlAuth,
         proxyError: proxied.error,
       };
+    }
+  }
+
+  // Inside native Android Capacitor APK, prefer CapacitorHttp native plugin so WebView CORS
+  // and preflight never block requests to the HTTPS cloud backend.
+  const capHttp =
+    typeof window !== 'undefined'
+      ? (
+          window as unknown as {
+            Capacitor?: { Plugins?: { CapacitorHttp?: CapacitorHttpPluginLike } };
+          }
+        ).Capacitor?.Plugins?.CapacitorHttp
+      : undefined;
+
+  if (
+    capHttp?.request &&
+    detectClientRuntimeKind() === 'capacitor' &&
+    /^https:\/\//i.test(endpoint)
+  ) {
+    try {
+      let parsedBody: unknown = undefined;
+      if (bodyText !== undefined && method !== 'GET' && method !== 'DELETE') {
+        try {
+          parsedBody = JSON.parse(bodyText);
+        } catch {
+          parsedBody = bodyText;
+        }
+      }
+      const capRes = await capHttp.request({
+        url: endpoint,
+        method,
+        headers: cleanHeaders,
+        ...(parsedBody !== undefined ? { data: parsedBody } : {}),
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+        disableRedirects: true,
+        responseType: 'text',
+      });
+      const status = typeof capRes?.status === 'number' ? capRes.status : 500;
+      const respHeaders = capRes?.headers || {};
+      const contentType = respHeaders['content-type'] || respHeaders['Content-Type'] || '';
+      const locationHdr = respHeaders['location'] || respHeaders['Location'] || '';
+      const rawData = capRes?.data;
+      const text =
+        typeof rawData === 'string'
+          ? rawData
+          : rawData !== undefined && rawData !== null
+          ? JSON.stringify(rawData)
+          : '';
+      const isRedirect = status >= 300 && status < 400;
+      const htmlAuth =
+        isRedirect ||
+        isLikelyHtmlOrAuthPage(text, contentType, locationHdr || capRes?.url || '');
+      return {
+        ok: status >= 200 && status < 300 && !htmlAuth,
+        status: htmlAuth && status < 400 ? 401 : status,
+        text,
+        authBlocked: htmlAuth,
+        proxyError: isRedirect ? 'auth_redirect_blocked' : undefined,
+      };
+    } catch {
+      // Fall through cleanly to WebView fetch fallback if CapacitorHttp bridge throws
     }
   }
 

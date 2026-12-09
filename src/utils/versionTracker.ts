@@ -4,7 +4,9 @@
  * Utility for tracking application version and verifying against remote version.json on GitHub.
  */
 
-export const CURRENT_APP_VERSION = '2.0.20';
+import { getJsonFromBackendEndpoints } from './telemetrySync';
+
+export const CURRENT_APP_VERSION = '2.0.21';
 export const LOCKED_UPDATE_REPO = 'yousfyousf/wfm';
 
 export interface VersionManifest {
@@ -124,51 +126,35 @@ export async function fetchRemoteVersionJson(options?: {
 }): Promise<VersionManifest | null> {
   const repo = LOCKED_UPDATE_REPO;
 
-  // 1) First attempt: Local server proxy endpoint (/api/github-updates)
-  const isStaticOrigin =
-    typeof window !== 'undefined' &&
-    (() => {
-      const proto = (window.location?.protocol || '').toLowerCase();
-      if (proto === 'file:' || proto === 'capacitor:' || proto === 'ionic:') {
-        return true;
-      }
-      const hostname = (window.location?.hostname || '').toLowerCase();
-      const isLoopback = hostname === 'localhost' || hostname === '127.0.0.1';
-      return proto === 'https:' && isLoopback && !window.location?.port;
-    })();
-
-  if (!isStaticOrigin && typeof fetch !== 'undefined') {
-    try {
-      const qParams = new URLSearchParams();
-      if (options?.currentVersion) qParams.set('currentVersion', options.currentVersion.trim());
-      const querySuffix = qParams.toString() ? `?${qParams.toString()}` : '';
-      const res = await fetch(`/api/github-updates${querySuffix}`, {
-        cache: 'no-store',
-      });
-      if (res.ok) {
-        const json = (await res.json()) as {
-          ok?: boolean;
-          latestVersion?: string;
-          releaseTitle?: string;
-          releaseNotes?: string;
-          exeDownloadUrl?: string;
-          apkDownloadUrl?: string;
-          publishedDate?: string;
-        };
-        if (json?.ok !== false && json?.latestVersion) {
-          return {
-            version: json.latestVersion,
-            releaseTitle: json.releaseTitle,
-            releaseNotes: json.releaseNotes,
-            exeDownloadUrl: json.exeDownloadUrl,
-            apkDownloadUrl: json.apkDownloadUrl,
-            publishedDate: json.publishedDate,
-          };
-        }
-      }
-    } catch {
-      // Fallback to direct GitHub API
+  // 1) First attempt: Backend proxy endpoint via centralized resolver (/api/github-updates on Web, cloud HTTPS on EXE/APK)
+  try {
+    const qParams = new URLSearchParams();
+    if (options?.currentVersion) qParams.set('currentVersion', options.currentVersion.trim());
+    const querySuffix = qParams.toString() ? `?${qParams.toString()}` : '';
+    const outcome = await getJsonFromBackendEndpoints<{
+      ok?: boolean;
+      latestVersion?: string;
+      releaseTitle?: string;
+      releaseNotes?: string;
+      exeDownloadUrl?: string;
+      apkDownloadUrl?: string;
+      publishedDate?: string;
+    }>(`/api/github-updates${querySuffix}`, {
+      timeoutMs: 6_000,
+    });
+    const json = outcome.data;
+    if (outcome.ok && json?.ok !== false && json?.latestVersion) {
+      return {
+        version: json.latestVersion,
+        releaseTitle: json.releaseTitle,
+        releaseNotes: json.releaseNotes,
+        exeDownloadUrl: json.exeDownloadUrl,
+        apkDownloadUrl: json.apkDownloadUrl,
+        publishedDate: json.publishedDate,
+      };
     }
+  } catch {
+    // Fallback to direct GitHub API
   }
 
   // 2) Direct GitHub API contents endpoint: public/version.json and version.json

@@ -80,7 +80,7 @@ describe('UI Environment [Windows Desktop / Electron EXE & Portable / WebView2 â
         React.createElement(InAppAssistant, {
           reports: [],
           isOwner: false,
-          currentVersion: '2.0.19',
+          currentVersion: '2.0.21',
           language: 'ar',
         })
       );
@@ -165,6 +165,7 @@ describe('UI Environment [Windows Desktop / Electron EXE & Portable / WebView2 â
       const endpoints = resolveApiEndpoints('/api/social/posts');
       expect(endpoints[0].startsWith('https://')).toBe(true);
       expect(endpoints.includes('/api/social/posts')).toBe(false);
+      expect(endpoints.some((u) => u.includes('127.0.0.1'))).toBe(false);
 
       // Background Tray mode closes window to System Tray unless user chooses full_quit
       expect(

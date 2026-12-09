@@ -339,7 +339,16 @@ function isPackagedStaticOrigin(): boolean {
   }
   const hostname = (window.location.hostname || '').toLowerCase();
   const isLoopback = hostname === 'localhost' || hostname === '127.0.0.1';
-  return proto === 'https:' && isLoopback && !window.location.port;
+  if (proto === 'https:' && isLoopback && !window.location.port) {
+    return true;
+  }
+  try {
+    const winCap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+    if (winCap?.isNativePlatform?.()) return true;
+  } catch {
+    // ignore
+  }
+  return false;
 }
 
 export function resolveEffectiveDriveWebhookUrl(customUrl?: string): string {

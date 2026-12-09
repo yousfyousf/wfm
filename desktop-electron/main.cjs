@@ -474,9 +474,11 @@ function executeMainBackendRequest(options, redirectsLeft = 2) {
           } catch {
             nextUrl = '';
           }
+          const lowerNext = nextUrl.toLowerCase();
           if (
             !nextUrl ||
-            nextUrl.toLowerCase().includes('accounts.google.com') ||
+            lowerNext.includes('accounts.google.com') ||
+            lowerNext.includes('__cookie_check.html') ||
             !isAllowedBackendRequestUrl(nextUrl)
           ) {
             finish({

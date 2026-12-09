@@ -1,4 +1,11 @@
 import type { ReportRecord } from './reportLogic';
+import {
+  deleteJsonFromBackendEndpoints,
+  detectClientRuntimeKind,
+  getJsonFromBackendEndpoints,
+  postJsonToBackendEndpoints,
+  resolvePrimaryCloudUrl,
+} from './telemetrySync';
 
 export interface ComposioToolkitItem {
   slug: string;
@@ -52,24 +59,18 @@ export interface ComposioExecuteResult {
   statusCode?: number;
 }
 
-function isPackagedStaticOrigin(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    (window.location?.protocol === 'file:' ||
-      window.location?.protocol === 'capacitor:' ||
-      window.location?.protocol === 'ionic:')
-  );
+function getComposioCallbackUrl(): string {
+  const runtime = detectClientRuntimeKind();
+  if (runtime === 'electron' || runtime === 'capacitor') {
+    return resolvePrimaryCloudUrl('/api/composio/callback');
+  }
+  return '/api/composio/callback';
 }
 
-async function buildComposioAuthHeaders(
-  includeJsonContentType: boolean = false
-): Promise<Record<string, string>> {
+async function buildComposioAuthHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     'X-Requested-With': 'XMLHttpRequest',
   };
-  if (includeJsonContentType) {
-    headers['Content-Type'] = 'application/json';
-  }
   if (typeof window !== 'undefined') {
     try {
       const { getCurrentFirebaseIdToken } = await import('./googleWorkspaceAuth');
@@ -86,53 +87,26 @@ async function buildComposioAuthHeaders(
 
 const COMPOSIO_REQUEST_TIMEOUT_MS = 6000;
 
-async function fetchWithTimeout(
-  input: RequestInfo | URL,
-  init: RequestInit = {},
-  timeoutMs: number = COMPOSIO_REQUEST_TIMEOUT_MS
-): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(input, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export async function fetchComposioStatus(
   userId?: string,
   lang: 'ar' | 'en' = 'ar'
 ): Promise<ComposioClientStatus> {
   const isEn = lang === 'en';
-  if (isPackagedStaticOrigin()) {
-    return {
-      configured: false,
-      userId: userId || 'balaghat_operator',
-      callbackUrl: '/api/composio/callback',
-      connectedCount: 0,
-      connectedAccounts: [],
-      toolkits: [],
-      error: isEn
-        ? 'Composio OAuth integration requires the backend server to be running.'
-        : 'ربط Composio يتطلب تشغيل الخادم الخلفي للبرنامج.',
-    };
-  }
+  const defaultCallbackUrl = getComposioCallbackUrl();
 
   try {
     const q = userId ? `?userId=${encodeURIComponent(userId)}` : '';
-    const headers = await buildComposioAuthHeaders(false);
-    const res = await fetchWithTimeout(`/api/composio/status${q}`, {
-      cache: 'no-store',
-      credentials: 'include',
-      headers,
-    });
-    const raw = (await res.json().catch(() => ({}))) as Partial<ComposioClientStatus>;
-    if (res.status === 401) {
+    const headers = await buildComposioAuthHeaders();
+    const outcome = await getJsonFromBackendEndpoints<Partial<ComposioClientStatus>>(
+      `/api/composio/status${q}`,
+      { timeoutMs: COMPOSIO_REQUEST_TIMEOUT_MS, headers }
+    );
+    const raw = outcome.data || {};
+    if (outcome.statusCode === 401) {
       return {
         configured: false,
         userId: userId || 'balaghat_operator',
-        callbackUrl: '/api/composio/callback',
+        callbackUrl: defaultCallbackUrl,
         connectedCount: 0,
         connectedAccounts: [],
         toolkits: [],
@@ -143,17 +117,17 @@ export async function fetchComposioStatus(
             : 'يرجى تسجيل الدخول بحساب جوجل أو المالك أولاً لعرض التكاملات السحابية.'),
       };
     }
-    if (!res.ok && !raw?.error) {
+    if (!outcome.ok && !raw?.error) {
       return {
         configured: false,
         userId: userId || 'balaghat_operator',
-        callbackUrl: '/api/composio/callback',
+        callbackUrl: defaultCallbackUrl,
         connectedCount: 0,
         connectedAccounts: [],
         toolkits: [],
-        error: isEn
-          ? 'Could not load Composio integration status.'
-          : 'تعذر جلب حالة التكامل مع Composio.',
+        error:
+          outcome.error ||
+          (isEn ? 'Could not load Composio integration status.' : 'تعذر جلب حالة التكامل مع Composio.'),
       };
     }
     return {
@@ -165,7 +139,7 @@ export async function fetchComposioStatus(
       callbackUrl:
         typeof raw?.callbackUrl === 'string' && raw.callbackUrl
           ? raw.callbackUrl
-          : '/api/composio/callback',
+          : defaultCallbackUrl,
       connectedCount: Number(raw?.connectedCount || 0),
       connectedAccounts: Array.isArray(raw?.connectedAccounts)
         ? raw.connectedAccounts
@@ -178,7 +152,7 @@ export async function fetchComposioStatus(
     return {
       configured: false,
       userId: userId || 'balaghat_operator',
-      callbackUrl: '/api/composio/callback',
+      callbackUrl: defaultCallbackUrl,
       connectedCount: 0,
       connectedAccounts: [],
       toolkits: [],
@@ -199,47 +173,34 @@ export async function requestComposioConnectLink(params: {
   authConfigId?: string;
   lang?: 'ar' | 'en';
 }): Promise<ComposioConnectResult> {
-  const isEn = params.lang === 'en';
-  if (isPackagedStaticOrigin()) {
-    return {
-      ok: false,
-      configured: false,
-      toolkitSlug: params.toolkitSlug,
-      error: isEn
-        ? 'Composio OAuth integration requires the backend server.'
-        : 'ربط Composio يتطلب تشغيل الخادم الخلفي للبرنامج.',
-    };
-  }
-
-  const headers = await buildComposioAuthHeaders(true);
-  const res = await fetchWithTimeout(
+  const headers = await buildComposioAuthHeaders();
+  const outcome = await postJsonToBackendEndpoints<ComposioConnectResult>(
     '/api/composio/connect',
     {
-      method: 'POST',
-      credentials: 'include',
-      headers,
-      body: JSON.stringify({
-        toolkitSlug: params.toolkitSlug,
-        userId: params.userId,
-        authConfigId: params.authConfigId,
-      }),
+      toolkitSlug: params.toolkitSlug,
+      userId: params.userId,
+      authConfigId: params.authConfigId,
     },
-    8000
+    { timeoutMs: 8000, headers }
   );
-  const data = (await res.json()) as ComposioConnectResult;
-  return data;
+  if (outcome.data) return outcome.data;
+  return {
+    ok: false,
+    configured: false,
+    toolkitSlug: params.toolkitSlug,
+    error: outcome.error,
+  };
 }
 
 export async function disconnectComposioAccount(
   connectedAccountId: string
 ): Promise<{ ok: boolean; error?: string }> {
-  const headers = await buildComposioAuthHeaders(false);
-  const res = await fetchWithTimeout(
+  const headers = await buildComposioAuthHeaders();
+  const outcome = await deleteJsonFromBackendEndpoints<{ ok: boolean; error?: string }>(
     `/api/composio/connected-accounts/${encodeURIComponent(connectedAccountId)}`,
-    { method: 'DELETE', credentials: 'include', headers },
-    8000
+    { timeoutMs: 8000, headers }
   );
-  return (await res.json()) as { ok: boolean; error?: string };
+  return outcome.data || { ok: outcome.ok, error: outcome.error };
 }
 
 export async function executeComposioTool(params: {
@@ -248,23 +209,25 @@ export async function executeComposioTool(params: {
   connectedAccountId?: string;
   argumentsPayload?: Record<string, unknown>;
 }): Promise<ComposioExecuteResult> {
-  const headers = await buildComposioAuthHeaders(true);
-  const res = await fetchWithTimeout(
+  const headers = await buildComposioAuthHeaders();
+  const outcome = await postJsonToBackendEndpoints<ComposioExecuteResult>(
     '/api/composio/execute',
     {
-      method: 'POST',
-      credentials: 'include',
-      headers,
-      body: JSON.stringify({
-        toolSlug: params.toolSlug,
-        userId: params.userId,
-        connectedAccountId: params.connectedAccountId,
-        arguments: params.argumentsPayload || {},
-      }),
+      toolSlug: params.toolSlug,
+      userId: params.userId,
+      connectedAccountId: params.connectedAccountId,
+      arguments: params.argumentsPayload || {},
     },
-    12000
+    { timeoutMs: 12000, headers }
   );
-  return (await res.json()) as ComposioExecuteResult;
+  return (
+    outcome.data || {
+      ok: outcome.ok,
+      toolSlug: params.toolSlug,
+      error: outcome.error,
+      statusCode: outcome.statusCode,
+    }
+  );
 }
 
 export async function syncReportsViaComposio(params: {
@@ -275,18 +238,20 @@ export async function syncReportsViaComposio(params: {
   subject: string;
   summaryText: string;
 }): Promise<ComposioExecuteResult> {
-  const headers = await buildComposioAuthHeaders(true);
-  const res = await fetchWithTimeout(
+  const headers = await buildComposioAuthHeaders();
+  const outcome = await postJsonToBackendEndpoints<ComposioExecuteResult>(
     '/api/composio/sync-reports',
-    {
-      method: 'POST',
-      credentials: 'include',
-      headers,
-      body: JSON.stringify(params),
-    },
-    12000
+    params,
+    { timeoutMs: 12000, headers }
   );
-  return (await res.json()) as ComposioExecuteResult;
+  return (
+    outcome.data || {
+      ok: outcome.ok,
+      toolSlug: params.toolkitSlug,
+      error: outcome.error,
+      statusCode: outcome.statusCode,
+    }
+  );
 }
 
 export function buildComposioReportsSummary(
@@ -460,28 +425,24 @@ export async function fetchComposioTools(params?: {
   lang?: 'ar' | 'en';
 }): Promise<{ ok: boolean; configured: boolean; tools: ComposioToolCatalogItem[]; error?: string }> {
   const isEn = params?.lang === 'en';
-  if (isPackagedStaticOrigin()) {
-    return { ok: true, configured: false, tools: [] };
-  }
   try {
     const q = new URLSearchParams();
     if (params?.toolkit) q.set('toolkit', params.toolkit);
     if (params?.search) q.set('search', params.search);
     if (params?.limit) q.set('limit', String(params.limit));
     const suffix = q.toString() ? `?${q.toString()}` : '';
-    const headers = await buildComposioAuthHeaders(false);
-    const res = await fetchWithTimeout(`/api/composio/tools${suffix}`, {
-      cache: 'no-store',
-      credentials: 'include',
-      headers,
-    });
-    const raw = (await res.json().catch(() => ({}))) as {
+    const headers = await buildComposioAuthHeaders();
+    const outcome = await getJsonFromBackendEndpoints<{
       ok?: boolean;
       configured?: boolean;
       tools?: ComposioToolCatalogItem[];
       error?: string;
-    };
-    if (res.status === 401) {
+    }>(`/api/composio/tools${suffix}`, {
+      timeoutMs: COMPOSIO_REQUEST_TIMEOUT_MS,
+      headers,
+    });
+    const raw = outcome.data || {};
+    if (outcome.statusCode === 401) {
       return {
         ok: false,
         configured: false,
@@ -490,10 +451,10 @@ export async function fetchComposioTools(params?: {
       };
     }
     return {
-      ok: Boolean(raw?.ok ?? res.ok),
+      ok: Boolean(raw?.ok ?? outcome.ok),
       configured: Boolean(raw?.configured),
       tools: Array.isArray(raw?.tools) ? raw.tools : [],
-      error: raw?.error,
+      error: raw?.error ?? outcome.error,
     };
   } catch {
     return {
@@ -514,16 +475,6 @@ export async function runComposioNaturalLanguageQuery(params: {
   reports: ReportRecord[];
   lang?: 'ar' | 'en';
 }): Promise<ComposioNaturalLanguageResponse> {
-  const isEn = params.lang === 'en';
-  if (isPackagedStaticOrigin()) {
-    return {
-      ok: false,
-      error: isEn
-        ? 'Server AI Assistant is unavailable in static file mode.'
-        : 'المساعد الذكي عبر الخادم غير متاح في وضع الملفات الثابتة.',
-      executedTools: [],
-    };
-  }
   const compactReports = params.reports.slice(-500).map((r) => ({
     id: r.id,
     workOrder: r.workOrder,
@@ -537,25 +488,26 @@ export async function runComposioNaturalLanguageQuery(params: {
     monthYear: r.monthYear,
   }));
 
-  const headers = await buildComposioAuthHeaders(true);
-  const res = await fetchWithTimeout(
+  const headers = await buildComposioAuthHeaders();
+  const outcome = await postJsonToBackendEndpoints<ComposioNaturalLanguageResponse>(
     '/api/composio/nl-query',
     {
-      method: 'POST',
-      credentials: 'include',
-      headers,
-      body: JSON.stringify({
-        query: params.query,
-        userId: params.userId,
-        selectedMonth: params.selectedMonth,
-        thresholdMinutes: params.thresholdMinutes ?? 15,
-        enabledToolSlugs: params.enabledToolSlugs || [],
-        reports: compactReports,
-      }),
+      query: params.query,
+      userId: params.userId,
+      selectedMonth: params.selectedMonth,
+      thresholdMinutes: params.thresholdMinutes ?? 15,
+      enabledToolSlugs: params.enabledToolSlugs || [],
+      reports: compactReports,
     },
-    12000
+    { timeoutMs: 12000, headers }
   );
-  return (await res.json()) as ComposioNaturalLanguageResponse;
+  return (
+    outcome.data || {
+      ok: false,
+      error: outcome.error,
+      executedTools: [],
+    }
+  );
 }
 
 export function isAllowedComposioMessageOrigin(origin: string): boolean {

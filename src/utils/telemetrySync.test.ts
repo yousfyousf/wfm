@@ -129,3 +129,120 @@ test('mergeRestoredReportsSafely deduplicates across different IDs cleanly and i
   assert.equal(res.skippedDuplicatesCount, 1);
   assert.equal(res.merged.length, 1);
 });
+
+test('Capacitor & Electron exclude 127.0.0.1 / relative /api paths and route posts/chat/restore/updates/composio/email to PRIMARY_CLOUD_BACKEND', () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+
+  const store = new Map<string, string>();
+  const mockLocalStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, String(v)),
+    removeItem: (k: string) => store.delete(k),
+  };
+
+  try {
+    assert.equal(
+      PRIMARY_CLOUD_BACKEND,
+      'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app'
+    );
+
+    (globalThis as { localStorage?: unknown }).localStorage = mockLocalStorage;
+    (globalThis as { window?: unknown }).window = {
+      location: { protocol: 'https:', host: 'localhost', hostname: 'localhost', port: '' },
+      Capacitor: { isNativePlatform: () => true },
+    };
+
+    const paths = [
+      '/api/posts?limit=20',
+      '/api/chat/threads?deviceId=dev1',
+      '/api/workspace/restore',
+      '/api/send-email-summary',
+      '/api/github-updates?current=2.0.21',
+      '/api/python-files',
+      '/api/composio/status',
+    ];
+
+    for (const p of paths) {
+      const eps = resolveApiEndpoints(p);
+      assert.ok(eps.length > 0, `Expected endpoints for ${p}`);
+      assert.equal(eps[0], `${PRIMARY_CLOUD_BACKEND}${p}`);
+      assert.equal(
+        eps.some((u) => u.startsWith('/api/')),
+        false,
+        `Relative /api path must not appear on Capacitor for ${p}`
+      );
+      assert.equal(
+        eps.some((u) => u.includes('127.0.0.1') || u.startsWith('http://')),
+        false,
+        `Cleartext or 127.0.0.1 URL must not appear on Capacitor for ${p}`
+      );
+    }
+
+    // Electron runtime also never falls back to http://127.0.0.1:3000
+    (globalThis as { window?: unknown }).window = {
+      location: { protocol: 'file:', host: '', hostname: '', port: '' },
+      electronPlatform: { isElectron: true },
+    };
+    const electronEps = resolveApiEndpoints('/api/posts?limit=20');
+    assert.equal(electronEps[0], `${PRIMARY_CLOUD_BACKEND}/api/posts?limit=20`);
+    assert.equal(
+      electronEps.some((u) => u.includes('127.0.0.1')),
+      false
+    );
+  } finally {
+    resetBackendClientStateForTests();
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+    if (prevStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
+    else (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+  }
+});
+
+test('Capacitor native CapacitorHttp plugin handles JSON success and blocks __cookie_check.html 302 redirects cleanly', async () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const calledUrls: string[] = [];
+
+  try {
+    resetBackendClientStateForTests();
+    clearSyncDiagnostics();
+
+    let callIndex = 0;
+    (globalThis as { window?: unknown }).window = {
+      location: { protocol: 'https:', host: 'localhost', hostname: 'localhost', port: '' },
+      Capacitor: {
+        isNativePlatform: () => true,
+        Plugins: {
+          CapacitorHttp: {
+            request: async (opts: { url: string; method: string }) => {
+              callIndex += 1;
+              calledUrls.push(opts.url);
+              if (callIndex === 1) {
+                return {
+                  status: 302,
+                  headers: { Location: '/__cookie_check.html' },
+                  data: '',
+                };
+              }
+              return {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+                data: { ok: true, threads: [] },
+              };
+            },
+          },
+        },
+      },
+    };
+
+    const outcome = await postJsonToBackendEndpoints('/api/social/posts', { text: 'cap-http' });
+    assert.equal(outcome.ok, true);
+    assert.equal(calledUrls.length, 2);
+    assert.equal(calledUrls[0], `${PRIMARY_CLOUD_BACKEND}/api/social/posts`);
+  } finally {
+    resetBackendClientStateForTests();
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+

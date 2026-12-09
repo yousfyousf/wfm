@@ -106,16 +106,16 @@ describe('UI Environment [Android Mobile Touch / Capacitor APK WebView — 390x8
         React.createElement(InAppAssistant, {
           reports: [],
           isOwner: false,
-          currentVersion: '2.0.19',
+          currentVersion: '2.0.21',
           language: 'ar',
         })
       );
       expect(assistantHtml).toContain('data-testid="in-app-assistant-toggle-btn"');
       expect(assistantHtml).toContain('width:62px;height:62px');
 
-      // Top clamp on 390px keeps companion clear of mobile two-row navigation header (y >= 124)
+      // Top clamp on 390px keeps companion clear of mobile wrapped navigation header (y >= 168)
       const topClamped = clampFlamePosition(20, 10, profile.viewport.width, profile.viewport.height, mobileSize);
-      expect(topClamped.y).toBeGreaterThanOrEqual(124);
+      expect(topClamped.y).toBeGreaterThanOrEqual(168);
 
       // Dragging near screen center snaps to left (10) or right (390 - 62 - 10 = 318)
       const leftSnap = snapFlamePositionToSideEdge(140, 420, profile.viewport.width, profile.viewport.height, mobileSize);
@@ -169,6 +169,7 @@ describe('UI Environment [Android Mobile Touch / Capacitor APK WebView — 390x8
       const postEndpoints = resolveApiEndpoints('/api/social/posts');
       expect(postEndpoints[0].startsWith('https://')).toBe(true);
       expect(postEndpoints.includes('/api/social/posts')).toBe(false);
+      expect(postEndpoints.some((u) => u.includes('127.0.0.1') || u.startsWith('http://'))).toBe(false);
 
       const androidProfile = {
         ...DEFAULT_OPERATOR_PROFILE,

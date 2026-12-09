@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, Download, FileCode2 } from 'lucide-react';
 import { getAppDownloadLinks } from '../utils/runtimeEnv';
+import { getJsonFromBackendEndpoints } from '../utils/telemetrySync';
 
 const DOWNLOAD_LINKS = getAppDownloadLinks();
 
@@ -21,16 +22,18 @@ export const PythonCodeStudio: React.FC = () => {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    fetch('/api/python-files')
-      .then((res) => {
-        if (!res.ok) throw new Error('تعذر تحميل ملفات بايثون');
-        return res.json();
-      })
-      .then((data: { files: PythonFileEntry[] }) => {
+    getJsonFromBackendEndpoints<{ files?: PythonFileEntry[] }>('/api/python-files', {
+      timeoutMs: 8_000,
+    })
+      .then((outcome) => {
         if (cancelled) return;
-        setFiles(data.files || []);
-        if (data.files?.length > 0) {
-          setActivePath(data.files[0].relativePath);
+        if (!outcome.ok || !outcome.data) {
+          throw new Error(outcome.error || 'تعذر تحميل ملفات بايثون');
+        }
+        const loadedFiles = outcome.data.files || [];
+        setFiles(loadedFiles);
+        if (loadedFiles.length > 0) {
+          setActivePath(loadedFiles[0].relativePath);
         }
         setLoading(false);
       })

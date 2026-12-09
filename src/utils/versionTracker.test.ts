@@ -217,3 +217,60 @@ test('runSafeUpgradeMigrationIfNeeded detects clean fresh install and losslessly
     (globalThis as any).localStorage = origStorage;
   }
 });
+
+test('all package/public manifests share consistent version 2.0.21 and Capacitor routes updates via HTTPS cloud backend', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const readVersion = (rel: string) =>
+    JSON.parse(fs.readFileSync(path.join(process.cwd(), rel), 'utf-8')).version;
+
+  assert.equal(CURRENT_APP_VERSION, '2.0.21');
+  assert.equal(readVersion('package.json'), '2.0.21');
+  assert.equal(readVersion('desktop-electron/package.json'), '2.0.21');
+  assert.equal(readVersion('mobile-android/package.json'), '2.0.21');
+  assert.equal(readVersion('public/version.json'), '2.0.21');
+
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevFetch = globalThis.fetch;
+  const requestedUrls: string[] = [];
+
+  try {
+    (globalThis as { window?: unknown }).window = {
+      location: { protocol: 'https:', host: 'localhost', hostname: 'localhost', port: '' },
+      Capacitor: { isNativePlatform: () => true },
+    };
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.startsWith('https://ais-dev-') && url.includes('/api/github-updates')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            latestVersion: '2.0.21',
+            releaseTitle: 'v2.0.21',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    }) as typeof fetch;
+
+    const manifest = await fetchRemoteVersionJson({ currentVersion: '2.0.20' });
+    assert.ok(manifest);
+    assert.equal(manifest?.version, '2.0.21');
+    assert.equal(
+      requestedUrls.some((u) => u.startsWith('https://ais-dev-') && u.includes('/api/github-updates')),
+      true
+    );
+    assert.equal(
+      requestedUrls.some((u) => u.startsWith('/api/')),
+      false
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+

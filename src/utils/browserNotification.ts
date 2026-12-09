@@ -3,6 +3,22 @@ import {
   formatDateDDMMYYYY,
   type ReportRecord,
 } from './reportLogic';
+import {
+  PRIMARY_CLOUD_BACKEND,
+  detectClientRuntimeKind,
+  postJsonToBackendEndpoints,
+} from './telemetrySync';
+
+function resolveDefaultNotificationBaseUrl(): string {
+  if (typeof window === 'undefined' || !window.location) {
+    return `${PRIMARY_CLOUD_BACKEND}/`;
+  }
+  const runtime = detectClientRuntimeKind();
+  if (runtime === 'electron' || runtime === 'capacitor') {
+    return `${PRIMARY_CLOUD_BACKEND}/`;
+  }
+  return window.location.origin + window.location.pathname;
+}
 
 export type DailySummaryFocusMode = 'all' | 'today' | 'delayed' | 'date_custom';
 
@@ -138,9 +154,7 @@ export function buildDailyBrowserNotificationPayload(
   reports: ReportRecord[],
   maxDelayThreshold: number = 15,
   now: Date = new Date(),
-  baseUrl: string = typeof window !== 'undefined'
-    ? window.location.origin + window.location.pathname
-    : 'http://localhost:3000/'
+  baseUrl: string = resolveDefaultNotificationBaseUrl()
 ): DailyBrowserNotificationPayload {
   const stats = computeDailyBrowserSummaryStats(reports, maxDelayThreshold, now);
   const focus: Exclude<DailySummaryFocusMode, 'all'> =
@@ -390,9 +404,7 @@ export function buildExceededReportPushPayload(
     | 'monthYear'
   >,
   thresholdMinutes: number = 15,
-  baseUrl: string = typeof window !== 'undefined'
-    ? window.location.origin + window.location.pathname
-    : 'http://localhost:3000/'
+  baseUrl: string = resolveDefaultNotificationBaseUrl()
 ): ExceededReportPushPayload {
   const effectiveThreshold = thresholdMinutes > 0 ? thresholdMinutes : 15;
   const delay = Number(report.assignmentDelayMinutes) || 0;
@@ -631,43 +643,24 @@ export async function sendEmailSummaryNotification(
   }
 
   const mailtoUrl = buildEmailSummaryMailtoUrl(payload);
-  const isFileProtocol =
-    typeof window !== 'undefined' && window.location?.protocol === 'file:';
-
-  if (isFileProtocol) {
-    return {
-      sent: false,
-      configured: false,
-      message:
-        'الإرسال التلقائي يتطلب خادماً مضبوطاً؛ اضغط "فتح في تطبيق البريد" للإرسال من جهازك مباشرة.',
-      mailtoUrl,
-      subject: payload.subject,
-      reportText: payload.body,
-    };
-  }
-
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 12_000) : null;
 
   try {
-    const response = await fetch('/api/send-email-summary', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        recipient: payload.recipient,
-        subject: payload.subject,
-        body: payload.body,
-      }),
-      ...(controller ? { signal: controller.signal } : {}),
-    });
-
-    const data = (await response.json().catch(() => ({}))) as {
+    const outcome = await postJsonToBackendEndpoints<{
       ok?: boolean;
       configured?: boolean;
       message?: string;
-    };
+    }>(
+      '/api/send-email-summary',
+      {
+        recipient: payload.recipient,
+        subject: payload.subject,
+        body: payload.body,
+      },
+      { timeoutMs: 12_000 }
+    );
 
-    if (response.ok && data.ok) {
+    const data = outcome.data || {};
+    if (outcome.ok && data.ok !== false) {
       return {
         sent: true,
         configured: true,
@@ -682,9 +675,10 @@ export async function sendEmailSummaryNotification(
 
     return {
       sent: false,
-      configured: data.configured ?? response.status !== 503,
+      configured: data.configured ?? outcome.statusCode !== 503,
       message:
         data.message ||
+        outcome.error ||
         'تعذر الإرسال التلقائي من الخادم؛ يمكنك الإرسال فوراً عبر تطبيق البريد أو نسخ الملخص.',
       mailtoUrl,
       subject: payload.subject,
@@ -701,9 +695,5 @@ export async function sendEmailSummaryNotification(
       subject: payload.subject,
       reportText: payload.body,
     };
-  } finally {
-    if (timer !== null) {
-      clearTimeout(timer);
-    }
   }
 }
