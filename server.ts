@@ -826,7 +826,21 @@ async function startServer() {
   app.post('/api/onedrive-realtime-sync', handleSilentSyncWebhook);
 
   const githubUpdatesClient = createGitHubUpdatesClient();
+const RUST_BACKEND_URL = 'http://localhost:3001';
+
+async function proxyToRust(req: any, res: any): Promise<boolean> {
+  try {
+    const response = await fetch(`${RUST_BACKEND_URL}${req.originalUrl || req.url}`);
+    const data = await response.json();
+    res.status(response.status).json(data);
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
   app.get('/api/github-updates', async (req, res) => {
+    if (await proxyToRust(req, res)) return;
     try {
       if (!takeRateLimitSlot(`github-updates:${getRequestIp(req)}`, 60, 15 * 60 * 1000)) {
         res.status(429).json({ ok: false, status: 'rate_limited' });
@@ -855,6 +869,7 @@ async function startServer() {
   });
 
   app.get('/api/github-download-files', async (req, res) => {
+    if (await proxyToRust(req, res)) return;
     try {
       if (!takeRateLimitSlot(`github-files:${getRequestIp(req)}`, 30, 15 * 60 * 1000)) {
         res.status(429).json({

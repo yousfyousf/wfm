@@ -30,7 +30,7 @@
       "dist/**/*"
     ],
     "win": {
-      "icon": "assets/icon.ico",
+      "icon": "assets/icon.png",
       "signExecutable": false,
       "target": [
         "nsis",
@@ -46,8 +46,8 @@
       "shortcutName": "نظام متابعة البلاغات",
       "menuCategory": "نظام متابعة البلاغات",
       "uninstallDisplayName": "نظام متابعة البلاغات",
-      "installerIcon": "assets/icon.ico",
-      "uninstallerIcon": "assets/icon.ico",
+      "installerIcon": "assets/icon.png",
+      "uninstallerIcon": "assets/icon.png",
       "perMachine": false,
       "deleteAppDataOnUninstall": false,
       "runAfterFinish": true
