@@ -718,9 +718,12 @@ export type DelayStatusFilter = 'all' | 'exceeded' | 'on_time';
 
 export interface ReportFilterOptions {
   contractor?: string;
+  contractors?: string[];
   reportType?: string;
   delayStatus?: DelayStatusFilter;
   maxDelayThreshold?: number;
+  minDelayMinutes?: number | null;
+  maxDelayMinutes?: number | null;
   dateFrom?: string;
   dateTo?: string;
 }
@@ -761,21 +764,47 @@ export function matchesReportAttributes(
   options?: ReportFilterOptions
 ): boolean {
   if (!options) return true;
-  const contractor = (options.contractor || '').trim();
-  if (contractor && contractor !== 'ALL' && rec.contractor.trim() !== contractor) {
-    return false;
+
+  // Multi-select contractors support with backward-compatible single contractor fallback
+  if (Array.isArray(options.contractors) && options.contractors.length > 0) {
+    const activeContractors = options.contractors
+      .map((c) => c.trim())
+      .filter((c) => c && c !== 'ALL');
+    if (activeContractors.length > 0) {
+      const recContractor = rec.contractor.trim().toLowerCase();
+      const matchesAny = activeContractors.some(
+        (c) => c.toLowerCase() === recContractor
+      );
+      if (!matchesAny) return false;
+    }
+  } else {
+    const contractor = (options.contractor || '').trim();
+    if (contractor && contractor !== 'ALL' && rec.contractor.trim() !== contractor) {
+      return false;
+    }
   }
+
   const reportType = (options.reportType || '').trim();
   if (reportType && reportType !== 'ALL' && rec.reportType.trim() !== reportType) {
     return false;
   }
+
+  // Advanced delay range slider evaluation (min and max minutes)
+  const delay = Number(rec.assignmentDelayMinutes) || 0;
+  if (typeof options.minDelayMinutes === 'number' && !Number.isNaN(options.minDelayMinutes)) {
+    if (delay < options.minDelayMinutes) return false;
+  }
+  if (typeof options.maxDelayMinutes === 'number' && !Number.isNaN(options.maxDelayMinutes)) {
+    if (delay > options.maxDelayMinutes) return false;
+  }
+
   const delayStatus = options.delayStatus || 'all';
   if (delayStatus !== 'all') {
     const threshold =
       typeof options.maxDelayThreshold === 'number' && options.maxDelayThreshold > 0
         ? options.maxDelayThreshold
         : 15;
-    const isExceeded = (Number(rec.assignmentDelayMinutes) || 0) > threshold;
+    const isExceeded = delay > threshold;
     if (delayStatus === 'exceeded' && !isExceeded) return false;
     if (delayStatus === 'on_time' && isExceeded) return false;
   }

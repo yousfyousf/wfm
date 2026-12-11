@@ -67,7 +67,11 @@ import { OneDriveSettingsModal } from './components/OneDriveSettingsModal';
 import { ExcelSpecView } from './components/ExcelSpecView';
 import { ReportsAnalyticsSection } from './components/ReportsAnalyticsSection';
 import { AlertsBanner } from './components/AlertsBanner';
-import { PrintPdfReport } from './components/PrintPdfReport';
+import {
+  PrintPdfReport,
+  type PrintPdfExportFormat,
+} from './components/PrintPdfReport';
+import type { PdfCardsFilterContext } from './utils/pdfCardsSummary';
 import {
   ExcelImportReviewModal,
   type ExcelImportResolutionPayload,
@@ -947,10 +951,13 @@ export default function App() {
     return 'all';
   });
   const [contractorFilter, setContractorFilter] = useState<string>('ALL');
+  const [selectedContractors, setSelectedContractors] = useState<string[]>([]);
   const [reportTypeFilter, setReportTypeFilter] = useState<string>('ALL');
   const [delayStatusFilter, setDelayStatusFilter] = useState<DelayStatusFilter>('all');
   const [reportDateFrom, setReportDateFrom] = useState<string>('');
   const [reportDateTo, setReportDateTo] = useState<string>('');
+  const [minDelayMinutes, setMinDelayMinutes] = useState<number>(0);
+  const [maxDelayMinutes, setMaxDelayMinutes] = useState<number | null>(null);
   const [exportMode, setExportMode] = useState<ExportGroupingMode>('selected_month');
 
   useEffect(() => {
@@ -1009,6 +1016,15 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [composioModalOpen, setComposioModalOpen] = useState<boolean>(false);
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState<boolean>(false);
+  const [pdfPreviewFormat, setPdfPreviewFormat] =
+    useState<PrintPdfExportFormat>('detailed');
+  const [pdfCardsRecords, setPdfCardsRecords] = useState<ReportRecord[] | null>(
+    null
+  );
+  const [pdfFilterContext, setPdfFilterContext] = useState<
+    PdfCardsFilterContext | undefined
+  >(undefined);
+  const [pdfAutoPrintTrigger, setPdfAutoPrintTrigger] = useState<number>(0);
   const [whatsAppModalOpen, setWhatsAppModalOpen] = useState<boolean>(false);
   const [shareModalIntent, setShareModalIntent] = useState<'whatsapp' | 'excel_share'>('whatsapp');
   const [shareExportFormat, setShareExportFormat] = useState<'detailed' | 'summary'>('detailed');
@@ -2449,9 +2465,12 @@ export default function App() {
     const threshold = settings.maxDelayMinutesThreshold || 15;
     const attributeOptions = {
       contractor: contractorFilter,
+      contractors: selectedContractors,
       reportType: reportTypeFilter,
       delayStatus: delayStatusFilter,
       maxDelayThreshold: threshold,
+      minDelayMinutes: minDelayMinutes > 0 ? minDelayMinutes : null,
+      maxDelayMinutes: maxDelayMinutes !== null ? maxDelayMinutes : null,
       dateFrom: reportDateFrom,
       dateTo: reportDateTo,
     };
@@ -2504,8 +2523,11 @@ export default function App() {
     deferredSearchQuery,
     quickFilterMode,
     contractorFilter,
+    selectedContractors,
     reportTypeFilter,
     delayStatusFilter,
+    minDelayMinutes,
+    maxDelayMinutes,
     reportDateFrom,
     reportDateTo,
     dailyNotifPayload.stats.todayDDMMYYYY,
@@ -4246,6 +4268,10 @@ export default function App() {
           void handleExportExcel();
           break;
         case 'export_pdf':
+          setPdfPreviewFormat('detailed');
+          setPdfCardsRecords(null);
+          setPdfFilterContext(undefined);
+          setPdfAutoPrintTrigger(0);
           setPdfPreviewOpen(true);
           break;
         case 'change_theme':
@@ -5846,7 +5872,21 @@ export default function App() {
                 onExportExcel={handleExportExcel}
                 onExportSummaryMonth={handleExportSummaryMonth}
                 onImportExcel={handleImportExcel}
-                onOpenPdfPreview={() => setPdfPreviewOpen(true)}
+                onOpenPdfPreview={() => {
+                  setPdfPreviewFormat('detailed');
+                  setPdfCardsRecords(null);
+                  setPdfFilterContext(undefined);
+                  setPdfAutoPrintTrigger(0);
+                  setPdfPreviewOpen(true);
+                }}
+                onExportFilteredCardsPdf={(filteredSortedReports, filterCtx) => {
+                  setPdfPreviewFormat('cards_summary');
+                  setPdfCardsRecords(filteredSortedReports);
+                  setPdfFilterContext(filterCtx);
+                  setPdfAutoPrintTrigger((prev) => prev + 1);
+                  setPdfPreviewOpen(true);
+                }}
+                programName={programName}
                 onOpenWhatsAppShare={() => openShareModal('whatsapp', null)}
                 onShareMonthExcel={() => openShareModal('excel_share', null)}
                 quickFilterMode={quickFilterMode}
@@ -5859,11 +5899,15 @@ export default function App() {
                 contractors={availableContractors}
                 reportTypes={availableReportTypes}
                 contractorFilter={contractorFilter}
+                selectedContractors={selectedContractors}
                 reportTypeFilter={reportTypeFilter}
                 delayStatusFilter={delayStatusFilter}
                 dateFrom={reportDateFrom}
                 dateTo={reportDateTo}
+                minDelayMinutes={minDelayMinutes}
+                maxDelayMinutes={maxDelayMinutes}
                 onContractorFilterChange={setContractorFilter}
+                onSelectedContractorsChange={setSelectedContractors}
                 onReportTypeFilterChange={setReportTypeFilter}
                 onDelayStatusFilterChange={(status) => {
                   setDelayStatusFilter(status);
@@ -5871,13 +5915,20 @@ export default function App() {
                     setQuickFilterMode('all');
                   }
                 }}
+                onDelayRangeChange={(min, max) => {
+                  setMinDelayMinutes(min);
+                  setMaxDelayMinutes(max);
+                }}
                 onDateFromChange={setReportDateFrom}
                 onDateToChange={setReportDateTo}
                 onExportSingleReport={handleExportSingleReport}
                 onClearAllFilters={() => {
                   setContractorFilter('ALL');
+                  setSelectedContractors([]);
                   setReportTypeFilter('ALL');
                   setDelayStatusFilter('all');
+                  setMinDelayMinutes(0);
+                  setMaxDelayMinutes(null);
                   setReportDateFrom('');
                   setReportDateTo('');
                   setSearchQuery('');
@@ -7048,7 +7099,9 @@ export default function App() {
       <PrintPdfReport
         isOpen={pdfPreviewOpen}
         reports={
-          exportMode === 'selected_month'
+          pdfPreviewFormat === 'cards_summary' && pdfCardsRecords
+            ? pdfCardsRecords
+            : exportMode === 'selected_month'
             ? showAllMonths
               ? reports.filter((r) => r.monthYear === selectedMonth)
               : filteredReports
@@ -7059,28 +7112,51 @@ export default function App() {
         columnTitles={columnTitles}
         hiddenColumns={hiddenColumns}
         selectedMonth={
-          exportMode === 'selected_month' ? selectedMonth : 'جميع السجلات'
+          pdfPreviewFormat === 'cards_summary' && pdfFilterContext?.scopeLabel
+            ? pdfFilterContext.scopeLabel
+            : exportMode === 'selected_month'
+            ? selectedMonth
+            : 'جميع السجلات'
         }
         maxDelayThreshold={settings.maxDelayMinutesThreshold}
-        exportFormat="detailed"
+        exportFormat={pdfPreviewFormat}
+        filterContext={pdfFilterContext}
+        programName={programName}
+        autoPrintTrigger={pdfAutoPrintTrigger}
+        alwaysMountPrintSheet={!pdfPreviewOpen && activeTab === 'workspace'}
         onPrintPdf={() => {
+          const isCardsExport = pdfPreviewFormat === 'cards_summary';
+          const activePdfReports =
+            isCardsExport && pdfCardsRecords
+              ? pdfCardsRecords
+              : exportMode === 'selected_month'
+              ? showAllMonths
+                ? reports.filter((r) => r.monthYear === selectedMonth)
+                : filteredReports
+              : reports;
           const pdfScopeLabel =
-            exportMode === 'selected_month' ? selectedMonth : 'جميع_السجلات';
-          const pdfReportsCount =
-            exportMode === 'selected_month'
-              ? (showAllMonths
-                  ? reports.filter((r) => r.monthYear === selectedMonth)
-                  : filteredReports
-                ).length
-              : reports.length;
+            isCardsExport && pdfFilterContext?.scopeLabel
+              ? pdfFilterContext.scopeLabel
+              : exportMode === 'selected_month'
+              ? selectedMonth
+              : 'جميع_السجلات';
+          const pdfReportsCount = activePdfReports.length;
           trackExportActivity({
             format: 'pdf',
-            filename: `تقرير_البلاغات_${pdfScopeLabel}.pdf`,
-            details: `بطباعة / تصدير تقرير PDF (${pdfScopeLabel}) - عدد السجلات: ${pdfReportsCount}`,
+            filename: isCardsExport
+              ? `ملخص_بطاقات_البلاغات_${pdfScopeLabel}.pdf`
+              : `تقرير_البلاغات_${pdfScopeLabel}.pdf`,
+            details: isCardsExport
+              ? `بتصدير ملخص بطاقات البلاغات PDF (${pdfScopeLabel}) - عدد البطاقات: ${pdfReportsCount}`
+              : `بطباعة / تصدير تقرير PDF (${pdfScopeLabel}) - عدد السجلات: ${pdfReportsCount}`,
             recordsCount: pdfReportsCount,
           });
         }}
-        onClose={() => setPdfPreviewOpen(false)}
+        onClose={() => {
+          setPdfPreviewOpen(false);
+          setPdfCardsRecords(null);
+          setPdfAutoPrintTrigger(0);
+        }}
       />
 
       <SaveFileAsModal

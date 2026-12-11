@@ -79,7 +79,11 @@ import {
 import { ReportForm } from './ReportForm';
 import { ReportsTable } from './ReportsTable';
 import { ReportsAnalyticsSection } from './ReportsAnalyticsSection';
-import { PrintPdfReport } from './PrintPdfReport';
+import {
+  PrintPdfReport,
+  type PrintPdfExportFormat,
+} from './PrintPdfReport';
+import type { PdfCardsFilterContext } from '../utils/pdfCardsSummary';
 import { WhatsAppShareModal } from './WhatsAppShareModal';
 import { CustomColumnsModal } from './CustomColumnsModal';
 import { DelayReasonPromptModal } from './DelayReasonPromptModal';
@@ -269,11 +273,14 @@ export const ActiveTemplateInspectionView: React.FC<
   const [quickFilterMode, setQuickFilterMode] =
     useState<DailySummaryFocusMode>('all');
   const [contractorFilter, setContractorFilter] = useState<string>('ALL');
+  const [selectedContractors, setSelectedContractors] = useState<string[]>([]);
   const [reportTypeFilter, setReportTypeFilter] = useState<string>('ALL');
   const [delayStatusFilter, setDelayStatusFilter] =
     useState<DelayStatusFilter>('all');
   const [reportDateFrom, setReportDateFrom] = useState<string>('');
   const [reportDateTo, setReportDateTo] = useState<string>('');
+  const [minDelayMinutes, setMinDelayMinutes] = useState<number>(0);
+  const [maxDelayMinutes, setMaxDelayMinutes] = useState<number | null>(null);
   const [exportMode, setExportMode] =
     useState<ExportGroupingMode>('selected_month');
   const [highlightedReportId, setHighlightedReportId] = useState<string | null>(
@@ -286,6 +293,15 @@ export const ActiveTemplateInspectionView: React.FC<
   const [selectedContractorToDelete, setSelectedContractorToDelete] =
     useState('');
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
+  const [pdfPreviewFormat, setPdfPreviewFormat] =
+    useState<PrintPdfExportFormat>('detailed');
+  const [pdfCardsRecords, setPdfCardsRecords] = useState<ReportRecord[] | null>(
+    null
+  );
+  const [pdfFilterContext, setPdfFilterContext] = useState<
+    PdfCardsFilterContext | undefined
+  >(undefined);
+  const [pdfAutoPrintTrigger, setPdfAutoPrintTrigger] = useState<number>(0);
   const [whatsAppModalOpen, setWhatsAppModalOpen] = useState(false);
   const [shareModalIntent, setShareModalIntent] = useState<
     'whatsapp' | 'excel_share'
@@ -393,9 +409,12 @@ export const ActiveTemplateInspectionView: React.FC<
     const threshold = alertSettings.maxDelayMinutesThreshold || 15;
     const attributeOptions = {
       contractor: contractorFilter,
+      contractors: selectedContractors,
       reportType: reportTypeFilter,
       delayStatus: delayStatusFilter,
       maxDelayThreshold: threshold,
+      minDelayMinutes: minDelayMinutes > 0 ? minDelayMinutes : null,
+      maxDelayMinutes: maxDelayMinutes !== null ? maxDelayMinutes : null,
       dateFrom: reportDateFrom,
       dateTo: reportDateTo,
     };
@@ -443,8 +462,11 @@ export const ActiveTemplateInspectionView: React.FC<
     deferredSearchQuery,
     quickFilterMode,
     contractorFilter,
+    selectedContractors,
     reportTypeFilter,
     delayStatusFilter,
+    minDelayMinutes,
+    maxDelayMinutes,
     reportDateFrom,
     reportDateTo,
     todayDDMMYYYY,
@@ -1233,7 +1255,21 @@ export const ActiveTemplateInspectionView: React.FC<
           onExportExcel={handleExportExcel}
           onExportSummaryMonth={handleExportSummaryMonth}
           onImportExcel={handleImportExcel}
-          onOpenPdfPreview={() => setPdfPreviewOpen(true)}
+          onOpenPdfPreview={() => {
+            setPdfPreviewFormat('detailed');
+            setPdfCardsRecords(null);
+            setPdfFilterContext(undefined);
+            setPdfAutoPrintTrigger(0);
+            setPdfPreviewOpen(true);
+          }}
+          onExportFilteredCardsPdf={(filteredSortedReports, filterCtx) => {
+            setPdfPreviewFormat('cards_summary');
+            setPdfCardsRecords(filteredSortedReports);
+            setPdfFilterContext(filterCtx);
+            setPdfAutoPrintTrigger((prev) => prev + 1);
+            setPdfPreviewOpen(true);
+          }}
+          programName={templateTab.name}
           onOpenWhatsAppShare={() => openShareModal('whatsapp')}
           onShareMonthExcel={() => openShareModal('excel_share')}
           quickFilterMode={quickFilterMode}
@@ -1246,11 +1282,15 @@ export const ActiveTemplateInspectionView: React.FC<
           contractors={availableContractors}
           reportTypes={availableReportTypes}
           contractorFilter={contractorFilter}
+          selectedContractors={selectedContractors}
           reportTypeFilter={reportTypeFilter}
           delayStatusFilter={delayStatusFilter}
           dateFrom={reportDateFrom}
           dateTo={reportDateTo}
+          minDelayMinutes={minDelayMinutes}
+          maxDelayMinutes={maxDelayMinutes}
           onContractorFilterChange={setContractorFilter}
+          onSelectedContractorsChange={setSelectedContractors}
           onReportTypeFilterChange={setReportTypeFilter}
           onDelayStatusFilterChange={(status) => {
             setDelayStatusFilter(status);
@@ -1258,13 +1298,20 @@ export const ActiveTemplateInspectionView: React.FC<
               setQuickFilterMode('all');
             }
           }}
+          onDelayRangeChange={(min, max) => {
+            setMinDelayMinutes(min);
+            setMaxDelayMinutes(max);
+          }}
           onDateFromChange={setReportDateFrom}
           onDateToChange={setReportDateTo}
           onExportSingleReport={handleExportSingleReport}
           onClearAllFilters={() => {
             setContractorFilter('ALL');
+            setSelectedContractors([]);
             setReportTypeFilter('ALL');
             setDelayStatusFilter('all');
+            setMinDelayMinutes(0);
+            setMaxDelayMinutes(null);
             setReportDateFrom('');
             setReportDateTo('');
             setSearchQuery('');
@@ -1497,7 +1544,9 @@ export const ActiveTemplateInspectionView: React.FC<
       <PrintPdfReport
         isOpen={pdfPreviewOpen}
         reports={
-          exportMode === 'selected_month'
+          pdfPreviewFormat === 'cards_summary' && pdfCardsRecords
+            ? pdfCardsRecords
+            : exportMode === 'selected_month'
             ? showAllMonths
               ? reports.filter((r) => r.monthYear === selectedMonth)
               : filteredReports
@@ -1508,15 +1557,24 @@ export const ActiveTemplateInspectionView: React.FC<
         columnTitles={columnTitles}
         hiddenColumns={hiddenColumns}
         selectedMonth={
-          exportMode === 'selected_month'
+          pdfPreviewFormat === 'cards_summary' && pdfFilterContext?.scopeLabel
+            ? pdfFilterContext.scopeLabel
+            : exportMode === 'selected_month'
             ? selectedMonth
             : isEn
             ? 'All Records'
             : 'جميع السجلات'
         }
         maxDelayThreshold={alertSettings.maxDelayMinutesThreshold}
-        exportFormat="detailed"
-        onClose={() => setPdfPreviewOpen(false)}
+        exportFormat={pdfPreviewFormat}
+        filterContext={pdfFilterContext}
+        programName={templateTab.name}
+        autoPrintTrigger={pdfAutoPrintTrigger}
+        onClose={() => {
+          setPdfPreviewOpen(false);
+          setPdfCardsRecords(null);
+          setPdfAutoPrintTrigger(0);
+        }}
       />
 
       <SaveFileAsModal

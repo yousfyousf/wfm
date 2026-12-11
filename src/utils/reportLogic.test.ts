@@ -778,6 +778,61 @@ test('matchesReportAttributes and filterReports filter accurately by contractor,
     }),
     false
   );
+
+  // Multi-select contractors
+  const multiContractors = filterReports(sample, 'ALL', '', {
+    contractors: ['الخريف', 'اليمامة'],
+  });
+  assert.equal(multiContractors.length, 3);
+
+  const singleFromMulti = filterReports(sample, 'ALL', '', {
+    contractors: ['اليمامة'],
+  });
+  assert.deepEqual(
+    singleFromMulti.map((r) => r.id),
+    ['f2']
+  );
+
+  const emptyOrAllMulti = filterReports(sample, 'ALL', '', {
+    contractors: ['ALL'],
+  });
+  assert.equal(emptyOrAllMulti.length, 3);
+
+  // Advanced delay range sliders (minDelayMinutes and maxDelayMinutes)
+  const rangeBetween = filterReports(sample, 'ALL', '', {
+    minDelayMinutes: 12,
+    maxDelayMinutes: 18,
+  });
+  assert.deepEqual(
+    rangeBetween.map((r) => r.id),
+    ['f2']
+  );
+
+  const delayFrom15 = filterReports(sample, 'ALL', '', {
+    minDelayMinutes: 15,
+  });
+  assert.deepEqual(
+    delayFrom15.map((r) => r.id),
+    ['f1', 'f2']
+  );
+
+  const delayUpTo12 = filterReports(sample, 'ALL', '', {
+    maxDelayMinutes: 12,
+  });
+  assert.deepEqual(
+    delayUpTo12.map((r) => r.id),
+    ['f3']
+  );
+
+  // Combined multi-select contractors + delay range
+  const combinedMultiAndRange = filterReports(sample, 'ALL', '', {
+    contractors: ['الخريف'],
+    minDelayMinutes: 15,
+  });
+  assert.deepEqual(
+    combinedMultiAndRange.map((r) => r.id),
+    ['f1']
+  );
 });
 
 test('filterColumnsForCompactView collapses non-essential columns cleanly and guards against hiding all columns', () => {

@@ -25,8 +25,14 @@ import {
   Copy,
   Check,
   CheckSquare,
+  Square,
   Download,
   AlertTriangle,
+  SlidersHorizontal,
+  Users,
+  RotateCcw,
+  Clock,
+  LayoutGrid,
 } from 'lucide-react';
 import {
   filterColumnsForCompactView,
@@ -42,6 +48,8 @@ import {
   createSelectedReportsCsvBlob,
   triggerDownloadFromBlob,
 } from '../utils/bulkExport';
+import type { PdfCardsFilterContext } from '../utils/pdfCardsSummary';
+import { PrintPdfReport } from './PrintPdfReport';
 import type { DailySummaryFocusMode } from '../utils/browserNotification';
 import { useLanguage } from '../utils/i18n';
 
@@ -116,18 +124,28 @@ interface ReportsTableProps {
   contractors?: string[];
   reportTypes?: string[];
   contractorFilter?: string;
+  selectedContractors?: string[];
   reportTypeFilter?: string;
   delayStatusFilter?: DelayStatusFilter;
   dateFrom?: string;
   dateTo?: string;
+  minDelayMinutes?: number | null;
+  maxDelayMinutes?: number | null;
   onContractorFilterChange?: (contractor: string) => void;
+  onSelectedContractorsChange?: (contractors: string[]) => void;
   onReportTypeFilterChange?: (reportType: string) => void;
   onDelayStatusFilterChange?: (status: DelayStatusFilter) => void;
   onDateFromChange?: (date: string) => void;
   onDateToChange?: (date: string) => void;
+  onDelayRangeChange?: (min: number, max: number | null) => void;
   onExportSingleReport?: (record: ReportRecord) => void;
+  onExportFilteredCardsPdf?: (
+    filteredSortedReports: ReportRecord[],
+    filterContext: PdfCardsFilterContext
+  ) => void;
   onClearAllFilters?: () => void;
   onNotify?: (type: 'success' | 'info' | 'error', message: string) => void;
+  programName?: string;
   lowSpecMode?: boolean;
 }
 
@@ -189,18 +207,25 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   contractors = [],
   reportTypes = [],
   contractorFilter = 'ALL',
+  selectedContractors: propSelectedContractors,
   reportTypeFilter = 'ALL',
   delayStatusFilter = 'all',
   dateFrom = '',
   dateTo = '',
+  minDelayMinutes: propMinDelay,
+  maxDelayMinutes: propMaxDelay,
   onContractorFilterChange,
+  onSelectedContractorsChange,
   onReportTypeFilterChange,
   onDelayStatusFilterChange,
   onDateFromChange,
   onDateToChange,
+  onDelayRangeChange,
   onExportSingleReport,
+  onExportFilteredCardsPdf,
   onClearAllFilters,
   onNotify,
+  programName,
   lowSpecMode = false,
 }) => {
   const { language, isRtl } = useLanguage();
@@ -218,7 +243,146 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [internalCardsPdfOpen, setInternalCardsPdfOpen] = useState<boolean>(false);
+  const [internalAutoPrintTrigger, setInternalAutoPrintTrigger] = useState<number>(0);
   const recognitionRef = useRef<any>(null);
+
+  // Contractor Multi-Select state
+  const [contractorDropdownOpen, setContractorDropdownOpen] = useState(false);
+  const [contractorSearch, setContractorSearch] = useState('');
+  const [internalSelectedContractors, setInternalSelectedContractors] = useState<string[]>(() => {
+    if (contractorFilter && contractorFilter !== 'ALL') return [contractorFilter];
+    return [];
+  });
+  const contractorDropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (
+        contractorDropdownRef.current &&
+        !contractorDropdownRef.current.contains(e.target as Node)
+      ) {
+        setContractorDropdownOpen(false);
+      }
+    };
+    if (contractorDropdownOpen) {
+      document.addEventListener('mousedown', handleOutsideClick);
+      return () => document.removeEventListener('mousedown', handleOutsideClick);
+    }
+  }, [contractorDropdownOpen]);
+
+  const activeSelectedContractors = useMemo(() => {
+    if (propSelectedContractors !== undefined) {
+      return propSelectedContractors.filter((c) => c && c !== 'ALL');
+    }
+    return internalSelectedContractors;
+  }, [propSelectedContractors, internalSelectedContractors]);
+
+  useEffect(() => {
+    if (propSelectedContractors === undefined) {
+      if (contractorFilter && contractorFilter !== 'ALL') {
+        setInternalSelectedContractors([contractorFilter]);
+      } else if (contractorFilter === 'ALL') {
+        setInternalSelectedContractors([]);
+      }
+    }
+  }, [contractorFilter, propSelectedContractors]);
+
+  // Advanced Delay Slider state & calculations
+  const maxObservedDelay = useMemo(() => {
+    let m = 60;
+    for (const r of reports) {
+      const d = Number(r.assignmentDelayMinutes) || 0;
+      if (d > m) m = d;
+    }
+    return Math.max(120, Math.ceil(m / 30) * 30);
+  }, [reports]);
+
+  const [delaySliderOpen, setDelaySliderOpen] = useState(false);
+  const [internalMinDelay, setInternalMinDelay] = useState<number>(0);
+  const [internalMaxDelay, setInternalMaxDelay] = useState<number | null>(null);
+
+  const activeMinDelay =
+    propMinDelay !== undefined && propMinDelay !== null ? propMinDelay : internalMinDelay;
+  const activeMaxDelay =
+    propMaxDelay !== undefined && propMaxDelay !== null
+      ? propMaxDelay
+      : (internalMaxDelay ?? maxObservedDelay);
+  const isDelayRangeActive =
+    activeMinDelay > 0 || (activeMaxDelay < maxObservedDelay && activeMaxDelay > 0);
+
+  const contractorCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const r of reports) {
+      const c = r.contractor?.trim();
+      if (c) counts[c] = (counts[c] || 0) + 1;
+    }
+    return counts;
+  }, [reports]);
+
+  const handleToggleContractor = (cName: string) => {
+    const exists = activeSelectedContractors.some(
+      (c) => c.toLowerCase() === cName.toLowerCase()
+    );
+    const updated = exists
+      ? activeSelectedContractors.filter((c) => c.toLowerCase() !== cName.toLowerCase())
+      : [...activeSelectedContractors, cName];
+
+    if (propSelectedContractors === undefined) {
+      setInternalSelectedContractors(updated);
+    }
+    onSelectedContractorsChange?.(updated);
+    if (updated.length === 1) {
+      onContractorFilterChange?.(updated[0]);
+    } else {
+      onContractorFilterChange?.(updated.length === 0 ? 'ALL' : updated[0]);
+    }
+  };
+
+  const handleSelectAllContractors = () => {
+    if (propSelectedContractors === undefined) {
+      setInternalSelectedContractors([]);
+    }
+    onSelectedContractorsChange?.([]);
+    onContractorFilterChange?.('ALL');
+  };
+
+  const handleClearSelectedContractors = () => {
+    if (propSelectedContractors === undefined) {
+      setInternalSelectedContractors([]);
+    }
+    onSelectedContractorsChange?.([]);
+    onContractorFilterChange?.('ALL');
+  };
+
+  const handleMinDelaySliderChange = (newMin: number) => {
+    const clampedMin = Math.max(0, Math.min(newMin, activeMaxDelay));
+    if (propMinDelay === undefined) {
+      setInternalMinDelay(clampedMin);
+    }
+    onDelayRangeChange?.(clampedMin, activeMaxDelay);
+  };
+
+  const handleMaxDelaySliderChange = (newMax: number) => {
+    const clampedMax = Math.max(activeMinDelay, Math.min(newMax, maxObservedDelay));
+    if (propMaxDelay === undefined) {
+      setInternalMaxDelay(clampedMax);
+    }
+    onDelayRangeChange?.(activeMinDelay, clampedMax);
+  };
+
+  const handleResetDelayRange = () => {
+    if (propMinDelay === undefined) setInternalMinDelay(0);
+    if (propMaxDelay === undefined) setInternalMaxDelay(null);
+    onDelayRangeChange?.(0, null);
+  };
+
+  const handleApplyDelayPreset = (min: number, max: number | null) => {
+    const finalMax = max ?? maxObservedDelay;
+    if (propMinDelay === undefined) setInternalMinDelay(min);
+    if (propMaxDelay === undefined) setInternalMaxDelay(finalMax);
+    onDelayRangeChange?.(min, finalMax);
+  };
 
   const colLabel = (key: string, enFallback: string) => {
     const custom = columnTitles?.[key];
@@ -368,9 +532,11 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   }, [reports, sortBy]);
 
   const hasActiveAttributeFilters =
+    activeSelectedContractors.length > 0 ||
     contractorFilter !== 'ALL' ||
     reportTypeFilter !== 'ALL' ||
     delayStatusFilter !== 'all' ||
+    isDelayRangeActive ||
     Boolean(dateFrom) ||
     Boolean(dateTo) ||
     sortBy !== 'newest';
@@ -533,51 +699,100 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             </span>
           </div>
 
-          {onQuickFilterChange && (
-            <div
-              role="group"
-              aria-label={isEn ? 'Quick filters' : 'تصفية سريعة للبلاغات'}
-              data-testid="reports-quick-filter-group"
-              className="glass-subtle inline-flex flex-wrap items-center rounded-xl p-0.5 text-[11px] font-semibold max-w-full"
+          <div className="flex flex-wrap items-center gap-2 max-w-full">
+            {onQuickFilterChange && (
+              <div
+                role="group"
+                aria-label={isEn ? 'Quick filters' : 'تصفية سريعة للبلاغات'}
+                data-testid="reports-quick-filter-group"
+                className="glass-subtle inline-flex flex-wrap items-center rounded-xl p-0.5 text-[11px] font-semibold max-w-full"
+              >
+                <button
+                  type="button"
+                  data-testid="quick-filter-all"
+                  onClick={() => onQuickFilterChange('all')}
+                  className={`rounded-lg px-2.5 py-1.5 min-h-[34px] transition-colors ${
+                    quickFilterMode === 'all'
+                      ? 'accent-btn text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-white/40 dark:hover:bg-white/10'
+                  }`}
+                >
+                  {isEn ? 'All' : 'الكل'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="quick-filter-today"
+                  onClick={() => onQuickFilterChange('today')}
+                  className={`rounded-lg px-2.5 py-1.5 min-h-[34px] transition-colors ${
+                    quickFilterMode === 'today'
+                      ? 'bg-sky-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-white/40 dark:hover:bg-white/10'
+                  }`}
+                >
+                  <span>{isEn ? `Today (${todayReportsCount})` : `مسجلة اليوم (${todayReportsCount})`}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="quick-filter-delayed"
+                  onClick={() => onQuickFilterChange('delayed')}
+                  className={`rounded-lg px-2.5 py-1.5 min-h-[34px] transition-colors ${
+                    quickFilterMode === 'delayed'
+                      ? 'bg-red-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-white/40 dark:hover:bg-white/10'
+                  }`}
+                >
+                  <span>{isEn ? `Delayed (${delayedReportsCount})` : `المتأخرة (${delayedReportsCount})`}</span>
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              data-testid="export-filtered-cards-pdf-btn"
+              disabled={sortedReports.length === 0}
+              onClick={() => {
+                const filterContext: PdfCardsFilterContext = {
+                  scopeLabel: showAllMonths ? (isEn ? 'All Months' : 'جميع الأشهر') : selectedMonth,
+                  searchQuery,
+                  contractorFilter,
+                  selectedContractors: activeSelectedContractors,
+                  reportTypeFilter,
+                  delayStatusFilter,
+                  minDelayMinutes: isDelayRangeActive ? activeMinDelay : null,
+                  maxDelayMinutes: isDelayRangeActive ? activeMaxDelay : null,
+                  dateFrom,
+                  dateTo,
+                  quickFilterMode,
+                  maxDelayThreshold: alertSettings.maxDelayMinutesThreshold || 15,
+                };
+                if (onExportFilteredCardsPdf) {
+                  onExportFilteredCardsPdf(sortedReports, filterContext);
+                } else {
+                  setInternalCardsPdfOpen(true);
+                  setInternalAutoPrintTrigger((prev) => prev + 1);
+                }
+              }}
+              title={
+                isEn
+                  ? 'Export all currently filtered report cards into a structured PDF summary'
+                  : 'تصدير جميع بطاقات البلاغات المصفاة حالياً إلى ملخص PDF منظم'
+              }
+              className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold shadow-xs transition-all ${
+                sortedReports.length === 0
+                  ? 'opacity-50 cursor-not-allowed bg-slate-400 text-white'
+                  : 'bg-[#1E3A5F] hover:bg-[#162D4A] text-white'
+              }`}
             >
-              <button
-                type="button"
-                data-testid="quick-filter-all"
-                onClick={() => onQuickFilterChange('all')}
-                className={`rounded-lg px-2.5 py-1.5 min-h-[34px] transition-colors ${
-                  quickFilterMode === 'all'
-                    ? 'accent-btn text-white'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-white/40 dark:hover:bg-white/10'
-                }`}
+              <LayoutGrid className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{isEn ? 'Cards PDF Summary' : 'ملخص البطاقات PDF'}</span>
+              <span
+                data-testid="export-filtered-cards-pdf-count"
+                className="font-mono-num rounded-md bg-white/20 px-1.5 py-0.5 text-[10px]"
               >
-                {isEn ? 'All' : 'الكل'}
-              </button>
-              <button
-                type="button"
-                data-testid="quick-filter-today"
-                onClick={() => onQuickFilterChange('today')}
-                className={`rounded-lg px-2.5 py-1.5 min-h-[34px] transition-colors ${
-                  quickFilterMode === 'today'
-                    ? 'bg-sky-600 text-white'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-white/40 dark:hover:bg-white/10'
-                }`}
-              >
-                <span>{isEn ? `Today (${todayReportsCount})` : `مسجلة اليوم (${todayReportsCount})`}</span>
-              </button>
-              <button
-                type="button"
-                data-testid="quick-filter-delayed"
-                onClick={() => onQuickFilterChange('delayed')}
-                className={`rounded-lg px-2.5 py-1.5 min-h-[34px] transition-colors ${
-                  quickFilterMode === 'delayed'
-                    ? 'bg-red-600 text-white'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-white/40 dark:hover:bg-white/10'
-                }`}
-              >
-                <span>{isEn ? `Delayed (${delayedReportsCount})` : `المتأخرة (${delayedReportsCount})`}</span>
-              </button>
-            </div>
-          )}
+                {sortedReports.length}
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* Search + Month Select + Sort */}
@@ -919,8 +1134,10 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
 
       {/* Attribute Filters Bar */}
       {(onContractorFilterChange ||
+        onSelectedContractorsChange ||
         onReportTypeFilterChange ||
         onDelayStatusFilterChange ||
+        onDelayRangeChange ||
         onDateFromChange ||
         onDateToChange) && (
         <div
@@ -932,20 +1149,32 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             <span>{isEn ? 'Quick Filter:' : 'تصفية سريعة:'}</span>
           </div>
 
-          {onContractorFilterChange && (
-            <div className="flex items-center gap-1.5 min-w-0">
+          {/* Multi-Select Contractors Component */}
+          {(onContractorFilterChange || onSelectedContractorsChange) && (
+            <div ref={contractorDropdownRef} className="relative flex flex-wrap items-center gap-1.5 min-w-0">
               <label
                 htmlFor="filter-contractor-select"
                 className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap"
               >
                 {contractorLabel}:
               </label>
+
+              {/* Accessible select preserved for automated tests and screen readers */}
               <select
                 id="filter-contractor-select"
                 data-testid="filter-contractor-select"
-                value={contractorFilter}
-                onChange={(e) => onContractorFilterChange(e.target.value)}
-                className="glass-subtle rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none"
+                value={activeSelectedContractors.length === 1 ? activeSelectedContractors[0] : contractorFilter}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === 'ALL') {
+                    handleSelectAllContractors();
+                  } else {
+                    handleToggleContractor(val);
+                  }
+                }}
+                className="sr-only"
+                aria-hidden="true"
+                tabIndex={-1}
               >
                 <option value="ALL">{isEn ? `All (${contractorLabel})` : `الكل (${contractorLabel})`}</option>
                 {contractors.map((c) => (
@@ -954,6 +1183,186 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                   </option>
                 ))}
               </select>
+
+              {/* Multi-Select Trigger Button */}
+              <button
+                type="button"
+                id="contractor-multiselect-btn"
+                data-testid="contractor-multiselect-btn"
+                aria-expanded={contractorDropdownOpen}
+                aria-haspopup="listbox"
+                onClick={() => setContractorDropdownOpen((prev) => !prev)}
+                className={`glass-subtle inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 border transition-all ${
+                  activeSelectedContractors.length > 0
+                    ? 'border-sky-500/60 bg-sky-500/10 text-sky-800 dark:text-sky-200'
+                    : 'border-slate-200/60 dark:border-white/10 hover:bg-white/40 dark:hover:bg-white/10'
+                }`}
+                title={isEn ? 'Filter by multiple contractors' : 'تصفية باختيار متعدد للمقاولين'}
+              >
+                <Users className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" aria-hidden="true" />
+                <span className="truncate max-w-[120px] sm:max-w-[160px]">
+                  {activeSelectedContractors.length === 0
+                    ? isEn
+                      ? `All (${contractors.length})`
+                      : `الكل (${contractors.length})`
+                    : activeSelectedContractors.length === 1
+                    ? activeSelectedContractors[0]
+                    : isEn
+                    ? `${activeSelectedContractors.length} Contractors`
+                    : `${activeSelectedContractors.length} مقاولين`}
+                </span>
+                {activeSelectedContractors.length > 1 && (
+                  <span className="rounded-full bg-sky-600 text-white text-[10px] px-1.5 py-0.2 font-mono-num font-bold">
+                    {activeSelectedContractors.length}
+                  </span>
+                )}
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${
+                    contractorDropdownOpen ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+
+              {/* Selected Contractor Quick Chips */}
+              {activeSelectedContractors.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  {activeSelectedContractors.slice(0, 2).map((cName) => (
+                    <span
+                      key={cName}
+                      data-testid={`selected-contractor-chip-${cName}`}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300 border border-sky-300 dark:border-sky-800"
+                    >
+                      <span className="truncate max-w-[80px]">{cName}</span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleToggleContractor(cName);
+                        }}
+                        aria-label={isEn ? `Remove ${cName}` : `إزالة ${cName}`}
+                        className="hover:text-red-600 dark:hover:text-red-400 p-0.5"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </span>
+                  ))}
+                  {activeSelectedContractors.length > 2 && (
+                    <span className="text-[10px] font-bold text-sky-700 dark:text-sky-300">
+                      +{activeSelectedContractors.length - 2}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleClearSelectedContractors}
+                    className="text-[10px] text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 underline font-medium ms-0.5"
+                  >
+                    {isEn ? 'Clear' : 'مسح'}
+                  </button>
+                </div>
+              )}
+
+              {/* Multi-Select Floating Dropdown Menu */}
+              {contractorDropdownOpen && (
+                <div
+                  data-testid="contractor-multiselect-dropdown"
+                  role="listbox"
+                  aria-multiselectable="true"
+                  className="absolute z-50 top-full mt-1.5 start-0 w-64 sm:w-72 rounded-xl glass-surface border border-slate-200 dark:border-white/10 shadow-2xl p-2.5 space-y-2 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md"
+                >
+                  <div className="flex items-center justify-between pb-1.5 border-b border-slate-200/70 dark:border-white/10 text-xs font-bold text-slate-800 dark:text-slate-200">
+                    <span>{isEn ? 'Contractors Multi-Select' : 'تحديد متعدد للمقاولين'}</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="select-all-contractors-btn"
+                        onClick={handleSelectAllContractors}
+                        className="text-[10px] text-sky-600 hover:text-sky-700 dark:text-sky-400 font-semibold px-1 py-0.5 rounded"
+                      >
+                        {isEn ? 'All' : 'الكل'}
+                      </button>
+                      <span className="text-slate-300 dark:text-slate-700">|</span>
+                      <button
+                        type="button"
+                        data-testid="clear-contractors-btn"
+                        onClick={handleClearSelectedContractors}
+                        className="text-[10px] text-slate-500 hover:text-red-600 dark:text-slate-400 font-semibold px-1 py-0.5 rounded"
+                      >
+                        {isEn ? 'None' : 'إلغاء'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {contractors.length > 4 && (
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        data-testid="contractor-search-input"
+                        placeholder={isEn ? 'Filter contractors...' : 'بحث في قائمة المقاولين...'}
+                        value={contractorSearch}
+                        onChange={(e) => setContractorSearch(e.target.value)}
+                        className="glass-subtle w-full rounded-lg py-1 ps-7 pe-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+                      />
+                    </div>
+                  )}
+
+                  <div className="max-h-52 overflow-y-auto space-y-1 pe-0.5">
+                    {contractors
+                      .filter((c) =>
+                        contractorSearch.trim()
+                          ? c.toLowerCase().includes(contractorSearch.trim().toLowerCase())
+                          : true
+                      )
+                      .map((c) => {
+                        const isChecked = activeSelectedContractors.some(
+                          (sel) => sel.toLowerCase() === c.toLowerCase()
+                        );
+                        const count = contractorCounts[c] || 0;
+                        return (
+                          <button
+                            key={c}
+                            type="button"
+                            role="option"
+                            aria-selected={isChecked}
+                            data-testid={`contractor-checkbox-${c}`}
+                            onClick={() => handleToggleContractor(c)}
+                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors text-start ${
+                              isChecked
+                                ? 'bg-sky-50 dark:bg-sky-950/50 text-sky-900 dark:text-sky-200 font-semibold'
+                                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/70 dark:hover:bg-slate-800/70'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2 truncate">
+                              {isChecked ? (
+                                <CheckSquare className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                              ) : (
+                                <Square className="w-4 h-4 text-slate-400 shrink-0" />
+                              )}
+                              <span className="truncate">{c}</span>
+                            </span>
+                            <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-slate-200/60 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                              {count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                  </div>
+
+                  <div className="pt-1.5 border-t border-slate-200/70 dark:border-white/10 flex items-center justify-between text-[11px]">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {isEn ? `${activeSelectedContractors.length} selected` : `${activeSelectedContractors.length} محدد`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setContractorDropdownOpen(false)}
+                      className="px-2.5 py-1 rounded-lg accent-btn text-white font-semibold text-[11px]"
+                    >
+                      {isEn ? 'Done' : 'تم'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -982,54 +1391,94 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             </div>
           )}
 
-          {onDelayStatusFilterChange && (
+          {/* Delay Status Filters & Advanced Range Slider Toggle */}
+          {(onDelayStatusFilterChange || onDelayRangeChange) && (
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                {isEn ? 'Delay Status:' : 'حالة التأخير:'}
+                {isEn ? 'Delay:' : 'التأخير:'}
               </span>
-              <div
-                role="group"
-                aria-label={isEn ? 'Filter by delay status' : 'تصفية حسب حالة التأخير'}
-                data-testid="filter-delay-status-group"
-                className="glass-subtle inline-flex flex-wrap items-center rounded-lg p-0.5 text-[11px] font-semibold"
+              {onDelayStatusFilterChange && (
+                <div
+                  role="group"
+                  aria-label={isEn ? 'Filter by delay status' : 'تصفية حسب حالة التأخير'}
+                  data-testid="filter-delay-status-group"
+                  className="glass-subtle inline-flex flex-wrap items-center rounded-lg p-0.5 text-[11px] font-semibold"
+                >
+                  <button
+                    type="button"
+                    data-testid="delay-filter-all"
+                    onClick={() => {
+                      onDelayStatusFilterChange('all');
+                      handleResetDelayRange();
+                    }}
+                    className={`rounded-md px-2.5 py-1 transition-colors ${
+                      delayStatusFilter === 'all' && !isDelayRangeActive
+                        ? 'accent-btn text-white'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {isEn ? 'All' : 'الكل'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="delay-filter-exceeded"
+                    onClick={() => onDelayStatusFilterChange('exceeded')}
+                    className={`rounded-md px-2.5 py-1 transition-colors ${
+                      delayStatusFilter === 'exceeded'
+                        ? 'bg-red-700 text-white'
+                        : 'text-red-700 dark:text-red-400'
+                    }`}
+                  >
+                    {isEn
+                      ? `Exceeded (> ${alertSettings.maxDelayMinutesThreshold || 15}m)`
+                      : `متجاوز (> ${alertSettings.maxDelayMinutesThreshold || 15} د)`}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="delay-filter-on-time"
+                    onClick={() => onDelayStatusFilterChange('on_time')}
+                    className={`rounded-md px-2.5 py-1 transition-colors ${
+                      delayStatusFilter === 'on_time'
+                        ? 'bg-emerald-700 text-white'
+                        : 'text-emerald-700 dark:text-emerald-400'
+                    }`}
+                  >
+                    {isEn ? 'On Time' : 'ضمن المدة'}
+                  </button>
+                </div>
+              )}
+
+              {/* Advanced Delay Range Slider Button */}
+              <button
+                type="button"
+                id="toggle-delay-slider-btn"
+                data-testid="toggle-delay-slider-btn"
+                aria-expanded={delaySliderOpen}
+                onClick={() => setDelaySliderOpen((prev) => !prev)}
+                className={`glass-subtle inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all border ${
+                  isDelayRangeActive
+                    ? 'border-amber-500 bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                    : 'border-slate-200/70 dark:border-white/10 text-slate-700 dark:text-slate-300 hover:bg-white/40 dark:hover:bg-white/10'
+                }`}
+                title={isEn ? 'Advanced delay range sliders' : 'سلايدر نطاق التأخير المتقدم'}
               >
-                <button
-                  type="button"
-                  data-testid="delay-filter-all"
-                  onClick={() => onDelayStatusFilterChange('all')}
-                  className={`rounded-md px-2.5 py-1 transition-colors ${
-                    delayStatusFilter === 'all'
-                      ? 'accent-btn text-white'
-                      : 'text-slate-600 dark:text-slate-300'
+                <SlidersHorizontal className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-hidden="true" />
+                <span>{isEn ? 'Delay Range Slider' : 'سلايدر التأخير'}</span>
+                {isDelayRangeActive && (
+                  <span
+                    data-testid="delay-slider-badge"
+                    className="font-mono-num text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-amber-500 text-white"
+                  >
+                    {`${activeMinDelay} - ${activeMaxDelay >= maxObservedDelay ? `${maxObservedDelay}+` : activeMaxDelay}د`}
+                  </span>
+                )}
+                <ChevronDown
+                  className={`w-3 h-3 text-slate-400 transition-transform duration-200 ${
+                    delaySliderOpen ? 'rotate-180' : ''
                   }`}
-                >
-                  {isEn ? 'All' : 'الكل'}
-                </button>
-                <button
-                  type="button"
-                  data-testid="delay-filter-exceeded"
-                  onClick={() => onDelayStatusFilterChange('exceeded')}
-                  className={`rounded-md px-2.5 py-1 transition-colors ${
-                    delayStatusFilter === 'exceeded'
-                      ? 'bg-red-700 text-white'
-                      : 'text-red-700 dark:text-red-400'
-                  }`}
-                >
-                  {isEn ? `Exceeded (> ${alertSettings.maxDelayMinutesThreshold || 15}m)` : `متجاوز (> ${alertSettings.maxDelayMinutesThreshold || 15} د)`}
-                </button>
-                <button
-                  type="button"
-                  data-testid="delay-filter-on-time"
-                  onClick={() => onDelayStatusFilterChange('on_time')}
-                  className={`rounded-md px-2.5 py-1 transition-colors ${
-                    delayStatusFilter === 'on_time'
-                      ? 'bg-emerald-700 text-white'
-                      : 'text-emerald-700 dark:text-emerald-400'
-                  }`}
-                >
-                  {isEn ? 'On Time' : 'ضمن المدة'}
-                </button>
-              </div>
+                  aria-hidden="true"
+                />
+              </button>
             </div>
           )}
 
@@ -1070,6 +1519,9 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               data-testid="clear-attribute-filters-btn"
               onClick={() => {
                 setSortBy('newest');
+                setInternalSelectedContractors([]);
+                setInternalMinDelay(0);
+                setInternalMaxDelay(null);
                 onClearAllFilters?.();
               }}
               className="ms-auto glass-subtle inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:opacity-85"
@@ -1077,6 +1529,196 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               <X className="w-3 h-3" aria-hidden="true" />
               {isEn ? 'Reset Filters' : 'إعادة ضبط الفلاتر'}
             </button>
+          )}
+
+          {/* Advanced Delay Range Sliders Panel */}
+          {delaySliderOpen && (
+            <div
+              data-testid="advanced-delay-slider-panel"
+              className="w-full basis-full mt-2 p-3 rounded-xl glass-surface border border-amber-500/30 dark:border-amber-500/20 bg-amber-50/40 dark:bg-amber-950/20 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-amber-200/50 dark:border-amber-800/30">
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    {isEn ? 'Advanced Delay Duration Range (Minutes)' : 'نطاق مدة التأخير المتقدم (بالدقائق)'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span
+                    data-testid="delay-slider-current-range"
+                    className="font-mono-num text-xs font-bold px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-500/30"
+                  >
+                    {isEn
+                      ? `Range: ${activeMinDelay}m - ${
+                          activeMaxDelay >= maxObservedDelay
+                            ? `${maxObservedDelay}m+`
+                            : `${activeMaxDelay}m`
+                        }`
+                      : `النطاق: ${activeMinDelay} د - ${
+                          activeMaxDelay >= maxObservedDelay
+                            ? `${maxObservedDelay} د+`
+                            : `${activeMaxDelay} د`
+                        }`}
+                  </span>
+                  {isDelayRangeActive && (
+                    <button
+                      type="button"
+                      data-testid="reset-delay-slider-btn"
+                      onClick={handleResetDelayRange}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 px-2 py-0.5 rounded"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>{isEn ? 'Reset' : 'إعادة ضبط'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Dual Sliders: Min Delay & Max Delay */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {/* Min Delay Slider */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <label
+                      htmlFor="delay-slider-min"
+                      className="font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      {isEn ? 'Min Delay:' : 'الحد الأدنى للتأخير:'}
+                    </label>
+                    <span className="font-mono-num font-bold text-amber-600 dark:text-amber-400">
+                      {activeMinDelay} {isEn ? 'min' : 'دقيقة'}
+                    </span>
+                  </div>
+                  <input
+                    id="delay-slider-min"
+                    data-testid="delay-slider-min"
+                    type="range"
+                    min={0}
+                    max={maxObservedDelay}
+                    step={5}
+                    value={activeMinDelay}
+                    onChange={(e) => handleMinDelaySliderChange(Number(e.target.value))}
+                    aria-label={isEn ? 'Minimum delay in minutes' : 'الحد الأدنى للتأخير بالدقائق'}
+                    className="w-full accent-amber-500 h-2 bg-slate-200 dark:bg-slate-700 rounded-lg cursor-pointer"
+                  />
+                  <div className="flex justify-between text-[10px] text-slate-400 font-mono-num">
+                    <span>0 د</span>
+                    <span>{Math.round(maxObservedDelay / 2)} د</span>
+                    <span>{maxObservedDelay} د</span>
+                  </div>
+                </div>
+
+                {/* Max Delay Slider */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <label
+                      htmlFor="delay-slider-max"
+                      className="font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      {isEn ? 'Max Delay:' : 'الحد الأقصى للتأخير:'}
+                    </label>
+                    <span className="font-mono-num font-bold text-amber-600 dark:text-amber-400">
+                      {activeMaxDelay >= maxObservedDelay
+                        ? `${maxObservedDelay}+ ${isEn ? 'min' : 'دقيقة'}`
+                        : `${activeMaxDelay} ${isEn ? 'min' : 'دقيقة'}`}
+                    </span>
+                  </div>
+                  <input
+                    id="delay-slider-max"
+                    data-testid="delay-slider-max"
+                    type="range"
+                    min={0}
+                    max={maxObservedDelay}
+                    step={5}
+                    value={activeMaxDelay}
+                    onChange={(e) => handleMaxDelaySliderChange(Number(e.target.value))}
+                    aria-label={isEn ? 'Maximum delay in minutes' : 'الحد الأقصى للتأخير بالدقائق'}
+                    className="w-full accent-amber-500 h-2 bg-slate-200 dark:bg-slate-700 rounded-lg cursor-pointer"
+                  />
+                  <div className="flex justify-between text-[10px] text-slate-400 font-mono-num">
+                    <span>0 د</span>
+                    <span>{Math.round(maxObservedDelay / 2)} د</span>
+                    <span>{maxObservedDelay}+ د</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Quick Preset Buttons */}
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  {isEn ? 'Presets:' : 'نطاقات سريعة:'}
+                </span>
+                <button
+                  type="button"
+                  data-testid="delay-preset-0-15"
+                  onClick={() => handleApplyDelayPreset(0, 15)}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    activeMinDelay === 0 && activeMaxDelay === 15
+                      ? 'bg-emerald-600 text-white'
+                      : 'glass-subtle text-slate-700 dark:text-slate-300 hover:bg-white/40'
+                  }`}
+                >
+                  0 - 15 د ({isEn ? 'On Time' : 'ضمن المهلة'})
+                </button>
+                <button
+                  type="button"
+                  data-testid="delay-preset-16-30"
+                  onClick={() => handleApplyDelayPreset(16, 30)}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    activeMinDelay === 16 && activeMaxDelay === 30
+                      ? 'bg-amber-600 text-white'
+                      : 'glass-subtle text-slate-700 dark:text-slate-300 hover:bg-white/40'
+                  }`}
+                >
+                  16 - 30 د ({isEn ? 'Minor' : 'تأخير بسيط'})
+                </button>
+                <button
+                  type="button"
+                  data-testid="delay-preset-31-60"
+                  onClick={() => handleApplyDelayPreset(31, 60)}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    activeMinDelay === 31 && activeMaxDelay === 60
+                      ? 'bg-orange-600 text-white'
+                      : 'glass-subtle text-slate-700 dark:text-slate-300 hover:bg-white/40'
+                  }`}
+                >
+                  31 - 60 د ({isEn ? 'Moderate' : 'تأخير متوسط'})
+                </button>
+                <button
+                  type="button"
+                  data-testid="delay-preset-61-120"
+                  onClick={() => handleApplyDelayPreset(61, 120)}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    activeMinDelay === 61 && activeMaxDelay === 120
+                      ? 'bg-red-600 text-white'
+                      : 'glass-subtle text-slate-700 dark:text-slate-300 hover:bg-white/40'
+                  }`}
+                >
+                  61 - 120 د ({isEn ? 'High' : 'تأخير عالي'})
+                </button>
+                <button
+                  type="button"
+                  data-testid="delay-preset-120-plus"
+                  onClick={() => handleApplyDelayPreset(120, maxObservedDelay)}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    activeMinDelay === 120 && activeMaxDelay === maxObservedDelay
+                      ? 'bg-rose-700 text-white'
+                      : 'glass-subtle text-slate-700 dark:text-slate-300 hover:bg-white/40'
+                  }`}
+                >
+                  120+ د ({isEn ? 'Critical' : 'تأخير حرج'})
+                </button>
+                <button
+                  type="button"
+                  data-testid="delay-preset-all"
+                  onClick={handleResetDelayRange}
+                  className="rounded-md px-2 py-0.5 text-[11px] font-medium glass-subtle text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                >
+                  {isEn ? 'All (0 - max)' : 'الكل (0 - أقصى)'}
+                </button>
+              </div>
+            </div>
           )}
         </div>
       )}
@@ -1949,6 +2591,36 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             )}
           </div>
         </div>
+      )}
+      {!onExportFilteredCardsPdf && internalCardsPdfOpen && (
+        <PrintPdfReport
+          isOpen={internalCardsPdfOpen}
+          reports={sortedReports}
+          customColumns={customColumns}
+          columnOrder={columnOrder}
+          columnTitles={columnTitles}
+          hiddenColumns={hiddenColumns}
+          selectedMonth={showAllMonths ? (isEn ? 'All Months' : 'جميع الأشهر') : selectedMonth}
+          maxDelayThreshold={alertSettings.maxDelayMinutesThreshold || 15}
+          exportFormat="cards_summary"
+          programName={programName}
+          autoPrintTrigger={internalAutoPrintTrigger}
+          filterContext={{
+            scopeLabel: showAllMonths ? (isEn ? 'All Months' : 'جميع الأشهر') : selectedMonth,
+            searchQuery,
+            contractorFilter,
+            selectedContractors: activeSelectedContractors,
+            reportTypeFilter,
+            delayStatusFilter,
+            minDelayMinutes: isDelayRangeActive ? activeMinDelay : null,
+            maxDelayMinutes: isDelayRangeActive ? activeMaxDelay : null,
+            dateFrom,
+            dateTo,
+            quickFilterMode,
+            maxDelayThreshold: alertSettings.maxDelayMinutesThreshold || 15,
+          }}
+          onClose={() => setInternalCardsPdfOpen(false)}
+        />
       )}
     </section>
   );

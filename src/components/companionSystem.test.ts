@@ -9,6 +9,7 @@ import { InAppAssistant } from './InAppAssistant';
 import { AppearanceModal, AppearanceTriggerButton } from './AppearanceModal';
 import { CompanionMiniGames } from './CompanionMiniGames';
 import { ReportsTable } from './ReportsTable';
+import { PrintPdfReport } from './PrintPdfReport';
 import {
   AVATAR_SHAPES,
   DAILY_COMPANION_TASKS,
@@ -497,4 +498,216 @@ test('ReportsTable supports Low-Spec Mode without animation stutter', () => {
   );
 
   assert.ok(tableHtml.includes('data-low-spec="true"'));
+});
+
+test('ReportsTable renders multi-select contractors trigger and advanced delay range sliders', () => {
+  let contractorsPassed: string[] = [];
+  let delayRangePassed: { min: number; max: number | null } = { min: 0, max: null };
+
+  const tableHtml = renderToString(
+    React.createElement(ReportsTable, {
+      reports: [
+        {
+          id: 'rep-1',
+          contractor: 'الخريف',
+          reportType: 'تسرب عداد',
+          location: 'حائل',
+          workOrder: '15027062015550',
+          operationDate: '10-12-2026',
+          operationStartTime: '10:00',
+          whatsappReceivedTime: '10:05',
+          assignmentDate: '10-12-2026',
+          assignmentTime: '10:25',
+          reportIssue: 'كسر خط',
+          assignmentDelayMinutes: 25,
+          assignmentIssue: 'ازدحام مروري',
+          beforeImageDataUrl: '',
+          beforeImageName: '',
+          afterImageDataUrl: '',
+          afterImageName: '',
+          monthYear: '12-2026',
+          createdAt: new Date().toISOString(),
+        },
+      ],
+      alertSettings: {
+        alertsEnabled: true,
+        maxDelayMinutesThreshold: 15,
+        approachingMinutesWindow: 5,
+      },
+      months: ['12-2026'],
+      selectedMonth: '12-2026',
+      searchQuery: '',
+      exportMode: 'selected_month',
+      contractors: ['الخريف', 'اليمامة', 'أركاد'],
+      selectedContractors: ['الخريف', 'اليمامة'],
+      onSelectedContractorsChange: (c) => {
+        contractorsPassed = c;
+      },
+      onContractorFilterChange: () => {},
+      onDelayStatusFilterChange: () => {},
+      onDelayRangeChange: (min, max) => {
+        delayRangePassed = { min, max };
+      },
+      minDelayMinutes: 10,
+      maxDelayMinutes: 45,
+      onMonthChange: () => {},
+      onSearchChange: () => {},
+      onExportModeChange: () => {},
+      onEdit: () => {},
+      onDelete: () => {},
+      onExportExcel: () => {},
+      onExportSummaryMonth: () => {},
+      onImportExcel: () => {},
+      onOpenPdfPreview: () => {},
+      onOpenWhatsAppShare: () => {},
+      onShareMonthExcel: () => {},
+    })
+  );
+
+  // Verifies multi-select contractors trigger button & quick chips
+  assert.ok(tableHtml.includes('data-testid="contractor-multiselect-btn"'), 'Must render contractor multi-select trigger');
+  assert.ok(tableHtml.includes('data-testid="selected-contractor-chip-الخريف"'), 'Must render chip for selected contractor');
+  assert.ok(tableHtml.includes('data-testid="filter-contractor-select"'), 'Accessible select remains present');
+
+  // Verifies advanced delay range slider toggle
+  assert.ok(tableHtml.includes('data-testid="toggle-delay-slider-btn"'), 'Must render toggle for delay range slider');
+  assert.ok(tableHtml.includes('10 - 45د') || tableHtml.includes('10 - 45'), 'Must render active delay range indicator');
+});
+
+test('ReportsTable renders quick filtered cards PDF button with count badge and PrintPdfReport renders structured cards summary', () => {
+  const sampleReports = [
+    {
+      id: 'pdf-rep-1',
+      contractor: 'الخريف',
+      reportType: 'تسرب عداد',
+      location: 'حائل - حي النقرة',
+      workOrder: '15027062018881',
+      operationDate: '10-12-2026',
+      operationStartTime: '10:00',
+      whatsappReceivedTime: '10:05',
+      assignmentDate: '10-12-2026',
+      assignmentTime: '10:12',
+      reportIssue: 'كسر عداد رئيسي',
+      assignmentDelayMinutes: 12,
+      assignmentIssue: '',
+      beforeImageDataUrl: '',
+      beforeImageName: '',
+      afterImageDataUrl: '',
+      afterImageName: '',
+      monthYear: '12-2026',
+      createdAt: '2026-12-10T10:12:00.000Z',
+    },
+    {
+      id: 'pdf-rep-2',
+      contractor: 'اليمامة',
+      reportType: 'تبديل محبس',
+      location: 'حائل - حي الشفاء',
+      workOrder: '15027062018882',
+      operationDate: '11-12-2026',
+      operationStartTime: '11:00',
+      whatsappReceivedTime: '11:05',
+      assignmentDate: '11-12-2026',
+      assignmentTime: '11:30',
+      reportIssue: 'تلف محبس فرعي',
+      assignmentDelayMinutes: 30,
+      assignmentIssue: 'انشغال الفرقة',
+      beforeImageDataUrl: '',
+      beforeImageName: '',
+      afterImageDataUrl: '',
+      afterImageName: '',
+      monthYear: '12-2026',
+      createdAt: '2026-12-11T11:30:00.000Z',
+    },
+  ];
+
+  const nonEmptyHeaderHtml = renderToString(
+    React.createElement(ReportsTable, {
+      reports: sampleReports,
+      alertSettings: {
+        alertsEnabled: true,
+        maxDelayMinutesThreshold: 15,
+        approachingMinutesWindow: 5,
+      },
+      months: ['12-2026'],
+      selectedMonth: '12-2026',
+      searchQuery: '',
+      exportMode: 'selected_month',
+      onMonthChange: () => {},
+      onSearchChange: () => {},
+      onExportModeChange: () => {},
+      onEdit: () => {},
+      onDelete: () => {},
+      onExportExcel: () => {},
+      onExportSummaryMonth: () => {},
+      onImportExcel: () => {},
+      onOpenPdfPreview: () => {},
+      onExportFilteredCardsPdf: () => {},
+      onOpenWhatsAppShare: () => {},
+      onShareMonthExcel: () => {},
+    })
+  );
+
+  assert.ok(nonEmptyHeaderHtml.includes('data-testid="export-filtered-cards-pdf-btn"'));
+  assert.ok(nonEmptyHeaderHtml.includes('data-testid="export-filtered-cards-pdf-count"'));
+  assert.ok(nonEmptyHeaderHtml.includes('>2<'));
+  assert.ok(!nonEmptyHeaderHtml.includes('data-testid="export-filtered-cards-pdf-btn" disabled'));
+
+  const emptyHeaderHtml = renderToString(
+    React.createElement(ReportsTable, {
+      reports: [],
+      alertSettings: {
+        alertsEnabled: true,
+        maxDelayMinutesThreshold: 15,
+        approachingMinutesWindow: 5,
+      },
+      months: ['12-2026'],
+      selectedMonth: '12-2026',
+      searchQuery: '',
+      exportMode: 'selected_month',
+      onMonthChange: () => {},
+      onSearchChange: () => {},
+      onExportModeChange: () => {},
+      onEdit: () => {},
+      onDelete: () => {},
+      onExportExcel: () => {},
+      onExportSummaryMonth: () => {},
+      onImportExcel: () => {},
+      onOpenPdfPreview: () => {},
+      onExportFilteredCardsPdf: () => {},
+      onOpenWhatsAppShare: () => {},
+      onShareMonthExcel: () => {},
+    })
+  );
+
+  assert.ok(emptyHeaderHtml.includes('data-testid="export-filtered-cards-pdf-btn"'));
+  assert.ok(emptyHeaderHtml.includes('disabled'));
+
+  const cardsPdfHtml = renderToString(
+    React.createElement(PrintPdfReport, {
+      isOpen: true,
+      reports: sampleReports,
+      customColumns: [],
+      selectedMonth: '12-2026',
+      maxDelayThreshold: 15,
+      exportFormat: 'cards_summary',
+      programName: 'نظام المتابعة الميداني',
+      filterContext: {
+        scopeLabel: '12-2026',
+        selectedContractors: ['الخريف', 'اليمامة'],
+        minDelayMinutes: 10,
+        maxDelayMinutes: 45,
+        maxDelayThreshold: 15,
+      },
+      onClose: () => {},
+    })
+  );
+
+  assert.ok(cardsPdfHtml.includes('data-testid="cards-pdf-summary-sheet"'));
+  assert.ok(cardsPdfHtml.includes('data-testid="cards-pdf-active-filters"'));
+  assert.ok(cardsPdfHtml.includes('data-testid="cards-pdf-kpi-strip"'));
+  assert.ok(cardsPdfHtml.includes('data-testid="cards-pdf-contractor-breakdown"'));
+  assert.ok(cardsPdfHtml.includes('data-testid="cards-pdf-summary-grid"'));
+  assert.ok(cardsPdfHtml.includes('15027062018881'));
+  assert.ok(cardsPdfHtml.includes('15027062018882'));
+  assert.ok(cardsPdfHtml.includes('نظام المتابعة الميداني'));
 });
