@@ -20,7 +20,7 @@ use serde_json::Value;
 pub const PINNED_GITHUB_REPO: &str = "yousfyousf/wfm";
 const DEFAULT_GITHUB_REPO: &str = PINNED_GITHUB_REPO;
 const REQUEST_TIMEOUT_MS: u64 = 10_000;
-const DEFAULT_CURRENT_VERSION: &str = "2.0.25";
+const DEFAULT_CURRENT_VERSION: &str = "2.0.26";
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 

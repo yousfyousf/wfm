@@ -6,7 +6,7 @@
 
 import { getJsonFromBackendEndpoints } from './telemetrySync';
 
-export const CURRENT_APP_VERSION = '2.0.25';
+export const CURRENT_APP_VERSION = '2.0.26';
 export const LOCKED_UPDATE_REPO = 'yousfyousf/wfm';
 
 export interface VersionManifest {
