@@ -1,0 +1,1 @@
+C:\Users\youss\Documents\Unsloth\ Studio\Projects\project-3064f7a6\sandbox\wfm\rust-github-updates\target\debug\libwfm_github_updates.rlib: C:\Users\youss\Documents\Unsloth\ Studio\Projects\project-3064f7a6\sandbox\wfm\rust-github-updates\src\lib.rs
