@@ -31,3 +31,5 @@ release/
 .vite/
 public/assets/aistudio/
 rust-core/target/
+rust-github-updates/target/
+rust-backend/target/
