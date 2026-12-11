@@ -105,6 +105,12 @@ pub extern "C" fn wfm_calculate_duration_minutes(
     calculate_duration_minutes(start_hour, start_minute, end_hour, end_minute)
 }
 
+/// # Safety
+///
+/// The caller guarantees that `ptr` points to a valid, initialized
+/// byte region of at least `len` bytes, or is null. A null pointer
+/// (or `len == 0`) is treated as an empty slice and hashed as such,
+/// so the function never reads out of bounds.
 #[no_mangle]
 pub unsafe extern "C" fn wfm_fnv1a_64(ptr: *const u8, len: usize) -> u64 {
     if ptr.is_null() || len == 0 {
