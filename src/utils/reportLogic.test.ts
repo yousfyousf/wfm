@@ -975,11 +975,14 @@ test('evaluateReportAlerts matches customTypeAlerts rules and assigns priority, 
   assert.equal(alerts[0].priority, 'high');
   assert.equal(alerts[0].soundType, 'urgent_bell');
   assert.equal(alerts[0].soundEnabled, true);
-  assert.match(alerts[0].title, /عاجل/);
+  assert.equal(alerts[0].delayMinutes, 25);
+  assert.equal(alerts[0].delayTier, 'critical_breach');
+  assert.match(alerts[0].title, /حرج|عاجل/);
 
   assert.equal(alerts[1].priority, 'low');
   assert.equal(alerts[1].soundType, 'soft_ping');
   assert.equal(alerts[1].soundEnabled, false);
+  assert.equal(alerts[1].delayTier, 'exceeded');
 });
 
 test('buildContractorProgressOverTime calculates multi-series timeline completion rates per contractor', () => {

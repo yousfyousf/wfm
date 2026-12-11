@@ -37,6 +37,10 @@ import {
 } from '../utils/reportLogic';
 import { playCustomAlertSound } from '../utils/communityNotifications';
 import {
+  DEFAULT_ALERT_AUDIO_VOLUME,
+  playToneDescriptor,
+} from '../utils/alertAudio';
+import {
   buildDailyBrowserNotificationPayload,
   buildEmailSummaryMailtoUrl,
   buildEmailSummaryPayload,
@@ -908,6 +912,8 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                         onChange={(e) => setNewRuleSound(e.target.value as CustomAlertSoundType)}
                         className="w-full rounded-md border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100"
                       >
+                        <option value="critical_siren">{isEn ? 'Critical Siren (Emergency)' : 'سارينة طوارئ حرجة'}</option>
+                        <option value="critical_triple_pulse">{isEn ? 'Critical Triple Pulse' : 'نبض ثلاثي حرج'}</option>
                         <option value="urgent_bell">{isEn ? 'Urgent Bell' : 'جرس عاجل'}</option>
                         <option value="subtle_chime">{isEn ? 'Subtle Chime' : 'رنة متوسطة'}</option>
                         <option value="soft_ping">{isEn ? 'Soft Ping' : 'نغمة هادئة'}</option>
@@ -916,7 +922,17 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                         type="button"
                         title={isEn ? 'Preview sound' : 'تجربة الصوت'}
                         aria-label={isEn ? 'Preview selected alert sound' : 'تجربة نغمة التنبيه المختارة'}
-                        onClick={() => playCustomAlertSound(newRuleSound, true)}
+                        onClick={() =>
+                          playToneDescriptor(newRuleSound, {
+                            enabled: true,
+                            volume: draft.alertAudioVolume ?? DEFAULT_ALERT_AUDIO_VOLUME,
+                            tier:
+                              newRuleSound === 'critical_siren' ||
+                              newRuleSound === 'critical_triple_pulse'
+                                ? 'critical_breach'
+                                : 'exceeded',
+                          })
+                        }
                         className="p-1.5 rounded-md border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 shrink-0"
                       >
                         <Play className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1090,6 +1106,139 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                     </div>
                   ))}
                 </div>
+              </div>
+
+              <div
+                data-testid="critical-audio-alerts-panel"
+                className="rounded-lg border border-red-200/90 dark:border-red-900/60 bg-red-50/45 dark:bg-red-950/20 p-3 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-red-900 dark:text-red-200">
+                    <Volume2 className="w-4 h-4 text-red-600 dark:text-red-400" aria-hidden="true" />
+                    <span>
+                      {isEn
+                        ? 'Distinctive Audio Tones for Critical Delay Breaches'
+                        : 'النغمات المميزة لتجاوز حد التأخير في البلاغات الحرجة'}
+                    </span>
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      data-testid="critical-audio-enabled-checkbox"
+                      checked={draft.criticalAudioAlertsEnabled ?? true}
+                      onChange={(e) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          criticalAudioAlertsEnabled: e.target.checked,
+                        }))
+                      }
+                      className="w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-600 text-red-600"
+                    />
+                    {isEn ? 'Distinct critical tone active' : 'تفعيل النغمة الحرجة المميزة'}
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                  <div className="sm:col-span-5">
+                    <label
+                      htmlFor="critical-alert-sound-select"
+                      className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      {isEn ? 'Critical Breach Signature Tone' : 'نغمة البلاغات الحرجة المميزة'}
+                    </label>
+                    <select
+                      id="critical-alert-sound-select"
+                      data-testid="critical-alert-sound-select"
+                      disabled={draft.criticalAudioAlertsEnabled === false}
+                      value={draft.criticalAlertSoundType || 'critical_siren'}
+                      onChange={(e) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          criticalAlertSoundType: e.target.value as CustomAlertSoundType,
+                        }))
+                      }
+                      className="w-full rounded-md border border-red-200 dark:border-red-900/60 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                    >
+                      <option value="critical_siren">
+                        {isEn ? 'Critical Emergency Siren (Sweeping)' : 'سارينة طوارئ حرجة (متصاعدة)'}
+                      </option>
+                      <option value="critical_triple_pulse">
+                        {isEn ? 'Critical Triple Pulse Alarm' : 'نبض ثلاثي حرج (إنذار سريع)'}
+                      </option>
+                      <option value="urgent_bell">
+                        {isEn ? 'Urgent Metallic Bell' : 'جرس عاجل حاد'}
+                      </option>
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-4">
+                    <label
+                      htmlFor="alert-audio-volume-slider"
+                      className="flex items-center justify-between text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      <span>{isEn ? 'Alert Volume' : 'شدة صوت التنبيه'}</span>
+                      <span className="font-mono-num text-red-700 dark:text-red-300">
+                        {Math.round((draft.alertAudioVolume ?? DEFAULT_ALERT_AUDIO_VOLUME) * 100)}%
+                      </span>
+                    </label>
+                    <input
+                      id="alert-audio-volume-slider"
+                      data-testid="alert-audio-volume-slider"
+                      type="range"
+                      min={20}
+                      max={100}
+                      step={5}
+                      value={Math.round((draft.alertAudioVolume ?? DEFAULT_ALERT_AUDIO_VOLUME) * 100)}
+                      onChange={(e) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          alertAudioVolume: Number(e.target.value) / 100,
+                        }))
+                      }
+                      className="w-full accent-red-600 cursor-pointer"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-3 flex justify-end">
+                    <button
+                      type="button"
+                      data-testid="test-critical-sound-btn"
+                      onClick={() =>
+                        playToneDescriptor(draft.criticalAlertSoundType || 'critical_siren', {
+                          enabled: true,
+                          volume: draft.alertAudioVolume ?? DEFAULT_ALERT_AUDIO_VOLUME,
+                          repeatCount: draft.criticalRepeatEnabled !== false ? 2 : 1,
+                          tier: 'critical_breach',
+                        })
+                      }
+                      className="w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-red-600 hover:bg-red-700 px-3 py-1.5 text-[11px] font-bold text-white shadow-xs transition-colors"
+                    >
+                      <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{isEn ? 'Test Critical Tone' : 'تجربة نغمة الطوارئ'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="critical-repeat-checkbox"
+                    disabled={draft.criticalAudioAlertsEnabled === false}
+                    checked={draft.criticalRepeatEnabled ?? true}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        criticalRepeatEnabled: e.target.checked,
+                      }))
+                    }
+                    className="w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-600 text-red-600"
+                  />
+                  <span>
+                    {isEn
+                      ? 'Double-repeat tone automatically on severe critical breaches (≥2× threshold or urgent type)'
+                      : 'تكرار النغمة مرتين تلقائياً عند البلاغات الحرجة عالية الأولوية أو مضاعفة حد التأخير'}
+                  </span>
+                </label>
               </div>
             </div>
           </div>

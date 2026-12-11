@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, Bell, CheckCheck, Clock, Settings, X } from 'lucide-react';
+import { AlertTriangle, Bell, CheckCheck, Clock, Settings, Volume2, X } from 'lucide-react';
 import type { ReportAlert } from '../utils/reportLogic';
 
 interface AlertsBannerProps {
@@ -16,6 +16,7 @@ interface AlertsBannerProps {
   onEnableOsPush?: () => void;
   onFocusReport: (reportId: string) => void;
   onDismissAlert: (alertId: string) => void;
+  onReplayAlertSound?: (alert: ReportAlert) => void;
   onMarkAllRead?: () => void;
   onRestoreDismissed: () => void;
   onOpenSettings: () => void;
@@ -36,6 +37,7 @@ export const AlertsBanner: React.FC<AlertsBannerProps> = ({
   onEnableOsPush,
   onFocusReport,
   onDismissAlert,
+  onReplayAlertSound,
   onMarkAllRead,
   onRestoreDismissed,
   onOpenSettings,
@@ -272,6 +274,14 @@ export const AlertsBanner: React.FC<AlertsBannerProps> = ({
                       ? 'أولوية منخفضة'
                       : 'أولوية متوسطة'}
                   </span>
+                  {alert.delayTier === 'critical_breach' && (
+                    <span
+                      data-testid="alert-critical-tier-badge"
+                      className="inline-flex items-center gap-1 rounded bg-rose-700 text-white px-1.5 py-0.5 text-[10px] font-bold"
+                    >
+                      تجاوز حرج{typeof alert.delayMinutes === 'number' ? ` (${alert.delayMinutes} د)` : ''}
+                    </span>
+                  )}
                   {alert.reportType && (
                     <span className="inline-flex items-center rounded border border-current/20 bg-white/70 dark:bg-slate-900/70 px-1.5 py-0.5 text-[10px] font-semibold">
                       {alert.reportType}
@@ -283,7 +293,21 @@ export const AlertsBanner: React.FC<AlertsBannerProps> = ({
                   {alert.message}
                 </p>
 
-                <div className="flex justify-end">
+                <div className="flex items-center justify-between gap-2">
+                  {onReplayAlertSound ? (
+                    <button
+                      type="button"
+                      data-testid="replay-alert-sound-btn"
+                      aria-label={`تشغيل نغمة تنبيه ${alert.workOrder}`}
+                      onClick={() => onReplayAlertSound(alert)}
+                      className="inline-flex items-center gap-1 rounded-md border border-current/25 bg-white/80 dark:bg-slate-900/80 px-2 py-1 text-[10px] font-semibold hover:bg-white dark:hover:bg-slate-900 transition-colors"
+                    >
+                      <Volume2 className="w-3 h-3" aria-hidden="true" />
+                      <span>إعادة النغمة</span>
+                    </button>
+                  ) : (
+                    <span />
+                  )}
                   <button
                     type="button"
                     onClick={() => {

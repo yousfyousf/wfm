@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ImagePlus, Trash2, Clock, AlertTriangle, Eye, Pencil } from 'lucide-react';
 import {
   DEFAULT_CONTRACTORS,
@@ -12,6 +12,7 @@ import {
   type ReportDraft,
   type ReportRecord,
 } from '../utils/reportLogic';
+import { playResolvedAlertAudio } from '../utils/alertAudio';
 import { CalendarDatePicker } from './CalendarDatePicker';
 import { useLanguage } from '../utils/i18n';
 
@@ -23,8 +24,16 @@ interface ReportFormProps {
   knownAssignmentIssues?: string[];
   alertSettings: Pick<
     OneDriveSettings,
-    'alertsEnabled' | 'maxDelayMinutesThreshold' | 'approachingMinutesWindow'
+    | 'alertsEnabled'
+    | 'maxDelayMinutesThreshold'
+    | 'approachingMinutesWindow'
+    | 'criticalAudioAlertsEnabled'
+    | 'criticalAlertSoundType'
+    | 'criticalRepeatEnabled'
+    | 'alertAudioVolume'
+    | 'customTypeAlerts'
   >;
+  notifSoundEnabled?: boolean;
   validationErrors: string[];
   customColumns?: CustomColumn[];
   columnTitles?: Record<string, string>;
@@ -77,6 +86,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   knownReportIssues = [],
   knownAssignmentIssues = [],
   alertSettings,
+  notifSoundEnabled = true,
   validationErrors,
   customColumns = [],
   columnTitles = {},
@@ -99,6 +109,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   const afterInputRef = useRef<HTMLInputElement>(null);
   const [reportIssueFocused, setReportIssueFocused] = useState(false);
   const [assignIssueFocused, setAssignIssueFocused] = useState(false);
+  const lastDraftChimeSigRef = useRef<string>('');
 
   const reportIssueSuggestions = reportIssueFocused
     ? filterIssueSuggestions(knownReportIssues, draft.reportIssue)
@@ -114,6 +125,35 @@ export const ReportForm: React.FC<ReportFormProps> = ({
     draft.assignmentTime
   );
   const liveDraftAlert = evaluateDraftAlert(draft, alertSettings);
+
+  useEffect(() => {
+    if (!liveDraftAlert) {
+      lastDraftChimeSigRef.current = '';
+      return;
+    }
+    if (liveDraftAlert.delayTier !== 'critical_breach') {
+      return;
+    }
+    const sig = `${draft.workOrder}|${liveDraftAlert.delayTier}|${liveMinutes ?? ''}`;
+    if (lastDraftChimeSigRef.current === sig) return;
+    lastDraftChimeSigRef.current = sig;
+    playResolvedAlertAudio({
+      alert: {
+        id: `draft_${draft.workOrder || 'new'}`,
+        workOrder: draft.workOrder,
+        reportType: draft.reportType,
+        priority: 'high',
+        severity: 'exceeded',
+        delayMinutes: liveMinutes ?? (alertSettings.maxDelayMinutesThreshold || 15) + 1,
+        delayTier: 'critical_breach',
+      },
+      settings: {
+        ...alertSettings,
+        criticalRepeatEnabled: false,
+      },
+      masterSoundEnabled: notifSoundEnabled,
+    });
+  }, [liveDraftAlert, draft.workOrder, draft.reportType, liveMinutes, alertSettings, notifSoundEnabled]);
 
   const handleImagePick = async (
     slot: 'before' | 'after',

@@ -1,6 +1,6 @@
 {
   "name": "balaghat-tracker-desktop",
-  "version": "2.0.26",
+  "version": "2.0.27",
   "description": "نظام متابعة البلاغات — نسخة سطح المكتب Windows EXE",
   "author": "Youssef Ahmed",
   "main": "main.cjs",
@@ -19,6 +19,7 @@
     "copyright": "© Youssef Ahmed",
     "forceCodeSigning": false,
     "publish": null,
+    "icon": "assets/icon.ico",
     "directories": {
       "output": "release",
       "buildResources": "assets"
@@ -26,11 +27,11 @@
     "files": [
       "main.cjs",
       "preload.cjs",
-      "assets/icon.png",
+      "assets/**/*",
       "dist/**/*"
     ],
     "win": {
-      "icon": "assets/icon.png",
+      "icon": "assets/icon.ico",
       "signExecutable": false,
       "target": [
         "nsis",
@@ -46,8 +47,8 @@
       "shortcutName": "نظام متابعة البلاغات",
       "menuCategory": "نظام متابعة البلاغات",
       "uninstallDisplayName": "نظام متابعة البلاغات",
-      "installerIcon": "assets/icon.png",
-      "uninstallerIcon": "assets/icon.png",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
       "perMachine": false,
       "deleteAppDataOnUninstall": false,
       "runAfterFinish": true

@@ -80,7 +80,7 @@ describe('UI Environment [Windows Desktop / Electron EXE & Portable / WebView2 â
         React.createElement(InAppAssistant, {
           reports: [],
           isOwner: false,
-          currentVersion: '2.0.26',
+          currentVersion: '2.0.27',
           language: 'ar',
           isVisible: true,
         })
@@ -358,6 +358,54 @@ describe('UI Environment [Windows Desktop / Electron EXE & Portable / WebView2 â
       expect(getSecureTokenSync('balaghat_operator_session_v1')).toBeNull();
       resetSecureTokenCacheForTests();
     });
+  });
+
+  test('provides valid >=256x256 PNG & multi-resolution ICO icons for Windows electron-builder without CRLF corruption', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+
+    const electronPkg = JSON.parse(readProjectTextFile('desktop-electron/package.json'));
+    expect(electronPkg.build?.icon).toBe('assets/icon.ico');
+    expect(electronPkg.build?.win?.icon).toBe('assets/icon.ico');
+    expect(electronPkg.build?.nsis?.installerIcon).toBe('assets/icon.ico');
+    expect(electronPkg.build?.nsis?.uninstallerIcon).toBe('assets/icon.ico');
+    expect(electronPkg.build?.files).toContain('assets/**/*');
+
+    // Validate PNG signature + IHDR dimensions (>= 256x256)
+    const pngBuf = fs.readFileSync(path.join(process.cwd(), 'desktop-electron/assets/icon.png'));
+    expect(pngBuf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe(true);
+    expect(pngBuf.subarray(12, 16).toString('ascii')).toBe('IHDR');
+    const pngWidth = pngBuf.readUInt32BE(16);
+    const pngHeight = pngBuf.readUInt32BE(20);
+    expect(pngWidth).toBeGreaterThanOrEqual(256);
+    expect(pngHeight).toBeGreaterThanOrEqual(256);
+
+    // Validate multi-res ICO header + ensure intact 256x256 entry
+    const icoBuf = fs.readFileSync(path.join(process.cwd(), 'desktop-electron/assets/icon.ico'));
+    expect(icoBuf.readUInt16LE(0)).toBe(0);
+    expect(icoBuf.readUInt16LE(2)).toBe(1);
+    const entryCount = icoBuf.readUInt16LE(4);
+    expect(entryCount).toBeGreaterThanOrEqual(5);
+
+    let has256Entry = false;
+    for (let i = 0; i < entryCount; i += 1) {
+      const base = 6 + i * 16;
+      const w = icoBuf.readUInt8(base) || 256;
+      const h = icoBuf.readUInt8(base + 1) || 256;
+      const size = icoBuf.readUInt32LE(base + 8);
+      const offset = icoBuf.readUInt32LE(base + 12);
+      expect(offset + size).toBeLessThanOrEqual(icoBuf.length);
+      if (w >= 256 && h >= 256) {
+        has256Entry = true;
+        // 256x256 PNG entry inside ICO must start with intact PNG signature
+        expect(icoBuf.subarray(offset, offset + 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe(true);
+      }
+    }
+    expect(has256Entry).toBe(true);
+
+    const gitAttributes = readProjectTextFile('.gitattributes');
+    expect(gitAttributes).toContain('*.png binary');
+    expect(gitAttributes).toContain('*.ico binary');
   });
 });
 

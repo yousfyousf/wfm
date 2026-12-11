@@ -10,6 +10,8 @@ import { AppearanceModal, AppearanceTriggerButton } from './AppearanceModal';
 import { CompanionMiniGames } from './CompanionMiniGames';
 import { ReportsTable } from './ReportsTable';
 import { PrintPdfReport } from './PrintPdfReport';
+import { AlertsBanner } from './AlertsBanner';
+import { OneDriveSettingsModal } from './OneDriveSettingsModal';
 import {
   AVATAR_SHAPES,
   DAILY_COMPANION_TASKS,
@@ -711,3 +713,73 @@ test('ReportsTable renders quick filtered cards PDF button with count badge and 
   assert.ok(cardsPdfHtml.includes('15027062018882'));
   assert.ok(cardsPdfHtml.includes('نظام المتابعة الميداني'));
 });
+
+test('OneDriveSettingsModal & AlertsBanner expose critical delay audio profile controls, critical badge, and replay tone button', () => {
+  const modalHtml = renderToString(
+    React.createElement(OneDriveSettingsModal, {
+      isOpen: true,
+      settings: {
+        excelFilename: 'reports.xlsx',
+        alertsEnabled: true,
+        dailyReminderEnabled: true,
+        maxDelayMinutesThreshold: 15,
+        approachingMinutesWindow: 5,
+        criticalAudioAlertsEnabled: true,
+        criticalAlertSoundType: 'critical_siren',
+        criticalRepeatEnabled: true,
+        alertAudioVolume: 0.9,
+      },
+      onClose: () => {},
+      onSave: () => {},
+    })
+  );
+
+  assert.ok(modalHtml.includes('data-testid="critical-audio-alerts-panel"'));
+  assert.ok(modalHtml.includes('data-testid="critical-audio-enabled-checkbox"'));
+  assert.ok(modalHtml.includes('data-testid="critical-alert-sound-select"'));
+  assert.ok(modalHtml.includes('data-testid="alert-audio-volume-slider"'));
+  assert.ok(modalHtml.includes('data-testid="test-critical-sound-btn"'));
+  assert.ok(modalHtml.includes('data-testid="critical-repeat-checkbox"'));
+  assert.ok(modalHtml.includes('critical_siren'));
+  assert.ok(modalHtml.includes('critical_triple_pulse'));
+
+  const bannerHtml = renderToString(
+    React.createElement(AlertsBanner, {
+      alerts: [
+        {
+          id: 'alert_crit_1',
+          reportId: 'rep_crit_1',
+          workOrder: '15027062019999',
+          location: 'حائل - حي النقرة',
+          kind: 'exceeded_delay',
+          reportType: 'كسر في الشبكة',
+          severity: 'exceeded',
+          priority: 'high',
+          soundType: 'critical_siren',
+          soundEnabled: true,
+          visualAlert: true,
+          delayMinutes: 38,
+          delayTier: 'critical_breach',
+          title: 'تجاوز حد التأخير لبلاغ حرج',
+          message: 'تجاوز البلاغ حد الإسناد 15 دقيقة (38 دقيقة).',
+        },
+      ],
+      dismissedCount: 0,
+      selectedMonth: '12-2026',
+      maxDelayThreshold: 15,
+      approachingWindow: 5,
+      alertsEnabled: true,
+      onFocusReport: () => {},
+      onDismissAlert: () => {},
+      onReplayAlertSound: () => {},
+      onRestoreDismissed: () => {},
+      onOpenSettings: () => {},
+    })
+  );
+
+  assert.ok(bannerHtml.includes('data-testid="alert-critical-tier-badge"'));
+  assert.ok(bannerHtml.includes('تجاوز حرج'));
+  assert.ok(bannerHtml.includes('38 د'));
+  assert.ok(bannerHtml.includes('data-testid="replay-alert-sound-btn"'));
+});
+

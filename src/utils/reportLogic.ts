@@ -1,3 +1,11 @@
+import {
+  classifyAlertDelayTier,
+  type AlertDelaySeverityTier,
+  type CustomAlertSoundType,
+} from './alertAudio';
+
+export type { AlertDelaySeverityTier, CustomAlertSoundType };
+
 export const DEFAULT_CONTRACTORS = ['الخريف'];
 
 export const DEFAULT_REPORT_TYPES = [
@@ -260,8 +268,6 @@ export interface ReportDraft {
 
 export type AlertPriorityLevel = 'high' | 'medium' | 'low';
 
-export type CustomAlertSoundType = 'urgent_bell' | 'subtle_chime' | 'soft_ping';
-
 export interface CustomTypeAlertRule {
   id: string;
   reportType: string;
@@ -326,6 +332,10 @@ export interface OneDriveSettings {
   lastEmailSummaryDate?: string;
   googleDriveWebhookUrl?: string;
   customTypeAlerts?: CustomTypeAlertRule[];
+  criticalAudioAlertsEnabled?: boolean;
+  criticalAlertSoundType?: CustomAlertSoundType;
+  criticalRepeatEnabled?: boolean;
+  alertAudioVolume?: number;
 }
 
 
@@ -1409,6 +1419,8 @@ export interface ReportAlert {
   soundType?: CustomAlertSoundType;
   soundEnabled?: boolean;
   visualAlert?: boolean;
+  delayMinutes?: number;
+  delayTier?: AlertDelaySeverityTier;
 }
 
 export function evaluateReportAlerts(
@@ -1452,6 +1464,12 @@ export function evaluateReportAlerts(
         : undefined;
 
       const priority: AlertPriorityLevel = matchedRule?.priority ?? 'medium';
+      const delayTier = classifyAlertDelayTier({
+        delayMinutes: rec.assignmentDelayMinutes,
+        maxDelayThreshold: maxDelay,
+        priority,
+        severity: 'exceeded',
+      });
       const soundType: CustomAlertSoundType = matchedRule?.soundType ?? (priority === 'high' ? 'urgent_bell' : priority === 'low' ? 'soft_ping' : 'subtle_chime');
       const soundEnabled = matchedRule?.soundEnabled ?? true;
       const visualAlert = matchedRule?.visualAlert ?? true;
@@ -1463,13 +1481,20 @@ export function evaluateReportAlerts(
         location: rec.location,
         severity: 'exceeded',
         kind: 'exceeded_delay',
-        title: priority === 'high' ? '🚨 بلاغ عاجل متجاوز مدة الإسناد' : 'تجاوز مدة تأخير الإسناد',
+        title:
+          delayTier === 'critical_breach'
+            ? '🚨 بلاغ حرج متجاوز مدة الإسناد'
+            : priority === 'high'
+            ? '🚨 بلاغ عاجل متجاوز مدة الإسناد'
+            : 'تجاوز مدة تأخير الإسناد',
         message: `البلاغ ${rec.workOrder} (${rec.location}) استغرق ${rec.assignmentDelayMinutes} دقيقة، متجاوزاً مدة ${maxDelay} دقيقة بـ ${overBy} د${reasonSuffix}`,
         priority,
         reportType: detectedType || matchedRule?.reportType || undefined,
         soundType,
         soundEnabled,
         visualAlert,
+        delayMinutes: rec.assignmentDelayMinutes,
+        delayTier,
       });
     }
   }
@@ -1481,13 +1506,19 @@ export function evaluateDraftAlert(
   draft: Pick<
     ReportDraft,
     'operationDate' | 'operationStartTime' | 'assignmentDate' | 'assignmentTime'
-  >,
+  > & { reportType?: string },
   settings: Pick<
     OneDriveSettings,
     'alertsEnabled' | 'maxDelayMinutesThreshold' | 'approachingMinutesWindow'
-  >,
+  > & { customTypeAlerts?: CustomTypeAlertRule[] },
   _now: Date = new Date()
-): { severity: ReportAlertSeverity; message: string } | null {
+): {
+  severity: ReportAlertSeverity;
+  message: string;
+  delayMinutes?: number;
+  delayTier?: AlertDelaySeverityTier;
+  priority?: AlertPriorityLevel;
+} | null {
   if (!settings.alertsEnabled) return null;
 
   const delay = calculateAssignmentMinutes(
@@ -1499,9 +1530,33 @@ export function evaluateDraftAlert(
   const maxDelay = Math.max(0, Number(settings.maxDelayMinutesThreshold) || 0);
 
   if (delay !== null && maxDelay > 0 && delay > maxDelay) {
+    const rules = Array.isArray(settings.customTypeAlerts)
+      ? settings.customTypeAlerts
+      : DEFAULT_CUSTOM_TYPE_ALERTS;
+    const detectedLower = (draft.reportType || '').trim().toLowerCase();
+    const matchedRule = detectedLower
+      ? rules.find((rule) => {
+          const ruleType = (rule.reportType || '').trim().toLowerCase();
+          return ruleType.length > 0 && (detectedLower === ruleType || detectedLower.includes(ruleType) || ruleType.includes(detectedLower));
+        })
+      : undefined;
+    const priority: AlertPriorityLevel = matchedRule?.priority ?? 'medium';
+    const delayTier = classifyAlertDelayTier({
+      delayMinutes: delay,
+      maxDelayThreshold: maxDelay,
+      priority,
+      severity: 'exceeded',
+    });
+
     return {
       severity: 'exceeded',
-      message: `تنبيه: مدة الإسناد (${delay} دقيقة) تجاوزت ${maxDelay} دقيقة — يجب كتابة إفادة (سبب التأخير) قبل الحفظ.`,
+      delayMinutes: delay,
+      delayTier,
+      priority,
+      message:
+        delayTier === 'critical_breach'
+          ? `🚨 تجاوز حرج: مدة الإسناد (${delay} دقيقة) للبلاغ الحرج تجاوزت الحد (${maxDelay} دقيقة) — يجب كتابة إفادة (سبب التأخير) قبل الحفظ.`
+          : `تنبيه: مدة الإسناد (${delay} دقيقة) تجاوزت ${maxDelay} دقيقة — يجب كتابة إفادة (سبب التأخير) قبل الحفظ.`,
     };
   }
 

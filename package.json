@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "2.0.26",
+  "version": "2.0.27",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -67,6 +67,7 @@
   "build": {
     "appId": "com.balaghat.tracker",
     "productName": "BalaghatTracker",
+    "icon": "desktop-electron/assets/icon.ico",
     "directories": {
       "output": "release"
     },
@@ -75,6 +76,7 @@
       "desktop-electron/**/*"
     ],
     "win": {
+      "icon": "desktop-electron/assets/icon.ico",
       "signAndEditExecutable": false,
       "target": "nsis",
       "artifactName": "${productName}-Setup-${version}-${arch}.${ext}"
@@ -86,6 +88,8 @@
       "createStartMenuShortcut": true,
       "shortcutName": "نظام متابعة البلاغات",
       "menuCategory": "نظام متابعة البلاغات",
+      "installerIcon": "desktop-electron/assets/icon.ico",
+      "uninstallerIcon": "desktop-electron/assets/icon.ico",
       "perMachine": false,
       "runAfterFinish": true
     }

@@ -17,6 +17,7 @@ import {
   DEFAULT_LOCATIONS,
   DEFAULT_REPORT_TYPES,
   calculateAssignmentMinutes,
+  evaluateReportAlerts,
   extractMonthYear,
   extractUniqueIssueSuggestions,
   filterReports,
@@ -35,6 +36,11 @@ import {
   type ReportDraft,
   type ReportRecord,
 } from '../utils/reportLogic';
+import {
+  pickHighestPriorityAudioAlert,
+  playResolvedAlertAudio,
+} from '../utils/alertAudio';
+import { loadNotifSoundEnabled } from '../utils/communityNotifications';
 import type { OperatorProfile } from '../utils/operatorProfile';
 import {
   mergeRestoredReportsSafely,
@@ -557,6 +563,23 @@ export const ActiveTemplateInspectionView: React.FC<
         'success',
         `تم تحديث السجل (${updatedRec.workOrder}) في قالب "${templateTab.name}".`
       );
+      const updatedAlerts = evaluateReportAlerts(
+        [updatedRec],
+        alertSettings,
+        new Date(),
+        updatedRec.monthYear
+      );
+      const topUpdated = pickHighestPriorityAudioAlert(
+        updatedAlerts,
+        alertSettings.maxDelayMinutesThreshold
+      );
+      if (topUpdated) {
+        playResolvedAlertAudio({
+          alert: topUpdated,
+          settings: alertSettings,
+          masterSoundEnabled: loadNotifSoundEnabled(),
+        });
+      }
     } else {
       const nowIso = new Date().toISOString();
       const newRecord = bindRecordToAccount(
@@ -605,6 +628,23 @@ export const ActiveTemplateInspectionView: React.FC<
         'success',
         `تم حفظ السجل (${newRecord.workOrder}) في قالب "${templateTab.name}".`
       );
+      const alerts = evaluateReportAlerts(
+        [newRecord],
+        alertSettings,
+        new Date(),
+        newRecord.monthYear
+      );
+      const topAlert = pickHighestPriorityAudioAlert(
+        alerts,
+        alertSettings.maxDelayMinutesThreshold
+      );
+      if (topAlert) {
+        playResolvedAlertAudio({
+          alert: topAlert,
+          settings: alertSettings,
+          masterSoundEnabled: loadNotifSoundEnabled(),
+        });
+      }
     }
 
     if (monthYear) setSelectedMonth(monthYear);

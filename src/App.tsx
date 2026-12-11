@@ -319,10 +319,14 @@ import {
   detectNewCommunityItems,
   loadNotifSoundEnabled,
   playCommunityNotificationChime,
-  playCustomAlertSound,
   saveNotifSoundEnabled,
   type CommunityNotificationItem,
 } from './utils/communityNotifications';
+import {
+  pickHighestPriorityAudioAlert,
+  playResolvedAlertAudio,
+  unlockAlertAudioContext,
+} from './utils/alertAudio';
 import { DashboardLoginModal } from './components/DashboardLoginModal';
 import {
   DASHBOARD_SESSION_STORAGE_KEY,
@@ -419,6 +423,10 @@ const DEFAULT_ONEDRIVE_SETTINGS: OneDriveSettings = {
   lastBrowserDailyNotificationDate: '',
   osPushNotificationsEnabled: true,
   customTypeAlerts: DEFAULT_CUSTOM_TYPE_ALERTS,
+  criticalAudioAlertsEnabled: true,
+  criticalAlertSoundType: 'critical_siren',
+  criticalRepeatEnabled: true,
+  alertAudioVolume: 0.85,
 };
 
 const HIDE_DEFAULT_WORKSPACE_KEY = 'balaghat_hide_default_workspace_v1';
@@ -2586,6 +2594,19 @@ export default function App() {
       });
   }, [allAlerts, dismissedAlertIds]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const unlockOnce = () => {
+      unlockAlertAudioContext();
+    };
+    window.addEventListener('pointerdown', unlockOnce, { once: true, passive: true });
+    window.addEventListener('keydown', unlockOnce, { once: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
+    };
+  }, []);
+
   const seenAlertIdsRef = useRef<Set<string> | null>(null);
   useEffect(() => {
     if (seenAlertIdsRef.current === null) {
@@ -2598,12 +2619,19 @@ export default function App() {
     visibleAlerts.forEach((a) => seenAlertIdsRef.current!.add(a.id));
 
     if (newlyTriggered.length > 0 && notifSoundEnabledRef.current) {
-      const soundAlert = newlyTriggered.find((a) => a.soundEnabled !== false);
-      if (soundAlert) {
-        playCustomAlertSound(soundAlert.soundType || 'urgent_bell', true);
+      const topAlert = pickHighestPriorityAudioAlert(
+        newlyTriggered,
+        settings.maxDelayMinutesThreshold
+      );
+      if (topAlert) {
+        playResolvedAlertAudio({
+          alert: topAlert,
+          settings,
+          masterSoundEnabled: notifSoundEnabledRef.current,
+        });
       }
     }
-  }, [visibleAlerts]);
+  }, [visibleAlerts, settings]);
 
   const dismissedAlertsCount = allAlerts.length - visibleAlerts.length;
 
@@ -5549,6 +5577,14 @@ export default function App() {
                           prev.includes(alertId) ? prev : [...prev, alertId]
                         )
                       }
+                      onReplayAlertSound={(alert) => {
+                        playResolvedAlertAudio({
+                          alert,
+                          settings,
+                          masterSoundEnabled: true,
+                          force: true,
+                        });
+                      }}
                       onMarkAllRead={() =>
                         setDismissedAlertIds((prev) => {
                           const set = new Set(prev);
@@ -5822,6 +5858,7 @@ export default function App() {
                 knownReportIssues={knownReportIssues}
                 knownAssignmentIssues={knownAssignmentIssues}
                 alertSettings={settings}
+                notifSoundEnabled={notifSoundEnabled}
                 validationErrors={validationErrors}
                 customColumns={customColumns}
                 columnTitles={columnTitles}

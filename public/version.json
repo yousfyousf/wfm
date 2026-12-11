@@ -1,8 +1,8 @@
 {
-  "version": "2.0.26",
-  "releaseTitle": "الإصدار الثاني v2.0.26 — نظام متابعة البلاغات الميدانية",
-  "releaseNotes": "Release v2.0.26: Luxury Purple default theme, disabled custom cursor & hidden companion by default, weak-network adaptive backoff synchronization, and Google Slides report summaries",
+  "version": "2.0.27",
+  "releaseTitle": "الإصدار الثاني v2.0.27 — نظام متابعة البلاغات الميدانية",
+  "releaseNotes": "Release v2.0.27: Fixed 512x512 PNG & 256x256 multi-res Windows EXE icon assets, preserved Luxury Purple defaults & weak-network sync, and upgraded critical delay audio alerts",
   "exeDownloadUrl": "/api/download-exe",
   "apkDownloadUrl": "/api/download-apk",
-  "publishedDate": "2026-12-09"
+  "publishedDate": "2026-12-11"
 }
