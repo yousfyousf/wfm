@@ -1,4 +1,5 @@
-import ExcelJS from 'exceljs';
+import type * as ExcelJS from 'exceljs';
+import {loadExcelJS} from './exceljsLazy';
 
 export interface DashboardEventChange {
   field: string;
@@ -175,7 +176,8 @@ function applyDataRowStyle(row: ExcelJS.Row, seq: number, textCols: number[] = [
 export async function exportDashboardEventsToExcelBlob(
   events: DashboardExportEvent[]
 ): Promise<Blob> {
-  const workbook = new ExcelJS.Workbook();
+  const ExcelJSModule = await loadExcelJS();
+  const workbook = new ExcelJSModule.Workbook();
   workbook.creator = 'لوحة المتابعة المركزية - نظام متابعة البلاغات';
   workbook.created = new Date();
 
@@ -320,7 +322,8 @@ export async function exportDashboardEventsToExcelBlob(
 export async function exportSingleDashboardEventToExcelBlob(
   ev: DashboardExportEvent
 ): Promise<Blob> {
-  const workbook = new ExcelJS.Workbook();
+  const ExcelJSModule = await loadExcelJS();
+  const workbook = new ExcelJSModule.Workbook();
   workbook.creator = 'لوحة المتابعة المركزية - نظام متابعة البلاغات';
   workbook.created = new Date();
 

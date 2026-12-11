@@ -1,4 +1,5 @@
-import ExcelJS from 'exceljs';
+import type * as ExcelJS from 'exceljs';
+import {loadExcelJS} from './exceljsLazy';
 import JSZip from 'jszip';
 import {
   EXCEL_COLUMNS,
@@ -67,7 +68,8 @@ export async function exportReportsToExcelBlob(
   customColumns: CustomColumn[] = [],
   targetMonthOrOptions?: string | ExcelExportOptions
 ): Promise<Blob> {
-  const workbook = new ExcelJS.Workbook();
+  const ExcelJSModule = await loadExcelJS();
+  const workbook = new ExcelJSModule.Workbook();
   const options: ExcelExportOptions =
     typeof targetMonthOrOptions === 'string'
       ? { mode: 'selected_month', selectedMonth: targetMonthOrOptions }

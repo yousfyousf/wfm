@@ -29,6 +29,18 @@ export default defineConfig(({mode}) => {
             if (id.includes('node_modules/lucide-react')) {
               return 'icons-vendor';
             }
+            if (
+              id.includes('node_modules/firebase') ||
+              id.includes('node_modules/@firebase')
+            ) {
+              return 'firebase-vendor';
+            }
+            if (id.includes('node_modules/motion')) {
+              return 'motion-vendor';
+            }
+            if (id.includes('node_modules/@google/genai')) {
+              return 'genai-vendor';
+            }
           },
         },
       },

@@ -1,4 +1,5 @@
-import ExcelJS from 'exceljs';
+import type * as ExcelJS from 'exceljs';
+import {loadExcelJS} from './exceljsLazy';
 import type { ActivityLogEntry } from './activityLog';
 import type { CustomColumn, ReportRecord } from './reportLogic';
 
@@ -97,7 +98,8 @@ async function buildStyledWorkbookBlob(
   rows: Array<Array<unknown>>,
   colWidths: number[]
 ): Promise<Blob> {
-  const workbook = new ExcelJS.Workbook();
+  const ExcelJSModule = await loadExcelJS();
+  const workbook = new ExcelJSModule.Workbook();
   workbook.creator = 'نظام متابعة البلاغات v2';
   workbook.created = new Date();
 

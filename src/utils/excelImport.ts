@@ -1,4 +1,5 @@
-import ExcelJS from 'exceljs';
+import type * as ExcelJS from 'exceljs';
+import {loadExcelJS} from './exceljsLazy';
 import JSZip from 'jszip';
 import {
   calculateAssignmentMinutes,
@@ -601,7 +602,8 @@ export async function parseExcelWorkbookBuffer(
   existingReports: ReportRecord[] = [],
   options?: ExcelImportOptions
 ): Promise<ExcelImportResult> {
-  const workbook = new ExcelJS.Workbook();
+  const ExcelJSModule = await loadExcelJS();
+  const workbook = new ExcelJSModule.Workbook();
   const loadTarget =
     data instanceof Uint8Array ? new Uint8Array(data).buffer : data;
   await workbook.xlsx.load(

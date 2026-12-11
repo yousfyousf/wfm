@@ -1,4 +1,5 @@
-import ExcelJS from 'exceljs';
+import type * as ExcelJS from 'exceljs';
+import {loadExcelJS} from './exceljsLazy';
 import {
   DEFAULT_CONTRACTORS,
   DEFAULT_REPORT_TYPES,
@@ -1383,7 +1384,8 @@ export function parseTimeInputForCell(input: string): string {
 export async function exportWorkbookSheetsToExcelBlob(
   sheets: SpreadsheetSheet[]
 ): Promise<Blob> {
-  const workbook = new ExcelJS.Workbook();
+  const ExcelJSModule = await loadExcelJS();
+  const workbook = new ExcelJSModule.Workbook();
   workbook.creator = 'نظام متابعة البلاغات — محرر إكسيل';
   workbook.created = new Date();
 
@@ -1516,7 +1518,8 @@ export async function exportWorkbookSheetsToExcelBlob(
 export async function importExcelFileToSheets(
   data: ArrayBuffer | Uint8Array
 ): Promise<SpreadsheetSheet[]> {
-  const workbook = new ExcelJS.Workbook();
+  const ExcelJSModule = await loadExcelJS();
+  const workbook = new ExcelJSModule.Workbook();
   const loadTarget =
     data instanceof Uint8Array ? new Uint8Array(data).buffer : data;
   await workbook.xlsx.load(

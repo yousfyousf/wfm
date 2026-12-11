@@ -1,4 +1,5 @@
-import ExcelJS from 'exceljs';
+import type * as ExcelJS from 'exceljs';
+import {loadExcelJS} from './exceljsLazy';
 import type { SupportedLanguage } from './i18n';
 import type { CustomColumn, CustomColumnType } from './reportLogic';
 import {
@@ -656,7 +657,8 @@ export async function extractTemplateFromSpreadsheetBuffer(
       headerRow = pickBestHeaderRow(rows);
       sourceFormat = 'csv';
     } else if (ext === 'xlsx') {
-      const wb = new ExcelJS.Workbook();
+      const ExcelJSModule = await loadExcelJS();
+      const wb = new ExcelJSModule.Workbook();
       const rawBytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
       const ab = new ArrayBuffer(rawBytes.byteLength);
       new Uint8Array(ab).set(rawBytes);
