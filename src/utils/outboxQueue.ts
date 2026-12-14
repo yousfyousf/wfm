@@ -4,6 +4,7 @@ export const STORAGE_SYNC_QUEUE_KEY = 'balaghat_onedrive_realtime_queue_v1';
 export const STORAGE_TELEMETRY_QUEUE_KEY = 'balaghat_telemetry_queue_v2';
 export const STORAGE_POSTS_OUTBOX_KEY = 'balaghat_posts_offline_outbox_v1';
 export const STORAGE_CHAT_OUTBOX_KEY = 'balaghat_chat_offline_outbox_v1';
+export const STORAGE_COMMENTS_OUTBOX_KEY = 'balaghat_comments_offline_outbox_v1';
 export const STORAGE_NOTES_KEY = 'balaghat_samsung_notes_v1';
 export const STORAGE_NOTES_PENDING_KEY = 'balaghat_samsung_notes_pending_sync_v1';
 export const STORAGE_WORKSPACE_DIRTY_KEY = 'balaghat_workspace_snapshot_dirty_v1';
@@ -11,6 +12,7 @@ export const STORAGE_WORKSPACE_DIRTY_KEY = 'balaghat_workspace_snapshot_dirty_v1
 export const IDB_TELEMETRY_QUEUE_KEY = 'balaghat_idb_offline_telemetry_queue_v1';
 export const IDB_POSTS_OUTBOX_KEY = 'balaghat_idb_posts_offline_outbox_v1';
 export const IDB_CHAT_OUTBOX_KEY = 'balaghat_idb_chat_offline_outbox_v1';
+export const IDB_COMMENTS_OUTBOX_KEY = 'balaghat_idb_comments_offline_outbox_v1';
 export const IDB_NOTES_KEY = 'balaghat_idb_samsung_notes_v1';
 export const IDB_NOTES_PENDING_KEY = 'balaghat_idb_samsung_notes_pending_v1';
 export const IDB_CUSTOM_TEMPLATES_KEY = 'balaghat_idb_applied_template_tabs_v1';
@@ -33,6 +35,7 @@ export interface OutboxCounts {
   telemetry: number;
   posts: number;
   chat: number;
+  comments: number;
   notesPending: number;
   snapshotDirty: number;
   totalPending: number;
@@ -107,14 +110,16 @@ export function computeOutboxCounts(): OutboxCounts {
   const telemetry = readLocalStorageArrayLength(STORAGE_TELEMETRY_QUEUE_KEY);
   const posts = readLocalStorageArrayLength(STORAGE_POSTS_OUTBOX_KEY);
   const chat = readLocalStorageArrayLength(STORAGE_CHAT_OUTBOX_KEY);
+  const comments = readLocalStorageArrayLength(STORAGE_COMMENTS_OUTBOX_KEY);
   const notesPending = readLocalStorageBooleanFlag(STORAGE_NOTES_PENDING_KEY);
   const snapshotDirty = readLocalStorageBooleanFlag(STORAGE_WORKSPACE_DIRTY_KEY);
-  const totalPending = syncQueue + telemetry + posts + chat + notesPending + snapshotDirty;
+  const totalPending = syncQueue + telemetry + posts + chat + comments + notesPending + snapshotDirty;
   return {
     syncQueue,
     telemetry,
     posts,
     chat,
+    comments,
     notesPending,
     snapshotDirty,
     totalPending,
@@ -297,6 +302,7 @@ export interface OrderedFlushStep {
     | 'workspaceSnapshot'
     | 'posts'
     | 'chat'
+    | 'comments'
     | 'notes';
   run: () => Promise<boolean | number | void>;
 }

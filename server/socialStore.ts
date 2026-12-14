@@ -9,6 +9,8 @@ import {
 const MAX_PROFILES = 600;
 const MAX_POSTS = 300;
 const MAX_CHAT_MESSAGES = 2000;
+const MAX_POST_COMMENTS = 2000;
+const MAX_COMMENTS_PER_POST = 50;
 const MAX_AVATAR_DATA_URL_LEN = 140_000;
 const MAX_POST_IMAGE_DATA_URL_LEN = 260_000;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i;
@@ -100,6 +102,17 @@ export interface StoredChatMessage {
   readAt?: string;
 }
 
+export interface StoredPostComment {
+  id: string;
+  clientTempId?: string;
+  postId: string;
+  authorKey: string;
+  authorName: string;
+  authorPhone: string;
+  text: string;
+  createdAt: string;
+}
+
 export interface ChatThreadSummary {
   peerKey: string;
   peerName: string;
@@ -119,14 +132,17 @@ export function createSocialStore(options?: {
   profilesFilePath?: string;
   postsFilePath?: string;
   chatsFilePath?: string;
+  commentsFilePath?: string;
 }) {
   const profilesFilePath = options?.profilesFilePath;
   const postsFilePath = options?.postsFilePath;
   const chatsFilePath = options?.chatsFilePath;
+  const commentsFilePath = options?.commentsFilePath;
 
   const profiles = new Map<string, StoredUserProfile>();
   let posts: StoredPost[] = [];
   let chatMessages: StoredChatMessage[] = [];
+  let postComments: StoredPostComment[] = [];
 
   const readJsonArray = (filePath?: string): unknown[] => {
     if (!filePath) return [];
@@ -224,6 +240,26 @@ export function createSocialStore(options?: {
           : {}),
       }))
       .filter((m) => Boolean(m.senderKey && m.recipientKey && m.text));
+
+    postComments = readJsonArray(commentsFilePath)
+      .slice(0, MAX_POST_COMMENTS)
+      .filter((item): item is Record<string, unknown> =>
+        Boolean(item && typeof item === 'object' && !Array.isArray(item))
+      )
+      .map((c) => ({
+        id: sanitizeTextField(c.id, 64) || `comment_${crypto.randomBytes(4).toString('hex')}`,
+        ...(c.clientTempId ? { clientTempId: sanitizeTextField(c.clientTempId, 64) } : {}),
+        postId: sanitizeTextField(c.postId, 64),
+        authorKey: sanitizeTextField(c.authorKey, 80) || 'unknown_user',
+        authorName: sanitizeTextField(c.authorName, 100) || 'مستخدم',
+        authorPhone: sanitizePhoneField(c.authorPhone, 30),
+        text: sanitizeTextField(c.text, 500),
+        createdAt:
+          typeof c.createdAt === 'string' && !Number.isNaN(Date.parse(c.createdAt))
+            ? new Date(c.createdAt).toISOString()
+            : new Date().toISOString(),
+      }))
+      .filter((c) => Boolean(c.postId && c.text));
   };
 
   loadFromDisk();
@@ -563,6 +599,124 @@ export function createSocialStore(options?: {
 
     posts.splice(idx, 1);
     writeJsonArray(postsFilePath, posts);
+    // حماية التعليقات المرتبطة: عند حذف البوست تُنظف تعليقاته (بدون فقدان بقية التعليقات)
+    const remainingComments = postComments.filter((c) => c.postId !== cleanId);
+    if (remainingComments.length !== postComments.length) {
+      postComments = remainingComments;
+      writeJsonArray(commentsFilePath, postComments);
+    }
+    return { ok: true, status: 200 };
+  };
+
+  // ---------------- Post Comments (تعليقات البوستات) ----------------
+  const writeCommentsToDisk = () => {
+    writeJsonArray(commentsFilePath, postComments);
+  };
+
+  const isMatchingCommentAuthor = (
+    target: StoredPostComment,
+    params: { callerKey: string; callerDeviceId?: string; callerPhone?: string }
+  ): boolean => {
+    if (target.authorKey === params.callerKey) return true;
+    if (params.callerDeviceId && target.authorKey === `dev_${params.callerDeviceId}`) return true;
+    const callerCanonicalPhone = normalizeCanonicalPhoneDigits(params.callerPhone);
+    const targetCanonicalPhone = normalizeCanonicalPhoneDigits(target.authorPhone);
+    if (callerCanonicalPhone && targetCanonicalPhone && callerCanonicalPhone === targetCanonicalPhone) {
+      return true;
+    }
+    return false;
+  };
+
+  const listCommentsForPost = (postId: string): StoredPostComment[] => {
+    const cleanId = sanitizeTextField(postId, 64);
+    if (!cleanId) return [];
+    return postComments
+      .filter((c) => c.postId === cleanId)
+      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  };
+
+  const addComment = (params: {
+    postId: string;
+    callerKey: string;
+    callerDeviceId?: string;
+    callerPhone?: string;
+    text?: unknown;
+    isOwner?: boolean;
+    clientTempId?: unknown;
+  }): StoredPostComment => {
+    const cleanPostId = sanitizeTextField(params.postId, 64);
+    const postIdx = posts.findIndex((p) => p.id === cleanPostId);
+    if (postIdx < 0) throw new Error('تعذر إضافة التعليق: البوست غير موجود.');
+    const cleanText = sanitizeTextField(params.text, 500);
+    if (!cleanText) throw new Error('نص التعليق مطلوب (أقصاه 500 حرف).');
+    if (!params.isOwner && containsProfanity(cleanText, 'posts')) {
+      throw new Error('تم رفض التعليق لاحتوائه على ألفاظ محظورة وفق فلتر البوستات.');
+    }
+    const cleanCallerKey = sanitizeTextField(params.callerKey, 80) || 'unknown_user';
+    const cleanCallerPhone = params.isOwner ? '' : sanitizePhoneField(params.callerPhone, 30);
+    const cleanCallerName =
+      params.isOwner
+        ? 'إدارة نظام المتابعة'
+        : profiles.get(cleanCallerKey)?.operatorName ||
+          sanitizeTextField(params.callerKey, 80) ||
+          'مستخدم_عام';
+
+    const cleanTempId = sanitizeTextField(params.clientTempId, 64);
+    if (cleanTempId) {
+      const existingDup = postComments.find(
+        (c) => c.postId === cleanPostId && c.authorKey === cleanCallerKey && c.clientTempId === cleanTempId
+      );
+      if (existingDup) return existingDup;
+    }
+
+    const comment: StoredPostComment = {
+      id: `comment_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
+      ...(cleanTempId ? { clientTempId: cleanTempId } : {}),
+      postId: cleanPostId,
+      authorKey: cleanCallerKey,
+      authorName: cleanCallerName,
+      authorPhone: cleanCallerPhone,
+      text: cleanText,
+      createdAt: new Date().toISOString(),
+    };
+
+    postComments.push(comment);
+    // الحد الأقصى لكل بوست: أقدم التعليقات تُحذف مع الحفاظ على الباقي
+    const perPost = postComments.filter((c) => c.postId === cleanPostId);
+    if (perPost.length > MAX_COMMENTS_PER_POST) {
+      const overflow = perPost.slice(0, perPost.length - MAX_COMMENTS_PER_POST).map((c) => c.id);
+      postComments = postComments.filter((c) => !overflow.includes(c.id));
+    }
+    if (postComments.length > MAX_POST_COMMENTS) {
+      const postIds = new Set(posts.map((p) => p.id));
+      const kept = postComments.filter((c) => postIds.has(c.postId));
+      postComments = kept.slice(-MAX_POST_COMMENTS);
+    }
+    writeCommentsToDisk();
+    return comment;
+  };
+
+  const deleteComment = (params: {
+    commentId: string;
+    postId: string;
+    callerKey: string;
+    callerDeviceId?: string;
+    callerPhone?: string;
+    isOwner?: boolean;
+  }): { ok: boolean; status: 200 | 403 | 404; error?: string } => {
+    const cleanCommentId = sanitizeTextField(params.commentId, 64);
+    const cleanPostId = sanitizeTextField(params.postId, 64);
+    const idx = postComments.findIndex((c) => c.id === cleanCommentId && c.postId === cleanPostId);
+    if (idx < 0) return { ok: false, status: 404, error: 'التعليق غير موجود.' };
+
+    const target = postComments[idx];
+    const isAuthor = isMatchingCommentAuthor(target, params);
+    if (!isAuthor && !params.isOwner) {
+      return { ok: false, status: 403, error: 'لا تملك صلاحية حذف تعليق مستخدم آخر.' };
+    }
+
+    postComments.splice(idx, 1);
+    writeCommentsToDisk();
     return { ok: true, status: 200 };
   };
 
@@ -728,6 +882,10 @@ export function createSocialStore(options?: {
     return count;
   };
 
+  const listAllPostComments = (): StoredPostComment[] => {
+    return [...postComments].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  };
+
   return {
     upsertProfile,
     getProfile,
@@ -737,6 +895,10 @@ export function createSocialStore(options?: {
     createPost,
     updatePost,
     deletePost,
+    listCommentsForPost,
+    addComment,
+    deleteComment,
+    listAllPostComments,
     listThreadsForCaller,
     getThreadMessages,
     listAllChatMessages,

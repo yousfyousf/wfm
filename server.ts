@@ -361,6 +361,7 @@ async function startServer() {
     profilesFilePath: path.join(serverDataDir, 'social-profiles.json'),
     postsFilePath: path.join(serverDataDir, 'social-posts.json'),
     chatsFilePath: path.join(serverDataDir, 'social-chats.json'),
+    commentsFilePath: path.join(serverDataDir, 'social-comments.json'),
   });
   socialStore.ensureWelcomePost();
 
@@ -2553,6 +2554,68 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true, deletedId: req.params.id });
   });
 
+  // ---------------- Post Comments (تعليقات البوستات) ----------------
+  app.get('/api/posts/:id/comments', (req, res) => {
+    const actor = extractSocialActor(req);
+    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+    const cleanId = sanitizeTextField(req.params.id, 64);
+    if (!cleanId) {
+      res.status(400).json({ ok: false, error: 'معرّف البوست غير صالح.' });
+      return;
+    }
+    res.json({ ok: true, postId: cleanId, comments: socialStore.listCommentsForPost(cleanId) });
+  });
+
+  app.post('/api/posts/:id/comments', (req, res) => {
+    try {
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      if (
+        !takeRateLimitSlot(
+          `comments-create:${getRequestIp(req)}:${actor.callerKey}`,
+          60,
+          10 * 60 * 1000
+        )
+      ) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز حد التعليقات مؤقتاً. حاول بعد قليل.' });
+        return;
+      }
+      const created = socialStore.addComment({
+        postId: req.params.id,
+        callerKey: actor.callerKey,
+        callerDeviceId: actor.deviceId,
+        callerPhone: actor.operatorPhone,
+        isOwner: actor.isOwner,
+        text: actor.body.text,
+        clientTempId: actor.body.clientTempId,
+      });
+      res.status(201).json({ ok: true, comment: created });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'تعذر إضافة التعليق.',
+      });
+    }
+  });
+
+  app.delete('/api/posts/:id/comments/:commentId', (req, res) => {
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
+    const outcome = socialStore.deleteComment({
+      commentId: req.params.commentId,
+      postId: req.params.id,
+      callerKey: actor.callerKey,
+      callerDeviceId: actor.deviceId,
+      callerPhone: actor.operatorPhone,
+      isOwner: actor.isOwner,
+    });
+    if (!outcome.ok) {
+      res.status(outcome.status).json({ ok: false, error: outcome.error });
+      return;
+    }
+    res.json({ ok: true, deletedId: req.params.commentId });
+  });
+
   app.get('/api/chat/threads', (req, res) => {
     const actor = requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
@@ -2836,6 +2899,36 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       return;
     }
     res.json({ ok: true, post: outcome.post });
+  });
+
+  // إدارة التعليقات من الداشبورد (عرض + حذف) دون فقدانها
+  app.get('/api/dashboard/posts/:id/comments', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requireOwnerSession(req, res)) return;
+    const cleanId = sanitizeTextField(req.params.id, 64);
+    res.json({ ok: true, postId: cleanId, comments: socialStore.listCommentsForPost(cleanId) });
+  });
+
+  app.get('/api/dashboard/comments', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requireOwnerSession(req, res)) return;
+    res.json({ ok: true, comments: socialStore.listAllPostComments() });
+  });
+
+  app.delete('/api/dashboard/posts/:id/comments/:commentId', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requireOwnerSession(req, res)) return;
+    const outcome = socialStore.deleteComment({
+      commentId: req.params.commentId,
+      postId: req.params.id,
+      callerKey: 'owner',
+      isOwner: true,
+    });
+    if (!outcome.ok) {
+      res.status(outcome.status).json({ ok: false, error: outcome.error || 'تعذر حذف التعليق.' });
+      return;
+    }
+    res.json({ ok: true, deletedId: req.params.commentId });
   });
 
   app.patch('/api/dashboard/chats/:id', (req, res) => {

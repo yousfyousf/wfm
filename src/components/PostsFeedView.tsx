@@ -19,11 +19,15 @@ import { OperatorProfile } from '../utils/operatorProfile';
 import {
   compressImageFileToDataUrl,
   createSocialPost,
+  createPostComment,
+  deletePostComment,
   deleteSocialPost,
   fetchOwnSocialProfile,
+  fetchPostComments,
   fetchPostsFeed,
   flushPostsOfflineOutbox,
   loadPostsOfflineOutbox,
+  SocialPostComment,
   SocialPostItem,
   updateSocialPost,
 } from '../utils/socialClient';
@@ -266,6 +270,11 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
       const res = await deleteSocialPost(postId);
       if (res.ok) {
         setPosts((prev) => prev.filter((p) => p.id !== postId));
+        setCommentsByPost((prev) => {
+          const next = { ...prev };
+          delete next[postId];
+          return next;
+        });
         setConfirmDeleteId(null);
       } else {
         const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
@@ -286,6 +295,83 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
       (myUserKey && post.authorKey === myUserKey) ||
       post.authorDeviceId === myDeviceId
     );
+  };
+
+  // ---------------- Post Comments (تعليقات البوستات) ----------------
+  const [commentsByPost, setCommentsByPost] = useState<Record<string, SocialPostComment[]>>({});
+  const [loadingCommentsPostId, setLoadingCommentsPostId] = useState<string | null>(null);
+  const [expandedCommentsPostId, setExpandedCommentsPostId] = useState<string | null>(null);
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
+  const [submittingCommentPostId, setSubmittingCommentPostId] = useState<string | null>(null);
+  const [deletingCommentId, setDeletingCommentId] = useState<string | null>(null);
+  const [queuedCommentNotice, setQueuedCommentNotice] = useState<string | null>(null);
+
+  const loadCommentsForPost = useCallback(
+    async (postId: string) => {
+      setLoadingCommentsPostId(postId);
+      try {
+        const res = await fetchPostComments(postId);
+        if (res.ok) {
+          setCommentsByPost((prev) => ({ ...prev, [postId]: res.comments }));
+        }
+      } finally {
+        setLoadingCommentsPostId(null);
+      }
+    },
+    []
+  );
+
+  const toggleComments = (postId: string) => {
+    const next = expandedCommentsPostId === postId ? null : postId;
+    setExpandedCommentsPostId(next);
+    setQueuedCommentNotice(null);
+    if (next && !commentsByPost[postId]) {
+      void loadCommentsForPost(postId);
+    }
+  };
+
+  const handleSubmitComment = async (postId: string) => {
+    const text = (commentDrafts[postId] || '').trim();
+    if (!text || submittingCommentPostId === postId) return;
+    setSubmittingCommentPostId(postId);
+    setQueuedCommentNotice(null);
+    try {
+      const res = await createPostComment(postId, text);
+      if (res.queuedOffline) {
+        setQueuedCommentNotice(
+          res.error || (isEn ? 'Comment queued offline.' : 'تم حفظ التعليق في صندوق الانتظار.')
+        );
+      } else if (res.ok && res.comment) {
+        const saved = res.comment;
+        setCommentsByPost((prev) => ({
+          ...prev,
+          [postId]: [...(prev[postId] || []), saved],
+        }));
+        setCommentDrafts((prev) => ({ ...prev, [postId]: '' }));
+      } else {
+        setQueuedCommentNotice(
+          res.error || (isEn ? 'Could not send comment.' : 'تعذر إرسال التعليق.')
+        );
+      }
+    } finally {
+      setSubmittingCommentPostId(null);
+    }
+  };
+
+  const handleDeleteComment = async (postId: string, commentId: string) => {
+    if (deletingCommentId === commentId) return;
+    setDeletingCommentId(commentId);
+    try {
+      const res = await deletePostComment(postId, commentId);
+      if (res.ok) {
+        setCommentsByPost((prev) => ({
+          ...prev,
+          [postId]: (prev[postId] || []).filter((c) => c.id !== commentId),
+        }));
+      }
+    } finally {
+      setDeletingCommentId(null);
+    }
   };
 
   const filteredPosts = useMemo(() => {
@@ -773,6 +859,137 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
                     />
                   </div>
                 )}
+
+                {/* تعليقات البوست */}
+                <div className="pt-1" data-testid={`post-comments-section-${post.id}`}>
+                  <button
+                    type="button"
+                    onClick={() => toggleComments(post.id)}
+                    data-testid={`post-comments-toggle-${post.id}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg glass-subtle px-2 py-1 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:text-sky-500"
+                  >
+                    <MessageSquarePlus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{isEn ? 'Comments' : 'التعليقات'}</span>
+                    {(commentsByPost[post.id]?.length || 0) > 0 && (
+                      <span
+                        data-testid={`post-comments-count-${post.id}`}
+                        className="rounded-full bg-sky-500/15 px-1.5 py-0.5 font-mono-num text-[10px] font-bold text-sky-700 dark:text-sky-300"
+                      >
+                        {commentsByPost[post.id]?.length}
+                      </span>
+                    )}
+                  </button>
+
+                  {expandedCommentsPostId === post.id && (
+                    <div className="mt-2 space-y-2.5" data-testid={`post-comments-panel-${post.id}`}>
+                      {loadingCommentsPostId === post.id && (
+                        <p className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                          <span>{isEn ? 'Loading comments…' : 'جاري تحميل التعليقات…'}</span>
+                        </p>
+                      )}
+
+                      {(commentsByPost[post.id] || []).map((comment) => {
+                        const isMyComment =
+                          isOwner ||
+                          (myUserKey && comment.authorKey === myUserKey) ||
+                          comment.authorKey === `dev_${myDeviceId}`;
+                        return (
+                          <div
+                            key={comment.id}
+                            data-testid={`post-comment-item-${comment.id}`}
+                            className="rounded-xl border border-slate-200/70 dark:border-slate-700/70 bg-white/70 dark:bg-slate-900/60 px-3 py-2"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                                {comment.authorName}
+                                <span className="ms-1.5 font-mono-num text-[10px] font-normal text-slate-400">
+                                  {formatRelativeTime(comment.createdAt, language)}
+                                </span>
+                              </p>
+                              {isMyComment && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteComment(post.id, comment.id)}
+                                  data-testid={`post-comment-delete-${comment.id}`}
+                                  disabled={deletingCommentId === comment.id}
+                                  title={isEn ? 'Delete comment' : 'حذف التعليق'}
+                                  className="p-1 rounded-md text-slate-400 hover:text-rose-500"
+                                >
+                                  {deletingCommentId === comment.id ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="w-3 h-3" />
+                                  )}
+                                </button>
+                              )}
+                            </div>
+                            <p className="mt-0.5 text-xs text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed">
+                              {comment.text}
+                            </p>
+                          </div>
+                        );
+                      })}
+
+                      {loadingCommentsPostId !== post.id &&
+                        (commentsByPost[post.id]?.length || 0) === 0 && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {isEn ? 'No comments yet — be the first.' : 'لا توجد تعليقات بعد — كن الأول.'}
+                          </p>
+                        )}
+
+                      <div className="flex items-center gap-2">
+                        <input
+                          data-testid={`comment-input-${post.id}`}
+                          type="text"
+                          maxLength={500}
+                          value={commentDrafts[post.id] || ''}
+                          onChange={(e) =>
+                            setCommentDrafts((prev) => ({
+                              ...prev,
+                              [post.id]: e.target.value,
+                            }))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleSubmitComment(post.id);
+                            }
+                          }}
+                          placeholder={isEn ? 'Write a comment…' : 'اكتب تعليقاً…'}
+                          className="min-h-[38px] flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-900 dark:text-white focus:border-sky-400 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          data-testid={`comment-submit-${post.id}`}
+                          disabled={
+                            submittingCommentPostId === post.id ||
+                            !(commentDrafts[post.id] || '').trim()
+                          }
+                          onClick={() => void handleSubmitComment(post.id)}
+                          className="inline-flex items-center gap-1 min-h-[38px] rounded-xl accent-btn px-3 text-xs font-bold text-white disabled:opacity-50"
+                        >
+                          {submittingCommentPostId === post.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Send className="w-3.5 h-3.5" />
+                          )}
+                          <span>{isEn ? 'Send' : 'إرسال'}</span>
+                        </button>
+                      </div>
+
+                      {queuedCommentNotice && (
+                        <p
+                          data-testid={`comment-queued-notice-${post.id}`}
+                          className="flex items-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300"
+                        >
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>{queuedCommentNotice}</span>
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
               </article>
             );
           })}

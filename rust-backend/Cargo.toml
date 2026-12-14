@@ -8,6 +8,9 @@ tokio = { version = "1", features = ["full"] }
 axum = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+rust_xlsxwriter = "0.77"
+calamine = "0.26"
+image = "0.25"
 # نربط الـ crate الذي أنشأناه سابقاً
 wfm_github_updates = { path = "../rust-github-updates", features = ["http"] }
 tower-http = { version = "0.5", features = ["cors"] }

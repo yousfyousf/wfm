@@ -309,6 +309,7 @@ import {
   fetchChatThreads,
   fetchPostsFeed,
   flushChatOfflineOutbox,
+  flushCommentsOfflineOutbox,
   flushPostsOfflineOutbox,
   hydrateSocialOutboxesFromIdb,
   syncRemoteProfanityRules,
@@ -3515,6 +3516,7 @@ export default function App() {
       },
       { name: 'posts', run: () => flushPostsOfflineOutbox() },
       { name: 'chat', run: () => flushChatOfflineOutbox() },
+      { name: 'comments', run: () => flushCommentsOfflineOutbox() },
       { name: 'notes', run: () => flushCloudNotesSync() },
     ]);
     if (!res.skippedOffline && res.failedSteps.length === 0 && res.finalStatus === 'synced') {

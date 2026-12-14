@@ -17,6 +17,7 @@ import {
 } from './profanityFilter';
 import {
   IDB_CHAT_OUTBOX_KEY,
+  IDB_COMMENTS_OUTBOX_KEY,
   IDB_POSTS_OUTBOX_KEY,
   notifyOutboxChanged,
   readStorageArrayWithFallback,
@@ -529,6 +530,192 @@ export async function deleteSocialPost(
   };
 }
 
+// ---------------- Post Comments (تعليقات البوستات) ----------------
+export interface SocialPostComment {
+  id: string;
+  clientTempId?: string;
+  postId: string;
+  authorKey: string;
+  authorName: string;
+  authorPhone: string;
+  text: string;
+  createdAt: string;
+}
+
+export const COMMENTS_OUTBOX_STORAGE_KEY = 'balaghat_comments_offline_outbox_v1';
+
+export interface QueuedOfflineComment {
+  clientTempId: string;
+  postId: string;
+  text: string;
+  createdAt: string;
+}
+
+let commentsOutboxMemory: QueuedOfflineComment[] = [];
+
+export function loadCommentsOfflineOutbox(): QueuedOfflineComment[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(COMMENTS_OUTBOX_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (Array.isArray(parsed)) {
+      return parsed.length >= commentsOutboxMemory.length ? parsed : commentsOutboxMemory;
+    }
+  } catch {
+    // ignore storage read error
+  }
+  return commentsOutboxMemory;
+}
+
+export function saveCommentsOfflineOutbox(items: QueuedOfflineComment[]): void {
+  const bounded = items.slice(-50);
+  commentsOutboxMemory = bounded;
+  if (typeof window === 'undefined') return;
+  writeStorageJsonResilient(COMMENTS_OUTBOX_STORAGE_KEY, IDB_COMMENTS_OUTBOX_KEY, bounded, {
+    trackArrayCount: true,
+  });
+}
+
+export function enqueueOfflineComment(comment: QueuedOfflineComment): QueuedOfflineComment[] {
+  const current = loadCommentsOfflineOutbox();
+  const next = upsertFifoQueueItem(current, comment, 50);
+  if (next !== current) {
+    saveCommentsOfflineOutbox(next);
+  }
+  return next;
+}
+
+export async function fetchPostComments(
+  postId: string
+): Promise<{ ok: boolean; comments: SocialPostComment[]; error?: string }> {
+  const qs = buildActorQuery();
+  const outcome = await getJsonFromBackendEndpoints<{
+    ok: boolean;
+    comments?: SocialPostComment[];
+  }>(`/api/posts/${encodeURIComponent(postId)}/comments?${qs}`, {
+    headers: buildActorHeaders(),
+  });
+  return {
+    ok: outcome.ok,
+    comments: outcome.data?.comments || [],
+    error: outcome.error,
+  };
+}
+
+export async function createPostComment(
+  postId: string,
+  text: string,
+  clientTempId?: string
+): Promise<{ ok: boolean; queuedOffline?: boolean; comment?: SocialPostComment; error?: string }> {
+  const profile = loadOperatorProfile();
+  const deviceId = getOrCreateDeviceId();
+  const cleanId =
+    clientTempId ||
+    `comment_tmp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+  const enqueueAndQueue = (): { ok: boolean; queuedOffline: true; error: string } => {
+    enqueueOfflineComment({
+      clientTempId: cleanId,
+      postId,
+      text,
+      createdAt: new Date().toISOString(),
+    });
+    return {
+      ok: false,
+      queuedOffline: true,
+      error: 'تم حفظ تعليقك في صندوق الانتظار وسيُنشر فور عودة الاتصال.',
+    };
+  };
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return enqueueAndQueue();
+  }
+
+  const outcome = await postJsonToBackendEndpoints<{
+    ok: boolean;
+    comment?: SocialPostComment;
+  }>(
+    `/api/posts/${encodeURIComponent(postId)}/comments`,
+    {
+      deviceId,
+      operatorName: profile.name || 'مستخدم_عام',
+      operatorPhone: profile.phone || '',
+      text,
+      clientTempId: cleanId,
+    },
+    { headers: buildActorHeaders() }
+  );
+
+  if (!outcome.ok && outcome.retriable) {
+    setLastSyncError(outcome.error || 'تعذر الوصول للخادم أثناء إرسال التعليق');
+    return enqueueAndQueue();
+  }
+
+  if (outcome.ok) {
+    setLastSyncError(null);
+  } else if (outcome.error) {
+    setLastSyncError(outcome.error);
+  }
+
+  return {
+    ok: outcome.ok,
+    comment: outcome.data?.comment,
+    error: outcome.error,
+  };
+}
+
+export async function deletePostComment(
+  postId: string,
+  commentId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const qs = buildActorQuery();
+  const outcome = await deleteJsonFromBackendEndpoints(
+    `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}?${qs}`,
+    { headers: buildActorHeaders() }
+  );
+  return {
+    ok: outcome.ok,
+    error: outcome.error,
+  };
+}
+
+let isFlushingComments = false;
+
+export async function flushCommentsOfflineOutbox(): Promise<number> {
+  if (isFlushingComments) return 0;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return 0;
+  const queued = await readStorageArrayWithFallback<QueuedOfflineComment>(
+    COMMENTS_OUTBOX_STORAGE_KEY,
+    IDB_COMMENTS_OUTBOX_KEY
+  );
+  if (queued.length === 0) {
+    if (commentsOutboxMemory.length > 0) saveCommentsOfflineOutbox([]);
+    return 0;
+  }
+
+  isFlushingComments = true;
+  const remaining: QueuedOfflineComment[] = [];
+  let flushedCount = 0;
+
+  try {
+    for (let i = 0; i < queued.length; i += 1) {
+      const item = queued[i];
+      const res = await createPostComment(item.postId, item.text, item.clientTempId);
+      if (res.ok) {
+        flushedCount += 1;
+      } else if (res.queuedOffline) {
+        // Strict FIFO: keep remaining items in exact order on connectivity failure
+        remaining.push(item, ...queued.slice(i + 1));
+        break;
+      }
+    }
+    saveCommentsOfflineOutbox(remaining);
+    return flushedCount;
+  } finally {
+    isFlushingComments = false;
+  }
+}
+
 // ---------------- Chat & Offline Outbox ----------------
 export interface QueuedOfflineChatMessage {
   clientTempId: string;
@@ -577,9 +764,10 @@ export function enqueueOfflineChatMessage(
 export async function hydrateSocialOutboxesFromIdb(): Promise<{
   postsCount: number;
   chatCount: number;
+  commentsCount: number;
 }> {
-  if (typeof window === 'undefined') return { postsCount: 0, chatCount: 0 };
-  const [posts, chats] = await Promise.all([
+  if (typeof window === 'undefined') return { postsCount: 0, chatCount: 0, commentsCount: 0 };
+  const [posts, chats, comments] = await Promise.all([
     readStorageArrayWithFallback<QueuedOfflinePost>(
       POSTS_OUTBOX_STORAGE_KEY,
       IDB_POSTS_OUTBOX_KEY
@@ -587,6 +775,10 @@ export async function hydrateSocialOutboxesFromIdb(): Promise<{
     readStorageArrayWithFallback<QueuedOfflineChatMessage>(
       CHAT_OUTBOX_STORAGE_KEY,
       IDB_CHAT_OUTBOX_KEY
+    ),
+    readStorageArrayWithFallback<QueuedOfflineComment>(
+      COMMENTS_OUTBOX_STORAGE_KEY,
+      IDB_COMMENTS_OUTBOX_KEY
     ),
   ]);
   if (posts.length > 0) {
@@ -597,10 +789,14 @@ export async function hydrateSocialOutboxesFromIdb(): Promise<{
     chatOutboxMemory = chats;
     setMemoryPendingCount(CHAT_OUTBOX_STORAGE_KEY, chats.length);
   }
-  if (posts.length > 0 || chats.length > 0) {
+  if (comments.length > 0) {
+    commentsOutboxMemory = comments;
+    setMemoryPendingCount(COMMENTS_OUTBOX_STORAGE_KEY, comments.length);
+  }
+  if (posts.length > 0 || chats.length > 0 || comments.length > 0) {
     notifyOutboxChanged();
   }
-  return { postsCount: posts.length, chatCount: chats.length };
+  return { postsCount: posts.length, chatCount: chats.length, commentsCount: comments.length };
 }
 
 export async function fetchChatThreads(): Promise<{

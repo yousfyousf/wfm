@@ -103,6 +103,8 @@ import {
   saveFlowmeterSharedGroups,
   type FlowmeterGroupMap,
 } from '../utils/flowmeterLogic';
+import { isDailyPumpingTemplate } from '../utils/dailyPumpingTemplate';
+import { buildPumpingKpiCards } from '../utils/templateKpiContext';
 import {
   prepareDraftForDynamicSubmit,
   resolveDynamicFormModel,
@@ -655,6 +657,38 @@ export const ActiveTemplateInspectionView: React.FC<
       sharedFlowmeterGroups,
     ]
   );
+
+  // مؤشرات القالب نفسه (مستقلة تماماً عن مؤشرات «لوحة البلاغات»):
+  // إجمالي الكمية / عدد المواقع / تنبيهات (بعد < قبل) / أيام الترحيل التلقائي
+  const isDailyPumpingActive = useMemo(
+    () =>
+      isDailyPumpingTemplate({
+        programName: templateTab.name,
+        templateName: tpl.name,
+      }),
+    [templateTab.name, tpl.name]
+  );
+
+  const templateKpiCards = useMemo(() => {
+    if (!isFlowmeterActive) return undefined;
+    const matrix = flowmeterMatrix;
+    let negativeWarningsCount = 0;
+    let carriedForwardCount = 0;
+    if (matrix) {
+      for (const cellsByDate of Object.values(matrix.cells)) {
+        for (const cell of Object.values(cellsByDate)) {
+          if (cell.isNegativeDelta) negativeWarningsCount += 1;
+          if (cell.isCarriedForward && !cell.recordIds?.length) carriedForwardCount += 1;
+        }
+      }
+    }
+    return buildPumpingKpiCards(isDailyPumpingActive ? 'daily_pumping' : 'pumping', {
+      totalQuantity: matrix?.grandTotal ?? 0,
+      locationsCount: matrix?.locations.length ?? 0,
+      negativeWarningsCount,
+      carriedForwardCount,
+    });
+  }, [isFlowmeterActive, isDailyPumpingActive, flowmeterMatrix]);
 
   const handleInlineMatrixReadingCommit = (
     loc: string,
@@ -1633,14 +1667,18 @@ export const ActiveTemplateInspectionView: React.FC<
         </div>
       )}
 
-      {/* Exact 1:1 Reports Board Structure: KPI Strip + Dynamic ReportForm + ReportsTable + ReportsAnalyticsSection */}
-      <div className="min-w-0 space-y-5">
+      {/* Template-owned KPI strip (no Reports Board leakage) + Dynamic ReportForm + ReportsTable + ReportsAnalyticsSection */}
+      <div
+        className="min-w-0 space-y-5"
+        data-template-page={templateKpiCards ? (isDailyPumpingActive ? 'daily-pumping' : 'pumping') : 'complaints'}
+      >
         <WorkspaceKpiStatCards
           reports={filteredReports}
           maxDelayThreshold={alertSettings.maxDelayMinutesThreshold || 15}
           palette="violet"
           isFlowmeterMode={isFlowmeterActive}
           flowmeterTotalQuantity={flowmeterCarryResult?.totalQuantity}
+          kpiCards={templateKpiCards}
         />
 
         <ReportForm

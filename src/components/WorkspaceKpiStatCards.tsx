@@ -4,14 +4,30 @@ import {
   CheckCircle2,
   Droplets,
   FileSpreadsheet,
+  MapPin,
+  Repeat,
   ShieldCheck,
 } from 'lucide-react';
 import {
   getStatCardPaletteStyles,
   type StatCardPaletteId,
 } from '../utils/appearance';
+import {
+  type KpiCardIconMap,
+  type TemplateKpiCardDef,
+} from '../utils/templateKpiContext';
 import { calculateAssignmentMinutes, type ReportRecord } from '../utils/reportLogic';
 import { useLanguage } from '../utils/i18n';
+
+const KPI_ICON_MAP: KpiCardIconMap = {
+  file: FileSpreadsheet,
+  check: CheckCircle2,
+  alert: AlertTriangle,
+  droplets: Droplets,
+  map: MapPin,
+  repeat: Repeat,
+  shield: ShieldCheck,
+};
 
 interface WorkspaceKpiStatCardsProps {
   reports: ReportRecord[];
@@ -19,6 +35,11 @@ interface WorkspaceKpiStatCardsProps {
   palette: StatCardPaletteId;
   flowmeterTotalQuantity?: number;
   isFlowmeterMode?: boolean;
+  /**
+   * مؤشرات القالب نفسه (صفحة مستقلة): عند تمريرها تُعرض بدلًا من مؤشرات
+   * «لوحة البلاغات» حتى لا تستورد صفحة القالب تسميات أو منطق «لوحة البلاغات».
+   */
+  kpiCards?: TemplateKpiCardDef[];
 }
 
 export const WorkspaceKpiStatCards: React.FC<WorkspaceKpiStatCardsProps> = ({
@@ -27,10 +48,65 @@ export const WorkspaceKpiStatCards: React.FC<WorkspaceKpiStatCardsProps> = ({
   palette,
   flowmeterTotalQuantity,
   isFlowmeterMode = false,
+  kpiCards,
 }) => {
   const { language, isRtl } = useLanguage();
   const isEn = language === 'en';
   const styles = useMemo(() => getStatCardPaletteStyles(palette), [palette]);
+
+  // Template-owned KPI cards (independent page per template)
+  if (kpiCards && kpiCards.length > 0) {
+    const slots: Array<'total' | 'onTime' | 'delayed' | 'compliance'> = [
+      'total',
+      'onTime',
+      'delayed',
+      'compliance',
+    ];
+    return (
+      <section
+        dir={isRtl ? 'rtl' : 'ltr'}
+        data-testid="workspace-kpi-stat-cards"
+        data-stat-palette={palette}
+        data-kpi-source="template"
+        aria-label={isEn ? 'Template Key Performance Indicators' : 'مؤشرات القالب'}
+        className="grid grid-cols-2 lg:grid-cols-4 gap-3"
+      >
+        {kpiCards.slice(0, 4).map((card, idx) => {
+          const slot = card.styleSlot || slots[idx] || 'total';
+          const slotStyles = styles[slot];
+          const Icon = KPI_ICON_MAP[card.icon] || Droplets;
+          return (
+            <div
+              key={card.key}
+              data-testid={`kpi-stat-card-${card.key}`}
+              className={`glass-surface rounded-2xl border p-3.5 sm:p-4 transition-all ${slotStyles.container}`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className={`text-[11px] font-bold truncate ${slotStyles.badgeText}`}>
+                    {isEn ? card.labelEn : card.labelAr}
+                  </p>
+                  <p
+                    data-testid={`kpi-card-${card.key}-value`}
+                    className={`mt-1 text-2xl sm:text-3xl font-extrabold font-mono-num ${slotStyles.valueText}`}
+                  >
+                    {card.value.toLocaleString('en-US')}
+                    {card.valueSuffix || ''}
+                  </p>
+                </div>
+                <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${slotStyles.iconBg}`}>
+                  <Icon className="w-4.5 h-4.5" aria-hidden="true" />
+                </div>
+              </div>
+              <p className="mt-1.5 text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                {isEn ? card.hintEn : card.hintAr}
+              </p>
+            </div>
+          );
+        })}
+      </section>
+    );
+  }
 
   const metrics = useMemo(() => {
     const threshold = Number.isFinite(maxDelayThreshold) && maxDelayThreshold > 0 ? maxDelayThreshold : 15;

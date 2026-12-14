@@ -321,6 +321,24 @@ export async function checkDashboardServerSession(options?: {
     }
 
     if (outcome.statusCode === 401 || (outcome.ok && outcome.data?.authenticated === false)) {
+      // «مفتوحة باستمرار حتى تسجيل الخروج» — a continuous session must NEVER be
+      // auto-logged-out. A server 401 here can only mean the request was
+      // transiently unauthenticated (e.g. slow/cold Cloud Run instance while the
+      // cookie jar is empty) or an expired server-side copy; the persisted
+      // continuous session stays authoritative so the dashboard remains open
+      // seamlessly (offline-first) until the user explicitly signs out.
+      const isContinuousSession = Boolean(persisted?.isContinuous || persisted?.stayDays === 0);
+      if (isContinuousSession && persisted?.token) {
+        return {
+          authenticated: true,
+          offlineOrUnreachable: true,
+          email: persisted.email,
+          expiresAt: persisted.expiresAt,
+          isContinuous: true,
+          stayDays: 0,
+          token: persisted.token,
+        };
+      }
       clearDashboardSessionStorage();
       emitDashboardSessionChanged({
         authenticated: false,

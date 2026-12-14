@@ -26,6 +26,7 @@ import {
   normalizeFlowmeterLocationKey,
   type FlowmeterGroupMap,
 } from './flowmeterLogic';
+import { DAILY_PUMPING_DAY_SUBCOLUMNS, isDailyPumpingTemplate } from './dailyPumpingTemplate';
 
 const COLUMN_WIDTHS = [6, 14, 22, 16, 20, 15, 15, 19, 15, 16, 22, 16, 28, 19, 19];
 
@@ -109,12 +110,18 @@ function appendFlowmeterMatrixWorksheet(params: {
       )
     );
 
+  // قالب «كميات الضخ اليومية»: عمودان ثابتان (CITY + اسم المدينة/ قرية)
+  // وأربعة أعمدة فرعية لكل يوم (قبل/بعد/الكمية/صورة الفلوميتر) + TOTAL
+  const isDailyPumping = isDailyPumpingTemplate({ programName: options.programName });
+  const leadingCols = isDailyPumping ? 2 : 1;
+  const subCols = isDailyPumping ? 4 : 3;
+
   const baseLocations =
     options.flowmeterLocations && options.flowmeterLocations.length > 0
       ? options.flowmeterLocations
-      : isGazala
-      ? GAZALA_WATER_LOCATIONS
-      : [];
+      : isGazala || isDailyPumping
+        ? GAZALA_WATER_LOCATIONS
+        : [];
 
   const matrix = buildFlowmeterMonthlyMatrix({
     records: rows,
@@ -129,7 +136,7 @@ function appendFlowmeterMatrixWorksheet(params: {
       ? matrix.isoDates
       : dates.map((d) => formatDateToIsoYmd(d));
 
-  const totalColIdx = 2 + dates.length * 3;
+  const totalColIdx = leadingCols + dates.length * subCols;
   const totalColLetter = getExcelColumnLetter(totalColIdx);
 
   const ws = workbook.addWorksheet(safeName, {
@@ -146,11 +153,20 @@ function appendFlowmeterMatrixWorksheet(params: {
     ? formatArabicMonthLabel(options.selectedMonth)
     : safeName;
 
-  const row1Values: Array<string | number> = ['اسم المدينة/ قرية'];
-  const row2Values: Array<string | number> = [''];
+  const row1Values: Array<string | number> = isDailyPumping
+    ? ['CITY', 'اسم المدينة/ قرية']
+    : ['اسم المدينة/ قرية'];
+  const row2Values: Array<string | number> = isDailyPumping
+    ? ['(اختياري)', '']
+    : [''];
   dates.forEach((_d, dIdx) => {
-    row1Values.push(isoDates[dIdx], '', '');
-    row2Values.push('صوره الفولمياتر', 'قرائة الفلومياتر', 'الكمية المستهلكه');
+    row1Values.push(isoDates[dIdx]);
+    for (let i = 1; i < subCols; i += 1) row1Values.push('');
+    if (isDailyPumping) {
+      row2Values.push(DAILY_PUMPING_DAY_SUBCOLUMNS[0], DAILY_PUMPING_DAY_SUBCOLUMNS[1], DAILY_PUMPING_DAY_SUBCOLUMNS[2], DAILY_PUMPING_DAY_SUBCOLUMNS[3]);
+    } else {
+      row2Values.push('صوره الفولمياتر', 'قرائة الفلومياتر', 'الكمية المستهلكه');
+    }
   });
   row1Values.push(monthHeaderLabel);
   row2Values.push('TOTAL');
@@ -160,11 +176,13 @@ function appendFlowmeterMatrixWorksheet(params: {
   r1.height = 28;
   r2.height = 28;
 
-  // Merge A1:A2 and each 3-column date header block
-  ws.mergeCells(1, 1, 2, 1);
+  // Merge leading columns (CITY + name for daily-pumping) and each date header block
+  for (let lc = 1; lc <= leadingCols; lc += 1) {
+    ws.mergeCells(1, lc, 2, lc);
+  }
   dates.forEach((_d, dIdx) => {
-    const startCol = 2 + dIdx * 3;
-    ws.mergeCells(1, startCol, 1, startCol + 2);
+    const startCol = leadingCols + dIdx * subCols;
+    ws.mergeCells(1, startCol, 1, startCol + subCols - 1);
   });
 
   const headerBorder: Partial<ExcelJS.Borders> = {
@@ -207,50 +225,88 @@ function appendFlowmeterMatrixWorksheet(params: {
     }
   });
 
-  ws.getColumn(1).width = 34;
+  ws.getColumn(1).width = isDailyPumping ? 18 : 34;
+  if (isDailyPumping) {
+    ws.getColumn(2).width = 34;
+  }
   dates.forEach((_d, dIdx) => {
-    const startCol = 2 + dIdx * 3;
-    ws.getColumn(startCol).width = 19; // photo cell width
-    ws.getColumn(startCol + 1).width = 16; // reading
-    ws.getColumn(startCol + 2).width = 17; // consumed
+    const startCol = leadingCols + dIdx * subCols;
+    if (isDailyPumping) {
+      ws.getColumn(startCol).width = 14; // قبل
+      ws.getColumn(startCol + 1).width = 14; // بعد
+      ws.getColumn(startCol + 2).width = 16; // الكمية
+      ws.getColumn(startCol + 3).width = 19; // صورة الفلوميتر
+    } else {
+      ws.getColumn(startCol).width = 19; // photo cell width
+      ws.getColumn(startCol + 1).width = 16; // reading
+      ws.getColumn(startCol + 2).width = 17; // consumed
+    }
   });
   ws.getColumn(totalColIdx).width = 16;
 
   matrix.locations.forEach((loc, idx) => {
     const excelRowNum = 3 + idx;
-    const rowValues: Array<string | number | { formula: string; result: number }> = [loc];
+    const rowValues: Array<string | number | { formula: string; result: number }> = isDailyPumping
+      ? ['', loc] // CITY (اختياري) + اسم المدينة/ قرية
+      : [loc];
     const consumedCellRefs: string[] = [];
     const pendingImages: Array<{ colIdxZeroBased: number; dataUrl: string }> = [];
     const carriedReadingCols = new Set<number>();
+    const negativeDeltaCols = new Set<number>();
 
     dates.forEach((dateStr, dIdx) => {
-      const startCol = 2 + dIdx * 3;
+      const startCol = leadingCols + dIdx * subCols;
       const cellData = matrix.cells[loc]?.[dateStr] ?? {
         reading: null,
         dailyQuantity: 0,
         photoUrl: '',
         isCarriedForward: false,
+        previousReading: undefined,
+        isNegativeDelta: false,
       };
 
-      // Photo sub-column
-      rowValues.push('');
-      if (cellData.photoUrl && cellData.photoUrl.startsWith('data:image/')) {
-        pendingImages.push({
-          colIdxZeroBased: startCol - 1,
-          dataUrl: cellData.photoUrl,
-        });
-      }
+      if (isDailyPumping) {
+        // قالب كميات الضخ اليومية: قبل | بعد | الكمية | صورة الفلوميتر
+        // خلايا القراءات تبقى قيمًا عادية قابلة للتعديل اليدوي في أي وقت
+        rowValues.push(cellData.previousReading !== null && cellData.previousReading !== undefined ? cellData.previousReading : '');
+        rowValues.push(cellData.reading !== null ? cellData.reading : '');
+        const consumedVal = cellData.reading !== null ? cellData.dailyQuantity : 0;
+        rowValues.push(consumedVal);
+        rowValues.push(''); // صورة الفلوميتر (خانة الصورة العائمة)
+        if (cellData.photoUrl && cellData.photoUrl.startsWith('data:image/')) {
+          pendingImages.push({
+            colIdxZeroBased: startCol + 2, // عمود الصورة الفرعي (الرابع)
+            dataUrl: cellData.photoUrl,
+          });
+        }
+        if (cellData.isCarriedForward && cellData.reading !== null) {
+          carriedReadingCols.add(startCol + 1);
+        }
+        if (cellData.isNegativeDelta) {
+          negativeDeltaCols.add(startCol + 2);
+        }
+        consumedCellRefs.push(`${getExcelColumnLetter(startCol + 2)}${excelRowNum}`);
+      } else {
+        // Photo sub-column
+        rowValues.push('');
+        if (cellData.photoUrl && cellData.photoUrl.startsWith('data:image/')) {
+          pendingImages.push({
+            colIdxZeroBased: startCol - 1,
+            dataUrl: cellData.photoUrl,
+          });
+        }
 
-      // Reading sub-column (carried forward or actual)
-      rowValues.push(cellData.reading !== null ? cellData.reading : '');
-      if (cellData.isCarriedForward && cellData.reading !== null) {
-        carriedReadingCols.add(startCol + 1);
-      }
+        // Reading sub-column (carried forward or actual)
+        rowValues.push(cellData.reading !== null ? cellData.reading : '');
+        if (cellData.isCarriedForward && cellData.reading !== null) {
+          carriedReadingCols.add(startCol + 1);
+        }
 
-      // Consumed sub-column
-      const consumedVal = cellData.reading !== null ? cellData.dailyQuantity : 0;
-      rowValues.push(consumedVal);
-      consumedCellRefs.push(`${getExcelColumnLetter(startCol + 2)}${excelRowNum}`);
+        // Consumed sub-column
+        const consumedVal = cellData.reading !== null ? cellData.dailyQuantity : 0;
+        rowValues.push(consumedVal);
+        consumedCellRefs.push(`${getExcelColumnLetter(startCol + 2)}${excelRowNum}`);
+      }
     });
 
     const siteTotal = matrix.siteTotals[loc] ?? 0;
@@ -268,20 +324,32 @@ function appendFlowmeterMatrixWorksheet(params: {
       const isLocCol = c === 1;
       const isTotalCol = c === totalColIdx;
       const isCarriedCell = carriedReadingCols.has(c);
+      const isNegativeCell = negativeDeltaCols.has(c);
 
       cell.font = {
         name: 'Cairo',
         size: 10,
-        bold: isLocCol || isTotalCol,
+        bold: isLocCol || isTotalCol || isNegativeCell,
         italic: isCarriedCell,
         color: {
-          argb: isCarriedCell
+          argb: isNegativeCell
+            ? 'FFDC2626'
+            : isCarriedCell
             ? 'FF475569'
             : isTotalCol
             ? `FF${headerHex}`
             : 'FF0F172A',
         },
       };
+      if (isNegativeCell) {
+        // تنبيه واضح: القراءة بعد < قبل
+        cell.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: 'FFFEE2E2' },
+        };
+        continue;
+      }
       cell.alignment = {
         horizontal: isLocCol ? (rightToLeft ? 'right' : 'left') : 'center',
         vertical: 'middle',
@@ -307,24 +375,38 @@ function appendFlowmeterMatrixWorksheet(params: {
         br: { col: img.colIdxZeroBased + 0.95, row: excelRowNum - 1 + 0.94 },
         editAs: 'twoCell',
       } as unknown as Parameters<typeof ws.addImage>[1]);
+      // تضخيم ارتفاع الصف ليتسع للصورة العائمة
+      const imgRow = ws.getRow(excelRowNum);
+      if ((imgRow.height || 0) < 68) {
+        imgRow.height = 68;
+      }
     }
   });
 
   if (matrix.locations.length > 0) {
     const firstDataRow = 3;
     const lastDataRow = 2 + matrix.locations.length;
-    const totalsValues: Array<string | number | { formula: string; result: number }> = [
-      'TOTAL',
-    ];
+    const totalsValues: Array<string | number | { formula: string; result: number }> =
+      isDailyPumping ? ['TOTAL', ''] : ['TOTAL'];
     dates.forEach((dateStr, dIdx) => {
-      const startCol = 2 + dIdx * 3;
+      const startCol = leadingCols + dIdx * subCols;
       const consumedColLetter = getExcelColumnLetter(startCol + 2);
-      totalsValues.push('');
-      totalsValues.push('');
-      totalsValues.push({
-        formula: `SUM(${consumedColLetter}${firstDataRow}:${consumedColLetter}${lastDataRow})`,
-        result: matrix.dateTotals[dateStr] ?? 0,
-      });
+      if (isDailyPumping) {
+        totalsValues.push(''); // قبل
+        totalsValues.push(''); // بعد
+        totalsValues.push({
+          formula: `SUM(${consumedColLetter}${firstDataRow}:${consumedColLetter}${lastDataRow})`,
+          result: matrix.dateTotals[dateStr] ?? 0,
+        });
+        totalsValues.push(''); // صورة الفلوميتر
+      } else {
+        totalsValues.push('');
+        totalsValues.push('');
+        totalsValues.push({
+          formula: `SUM(${consumedColLetter}${firstDataRow}:${consumedColLetter}${lastDataRow})`,
+          result: matrix.dateTotals[dateStr] ?? 0,
+        });
+      }
     });
     totalsValues.push({
       formula: `SUM(${totalColLetter}${firstDataRow}:${totalColLetter}${lastDataRow})`,
@@ -359,8 +441,10 @@ function appendFlowmeterMatrixWorksheet(params: {
     }
   }
 
+  const firstDataColLetter =
+    leadingCols === 1 ? 'A' : getExcelColumnLetter(leadingCols + 1);
   const lastFilterRow = Math.max(2, 2 + matrix.locations.length);
-  ws.autoFilter = `A2:${totalColLetter}${lastFilterRow}`;
+  ws.autoFilter = `${firstDataColLetter}2:${totalColLetter}${lastFilterRow}`;
 }
 
 export async function exportReportsToExcelBlob(
