@@ -233,6 +233,27 @@ export function saveSyncQueue(
   notifyOutboxChanged();
 }
 
+export function addToSyncQueue(params: {
+  actionType: RealtimeSyncActionType;
+  username?: string;
+  userPhone?: string;
+  summary: string;
+  description?: string;
+  reportId?: string;
+  workOrder?: string;
+  report?: ReportRecord;
+  changes?: FieldChange[];
+  activityLog?: ActivityLogEntry;
+  metadata?: Record<string, unknown>;
+  now?: Date;
+}): string {
+  const event = createRealtimeSyncEvent(params);
+  const queue = loadSyncQueue();
+  const next = enqueueSyncEvent(queue, event);
+  saveSyncQueue(next);
+  return event.id;
+}
+
 export async function loadSyncQueueWithIdbFallback(): Promise<RealtimeSyncEvent[]> {
   if (typeof localStorage !== 'undefined') {
     try {
