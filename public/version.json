@@ -1,9 +1,9 @@
 {
-  "version": "2.0.28",
-  "releaseTitle": "الإصدار الثاني v2.0.28 — نظام متابعة البلاغات الميدانية",
-  "releaseNotes": "Release v2.0.28: Integrated version badge update check, clean single top bar operator name, resilient resumable downloads & Android APK in-app installer support",
+  "version": "2.0.30",
+  "releaseTitle": "الإصدار v2.0.30 — قوالب المشاركة بإضافة المالك + تفعيل اختياري لكل مستخدم",
+  "releaseNotes": "Release v2.0.30: Owner can add templates directly from dashboard; shared templates default inactive (opt-in only) — each user chooses which template to apply («كل قالب على روحه»); added template creation UI with category, program name, description",
   "exeDownloadUrl": "/api/download-exe",
   "apkDownloadUrl": "/api/download-apk",
-  "publishedDate": "2026-12-13",
-  "publishedAt": "2026-12-13T16:00:00Z"
+  "publishedDate": "2026-12-15",
+  "publishedAt": "2026-12-15T16:00:00Z"
 }
