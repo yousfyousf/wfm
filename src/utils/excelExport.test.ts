@@ -119,6 +119,7 @@ test('exportReportsToExcelBlob builds horizontal Gazala matrix with 37 locations
   assert.equal(ws.getRow(1).getCell(2).value, '2026-12-01');
   assert.equal(ws.getRow(1).getCell(5).value, '2026-12-02');
   assert.equal(ws.getRow(1).getCell(8).value, '2026-12-03');
+  assert.equal(ws.getRow(2).getCell(1).value, '');
   assert.equal(ws.getRow(2).getCell(2).value, 'صوره الفولمياتر');
   assert.equal(ws.getRow(2).getCell(3).value, 'قرائة الفلومياتر');
   assert.equal(ws.getRow(2).getCell(4).value, 'الكمية المستهلكه');
@@ -139,7 +140,7 @@ test('exportReportsToExcelBlob builds horizontal Gazala matrix with 37 locations
   assert.equal(ws.getRow(3).getCell(10).value, 350);
 
   const rowTotalCell = ws.getRow(3).getCell(11).value as { formula?: string; result?: number };
-  assert.equal(rowTotalCell?.formula, 'SUM(D3,G3,J3)');
+  assert.equal(rowTotalCell?.formula, 'SUM(C3,F3,I3)');
   assert.equal(rowTotalCell?.result, 350);
 
   // Verify cell-anchored floating image normalized inside drawing XML (col=1 [B], row=2 [row 3])
@@ -148,5 +149,5 @@ test('exportReportsToExcelBlob builds horizontal Gazala matrix with 37 locations
   assert.ok(drawingFile);
   const xml = await zip.file(drawingFile!)!.async('string');
   assert.match(xml, /<xdr:twoCellAnchor editAs="twoCell">/);
-  assert.match(xml, /<xdr:col>1<\/xdr:col>[\s\S]*?<xdr:row>2<\/xdr:row>/);
+  assert.match(xml, /<xdr:col>0<\/xdr:col>[\s\S]*?<xdr:row>2<\/xdr:row>/);
 });

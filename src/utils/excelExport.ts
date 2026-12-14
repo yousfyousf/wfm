@@ -178,11 +178,15 @@ function appendFlowmeterMatrixWorksheet(params: {
 
   // Merge leading columns (CITY + name for daily-pumping) and each date header block
   for (let lc = 1; lc <= leadingCols; lc += 1) {
-    ws.mergeCells(1, lc, 2, lc);
+    if (!ws.getCell(1, lc).master && !ws.getCell(2, lc).master) {
+      ws.mergeCells(1, lc, 2, lc);
+    }
   }
   dates.forEach((_d, dIdx) => {
     const startCol = leadingCols + dIdx * subCols;
-    ws.mergeCells(1, startCol, 1, startCol + subCols - 1);
+    if (!ws.getCell(1, startCol).master && !ws.getCell(1, startCol + subCols - 1).master) {
+      ws.mergeCells(1, startCol, 1, startCol + subCols - 1);
+    }
   });
 
   const headerBorder: Partial<ExcelJS.Borders> = {
