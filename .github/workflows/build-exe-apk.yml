@@ -252,18 +252,19 @@ jobs:
       - name: Install required Android SDK components
         run: |
           echo "Installing required Android SDK components..."
-          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" || {
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-34" "build-tools;34.0.0" || {
             echo '::error::Failed to install Android SDK components'
             exit 1
           }
       - name: Check SDK installation
         run: |
           echo "Verifying SDK installation..."
-          sdkmanager --list | grep -q 'platforms;android-34' || {
+          "$SDKMANAGER" --list | grep -q 'platforms;android-34' || {
             echo '::error::Android platform 34 not installed'
             exit 1
           }
-          sdkmanager --list | grep -q 'build-tools;34.0.0' || {
+          "$SDKMANAGER" --list | grep -q 'build-tools;34.0.0' || {
             echo '::error::Android build-tools 34.0.0 not installed'
             exit 1
           }
