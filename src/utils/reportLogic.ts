@@ -49,7 +49,7 @@ export const EXCEL_COLUMNS = [
   'صورة بعد',
 ] as const;
 
-export type CustomColumnType = 'text' | 'image' | 'date' | 'number' | 'time' | 'reading';
+export type CustomColumnType = 'text' | 'image' | 'date' | 'number' | 'time';
 
 export const CUSTOM_COLUMN_TYPE_LABELS: Record<CustomColumnType, string> = {
   text: 'نص',
@@ -57,7 +57,6 @@ export const CUSTOM_COLUMN_TYPE_LABELS: Record<CustomColumnType, string> = {
   date: 'تاريخ (DD-MM-YYYY)',
   number: 'رقم',
   time: 'وقت (HH:MM)',
-  reading: 'قراءة فلوميتر',
 };
 
 export interface TemplateConfig {
