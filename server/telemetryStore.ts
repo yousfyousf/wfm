@@ -2323,3 +2323,142 @@ export function createBannedUsersStore(options?: { persistFilePath?: string }) {
   };
 }
 
+
+const MAX_USER_APPROVALS = 5000;
+
+export interface StoredUserApproval {
+  userKey: string;
+  deviceId?: string;
+  operatorName?: string;
+  operatorPhone?: string;
+  status: 'pending' | 'approved' | 'suspended';
+  requestedAt: string;
+  decidedAt?: string;
+  decidedBy?: string;
+}
+
+export function createUserApprovalStore(options?: { persistFilePath?: string }) {
+  const persistFilePath = options?.persistFilePath;
+  const approvals = new Map<string, StoredUserApproval>();
+
+  const loadFromDisk = () => {
+    if (!persistFilePath) return;
+    try {
+      const { data: parsed } = readJsonWithBackupFallback<unknown>(persistFilePath);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed.slice(0, MAX_USER_APPROVALS)) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+          const a = item as Record<string, unknown>;
+          const userKey = sanitizeTextField(a.userKey, 80);
+          if (!userKey) continue;
+          const status =
+            a.status === 'approved' || a.status === 'suspended' ? a.status : 'pending';
+          approvals.set(userKey, {
+            userKey,
+            ...(a.deviceId ? { deviceId: sanitizeTextField(a.deviceId, 64) } : {}),
+            ...(a.operatorName ? { operatorName: sanitizeTextField(a.operatorName, 100) } : {}),
+            ...(a.operatorPhone ? { operatorPhone: sanitizePhoneField(a.operatorPhone, 30) } : {}),
+            status,
+            requestedAt:
+              typeof a.requestedAt === 'string' && !Number.isNaN(Date.parse(a.requestedAt))
+                ? new Date(a.requestedAt).toISOString()
+                : new Date().toISOString(),
+            ...(typeof a.decidedAt === 'string' && !Number.isNaN(Date.parse(a.decidedAt))
+              ? { decidedAt: new Date(a.decidedAt).toISOString() }
+              : {}),
+            ...(a.decidedBy ? { decidedBy: sanitizeTextField(a.decidedBy, 120) } : {}),
+          });
+        }
+      }
+    } catch {
+      // ignore disk read failures
+    }
+  };
+
+  const saveToDisk = () => {
+    if (!persistFilePath) return;
+    try {
+      const list = Array.from(approvals.values()).slice(0, MAX_USER_APPROVALS);
+      atomicWriteJsonSync(persistFilePath, list);
+    } catch {
+      // ignore disk persistence failures
+    }
+  };
+
+  loadFromDisk();
+
+  const requestAccess = (params: {
+    userKey: string;
+    deviceId?: string;
+    operatorName?: string;
+    operatorPhone?: string;
+  }): StoredUserApproval => {
+    const cleanKey = sanitizeTextField(params.userKey, 80) || sanitizeTextField(params.deviceId, 64) || 'unknown';
+    const existing = approvals.get(cleanKey);
+    if (existing && existing.status === 'approved') {
+      return existing;
+    }
+    const entry: StoredUserApproval = {
+      userKey: cleanKey,
+      ...(params.deviceId ? { deviceId: sanitizeTextField(params.deviceId, 64) } : {}),
+      ...(params.operatorName ? { operatorName: sanitizeTextField(params.operatorName, 100) } : {}),
+      ...(params.operatorPhone ? { operatorPhone: sanitizePhoneField(params.operatorPhone, 30) } : {}),
+      status: existing?.status === 'suspended' ? 'suspended' : 'pending',
+      requestedAt: existing?.requestedAt || new Date().toISOString(),
+      ...(existing?.decidedAt ? { decidedAt: existing.decidedAt } : {}),
+      ...(existing?.decidedBy ? { decidedBy: existing.decidedBy } : {}),
+    };
+    approvals.set(cleanKey, entry);
+    if (approvals.size > MAX_USER_APPROVALS) {
+      const oldestKey = approvals.keys().next().value;
+      if (oldestKey && oldestKey !== cleanKey) approvals.delete(oldestKey);
+    }
+    saveToDisk();
+    return entry;
+  };
+
+  const approveUser = (rawUserKey: string, decidedBy?: string): StoredUserApproval | null => {
+    const key = sanitizeTextField(rawUserKey, 80);
+    if (!key) return null;
+    const entry = approvals.get(key);
+    if (!entry) return null;
+    entry.status = 'approved';
+    entry.decidedAt = new Date().toISOString();
+    if (decidedBy) entry.decidedBy = sanitizeTextField(decidedBy, 120);
+    approvals.set(key, entry);
+    saveToDisk();
+    return entry;
+  };
+
+  const suspendUser = (rawUserKey: string, decidedBy?: string): StoredUserApproval | null => {
+    const key = sanitizeTextField(rawUserKey, 80);
+    if (!key) return null;
+    const entry = approvals.get(key);
+    if (!entry) return null;
+    entry.status = 'suspended';
+    entry.decidedAt = new Date().toISOString();
+    if (decidedBy) entry.decidedBy = sanitizeTextField(decidedBy, 120);
+    approvals.set(key, entry);
+    saveToDisk();
+    return entry;
+  };
+
+  const getStatus = (rawUserKey: string): StoredUserApproval | null => {
+    const key = sanitizeTextField(rawUserKey, 80);
+    if (!key) return null;
+    return approvals.get(key) || null;
+  };
+
+  const listRequests = (): StoredUserApproval[] =>
+    Array.from(approvals.values()).sort(
+      (a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime()
+    );
+
+  return {
+    requestAccess,
+    approveUser,
+    suspendUser,
+    getStatus,
+    listRequests,
+  };
+}

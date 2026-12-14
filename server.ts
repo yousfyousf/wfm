@@ -35,6 +35,7 @@ import {
   createBannedUsersStore,
   createTelemetryStore,
   createUserWorkspacesStore,
+  createUserApprovalStore,
   toPublicTelemetryEvent,
 } from './server/telemetryStore.js';
 import {
@@ -353,6 +354,9 @@ async function startServer() {
   });
   const bannedUsersStore = createBannedUsersStore({
     persistFilePath: path.join(serverDataDir, 'banned-users.json'),
+  });
+  const userApprovalStore = createUserApprovalStore({
+    persistFilePath: path.join(serverDataDir, 'user-approvals.json'),
   });
   const templatesStore = createTemplatesStore({
     persistFilePath: path.join(serverDataDir, 'templates.json'),
@@ -2103,6 +2107,60 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
 
     res.json({ ok: true, userKey: cleanKey, unbanned: Boolean(removed) });
+  });
+
+  app.get('/api/dashboard/user-requests', (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const requests = userApprovalStore.listRequests();
+    res.json({ ok: true, requests });
+  });
+
+  app.post('/api/dashboard/users/:userKey/approve', (req, res) => {
+    const owner = requireOwnerSession(req, res);
+    if (!owner) return;
+    const entry = userApprovalStore.approveUser(req.params.userKey, owner.email);
+    if (!entry) {
+      res.status(404).json({ ok: false, error: 'طلب الموافقة غير موجود.' });
+      return;
+    }
+    res.json({ ok: true, userKey: entry.userKey, status: entry.status });
+  });
+
+  app.post('/api/dashboard/users/:userKey/suspend', (req, res) => {
+    const owner = requireOwnerSession(req, res);
+    if (!owner) return;
+    const entry = userApprovalStore.suspendUser(req.params.userKey, owner.email);
+    if (!entry) {
+      res.status(404).json({ ok: false, error: 'طلب الموافقة غير موجود.' });
+      return;
+    }
+    res.json({ ok: true, userKey: entry.userKey, status: entry.status });
+  });
+
+  app.post('/api/dashboard/user-requests', (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const userKey = sanitizeTextField(body.userKey, 80) || sanitizeTextField(body.deviceId, 64) || 'unknown';
+    const entry = userApprovalStore.requestAccess({
+      userKey,
+      deviceId: typeof body.deviceId === 'string' ? body.deviceId : undefined,
+      operatorName: typeof body.operatorName === 'string' ? body.operatorName : undefined,
+      operatorPhone: typeof body.operatorPhone === 'string' ? body.operatorPhone : undefined,
+    });
+    res.json({ ok: true, userKey: entry.userKey, status: entry.status });
+  });
+
+  app.get('/api/user-approval/status', (req, res) => {
+    const userKey = sanitizeTextField(req.query.userKey, 80);
+    if (!userKey) {
+      res.status(400).json({ ok: false, error: 'userKey مطلوب.' });
+      return;
+    }
+    const entry = userApprovalStore.getStatus(userKey);
+    if (!entry) {
+      res.json({ ok: true, status: 'pending', approved: false });
+      return;
+    }
+    res.json({ ok: true, status: entry.status, approved: entry.status === 'approved' });
   });
 
   app.delete('/api/dashboard/users/:userKey', (req, res) => {
