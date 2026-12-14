@@ -38,6 +38,7 @@ import { loadActivityLogs } from '../utils/activityLog';
 import {
   flushSyncQueue,
   loadSyncQueue,
+  addToSyncQueue,
 } from '../utils/realtimeOneDriveSync';
 import {
   deleteJsonFromBackendEndpoints,

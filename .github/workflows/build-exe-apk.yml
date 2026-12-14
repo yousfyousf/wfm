@@ -203,7 +203,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v5
         with:
-          node-version: "22"
+          node-version: "20"
 
       - name: Setup Java 17
         uses: actions/setup-java@v5
@@ -211,13 +211,12 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
-      # The ubuntu-latest image already ships the Android SDK (ANDROID_HOME) with
-      # licenses accepted; android-actions/setup-android@v3 now fails because it
-      # asks for the removed legacy "tools" package.
-      - name: Check preinstalled Android SDK
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Components
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools"
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Build web bundle
         run: |
@@ -228,9 +227,7 @@ jobs:
         working-directory: mobile-android
         run: |
           npm install --no-audit --no-fund
-          if [ ! -d "android" ]; then
-            npx cap add android
-          fi
+          npx cap add android || true
           node scripts/configure-android.mjs
           npx cap sync android
 

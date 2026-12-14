@@ -41,7 +41,7 @@ export const EXCEL_COLUMNS = [
   'صورة بعد',
 ] as const;
 
-export type CustomColumnType = 'text' | 'image' | 'date' | 'number' | 'time';
+export type CustomColumnType = 'text' | 'image' | 'date' | 'number' | 'time' | 'reading';
 
 export const CUSTOM_COLUMN_TYPE_LABELS: Record<CustomColumnType, string> = {
   text: 'نص',
@@ -49,7 +49,68 @@ export const CUSTOM_COLUMN_TYPE_LABELS: Record<CustomColumnType, string> = {
   date: 'تاريخ (DD-MM-YYYY)',
   number: 'رقم',
   time: 'وقت (HH:MM)',
+  reading: 'قراءة فلوميتر',
 };
+
+export interface TemplateConfig {
+  id: string;
+  name: string;
+  description?: string;
+  type: 'reports' | 'water_quantities' | 'custom';
+  columns: string[];
+  customColumns: CustomColumn[];
+  columnTitles: Record<string, string>;
+  hiddenColumns: string[];
+  columnOrder: string[];
+  kpis: KPIConfig[];
+}
+
+export interface KPIConfig {
+  id: string;
+  label: string;
+  type: 'count' | 'average' | 'percentage' | 'sum';
+  field: string;
+  condition?: string;
+}
+
+export const DEFAULT_LOCATIONS_37 = [
+  'حائل', 'الشملي', 'الشنان', 'الحائط', 'موقق', 'الودي', 'الغزالة',
+  'إسكان الغزالة', 'الغزالة المخطط الشمالي', 'الغزالة الإسكان',
+  'الغزالة المخطط الغربي والشرقي والعوده', 'الغزالة المهاش', 'الغزالة FS',
+  'بقعاء', 'سميراء', 'السليمي', 'الروضة', 'الحليفة', 'قفار', 'السبعان',
+  'فيد', 'الأجفر', 'تربة', 'جبة', 'الخطة', 'بزاخة', 'ساحوت', 'وسيطاء الحفن',
+  'النيصية', 'السفن', 'عريجاء', 'عقدة', 'مشار', 'توارن', 'نقبين', 'تاروت', 'الثمامي'
+];
+
+export const DEFAULT_TEMPLATES: TemplateConfig[] = [
+  {
+    id: 'balaghat',
+    name: 'لوحة البلاغات',
+    type: 'reports',
+    columns: [...EXCEL_COLUMNS],
+    customColumns: [],
+    columnTitles: {},
+    hiddenColumns: [],
+    columnOrder: [...EXCEL_COLUMNS],
+    kpis: [
+      { id: 'total', label: 'إجمالي البلاغات', type: 'count', field: 'id' },
+      { id: 'avg_delay', label: 'متوسط التأخير', type: 'average', field: 'assignmentDelayMinutes' },
+    ]
+  },
+  {
+    id: 'water_quantities',
+    name: 'كمية المياه الموزعة بالغزالة',
+    type: 'water_quantities',
+    columns: ['التاريخ', 'الموقع', 'صوره الفولمياتر', 'قرائة الفلومياتر', 'الكمية المستهلكه', 'TOTAL'],
+    customColumns: [],
+    columnTitles: {},
+    hiddenColumns: [],
+    columnOrder: ['التاريخ', 'الموقع', 'صوره الفولمياتر', 'قرائة الفلومياتر', 'الكمية المستهلكه', 'TOTAL'],
+    kpis: [
+      { id: 'total_qty', label: 'إجمالي الكمية', type: 'sum', field: 'consumption' },
+    ]
+  }
+];
 
 export function normalizeCustomColumnType(raw?: unknown): CustomColumnType {
   if (
@@ -209,6 +270,7 @@ export function filterColumnsForCompactView(
 
 export interface ReportRecord {
   id: string;
+  templateId?: string;
   contractor: string;
   reportType: string;
   location: string;
@@ -232,6 +294,10 @@ export interface ReportRecord {
   updatedByName?: string;
   updatedByPhone?: string;
   customValues?: Record<string, string>;
+  // For water quantities
+  readingBefore?: number;
+  readingAfter?: number;
+  consumption?: number;
 }
 
 export interface ReportDraft {

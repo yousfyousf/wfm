@@ -1,5 +1,5 @@
 import { relations } from 'drizzle-orm';
-import { pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import { pgTable, serial, text, timestamp, integer } from 'drizzle-orm/pg-core';
 
 // Users table authenticated via Firebase Auth
 export const users = pgTable('users', {
@@ -36,4 +36,22 @@ export const telemetryEvents = pgTable('telemetry_events', {
   ip: text('ip'),
 });
 
-export const usersRelations = relations(users, () => ({}));
+// Comments for Balaghat reports
+export const comments = pgTable('comments', {
+  id: serial('id').primaryKey(),
+  reportId: integer('report_id').references(() => reports.id),
+  userId: integer('user_id').references(() => users.id),
+  comment: text('comment').notNull(),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const commentsRelations = relations(comments, ({ one }) => ({
+  report: one(reports, {
+    fields: [comments.reportId],
+    references: [reports.id],
+  }),
+  user: one(users, {
+    fields: [comments.userId],
+    references: [users.id],
+  }),
+}));
