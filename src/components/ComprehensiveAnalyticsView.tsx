@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Bar,
   BarChart,
@@ -20,21 +20,34 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  Droplets,
   Eye,
   EyeOff,
   FileCheck2,
   FileText,
   Layers,
+  MapPin,
   PieChart as PieChartIcon,
   RotateCcw,
+  Search,
   SlidersHorizontal,
+  Sparkles,
+  TrendingUp,
   UserCheck,
+  X,
 } from 'lucide-react';
 import {
   buildContractorPerformanceComparison,
   buildMonthlyOnTimeVsDelayedChartData,
+  normalizeCustomColumnType,
+  type CustomColumn,
   type ReportRecord,
 } from '../utils/reportLogic';
+import {
+  applyFlowmeterCarryForward,
+  parseNumericReading,
+} from '../utils/flowmeterLogic';
+import { resolveDynamicFormModel } from '../utils/dynamicTemplateForm';
 import {
   downloadDataUrl,
   renderChartElementToDataUrl,
@@ -57,6 +70,12 @@ export interface ComprehensiveAnalyticsTemplateOption {
   id: string;
   name: string;
   reports: ReportRecord[];
+  programName?: string;
+  category?: string;
+  columnTitles?: Record<string, string>;
+  customColumns?: CustomColumn[];
+  hiddenColumns?: string[];
+  isFlowmeterMode?: boolean;
 }
 
 interface ComprehensiveAnalyticsViewProps {
@@ -64,6 +83,7 @@ interface ComprehensiveAnalyticsViewProps {
   selectedMonth: string;
   maxDelayThreshold?: number;
   isDarkMode?: boolean;
+  lowSpecMode?: boolean;
   onRequestSaveFile?: (request: PendingSaveFileRequest) => void;
   analyticsPanels?: AnalyticsPanelConfigItem[];
   onAnalyticsPanelsChange?: (panels: AnalyticsPanelConfigItem[]) => void;
@@ -92,6 +112,89 @@ const PALETTE_DARK = [
 
 const ANALYTICS_TEMPLATE_STORAGE_KEY = 'balaghat_analytics_selected_template_v1';
 
+type ExtendedAnalysisModeId =
+  | 'all'
+  | AnalyticsPanelId
+  | 'flowmeter_by_location'
+  | 'flowmeter_timeline'
+  | 'custom_overview';
+
+const ANALYSIS_MODES: Array<{
+  id: ExtendedAnalysisModeId;
+  labelAr: string;
+  labelEn: string;
+  keywords: string;
+}> = [
+  {
+    id: 'all',
+    labelAr: 'التحليل الشامل (الكل)',
+    labelEn: 'All Modes',
+    keywords: 'الكل شامل جميع الرسوم المؤشرات overview all comprehensive charts',
+  },
+  {
+    id: 'contractor_inspector',
+    labelAr: 'ملخص أداء المقاول',
+    labelEn: 'Contractor SLA',
+    keywords: 'المقاول المقاولين ملخص الأداء فاحص contractor sla',
+  },
+  {
+    id: 'by_type',
+    labelAr: 'توزيع أنواع البلاغات',
+    labelEn: 'By Type',
+    keywords: 'النوع أنواع البلاغات توزيع دائري عمودي report type pie bar',
+  },
+  {
+    id: 'by_contractor',
+    labelAr: 'مقارنة المقاولين',
+    labelEn: 'By Contractor',
+    keywords: 'مقاولين مقارنة حصص التزام متأخرة contractor pie bar',
+  },
+  {
+    id: 'yearly_sla',
+    labelAr: 'المقارنة السنوية (SLA)',
+    labelEn: 'Yearly SLA',
+    keywords: 'سنوي شهري منجز متأخر أشهر سنة yearly monthly bar',
+  },
+];
+
+const FLOWMETER_ANALYSIS_MODES: Array<{
+  id: ExtendedAnalysisModeId;
+  labelAr: string;
+  labelEn: string;
+  keywords: string;
+}> = [
+  {
+    id: 'all',
+    labelAr: 'التحليل الشامل للفولوميتر',
+    labelEn: 'All Flowmeter Analytics',
+    keywords: 'الكل شامل فولوميتر مياه كميات ترحيل carry forward total all',
+  },
+  {
+    id: 'flowmeter_by_location',
+    labelAr: 'توزيع الكميات حسب الموقع',
+    labelEn: 'By Location / Village',
+    keywords: 'موقع قرية مدينة توزيع مياه كميات location village chart',
+  },
+  {
+    id: 'flowmeter_timeline',
+    labelAr: 'التسلسل الزمني والترحيل التلقائي',
+    labelEn: 'Daily Timeline & Carry-Forward',
+    keywords: 'يومي زمني ترحيل تلقائي قراءة الفولوميتر timeline carry forward',
+  },
+];
+
+const CUSTOM_TEMPLATE_OVERVIEW_MODE: {
+  id: ExtendedAnalysisModeId;
+  labelAr: string;
+  labelEn: string;
+  keywords: string;
+} = {
+  id: 'custom_overview',
+  labelAr: 'مؤشرات وأعمدة القالب',
+  labelEn: 'Template Columns & Metrics',
+  keywords: 'قالب مخصص أعمدة مؤشرات أرقام custom template columns metrics',
+};
+
 export const ComprehensiveAnalyticsView: React.FC<
   ComprehensiveAnalyticsViewProps
 > = ({
@@ -99,6 +202,7 @@ export const ComprehensiveAnalyticsView: React.FC<
   selectedMonth,
   maxDelayThreshold = 15,
   isDarkMode = false,
+  lowSpecMode = false,
   onRequestSaveFile,
   analyticsPanels: controlledPanels,
   onAnalyticsPanelsChange,
@@ -115,6 +219,8 @@ export const ComprehensiveAnalyticsView: React.FC<
   );
   const [exportingPanel, setExportingPanel] = useState<string | null>(null);
   const [customizerOpen, setCustomizerOpen] = useState<boolean>(false);
+  const [templateSearchQuery, setTemplateSearchQuery] = useState<string>('');
+  const [selectedAnalysisMode, setSelectedAnalysisMode] = useState<ExtendedAnalysisModeId>('all');
   const [localPanels, setLocalPanels] = useState<AnalyticsPanelConfigItem[]>(() =>
     loadAnalyticsPanelsConfig()
   );
@@ -149,6 +255,7 @@ export const ComprehensiveAnalyticsView: React.FC<
 
   const handleSelectTemplate = (id: string) => {
     setSelectedTemplateId(id);
+    setSelectedAnalysisMode('all');
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(ANALYTICS_TEMPLATE_STORAGE_KEY, id);
@@ -158,10 +265,75 @@ export const ComprehensiveAnalyticsView: React.FC<
     }
   };
 
+  const activeTemplate = useMemo(
+    () => templateList.find((t) => t.id === resolvedTemplateId) || templateList[0],
+    [templateList, resolvedTemplateId]
+  );
+
+  const activeFormModel = useMemo(
+    () =>
+      resolveDynamicFormModel({
+        programName: activeTemplate?.programName || activeTemplate?.name,
+        templateName: activeTemplate?.name,
+        templateCategory: activeTemplate?.category,
+        columnTitles: activeTemplate?.columnTitles,
+        customColumns: activeTemplate?.customColumns,
+        hiddenColumns: activeTemplate?.hiddenColumns,
+        forceFlowmeterMode: activeTemplate?.isFlowmeterMode,
+      }),
+    [activeTemplate]
+  );
+
+  const templateModesForActive = useMemo(() => {
+    if (activeFormModel.mode === 'flowmeter') {
+      return FLOWMETER_ANALYSIS_MODES;
+    }
+    if (activeFormModel.mode === 'custom_template') {
+      const modes = [ANALYSIS_MODES[0], CUSTOM_TEMPLATE_OVERVIEW_MODE];
+      if (activeFormModel.isCoreVisible('المقاول')) {
+        modes.push(ANALYSIS_MODES[1], ANALYSIS_MODES[3]);
+      }
+      if (activeFormModel.isCoreVisible('نوع البلاغ')) {
+        modes.push(ANALYSIS_MODES[2]);
+      }
+      if (activeFormModel.isCoreVisible('تاريخ الإسناد')) {
+        modes.push(ANALYSIS_MODES[4]);
+      }
+      return modes;
+    }
+    return ANALYSIS_MODES;
+  }, [activeFormModel]);
+
+  const effectiveAnalysisMode: ExtendedAnalysisModeId = templateModesForActive.some(
+    (m) => m.id === selectedAnalysisMode
+  )
+    ? selectedAnalysisMode
+    : 'all';
+
+  const normalizedSearch = templateSearchQuery.trim().toLowerCase();
+
+  const filteredTemplateList = useMemo(() => {
+    if (!normalizedSearch) return templateList;
+    return templateList.filter(
+      (opt) =>
+        opt.name.toLowerCase().includes(normalizedSearch) ||
+        opt.id.toLowerCase().includes(normalizedSearch)
+    );
+  }, [templateList, normalizedSearch]);
+
+  const filteredAnalysisModes = useMemo(() => {
+    if (!normalizedSearch) return templateModesForActive;
+    return templateModesForActive.filter(
+      (mode) =>
+        mode.labelAr.toLowerCase().includes(normalizedSearch) ||
+        mode.labelEn.toLowerCase().includes(normalizedSearch) ||
+        mode.keywords.toLowerCase().includes(normalizedSearch)
+    );
+  }, [normalizedSearch, templateModesForActive]);
+
   const activeTemplateReports = useMemo(() => {
-    const found = templateList.find((t) => t.id === resolvedTemplateId);
-    return found ? found.reports : reports;
-  }, [templateList, resolvedTemplateId, reports]);
+    return activeTemplate ? activeTemplate.reports : reports;
+  }, [activeTemplate, reports]);
 
   const updatePanels = (next: AnalyticsPanelConfigItem[]) => {
     const saved = saveAnalyticsPanelsConfig(next);
@@ -195,6 +367,9 @@ export const ComprehensiveAnalyticsView: React.FC<
   const typePanelRef = useRef<HTMLDivElement | null>(null);
   const contractorPanelRef = useRef<HTMLDivElement | null>(null);
   const yearlyPanelRef = useRef<HTMLDivElement | null>(null);
+  const flowmeterLocationPanelRef = useRef<HTMLDivElement | null>(null);
+  const flowmeterTimelinePanelRef = useRef<HTMLDivElement | null>(null);
+  const customOverviewPanelRef = useRef<HTMLDivElement | null>(null);
 
   const scopedMonth = scope === 'month' ? selectedMonth : '';
   const scopedReports = useMemo(
@@ -204,6 +379,130 @@ export const ComprehensiveAnalyticsView: React.FC<
         : activeTemplateReports,
     [activeTemplateReports, scopedMonth]
   );
+
+  const flowmeterAnalytics = useMemo(() => {
+    if (activeFormModel.mode !== 'flowmeter') return null;
+    const cols = activeTemplate?.customColumns || [];
+    const carry = applyFlowmeterCarryForward(scopedReports, cols);
+    const byLocMap = new Map<
+      string,
+      {
+        location: string;
+        totalQuantity: number;
+        entriesCount: number;
+        carriedForwardDays: number;
+        latestReading: number | null;
+        latestDate: string;
+      }
+    >();
+
+    for (const row of carry.rows) {
+      const loc = row.location || 'غير محدد';
+      const prev = byLocMap.get(loc) || {
+        location: loc,
+        totalQuantity: 0,
+        entriesCount: 0,
+        carriedForwardDays: 0,
+        latestReading: null,
+        latestDate: '',
+      };
+      prev.totalQuantity = Math.round((prev.totalQuantity + row.dailyQuantity) * 1000) / 1000;
+      prev.entriesCount += 1;
+      if (row.isCarriedForward) prev.carriedForwardDays += 1;
+      if (row.effectiveReading !== null) {
+        prev.latestReading = row.effectiveReading;
+        prev.latestDate = row.date;
+      }
+      byLocMap.set(loc, prev);
+    }
+
+    const byLocation = Array.from(byLocMap.values()).sort(
+      (a, b) => b.totalQuantity - a.totalQuantity
+    );
+
+    const timeline = [...carry.rows]
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .slice(-45)
+      .map((row) => ({
+        label: byLocation.length > 1 ? `${row.date} · ${row.location}` : row.date || row.location,
+        date: row.date,
+        location: row.location,
+        dailyQuantity: row.dailyQuantity,
+        effectiveReading: row.effectiveReading ?? 0,
+        isCarriedForward: row.isCarriedForward,
+      }));
+
+    return {
+      carry,
+      byLocation,
+      timeline,
+    };
+  }, [activeFormModel.mode, activeTemplate?.customColumns, scopedReports]);
+
+  const customTemplateAnalytics = useMemo(() => {
+    if (activeFormModel.mode !== 'custom_template') return null;
+    const titles = activeTemplate?.columnTitles || {};
+    const visibleCols = activeFormModel.visibleCustomColumns;
+
+    const numericSummaries = visibleCols
+      .filter((col) => normalizeCustomColumnType(col.type) === 'number')
+      .map((col) => {
+        const label = titles[col.id] || titles[col.name] || col.name;
+        const vals: number[] = [];
+        for (const rec of scopedReports) {
+          const parsed = parseNumericReading(
+            rec.customValues?.[col.id] ?? rec.customValues?.[col.name]
+          );
+          if (parsed !== null) vals.push(parsed);
+        }
+        const sum = Math.round(vals.reduce((acc, v) => acc + v, 0) * 1000) / 1000;
+        const avg = vals.length > 0 ? Math.round((sum / vals.length) * 100) / 100 : 0;
+        const max = vals.length > 0 ? Math.max(...vals) : 0;
+        return { id: col.id, label, count: vals.length, sum, avg, max };
+      });
+
+    const useLocationGroup = activeFormModel.isCoreVisible('الموقع');
+    const primaryLabel = useLocationGroup
+      ? titles['الموقع'] || (isEn ? 'Location' : 'الموقع')
+      : visibleCols[0]
+      ? titles[visibleCols[0].id] || visibleCols[0].name
+      : titles['نوع البلاغ'] || (isEn ? 'Category' : 'التصنيف');
+
+    const groupCounts = new Map<string, number>();
+    for (const rec of scopedReports) {
+      let keyVal = '';
+      if (useLocationGroup) {
+        keyVal = rec.location?.trim() || '';
+      } else if (visibleCols[0]) {
+        keyVal = (
+          rec.customValues?.[visibleCols[0].id] ??
+          rec.customValues?.[visibleCols[0].name] ??
+          ''
+        ).trim();
+      } else {
+        keyVal = rec.reportType?.trim() || '';
+      }
+      const key = keyVal || (isEn ? 'Unspecified' : 'غير محدد');
+      groupCounts.set(key, (groupCounts.get(key) ?? 0) + 1);
+    }
+
+    const groupBreakdown = Array.from(groupCounts.entries())
+      .map(([name, value]) => ({ name, value }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 12);
+
+    return {
+      visibleCustomCount: visibleCols.length,
+      numericSummaries,
+      primaryLabel,
+      groupBreakdown,
+      hasContractorCol: activeFormModel.isCoreVisible('المقاول'),
+      hasTypeCol: activeFormModel.isCoreVisible('نوع البلاغ'),
+      hasDelaySlaCols:
+        activeFormModel.isCoreVisible('تاريخ الإسناد') ||
+        activeFormModel.isCoreVisible('وقت إسناد العملية'),
+    };
+  }, [activeFormModel, activeTemplate?.columnTitles, scopedReports, isEn]);
 
   const reportTypeData = useMemo(() => {
     const counts = new Map<string, number>();
@@ -352,6 +651,7 @@ export const ComprehensiveAnalyticsView: React.FC<
   return (
     <motion.section
       data-testid="comprehensive-analytics-view"
+      data-analytics-mode={activeFormModel.mode}
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
@@ -361,14 +661,41 @@ export const ComprehensiveAnalyticsView: React.FC<
       <div className="glass-surface rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-            <BarChart3
-              className="w-5 h-5 text-[#1E3A5F] dark:text-sky-400"
-              aria-hidden="true"
-            />
-            {isEn ? 'Comprehensive Reports & Contractors Analytics' : 'لوحة التحليلات الشاملة للبلاغات والمقاولين'}
+            {activeFormModel.mode === 'flowmeter' ? (
+              <Droplets
+                className="w-5 h-5 text-sky-600 dark:text-sky-400"
+                aria-hidden="true"
+              />
+            ) : (
+              <BarChart3
+                className="w-5 h-5 text-[#1E3A5F] dark:text-sky-400"
+                aria-hidden="true"
+              />
+            )}
+            <span>
+              {activeFormModel.mode === 'flowmeter'
+                ? isEn
+                  ? `Flowmeter & Water Analytics — ${activeTemplate?.name || ''}`
+                  : `التحليل الشامل للفولوميتر وتوزيع المياه — ${activeTemplate?.name || ''}`
+                : activeFormModel.mode === 'custom_template'
+                ? isEn
+                  ? `Template Analytics — ${activeTemplate?.name || ''}`
+                  : `التحليل الشامل لقالب: ${activeTemplate?.name || ''}`
+                : isEn
+                ? 'Comprehensive Reports & Contractors Analytics'
+                : 'لوحة التحليلات الشاملة للبلاغات والمقاولين'}
+            </span>
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {isEn
+            {activeFormModel.mode === 'flowmeter'
+              ? isEn
+                ? 'Dynamic analytics matching Flowmeter columns, Carry-Forward days (Qty = 0), location totals, and calculated TOTAL volume.'
+                : 'مؤشرات مخصصة لأعمدة الفولوميتر مع حسابات الترحيل التلقائي (Carry-Forward)، توزيع الكميات حسب الموقع/القرية، والإجمالي TOTAL التلقائي.'
+              : activeFormModel.mode === 'custom_template'
+              ? isEn
+                ? 'Custom analytics tailored dynamically to this template’s active columns, numeric totals, and operational breakdown.'
+                : 'تحليلات مخصصة تتكيّف تلقائياً مع أعمدة القالب المختار ومجموع الحقول الرقمية والتوزيعات النشطة.'
+              : isEn
               ? 'Interactive pie and bar charts by report type and contractor with a dedicated contractor SLA inspector and PNG export.'
               : 'رسوم بيانية تفاعلية (دائرية وعمودية) لتوزيع البلاغات حسب النوع والمقاول، مع ملخص أداء مخصص لكل مقاول وتصدير اللوحات كصور PNG.'}
           </p>
@@ -434,44 +761,208 @@ export const ComprehensiveAnalyticsView: React.FC<
         </div>
       </div>
 
-      {/* Analysis Template Selector Card */}
+      {/* Glassmorphic Analysis Template Selector Card with Real-Time Search & Mode Switcher */}
       <div
         data-testid="analysis-template-selector-card"
-        className="glass-surface rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 border border-sky-500/30"
+        data-glass-enhanced="true"
+        data-low-spec={String(lowSpecMode)}
+        className={`relative overflow-hidden rounded-2xl p-4 sm:p-5 space-y-4 border border-sky-400/35 dark:border-sky-300/20 shadow-lg transition-all duration-300 ${
+          lowSpecMode
+            ? 'bg-white/95 dark:bg-slate-900/95'
+            : 'bg-white/70 dark:bg-slate-900/55 backdrop-blur-xl ring-1 ring-white/50 dark:ring-white/10'
+        }`}
       >
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-[#1E3A5F] text-white flex items-center justify-center shrink-0">
-            <Layers className="w-5 h-5 text-sky-400" aria-hidden="true" />
+        {!lowSpecMode && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-24 -end-16 h-48 w-48 rounded-full bg-gradient-to-br from-sky-400/20 via-indigo-400/15 to-transparent blur-2xl"
+          />
+        )}
+
+        <div className="relative flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#1E3A5F] to-sky-700 text-white flex items-center justify-center shrink-0 shadow-sm ring-1 ring-white/20">
+              <Layers className="w-5 h-5 text-sky-300" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {isEn ? 'Analysis Template Selector' : 'اختيار قالب التحليل'}
+                </h2>
+                {activeTemplate && (
+                  <span
+                    data-testid="active-analysis-template-badge"
+                    className="inline-flex items-center gap-1 rounded-lg bg-sky-500/12 border border-sky-400/30 px-2 py-0.5 text-[10px] font-bold text-sky-700 dark:text-sky-300"
+                  >
+                    <Sparkles className="w-3 h-3" aria-hidden="true" />
+                    <span className="truncate max-w-[180px]">{activeTemplate.name}</span>
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300/80 mt-0.5">
+                {isEn
+                  ? 'Search active templates & analysis modes in real time with smooth glass transitions.'
+                  : 'ابحث فورياً في القوالب النشطة وأوضاع التحليل مع انتقالات سلسة ومؤثرات زجاجية.'}
+              </p>
+            </div>
           </div>
-          <div>
-            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              {isEn ? 'Analysis Template Selector' : 'اختيار قالب التحليل'}
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {isEn
-                ? 'Select a template workspace to analyze records, metrics, and charts.'
-                : 'اختر القالب أو لوحة العمل المراد تحليل بياناتها ومؤشراتها بدقة.'}
-            </p>
+
+          <div className="flex flex-wrap items-center gap-2.5 flex-1 sm:flex-initial min-w-[260px]">
+            {/* Real-Time Search Input */}
+            <div className="relative flex-1 sm:w-64 min-w-[210px]">
+              <Search
+                className="w-3.5 h-3.5 text-slate-400 dark:text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                data-testid="analysis-template-search-input"
+                aria-label={isEn ? 'Search templates and analysis modes' : 'بحث في القوالب وأوضاع التحليل'}
+                value={templateSearchQuery}
+                onChange={(e) => setTemplateSearchQuery(e.target.value)}
+                placeholder={isEn ? 'Search templates or modes...' : 'بحث فوري في القوالب وأوضاع التحليل...'}
+                className={`w-full rounded-xl border border-slate-300/80 dark:border-white/15 ps-8 pe-8 py-2 text-xs font-medium text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20 transition-all ${
+                  lowSpecMode
+                    ? 'bg-white dark:bg-slate-800'
+                    : 'bg-white/75 dark:bg-slate-800/70 backdrop-blur-md'
+                }`}
+              />
+              {templateSearchQuery && (
+                <button
+                  type="button"
+                  data-testid="analysis-template-search-clear-btn"
+                  aria-label={isEn ? 'Clear search' : 'مسح البحث'}
+                  onClick={() => setTemplateSearchQuery('')}
+                  className="absolute end-2 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Accessible Select Dropdown */}
+            <select
+              aria-label={isEn ? 'Analysis template' : 'قالب التحليل'}
+              data-testid="analysis-template-selector-select"
+              value={resolvedTemplateId}
+              onChange={(e) => handleSelectTemplate(e.target.value)}
+              className={`w-full sm:w-auto min-w-[210px] rounded-xl border border-slate-300/80 dark:border-white/15 px-3.5 py-2 text-xs font-bold text-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none transition-colors ${
+                lowSpecMode
+                  ? 'bg-white dark:bg-slate-800'
+                  : 'bg-white/80 dark:bg-slate-800/75 backdrop-blur-md'
+              }`}
+            >
+              {(filteredTemplateList.length > 0 ? filteredTemplateList : templateList).map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.name} ({opt.reports.length} {isEn ? 'reports' : 'بلاغ'})
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 min-w-[260px] flex-1 sm:flex-initial">
-          <select
-            aria-label={isEn ? 'Analysis template' : 'قالب التحليل'}
-            data-testid="analysis-template-selector-select"
-            value={resolvedTemplateId}
-            onChange={(e) => handleSelectTemplate(e.target.value)}
-            className="w-full sm:w-auto min-w-[240px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs font-bold text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] focus:outline-none"
-          >
-            {templateList.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.name} ({opt.reports.length} {isEn ? 'reports' : 'بلاغ'})
-              </option>
-            ))}
-          </select>
+        {/* Interactive Filtered Template Cards & Analysis Modes Bar */}
+        <div className="relative space-y-2.5 pt-2 border-t border-slate-200/70 dark:border-white/10">
+          {filteredTemplateList.length === 0 && filteredAnalysisModes.length === 0 ? (
+            <div
+              data-testid="analysis-template-search-empty"
+              className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 px-3 py-2.5 text-center text-xs text-slate-500 dark:text-slate-400"
+            >
+              {isEn
+                ? `No templates or analysis modes match "${templateSearchQuery}".`
+                : `لا توجد قوالب أو أوضاع تحليل مطابقة لعبارة "${templateSearchQuery}".`}
+            </div>
+          ) : (
+            <>
+              {filteredTemplateList.length > 0 && (
+                <div
+                  data-testid="analysis-template-quick-list"
+                  className="flex flex-wrap items-center gap-2"
+                >
+                  <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                    {isEn ? 'Active Templates:' : 'القوالب النشطة:'}
+                  </span>
+                  {filteredTemplateList.map((opt) => {
+                    const isSelected = opt.id === resolvedTemplateId;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`analysis-template-option-btn-${opt.id}`}
+                        onClick={() => handleSelectTemplate(opt.id)}
+                        className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold border transition-all duration-200 cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#1E3A5F] dark:bg-sky-600 text-white border-sky-400/60 shadow-sm scale-[1.01]'
+                            : 'glass-subtle text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-white/10 hover:border-sky-400/50 hover:bg-white/60 dark:hover:bg-slate-800/70'
+                        }`}
+                      >
+                        <span className="truncate max-w-[190px]">{opt.name}</span>
+                        <span
+                          className={`font-mono-num text-[10px] px-1.5 py-0.2 rounded-md ${
+                            isSelected
+                              ? 'bg-white/20 text-white'
+                              : 'bg-slate-200/80 dark:bg-slate-700/80 text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          {opt.reports.length}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {filteredAnalysisModes.length > 0 && (
+                <div
+                  data-testid="analysis-mode-switcher"
+                  role="group"
+                  aria-label={isEn ? 'Analysis modes' : 'أوضاع التحليل'}
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                    {isEn ? 'Analysis Mode:' : 'وضع التحليل:'}
+                  </span>
+                  {filteredAnalysisModes.map((mode) => {
+                    const active = effectiveAnalysisMode === mode.id;
+                    return (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        data-testid={`analysis-mode-btn-${mode.id}`}
+                        onClick={() => setSelectedAnalysisMode(mode.id)}
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold border transition-all duration-200 cursor-pointer ${
+                          active
+                            ? 'border-sky-500/70 bg-sky-500/15 text-sky-800 dark:text-sky-200 shadow-xs'
+                            : 'border-transparent bg-slate-100/70 dark:bg-slate-800/50 text-slate-600 dark:text-slate-300 hover:border-slate-300/60 dark:hover:border-white/15'
+                        }`}
+                      >
+                        {isEn ? mode.labelEn : mode.labelAr}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
         </div>
       </div>
 
+      {/* Smooth Animated Template Workspace Wrapper */}
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={`${resolvedTemplateId}:${activeFormModel.mode}:${effectiveAnalysisMode}`}
+          data-testid="analytics-template-transition-container"
+          data-template-mode={activeFormModel.mode}
+          initial={lowSpecMode ? false : { opacity: 0, y: 10, scale: 0.992 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={lowSpecMode ? undefined : { opacity: 0, y: -8, scale: 0.992 }}
+          transition={
+            lowSpecMode
+              ? { duration: 0 }
+              : { duration: 0.24, ease: [0.22, 1, 0.36, 1] }
+          }
+          className="flex flex-col gap-6"
+        >
       {activeTemplateReports.length === 0 && (
         <div
           data-testid="analytics-template-empty-state"
@@ -562,8 +1053,366 @@ export const ComprehensiveAnalyticsView: React.FC<
         </div>
       )}
 
+      {/* Specialized Flowmeter / Water Distribution Analytics */}
+      {activeFormModel.mode === 'flowmeter' && flowmeterAnalytics && (
+        <div data-testid="flowmeter-analytics-section" className="flex flex-col gap-6">
+          <div
+            data-testid="flowmeter-analytics-kpi-strip"
+            className="grid grid-cols-2 lg:grid-cols-4 gap-3"
+          >
+            <div className="glass-surface rounded-2xl border border-sky-400/35 p-4 space-y-1">
+              <div className="flex items-center justify-between text-xs font-bold text-sky-700 dark:text-sky-300">
+                <span>{isEn ? 'Calculated TOTAL Volume' : 'إجمالي الكمية المحسوبة (TOTAL)'}</span>
+                <Droplets className="w-4 h-4 shrink-0" aria-hidden="true" />
+              </div>
+              <p
+                data-testid="flowmeter-analytics-total-qty"
+                className="text-2xl font-extrabold font-mono-num text-slate-900 dark:text-white"
+              >
+                {flowmeterAnalytics.carry.totalQuantity.toLocaleString('en-US')}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isEn ? 'Sum of positive daily meter deltas' : 'مجموع الفروقات اليومية التلقائي'}
+              </p>
+            </div>
+
+            <div className="glass-surface rounded-2xl border border-emerald-400/35 p-4 space-y-1">
+              <div className="flex items-center justify-between text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                <span>{isEn ? 'Recorded Entries' : 'إجمالي القراءات والسجلات'}</span>
+                <TrendingUp className="w-4 h-4 shrink-0" aria-hidden="true" />
+              </div>
+              <p className="text-2xl font-extrabold font-mono-num text-emerald-800 dark:text-emerald-200">
+                {flowmeterAnalytics.carry.rows.length}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isEn
+                  ? `${flowmeterAnalytics.byLocation.length} location(s)`
+                  : `موزعة على ${flowmeterAnalytics.byLocation.length} موقع / قرية`}
+              </p>
+            </div>
+
+            <div className="glass-surface rounded-2xl border border-amber-400/35 p-4 space-y-1">
+              <div className="flex items-center justify-between text-xs font-bold text-amber-700 dark:text-amber-300">
+                <span>{isEn ? 'Carry-Forward Days (Qty = 0)' : 'أيام الترحيل التلقائي (0)'}</span>
+                <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
+              </div>
+              <p
+                data-testid="flowmeter-analytics-carry-count"
+                className="text-2xl font-extrabold font-mono-num text-amber-800 dark:text-amber-200"
+              >
+                {flowmeterAnalytics.carry.carriedForwardCount}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isEn ? 'Empty reading carried from previous' : 'قراءة مرحّلة من آخر يوم مسجل'}
+              </p>
+            </div>
+
+            <div className="glass-surface rounded-2xl border border-violet-400/35 p-4 space-y-1">
+              <div className="flex items-center justify-between text-xs font-bold text-violet-700 dark:text-violet-300">
+                <span>{isEn ? 'Negative Delta Warnings' : 'تنبيهات تناقص القراءة'}</span>
+                <MapPin className="w-4 h-4 shrink-0" aria-hidden="true" />
+              </div>
+              <p className="text-2xl font-extrabold font-mono-num text-violet-900 dark:text-violet-200">
+                {flowmeterAnalytics.carry.negativeWarningsCount}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isEn ? 'Readings lower than carried value' : 'قراءات أقل من القراءة المرحلة'}
+              </p>
+            </div>
+          </div>
+
+          {(effectiveAnalysisMode === 'all' || effectiveAnalysisMode === 'flowmeter_by_location') && (
+            <div
+              data-testid="flowmeter-location-analytics-panel"
+              className="glass-surface rounded-2xl p-4 sm:p-5 space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/70 dark:border-white/10">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    {isEn
+                      ? 'Distributed Water Volume by Location / Village'
+                      : 'توزيع كميات المياه المحسوبة حسب الموقع / القرية'}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {isEn
+                      ? 'Calculated totals per location with latest recorded or carried-forward meter reading.'
+                      : 'إجمالي الكميات اليومية المحسوبة لكل موقع مع آخر قراءة عداد مسجلة أو مرحّلة.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="export-flowmeter-location-png-btn"
+                  disabled={exportingPanel === 'fm_loc' || flowmeterAnalytics.byLocation.length === 0}
+                  onClick={() =>
+                    void handleExportPanelPng(
+                      'fm_loc',
+                      flowmeterLocationPanelRef,
+                      `flowmeter_locations_${scopedMonth || 'all'}`,
+                      isEn ? 'Export Flowmeter Location Panel' : 'تصدير لوحة كميات المواقع'
+                    )
+                  }
+                  className="accent-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-45"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{isEn ? 'Export as PNG' : 'تصدير كصورة PNG'}</span>
+                </button>
+              </div>
+
+              {flowmeterAnalytics.byLocation.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-700 rounded-lg">
+                  {isEn ? 'No location readings in this scope yet.' : 'لا توجد قراءات مواقع مسجلة في هذا النطاق بعد.'}
+                </div>
+              ) : (
+                <div ref={flowmeterLocationPanelRef} className="space-y-4">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 p-3 rounded-xl glass-subtle">
+                    <div dir="ltr" className="h-[260px] w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Tooltip contentStyle={tooltipContentStyle} />
+                          <Pie
+                            data={flowmeterAnalytics.byLocation}
+                            dataKey="totalQuantity"
+                            nameKey="location"
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={48}
+                            outerRadius={88}
+                            paddingAngle={3}
+                            isAnimationActive={false}
+                            label={(entry) => `${String(entry.name || '')} (${entry.value ?? 0})`}
+                          >
+                            {flowmeterAnalytics.byLocation.map((entry, idx) => (
+                              <Cell key={entry.location} fill={palette[idx % palette.length]} />
+                            ))}
+                          </Pie>
+                        </PieChart>
+                      </ResponsiveContainer>
+                    </div>
+                    <div dir="ltr" className="h-[260px] w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart
+                          data={flowmeterAnalytics.byLocation}
+                          margin={{ top: 14, right: 16, left: 0, bottom: 20 }}
+                        >
+                          <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+                          <XAxis dataKey="location" tick={{ fill: tickColor, fontSize: 11 }} />
+                          <YAxis tick={{ fill: tickColor, fontSize: 12 }} />
+                          <Tooltip contentStyle={tooltipContentStyle} />
+                          <Bar
+                            dataKey="totalQuantity"
+                            name={isEn ? 'TOTAL Quantity' : 'إجمالي الكمية'}
+                            radius={[5, 5, 0, 0]}
+                            maxBarSize={44}
+                            isAnimationActive={false}
+                          >
+                            {flowmeterAnalytics.byLocation.map((entry, idx) => (
+                              <Cell key={entry.location} fill={palette[idx % palette.length]} />
+                            ))}
+                          </Bar>
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {flowmeterAnalytics.byLocation.map((loc) => (
+                      <div
+                        key={loc.location}
+                        className="rounded-xl glass-subtle border border-slate-200/70 dark:border-white/10 p-3 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 dark:text-white truncate">{loc.location}</div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {isEn
+                              ? `Latest meter: ${loc.latestReading ?? '—'} · ${loc.entriesCount} days (${loc.carriedForwardDays} carried)`
+                              : `آخر قراءة: ${loc.latestReading ?? '—'} · ${loc.entriesCount} يوم (${loc.carriedForwardDays} مرحّل)`}
+                          </div>
+                        </div>
+                        <span className="font-mono-num font-extrabold text-sky-700 dark:text-sky-300 shrink-0">
+                          {loc.totalQuantity.toLocaleString('en-US')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {(effectiveAnalysisMode === 'all' || effectiveAnalysisMode === 'flowmeter_timeline') && (
+            <div
+              data-testid="flowmeter-timeline-analytics-panel"
+              className="glass-surface rounded-2xl p-4 sm:p-5 space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/70 dark:border-white/10">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    {isEn
+                      ? 'Daily Quantity Deltas & Carry-Forward Timeline'
+                      : 'التسلسل الزمني للكميات اليومية والترحيل التلقائي'}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {isEn
+                      ? 'Empty days show 0 daily quantity while preserving carried meter reading.'
+                      : 'الأيام الفارغة تحتفظ بآخر قراءة عداد وتسجّل كمية 0 تلقائياً دون فجوات.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="export-flowmeter-timeline-png-btn"
+                  disabled={exportingPanel === 'fm_time' || flowmeterAnalytics.timeline.length === 0}
+                  onClick={() =>
+                    void handleExportPanelPng(
+                      'fm_time',
+                      flowmeterTimelinePanelRef,
+                      `flowmeter_timeline_${scopedMonth || 'all'}`,
+                      isEn ? 'Export Flowmeter Timeline' : 'تصدير التسلسل الزمني للفولوميتر'
+                    )
+                  }
+                  className="accent-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-45"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{isEn ? 'Export as PNG' : 'تصدير كصورة PNG'}</span>
+                </button>
+              </div>
+
+              {flowmeterAnalytics.timeline.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-700 rounded-lg">
+                  {isEn ? 'No timeline data available.' : 'لا توجد بيانات زمنية متاحة بعد.'}
+                </div>
+              ) : (
+                <div
+                  ref={flowmeterTimelinePanelRef}
+                  dir="ltr"
+                  className="h-[290px] w-full p-3 rounded-xl glass-subtle"
+                >
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={flowmeterAnalytics.timeline}
+                      margin={{ top: 14, right: 16, left: 0, bottom: 16 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+                      <XAxis dataKey="label" tick={{ fill: tickColor, fontSize: 10 }} />
+                      <YAxis tick={{ fill: tickColor, fontSize: 12 }} />
+                      <Tooltip contentStyle={tooltipContentStyle} />
+                      <Bar
+                        dataKey="dailyQuantity"
+                        name={isEn ? 'Daily Qty' : 'الكمية اليومية'}
+                        fill="#0284c7"
+                        radius={[4, 4, 0, 0]}
+                        maxBarSize={32}
+                        isAnimationActive={false}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Custom Template Dynamic Columns & Breakdown Panel */}
+      {activeFormModel.mode === 'custom_template' &&
+        customTemplateAnalytics &&
+        (effectiveAnalysisMode === 'all' || effectiveAnalysisMode === 'custom_overview') && (
+        <div
+          data-testid="custom-template-analytics-panel"
+          className="glass-surface rounded-2xl p-4 sm:p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/70 dark:border-white/10">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                {isEn
+                  ? `Template Metrics & Breakdown — ${activeTemplate?.name || ''}`
+                  : `مؤشرات وتوزيعات القالب — ${activeTemplate?.name || ''}`}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {isEn
+                  ? `Aggregations computed directly from the template’s active columns (${customTemplateAnalytics.primaryLabel}).`
+                  : `إحصائيات محسوبة مباشرة من الأعمدة النشطة في هذا القالب (${customTemplateAnalytics.primaryLabel}).`}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={exportingPanel === 'custom_tpl' || customTemplateAnalytics.groupBreakdown.length === 0}
+              onClick={() =>
+                void handleExportPanelPng(
+                  'custom_tpl',
+                  customOverviewPanelRef,
+                  `template_analytics_${scopedMonth || 'all'}`,
+                  isEn ? 'Export Template Analytics' : 'تصدير تحليلات القالب'
+                )
+              }
+              className="accent-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-45"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{isEn ? 'Export as PNG' : 'تصدير كصورة PNG'}</span>
+            </button>
+          </div>
+
+          {customTemplateAnalytics.numericSummaries.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {customTemplateAnalytics.numericSummaries.map((numCol) => (
+                <div
+                  key={numCol.id}
+                  className="rounded-xl glass-subtle border border-sky-400/30 p-3 space-y-1"
+                >
+                  <div className="text-[11px] font-bold text-sky-700 dark:text-sky-300 truncate">
+                    {numCol.label}
+                  </div>
+                  <div className="text-xl font-extrabold font-mono-num text-slate-900 dark:text-white">
+                    {numCol.sum.toLocaleString('en-US')}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {isEn
+                      ? `Avg: ${numCol.avg} · Max: ${numCol.max} (${numCol.count} entries)`
+                      : `المتوسط: ${numCol.avg} · الأعلى: ${numCol.max} (${numCol.count} سجل)`}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {customTemplateAnalytics.groupBreakdown.length > 0 && (
+            <div
+              ref={customOverviewPanelRef}
+              dir="ltr"
+              className="h-[260px] w-full p-3 rounded-xl glass-subtle"
+            >
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={customTemplateAnalytics.groupBreakdown}
+                  margin={{ top: 14, right: 16, left: 0, bottom: 20 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+                  <XAxis dataKey="name" tick={{ fill: tickColor, fontSize: 11 }} />
+                  <YAxis allowDecimals={false} tick={{ fill: tickColor, fontSize: 12 }} />
+                  <Tooltip contentStyle={tooltipContentStyle} />
+                  <Bar
+                    dataKey="value"
+                    name={customTemplateAnalytics.primaryLabel}
+                    radius={[5, 5, 0, 0]}
+                    maxBarSize={44}
+                    isAnimationActive={false}
+                  >
+                    {customTemplateAnalytics.groupBreakdown.map((entry, idx) => (
+                      <Cell key={entry.name} fill={palette[idx % palette.length]} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Interactive Supervisor Contractor Inspector */}
-      {panels.find((p) => p.id === 'contractor_inspector')?.visible !== false && (
+      {activeFormModel.mode !== 'flowmeter' &&
+        (activeFormModel.mode !== 'custom_template' || customTemplateAnalytics?.hasContractorCol) &&
+        (effectiveAnalysisMode === 'all'
+          ? panels.find((p) => p.id === 'contractor_inspector')?.visible !== false
+          : effectiveAnalysisMode === 'contractor_inspector') && (
       <div
         data-testid="contractor-inspector-panel"
         style={{
@@ -726,7 +1575,11 @@ export const ComprehensiveAnalyticsView: React.FC<
       )}
 
       {/* Panel 1: Distribution by Report Type (Pie + Bar) */}
-      {panels.find((p) => p.id === 'by_type')?.visible !== false && (
+      {activeFormModel.mode !== 'flowmeter' &&
+        (activeFormModel.mode !== 'custom_template' || customTemplateAnalytics?.hasTypeCol) &&
+        (effectiveAnalysisMode === 'all'
+          ? panels.find((p) => p.id === 'by_type')?.visible !== false
+          : effectiveAnalysisMode === 'by_type') && (
       <div
         data-testid="analytics-by-type-panel"
         style={{
@@ -866,7 +1719,11 @@ export const ComprehensiveAnalyticsView: React.FC<
       )}
 
       {/* Panel 2: Distribution by Contractor (Pie + Bar) */}
-      {panels.find((p) => p.id === 'by_contractor')?.visible !== false && (
+      {activeFormModel.mode !== 'flowmeter' &&
+        (activeFormModel.mode !== 'custom_template' || customTemplateAnalytics?.hasContractorCol) &&
+        (effectiveAnalysisMode === 'all'
+          ? panels.find((p) => p.id === 'by_contractor')?.visible !== false
+          : effectiveAnalysisMode === 'by_contractor') && (
       <div
         data-testid="analytics-by-contractor-panel"
         style={{
@@ -1024,7 +1881,11 @@ export const ComprehensiveAnalyticsView: React.FC<
       )}
 
       {/* Panel 3: Yearly Completed On-Time vs Delayed Comparison */}
-      {panels.find((p) => p.id === 'yearly_sla')?.visible !== false && (
+      {activeFormModel.mode !== 'flowmeter' &&
+        (activeFormModel.mode !== 'custom_template' || customTemplateAnalytics?.hasDelaySlaCols) &&
+        (effectiveAnalysisMode === 'all'
+          ? panels.find((p) => p.id === 'yearly_sla')?.visible !== false
+          : effectiveAnalysisMode === 'yearly_sla') && (
       <div
         data-testid="analytics-yearly-sla-panel"
         style={{
@@ -1139,6 +2000,8 @@ export const ComprehensiveAnalyticsView: React.FC<
         </div>
       </div>
       )}
+        </motion.div>
+      </AnimatePresence>
     </motion.section>
   );
 };

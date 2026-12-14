@@ -1273,16 +1273,7 @@ function sanitizeAppearanceSnapshot(raw: unknown): StoredAppearanceSnapshot | un
     'violet-glass',
     'amber-glass',
   ]);
-  const allowedIcons = new Set([
-    'shield',
-    'activity',
-    'clipboard',
-    'layers',
-    'zap',
-    'compass',
-    'wrench',
-    'building',
-  ]);
+  const allowedIcons = new Set(['shield']);
   const allowedGlass = new Set(['subtle', 'balanced', 'vivid']);
   const allowedCursors = new Set([
     'ethereal-orb',
@@ -1299,7 +1290,7 @@ function sanitizeAppearanceSnapshot(raw: unknown): StoredAppearanceSnapshot | un
     out.accentColor = rec.accentColor.trim();
   }
   if (typeof rec.brandIcon === 'string' && allowedIcons.has(rec.brandIcon)) {
-    out.brandIcon = rec.brandIcon;
+    out.brandIcon = 'shield';
   }
   if (typeof rec.glassIntensity === 'string' && allowedGlass.has(rec.glassIntensity)) {
     out.glassIntensity = rec.glassIntensity;

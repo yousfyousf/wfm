@@ -39,6 +39,7 @@ import {
   subscribeOutboxStatus,
   type OutboxStatusSnapshot,
 } from '../utils/outboxQueue';
+import { BrandLogoIcon } from './BrandLogoIcon';
 
 interface PostsFeedViewProps {
   operatorProfile: OperatorProfile;
@@ -619,7 +620,11 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
-                    {post.authorAvatarDataUrl ? (
+                    {post.authorKey === 'system_admin' || post.id === 'post_system_welcome_pinned_v1' ? (
+                      <span data-testid="pinned-welcome-post-logo" className="shrink-0">
+                        <BrandLogoIcon iconId="shield" size="md" className="!w-10 !h-10 !rounded-xl" />
+                      </span>
+                    ) : post.authorAvatarDataUrl ? (
                       <img
                         src={post.authorAvatarDataUrl}
                         alt={post.authorName}

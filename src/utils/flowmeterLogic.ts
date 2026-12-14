@@ -9,6 +9,230 @@ import {
 export const FLOWMETER_READING_CUSTOM_KEY = 'flowmeter_reading';
 export const FLOWMETER_PHOTO_CUSTOM_KEY = 'flowmeter_photo';
 
+export const AL_GHAZALAH_TEMPLATE_ID = 'builtin_al_ghazalah_water_distribution';
+
+export interface GazalaDateBlockSchema {
+  date: string; // YYYY-MM-DD
+  subColumns: [
+    'صوره الفولمياتر',
+    'قرائة الفلومياتر',
+    'الكمية المستهلكه'
+  ];
+}
+
+export interface GazalaDistributionTemplateSchema {
+  templateId: 'gazala-water-distribution';
+  templateName: 'كمية المياه الموزعة بالغزالة';
+  layoutOrientation: 'dates-in-columns-locations-in-rows';
+  fixedFirstColumn: {
+    key: 'cityOrVillage';
+    header: 'اسم المدينة/ قرية';
+    requiredSelectionFromList: true;
+    locations: string[];
+  };
+  dateBlocks: GazalaDateBlockSchema[];
+  summaryColumn: {
+    monthHeader: string;
+    label: 'TOTAL';
+    formulaMode: 'sum-of-consumed-quantities';
+  };
+  rules: {
+    allowCustomDateSelection: true;
+    carryForwardLastReadingToUnrecordedDays: true;
+    unrecordedDayConsumedValue: 0;
+    consumedFormula: 'currentReading - previousCarriedReading';
+    warnWhenReadingLessThanPrevious: true;
+    excelFloatingImageAnchoredToCell: true;
+  };
+}
+
+export const GAZALA_LOCATIONS: string[] = [
+  'الغزالة المخطط الشمالي',
+  'الغزالة الإسكان التنموي',
+  'الغزالة المخطط الغربي ، الشرقي ، العودة',
+  'الغزاله القديمة',
+  'الغزالة المهاش',
+  'القصير غضور',
+  'الغزالة FS',
+  'بزاخة FS',
+  'الدارة FS',
+  'القاعية FS',
+  'الروضة FS',
+  'الوسيطاء الحفن 1',
+  'الوسيطاء الحفن 2',
+  'الوسيطاء دوار الأمير',
+  'الوسيطاء حي الشايع',
+  'الوسيطاء المركز والقعقاع',
+  'الروضة الجديدة',
+  'الروضه القديمة',
+  'ريع البكر  والجنفاء',
+  'الصداعيه , بدائع الصداعية ، الأبيض',
+  'المعترضة ، بدائع العليا ، المحمي',
+  'الهويدى  المنخفضة ',
+  'الهويدى  المرتفعة',
+  'العوشزيه المنخفضة ',
+  'العوشزيه المرتفعة',
+  'ارينبه  المنخفضة',
+  'ارينبه  المرتفعة',
+  'المستجده',
+  'القاعية',
+  'عقلة بن جبرين',
+  'الضربه',
+  'العش ',
+  'الصهوه',
+  'السليمى القديم ',
+  'المخطط الجديد',
+  'المخطط القديم',
+  'السليمي FS',
+];
+
+export const AL_GHAZALAH_DEFAULT_LOCATIONS: readonly string[] = GAZALA_LOCATIONS;
+
+export const AL_GHAZALAH_BUILTIN_TEMPLATE = {
+  id: AL_GHAZALAH_TEMPLATE_ID,
+  name: 'كمية المياه الموزعة بالغزالة',
+  description: 'قالب رسمي لمتابعة كميات المياه الموزعة لـ 37 موقع بمدن وقرى الغزالة مع الترحيل التلقائي وحساب TOTAL',
+  category: 'pumping' as const,
+  programName: 'كمية المياه الموزعة بالغزالة',
+  columnTitles: {
+    'الموقع': 'اسم المدينة/ قرية',
+    'تاريخ العملية': 'التاريخ',
+    'أمر العمل \\ العملية': 'رقم الدورة',
+  },
+  customColumns: [
+    { id: FLOWMETER_READING_CUSTOM_KEY, name: 'قرائة الفلومياتر', type: 'number' as const },
+    { id: FLOWMETER_PHOTO_CUSTOM_KEY, name: 'صوره الفولمياتر', type: 'image' as const },
+  ],
+  hiddenColumns: ['المقاول', 'نوع البلاغ', 'وقت بدء العملية', 'وقت الاستلام بالواتساب', 'تاريخ الإسناد', 'وقت إسناد العملية', 'مشكلة البلاغ', 'التسجيل&للاسناد', 'مشكلة الإسناد', 'صورة قبل', 'صورة بعد'],
+  excelStyle: {
+    presetId: 'summary_totals' as const,
+    headerColor: '#1E3A5F',
+    freezeHeader: true,
+    autoColumnWidth: true,
+    includeSummaryRow: true,
+  },
+  createdByName: 'إدارة نظام المتابعة',
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-12-13T00:00:00.000Z',
+  isActive: true,
+  trialsCount: 142,
+};
+
+export function loadManagedFlowmeterLocations(templateId: string = AL_GHAZALAH_TEMPLATE_ID): string[] {
+  if (typeof window === 'undefined') return [...AL_GHAZALAH_DEFAULT_LOCATIONS];
+  try {
+    const raw = localStorage.getItem(`balaghat_flowmeter_locations_${templateId}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((s) => String(s).trim()).filter(Boolean);
+      }
+    }
+  } catch {
+    // fallback
+  }
+  return templateId === AL_GHAZALAH_TEMPLATE_ID ? [...AL_GHAZALAH_DEFAULT_LOCATIONS] : [];
+}
+
+export function saveManagedFlowmeterLocations(templateId: string, locations: string[]): string[] {
+  const clean = Array.from(new Set(locations.map((s) => s.trim()).filter(Boolean)));
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(`balaghat_flowmeter_locations_${templateId}`, JSON.stringify(clean));
+    } catch {
+      // storage error
+    }
+  }
+  return clean;
+}
+
+export interface FlowmeterMonthlyMatrixResult {
+  dates: string[];
+  locations: string[];
+  cells: Record<string, Record<string, { reading: number | null; dailyQuantity: number; photoUrl: string; isCarriedForward: boolean }>>;
+  siteTotals: Record<string, number>;
+  dateTotals: Record<string, number>;
+  grandTotal: number;
+}
+
+export function buildFlowmeterMonthlyMatrix(params: {
+  records: ReportRecord[];
+  locations: string[];
+  customColumns: CustomColumn[];
+  monthYear?: string;
+}): FlowmeterMonthlyMatrixResult {
+  const { records, locations, customColumns, monthYear } = params;
+  const filtered = monthYear
+    ? records.filter((r) => (!r.monthYear || r.monthYear === monthYear || extractMonthYearCached(r.operationDate) === monthYear))
+    : records;
+
+  const dateSet = new Set<string>();
+  filtered.forEach((r) => {
+    const d = (r.operationDate || '').trim();
+    if (d) dateSet.add(d);
+  });
+
+  const dates = Array.from(dateSet).sort((a, b) => {
+    const ta = parseDateDDMMYYYY(a)?.getTime() ?? 0;
+    const tb = parseDateDDMMYYYY(b)?.getTime() ?? 0;
+    return ta - tb;
+  });
+
+  const locList = Array.from(new Set([...locations, ...filtered.map((r) => (r.location || '').trim()).filter(Boolean)]));
+  const computed = applyFlowmeterCarryForward(filtered, customColumns);
+
+  const cells: Record<string, Record<string, { reading: number | null; dailyQuantity: number; photoUrl: string; isCarriedForward: boolean }>> = {};
+  locList.forEach((loc) => {
+    cells[loc] = {};
+  });
+
+  const siteTotals: Record<string, number> = {};
+  locList.forEach((l) => { siteTotals[l] = 0; });
+
+  const dateTotals: Record<string, number> = {};
+  dates.forEach((d) => { dateTotals[d] = 0; });
+
+  // Map recordId to computed row
+  const rowMap = computed.byRecordId;
+
+  // For each location and date, find the corresponding record
+  locList.forEach((loc) => {
+    dates.forEach((date) => {
+      const rec = filtered.find((r) => (r.location || '').trim() === loc && (r.operationDate || '').trim() === date);
+      if (rec && rowMap[rec.id]) {
+        const row = rowMap[rec.id];
+        cells[loc][date] = {
+          reading: row.effectiveReading,
+          dailyQuantity: row.dailyQuantity,
+          photoUrl: row.photoDataUrl,
+          isCarriedForward: row.isCarriedForward,
+        };
+        siteTotals[loc] = Math.round((siteTotals[loc] + row.dailyQuantity) * 1000) / 1000;
+        dateTotals[date] = Math.round((dateTotals[date] + row.dailyQuantity) * 1000) / 1000;
+      } else {
+        cells[loc][date] = { reading: null, dailyQuantity: 0, photoUrl: '', isCarriedForward: false };
+      }
+    });
+  });
+
+  return {
+    dates,
+    locations: locList,
+    cells,
+    siteTotals,
+    dateTotals,
+    grandTotal: computed.totalQuantity,
+  };
+}
+
+function extractMonthYearCached(dateStr?: string): string {
+  if (!dateStr) return '';
+  const parts = dateStr.trim().split('-');
+  if (parts.length === 3) return `${parts[1]}-${parts[2]}`;
+  return '';
+}
+
+
 const FLOWMETER_KEYWORDS = [
   'فولوميتر',
   'الفولوميتر',

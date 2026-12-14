@@ -156,9 +156,34 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   }, [formModel.mode, formModel.visibleCustomColumns, readingColId]);
   const beforeInputRef = useRef<HTMLInputElement>(null);
   const afterInputRef = useRef<HTMLInputElement>(null);
+  const locationContainerRef = useRef<HTMLDivElement>(null);
+  const reportIssueContainerRef = useRef<HTMLDivElement>(null);
+  const assignIssueContainerRef = useRef<HTMLDivElement>(null);
+  const [locationFocused, setLocationFocused] = useState(false);
   const [reportIssueFocused, setReportIssueFocused] = useState(false);
   const [assignIssueFocused, setAssignIssueFocused] = useState(false);
+  const [dropdownBounds, setDropdownBounds] = useState<{
+    openAbove: boolean;
+    maxHeight: number;
+  }>({ openAbove: false, maxHeight: 192 });
   const lastDraftChimeSigRef = useRef<string>('');
+
+  const locationSuggestions = useMemo(() => {
+    if (!locationFocused || !knownLocations || knownLocations.length === 0) {
+      return [];
+    }
+    const query = draft.location.trim().toLowerCase();
+    if (!query) {
+      return knownLocations.slice(0, 100);
+    }
+    const matches = knownLocations.filter((loc) =>
+      loc.toLowerCase().includes(query)
+    );
+    if (matches.length === 1 && matches[0].trim().toLowerCase() === query) {
+      return [];
+    }
+    return matches.slice(0, 100);
+  }, [locationFocused, knownLocations, draft.location]);
 
   const reportIssueSuggestions = reportIssueFocused
     ? filterIssueSuggestions(knownReportIssues, draft.reportIssue)
@@ -166,6 +191,72 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   const assignIssueSuggestions = assignIssueFocused
     ? filterIssueSuggestions(knownAssignmentIssues, draft.assignmentIssue)
     : [];
+
+  const activeAnchoredField: 'location' | 'reportIssue' | 'assignIssue' | null =
+    locationFocused && locationSuggestions.length > 0
+      ? 'location'
+      : reportIssueFocused && reportIssueSuggestions.length > 0
+      ? 'reportIssue'
+      : assignIssueFocused && assignIssueSuggestions.length > 0
+      ? 'assignIssue'
+      : null;
+
+  useEffect(() => {
+    if (!activeAnchoredField || typeof window === 'undefined') {
+      return;
+    }
+
+    const getAnchorElement = () => {
+      if (activeAnchoredField === 'location') return locationContainerRef.current;
+      if (activeAnchoredField === 'reportIssue') return reportIssueContainerRef.current;
+      return assignIssueContainerRef.current;
+    };
+
+    const recomputeBounds = () => {
+      const container = getAnchorElement();
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      const vv = window.visualViewport;
+      const viewportTop = vv ? vv.offsetTop : 0;
+      const viewportHeight = vv ? vv.height : window.innerHeight;
+      const viewportBottom = viewportTop + viewportHeight;
+
+      const spaceBelow = Math.floor(viewportBottom - rect.bottom - 12);
+      const spaceAbove = Math.floor(rect.top - viewportTop - 12);
+      const shouldOpenAbove = spaceBelow < 112 && spaceAbove > spaceBelow;
+      const available = shouldOpenAbove ? spaceAbove : spaceBelow;
+      const maxHeight = Math.max(96, Math.min(208, available > 0 ? available : 160));
+
+      setDropdownBounds((prev) =>
+        prev.openAbove === shouldOpenAbove && prev.maxHeight === maxHeight
+          ? prev
+          : { openAbove: shouldOpenAbove, maxHeight }
+      );
+    };
+
+    recomputeBounds();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', recomputeBounds);
+    vv?.addEventListener('scroll', recomputeBounds);
+    window.addEventListener('resize', recomputeBounds);
+    window.addEventListener('scroll', recomputeBounds, { passive: true, capture: true });
+
+    return () => {
+      vv?.removeEventListener('resize', recomputeBounds);
+      vv?.removeEventListener('scroll', recomputeBounds);
+      window.removeEventListener('resize', recomputeBounds);
+      window.removeEventListener('scroll', recomputeBounds, true);
+    };
+  }, [activeAnchoredField]);
+
+  const scrollFieldIntoVisualViewport = (el: HTMLElement | null) => {
+    if (!el || typeof window === 'undefined') return;
+    window.setTimeout(() => {
+      if (typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    }, 110);
+  };
 
   const liveMinutes = calculateAssignmentMinutes(
     draft.operationDate,
@@ -431,7 +522,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               </div>
 
               {/* Location / City / Village */}
-              <div>
+              <div ref={locationContainerRef} className="relative">
                 <label
                   htmlFor="field-location"
                   className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
@@ -440,17 +531,60 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                 </label>
                 <input
                   id="field-location"
-                  list="locations-list"
+                  autoComplete="off"
+                  role="combobox"
+                  aria-expanded={locationSuggestions.length > 0}
+                  aria-autocomplete="list"
+                  aria-controls="location-suggestions-listbox"
                   value={draft.location}
-                  onChange={(e) => onChange({ location: e.target.value })}
+                  onFocus={(e) => {
+                    setLocationFocused(true);
+                    scrollFieldIntoVisualViewport(e.currentTarget);
+                  }}
+                  onBlur={() => setLocationFocused(false)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setLocationFocused(false);
+                    }
+                  }}
+                  onChange={(e) => {
+                    onChange({ location: e.target.value });
+                    if (!locationFocused) setLocationFocused(true);
+                  }}
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15"
                   placeholder={isEn ? 'e.g., Al-Ghazalah...' : 'مثال: الغزالة، حائل...'}
                 />
-                <datalist id="locations-list">
-                  {knownLocations.map((loc) => (
-                    <option key={loc} value={loc} />
-                  ))}
-                </datalist>
+                {locationSuggestions.length > 0 && (
+                  <div
+                    id="location-suggestions-listbox"
+                    role="listbox"
+                    data-testid="location-suggestions-listbox"
+                    data-placement={dropdownBounds.openAbove ? 'top' : 'bottom'}
+                    style={{ maxHeight: `${dropdownBounds.maxHeight}px` }}
+                    className={`absolute inset-x-0 ${
+                      dropdownBounds.openAbove ? 'bottom-full mb-1' : 'top-full mt-1'
+                    } z-40 overflow-y-auto overscroll-contain rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1`}
+                  >
+                    {locationSuggestions.map((loc) => (
+                      <button
+                        key={loc}
+                        type="button"
+                        role="option"
+                        aria-selected={draft.location.trim() === loc}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          onChange({ location: loc });
+                          setLocationFocused(false);
+                        }}
+                        className={`w-full px-3 py-2 text-xs ${
+                          isEn ? 'text-left' : 'text-right'
+                        } text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors truncate`}
+                      >
+                        {loc}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Current Flowmeter Reading */}
@@ -573,7 +707,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
 
           {/* الموقع */}
           {formModel.isCoreVisible('الموقع') && (
-          <div>
+          <div ref={locationContainerRef} className="relative">
             <label
               htmlFor="field-location"
               dir={isRtl ? 'rtl' : 'ltr'}
@@ -583,9 +717,26 @@ export const ReportForm: React.FC<ReportFormProps> = ({
             </label>
             <input
               id="field-location"
-              list="locations-list"
+              autoComplete="off"
+              role="combobox"
+              aria-expanded={locationSuggestions.length > 0}
+              aria-autocomplete="list"
+              aria-controls="location-suggestions-listbox"
               value={draft.location}
-              onChange={(e) => onChange({ location: e.target.value })}
+              onFocus={(e) => {
+                setLocationFocused(true);
+                scrollFieldIntoVisualViewport(e.currentTarget);
+              }}
+              onBlur={() => setLocationFocused(false)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setLocationFocused(false);
+                }
+              }}
+              onChange={(e) => {
+                onChange({ location: e.target.value });
+                if (!locationFocused) setLocationFocused(true);
+              }}
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
               placeholder={
                 columnTitles?.['الموقع'] && columnTitles['الموقع'] !== 'الموقع'
@@ -593,11 +744,37 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                   : (isEn ? 'e.g., North Sector, Main Zone...' : 'مثال: حائل، الشملي، الشنان...')
               }
             />
-            <datalist id="locations-list">
-              {knownLocations.map((loc) => (
-                <option key={loc} value={loc} />
-              ))}
-            </datalist>
+            {locationSuggestions.length > 0 && (
+              <div
+                id="location-suggestions-listbox"
+                role="listbox"
+                data-testid="location-suggestions-listbox"
+                data-placement={dropdownBounds.openAbove ? 'top' : 'bottom'}
+                style={{ maxHeight: `${dropdownBounds.maxHeight}px` }}
+                className={`absolute inset-x-0 ${
+                  dropdownBounds.openAbove ? 'bottom-full mb-1' : 'top-full mt-1'
+                } z-40 overflow-y-auto overscroll-contain rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1`}
+              >
+                {locationSuggestions.map((loc) => (
+                  <button
+                    key={loc}
+                    type="button"
+                    role="option"
+                    aria-selected={draft.location.trim() === loc}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      onChange({ location: loc });
+                      setLocationFocused(false);
+                    }}
+                    className={`w-full px-3 py-2 text-xs ${
+                      isEn ? 'text-left' : 'text-right'
+                    } text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors truncate`}
+                  >
+                    {loc}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           )}
 
@@ -753,7 +930,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
 
           {/* مشكلة البلاغ */}
           {formModel.isCoreVisible('مشكلة البلاغ') && (
-          <div className="relative">
+          <div ref={reportIssueContainerRef} className="relative">
             <label
               htmlFor="field-report-issue"
               dir={isRtl ? 'rtl' : 'ltr'}
@@ -769,7 +946,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               aria-autocomplete="list"
               aria-controls="report-issue-suggestions-listbox"
               value={draft.reportIssue}
-              onFocus={() => setReportIssueFocused(true)}
+              onFocus={(e) => {
+                setReportIssueFocused(true);
+                scrollFieldIntoVisualViewport(e.currentTarget);
+              }}
               onBlur={() => setReportIssueFocused(false)}
               onKeyDown={(e) => {
                 if (e.key === 'Escape') {
@@ -792,7 +972,11 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                 id="report-issue-suggestions-listbox"
                 role="listbox"
                 data-testid="report-issue-suggestions"
-                className="absolute right-0 left-0 top-full mt-1 z-30 max-h-48 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1"
+                data-placement={dropdownBounds.openAbove ? 'top' : 'bottom'}
+                style={{ maxHeight: `${dropdownBounds.maxHeight}px` }}
+                className={`absolute inset-x-0 ${
+                  dropdownBounds.openAbove ? 'bottom-full mb-1' : 'top-full mt-1'
+                } z-40 overflow-y-auto overscroll-contain rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1`}
               >
                 {reportIssueSuggestions.map((item) => (
                   <button
@@ -805,7 +989,9 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                       onChange({ reportIssue: item });
                       setReportIssueFocused(false);
                     }}
-                    className="w-full px-3 py-1.5 text-xs text-right text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors truncate"
+                    className={`w-full px-3 py-2 text-xs ${
+                      isEn ? 'text-left' : 'text-right'
+                    } text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors truncate`}
                   >
                     {item}
                   </button>
@@ -848,7 +1034,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                           ? `${assignIssueTitle} (Editable — optional under ${effectiveThreshold}m)`
                           : `${assignIssueTitle} (قابل للكتابة — اختياري حتى ${effectiveThreshold} د)`)}
                   </label>
-                  <div className="relative">
+                  <div ref={assignIssueContainerRef} className="relative">
                     <input
                       id="field-assign-issue"
                       autoComplete="off"
@@ -857,7 +1043,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                       aria-autocomplete="list"
                       aria-controls="assign-issue-suggestions-listbox"
                       value={draft.assignmentIssue}
-                      onFocus={() => setAssignIssueFocused(true)}
+                      onFocus={(e) => {
+                        setAssignIssueFocused(true);
+                        scrollFieldIntoVisualViewport(e.currentTarget);
+                      }}
                       onBlur={() => setAssignIssueFocused(false)}
                       onKeyDown={(e) => {
                         if (e.key === 'Escape') {
@@ -888,7 +1077,11 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                         id="assign-issue-suggestions-listbox"
                         role="listbox"
                         data-testid="assign-issue-suggestions"
-                        className="absolute right-0 left-0 top-full mt-1 z-30 max-h-48 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1"
+                        data-placement={dropdownBounds.openAbove ? 'top' : 'bottom'}
+                        style={{ maxHeight: `${dropdownBounds.maxHeight}px` }}
+                        className={`absolute inset-x-0 ${
+                          dropdownBounds.openAbove ? 'bottom-full mb-1' : 'top-full mt-1'
+                        } z-40 overflow-y-auto overscroll-contain rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1`}
                       >
                         {assignIssueSuggestions.map((item) => (
                           <button
@@ -901,7 +1094,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                               onChange({ assignmentIssue: item });
                               setAssignIssueFocused(false);
                             }}
-                            className={`w-full px-3 py-1.5 text-xs ${isEn ? 'text-left' : 'text-right'} text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors truncate`}
+                            className={`w-full px-3 py-2 text-xs ${isEn ? 'text-left' : 'text-right'} text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors truncate`}
                           >
                             {item}
                           </button>

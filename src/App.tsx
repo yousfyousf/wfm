@@ -16,14 +16,11 @@ import {
   Pin,
   RefreshCw,
   RotateCcw,
-  FileSpreadsheet,
-  SlidersHorizontal,
   Volume2,
   VolumeX,
   StickyNote,
   MessageSquare,
   ChevronDown,
-  ShieldCheck,
   Grid,
 } from 'lucide-react';
 import {
@@ -105,6 +102,10 @@ import {
   classifyIncomingReport,
   deduplicateRecordsStrict,
 } from './utils/syncIdentityAndDedupe.ts';
+import {
+  undoBulkEditSnapshot,
+  type BulkEditSnapshot,
+} from './utils/bulkEditLogic';
 import {
   createInitialBackgroundUpdateState,
   evaluateUpdateResultToBackgroundState,
@@ -533,6 +534,8 @@ export default function App() {
   );
   const [excelStyleModalOpen, setExcelStyleModalOpen] = useState<boolean>(false);
   const [programCustomizerOpen, setProgramCustomizerOpen] = useState<boolean>(false);
+  const [lastBulkEditSnapshot, setLastBulkEditSnapshot] =
+    useState<BulkEditSnapshot | null>(null);
   const [analyticsPanels, setAnalyticsPanels] = useState<AnalyticsPanelConfigItem[]>(() =>
     loadAnalyticsPanelsConfig()
   );
@@ -3184,11 +3187,26 @@ export default function App() {
   );
 
   const comprehensiveTemplateOptions = useMemo(() => {
-    const list: Array<{ id: string; name: string; reports: ReportRecord[] }> = [
+    const list: Array<{
+      id: string;
+      name: string;
+      reports: ReportRecord[];
+      programName?: string;
+      category?: string;
+      columnTitles?: Record<string, string>;
+      customColumns?: CustomColumn[];
+      hiddenColumns?: string[];
+      isFlowmeterMode?: boolean;
+    }> = [
       {
         id: 'workspace_main',
         name: language === 'en' ? 'Main Reports Board (لوحة البلاغات)' : 'لوحة البلاغات الرئيسية',
         reports: reports,
+        programName,
+        columnTitles,
+        customColumns,
+        hiddenColumns,
+        isFlowmeterMode: isMainFlowmeterMode,
       },
     ];
     for (const tab of appliedTemplateTabs) {
@@ -3202,14 +3220,42 @@ export default function App() {
       } catch {
         // ignore
       }
+      const schema = templateSchemasMap[tab.id];
+      const tplCustomCols = schema?.customColumns ?? tab.template.customColumns ?? [];
+      const tplTitles = schema?.columnTitles ?? tab.template.columnTitles ?? {};
+      const tplHidden = schema?.hiddenColumns ?? [];
+      const tplProgramName = tab.template.programName || tab.name || tab.template.name;
       list.push({
         id: tab.id,
         name: tab.name || tab.template.name,
         reports: tplReports,
+        programName: tplProgramName,
+        category: tab.template.category,
+        columnTitles: tplTitles,
+        customColumns: tplCustomCols,
+        hiddenColumns: tplHidden,
+        isFlowmeterMode: isFlowmeterTemplate({
+          programName: tplProgramName,
+          templateName: tab.name || tab.template.name,
+          category: tab.template.category,
+          columnTitles: tplTitles,
+          customColumns: tplCustomCols,
+        }),
       });
     }
     return list;
-  }, [reports, appliedTemplateTabs, templateReportsVersion, language]);
+  }, [
+    reports,
+    appliedTemplateTabs,
+    templateReportsVersion,
+    language,
+    programName,
+    columnTitles,
+    customColumns,
+    hiddenColumns,
+    isMainFlowmeterMode,
+    templateSchemasMap,
+  ]);
 
   const handleApplySharedTemplate = useCallback(
     (rawTpl: PublicSharedTemplate) => {
@@ -3239,6 +3285,7 @@ export default function App() {
             name: c.name,
             type: normalizeCustomColumnType(c.type),
           })),
+          hiddenColumns: tpl.hiddenColumns,
           excelStyle: excelStyleConfig,
           analyticsLayout: { panels: analyticsPanels },
         });
@@ -4144,6 +4191,102 @@ export default function App() {
       type: 'success',
       message: `تم حذف ${targetRecords.length} بلاغ محدّد بنجاح.`,
     });
+  };
+
+  const handleBulkUpdateReports = (
+    updatedRecords: ReportRecord[],
+    snapshot: BulkEditSnapshot
+  ) => {
+    if (!updatedRecords || updatedRecords.length === 0) return;
+    const updatedMap = new Map(updatedRecords.map((r) => [r.id, r]));
+    const storedProfile = loadOperatorProfile();
+    const opName = (storedProfile.name || operatorProfile.name || '').trim();
+    const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
+
+    setReports((prev) =>
+      prev.map((rec) => {
+        const replacement = updatedMap.get(rec.id);
+        return replacement
+          ? bindRecordToAccount(
+              replacement,
+              { operatorName: opName || undefined, operatorPhone: opPhone || undefined },
+              { isUpdate: true }
+            )
+          : rec;
+      })
+    );
+    setLastBulkEditSnapshot(snapshot);
+
+    const sampleOrders = updatedRecords
+      .map((r) => r.workOrder)
+      .filter(Boolean)
+      .slice(0, 4)
+      .join('، ');
+    const editEntry = createActivityEntry({
+      action: 'update',
+      workOrder: updatedRecords[0]?.workOrder || '—',
+      contractor: updatedRecords[0]?.contractor,
+      location: updatedRecords[0]?.location,
+      monthYear: updatedRecords[0]?.monthYear,
+      operatorName: opName || undefined,
+      operatorPhone: opPhone || undefined,
+      summary: `تعديل جماعي لحقل "${snapshot.columnLabel}" لعدد (${snapshot.affectedCount}) صف إلى "${snapshot.newValue || 'فارغ'}"${
+        sampleOrders ? ` (${sampleOrders}${updatedRecords.length > 4 ? '، ...' : ''})` : ''
+      }`,
+    });
+    logActivity(editEntry, { skipRemoteTelemetry: true });
+    enqueueAndSyncAction({
+      actionType: 'UPDATE_REPORT',
+      summary: editEntry.summary,
+      description: `قام المستخدم (${opName || 'مستخدم_عام'}) بتعديل جماعي لحقل "${snapshot.columnLabel}" لعدد ${snapshot.affectedCount} صفاً.`,
+      activityLog: editEntry,
+      overrideUsername: opName || undefined,
+      overridePhone: opPhone || undefined,
+      metadata: {
+        bulkEditedCount: snapshot.affectedCount,
+        columnKey: snapshot.columnKey,
+        columnLabel: snapshot.columnLabel,
+        newValue: snapshot.newValue,
+      },
+    });
+    setDriveBackupToast({
+      type: 'success',
+      message: `تم تعديل "${snapshot.columnLabel}" لعدد ${snapshot.affectedCount} صف بنجاح (يمكنك التراجع بنقرة واحدة).`,
+    });
+  };
+
+  const handleUndoBulkEdit = () => {
+    if (!lastBulkEditSnapshot) return;
+    const { nextReports, restoredCount } = undoBulkEditSnapshot(
+      reportsRef.current,
+      lastBulkEditSnapshot
+    );
+    if (restoredCount > 0) {
+      setReports(nextReports);
+      const storedProfile = loadOperatorProfile();
+      const opName = (storedProfile.name || operatorProfile.name || '').trim();
+      const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
+      const undoEntry = createActivityEntry({
+        action: 'update',
+        operatorName: opName || undefined,
+        operatorPhone: opPhone || undefined,
+        summary: `تراجع عن التعديل الجماعي لحقل "${lastBulkEditSnapshot.columnLabel}" واستعادة ${restoredCount} صف`,
+      });
+      logActivity(undoEntry, { skipRemoteTelemetry: true });
+      enqueueAndSyncAction({
+        actionType: 'UPDATE_REPORT',
+        summary: undoEntry.summary,
+        description: `قام المستخدم (${opName || 'مستخدم_عام'}) بالتراجع عن آخر تعديل جماعي واستعادة ${restoredCount} صف.`,
+        activityLog: undoEntry,
+        overrideUsername: opName || undefined,
+        overridePhone: opPhone || undefined,
+      });
+      setDriveBackupToast({
+        type: 'info',
+        message: `تم التراجع عن التعديل الجماعي واستعادة ${restoredCount} صف كما كان.`,
+      });
+    }
+    setLastBulkEditSnapshot(null);
   };
 
   const trackExportActivity = (params: {
@@ -5088,67 +5231,38 @@ export default function App() {
             </a>
             <button
               type="button"
-              data-action="program-customizer"
-              data-testid="header-program-customizer-btn"
-              onClick={() => setProgramCustomizerOpen(true)}
-              title={t('btnCustomizeProgram')}
-              aria-label={t('btnCustomizeProgram')}
-              className="inline-flex items-center justify-center w-8 h-8 rounded-xl glass-subtle text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors shrink-0 cursor-pointer"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
               data-action="update-modal"
               data-testid="app-header-version-badge"
+              data-update-status={bgUpdateState.status}
               onClick={() => {
                 setUpdateModalOpen(true);
                 void runVersionUpdateCheck(false, true, { silentBackground: false });
               }}
               title={bgUpdateState.message || t('btnUpdates')}
               aria-label={t('btnUpdates')}
-              className={`inline-flex items-center gap-1 rounded-xl glass-subtle hover:opacity-90 px-2 py-1 text-[10px] sm:text-[11px] font-mono font-semibold shrink-0 cursor-pointer transition-opacity whitespace-nowrap ${
-                updateCheckResult?.hasUpdate || bgUpdateState.requiresRestart
+              className={`inline-flex items-center gap-1.5 rounded-xl glass-subtle hover:opacity-90 h-10 px-2.5 text-[11px] font-mono font-semibold shrink-0 cursor-pointer transition-opacity whitespace-nowrap ${
+                bgUpdateState.status === 'restart_required' || updateCheckResult?.hasUpdate || bgUpdateState.requiresRestart
                   ? 'text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
                   : 'text-slate-700 dark:text-slate-200'
               }`}
             >
+              {(bgUpdateState.status === 'checking' ||
+                bgUpdateState.status === 'updating' ||
+                bgUpdateState.status === 'restart_required' ||
+                updateCheckResult?.hasUpdate) && (
+                <span
+                  className={`inline-flex w-2 h-2 rounded-full shrink-0 ${
+                    bgUpdateState.status === 'checking' || bgUpdateState.status === 'updating'
+                      ? 'bg-sky-500 animate-pulse'
+                      : 'bg-emerald-500'
+                  }`}
+                />
+              )}
               <span>v{CURRENT_APP_VERSION}</span>
               {(updateCheckResult?.hasUpdate || bgUpdateState.requiresRestart) && (
                 <span className="text-[10px] font-bold">↑</span>
               )}
             </button>
-            {(bgUpdateState.status === 'checking' ||
-              bgUpdateState.status === 'updating' ||
-              bgUpdateState.status === 'updated' ||
-              bgUpdateState.status === 'restart_required') && (
-              <button
-                type="button"
-                data-testid="background-update-status"
-                data-update-status={bgUpdateState.status}
-                onClick={() => setUpdateModalOpen(true)}
-                title={bgUpdateState.message || ''}
-                className={`hidden sm:inline-flex items-center gap-1 rounded-xl px-2 py-1 text-[10px] font-semibold shrink-0 cursor-pointer whitespace-nowrap border ${
-                  bgUpdateState.status === 'restart_required'
-                    ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-400/50'
-                    : bgUpdateState.status === 'updated'
-                    ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-400/50'
-                    : 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-400/40'
-                }`}
-              >
-                {bgUpdateState.status === 'checking' || bgUpdateState.status === 'updating'
-                  ? language === 'en'
-                    ? 'Checking in background...'
-                    : 'جاري التحقق في الخلفية...'
-                  : bgUpdateState.status === 'restart_required'
-                  ? language === 'en'
-                    ? 'Restart / Install Update'
-                    : 'يتطلب التثبيت / إعادة التشغيل'
-                  : language === 'en'
-                  ? 'Updated'
-                  : 'تم التحديث'}
-              </button>
-            )}
           </div>
 
           <nav
@@ -5406,6 +5520,23 @@ export default function App() {
                         </button>
                       );
                     })}
+                    <div className="my-1 border-t border-slate-200/70 dark:border-slate-700/70" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-action="community-sudoku"
+                      data-testid="nav-sudoku-btn"
+                      onClick={() => {
+                        setCommunityDropdownOpen(false);
+                        setSudokuModalOpen(true);
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-2 min-h-[38px] rounded-xl text-xs sm:text-sm text-[#1E3A5F] dark:text-sky-300 hover:bg-slate-100/85 dark:hover:bg-slate-800/85 font-semibold transition-colors cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Grid className="w-3.5 h-3.5 text-sky-500 shrink-0" aria-hidden="true" />
+                        <span>{language === 'en' ? 'Sudoku Game' : 'لعبة سودوكو'}</span>
+                      </span>
+                    </button>
                   </div>,
                   document.body
                 )}
@@ -5494,19 +5625,6 @@ export default function App() {
             <motion.button
               whileTap={{ scale: 0.94 }}
               type="button"
-              data-action="excel-style"
-              data-testid="header-excel-style-btn"
-              onClick={() => setExcelStyleModalOpen(true)}
-              title={t('btnCustomizeExcelStyle')}
-              aria-label={t('btnCustomizeExcelStyle')}
-              className="inline-flex items-center justify-center w-10 h-10 rounded-xl glass-subtle text-emerald-700 dark:text-emerald-300 hover:opacity-95 transition-colors cursor-pointer shrink-0"
-            >
-              <FileSpreadsheet className="w-4.5 h-4.5" aria-hidden="true" />
-            </motion.button>
-
-            <motion.button
-              whileTap={{ scale: 0.94 }}
-              type="button"
               data-action="tab-profile"
               data-testid="header-profile-btn"
               onClick={() => setActiveTab('profile')}
@@ -5524,57 +5642,11 @@ export default function App() {
               </span>
             </motion.button>
 
-            <motion.button
-              whileTap={{ scale: 0.94 }}
-              type="button"
-              data-action="dashboard-direct-login"
-              data-testid="header-dashboard-login-btn"
-              data-dashboard-authenticated={String(isDashboardOwnerVerified)}
-              onClick={() => {
-                if (isDashboardOwnerVerified) {
-                  syncDashboardLocationBar(true);
-                  setIsDashboardView(true);
-                } else {
-                  setDashboardLoginModalOpen(true);
-                }
-              }}
-              title={
-                isDashboardOwnerVerified ? t('btnOpenDashboard') : t('btnDashboardLogin')
-              }
-              aria-label={
-                isDashboardOwnerVerified ? t('btnOpenDashboard') : t('btnDashboardLogin')
-              }
-              className={`inline-flex items-center gap-1.5 h-10 px-2.5 sm:px-3 rounded-xl glass-subtle transition-colors cursor-pointer shrink-0 ${
-                isDashboardOwnerVerified
-                  ? 'border border-emerald-400/70 dark:border-emerald-700/70 text-emerald-700 dark:text-emerald-300 font-bold'
-                  : 'text-[#1E3A5F] dark:text-sky-300 hover:opacity-95 font-semibold'
-              }`}
-            >
-              <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span className="hidden sm:inline text-xs whitespace-nowrap">
-                {isDashboardOwnerVerified ? t('btnOpenDashboard') : t('btnDashboardLogin')}
-              </span>
-            </motion.button>
-
             <AppearanceTriggerButton
               appearance={appearance}
               onClick={() => setAppearanceModalOpen(true)}
               testId="header-appearance-btn"
             />
-
-            <button
-              type="button"
-              data-testid="header-sudoku-btn"
-              onClick={() => setSudokuModalOpen(true)}
-              title={language === 'en' ? 'Sudoku Puzzle Game' : 'لعبة سودوكو الذكية'}
-              aria-label={language === 'en' ? 'Sudoku Puzzle Game' : 'لعبة سودوكو الذكية'}
-              className="inline-flex items-center gap-1.5 h-10 px-3 rounded-xl glass-subtle text-[#1E3A5F] dark:text-sky-300 hover:opacity-95 font-semibold transition-colors cursor-pointer shrink-0"
-            >
-              <Grid className="w-4 h-4 shrink-0 text-sky-500" aria-hidden="true" />
-              <span className="hidden md:inline text-xs whitespace-nowrap">
-                {language === 'en' ? 'Sudoku' : 'سودوكو'}
-              </span>
-            </button>
 
             <button
               type="button"
@@ -6018,6 +6090,9 @@ export default function App() {
                 onEdit={handleEditRecord}
                 onDelete={handleDeleteRecord}
                 onBulkDelete={handleBulkDeleteReports}
+                onBulkUpdateReports={handleBulkUpdateReports}
+                onUndoBulkEdit={handleUndoBulkEdit}
+                canUndoBulkEdit={Boolean(lastBulkEditSnapshot)}
                 onBulkExportExcel={(selectedRecords) => {
                   void handleBulkExportReportsExcel(selectedRecords);
                 }}
@@ -6128,6 +6203,7 @@ export default function App() {
                   saveAnalyticsPanelsConfig(nextPanels);
                 }}
                 templateOptions={comprehensiveTemplateOptions}
+                lowSpecMode={appearance.lowSpecMode}
               />
             </motion.div>
           )}
@@ -6714,6 +6790,8 @@ export default function App() {
         onResetThemeToSystem={handleResetThemeToSystem}
         onClose={() => setAppearanceModalOpen(false)}
         onNotify={(message) => setDriveBackupToast({ type: 'success', message })}
+        onOpenProgramCustomizer={() => setProgramCustomizerOpen(true)}
+        onOpenExcelStyle={() => setExcelStyleModalOpen(true)}
         onOpenAlertsBackupSettings={() => setSettingsOpen(true)}
         onOpenComposio={() => setComposioModalOpen(true)}
         onOpenDataProtection={() => setAppLockModalOpen(true)}
@@ -6723,6 +6801,16 @@ export default function App() {
           setIsAppLocked(true);
         }}
         onOpenActivityLog={() => setActivityLogOpen(true)}
+        onOpenDashboardLogin={() => {
+          if (isDashboardOwnerVerified) {
+            syncDashboardLocationBar(true);
+            setIsDashboardView(true);
+          } else {
+            setDashboardLoginModalOpen(true);
+          }
+        }}
+        isDashboardOwnerVerified={isDashboardOwnerVerified}
+        dashboardOwnerEmail={dashboardSessionMeta.email || ''}
         isAppLockEnabled={appLockEnabled}
         activityLogsCount={activityLogs.length}
       />

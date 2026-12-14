@@ -783,3 +783,39 @@ test('OneDriveSettingsModal & AlertsBanner expose critical delay audio profile c
   assert.ok(bannerHtml.includes('data-testid="replay-alert-sound-btn"'));
 });
 
+test('Official Wameed PNG & Blue Shield icons keep intact binary headers, dimensions, and hidden-by-default companion state', () => {
+  assert.equal(DEFAULT_COMPANION_PREFERENCES.isVisible, false);
+
+  const readPngDimensions = (relPath: string) => {
+    const buf = fs.readFileSync(path.resolve(process.cwd(), relPath));
+    assert.ok(buf.length > 24, `${relPath} is unexpectedly small`);
+    // Standard 8-byte PNG signature: 89 50 4E 47 0D 0A 1A 0A
+    assert.deepEqual(
+      Array.from(buf.subarray(0, 8)),
+      [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+      `${relPath} must have intact PNG signature (no LF corruption)`
+    );
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    return { width, height, bytes: buf.length };
+  };
+
+  for (const wameedPath of [
+    'src/assets/images/wameed_ethereal_avatar.png',
+    'public/assets/wameed_ethereal_avatar.png',
+  ]) {
+    const dims = readPngDimensions(wameedPath);
+    assert.ok(dims.width >= 256 && dims.height >= 256, `${wameedPath} dimensions too small: ${dims.width}x${dims.height}`);
+  }
+
+  const electronPng = readPngDimensions('desktop-electron/assets/icon.png');
+  assert.equal(electronPng.width, 512);
+  assert.equal(electronPng.height, 512);
+
+  for (const icoPath of ['desktop-electron/assets/icon.ico', 'public/favicon.ico']) {
+    const buf = fs.readFileSync(path.resolve(process.cwd(), icoPath));
+    assert.equal(buf.readUInt16LE(0), 0, `${icoPath} reserved field must be 0`);
+    assert.equal(buf.readUInt16LE(2), 1, `${icoPath} type must be 1 (ICO)`);
+    assert.ok(buf.readUInt16LE(4) >= 1, `${icoPath} must contain at least one icon image`);
+  }
+});

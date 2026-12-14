@@ -4,6 +4,7 @@ import {
   Check,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   History,
   Languages,
   Lock,
@@ -16,6 +17,7 @@ import {
   RotateCcw,
   Settings,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Trash2,
@@ -128,10 +130,15 @@ interface AppearanceModalProps {
   onNotify?: (message: string) => void;
   // Consolidated Top-Settings Tools (moved out of direct workspace toolbar)
   onOpenAlertsBackupSettings?: () => void;
+  onOpenProgramCustomizer?: () => void;
+  onOpenExcelStyle?: () => void;
   onOpenComposio?: () => void;
   onOpenDataProtection?: () => void;
   onLockAppNow?: () => void;
   onOpenActivityLog?: () => void;
+  onOpenDashboardLogin?: () => void;
+  isDashboardOwnerVerified?: boolean;
+  dashboardOwnerEmail?: string;
   isAppLockEnabled?: boolean;
   activityLogsCount?: number;
   autoLowSpecEvaluation?: DeviceCapabilityEvaluation | null;
@@ -156,10 +163,15 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   onClose,
   onNotify,
   onOpenAlertsBackupSettings,
+  onOpenProgramCustomizer,
+  onOpenExcelStyle,
   onOpenComposio,
   onOpenDataProtection,
   onLockAppNow,
   onOpenActivityLog,
+  onOpenDashboardLogin,
+  isDashboardOwnerVerified = false,
+  dashboardOwnerEmail = '',
   isAppLockEnabled = false,
   activityLogsCount = 0,
   autoLowSpecEvaluation: controlledAutoLowSpecEval = null,
@@ -167,7 +179,13 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   const { language, setLanguage, isRtl } = useLanguage();
   const isEn = language === 'en';
   const hasToolsSection = Boolean(
-    onOpenAlertsBackupSettings || onOpenComposio || onOpenDataProtection || onOpenActivityLog
+    onOpenAlertsBackupSettings ||
+      onOpenProgramCustomizer ||
+      onOpenExcelStyle ||
+      onOpenComposio ||
+      onOpenDataProtection ||
+      onOpenActivityLog ||
+      onOpenDashboardLogin
   );
   const [activeSectionTab, setActiveSectionTab] = useState<SettingsModalTabId>(initialTab);
 
@@ -772,42 +790,28 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                 </div>
               </div>
 
-              {/* Brand App Icon Picker */}
-              <div className="space-y-2.5">
-                <h3 className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                  {isEn ? 'System Brand Icon' : 'أيقونة وشعار النظام (الشريط العلوي والتبويب)'}
-                </h3>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  {BRAND_ICON_OPTIONS.map((opt) => {
-                    const selected = appearance.brandIcon === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        data-testid={`appearance-icon-${opt.id}`}
-                        onClick={() => {
-                          onUpdateAppearance({ brandIcon: opt.id as BrandIconId });
-                          onNotify?.(
-                            isEn
-                              ? `Updated icon: ${opt.labelEn}`
-                              : `تم تغيير أيقونة التطبيق إلى: ${opt.label}`
-                          );
-                        }}
-                        className={`flex items-center gap-2.5 rounded-xl border p-2.5 min-h-[48px] transition-all cursor-pointer ${
-                          selected
-                            ? 'bg-white/85 dark:bg-slate-800/90'
-                            : 'glass-subtle hover:border-slate-400/60'
-                        }`}
-                        style={selected ? { borderColor: appearance.accentColor, boxShadow: `0 0 0 1px ${appearance.accentColor}` } : undefined}
-                      >
-                        <BrandLogoIcon iconId={opt.id} accentColor={appearance.accentColor} size="sm" />
-                        <span className="text-xs font-semibold truncate">
-                          {isEn ? opt.labelEn : opt.label}
-                        </span>
-                      </button>
-                    );
-                  })}
+              {/* Official Locked Brand Emblem (cannot be replaced or altered) */}
+              <div
+                data-testid="locked-brand-logo-section"
+                className="rounded-2xl glass-subtle p-3.5 border border-sky-400/35 flex items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <BrandLogoIcon iconId="shield" size="md" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <span>{isEn ? 'Official «Follow-Up System» Emblem' : 'الشعار الرسمي المعتمد — «نظام المتابعة»'}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {isEn
+                        ? 'Permanently locked Blue Shield logo for consistent brand identity across all screens & updates.'
+                        : 'تم تثبيت شعار الدرع الأزرق الأصلي ومنع تغييره أو استبداله حفاظاً على هوية النظام.'}
+                    </p>
+                  </div>
                 </div>
+                <span className="inline-flex items-center gap-1 rounded-lg bg-sky-500/15 border border-sky-500/35 px-2.5 py-1 text-[10px] font-bold text-sky-700 dark:text-sky-300 shrink-0">
+                  <Lock className="w-3 h-3" aria-hidden="true" />
+                  <span>{isEn ? 'Locked' : 'مثبّت رسمياً'}</span>
+                </span>
               </div>
 
               {/* Dedicated Cursor Settings Panel (Desktop Browsers/Apps Only; Ignored on Touch/Android) */}
@@ -1825,6 +1829,124 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {onOpenProgramCustomizer && (
+                  <button
+                    type="button"
+                    data-testid="settings-modal-program-customizer-btn"
+                    onClick={() => {
+                      onClose();
+                      onOpenProgramCustomizer();
+                    }}
+                    className="rounded-2xl glass-subtle border border-violet-400/50 dark:border-violet-700/60 p-4 text-start hover:border-violet-500 transition-colors cursor-pointer flex items-start gap-3"
+                  >
+                    <div className="p-2.5 rounded-xl bg-violet-500/15 text-violet-700 dark:text-violet-300 shrink-0">
+                      <SlidersHorizontal className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 dark:text-white">
+                        {isEn
+                          ? 'Program Name, Domain & Templates'
+                          : 'تخصيص اسم البرنامج والمجال والقوالب'}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                        {isEn
+                          ? 'Rename program, pick domain presets, import Excel/JSON templates, or create from scratch'
+                          : 'تغيير اسم البرنامج والمجال، استيراد قوالب Excel/JSON، أو إنشاء قالب جديد من الصفر'}
+                      </div>
+                    </div>
+                  </button>
+                )}
+
+                {onOpenExcelStyle && (
+                  <button
+                    type="button"
+                    data-testid="settings-modal-excel-style-btn"
+                    onClick={() => {
+                      onClose();
+                      onOpenExcelStyle();
+                    }}
+                    className="rounded-2xl glass-subtle border border-emerald-400/50 dark:border-emerald-700/60 p-4 text-start hover:border-emerald-500 transition-colors cursor-pointer flex items-start gap-3"
+                  >
+                    <div className="p-2.5 rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 shrink-0">
+                      <FileSpreadsheet className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 dark:text-white">
+                        {isEn ? 'Excel Table Formatting' : 'تنسيق وشكل ملف Excel'}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                        {isEn
+                          ? 'Header colors, zebra stripes, borders, frozen panes & sheet summary row per template'
+                          : 'ألوان الترويسة، التظليل المتناوب، الحدود وتجميد العناوين لكل قالب'}
+                      </div>
+                    </div>
+                  </button>
+                )}
+
+                {onOpenDashboardLogin && (
+                  <button
+                    type="button"
+                    data-testid="settings-modal-dashboard-login-btn"
+                    data-dashboard-authenticated={String(isDashboardOwnerVerified)}
+                    onClick={() => {
+                      onClose();
+                      onOpenDashboardLogin();
+                    }}
+                    className={`rounded-2xl glass-subtle border p-4 text-start transition-colors cursor-pointer flex items-start gap-3 ${
+                      isDashboardOwnerVerified
+                        ? 'border-emerald-400/60 hover:border-emerald-500'
+                        : 'border-sky-300/60 dark:border-sky-800/60 hover:border-sky-400'
+                    }`}
+                  >
+                    <div
+                      className={`p-2.5 rounded-xl shrink-0 ${
+                        isDashboardOwnerVerified
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                      }`}
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {isDashboardOwnerVerified
+                            ? isEn
+                              ? 'Open Owner Dashboard'
+                              : 'فتح لوحة تحكم المالك (الداش بورد)'
+                            : isEn
+                            ? 'Dashboard Login'
+                            : 'تسجيل الدخول للداش بورد'}
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${
+                            isDashboardOwnerVerified
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {isDashboardOwnerVerified
+                            ? isEn
+                              ? 'Verified'
+                              : 'موثّق'
+                            : isEn
+                            ? 'Admin'
+                            : 'المالك'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                        {isDashboardOwnerVerified && dashboardOwnerEmail
+                          ? isEn
+                            ? `Signed in as ${dashboardOwnerEmail}`
+                            : `تم التحقق: ${dashboardOwnerEmail}`
+                          : isEn
+                          ? 'Access Owner Dashboard (users, telemetry, templates & permissions)'
+                          : 'إدارة المستخدمين والقوالب وسجل المزامنة والنسخ الاحتياطية'}
+                      </div>
+                    </div>
+                  </button>
+                )}
+
                 {onOpenAlertsBackupSettings && (
                   <button
                     type="button"

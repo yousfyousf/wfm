@@ -399,5 +399,66 @@ describe('UI Environment [Android Mobile Touch / Capacitor APK WebView — 390x8
       expect(configureScript).toContain("allowCleartext ? 'true' : 'false'");
     });
   });
+
+  test('renders anchored Android custom role=listbox location autocomplete in Flowmeter mode & keeps locations template-scoped', async () => {
+    await withEmulatedUiEnvironment('android', async () => {
+      const { ReportForm } = await import('../../src/components/ReportForm');
+
+      const formHtml = renderToString(
+        React.createElement(ReportForm, {
+          draft: {
+            contractor: 'الخريف',
+            reportType: 'تسرب عداد',
+            location: 'الغزالة',
+            workOrder: 'FM-101',
+            operationDate: '12-12-2026',
+            operationStartTime: '08:00',
+            whatsappReceivedTime: '',
+            assignmentDate: '12-12-2026',
+            assignmentTime: '08:05',
+            reportIssue: '',
+            assignmentIssue: '',
+            beforeImageDataUrl: '',
+            beforeImageName: '',
+            afterImageDataUrl: '',
+            afterImageName: '',
+            customValues: {},
+          },
+          editingId: null,
+          knownLocations: ['الغزالة', 'الحائط'],
+          alertSettings: {
+            alertsEnabled: true,
+            maxDelayMinutesThreshold: 15,
+            approachingMinutesWindow: 5,
+            criticalAudioAlertsEnabled: false,
+            criticalAlertSoundType: 'soft_ping',
+            criticalRepeatEnabled: false,
+            alertAudioVolume: 0.5,
+          },
+          validationErrors: [],
+          isFlowmeterMode: true,
+          onChange: () => {},
+          onSubmit: () => {},
+          onReset: () => {},
+        })
+      );
+
+      expect(formHtml).toContain('data-testid="flowmeter-entry-form"');
+      expect(formHtml).toContain('id="field-location"');
+      expect(formHtml).toContain('role="combobox"');
+      expect(formHtml).toContain('aria-controls="location-suggestions-listbox"');
+
+      const reportFormSource = readProjectTextFile('src/components/ReportForm.tsx');
+      expect(reportFormSource).toContain('data-testid="location-suggestions-listbox"');
+      expect(reportFormSource).toContain('window.visualViewport');
+      expect(reportFormSource).toContain('scrollIntoView');
+
+      const activeViewSource = readProjectTextFile('src/components/ActiveTemplateInspectionView.tsx');
+      expect(activeViewSource).toContain(
+        'const isCustomOrFlowmeter =\n      isFlowmeterActive || (Array.isArray(tpl.sampleRows) && tpl.sampleRows.length > 0);'
+      );
+      expect(activeViewSource).toContain('new Set<string>(isCustomOrFlowmeter ? [] : DEFAULT_LOCATIONS)');
+    });
+  });
 });
 

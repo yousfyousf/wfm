@@ -498,10 +498,6 @@ export function normalizeAppearance(
     ? (presetCandidate as ThemePresetId)
     : defaultPreset;
   const presetDef = getPresetById(validPreset);
-  const brandIconCandidate = raw?.brandIcon;
-  const validIcon = BRAND_ICON_OPTIONS.some((o) => o.id === brandIconCandidate)
-    ? (brandIconCandidate as BrandIconId)
-    : 'shield';
   const glassCandidate = raw?.glassIntensity;
   const validGlass: GlassIntensity =
     glassCandidate === 'subtle' || glassCandidate === 'balanced' || glassCandidate === 'vivid'
@@ -523,7 +519,8 @@ export function normalizeAppearance(
   return {
     preset: validPreset,
     accentColor: sanitizeHexColor(raw?.accentColor, presetDef.defaultAccent),
-    brandIcon: validIcon,
+    // Permanently locked to the official Blue Shield emblem of «نظام المتابعة»
+    brandIcon: 'shield',
     glassIntensity: validGlass,
     lowSpecMode: Boolean(raw?.lowSpecMode),
     lowSpecModeSource,
@@ -579,41 +576,9 @@ export function loadAppearancePreferences(): AppearancePreferences {
   }
 }
 
-export function buildFaviconSvgDataUrl(iconId: BrandIconId, accentHex: string): string {
-  const accent = sanitizeHexColor(accentHex, '#0ea5e9');
-  const darkAccent = darkenHex(accent, 0.24);
-  let innerPath = '';
-  switch (iconId) {
-    case 'activity':
-      innerPath = `<path d="M12 34h9l5-13 8 24 6-15 4 4h8" fill="none" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>`;
-      break;
-    case 'clipboard':
-      innerPath = `<rect x="19" y="16" width="26" height="34" rx="4" fill="none" stroke="white" stroke-width="3.5"/><path d="M26 16v-3a3 3 0 0 1 3-3h6a3 3 0 0 1 3 3v3" fill="none" stroke="white" stroke-width="3.5"/><path d="M25 29h14M25 37h10" stroke="white" stroke-width="3.5" stroke-linecap="round"/>`;
-      break;
-    case 'layers':
-      innerPath = `<path d="M32 14L14 23l18 9 18-9-18-9z" fill="none" stroke="white" stroke-width="3.5" stroke-linejoin="round"/><path d="M14 32l18 9 18-9M14 41l18 9 18-9" fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>`;
-      break;
-    case 'zap':
-      innerPath = `<path d="M35 12L17 35h13l-2 17 19-24H34l1-16z" fill="white"/>`;
-      break;
-    case 'compass':
-      innerPath = `<circle cx="32" cy="32" r="17" fill="none" stroke="white" stroke-width="3.5"/><polygon points="38,24 27,29 24,40 35,35" fill="white"/>`;
-      break;
-    case 'wrench':
-      innerPath = `<path d="M40 16a10 10 0 0 0-12.4 12.6L16 40.2a3.5 3.5 0 0 0 5 5l11.6-11.6A10 10 0 0 0 46 21l-5.6 5.6-4.8-1.2-1.2-4.8L40 16z" fill="none" stroke="white" stroke-width="3.3" stroke-linejoin="round"/>`;
-      break;
-    case 'building':
-      innerPath = `<rect x="17" y="14" width="30" height="36" rx="3" fill="none" stroke="white" stroke-width="3.5"/><path d="M25 22h4M35 22h4M25 30h4M35 30h4M28 50v-9h8v9" fill="none" stroke="white" stroke-width="3.2" stroke-linecap="round"/>`;
-      break;
-    case 'shield':
-    default: {
-      const shieldSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#e0ecf9"/></linearGradient><linearGradient id="sh" x1="15%" y1="90%" x2="88%" y2="10%"><stop offset="0%" stop-color="#143a78"/><stop offset="55%" stop-color="#0284c7"/><stop offset="100%" stop-color="#38bdf8"/></linearGradient></defs><rect width="64" height="64" rx="15" fill="url(#bg)"/><path d="M32 7.5L51 15.2v14.8c0 12.2-8.2 21.4-19 25.5C21.2 51.4 13 42.2 13 30V15.2L32 7.5z" fill="#eff6ff" stroke="url(#sh)" stroke-width="3.6" stroke-linejoin="round"/><path d="M18.6 42.8c1.1-8.5 5.4-14.8 11.6-17.8l-2.6-2.4 9.2-1.9-2.2 9.1-2.5-2.3c-4.8 2.4-7.9 7.4-8.8 14.3z" fill="#17386e"/><path d="M22.2 31.2l7.1 7.6c6.6-9.8 14.8-18.8 24.4-24.8-7.8 8.3-15.8 19.3-22.2 30.8-.7 1.2-2.3 1.4-3.2.4l-9.2-9.8c-.8-.9-.7-2.3.2-3.1.9-.9 2.2-.8 2.9-.1z" fill="url(#sh)"/><path d="M10.2 38.2c2.8 10.2 14.8 13.7 28.4 9.1 8.5-2.9 14.5-8.2 15.6-14.6-2.4 5.1-8.5 9.1-16.5 11.2-12.5 3.3-22.4.7-25.2-7.3z" fill="url(#sh)"/></svg>`;
-      return `data:image/svg+xml,${encodeURIComponent(shieldSvg)}`;
-    }
-  }
-
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="${accent}"/><stop offset="100%" stop-color="${darkAccent}"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="url(#g)"/>${innerPath}</svg>`;
-  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+export function buildFaviconSvgDataUrl(_iconId: BrandIconId = 'shield', _accentHex: string = '#0ea5e9'): string {
+  const shieldSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#e0ecf9"/></linearGradient><linearGradient id="sh" x1="15%" y1="90%" x2="88%" y2="10%"><stop offset="0%" stop-color="#143a78"/><stop offset="55%" stop-color="#0284c7"/><stop offset="100%" stop-color="#38bdf8"/></linearGradient></defs><rect width="64" height="64" rx="15" fill="url(#bg)"/><path d="M32 7.5L51 15.2v14.8c0 12.2-8.2 21.4-19 25.5C21.2 51.4 13 42.2 13 30V15.2L32 7.5z" fill="#eff6ff" stroke="url(#sh)" stroke-width="3.6" stroke-linejoin="round"/><path d="M18.6 42.8c1.1-8.5 5.4-14.8 11.6-17.8l-2.6-2.4 9.2-1.9-2.2 9.1-2.5-2.3c-4.8 2.4-7.9 7.4-8.8 14.3z" fill="#17386e"/><path d="M22.2 31.2l7.1 7.6c6.6-9.8 14.8-18.8 24.4-24.8-7.8 8.3-15.8 19.3-22.2 30.8-.7 1.2-2.3 1.4-3.2.4l-9.2-9.8c-.8-.9-.7-2.3.2-3.1.9-.9 2.2-.8 2.9-.1z" fill="url(#sh)"/><path d="M10.2 38.2c2.8 10.2 14.8 13.7 28.4 9.1 8.5-2.9 14.5-8.2 15.6-14.6-2.4 5.1-8.5 9.1-16.5 11.2-12.5 3.3-22.4.7-25.2-7.3z" fill="url(#sh)"/></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(shieldSvg)}`;
 }
 
 export function applyAppearanceToDocument(prefs: AppearancePreferences): void {

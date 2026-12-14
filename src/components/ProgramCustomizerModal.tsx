@@ -4,15 +4,18 @@ import {
   AlertCircle,
   CheckCircle2,
   Download,
+  Droplets,
   FileSpreadsheet,
   FileUp,
   History,
   Layers,
+  Plus,
   RefreshCw,
   RotateCcw,
   Share2,
   ShieldCheck,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -27,12 +30,15 @@ import {
   recordTemplateTrial,
   type PublicSharedTemplate,
 } from '../utils/templatesClient';
-import type { CustomColumn } from '../utils/reportLogic';
+import type { CustomColumn, CustomColumnType } from '../utils/reportLogic';
 import type { ExcelTableStyleConfig } from '../utils/excelStyleConfig';
 import type { AnalyticsPanelConfigItem } from '../utils/analyticsConfig';
 import {
+  buildCustomTemplateFromScratch,
   buildPortableTemplateJson,
+  createDeterministicColumnId,
   extractTemplateFromSpreadsheetBuffer,
+  inferCustomColumnTypeFromHeader,
   loadPreviousTemplateSnapshot,
   normalizeAndEnsureTemplateCompatibility,
   parseAndValidateTemplateJson,
@@ -40,6 +46,7 @@ import {
   toApplicableSharedTemplate,
   type ImportedTemplateSummary,
   type PortableTemplateSchema,
+  type ScratchTemplateColumnInput,
   type TemplateRollbackSnapshot,
 } from '../utils/templateSchema';
 
@@ -112,7 +119,27 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
     fileName: string;
   } | null>(null);
   const [publishAfterImport, setPublishAfterImport] = useState(false);
+  const [newImportColName, setNewImportColName] = useState('');
+  const [newImportColType, setNewImportColType] = useState<CustomColumnType>('text');
   const [prevSnapshot, setPrevSnapshot] = useState<TemplateRollbackSnapshot | null>(null);
+
+  // Create From Scratch State
+  const [scratchName, setScratchName] = useState('');
+  const [scratchMode, setScratchMode] = useState<'custom' | 'flowmeter' | 'complaints'>('custom');
+  const [scratchColumns, setScratchColumns] = useState<
+    Array<{
+      uid: string;
+      name: string;
+      type: CustomColumnType;
+      role: NonNullable<ScratchTemplateColumnInput['role']>;
+    }>
+  >([
+    { uid: 'sc_1', name: 'التاريخ', type: 'date', role: 'date' },
+    { uid: 'sc_2', name: 'القرية / المدينة', type: 'text', role: 'location' },
+  ]);
+  const [scratchNewColName, setScratchNewColName] = useState('');
+  const [scratchNewColType, setScratchNewColType] = useState<CustomColumnType>('text');
+  const [scratchPublishToGallery, setScratchPublishToGallery] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -121,6 +148,8 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
     setFeedback(null);
     setPendingImport(null);
     setPublishAfterImport(false);
+    setNewImportColName('');
+    setNewImportColType('text');
     setPrevSnapshot(loadPreviousTemplateSnapshot());
     let active = true;
     setLoadingTemplates(true);
@@ -416,6 +445,113 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
     });
   };
 
+  const handleSelectScratchMode = (mode: 'custom' | 'flowmeter' | 'complaints') => {
+    setScratchMode(mode);
+    if (mode === 'flowmeter') {
+      setScratchColumns([
+        { uid: 'sc_fm_date', name: 'التاريخ', type: 'date', role: 'date' },
+        { uid: 'sc_fm_loc', name: 'القرية / المدينة', type: 'text', role: 'location' },
+        { uid: 'sc_fm_read', name: 'قراءة الفولوميتر', type: 'number', role: 'meter_reading' },
+        { uid: 'sc_fm_photo', name: 'صورة القراءة', type: 'image', role: 'meter_photo' },
+      ]);
+    } else if (mode === 'custom' && scratchColumns.length === 0) {
+      setScratchColumns([
+        { uid: 'sc_1', name: 'التاريخ', type: 'date', role: 'date' },
+        { uid: 'sc_2', name: 'القرية / المدينة', type: 'text', role: 'location' },
+      ]);
+    }
+  };
+
+  const handleAddScratchColumn = () => {
+    const clean = scratchNewColName.trim();
+    if (!clean) return;
+    const resolvedType =
+      scratchNewColType === 'text' ? inferCustomColumnTypeFromHeader(clean) : scratchNewColType;
+    setScratchColumns((prev) => [
+      ...prev,
+      {
+        uid: `sc_${Date.now().toString(36)}_${prev.length}`,
+        name: clean,
+        type: resolvedType,
+        role: 'auto',
+      },
+    ]);
+    setScratchNewColName('');
+    setScratchNewColType('text');
+  };
+
+  const handleCreateScratchTemplate = async () => {
+    const cleanName = scratchName.trim();
+    if (!cleanName) {
+      setFeedback({
+        type: 'error',
+        text: isEn
+          ? 'Please enter a name for the new template.'
+          : 'يرجى كتابة اسم القالب الجديد أولاً.',
+      });
+      return;
+    }
+    const validCols = scratchColumns.filter((c) => c.name.trim().length > 0);
+    if (validCols.length === 0) {
+      setFeedback({
+        type: 'error',
+        text: isEn
+          ? 'Please add at least one column to build the template.'
+          : 'يرجى إضافة عمود واحد على الأقل لبناء القالب.',
+      });
+      return;
+    }
+
+    const builtSchema = buildCustomTemplateFromScratch({
+      name: cleanName,
+      mode: scratchMode,
+      columns: validCols.map((c) => ({
+        name: c.name.trim(),
+        type: c.type,
+        role: c.role,
+      })),
+      excelStyle,
+      analyticsPanels,
+    });
+    snapshotCurrentForRollback(builtSchema.name);
+    const applicable = toApplicableSharedTemplate(builtSchema);
+    onApplySharedTemplate(applicable);
+
+    if (scratchPublishToGallery) {
+      const pubRes = await publishUiTemplate({
+        name: applicable.name,
+        description: applicable.description,
+        category: applicable.category,
+        programName: applicable.programName,
+        columnTitles: applicable.columnTitles,
+        customColumns: applicable.customColumns,
+        hiddenColumns: applicable.hiddenColumns,
+        excelStyle: { ...excelStyle, ...(applicable.excelStyle || {}) },
+        analyticsLayout: {
+          panels: applicable.analyticsLayout?.panels || analyticsPanels,
+        },
+      });
+      if (pubRes.ok && pubRes.template) {
+        setPublicTemplates((prev) => [pubRes.template!, ...prev]);
+      }
+    }
+
+    setScratchName('');
+    setScratchNewColName('');
+    setFeedback({
+      type: 'success',
+      text: isEn
+        ? `Created and activated "${builtSchema.name}" with ${
+            builtSchema.hiddenColumns?.length || 0
+          } foreign columns auto-hidden.`
+        : `تم إنشاء وتطبيق قالب "${builtSchema.name}" بنجاح${
+            builtSchema.category === 'pumping'
+              ? ' مع تفعيل الترحيل التلقائي للفولوميتر وحساب TOTAL'
+              : ''
+          }.`,
+    });
+  };
+
   return (
     <AnimatePresence>
       {isOpen && (
@@ -609,24 +745,203 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
                     </div>
 
                     {pendingImport.summary.detectedHeaders.length > 0 && (
-                      <div className="space-y-1">
-                        <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                          {isEn ? 'Columns & Fields in Template:' : 'الأعمدة والحقول المستخرجة:'}
-                        </span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {pendingImport.summary.detectedHeaders.slice(0, 16).map((h, idx) => (
+                      <div className="space-y-2" data-testid="imported-template-columns-editor">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                            {isEn
+                              ? 'Review & Customize Extracted Columns Before Applying:'
+                              : 'مراجعة وتعديل الأعمدة المستخرجة قبل التطبيق:'}
+                          </span>
+                          {(pendingImport.template.hiddenColumns?.length || 0) > 0 && (
                             <span
-                              key={`${h}-${idx}`}
-                              className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-800 dark:text-slate-200"
+                              data-testid="imported-template-autohide-badge"
+                              className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30"
                             >
-                              {h}
-                            </span>
-                          ))}
-                          {pendingImport.summary.detectedHeaders.length > 16 && (
-                            <span className="text-[11px] text-slate-500">
-                              +{pendingImport.summary.detectedHeaders.length - 16}
+                              {isEn
+                                ? `${pendingImport.template.hiddenColumns?.length} non-matching columns auto-hidden`
+                                : `تم إخفاء ${pendingImport.template.hiddenColumns?.length} عمود بلاغات غير مطابق تلقائياً`}
                             </span>
                           )}
+                        </div>
+
+                        <div className="space-y-1.5 max-h-48 overflow-y-auto pe-1">
+                          {Object.entries(pendingImport.template.columnTitles).map(([coreKey, label]) => (
+                            <div
+                              key={`core-${coreKey}`}
+                              className="flex items-center gap-2 rounded-lg bg-slate-100/80 dark:bg-slate-800/70 px-2.5 py-1.5 text-[11px]"
+                            >
+                              <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 font-bold shrink-0">
+                                {isEn ? 'Mapped' : 'مطابق'}
+                              </span>
+                              <input
+                                type="text"
+                                value={label}
+                                onChange={(e) => {
+                                  const nextVal = e.target.value;
+                                  setPendingImport((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          template: {
+                                            ...prev.template,
+                                            columnTitles: {
+                                              ...prev.template.columnTitles,
+                                              [coreKey]: nextVal,
+                                            },
+                                          },
+                                        }
+                                      : prev
+                                  );
+                                }}
+                                aria-label={coreKey}
+                                className="flex-1 min-w-0 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-semibold"
+                              />
+                              <button
+                                type="button"
+                                title={isEn ? 'Hide this column' : 'إخفاء هذا العمود'}
+                                onClick={() => {
+                                  setPendingImport((prev) => {
+                                    if (!prev) return prev;
+                                    const nextTitles = { ...prev.template.columnTitles };
+                                    delete nextTitles[coreKey];
+                                    const nextHidden = Array.from(
+                                      new Set([...(prev.template.hiddenColumns || []), coreKey])
+                                    );
+                                    return {
+                                      ...prev,
+                                      template: {
+                                        ...prev.template,
+                                        columnTitles: nextTitles,
+                                        hiddenColumns: nextHidden,
+                                      },
+                                    };
+                                  });
+                                }}
+                                className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+
+                          {pendingImport.template.customColumns.map((col, idx) => (
+                            <div
+                              key={col.id}
+                              className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 rounded-lg bg-slate-100/80 dark:bg-slate-800/70 px-2.5 py-1.5 text-[11px]"
+                            >
+                              <input
+                                type="text"
+                                value={col.name}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setPendingImport((prev) => {
+                                    if (!prev) return prev;
+                                    const nextCols = prev.template.customColumns.map((c, i) =>
+                                      i === idx ? { ...c, name: val } : c
+                                    );
+                                    return {
+                                      ...prev,
+                                      template: { ...prev.template, customColumns: nextCols },
+                                    };
+                                  });
+                                }}
+                                className="flex-1 min-w-[120px] rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-semibold"
+                              />
+                              <select
+                                value={col.type}
+                                onChange={(e) => {
+                                  const nextType = e.target.value as CustomColumnType;
+                                  setPendingImport((prev) => {
+                                    if (!prev) return prev;
+                                    const nextCols = prev.template.customColumns.map((c, i) =>
+                                      i === idx ? { ...c, type: nextType } : c
+                                    );
+                                    return {
+                                      ...prev,
+                                      template: { ...prev.template, customColumns: nextCols },
+                                    };
+                                  });
+                                }}
+                                className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px]"
+                              >
+                                <option value="text">{isEn ? 'Text' : 'نص'}</option>
+                                <option value="number">{isEn ? 'Number' : 'رقم'}</option>
+                                <option value="date">{isEn ? 'Date' : 'تاريخ'}</option>
+                                <option value="time">{isEn ? 'Time' : 'وقت'}</option>
+                                <option value="image">{isEn ? 'Photo' : 'صورة'}</option>
+                              </select>
+                              <button
+                                type="button"
+                                aria-label={isEn ? `Delete ${col.name}` : `حذف ${col.name}`}
+                                onClick={() => {
+                                  setPendingImport((prev) => {
+                                    if (!prev) return prev;
+                                    const nextCols = prev.template.customColumns.filter(
+                                      (_, i) => i !== idx
+                                    );
+                                    return {
+                                      ...prev,
+                                      template: { ...prev.template, customColumns: nextCols },
+                                    };
+                                  });
+                                }}
+                                className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <input
+                            type="text"
+                            data-testid="imported-template-add-col-input"
+                            value={newImportColName}
+                            onChange={(e) => setNewImportColName(e.target.value)}
+                            placeholder={isEn ? 'Add extra column...' : 'إضافة عمود إضافي للمعاينة...'}
+                            className="flex-1 min-w-[140px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+                          />
+                          <select
+                            value={newImportColType}
+                            onChange={(e) => setNewImportColType(e.target.value as CustomColumnType)}
+                            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs"
+                          >
+                            <option value="text">{isEn ? 'Text' : 'نص'}</option>
+                            <option value="number">{isEn ? 'Number' : 'رقم'}</option>
+                            <option value="date">{isEn ? 'Date' : 'تاريخ'}</option>
+                            <option value="time">{isEn ? 'Time' : 'وقت'}</option>
+                            <option value="image">{isEn ? 'Photo' : 'صورة'}</option>
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const clean = newImportColName.trim();
+                              if (!clean) return;
+                              setPendingImport((prev) => {
+                                if (!prev) return prev;
+                                const nextId = createDeterministicColumnId(
+                                  clean,
+                                  prev.template.customColumns.length
+                                );
+                                return {
+                                  ...prev,
+                                  template: {
+                                    ...prev.template,
+                                    customColumns: [
+                                      ...prev.template.customColumns,
+                                      { id: nextId, name: clean, type: newImportColType },
+                                    ],
+                                  },
+                                };
+                              });
+                              setNewImportColName('');
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/12 px-2.5 py-1.5 text-xs font-bold text-sky-700 dark:text-sky-300 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>{isEn ? 'Add' : 'إضافة'}</span>
+                          </button>
                         </div>
                       </div>
                     )}
@@ -673,6 +988,279 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
                     </div>
                   </div>
                 )}
+              </div>
+
+              {/* Built-in Official Al-Ghazalah Template Card */}
+              <div
+                data-testid="builtin-al-ghazalah-card"
+                className="glass-subtle rounded-2xl p-4 space-y-3 border border-sky-500/40 bg-sky-500/10"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                    <Droplets className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                    <span>
+                      {isEn
+                        ? 'Official Built-In Template: «Al-Ghazalah Water Distribution»'
+                        : 'القالب الرسمي الجاهز — «كمية المياه الموزعة بالغزالة» (37 موقع)'}
+                    </span>
+                  </div>
+                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 border border-emerald-500/35 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                    <CheckCircle2 className="w-3 h-3" />
+                    <span>{isEn ? 'No .xlsx Upload Required' : 'جاهز فوراً بدون رفع ملف'}</span>
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {isEn
+                    ? 'Instantly activate the 37-site Al-Ghazalah water distribution matrix with automated flowmeter carry-forward, decreasing-reading alerts, and monthly TOTAL sums.'
+                    : 'فعّل فوراً جدول كميات المياه لـ 37 قرية ومدينة بالغزالة مع الترحيل التلقائي للقراءات وتنبيهات النقص وحساب مجاميع TOTAL الشهرية.'}
+                </p>
+                <button
+                  type="button"
+                  data-testid="activate-al-ghazalah-builtin-btn"
+                  onClick={() => {
+                    const tpl = {
+                      id: 'builtin_al_ghazalah_water_distribution',
+                      name: 'كمية المياه الموزعة بالغزالة',
+                      description: 'قالب رسمي لمتابعة كميات المياه الموزعة لـ 37 موقع بمدن وقرى الغزالة',
+                      category: 'pumping' as const,
+                      programName: 'كمية المياه الموزعة بالغزالة',
+                      columnTitles: {
+                        'الموقع': 'اسم المدينة/ قرية',
+                        'تاريخ العملية': 'التاريخ',
+                        'أمر العمل \\ العملية': 'رقم الدورة',
+                      },
+                      customColumns: [
+                        { id: 'flowmeter_reading', name: 'قرائة الفلومياتر', type: 'number' as const },
+                        { id: 'flowmeter_photo', name: 'صوره الفولمياتر', type: 'image' as const },
+                      ],
+                      hiddenColumns: ['المقاول', 'نوع البلاغ', 'وقت بدء العملية', 'وقت الاستلام بالواتساب', 'تاريخ الإسناد', 'وقت إسناد العملية', 'مشكلة البلاغ', 'التسجيل&للاسناد', 'مشكلة الإسناد', 'صورة قبل', 'صورة بعد'],
+                      excelStyle: {
+                        presetId: 'summary_totals' as const,
+                        headerColor: '#1E3A5F',
+                        freezeHeader: true,
+                        autoColumnWidth: true,
+                        includeSummaryRow: true,
+                      },
+                      createdByName: 'إدارة نظام المتابعة',
+                      createdAt: '2026-01-01T00:00:00.000Z',
+                      updatedAt: '2026-12-13T00:00:00.000Z',
+                      isActive: true,
+                      trialsCount: 142,
+                    };
+                    onApplySharedTemplate(tpl);
+                    setDraftName(tpl.programName);
+                    setDraftTitles(tpl.columnTitles);
+                    setFeedback({
+                      type: 'success',
+                      text: isEn
+                        ? 'Activated Al-Ghazalah template with 37 sites and carry-forward engine successfully!'
+                        : 'تم تفعيل قالب «كمية المياه الموزعة بالغزالة» (37 موقع) ومحرك الترحيل التلقائي بنجاح!',
+                    });
+                  }}
+                  className="accent-btn inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>
+                    {isEn
+                      ? 'Activate Al-Ghazalah Template Now'
+                      : 'تفعيل قالب «كمية المياه الموزعة بالغزالة» (37 موقع)'}
+                  </span>
+                </button>
+              </div>
+
+              {/* Create Custom Template From Scratch Section */}
+              <div
+                data-testid="create-template-scratch-section"
+                className="glass-subtle rounded-2xl p-4 space-y-3 border border-emerald-500/25"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                    <Sparkles className="w-4 h-4 text-emerald-500 shrink-0" />
+                    <span>
+                      {isEn
+                        ? 'Create New Template From Scratch (Exact Columns & Carry-Forward)'
+                        : 'إنشاء قالب ذكي جديد من الصفر (مطابق للأعمدة المطلوبة فقط)'}
+                    </span>
+                  </div>
+                  {scratchMode === 'flowmeter' && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 border border-sky-500/30 px-2 py-0.5 text-[10px] font-bold text-sky-700 dark:text-sky-300">
+                      <Droplets className="w-3 h-3" />
+                      <span>
+                        {isEn
+                          ? 'Carry-Forward + TOTAL Enabled'
+                          : 'ترحيل تلقائي (Qty=0) + حساب TOTAL'}
+                      </span>
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      {isEn ? 'Template Name:' : 'اسم القالب الجديد:'}
+                    </label>
+                    <input
+                      type="text"
+                      data-testid="scratch-template-name-input"
+                      value={scratchName}
+                      onChange={(e) => setScratchName(e.target.value)}
+                      placeholder={
+                        isEn
+                          ? 'e.g. Water Flowmeter Readings — Village A'
+                          : 'مثال: كمية المياه الموزعة — الغزالة'
+                      }
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      {isEn ? 'Operational Engine Mode:' : 'نوع القالب ومحرك الحساب:'}
+                    </label>
+                    <select
+                      data-testid="scratch-template-mode-select"
+                      value={scratchMode}
+                      onChange={(e) =>
+                        handleSelectScratchMode(
+                          e.target.value as 'custom' | 'flowmeter' | 'complaints'
+                        )
+                      }
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="custom">
+                        {isEn
+                          ? 'Custom Table (Hide unrelated Complaints columns)'
+                          : 'قالب مخصص (بأعمدة القالب فقط بدون أعمدة البلاغات)'}
+                      </option>
+                      <option value="flowmeter">
+                        {isEn
+                          ? 'Water Flowmeter (Carry-Forward + Diff + TOTAL + Photo)'
+                          : 'قالب فولوميتر / كمية مياه (ترحيل تلقائي + TOTAL + صورة)'}
+                      </option>
+                      <option value="complaints">
+                        {isEn
+                          ? 'Complaints / Work Orders (Full tracking)'
+                          : 'متابعة بلاغات وأوامر عمل (كامل أعمدة البلاغات)'}
+                      </option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                    {isEn ? 'Template Columns:' : 'أعمدة القالب المطلوبة:'}
+                  </div>
+                  <div className="space-y-1.5 max-h-44 overflow-y-auto pe-1">
+                    {scratchColumns.map((col, idx) => (
+                      <div
+                        key={col.uid}
+                        className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 rounded-lg bg-white/75 dark:bg-slate-900/75 border border-slate-200/70 dark:border-slate-700/70 px-2.5 py-1.5"
+                      >
+                        <input
+                          type="text"
+                          value={col.name}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setScratchColumns((prev) =>
+                              prev.map((c, i) => (i === idx ? { ...c, name: val } : c))
+                            );
+                          }}
+                          className="flex-1 min-w-[120px] rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs font-semibold"
+                        />
+                        <select
+                          value={col.type}
+                          onChange={(e) => {
+                            const nextType = e.target.value as CustomColumnType;
+                            setScratchColumns((prev) =>
+                              prev.map((c, i) => (i === idx ? { ...c, type: nextType } : c))
+                            );
+                          }}
+                          className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px]"
+                        >
+                          <option value="text">{isEn ? 'Text' : 'نص'}</option>
+                          <option value="number">{isEn ? 'Number' : 'رقم'}</option>
+                          <option value="date">{isEn ? 'Date' : 'تاريخ'}</option>
+                          <option value="time">{isEn ? 'Time' : 'وقت'}</option>
+                          <option value="image">{isEn ? 'Photo' : 'صورة'}</option>
+                        </select>
+                        <button
+                          type="button"
+                          aria-label={isEn ? `Remove ${col.name}` : `حذف ${col.name}`}
+                          onClick={() =>
+                            setScratchColumns((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <input
+                      type="text"
+                      data-testid="scratch-add-col-name-input"
+                      value={scratchNewColName}
+                      onChange={(e) => setScratchNewColName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddScratchColumn();
+                        }
+                      }}
+                      placeholder={isEn ? 'New column name...' : 'اسم العمود الجديد (مثال: ملاحظات)...'}
+                      className="flex-1 min-w-[140px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+                    />
+                    <select
+                      data-testid="scratch-add-col-type-select"
+                      value={scratchNewColType}
+                      onChange={(e) => setScratchNewColType(e.target.value as CustomColumnType)}
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs"
+                    >
+                      <option value="text">{isEn ? 'Text (Auto)' : 'نص (أو استنتاج ذكي)'}</option>
+                      <option value="number">{isEn ? 'Number' : 'رقم'}</option>
+                      <option value="date">{isEn ? 'Date' : 'تاريخ'}</option>
+                      <option value="time">{isEn ? 'Time' : 'وقت'}</option>
+                      <option value="image">{isEn ? 'Photo' : 'صورة'}</option>
+                    </select>
+                    <button
+                      type="button"
+                      data-testid="scratch-add-col-btn"
+                      onClick={handleAddScratchColumn}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-3 py-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{isEn ? 'Add Column' : 'إضافة عمود'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={scratchPublishToGallery}
+                      onChange={(e) => setScratchPublishToGallery(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded accent-emerald-600"
+                    />
+                    <span>
+                      {isEn
+                        ? 'Also save to Shared Templates Gallery'
+                        : 'حفظ القالب في المعرض المشترك أيضاً'}
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    data-testid="scratch-create-apply-btn"
+                    onClick={() => void handleCreateScratchTemplate()}
+                    className="accent-btn inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>
+                      {isEn ? 'Create & Apply Template Now' : 'إنشاء وتطبيق القالب الآن'}
+                    </span>
+                  </button>
+                </div>
               </div>
 
               {/* Template / Domain Title */}

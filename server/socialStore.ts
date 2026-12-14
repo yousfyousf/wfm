@@ -66,7 +66,7 @@ export interface StoredUserProfile {
 
 export const WELCOME_PINNED_POST_ID = 'post_system_welcome_pinned_v1';
 export const WELCOME_PINNED_POST_TEXT =
-  'مرحباً بكم في برنامج نظام المتابعة! صُمّم البرنامج بواجهة مخصصة مستوحاة من أسلوب Excel لتسهيل استعراض البيانات وسرعة إدخالها وتعبئتها، مع متابعة أدق وأسرع للتقارير والبلاغات اليومية.';
+  'أهلاً بكم من إدارة نظام المتابعة! صُمّم البرنامج بواجهة احترافية مستوحاة من أسلوب Excel لتسهيل استعراض وإدخال البيانات بسرعة عالية، مع ضمان سرعة التقارير اليومية ودقة متابعة البلاغات والأعمال الميدانية أولاً بأول.';
 
 export interface StoredPost {
   id: string;
@@ -316,12 +316,27 @@ export function createSocialStore(options?: {
     if (existingIdx >= 0) {
       const existing = posts[existingIdx];
       let dirty = false;
+      const isSystemWelcome = existing.authorKey === 'system_admin' || existing.id === WELCOME_PINNED_POST_ID;
+      const nextAuthorName = isSystemWelcome ? 'إدارة نظام المتابعة' : existing.authorName;
+      const nextText = isSystemWelcome
+        ? WELCOME_PINNED_POST_TEXT
+        : existing.text?.trim()
+        ? existing.text
+        : WELCOME_PINNED_POST_TEXT;
+      const nextBio = isSystemWelcome ? 'إعلان ترحيبي مثبت' : existing.authorBio;
       const updated: StoredPost = {
         ...existing,
+        authorName: nextAuthorName,
+        authorBio: nextBio,
         isPinned: true,
-        text: existing.text?.trim() ? existing.text : WELCOME_PINNED_POST_TEXT,
+        text: nextText,
       };
-      if (!existing.isPinned || !existing.text?.trim()) {
+      if (
+        !existing.isPinned ||
+        existing.authorName !== nextAuthorName ||
+        existing.text !== nextText ||
+        existing.authorBio !== nextBio
+      ) {
         dirty = true;
       }
       if (dirty) {

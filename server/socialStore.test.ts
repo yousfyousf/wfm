@@ -166,16 +166,33 @@ test('createSocialStore enforces separate posts vs chat filter scopes and dedupl
   }
 });
 
-test('ensureWelcomePost seeds pinned welcome post once without duplicates and stays first ahead of newer posts', () => {
+test('ensureWelcomePost seeds pinned welcome post once without duplicates, enforces official copy, and updates legacy posts in-place', () => {
   const store = createSocialStore();
   assert.equal(store.listPosts().length, 0);
+
+  assert.match(WELCOME_PINNED_POST_TEXT, /إدارة نظام المتابعة/);
+  assert.match(WELCOME_PINNED_POST_TEXT, /سرعة التقارير اليومية/);
 
   const w1 = store.ensureWelcomePost();
   const w2 = store.ensureWelcomePost();
   assert.equal(w1.id, WELCOME_PINNED_POST_ID);
+  assert.equal(w1.authorName, 'إدارة نظام المتابعة');
   assert.equal(w1.isPinned, true);
   assert.equal(w1.text, WELCOME_PINNED_POST_TEXT);
   assert.equal(w2.id, w1.id);
+  assert.equal(store.listPosts().length, 1);
+
+  // Legacy welcome post updated via ensureWelcomePost migrates cleanly in-place
+  store.updatePost({
+    postId: WELCOME_PINNED_POST_ID,
+    callerKey: 'system_admin',
+    isOwner: true,
+    text: 'نص قديم للترحيب',
+  });
+  const migrated = store.ensureWelcomePost();
+  assert.equal(migrated.id, WELCOME_PINNED_POST_ID);
+  assert.equal(migrated.authorName, 'إدارة نظام المتابعة');
+  assert.equal(migrated.text, WELCOME_PINNED_POST_TEXT);
   assert.equal(store.listPosts().length, 1);
 
   const userPost = store.createPost({

@@ -2,10 +2,13 @@ import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { describe, expect, test } from 'vitest';
 import { AppearanceModal, AppearanceTriggerButton } from '../../src/components/AppearanceModal';
+import { BulkEditModal } from '../../src/components/BulkEditModal';
 import { DashboardLoginModal } from '../../src/components/DashboardLoginModal';
 import { FlameCharacter } from '../../src/components/FlameCharacter';
 import { InAppAssistant } from '../../src/components/InAppAssistant';
 import { OneDriveSettingsModal } from '../../src/components/OneDriveSettingsModal';
+import { ProgramCustomizerModal } from '../../src/components/ProgramCustomizerModal';
+import { ReportsTable } from '../../src/components/ReportsTable';
 import { DEFAULT_APPEARANCE } from '../../src/utils/appearance';
 import { AVATAR_PRESETS, resetCompanionPreferences } from '../../src/utils/companionConfig';
 import {
@@ -64,6 +67,10 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
       expect(appSource).toContain('data-testid="bottom-nav-bar"');
       expect(appSource).toContain('data-testid="nav-workspace-btn"');
       expect(appSource).toContain('data-testid="nav-community-group"');
+      expect(appSource).toContain('data-testid="nav-sudoku-btn"');
+      expect(appSource).not.toContain('data-testid="header-program-customizer-btn"');
+      expect(appSource).not.toContain('data-testid="header-sudoku-btn"');
+      expect(appSource).not.toContain('data-testid="header-excel-style-btn"');
     });
   });
 
@@ -190,11 +197,12 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
       const samplePng =
         'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
-      // 1) ComprehensiveAnalyticsView exposes template selector with multiple isolated workspaces
+      // 1) ComprehensiveAnalyticsView exposes template selector with multiple isolated workspaces, search, modes & glassmorphism
       const analyticsHtml = renderToString(
         React.createElement(ComprehensiveAnalyticsView, {
           reports: INITIAL_SEED_REPORTS,
           selectedMonth: '11-2026',
+          lowSpecMode: false,
           templateOptions: [
             { id: 'workspace_main', name: 'لوحة البلاغات الرئيسية', reports: INITIAL_SEED_REPORTS },
             { id: 'tpl_pump', name: 'كميات الضخ', reports: [] },
@@ -203,8 +211,24 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
       );
       expect(analyticsHtml).toContain('data-testid="analysis-template-selector-card"');
       expect(analyticsHtml).toContain('data-testid="analysis-template-selector-select"');
+      expect(analyticsHtml).toContain('data-testid="analysis-template-search-input"');
+      expect(analyticsHtml).toContain('data-testid="analysis-mode-switcher"');
+      expect(analyticsHtml).toContain('data-glass-enhanced="true"');
+      expect(analyticsHtml).toContain('data-testid="analytics-template-transition-container"');
       expect(analyticsHtml).toContain('لوحة البلاغات الرئيسية');
       expect(analyticsHtml).toContain('كميات الضخ');
+
+      const lowSpecAnalyticsHtml = renderToString(
+        React.createElement(ComprehensiveAnalyticsView, {
+          reports: INITIAL_SEED_REPORTS,
+          selectedMonth: '11-2026',
+          lowSpecMode: true,
+          templateOptions: [
+            { id: 'workspace_main', name: 'لوحة البلاغات الرئيسية', reports: INITIAL_SEED_REPORTS },
+          ],
+        })
+      );
+      expect(lowSpecAnalyticsHtml).toContain('data-low-spec="true"');
 
       // 2) UserExcelSheetPanel renders Excel A/B/C headers, embedded image attachment badge, and template sheets
       const boundReport = bindRecordToAccount(
@@ -262,12 +286,35 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
     });
   });
 
-  test('renders Direct Dashboard Login entry in App header & Settings modal with strict role isolation', () => {
+  test('renders Direct Dashboard Login inside Gear Settings & OneDriveSettings without cluttering top header', () => {
     withEmulatedUiEnvironment('chrome', () => {
       const appSource = readProjectTextFile('src/App.tsx');
-      expect(appSource).toContain('data-testid="header-dashboard-login-btn"');
+      expect(appSource).not.toContain('data-testid="header-dashboard-login-btn"');
+      expect(appSource).not.toContain('data-testid="background-update-status"');
+      expect(appSource).toContain('data-testid="app-header-version-badge"');
       expect(appSource).toContain('<DashboardLoginModal');
       expect(appSource).toContain('isOwner={isDashboardOwnerVerified}');
+
+      const gearToolsHtml = renderToString(
+        React.createElement(AppearanceModal, {
+          isOpen: true,
+          appearance: DEFAULT_APPEARANCE,
+          isDarkMode: true,
+          initialTab: 'tools',
+          onSelectPreset: () => {},
+          onUpdateAppearance: () => {},
+          onToggleLightDark: () => {},
+          onReset: () => {},
+          onClose: () => {},
+          onOpenDashboardLogin: () => {},
+          onOpenProgramCustomizer: () => {},
+          onOpenExcelStyle: () => {},
+          isDashboardOwnerVerified: false,
+        })
+      );
+      expect(gearToolsHtml).toContain('data-testid="settings-modal-dashboard-login-btn"');
+      expect(gearToolsHtml).toContain('data-testid="settings-modal-program-customizer-btn"');
+      expect(gearToolsHtml).toContain('data-testid="settings-modal-excel-style-btn"');
 
       const unauthModalHtml = renderToString(
         React.createElement(DashboardLoginModal, {
@@ -338,6 +385,180 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
       expect(dashVerifySlice).toContain('setInfoMsg(null)');
       expect(dashVerifySlice).toContain('setErrorMsg(');
       expect(ownerDashSource).toContain('await hydrateDashboardSessionVault()');
+    });
+  });
+
+  test('specializes ComprehensiveAnalyticsView for Flowmeter templates and uses official Blue Shield logo on pinned welcome post', () => {
+    withEmulatedUiEnvironment('chrome', () => {
+      const flowmeterReports = [
+        {
+          ...INITIAL_SEED_REPORTS[0],
+          id: 'fm_1',
+          sequenceNumber: 1,
+          operationDate: '11-11-2026',
+          monthYear: '11-2026',
+          location: 'الغزالة',
+          workOrder: 'FM-1',
+          customValues: { flowmeter_reading: '100' },
+        },
+        {
+          ...INITIAL_SEED_REPORTS[0],
+          id: 'fm_2',
+          sequenceNumber: 2,
+          operationDate: '12-11-2026',
+          monthYear: '11-2026',
+          location: 'الغزالة',
+          workOrder: 'FM-2',
+          customValues: { flowmeter_reading: '150' },
+        },
+        {
+          ...INITIAL_SEED_REPORTS[0],
+          id: 'fm_3',
+          sequenceNumber: 3,
+          operationDate: '13-11-2026',
+          monthYear: '11-2026',
+          location: 'الغزالة',
+          workOrder: 'FM-3',
+          customValues: { flowmeter_reading: '' },
+        },
+      ];
+
+      const flowmeterAnalyticsHtml = renderToString(
+        React.createElement(ComprehensiveAnalyticsView, {
+          reports: flowmeterReports,
+          selectedMonth: '11-2026',
+          lowSpecMode: false,
+          templateOptions: [
+            {
+              id: 'tpl_ghazala_water',
+              name: 'كمية المياه الموزعة بالغزالة',
+              reports: flowmeterReports,
+              programName: 'كمية المياه الموزعة بالغزالة',
+              category: 'water_flowmeter',
+              isFlowmeterMode: true,
+              customColumns: [
+                { id: 'flowmeter_reading', name: 'قراءة العداد', type: 'number' },
+              ],
+            },
+          ],
+        })
+      );
+
+      expect(flowmeterAnalyticsHtml).toContain('data-analytics-mode="flowmeter"');
+      expect(flowmeterAnalyticsHtml).toContain('data-testid="flowmeter-analytics-section"');
+      expect(flowmeterAnalyticsHtml).toContain('data-testid="flowmeter-analytics-kpi-strip"');
+      expect(flowmeterAnalyticsHtml).toContain('data-testid="flowmeter-location-analytics-panel"');
+      expect(flowmeterAnalyticsHtml).toContain('data-testid="flowmeter-timeline-analytics-panel"');
+      expect(flowmeterAnalyticsHtml).not.toContain('data-testid="contractor-inspector-panel"');
+      expect(flowmeterAnalyticsHtml).not.toContain('data-testid="analytics-by-type-panel"');
+
+      // Pinned welcome post uses official Blue Shield logo (BrandLogoIcon shield) instead of "إن" initials
+      const postsFeedSource = readProjectTextFile('src/components/PostsFeedView.tsx');
+      expect(postsFeedSource).toContain("post.authorKey === 'system_admin' || post.id === 'post_system_welcome_pinned_v1'");
+      expect(postsFeedSource).toContain('data-testid="pinned-welcome-post-logo"');
+      expect(postsFeedSource).toContain('<BrandLogoIcon iconId="shield"');
+    });
+  });
+
+  test('renders BulkEditModal for 60 selected/filtered rows, quick-filter bulk buttons in ReportsTable, and Scratch Template Builder', () => {
+    withEmulatedUiEnvironment('chrome', () => {
+      const sixtyReports = Array.from({ length: 60 }, (_, idx) => ({
+        ...INITIAL_SEED_REPORTS[0],
+        id: `bulk_row_${idx + 1}`,
+        sequenceNumber: idx + 1,
+        workOrder: `WO-${5000 + idx}`,
+        location: idx % 2 === 0 ? 'الغزالة' : 'الروضة',
+      }));
+
+      const bulkModalHtml = renderToString(
+        React.createElement(BulkEditModal, {
+          isOpen: true,
+          targetRecords: sixtyReports,
+          columnTitles: { الموقع: 'القرية / المدينة' },
+          customColumns: [{ id: 'flowmeter_reading', name: 'قراءة العداد', type: 'number' }],
+          hiddenColumns: ['المقاول', 'نوع البلاغ'],
+          onApply: () => {},
+          onClose: () => {},
+        })
+      );
+      expect(bulkModalHtml).toContain('data-testid="bulk-edit-modal"');
+      expect(bulkModalHtml).toContain('data-testid="bulk-edit-affected-count"');
+      expect(bulkModalHtml).toContain('>60<');
+      expect(bulkModalHtml).toContain('data-testid="bulk-edit-column-select"');
+      expect(bulkModalHtml).toContain('القرية / المدينة');
+      expect(bulkModalHtml).toContain('قراءة العداد');
+      expect(bulkModalHtml).toContain('الغزالة');
+      expect(bulkModalHtml).toContain('الروضة');
+      expect(bulkModalHtml).toContain('data-testid="bulk-edit-apply-btn"');
+
+      const tableHtml = renderToString(
+        React.createElement(ReportsTable, {
+          reports: sixtyReports,
+          alertSettings: {
+            alertsEnabled: true,
+            maxDelayMinutesThreshold: 15,
+            approachingMinutesWindow: 5,
+          },
+          months: ['11-2026'],
+          selectedMonth: '11-2026',
+          searchQuery: '',
+          exportMode: 'selected_month',
+          onMonthChange: () => {},
+          onSearchChange: () => {},
+          onExportModeChange: () => {},
+          onEdit: () => {},
+          onDelete: () => {},
+          onExportExcel: () => {},
+          onExportSummaryMonth: () => {},
+          onImportExcel: () => {},
+          onOpenPdfPreview: () => {},
+          onOpenWhatsAppShare: () => {},
+          onShareMonthExcel: () => {},
+          onContractorFilterChange: () => {},
+          onBulkUpdateReports: () => {},
+          onUndoBulkEdit: () => {},
+          canUndoBulkEdit: true,
+        })
+      );
+      expect(tableHtml).toContain('data-testid="quick-filter-select-all-btn"');
+      expect(tableHtml).toContain('data-testid="quick-filter-bulk-edit-btn"');
+      expect(tableHtml).toContain('تعديل جماعي للمصفّى (60)');
+      expect(tableHtml).toContain('data-testid="reports-bulk-edit-undo-btn"');
+      expect(tableHtml).toContain('data-testid="dynamic-column-filter-group"');
+      expect(tableHtml).toContain('data-testid="dynamic-filter-column-select"');
+      expect(tableHtml).toContain('data-testid="dynamic-filter-value-select"');
+      expect(tableHtml).toContain('data-testid="dynamic-filter-value-input"');
+      expect(tableHtml).toContain('data-testid="dynamic-filter-add-btn"');
+      expect(tableHtml).toContain('بحث شامل في جميع أعمدة وبيانات الجدول');
+      expect(tableHtml).not.toContain('voice-search-btn');
+      expect(tableHtml).not.toContain('البحث الصوتي');
+
+      const customizerHtml = renderToString(
+        React.createElement(ProgramCustomizerModal, {
+          isOpen: true,
+          programName: 'نظام المتابعة',
+          columnTitles: {},
+          customColumns: [],
+          excelStyle: {
+            presetId: 'formal',
+            headerColor: '#1E3A5F',
+            syncHeaderWithTheme: false,
+            showGridlines: true,
+            zebraStriping: true,
+            freezeHeader: true,
+            autoColumnWidth: true,
+            includeSummaryRow: false,
+          },
+          analyticsPanels: [],
+          onSaveProgramConfig: () => {},
+          onApplySharedTemplate: () => {},
+          onClose: () => {},
+        })
+      );
+      expect(customizerHtml).toContain('data-testid="create-template-scratch-section"');
+      expect(customizerHtml).toContain('data-testid="scratch-template-name-input"');
+      expect(customizerHtml).toContain('data-testid="scratch-template-mode-select"');
+      expect(customizerHtml).toContain('data-testid="scratch-create-apply-btn"');
     });
   });
 });

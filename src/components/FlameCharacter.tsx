@@ -791,14 +791,25 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
       ? `${characterName || 'Wameed'} (${archetype}, ${state})`
       : `${characterName || 'وميض'} (${archetype}, ${state})`;
 
-  const [imgFailed, setImgFailed] = useState(false);
-  const wameedImageSrc = (() => {
-    try {
-      return new URL('../assets/images/wameed_ethereal_avatar.png', import.meta.url).href;
-    } catch {
-      return './src/assets/images/wameed_ethereal_avatar.png';
-    }
+  const [fallbackIdx, setFallbackIdx] = useState(0);
+  const wameedImageCandidates = (() => {
+    const primary = (() => {
+      try {
+        return new URL('../assets/images/wameed_ethereal_avatar.png', import.meta.url).href;
+      } catch {
+        return './src/assets/images/wameed_ethereal_avatar.png';
+      }
+    })();
+    return Array.from(
+      new Set([
+        primary,
+        './assets/wameed_ethereal_avatar.png',
+        './assets/aistudio/Gemini_Generated_Image_ijnvk4ijnvk4ijnv_ef084ee9.png',
+      ])
+    );
   })();
+  const wameedImageSrc = wameedImageCandidates[fallbackIdx] || '';
+  const imgFailed = fallbackIdx >= wameedImageCandidates.length;
 
   const useWameedRaster = archetype === 'wameed' && !imgFailed && Boolean(wameedImageSrc);
   const gradientId = `charOuter-${uniqueId}`;
@@ -923,7 +934,7 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
           alt={ariaLabel}
           referrerPolicy="no-referrer"
           draggable={false}
-          onError={() => setImgFailed(true)}
+          onError={() => setFallbackIdx((idx) => idx + 1)}
           className="relative z-10 w-full h-full object-contain select-none pointer-events-none"
           style={{
             opacity: 1,

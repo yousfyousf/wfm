@@ -60,6 +60,10 @@ const DEFAULT_ALLOWED_ORIGINS = [
   'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app',
   'https://ais-dev-6fzr6u57hpponr4nvkrr3a-637089368129.europe-west3.run.app',
   'https://ais-pre-6fzr6u57hpponr4nvkrr3a-637089368129.europe-west3.run.app',
+  'https://ais-dev-xbsff7yjxcuwog4rpkttwp-893107686929.europe-west2.run.app',
+  'https://ais-pre-xbsff7yjxcuwog4rpkttwp-893107686929.europe-west2.run.app',
+  'https://service-99999999999999999-171805764837.asia-southeast1.run.app',
+  'https://service-99999999999999999.ai.studio',
 ];
 
 const persistentSecretMemo = new Map<string, string>();

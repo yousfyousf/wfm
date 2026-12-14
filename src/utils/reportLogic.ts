@@ -846,19 +846,47 @@ export function filterReports(
   searchQuery: string,
   options?: ReportFilterOptions
 ): ReportRecord[] {
-  const q = searchQuery.trim().toLowerCase();
+  const q = normalizeArabicDigits(searchQuery).trim().toLowerCase();
   const isAllMonths = !monthYear || monthYear === 'ALL';
   return reports.filter((rec) => {
     if (!isAllMonths && rec.monthYear !== monthYear) return false;
     if (!matchesReportAttributes(rec, options)) return false;
     if (!q) return true;
-    return (
-      rec.workOrder.toLowerCase().includes(q) ||
-      rec.location.toLowerCase().includes(q) ||
-      rec.contractor.toLowerCase().includes(q) ||
-      rec.reportType.toLowerCase().includes(q) ||
-      rec.operationDate.toLowerCase().includes(q)
-    );
+    const baseFields: Array<string | number | undefined> = [
+      rec.workOrder,
+      rec.location,
+      rec.contractor,
+      rec.reportType,
+      rec.operationDate,
+      rec.operationStartTime,
+      rec.whatsappReceivedTime,
+      rec.assignmentDate,
+      rec.assignmentTime,
+      rec.reportIssue,
+      rec.assignmentIssue,
+      rec.monthYear,
+      rec.assignmentDelayMinutes,
+      rec.operatorName,
+      rec.operatorPhone,
+      rec.updatedByName,
+      rec.updatedByPhone,
+      rec.beforeImageName,
+      rec.afterImageName,
+    ];
+    for (const rawVal of baseFields) {
+      if (rawVal === undefined || rawVal === null) continue;
+      const normalized = normalizeArabicDigits(String(rawVal)).toLowerCase();
+      if (normalized.includes(q)) return true;
+    }
+    if (rec.customValues) {
+      for (const val of Object.values(rec.customValues)) {
+        if (typeof val !== 'string' && typeof val !== 'number') continue;
+        const s = String(val);
+        if (!s || s.startsWith('data:image/')) continue;
+        if (normalizeArabicDigits(s).toLowerCase().includes(q)) return true;
+      }
+    }
+    return false;
   });
 }
 
@@ -1112,7 +1140,7 @@ export function buildContractorPerformanceComparison(
 
   const buckets = new Map<string, ReportRecord[]>();
   for (const r of scoped) {
-    const key = r.contractor.trim() || 'غير محدد';
+    const key = (r.contractor || '').trim() || 'غير محدد';
     if (!buckets.has(key)) buckets.set(key, []);
     buckets.get(key)!.push(r);
   }

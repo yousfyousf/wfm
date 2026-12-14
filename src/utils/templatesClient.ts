@@ -29,10 +29,12 @@ export interface PublicSharedTemplate {
     name: string;
     type: 'text' | 'number' | 'date' | 'time' | 'image';
   }>;
+  hiddenColumns?: string[];
   excelStyle?: Partial<ExcelTableStyleConfig>;
   analyticsLayout?: {
     panels?: AnalyticsPanelConfigItem[];
   };
+  sampleRows?: Array<Record<string, unknown>>;
   createdByName: string;
   createdAt: string;
   updatedAt: string;
@@ -87,6 +89,7 @@ export async function publishUiTemplate(params: {
   programName: string;
   columnTitles: Record<string, string>;
   customColumns: CustomColumn[];
+  hiddenColumns?: string[];
   excelStyle?: ExcelTableStyleConfig;
   analyticsLayout?: { panels: AnalyticsPanelConfigItem[] };
 }): Promise<{ ok: boolean; template?: PublicSharedTemplate; error?: string }> {
@@ -106,6 +109,9 @@ export async function publishUiTemplate(params: {
     programName: params.programName,
     columnTitles: { ...(params.columnTitles || {}) },
     customColumns: cleanSchemaCols,
+    ...(Array.isArray(params.hiddenColumns) && params.hiddenColumns.length > 0
+      ? { hiddenColumns: params.hiddenColumns }
+      : {}),
     ...(params.excelStyle ? { excelStyle: { ...params.excelStyle } } : {}),
     ...(params.analyticsLayout ? { analyticsLayout: params.analyticsLayout } : {}),
     createdByName: profile.name || 'مستخدم_عام',

@@ -210,6 +210,38 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
   const persistFilePath = options?.persistFilePath;
   const templates = new Map<string, StoredTemplate>();
 
+  templates.set('builtin_al_ghazalah_water_distribution', {
+    id: 'builtin_al_ghazalah_water_distribution',
+    name: 'كمية المياه الموزعة بالغزالة',
+    description: 'قالب رسمي لمتابعة كميات المياه الموزعة لـ 37 موقع بمدن وقرى الغزالة مع الترحيل التلقائي وحساب TOTAL',
+    category: 'pumping',
+    programName: 'كمية المياه الموزعة بالغزالة',
+    columnTitles: {
+      'الموقع': 'اسم المدينة/ قرية',
+      'تاريخ العملية': 'التاريخ',
+      'أمر العمل \\ العملية': 'رقم الدورة',
+    },
+    customColumns: [
+      { id: 'flowmeter_reading', name: 'قرائة الفلومياتر', type: 'number' },
+      { id: 'flowmeter_photo', name: 'صوره الفولمياتر', type: 'image' },
+    ],
+    excelStyle: {
+      presetId: 'summary_totals',
+      headerColor: '#1E3A5F',
+      freezeHeader: true,
+      autoColumnWidth: true,
+      includeSummaryRow: true,
+    },
+    createdByName: 'إدارة نظام المتابعة',
+    createdByPhone: '',
+    createdByDeviceId: 'system_builtin',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-12-13T00:00:00.000Z',
+    isActive: true,
+    trialsCount: 142,
+    triedBy: [],
+  });
+
   const loadFromDisk = () => {
     if (!persistFilePath) return;
     try {

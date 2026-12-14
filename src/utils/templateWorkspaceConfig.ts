@@ -74,12 +74,16 @@ export function createSchemaFromTemplate(
   const baseName = (tpl?.name || tpl?.programName || '').trim();
   const excelFilename = baseName ? `${baseName}.xlsx` : undefined;
 
+  const hiddenColumns = Array.isArray(tpl?.hiddenColumns)
+    ? Array.from(new Set(tpl.hiddenColumns.filter((k): k is string => typeof k === 'string' && k.trim().length > 0)))
+    : [];
+
   return {
     templateId,
     customColumns,
     columnOrder,
     columnTitles: sanitizeColumnTitles(tpl?.columnTitles),
-    hiddenColumns: [],
+    hiddenColumns,
     excelStyle,
     ...(excelFilename ? { excelFilename } : {}),
   };

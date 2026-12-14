@@ -235,4 +235,63 @@ test('normalizeAndEnsureTemplateCompatibility preserves editable fields and maps
     normalized.customColumns.find((c) => c.name === 'تاريخ الفحص')?.type,
     'date'
   );
+  // Check Village/City matcher maps to الموقع and hides foreign complaints columns
+  assert.equal(outcome.template!.columnTitles['الموقع'], 'المدينة');
+  assert.ok(outcome.template!.hiddenColumns?.includes('المقاول'));
+  assert.ok(outcome.template!.hiddenColumns?.includes('وقت الاستلام بالواتساب'));
+  assert.ok(outcome.template!.hiddenColumns?.includes('صورة بعد'));
+});
+
+import { buildCustomTemplateFromScratch } from './templateSchema';
+import { createSchemaFromTemplate } from './templateWorkspaceConfig';
+
+test('buildCustomTemplateFromScratch and value-aware Excel extraction adapt schema cleanly without foreign complaints columns', async () => {
+  // 1) Value-aware Excel column type inference (generic headers inferred from sample cell formats)
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('جدول صيانة الآبار');
+  ws.addRow(['القرية', 'البند الأول', 'البند الثاني', 'البند الثالث']);
+  ws.addRow(['الودي', '05-12-2026', '08:30', 750]);
+  ws.addRow(['الغزالة', '06-12-2026', '09:15', 810]);
+  const buf = await wb.xlsx.writeBuffer();
+
+  const extracted = await extractTemplateFromSpreadsheetBuffer(buf as ArrayBuffer, 'maintenance.xlsx', {
+    lang: 'ar',
+  });
+  assert.equal(extracted.ok, true);
+  assert.equal(extracted.template!.columnTitles['الموقع'], 'القرية');
+  assert.equal(extracted.template!.customColumns.find((c) => c.name === 'البند الأول')?.type, 'date');
+  assert.equal(extracted.template!.customColumns.find((c) => c.name === 'البند الثاني')?.type, 'time');
+  assert.equal(extracted.template!.customColumns.find((c) => c.name === 'البند الثالث')?.type, 'number');
+  // Foreign complaints columns are automatically hidden
+  assert.ok(extracted.template!.hiddenColumns?.includes('المقاول'));
+  assert.ok(extracted.template!.hiddenColumns?.includes('نوع البلاغ'));
+  // Cell values must not leak into template JSON
+  assert.equal(JSON.stringify(extracted.template).includes('الودي'), false);
+
+  // 2) Create template from scratch (Flowmeter mode)
+  const scratchFlowmeter = buildCustomTemplateFromScratch({
+    name: 'متابعة عدادات الحائط',
+    mode: 'flowmeter',
+    columns: [
+      { name: 'القرية', role: 'location' },
+      { name: 'تاريخ القراءة', role: 'date', type: 'date' },
+      { name: 'قراءة الفولوميتر', role: 'meter_reading', type: 'number' },
+      { name: 'صورة القراءة', role: 'meter_photo', type: 'image' },
+      { name: 'ملاحظات التشغيل', role: 'custom', type: 'text' },
+    ],
+  });
+  assert.equal(scratchFlowmeter.category, 'pumping');
+  assert.equal(scratchFlowmeter.columnTitles['الموقع'], 'القرية');
+  assert.ok(scratchFlowmeter.customColumns.some((c) => c.id === FLOWMETER_READING_CUSTOM_KEY));
+  assert.ok(scratchFlowmeter.customColumns.some((c) => c.id === FLOWMETER_PHOTO_CUSTOM_KEY));
+  assert.ok(scratchFlowmeter.hiddenColumns?.includes('المقاول'));
+  assert.ok(scratchFlowmeter.hiddenColumns?.includes('وقت الاستلام بالواتساب'));
+
+  // Workspace schema inherits hiddenColumns cleanly
+  const workspaceSchema = createSchemaFromTemplate(
+    'tpl_hait',
+    toApplicableSharedTemplate(scratchFlowmeter)
+  );
+  assert.ok(workspaceSchema.hiddenColumns.includes('المقاول'));
+  assert.equal(workspaceSchema.hiddenColumns.includes('الموقع'), false);
 });

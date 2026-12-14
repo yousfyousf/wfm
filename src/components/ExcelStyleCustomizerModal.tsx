@@ -29,12 +29,17 @@ interface ExcelStyleCustomizerModalProps {
   config: ExcelTableStyleConfig;
   activeAccentColor: string;
   programName: string;
+  domainName?: string;
+  templateTitle?: string;
   columnTitles: Record<string, string>;
   customColumns: CustomColumn[];
   analyticsPanels: AnalyticsPanelConfigItem[];
   appliedTemplates?: Array<{ id: string; name: string }>;
   selectedTargetTemplateId?: string;
   onSelectTargetTemplateId?: (id: string) => void;
+  onUpdateProgramName?: (name: string) => void;
+  onUpdateDomainName?: (domain: string) => void;
+  onUpdateTemplateTitle?: (title: string) => void;
   onChange: (next: ExcelTableStyleConfig) => void;
   onReset: () => void;
   onClose: () => void;
@@ -45,12 +50,17 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
   config,
   activeAccentColor,
   programName,
+  domainName,
+  templateTitle,
   columnTitles,
   customColumns,
   analyticsPanels,
   appliedTemplates = [],
   selectedTargetTemplateId: controlledTargetId,
   onSelectTargetTemplateId,
+  onUpdateProgramName,
+  onUpdateDomainName,
+  onUpdateTemplateTitle,
   onChange,
   onReset,
   onClose,

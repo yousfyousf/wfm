@@ -1598,7 +1598,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
                   key={msg.id}
                   className={`flex gap-2 transition-all duration-300 ${
                     msg.sender === 'user' ? 'flex-row-reverse' : 'flex-row'
-                  } ${isDimmed ? 'opacity-25 blur-[0.5px] scale-[0.98]' : 'opacity-150'}`}
+                  } ${isDimmed ? 'opacity-25 blur-[0.5px] scale-[0.98]' : 'opacity-100'}`}
                 >
                   <div
                     className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 text-[10px] mt-0.5 ${

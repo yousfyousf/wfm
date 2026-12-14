@@ -17,8 +17,6 @@ import {
   RefreshCw,
   Filter,
   X,
-  Mic,
-  MicOff,
   Columns3,
   MoveHorizontal,
   ArrowUpDown,
@@ -58,6 +56,14 @@ import {
   applyFlowmeterCarryForward,
   isFlowmeterTemplate,
 } from '../utils/flowmeterLogic';
+import type { BulkEditSnapshot } from '../utils/bulkEditLogic';
+import { BulkEditModal } from './BulkEditModal';
+import {
+  applyDynamicColumnFilters,
+  collectFilterableColumns,
+  collectUniqueColumnValuesWithCounts,
+  type DynamicColumnFilterCondition,
+} from '../utils/tableFilterLogic';
 
 const DEFAULT_COLUMN_EN_TITLES: Record<string, string> = {
   'م': '#',
@@ -151,6 +157,10 @@ interface ReportsTableProps {
   ) => void;
   onClearAllFilters?: () => void;
   onNotify?: (type: 'success' | 'info' | 'error', message: string) => void;
+  onBulkUpdateReports?: (updatedRecords: ReportRecord[], snapshot: BulkEditSnapshot) => void;
+  onUndoBulkEdit?: () => void;
+  canUndoBulkEdit?: boolean;
+  templateSampleRows?: Array<Record<string, unknown>>;
   programName?: string;
   isFlowmeterMode?: boolean;
   lowSpecMode?: boolean;
@@ -232,6 +242,10 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   onExportFilteredCardsPdf,
   onClearAllFilters,
   onNotify,
+  onBulkUpdateReports,
+  onUndoBulkEdit,
+  canUndoBulkEdit = false,
+  templateSampleRows,
   programName,
   isFlowmeterMode = false,
   lowSpecMode = false,
@@ -240,8 +254,6 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   const isEn = language === 'en';
   const excelInputRef = useRef<HTMLInputElement>(null);
   const [visibleLimit, setVisibleLimit] = useState<number>(5);
-  const [isVoiceListening, setIsVoiceListening] = useState<boolean>(false);
-  const [voiceFeedback, setVoiceFeedback] = useState<string | null>(null);
   const [collapseNonEssentialCols, setCollapseNonEssentialCols] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
   );
@@ -250,10 +262,15 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   const [sortBy, setSortBy] = useState<ReportsSortOption>('newest');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState<boolean>(false);
+  const [bulkEditModalOpen, setBulkEditModalOpen] = useState<boolean>(false);
+  const [bulkEditTargetsOverride, setBulkEditTargetsOverride] = useState<ReportRecord[] | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [internalCardsPdfOpen, setInternalCardsPdfOpen] = useState<boolean>(false);
   const [internalAutoPrintTrigger, setInternalAutoPrintTrigger] = useState<number>(0);
-  const recognitionRef = useRef<any>(null);
+  const [dynamicFilterConditions, setDynamicFilterConditions] = useState<DynamicColumnFilterCondition[]>([]);
+  const [selectedFilterColKey, setSelectedFilterColKey] = useState<string>('');
+  const [draftFilterValue, setDraftFilterValue] = useState<string>('');
+  const [draftFilterOperator, setDraftFilterOperator] = useState<'contains' | 'equals'>('contains');
 
   // Contractor Multi-Select state
   const [contractorDropdownOpen, setContractorDropdownOpen] = useState(false);
@@ -414,91 +431,6 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   const reportIssueLabel = colLabel('مشكلة البلاغ', 'Report Issue');
   const assignIssueLabel = colLabel('مشكلة الإسناد', 'Assignment Issue');
 
-  const isSpeechSupported = useMemo(() => {
-    return (
-      typeof window !== 'undefined' &&
-      Boolean(
-        (window as any).SpeechRecognition ||
-          (window as any).webkitSpeechRecognition
-      )
-    );
-  }, []);
-
-  const toggleVoiceSearch = () => {
-    if (!isSpeechSupported) {
-      setVoiceFeedback(isEn ? 'Voice search is not supported in this browser' : 'البحث الصوتي غير مدعوم في هذا المتصفح');
-      setTimeout(() => setVoiceFeedback(null), 3500);
-      return;
-    }
-
-    if (isVoiceListening) {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
-      }
-      setIsVoiceListening(false);
-      return;
-    }
-
-    try {
-      const SpeechRecognitionClass =
-        (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-      const recognition = new SpeechRecognitionClass();
-      recognitionRef.current = recognition;
-      recognition.lang = isEn ? 'en-US' : 'ar-SA';
-      recognition.continuous = false;
-      recognition.interimResults = false;
-
-      recognition.onstart = () => {
-        setIsVoiceListening(true);
-        setVoiceFeedback(isEn ? 'Listening... speak contractor name or work order' : 'جارِ الاستماع... انطق اسم المقاول أو رقم أمر العمل');
-      };
-
-      recognition.onresult = (event: any) => {
-        const transcript = event.results?.[0]?.[0]?.transcript?.trim() || '';
-        if (transcript) {
-          onSearchChange(transcript);
-          setVoiceFeedback(isEn ? `Recognized: "${transcript}"` : `تم التعرف: "${transcript}"`);
-          setTimeout(() => setVoiceFeedback(null), 3000);
-        }
-      };
-
-      recognition.onerror = (event: any) => {
-        setIsVoiceListening(false);
-        const errType = event?.error;
-        if (errType === 'not-allowed') {
-          setVoiceFeedback(isEn ? 'Microphone permission denied' : 'تم رفض إذن الوصول للميكروفون');
-        } else if (errType === 'no-speech') {
-          setVoiceFeedback(isEn ? 'No speech detected, please try again' : 'لم يتم التقاط أي صوت، يرجى المحاولة ثانية');
-        } else {
-          setVoiceFeedback(isEn ? 'Could not recognize speech' : 'تعذر التعرف على الصوت');
-        }
-        setTimeout(() => setVoiceFeedback(null), 3500);
-      };
-
-      recognition.onend = () => {
-        setIsVoiceListening(false);
-      };
-
-      recognition.start();
-    } catch {
-      setIsVoiceListening(false);
-      setVoiceFeedback(isEn ? 'Could not start microphone' : 'تعذر تشغيل الميكروفون');
-      setTimeout(() => setVoiceFeedback(null), 3000);
-    }
-  };
-
-  useEffect(() => {
-    return () => {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
-      }
-    };
-  }, []);
-
   useEffect(() => {
     const validIds = new Set(reports.map((r) => r.id));
     setSelectedIds((prev) => {
@@ -512,9 +444,98 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
     });
   }, [reports]);
 
+  const resolvedColumns = useMemo(
+    () => resolveAllColumns(columnOrder, columnTitles, customColumns, hiddenColumns),
+    [columnOrder, columnTitles, customColumns, hiddenColumns]
+  );
+
+  const isFlowmeterActive = useMemo(
+    () =>
+      Boolean(isFlowmeterMode) ||
+      isFlowmeterTemplate({
+        programName,
+        columnTitles,
+        customColumns,
+      }),
+    [isFlowmeterMode, programName, columnTitles, customColumns]
+  );
+
+  const filterableColumns = useMemo(
+    () =>
+      collectFilterableColumns({
+        columnTitles,
+        customColumns,
+        hiddenColumns,
+        isFlowmeterMode: isFlowmeterActive,
+        language,
+      }),
+    [columnTitles, customColumns, hiddenColumns, isFlowmeterActive, language]
+  );
+
+  useEffect(() => {
+    if (filterableColumns.length === 0) return;
+    if (!filterableColumns.some((c) => c.key === selectedFilterColKey)) {
+      setSelectedFilterColKey(filterableColumns[0].key);
+    }
+  }, [filterableColumns, selectedFilterColKey]);
+
+  const activeFilterColumn = useMemo(
+    () =>
+      filterableColumns.find((c) => c.key === selectedFilterColKey) ||
+      filterableColumns[0] ||
+      null,
+    [filterableColumns, selectedFilterColKey]
+  );
+
+  const baseFlowmeterCarryResult = useMemo(
+    () =>
+      isFlowmeterActive
+        ? applyFlowmeterCarryForward(reports, customColumns)
+        : null,
+    [isFlowmeterActive, reports, customColumns]
+  );
+
+  const existingFilterColValues = useMemo(
+    () =>
+      activeFilterColumn
+        ? collectUniqueColumnValuesWithCounts({
+            records: reports,
+            columnKey: activeFilterColumn.key,
+            columnLabel: activeFilterColumn.label,
+            flowmeterCarryResult: baseFlowmeterCarryResult,
+          })
+        : [],
+    [activeFilterColumn, reports, baseFlowmeterCarryResult]
+  );
+
+  const dynamicallyFilteredReports = useMemo(
+    () =>
+      applyDynamicColumnFilters(
+        reports,
+        dynamicFilterConditions,
+        activeFilterColumn && draftFilterValue.trim()
+          ? {
+              columnKey: activeFilterColumn.key,
+              columnLabel: activeFilterColumn.label,
+              operator: draftFilterOperator,
+              value: draftFilterValue,
+            }
+          : null,
+        baseFlowmeterCarryResult
+      ),
+    [
+      reports,
+      dynamicFilterConditions,
+      activeFilterColumn,
+      draftFilterValue,
+      draftFilterOperator,
+      baseFlowmeterCarryResult,
+    ]
+  );
+
   const sortedReports = useMemo(() => {
-    if (sortBy === 'newest') return reports;
-    const copy = [...reports];
+    if (sortBy === 'newest') return dynamicallyFilteredReports;
+    const copy = [...dynamicallyFilteredReports];
     if (sortBy === 'oldest') {
       return copy.reverse();
     }
@@ -537,7 +558,10 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
       return copy.sort((a, b) => parseRecordTimestamp(a) - parseRecordTimestamp(b));
     }
     return copy;
-  }, [reports, sortBy]);
+  }, [dynamicallyFilteredReports, sortBy]);
+
+  const hasActiveDynamicColFilters =
+    dynamicFilterConditions.length > 0 || Boolean(draftFilterValue.trim());
 
   const hasActiveAttributeFilters =
     activeSelectedContractors.length > 0 ||
@@ -547,23 +571,29 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
     isDelayRangeActive ||
     Boolean(dateFrom) ||
     Boolean(dateTo) ||
+    hasActiveDynamicColFilters ||
     sortBy !== 'newest';
 
-  const resolvedColumns = useMemo(
-    () => resolveAllColumns(columnOrder, columnTitles, customColumns, hiddenColumns),
-    [columnOrder, columnTitles, customColumns, hiddenColumns]
-  );
+  const handleAddDynamicFilterCondition = () => {
+    if (!activeFilterColumn || !draftFilterValue.trim()) return;
+    const cleanVal = draftFilterValue.trim();
+    setDynamicFilterConditions((prev) => [
+      ...prev,
+      {
+        id: `df_${Date.now().toString(36)}_${prev.length}`,
+        columnKey: activeFilterColumn.key,
+        columnLabel: activeFilterColumn.label,
+        operator: draftFilterOperator,
+        value: cleanVal,
+      },
+    ]);
+    setDraftFilterValue('');
+  };
 
-  const isFlowmeterActive = useMemo(
-    () =>
-      Boolean(isFlowmeterMode) ||
-      isFlowmeterTemplate({
-        programName,
-        columnTitles,
-        customColumns,
-      }),
-    [isFlowmeterMode, programName, columnTitles, customColumns]
-  );
+  const handleClearDynamicColFilters = () => {
+    setDynamicFilterConditions([]);
+    setDraftFilterValue('');
+  };
 
   const flowmeterCarryResult = useMemo(
     () =>
@@ -787,18 +817,32 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             )}
 
             {isFlowmeterActive && flowmeterCarryResult && (
-              <div
-                data-testid="flowmeter-table-total-badge"
-                className="inline-flex items-center gap-2 rounded-xl border border-sky-400/50 bg-sky-500/15 px-3 py-1.5 min-h-[36px] text-xs font-bold text-sky-900 dark:text-sky-100"
-              >
-                <Droplets className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-                <span>TOTAL:</span>
-                <span className="font-mono-num text-sm">{flowmeterCarryResult.totalQuantity}</span>
-                {flowmeterCarryResult.negativeWarningsCount > 0 && (
-                  <span className="rounded bg-rose-600 text-white px-1.5 py-0.5 text-[10px]">
-                    {flowmeterCarryResult.negativeWarningsCount} {isEn ? 'alert' : 'تنبيه'}
-                  </span>
-                )}
+              <div className="flex items-center gap-2">
+                <div
+                  data-testid="flowmeter-table-total-badge"
+                  className="inline-flex items-center gap-2 rounded-xl border border-sky-400/50 bg-sky-500/15 px-3 py-1.5 min-h-[36px] text-xs font-bold text-sky-900 dark:text-sky-100"
+                >
+                  <Droplets className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
+                  <span>TOTAL:</span>
+                  <span className="font-mono-num text-sm">{flowmeterCarryResult.totalQuantity}</span>
+                  {flowmeterCarryResult.negativeWarningsCount > 0 && (
+                    <span className="rounded bg-rose-600 text-white px-1.5 py-0.5 text-[10px]">
+                      {flowmeterCarryResult.negativeWarningsCount} {isEn ? 'alert' : 'تنبيه'}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  data-testid="toggle-flowmeter-matrix-btn"
+                  onClick={() => {
+                    const el = document.getElementById('flowmeter-matrix-view-container');
+                    if (el) el.classList.toggle('hidden');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/12 px-3 py-1.5 min-h-[36px] text-xs font-bold text-sky-800 dark:text-sky-200 hover:bg-sky-500/20 transition-colors cursor-pointer"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isEn ? 'Matrix View' : 'عرض مصفوفة المواقع والتواريخ'}</span>
+                </button>
               </div>
             )}
 
@@ -864,22 +908,20 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               type="search"
               aria-label={
                 isEn
-                  ? `Search by ${workOrderLabel}, ${contractorLabel}, or ${locationLabel}`
-                  : `بحث بـ ${workOrderLabel} أو ${contractorLabel} أو ${locationLabel}`
+                  ? 'Search across all table columns and records'
+                  : 'بحث شامل في جميع أعمدة وبيانات الجدول'
               }
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder={
                 isEn
-                  ? `Search ${workOrderLabel}, ${contractorLabel}, or ${locationLabel}...`
-                  : columnTitles && Object.keys(columnTitles).length > 0
-                  ? `بحث بـ ${workOrderLabel} أو ${contractorLabel} أو ${locationLabel}...`
-                  : 'بحث برقم أمر العمل أو المقاول أو الموقع...'
+                  ? 'Search across all table columns & records...'
+                  : 'بحث شامل في جميع أعمدة وبيانات الجدول...'
               }
-              className={`glass-subtle w-full min-h-[42px] rounded-xl ${isEn ? 'pl-9 pr-16' : 'pr-9 pl-16'} py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none`}
+              className="glass-subtle w-full min-h-[42px] rounded-xl px-9 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
             />
-            <div className={`absolute ${isEn ? 'right-1.5' : 'left-1.5'} top-1/2 -translate-y-1/2 flex items-center gap-1`}>
-              {searchQuery && (
+            {searchQuery && (
+              <div className={`absolute ${isEn ? 'right-1.5' : 'left-1.5'} top-1/2 -translate-y-1/2 flex items-center`}>
                 <button
                   type="button"
                   onClick={() => onSearchChange('')}
@@ -889,33 +931,6 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 >
                   <X className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
-              )}
-              <button
-                type="button"
-                data-testid="voice-search-btn"
-                onClick={toggleVoiceSearch}
-                aria-label={isEn ? 'Voice search' : 'بحث صوتي'}
-                className={`p-1.5 rounded-lg transition-all ${
-                  isVoiceListening
-                    ? 'bg-red-600 text-white animate-pulse'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400'
-                }`}
-                title={isEn ? 'Voice Search' : 'البحث الصوتي'}
-              >
-                {isVoiceListening ? (
-                  <MicOff className="w-3.5 h-3.5 text-white" aria-hidden="true" />
-                ) : (
-                  <Mic className="w-3.5 h-3.5" aria-hidden="true" />
-                )}
-              </button>
-            </div>
-            {voiceFeedback && (
-              <div
-                role="status"
-                aria-live="polite"
-                className="absolute z-20 top-full mt-1.5 right-0 left-0 bg-slate-900 text-slate-100 text-xs px-2.5 py-1.5 rounded-lg shadow-lg border border-slate-700 flex items-center gap-2"
-              >
-                <span className="truncate">{voiceFeedback}</span>
               </div>
             )}
           </div>
@@ -1188,22 +1203,113 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
         </div>
       )}
 
-      {/* Attribute Filters Bar */}
-      {(onContractorFilterChange ||
-        onSelectedContractorsChange ||
-        onReportTypeFilterChange ||
-        onDelayStatusFilterChange ||
-        onDelayRangeChange ||
-        onDateFromChange ||
-        onDateToChange) && (
-        <div
-          data-testid="reports-attribute-filters-bar"
-          className="glass-subtle flex flex-wrap items-center gap-2.5 sm:gap-3 mb-4 px-3 py-2.5 rounded-xl"
-        >
-          <div className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-800 dark:text-sky-300 shrink-0">
-            <Filter className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{isEn ? 'Quick Filter:' : 'تصفية سريعة:'}</span>
+      {/* Attribute Filters Bar — Always visible for Any-Column Dynamic Filtering & Bulk Edit */}
+      <div
+        data-testid="reports-attribute-filters-bar"
+        className="glass-subtle flex flex-wrap items-center gap-2.5 sm:gap-3 mb-4 px-3 py-2.5 rounded-xl"
+      >
+        <div className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-800 dark:text-sky-300 shrink-0">
+          <Filter className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>{isEn ? 'Quick Filter:' : 'تصفية سريعة:'}</span>
+        </div>
+
+        {/* Dynamic Any-Column Filter Group */}
+        {filterableColumns.length > 0 && (
+          <div
+            data-testid="dynamic-column-filter-group"
+            className="flex flex-wrap items-center gap-1.5 rounded-xl border border-sky-500/25 bg-sky-500/5 px-2 py-1"
+          >
+            <select
+              data-testid="dynamic-filter-column-select"
+              aria-label={isEn ? 'Choose any table column to filter' : 'اختر أي عمود في الجدول للتصفية'}
+              value={activeFilterColumn?.key || ''}
+              onChange={(e) => {
+                setSelectedFilterColKey(e.target.value);
+                setDraftFilterValue('');
+              }}
+              className="glass-subtle rounded-lg px-2 py-1 text-xs font-semibold text-slate-900 dark:text-slate-100 focus:outline-none"
+            >
+              {filterableColumns.map((col) => (
+                <option key={col.key} value={col.key}>
+                  {col.label}
+                </option>
+              ))}
+            </select>
+
+            <select
+              data-testid="dynamic-filter-value-select"
+              aria-label={isEn ? 'Pick an existing column value' : 'اختر قيمة موجودة في العمود'}
+              value={
+                draftFilterOperator === 'equals' &&
+                existingFilterColValues.some((v) => v.value === draftFilterValue)
+                  ? draftFilterValue
+                  : ''
+              }
+              onChange={(e) => {
+                const picked = e.target.value;
+                setDraftFilterOperator(picked ? 'equals' : 'contains');
+                setDraftFilterValue(picked);
+              }}
+              className="glass-subtle rounded-lg px-2 py-1 text-xs text-slate-900 dark:text-slate-100 max-w-[165px] focus:outline-none"
+            >
+              <option value="">
+                {isEn ? 'All Column Values' : 'كل قيم العمود'}
+              </option>
+              {existingFilterColValues.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.value} ({item.count})
+                </option>
+              ))}
+            </select>
+
+            <input
+              type="text"
+              data-testid="dynamic-filter-value-input"
+              aria-label={isEn ? 'Match value in selected column' : 'تصفية أو مطابقة قيمة العمود'}
+              value={draftFilterValue}
+              onChange={(e) => {
+                setDraftFilterOperator('contains');
+                setDraftFilterValue(e.target.value);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && draftFilterValue.trim()) {
+                  e.preventDefault();
+                  handleAddDynamicFilterCondition();
+                }
+              }}
+              placeholder={
+                isEn
+                  ? `Filter ${activeFilterColumn?.label || 'column'}...`
+                  : `تصفية حسب ${activeFilterColumn?.label || 'العمود'}...`
+              }
+              className="glass-subtle rounded-lg px-2.5 py-1 text-xs text-slate-900 dark:text-slate-100 w-36 sm:w-44 focus:outline-none"
+            />
+
+            <button
+              type="button"
+              data-testid="dynamic-filter-add-btn"
+              disabled={!draftFilterValue.trim()}
+              onClick={handleAddDynamicFilterCondition}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-45 cursor-pointer"
+              title={isEn ? 'Pin condition & add another column filter' : 'تثبيت الشرط لإضافة تصفية على عمود آخر'}
+            >
+              <Plus className="w-3 h-3" aria-hidden="true" />
+              <span>{isEn ? 'Add Filter' : 'إضافة شرط'}</span>
+            </button>
+
+            {hasActiveDynamicColFilters && (
+              <button
+                type="button"
+                data-testid="dynamic-filter-clear-btn"
+                onClick={handleClearDynamicColFilters}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-500/10 cursor-pointer"
+              >
+                <X className="w-3 h-3" aria-hidden="true" />
+                <span>{isEn ? 'Clear Columns' : 'مسح الأعمدة'}</span>
+              </button>
+            )}
           </div>
+        )}
 
           {/* Multi-Select Contractors Component */}
           {(onContractorFilterChange || onSelectedContractorsChange) && (
@@ -1569,6 +1675,87 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             </div>
           )}
 
+          {onBulkUpdateReports && (sortedReports.length > 0 || canUndoBulkEdit) && (
+            <div className="flex flex-wrap items-center gap-1.5 ms-auto">
+              {sortedReports.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="quick-filter-select-all-btn"
+                    onClick={handleSelectAllFiltered}
+                    className="glass-subtle inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:border-sky-500 border border-slate-200/70 dark:border-white/10 cursor-pointer"
+                  >
+                    <CheckSquare className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                    <span>
+                      {isEn
+                        ? `Select All Filtered (${sortedReports.length})`
+                        : `تحديد كل المصفّى (${sortedReports.length})`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="quick-filter-bulk-edit-btn"
+                    onClick={() => {
+                      handleSelectAllFiltered();
+                      setBulkEditTargetsOverride(sortedReports);
+                      setBulkEditModalOpen(true);
+                    }}
+                    className="accent-btn inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold text-white shadow-xs cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      {isEn
+                        ? `Bulk Edit Filtered (${sortedReports.length})`
+                        : `تعديل جماعي للمصفّى (${sortedReports.length})`}
+                    </span>
+                  </button>
+                </>
+              )}
+              {canUndoBulkEdit && onUndoBulkEdit && (
+                <button
+                  type="button"
+                  data-testid="reports-bulk-edit-undo-btn"
+                  onClick={onUndoBulkEdit}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-500/45 bg-amber-500/12 px-2.5 py-1.5 text-[11px] font-bold text-amber-800 dark:text-amber-200 hover:bg-amber-500/20 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{isEn ? 'Undo Bulk Edit' : 'تراجع عن التعديل'}</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {dynamicFilterConditions.length > 0 && (
+            <div
+              data-testid="dynamic-filter-active-chips"
+              className="w-full basis-full flex flex-wrap items-center gap-1.5 pt-1"
+            >
+              {dynamicFilterConditions.map((cond) => (
+                <span
+                  key={cond.id}
+                  data-testid="dynamic-filter-condition-chip"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/50 bg-sky-500/12 px-2 py-0.5 text-[11px] font-semibold text-sky-900 dark:text-sky-100"
+                >
+                  <span>
+                    {cond.columnLabel}: <strong>{cond.value}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={isEn ? `Remove filter ${cond.columnLabel}` : `إزالة شرط ${cond.columnLabel}`}
+                    onClick={() =>
+                      setDynamicFilterConditions((prev) =>
+                        prev.filter((item) => item.id !== cond.id)
+                      )
+                    }
+                    className="hover:text-rose-600 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
           {hasActiveAttributeFilters && (
             <button
               type="button"
@@ -1578,9 +1765,10 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 setInternalSelectedContractors([]);
                 setInternalMinDelay(0);
                 setInternalMaxDelay(null);
+                handleClearDynamicColFilters();
                 onClearAllFilters?.();
               }}
-              className="ms-auto glass-subtle inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:opacity-85"
+              className="glass-subtle inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:opacity-85"
             >
               <X className="w-3 h-3" aria-hidden="true" />
               {isEn ? 'Reset Filters' : 'إعادة ضبط الفلاتر'}
@@ -1777,7 +1965,6 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             </div>
           )}
         </div>
-      )}
 
       {/* Bulk Selection Bar */}
       {selectedIds.size > 0 && (
@@ -1809,6 +1996,35 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onBulkUpdateReports && (
+              <button
+                type="button"
+                data-testid="reports-bulk-edit-btn"
+                onClick={() => {
+                  setBulkEditTargetsOverride(null);
+                  setBulkEditModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white px-3 py-1.5 min-h-[36px] text-xs font-bold cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>
+                  {isEn
+                    ? `Bulk Edit (${selectedRecords.length})`
+                    : `تعديل جماعي (${selectedRecords.length})`}
+                </span>
+              </button>
+            )}
+            {canUndoBulkEdit && onUndoBulkEdit && (
+              <button
+                type="button"
+                data-testid="reports-bulk-bar-undo-btn"
+                onClick={onUndoBulkEdit}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/45 bg-amber-500/15 text-amber-800 dark:text-amber-200 px-3 py-1.5 min-h-[36px] text-xs font-bold cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{isEn ? 'Undo Bulk Edit' : 'تراجع'}</span>
+              </button>
+            )}
             {onBulkExportExcel && (
               <button
                 type="button"
@@ -1967,14 +2183,14 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 ? 'Adjust the filter options above or select another month to view more records.'
                 : 'يمكنك تعديل خيارات التصفية أعلاه أو تغيير الشهر المختار لعرض المزيد من البلاغات.'}
             </p>
-            {(hasActiveAttributeFilters || searchQuery.trim() || quickFilterMode !== 'all') &&
-              onClearAllFilters && (
+            {(hasActiveAttributeFilters || searchQuery.trim() || quickFilterMode !== 'all') && (
                 <button
                   type="button"
                   data-testid="empty-state-reset-filters-btn"
                   onClick={() => {
                     setSortBy('newest');
-                    onClearAllFilters();
+                    handleClearDynamicColFilters();
+                    onClearAllFilters?.();
                   }}
                   className="glass-subtle inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300"
                 >
@@ -2796,6 +3012,33 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             maxDelayThreshold: alertSettings.maxDelayMinutesThreshold || 15,
           }}
           onClose={() => setInternalCardsPdfOpen(false)}
+        />
+      )}
+
+      {onBulkUpdateReports && (
+        <BulkEditModal
+          isOpen={bulkEditModalOpen}
+          targetRecords={
+            bulkEditTargetsOverride && bulkEditTargetsOverride.length > 0
+              ? bulkEditTargetsOverride
+              : selectedRecords
+          }
+          allReferenceRecords={sortedReports}
+          columnTitles={columnTitles}
+          customColumns={customColumns}
+          hiddenColumns={hiddenColumns}
+          isFlowmeterMode={isFlowmeterActive}
+          maxDelayThreshold={alertSettings.maxDelayMinutesThreshold || 15}
+          templateSampleRows={templateSampleRows}
+          onApply={(updatedRecords, snapshot) => {
+            onBulkUpdateReports(updatedRecords, snapshot);
+            setBulkEditTargetsOverride(null);
+            setBulkEditModalOpen(false);
+          }}
+          onClose={() => {
+            setBulkEditTargetsOverride(null);
+            setBulkEditModalOpen(false);
+          }}
         />
       )}
     </section>

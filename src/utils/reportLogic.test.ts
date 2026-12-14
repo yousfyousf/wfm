@@ -115,6 +115,30 @@ test('filters by month or ALL months and searches by work order, location, or co
   const acrossMonths = filterReports(INITIAL_SEED_REPORTS, 'ALL', 'الشنان');
   assert.equal(acrossMonths.length, 1);
   assert.equal(acrossMonths[0].monthYear, '12-2026');
+
+  const richRecord: typeof INITIAL_SEED_REPORTS[0] = {
+    ...INITIAL_SEED_REPORTS[0],
+    id: 'rich_search_1',
+    operationStartTime: '06:42',
+    whatsappReceivedTime: '06:44',
+    assignmentDate: '29-11-2026',
+    assignmentTime: '07:17',
+    assignmentDelayMinutes: 35,
+    reportIssue: 'انفجار صمام رئيسي بالقطاع',
+    assignmentIssue: 'انتظار تصريح الحفر من البلدية',
+    beforeImageDataUrl: 'data:image/png;base64,UNIQUE_BASE64_TOKEN',
+    customValues: {
+      col_meter: '99887',
+      col_note: 'قراءة مؤكدة ميدانياً',
+    },
+  };
+  assert.equal(filterReports([richRecord], 'ALL', 'تصريح الحفر').length, 1);
+  assert.equal(filterReports([richRecord], 'ALL', 'صمام رئيسي').length, 1);
+  assert.equal(filterReports([richRecord], 'ALL', '06:44').length, 1);
+  assert.equal(filterReports([richRecord], 'ALL', '35').length, 1);
+  assert.equal(filterReports([richRecord], 'ALL', '99887').length, 1);
+  assert.equal(filterReports([richRecord], 'ALL', 'مؤكدة ميدانياً').length, 1);
+  assert.equal(filterReports([richRecord], 'ALL', 'UNIQUE_BASE64_TOKEN').length, 0);
 });
 
 test('groups reports chronologically by month-year and matches 15 Excel columns', () => {

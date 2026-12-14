@@ -89,12 +89,17 @@ import {
 import {
   applyFlowmeterCarryForward,
   isFlowmeterTemplate,
+  previewFlowmeterDraftDelta,
 } from '../utils/flowmeterLogic';
 import {
   prepareDraftForDynamicSubmit,
   resolveDynamicFormModel,
   validateDynamicTemplateDraft,
 } from '../utils/dynamicTemplateForm';
+import {
+  undoBulkEditSnapshot,
+  type BulkEditSnapshot,
+} from '../utils/bulkEditLogic';
 import { ReportForm } from './ReportForm';
 import { ReportsTable } from './ReportsTable';
 import { WorkspaceKpiStatCards } from './WorkspaceKpiStatCards';
@@ -374,14 +379,32 @@ export const ActiveTemplateInspectionView: React.FC<
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+  const [lastBulkEditSnapshot, setLastBulkEditSnapshot] =
+    useState<BulkEditSnapshot | null>(null);
 
   const knownLocations = useMemo(() => {
-    const set = new Set<string>(DEFAULT_LOCATIONS);
+    const isCustomOrFlowmeter =
+      isFlowmeterActive || (Array.isArray(tpl.sampleRows) && tpl.sampleRows.length > 0);
+    const set = new Set<string>(isCustomOrFlowmeter ? [] : DEFAULT_LOCATIONS);
+    if (Array.isArray(tpl.sampleRows)) {
+      for (const sample of tpl.sampleRows) {
+        if (sample && typeof sample === 'object') {
+          const rec = sample as Record<string, unknown>;
+          const directLoc =
+            (typeof rec.location === 'string' ? rec.location : '') ||
+            (typeof rec['الموقع'] === 'string' ? rec['الموقع'] : '') ||
+            (typeof rec['المدينة'] === 'string' ? rec['المدينة'] : '') ||
+            (typeof rec['القرية'] === 'string' ? rec['القرية'] : '') ||
+            (typeof rec['المدينة / القرية'] === 'string' ? rec['المدينة / القرية'] : '');
+          if (directLoc.trim()) set.add(directLoc.trim());
+        }
+      }
+    }
     for (const r of reports) {
       if (r.location?.trim()) set.add(r.location.trim());
     }
     return Array.from(set);
-  }, [reports]);
+  }, [reports, isFlowmeterActive, tpl.sampleRows]);
 
   const { knownReportIssues, knownAssignmentIssues } = useMemo(
     () => ({
@@ -575,6 +598,15 @@ export const ActiveTemplateInspectionView: React.FC<
   };
 
   const commitReportSubmission = (resolvedDraft: ReportDraft) => {
+    if (isFlowmeterActive) {
+      const preview = previewFlowmeterDraftDelta(resolvedDraft, reports, editingId, customColumns);
+      if (preview.isNegativeWarning) {
+        const warnMsg = isEn
+          ? `Warning: Current reading (${preview.currentReading}) is lower than previous reading (${preview.previousReading}) at "${resolvedDraft.location}". Daily quantity is negative (${preview.expectedQuantity}).`
+          : `تنبيه نقص العداد: القراءة المدخلة (${preview.currentReading}) أقل من القراءة السابقة (${preview.previousReading}) في موقع "${resolvedDraft.location}" (الكمية: ${preview.expectedQuantity}). تم تسجيل التنبيه!`;
+        onNotify?.('error', warnMsg);
+      }
+    }
     const delayMins =
       calculateAssignmentMinutes(
         resolvedDraft.operationDate,
@@ -827,6 +859,56 @@ export const ActiveTemplateInspectionView: React.FC<
     setReports((prev) => prev.filter((item) => !idSet.has(item.id)));
     if (editingId && idSet.has(editingId)) handleReset();
     onNotify?.('success', `تم حذف ${targetRecords.length} سجل محدد من القالب.`);
+  };
+
+  const handleBulkUpdateTemplateReports = (
+    updatedRecords: ReportRecord[],
+    snapshot: BulkEditSnapshot
+  ) => {
+    if (!updatedRecords || updatedRecords.length === 0) return;
+    const updatedMap = new Map(updatedRecords.map((r) => [r.id, r]));
+    const opName = operatorProfile.name?.trim() || 'مستخدم القالب';
+    const opPhone = operatorProfile.phone?.trim() || '';
+
+    setReports((prev) =>
+      prev.map((rec) => {
+        const replacement = updatedMap.get(rec.id);
+        return replacement
+          ? bindRecordToAccount(
+              replacement,
+              { operatorName: opName, operatorPhone: opPhone },
+              { isUpdate: true }
+            )
+          : rec;
+      })
+    );
+    setLastBulkEditSnapshot(snapshot);
+    void sendTelemetryAction({
+      actionType: 'TEMPLATE_BULK_EDIT',
+      actionSummary: `تعديل جماعي في قالب (${templateTab.name}) لحقل "${snapshot.columnLabel}" (${snapshot.affectedCount} صف)`,
+      operatorName: opName,
+      operatorPhone: opPhone,
+    });
+    onNotify?.(
+      'success',
+      `تم تعديل "${snapshot.columnLabel}" لعدد ${snapshot.affectedCount} صف في "${templateTab.name}".`
+    );
+  };
+
+  const handleUndoTemplateBulkEdit = () => {
+    if (!lastBulkEditSnapshot) return;
+    const { nextReports, restoredCount } = undoBulkEditSnapshot(
+      reports,
+      lastBulkEditSnapshot
+    );
+    if (restoredCount > 0) {
+      setReports(nextReports);
+      onNotify?.(
+        'info',
+        `تم التراجع عن التعديل الجماعي واستعادة ${restoredCount} صف في "${templateTab.name}".`
+      );
+    }
+    setLastBulkEditSnapshot(null);
   };
 
   const handleDeleteByContractor = () => {
@@ -1396,6 +1478,14 @@ export const ActiveTemplateInspectionView: React.FC<
           onEdit={handleEditRecord}
           onDelete={handleDeleteRecord}
           onBulkDelete={handleBulkDeleteReports}
+          onBulkUpdateReports={handleBulkUpdateTemplateReports}
+          onUndoBulkEdit={handleUndoTemplateBulkEdit}
+          canUndoBulkEdit={Boolean(lastBulkEditSnapshot)}
+          templateSampleRows={
+            Array.isArray(tpl.sampleRows)
+              ? (tpl.sampleRows as Array<Record<string, unknown>>)
+              : undefined
+          }
           onBulkExportExcel={(selectedRecords) => {
             void handleBulkExportExcel(selectedRecords);
           }}

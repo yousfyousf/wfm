@@ -246,6 +246,38 @@ export function inferCustomColumnTypeFromHeader(header: string): CustomColumnTyp
   return 'text';
 }
 
+export function inferColumnTypeWithSamples(
+  header: string,
+  sampleValues: unknown[] = []
+): CustomColumnType {
+  const byHeader = inferCustomColumnTypeFromHeader(header);
+  if (byHeader !== 'text') return byHeader;
+
+  const nonEmpty = sampleValues
+    .map((v) => (v === null || v === undefined ? '' : String(v).trim()))
+    .filter(Boolean)
+    .slice(0, 15);
+  if (nonEmpty.length === 0) return 'text';
+
+  let dateHits = 0;
+  let timeHits = 0;
+  let numHits = 0;
+  for (const val of nonEmpty) {
+    if (/^(\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{4}[-/]\d{1,2}[-/]\d{1,2})$/.test(val)) {
+      dateHits += 1;
+    } else if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(val)) {
+      timeHits += 1;
+    } else if (/^-?\d+(\.\d+)?$/.test(val.replace(/,/g, ''))) {
+      numHits += 1;
+    }
+  }
+  const threshold = Math.max(1, Math.ceil(nonEmpty.length * 0.6));
+  if (dateHits >= threshold) return 'date';
+  if (timeHits >= threshold) return 'time';
+  if (numHits >= threshold) return 'number';
+  return 'text';
+}
+
 /**
  * Schema Compatibility & Normalization Layer:
  * Ensures any imported, shared, or custom template conforms to a valid editable schema
@@ -359,6 +391,7 @@ export function buildPortableTemplateSchema(input: {
   programName: string;
   columnTitles: Record<string, string>;
   customColumns: CustomColumn[];
+  hiddenColumns?: string[];
   excelStyle?: Partial<ExcelTableStyleConfig>;
   analyticsPanels?: AnalyticsPanelConfigItem[];
 }): PortableTemplateSchema {
@@ -369,6 +402,9 @@ export function buildPortableTemplateSchema(input: {
   const cleanProgram = sanitizeLabel(input.programName, 80) || cleanName;
   const cleanColumnTitles = sanitizeColumnTitlesRecord(input.columnTitles);
   const cleanCustomColumns = sanitizeCustomColumnsArray(input.customColumns);
+  const cleanHiddenColumns = Array.isArray(input.hiddenColumns)
+    ? Array.from(new Set(input.hiddenColumns.map((k) => sanitizeLabel(k, 60)).filter(Boolean)))
+    : undefined;
   const normalizedStyle = input.excelStyle
     ? normalizeExcelStyleConfig(input.excelStyle)
     : undefined;
@@ -386,6 +422,9 @@ export function buildPortableTemplateSchema(input: {
     programName: cleanProgram,
     columnTitles: cleanColumnTitles,
     customColumns: cleanCustomColumns,
+    ...(cleanHiddenColumns && cleanHiddenColumns.length > 0
+      ? { hiddenColumns: cleanHiddenColumns }
+      : {}),
     ...(normalizedStyle ? { excelStyle: normalizedStyle } : {}),
     ...(normalizedPanels ? { analyticsLayout: { panels: normalizedPanels } } : {}),
   };
@@ -413,6 +452,9 @@ export function toApplicableSharedTemplate(
     programName: normalized.programName,
     columnTitles: normalized.columnTitles,
     customColumns: normalized.customColumns,
+    ...(normalized.hiddenColumns && normalized.hiddenColumns.length > 0
+      ? { hiddenColumns: normalized.hiddenColumns }
+      : {}),
     ...(normalized.excelStyle ? { excelStyle: normalized.excelStyle } : {}),
     ...(normalized.analyticsLayout ? { analyticsLayout: normalized.analyticsLayout } : {}),
     createdByName: 'قالب مستورد',
@@ -536,6 +578,14 @@ export function parseAndValidateTemplateJson(
   const resolvedName = rawName || rawProgramName || (isEn ? 'Imported Template' : 'قالب مستورد');
   const resolvedProgram = rawProgramName || resolvedName;
 
+  const hiddenColumns = Array.isArray(obj.hiddenColumns)
+    ? Array.from(
+        new Set(
+          obj.hiddenColumns.map((k) => sanitizeLabel(k, 60)).filter(Boolean)
+        )
+      )
+    : undefined;
+
   const template: PortableTemplateSchema = {
     schemaVersion: EXPORTED_TEMPLATE_SCHEMA_VERSION,
     exportedAt:
@@ -548,6 +598,7 @@ export function parseAndValidateTemplateJson(
     programName: resolvedProgram,
     columnTitles,
     customColumns,
+    ...(hiddenColumns && hiddenColumns.length > 0 ? { hiddenColumns } : {}),
     ...(excelStyle ? { excelStyle } : {}),
     ...(analyticsPanels ? { analyticsLayout: { panels: analyticsPanels } } : {}),
   };
@@ -627,7 +678,22 @@ const CORE_TITLE_MATCHERS: Array<{ coreKey: string; patterns: string[] }> = [
   },
   {
     coreKey: 'الموقع',
-    patterns: ['الموقع', 'العنوان', 'الحي', 'المنطقة', 'location', 'site', 'address'],
+    patterns: [
+      'الموقع',
+      'المدينة',
+      'مدينة',
+      'القرية',
+      'قرية',
+      'المحافظة',
+      'العنوان',
+      'الحي',
+      'المنطقة',
+      'location',
+      'site',
+      'address',
+      'city',
+      'village',
+    ],
   },
   {
     coreKey: 'أمر العمل \\ العملية',
@@ -744,6 +810,53 @@ function pickBestHeaderRow(candidateRows: string[][]): string[] {
   return bestRow;
 }
 
+const COMPLAINTS_CORE_KEYS_FOR_AUTO_HIDE = [
+  'المقاول',
+  'نوع البلاغ',
+  'الموقع',
+  'أمر العمل \\ العملية',
+  'تاريخ العملية',
+  'وقت بدء العملية',
+  'وقت الاستلام بالواتساب',
+  'تاريخ الإسناد',
+  'وقت إسناد العملية',
+  'مشكلة البلاغ',
+  'التسجيل&للاسناد',
+  'مشكلة الإسناد',
+  'صورة قبل',
+  'صورة بعد',
+] as const;
+
+export function buildSmartHiddenColumns(params: {
+  usedCoreKeys: Set<string>;
+  isFlowmeter: boolean;
+  hasDateHeader?: boolean;
+  hasPhotoHeader?: boolean;
+}): string[] {
+  // Keep full Complaints schema visible only if the sheet actually includes Complaints assignment/contractor flow
+  const looksLikeComplaints =
+    !params.isFlowmeter &&
+    params.usedCoreKeys.has('المقاول') &&
+    (params.usedCoreKeys.has('نوع البلاغ') || params.usedCoreKeys.has('أمر العمل \\ العملية'));
+
+  if (looksLikeComplaints) {
+    return [];
+  }
+
+  const keepCore = new Set<string>(params.usedCoreKeys);
+  if (params.isFlowmeter || params.hasDateHeader) {
+    keepCore.add('تاريخ العملية');
+  }
+  if (params.isFlowmeter) {
+    keepCore.add('الموقع');
+    keepCore.add('صورة قبل');
+  } else if (params.hasPhotoHeader) {
+    keepCore.add('صورة قبل');
+  }
+
+  return COMPLAINTS_CORE_KEYS_FOR_AUTO_HIDE.filter((key) => !keepCore.has(key));
+}
+
 export async function extractTemplateFromSpreadsheetBuffer(
   buffer: ArrayBuffer | Uint8Array,
   fileName: string,
@@ -761,6 +874,7 @@ export async function extractTemplateFromSpreadsheetBuffer(
   );
 
   let headerRow: string[] = [];
+  let sampleRowsMatrix: string[][] = [];
   let sheetTitle = '';
   let sourceFormat: 'xlsx' | 'csv' = ext === 'csv' ? 'csv' : 'xlsx';
 
@@ -770,6 +884,10 @@ export async function extractTemplateFromSpreadsheetBuffer(
       const text = new TextDecoder('utf-8').decode(bytes);
       const rows = parseCsvRows(text);
       headerRow = pickBestHeaderRow(rows);
+      const hdrIdx = rows.findIndex(
+        (r) => r.map((c) => sanitizeLabel(c, 60)).filter(Boolean).length === headerRow.length
+      );
+      sampleRowsMatrix = hdrIdx >= 0 ? rows.slice(hdrIdx + 1, hdrIdx + 10) : rows.slice(1, 10);
       sourceFormat = 'csv';
     } else if (ext === 'xlsx') {
       const ExcelJSModule = await loadExcelJS();
@@ -789,6 +907,8 @@ export async function extractTemplateFromSpreadsheetBuffer(
       }
       sheetTitle = sanitizeLabel(ws.name, 70);
       const candidateRows: string[][] = [];
+      let bestRowNum = 1;
+      let bestCount = 0;
       for (let r = 1; r <= Math.min(8, ws.rowCount || 8); r += 1) {
         const rowObj = ws.getRow(r);
         const vals: string[] = [];
@@ -797,8 +917,24 @@ export async function extractTemplateFromSpreadsheetBuffer(
         });
         const cleanVals = vals.filter(Boolean);
         if (cleanVals.length > 0) candidateRows.push(cleanVals);
+        if (cleanVals.length > bestCount) {
+          bestCount = cleanVals.length;
+          bestRowNum = r;
+        }
       }
       headerRow = pickBestHeaderRow(candidateRows);
+      const rawHeaderRow = ws.getRow(bestRowNum);
+      const colPositions: number[] = [];
+      rawHeaderRow.eachCell({ includeEmpty: false }, (cell, colIdx) => {
+        if (extractCellDisplayText(cell.value)) colPositions.push(colIdx);
+      });
+      for (let r = bestRowNum + 1; r <= Math.min(bestRowNum + 10, ws.rowCount || bestRowNum); r += 1) {
+        const rowObj = ws.getRow(r);
+        const alignedVals = colPositions.map((cIdx) => extractCellDisplayText(rowObj.getCell(cIdx).value));
+        if (alignedVals.some(Boolean)) {
+          sampleRowsMatrix.push(alignedVals);
+        }
+      }
       sourceFormat = 'xlsx';
     } else {
       return {
@@ -817,17 +953,19 @@ export async function extractTemplateFromSpreadsheetBuffer(
     };
   }
 
-  const dedupedHeaders: string[] = [];
+  const dedupedEntries: Array<{ header: string; samples: string[] }> = [];
   const seenHeaders = new Set<string>();
-  for (const h of headerRow) {
+  headerRow.forEach((h, hIdx) => {
     const clean = sanitizeLabel(h, 60);
-    if (!clean) continue;
+    if (!clean) return;
     const low = clean.toLowerCase();
-    if (IGNORED_SEQ_HEADERS.has(low)) continue;
-    if (seenHeaders.has(low)) continue;
+    if (IGNORED_SEQ_HEADERS.has(low)) return;
+    if (seenHeaders.has(low)) return;
     seenHeaders.add(low);
-    dedupedHeaders.push(clean);
-  }
+    const samples = sampleRowsMatrix.map((row) => row[hIdx] || '').filter(Boolean);
+    dedupedEntries.push({ header: clean, samples });
+  });
+  const dedupedHeaders = dedupedEntries.map((e) => e.header);
 
   if (dedupedHeaders.length === 0) {
     return {
@@ -855,9 +993,14 @@ export async function extractTemplateFromSpreadsheetBuffer(
   const columnTitles: Record<string, string> = {};
   const customColumns: Array<{ id: string; name: string; type: CustomColumnType }> = [];
   const usedCoreKeys = new Set<string>();
+  let hasDateHeader = false;
+  let hasPhotoHeader = false;
 
-  for (const header of dedupedHeaders.slice(0, 40)) {
+  for (const { header, samples } of dedupedEntries.slice(0, 40)) {
     const low = header.toLowerCase();
+    if (/تاريخ|date/i.test(header)) hasDateHeader = true;
+    if (/صورة|صوره|photo|image|img/i.test(header)) hasPhotoHeader = true;
+
     if (SKIPPED_FIXED_SYSTEM_HEADERS.has(low)) continue;
 
     if (sheetLooksLikeFlowmeter) {
@@ -883,6 +1026,10 @@ export async function extractTemplateFromSpreadsheetBuffer(
         });
         continue;
       }
+      if (/^(الكمية|كمية المياه|total|quantity|diff|الفرق)$/i.test(header.trim())) {
+        // Flowmeter calculated delta/TOTAL is automatically computed by Carry-Forward engine
+        continue;
+      }
     }
 
     const matchedCore = matchCoreColumnKey(header);
@@ -895,9 +1042,16 @@ export async function extractTemplateFromSpreadsheetBuffer(
     customColumns.push({
       id: createDeterministicColumnId(header, customColumns.length),
       name: header,
-      type: inferCustomColumnTypeFromHeader(header),
+      type: inferColumnTypeWithSamples(header, samples),
     });
   }
+
+  const hiddenColumns = buildSmartHiddenColumns({
+    usedCoreKeys,
+    isFlowmeter: sheetLooksLikeFlowmeter,
+    hasDateHeader,
+    hasPhotoHeader,
+  });
 
   const template = normalizeAndEnsureTemplateCompatibility({
     schemaVersion: EXPORTED_TEMPLATE_SCHEMA_VERSION,
@@ -910,6 +1064,7 @@ export async function extractTemplateFromSpreadsheetBuffer(
     programName: resolvedProgramName,
     columnTitles,
     customColumns,
+    hiddenColumns,
     excelStyle: options?.excelStyle
       ? normalizeExcelStyleConfig(options.excelStyle)
       : { ...DEFAULT_EXCEL_STYLE_CONFIG },
@@ -928,6 +1083,149 @@ export async function extractTemplateFromSpreadsheetBuffer(
       detectedHeaders: dedupedHeaders,
     },
   };
+}
+
+export interface ScratchTemplateColumnInput {
+  id?: string;
+  name: string;
+  type?: CustomColumnType;
+  role?: 'auto' | 'location' | 'date' | 'meter_reading' | 'meter_photo' | 'computed_total' | 'custom';
+}
+
+export function buildCustomTemplateFromScratch(input: {
+  name: string;
+  description?: string;
+  mode: 'custom' | 'flowmeter' | 'complaints';
+  columns: ScratchTemplateColumnInput[];
+  excelStyle?: Partial<ExcelTableStyleConfig>;
+  analyticsPanels?: AnalyticsPanelConfigItem[];
+}): PortableTemplateSchema {
+  const cleanName = sanitizeLabel(input.name, 90) || 'قالب جديد';
+  const isFlowmeter = input.mode === 'flowmeter';
+  const isComplaints = input.mode === 'complaints';
+  const columnTitles: Record<string, string> = {};
+  const customColumns: Array<{ id: string; name: string; type: CustomColumnType }> = [];
+  const usedCoreKeys = new Set<string>();
+  let hasDateHeader = false;
+  let hasPhotoHeader = false;
+
+  for (const col of input.columns.slice(0, 40)) {
+    const colName = sanitizeLabel(col?.name, 60);
+    if (!colName) continue;
+    const role = col.role || 'auto';
+    const colType = col.type ? sanitizeColumnType(col.type) : inferCustomColumnTypeFromHeader(colName);
+
+    if (
+      role === 'location' ||
+      (role === 'auto' &&
+        !usedCoreKeys.has('الموقع') &&
+        /موقع|مدينة|قرية|محافظة|حي|منطقة|location|city|village|site/i.test(colName))
+    ) {
+      usedCoreKeys.add('الموقع');
+      columnTitles['الموقع'] = colName;
+      continue;
+    }
+
+    if (
+      role === 'date' ||
+      (role === 'auto' && !usedCoreKeys.has('تاريخ العملية') && /تاريخ|date/i.test(colName))
+    ) {
+      usedCoreKeys.add('تاريخ العملية');
+      columnTitles['تاريخ العملية'] = colName;
+      hasDateHeader = true;
+      continue;
+    }
+
+    if (
+      isFlowmeter &&
+      (role === 'meter_reading' ||
+        (role === 'auto' &&
+          !customColumns.some((c) => c.id === FLOWMETER_READING_CUSTOM_KEY) &&
+          /قراءة|فولوميتر|عداد|reading|flowmeter/i.test(colName)))
+    ) {
+      customColumns.push({
+        id: FLOWMETER_READING_CUSTOM_KEY,
+        name: colName,
+        type: 'number',
+      });
+      continue;
+    }
+
+    if (
+      isFlowmeter &&
+      (role === 'meter_photo' ||
+        (role === 'auto' &&
+          colType === 'image' &&
+          !customColumns.some((c) => c.id === FLOWMETER_PHOTO_CUSTOM_KEY)))
+    ) {
+      hasPhotoHeader = true;
+      customColumns.push({
+        id: FLOWMETER_PHOTO_CUSTOM_KEY,
+        name: colName,
+        type: 'image',
+      });
+      continue;
+    }
+
+    if (isFlowmeter && role === 'computed_total') {
+      continue;
+    }
+
+    if (isComplaints) {
+      const matchedCore = matchCoreColumnKey(colName);
+      if (matchedCore && !usedCoreKeys.has(matchedCore)) {
+        usedCoreKeys.add(matchedCore);
+        columnTitles[matchedCore] = colName;
+        continue;
+      }
+    }
+
+    if (colType === 'image') hasPhotoHeader = true;
+    customColumns.push({
+      id:
+        sanitizeLabel(col.id, 60) || createDeterministicColumnId(colName, customColumns.length),
+      name: colName,
+      type: colType,
+    });
+  }
+
+  const hiddenColumns = isComplaints
+    ? []
+    : buildSmartHiddenColumns({
+        usedCoreKeys,
+        isFlowmeter,
+        hasDateHeader: hasDateHeader || isFlowmeter,
+        hasPhotoHeader: hasPhotoHeader || isFlowmeter,
+      });
+
+  return normalizeAndEnsureTemplateCompatibility(
+    {
+      schemaVersion: EXPORTED_TEMPLATE_SCHEMA_VERSION,
+      exportedAt: new Date().toISOString(),
+      name: cleanName,
+      description:
+        sanitizeLabel(input.description || '', 300) ||
+        (isFlowmeter
+          ? 'قالب قراءات الفولوميتر مع الترحيل التلقائي (Carry-Forward) وحساب TOTAL'
+          : isComplaints
+          ? 'قالب متابعة البلاغات القياسي'
+          : `قالب مخصص مطابق لأعمدة ${cleanName}`),
+      category: isFlowmeter ? 'pumping' : isComplaints ? 'complaints' : 'custom',
+      programName: cleanName,
+      columnTitles,
+      customColumns,
+      hiddenColumns,
+      excelStyle: input.excelStyle
+        ? normalizeExcelStyleConfig(input.excelStyle)
+        : { ...DEFAULT_EXCEL_STYLE_CONFIG },
+      analyticsLayout: {
+        panels: input.analyticsPanels?.length
+          ? normalizeAnalyticsPanels(input.analyticsPanels)
+          : [...DEFAULT_ANALYTICS_PANELS],
+      },
+    },
+    { ensureFlowmeterReadingColumn: isFlowmeter }
+  );
 }
 
 export function savePreviousTemplateSnapshot(
