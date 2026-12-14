@@ -243,20 +243,19 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Accept Android SDK licenses
+      - name: Update Android SDK and install components
         run: |
-          echo "Accepting Android SDK licenses..."
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses 2>/dev/null || true
-
-      # The ubuntu-latest image already ships the Android SDK (ANDROID_HOME)
-      - name: Install required Android SDK components
-        run: |
-          echo "Installing required Android SDK components..."
+          echo "Updating Android SDK tools..."
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$SDKMANAGER" --update 2>/dev/null || true
+          echo "Accepting Android SDK licenses..."
+          yes | "$SDKMANAGER" --licenses 2>/dev/null || true
+          echo "Installing required Android SDK components..."
           "$SDKMANAGER" --install "platform-tools" "platforms;android-34" "build-tools;34.0.0" || {
             echo '::error::Failed to install Android SDK components'
             exit 1
           }
+
       - name: Check SDK installation
         run: |
           echo "Verifying SDK installation..."
