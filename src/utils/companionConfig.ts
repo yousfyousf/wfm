@@ -410,8 +410,8 @@ export function mergeWithDefaultPreferences(
     : AVATAR_PRESETS.find((p) => p.baseShape === avatarShape)?.id || 'wameed-ethereal';
 
   return {
-    // Anti-hidden invariant: default is always visible unless explicitly hidden (isVisible === false)
-    isVisible: obj.isVisible === false ? false : true,
+    // Hidden by default on fresh install unless user explicitly enables visibility
+    isVisible: typeof obj.isVisible === 'boolean' ? obj.isVisible : false,
     selectedCharacterId: resolvedCharId,
     avatarShape,
     avatarPresetId: resolvedPresetId,

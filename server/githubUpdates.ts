@@ -9,6 +9,7 @@ export interface GitHubUpdateResponse {
   status: 'ok' | 'private_or_not_found' | 'rate_limited' | 'network_error';
   latestVersion: string;
   hasUpdate: boolean;
+  updateReason?: 'newer_version' | 'newer_publish_date';
   releaseTag?: string;
   releaseTitle: string;
   releaseNotes: string;
@@ -44,6 +45,74 @@ export interface GitHubDownloadFilesResponse {
 export const PINNED_GITHUB_REPO = 'yousfyousf/wfm';
 const DEFAULT_GITHUB_REPO = PINNED_GITHUB_REPO;
 const REQUEST_TIMEOUT_MS = 10_000;
+
+interface ParsedReleaseTimestamp {
+  raw: string;
+  dateOnly: string;
+  hasTime: boolean;
+  ms: number;
+}
+
+function parseReleaseTimestamp(value?: string | null): ParsedReleaseTimestamp | null {
+  if (!value || typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+
+  const dateOnlyMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})$/);
+  if (dateOnlyMatch) {
+    const ms = Date.parse(`${dateOnlyMatch[1]}T00:00:00Z`);
+    if (Number.isNaN(ms)) return null;
+    return { raw: dateOnlyMatch[1], dateOnly: dateOnlyMatch[1], hasTime: false, ms };
+  }
+
+  const parsedMs = Date.parse(trimmed);
+  if (Number.isNaN(parsedMs)) return null;
+  return {
+    raw: trimmed,
+    dateOnly: new Date(parsedMs).toISOString().slice(0, 10),
+    hasTime: /[T ]\d{2}:\d{2}/.test(trimmed),
+    ms: parsedMs,
+  };
+}
+
+function pickNewestTimestamp(...values: Array<string | undefined | null>): string {
+  let best: ParsedReleaseTimestamp | null = null;
+  for (const val of values) {
+    const parsed = parseReleaseTimestamp(val);
+    if (!parsed) continue;
+    if (!best) {
+      best = parsed;
+      continue;
+    }
+    if (parsed.dateOnly > best.dateOnly) {
+      best = parsed;
+    } else if (parsed.dateOnly === best.dateOnly) {
+      if (parsed.hasTime && (!best.hasTime || parsed.ms > best.ms)) {
+        best = parsed;
+      }
+    }
+  }
+  return best ? best.raw : '';
+}
+
+export function comparePublishTimestamps(
+  localTimestamp?: string | null,
+  remoteTimestamp?: string | null
+): 'remote_newer' | 'same' | 'local_newer' | undefined {
+  const localParsed = parseReleaseTimestamp(localTimestamp);
+  const remoteParsed = parseReleaseTimestamp(remoteTimestamp);
+  if (!localParsed || !remoteParsed) return undefined;
+
+  if (localParsed.hasTime && remoteParsed.hasTime) {
+    if (remoteParsed.ms - localParsed.ms > 1000) return 'remote_newer';
+    if (localParsed.ms - remoteParsed.ms > 1000) return 'local_newer';
+    return 'same';
+  }
+
+  if (remoteParsed.dateOnly > localParsed.dateOnly) return 'remote_newer';
+  if (remoteParsed.dateOnly < localParsed.dateOnly) return 'local_newer';
+  return 'same';
+}
 
 function isTrustedGitHubDownloadUrl(rawUrl: string | undefined, pinnedRepo: string): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
@@ -284,6 +353,8 @@ export function createGitHubUpdatesClient(deps?: {
       const relBody = typeof releaseData?.body === 'string' ? releaseData.body : '';
       const relPublishedAt =
         typeof releaseData?.published_at === 'string' ? releaseData.published_at : '';
+      const relUpdatedAt =
+        typeof releaseData?.updated_at === 'string' ? releaseData.updated_at : '';
 
       const versionFromTag = extractSemverFromText(tagStr);
       const versionFromTitle = extractSemverFromText(relName);
@@ -305,45 +376,25 @@ export function createGitHubUpdatesClient(deps?: {
             )
           : '';
 
-      const publishedDate = (
-        relPublishedAt ||
-        (typeof repoVersionJson?.publishedDate === 'string' ? repoVersionJson.publishedDate : '') ||
-        latestCommitDate ||
-        new Date().toISOString()
-      ).slice(0, 10);
-
-      const localDateStr = (params.localPublishedDate || '').trim().slice(0, 10);
-      const dateComparison: 'remote_newer' | 'same' | 'local_newer' | undefined =
-        localDateStr && publishedDate
-          ? publishedDate > localDateStr
-            ? 'remote_newer'
-            : publishedDate < localDateStr
-            ? 'local_newer'
-            : 'same'
-          : undefined;
-
-      const hasNewerSemver =
-        Boolean(remoteHighestVersion && compareSemverStrings(currentVersion, remoteHighestVersion) > 0);
-      const isSameSemver =
-        Boolean(remoteHighestVersion && compareSemverStrings(currentVersion, remoteHighestVersion) === 0);
-
-      // Strictly compare semantic versions: matching or older remote versions never trigger an update prompt.
-      const hasUpdate = hasNewerSemver;
-
-      const reportedLatestVersion = remoteHighestVersion || currentVersion;
-
       let exeDownloadUrl = '/api/download-exe';
       let apkDownloadUrl = '/api/download-apk';
       let exeSizeBytes: number | undefined;
       let apkSizeBytes: number | undefined;
       let exeAssetName: string | undefined;
       let apkAssetName: string | undefined;
+      const assetTimestamps: string[] = [];
       if (Array.isArray(releaseData?.assets)) {
         const assets = releaseData.assets as Array<{
           name?: string;
           size?: number;
           browser_download_url?: string;
+          updated_at?: string;
+          created_at?: string;
         }>;
+        for (const asset of assets) {
+          if (typeof asset.updated_at === 'string') assetTimestamps.push(asset.updated_at);
+          if (typeof asset.created_at === 'string') assetTimestamps.push(asset.created_at);
+        }
         const setupExe = assets.find(
           (a) =>
             (a.name || '').toLowerCase().includes('setup') &&
@@ -371,10 +422,46 @@ export function createGitHubUpdatesClient(deps?: {
         }
       }
 
+      const repoVersionTimestamp = pickNewestTimestamp(
+        typeof repoVersionJson?.publishedAt === 'string' ? repoVersionJson.publishedAt : '',
+        typeof repoVersionJson?.publishedDate === 'string' ? repoVersionJson.publishedDate : ''
+      );
+      const newestRemoteTimestamp = pickNewestTimestamp(
+        relUpdatedAt,
+        relPublishedAt,
+        ...assetTimestamps,
+        repoVersionTimestamp,
+        latestCommitDate
+      );
+      const publishedDate = (
+        newestRemoteTimestamp ||
+        new Date().toISOString()
+      ).slice(0, 10);
+
+      const dateComparison = comparePublishTimestamps(
+        params.localPublishedDate,
+        newestRemoteTimestamp || publishedDate
+      );
+
+      const hasNewerSemver =
+        Boolean(remoteHighestVersion && compareSemverStrings(currentVersion, remoteHighestVersion) > 0);
+      const isSameSemver =
+        Boolean(remoteHighestVersion && compareSemverStrings(currentVersion, remoteHighestVersion) === 0);
+      const hasNewerPublishDate = Boolean(isSameSemver && dateComparison === 'remote_newer');
+
+      const hasUpdate = hasNewerSemver || hasNewerPublishDate;
+      const updateReason: 'newer_version' | 'newer_publish_date' | undefined = hasNewerSemver
+        ? 'newer_version'
+        : hasNewerPublishDate
+        ? 'newer_publish_date'
+        : undefined;
+
+      const reportedLatestVersion = remoteHighestVersion || currentVersion;
+
       let releaseTitle = '';
       let releaseNotes = '';
 
-      if (hasUpdate) {
+      if (hasNewerSemver) {
         releaseTitle =
           (typeof repoVersionJson?.releaseTitle === 'string' && repoVersionJson.releaseTitle) ||
           relName ||
@@ -384,6 +471,17 @@ export function createGitHubUpdatesClient(deps?: {
           (latestCommitMessage ? `آخر تحديث (${latestCommitSha}): ${latestCommitMessage}` : '') ||
           relBody ||
           'يتوفر تحديث جديد جاهز للتحميل والتثبيت داخل البرنامج.';
+      } else if (hasNewerPublishDate) {
+        const localDateShort = (params.localPublishedDate || '').trim().slice(0, 10);
+        releaseTitle =
+          relName ||
+          (typeof repoVersionJson?.releaseTitle === 'string' && repoVersionJson.releaseTitle) ||
+          `يتوفر تحديث أحدث بنفس الإصدار (v${currentVersion})`;
+        releaseNotes =
+          (typeof repoVersionJson?.releaseNotes === 'string' && repoVersionJson.releaseNotes) ||
+          (latestCommitMessage ? `آخر تحديث (${latestCommitSha}): ${latestCommitMessage}` : '') ||
+          relBody ||
+          `تم نشر حزمة أحدث على GitHub بتاريخ ${publishedDate} (أحدث من تاريخ نسختك المثبتة ${localDateShort}). يمكنك التحديث والتثبيت مباشرة.`;
       } else if (remoteHighestVersion && compareSemverStrings(currentVersion, remoteHighestVersion) < 0) {
         releaseTitle = `نسختك الحالية (v${currentVersion}) أحدث من مستودع GitHub (v${remoteHighestVersion})`;
         releaseNotes = `الإصدار المتاح على GitHub حالياً هو v${remoteHighestVersion} بتاريخ ${publishedDate}. نسختك الحالية (v${currentVersion}) لم تُرفع على GitHub بعد ولا يوجد تحديث أحدث.`;
@@ -400,6 +498,7 @@ export function createGitHubUpdatesClient(deps?: {
         status: 'ok',
         latestVersion: reportedLatestVersion,
         hasUpdate,
+        ...(updateReason ? { updateReason } : {}),
         releaseTag: tagStr || undefined,
         releaseTitle,
         releaseNotes,
@@ -410,7 +509,7 @@ export function createGitHubUpdatesClient(deps?: {
         ...(exeAssetName ? { exeAssetName } : {}),
         ...(apkAssetName ? { apkAssetName } : {}),
         publishedDate,
-        publishedAt: relPublishedAt || latestCommitDate || undefined,
+        publishedAt: newestRemoteTimestamp || relPublishedAt || latestCommitDate || undefined,
         commitSha: latestCommitSha || undefined,
         dateComparison,
       };

@@ -13,6 +13,12 @@ import {
   type CustomColumn,
   type ReportRecord,
 } from './reportLogic';
+import {
+  FLOWMETER_PHOTO_CUSTOM_KEY,
+  FLOWMETER_READING_CUSTOM_KEY,
+  isFlowmeterTemplate,
+} from './flowmeterLogic';
+import { inferCustomColumnTypeFromHeader } from './templateSchema';
 
 export type ImportIssueField =
   | 'contractor'
@@ -91,6 +97,10 @@ const HEADER_ALIASES: Array<{ key: StandardFieldKey; patterns: string[] }> = [
     patterns: [
       'الموقع',
       'المنطقة',
+      'المدينة',
+      'القرية',
+      'المدينة / القرية',
+      'القرية / المدينة',
       'الحي',
       'الحي / الموقع',
       'الحي/الموقع',
@@ -99,6 +109,8 @@ const HEADER_ALIASES: Array<{ key: StandardFieldKey; patterns: string[] }> = [
       'اسم الحي',
       'العنوان',
       'location',
+      'city',
+      'village',
     ],
   },
   {
@@ -594,6 +606,8 @@ async function extractDispImgMapFromXlsx(
 export interface ExcelImportOptions {
   requireDelayReason?: boolean;
   maxDelayThreshold?: number;
+  templateMode?: 'complaints' | 'flexible' | 'flowmeter';
+  programNameHint?: string;
 }
 
 export async function parseExcelWorkbookBuffer(
@@ -659,6 +673,7 @@ export async function parseExcelWorkbookBuffer(
     let stdColIndex = new Map<StandardFieldKey, number>();
     let customColIndex = new Map<number, CustomColumn>();
     let dataStartRow = headerRowNumber + 1;
+    let sheetHeaderTexts: string[] = [];
 
     if (bestScore <= 0) {
       if (lastValidHeaderTemplate && ws.rowCount >= 1) {
@@ -671,9 +686,75 @@ export async function parseExcelWorkbookBuffer(
       }
     } else {
       const headerRow = ws.getRow(headerRowNumber);
+      headerRow.eachCell((cell) => {
+        const txt = formatCellAsText(cell.value);
+        if (txt) sheetHeaderTexts.push(txt);
+      });
+    }
+
+    const sheetIsFlowmeter =
+      options?.templateMode === 'flowmeter' ||
+      isFlowmeterTemplate({
+        programName: options?.programNameHint,
+        templateName: ws.name,
+        customColumns: allCustomCols,
+      }) ||
+      sheetHeaderTexts.some((h) =>
+        /فولوميتر|كمية المياه|توزيع المياه|قراءة العداد|قراءة الفولوميتر|القراءة الحالية|flowmeter|water distribution/i.test(
+          h
+        )
+      );
+    const isFlexibleSheet =
+      sheetIsFlowmeter || options?.templateMode === 'flexible';
+
+    if (bestScore > 0) {
+      const headerRow = ws.getRow(headerRowNumber);
       headerRow.eachCell((cell, colNumber) => {
         const headerName = formatCellAsText(cell.value);
         if (!headerName) return;
+
+        if (
+          sheetIsFlowmeter &&
+          /قراءة العداد|قراءة الفولوميتر|القراءة الحالية|قراءة|reading|flowmeter/i.test(
+            headerName
+          )
+        ) {
+          let fmCol = allCustomCols.find(
+            (c) => c.id === FLOWMETER_READING_CUSTOM_KEY
+          );
+          if (!fmCol) {
+            fmCol = {
+              id: FLOWMETER_READING_CUSTOM_KEY,
+              name: headerName,
+              type: 'number',
+            };
+            allCustomCols.push(fmCol);
+            newCustomColumns.push(fmCol);
+          }
+          customColIndex.set(colNumber, fmCol);
+          return;
+        }
+
+        if (
+          sheetIsFlowmeter &&
+          /صورة القراءة|صورة العداد|صورة الفولوميتر/i.test(headerName)
+        ) {
+          let fmPhotoCol = allCustomCols.find(
+            (c) => c.id === FLOWMETER_PHOTO_CUSTOM_KEY
+          );
+          if (!fmPhotoCol) {
+            fmPhotoCol = {
+              id: FLOWMETER_PHOTO_CUSTOM_KEY,
+              name: headerName,
+              type: 'image',
+            };
+            allCustomCols.push(fmPhotoCol);
+            newCustomColumns.push(fmPhotoCol);
+          }
+          customColIndex.set(colNumber, fmPhotoCol);
+          return;
+        }
+
         // Explicit custom columns always take priority over fuzzy standard column matching
         const existingMatch = allCustomCols.find(
           (c) => normalizeHeaderText(c.name) === normalizeHeaderText(headerName)
@@ -687,6 +768,20 @@ export async function parseExcelWorkbookBuffer(
           if (!stdColIndex.has(std)) {
             stdColIndex.set(std, colNumber);
           }
+          return;
+        }
+
+        if (isFlexibleSheet) {
+          const created = createCustomColumn(
+            headerName,
+            allCustomCols,
+            inferCustomColumnTypeFromHeader(headerName)
+          );
+          if (created.column) {
+            allCustomCols.push(created.column);
+            newCustomColumns.push(created.column);
+            customColIndex.set(colNumber, created.column);
+          }
         }
       });
 
@@ -695,7 +790,7 @@ export async function parseExcelWorkbookBuffer(
         if (inheritedWoCol) stdColIndex.set('workOrder', inheritedWoCol);
       }
 
-      if (stdColIndex.size >= 2) {
+      if (stdColIndex.size >= 2 || (isFlexibleSheet && (stdColIndex.size + customColIndex.size) >= 2)) {
         lastValidHeaderTemplate = {
           stdColIndex: new Map(stdColIndex),
           customColIndex: new Map(customColIndex),
@@ -857,8 +952,8 @@ export async function parseExcelWorkbookBuffer(
         !beforeImageDataUrl &&
         !afterImageDataUrl;
 
-      // Skip any blank row OR any row where the CCB / CCW (work order) cell is empty
-      if (isCompletelyBlank || !rawWorkOrderText.trim()) {
+      // Skip blank rows; in strict complaints mode also skip rows where CCB / CCW (work order) is empty
+      if (isCompletelyBlank || (!isFlexibleSheet && !rawWorkOrderText.trim())) {
         skippedRows += 1;
         continue;
       }
@@ -866,7 +961,7 @@ export async function parseExcelWorkbookBuffer(
       const issues: ExcelImportIssue[] = [];
 
       const suggestedContractor = rawContractor || 'الخريف';
-      if (!rawContractor) {
+      if (!rawContractor && !isFlexibleSheet) {
         issues.push({
           field: 'contractor',
           label: 'المقاول',
@@ -876,8 +971,9 @@ export async function parseExcelWorkbookBuffer(
         });
       }
 
-      const suggestedReportType = rawReportType || 'تسرب عداد';
-      if (!rawReportType) {
+      const suggestedReportType =
+        rawReportType || (sheetIsFlowmeter ? 'قراءة الفولوميتر' : 'تسرب عداد');
+      if (!rawReportType && !isFlexibleSheet) {
         issues.push({
           field: 'reportType',
           label: 'نوع البلاغ',
@@ -887,7 +983,7 @@ export async function parseExcelWorkbookBuffer(
         });
       }
 
-      const suggestedLocation = rawLocation || 'حائل';
+      const suggestedLocation = rawLocation || (sheetIsFlowmeter ? 'الغزالة' : 'حائل');
       if (!rawLocation) {
         issues.push({
           field: 'location',
@@ -895,45 +991,6 @@ export async function parseExcelWorkbookBuffer(
           rawValue: '',
           reason: 'الموقع غير محدد في هذا الصف',
           suggestedValue: suggestedLocation,
-        });
-      }
-
-      const cleanDigits = rawWorkOrderText.replace(/\D/g, '');
-      let suggestedWorkOrder = cleanDigits;
-      if (!rawWorkOrderText) {
-        suggestedWorkOrder = '';
-        issues.push({
-          field: 'workOrder',
-          label: 'أمر العمل \\ العملية',
-          rawValue: '',
-          reason: 'رقم أمر العمل فارغ (المطلوب 14 خانة)',
-          suggestedValue: '',
-        });
-      } else if (cleanDigits.length !== 14) {
-        if (cleanDigits.length > 0 && cleanDigits.length < 14) {
-          suggestedWorkOrder = cleanDigits.padStart(14, '0');
-        } else if (cleanDigits.length > 14) {
-          suggestedWorkOrder = cleanDigits.slice(0, 14);
-        } else {
-          suggestedWorkOrder = '';
-        }
-        issues.push({
-          field: 'workOrder',
-          label: 'أمر العمل \\ العملية',
-          rawValue: rawWorkOrderText,
-          reason:
-            cleanDigits.length === 0
-              ? `القيمة "${rawWorkOrderText}" لا تحتوي على أرقام صالحة (المطلوب 14 رقم)`
-              : `رقم أمر العمل يتكون من ${cleanDigits.length} خانة والمطلوب 14 خانة`,
-          suggestedValue: suggestedWorkOrder,
-        });
-      } else if (cleanDigits !== rawWorkOrderText) {
-        issues.push({
-          field: 'workOrder',
-          label: 'أمر العمل \\ العملية',
-          rawValue: rawWorkOrderText,
-          reason: 'يحتوي رقم أمر العمل على رموز أو مسافات زائدة',
-          suggestedValue: cleanDigits,
         });
       }
 
@@ -950,8 +1007,52 @@ export async function parseExcelWorkbookBuffer(
         });
       }
 
+      const cleanDigits = rawWorkOrderText.replace(/\D/g, '');
+      let suggestedWorkOrder = isFlexibleSheet
+        ? rawWorkOrderText.trim() ||
+          `${sheetIsFlowmeter ? 'FM' : 'TPL'}-${suggestedOpDate.replace(/-/g, '')}-${r}`
+        : cleanDigits;
+      if (!isFlexibleSheet) {
+        if (!rawWorkOrderText) {
+          suggestedWorkOrder = '';
+          issues.push({
+            field: 'workOrder',
+            label: 'أمر العمل \\ العملية',
+            rawValue: '',
+            reason: 'رقم أمر العمل فارغ (المطلوب 14 خانة)',
+            suggestedValue: '',
+          });
+        } else if (cleanDigits.length !== 14) {
+          if (cleanDigits.length > 0 && cleanDigits.length < 14) {
+            suggestedWorkOrder = cleanDigits.padStart(14, '0');
+          } else if (cleanDigits.length > 14) {
+            suggestedWorkOrder = cleanDigits.slice(0, 14);
+          } else {
+            suggestedWorkOrder = '';
+          }
+          issues.push({
+            field: 'workOrder',
+            label: 'أمر العمل \\ العملية',
+            rawValue: rawWorkOrderText,
+            reason:
+              cleanDigits.length === 0
+                ? `القيمة "${rawWorkOrderText}" لا تحتوي على أرقام صالحة (المطلوب 14 رقم)`
+                : `رقم أمر العمل يتكون من ${cleanDigits.length} خانة والمطلوب 14 خانة`,
+            suggestedValue: suggestedWorkOrder,
+          });
+        } else if (cleanDigits !== rawWorkOrderText) {
+          issues.push({
+            field: 'workOrder',
+            label: 'أمر العمل \\ العملية',
+            rawValue: rawWorkOrderText,
+            reason: 'يحتوي رقم أمر العمل على رموز أو مسافات زائدة',
+            suggestedValue: cleanDigits,
+          });
+        }
+      }
+
       const suggestedOpStart = rawOpStart.parsed || '08:00';
-      if (!rawOpStart.parsed) {
+      if (!rawOpStart.parsed && !isFlexibleSheet) {
         issues.push({
           field: 'operationStartTime',
           label: 'وقت بدء العملية',
@@ -964,7 +1065,7 @@ export async function parseExcelWorkbookBuffer(
       }
 
       const suggestedWaTime = rawWaTime.parsed;
-      if (rawWaTime.rawText && !rawWaTime.parsed) {
+      if (rawWaTime.rawText && !rawWaTime.parsed && !isFlexibleSheet) {
         issues.push({
           field: 'whatsappReceivedTime',
           label: 'وقت الاستلام بالواتساب',
@@ -975,7 +1076,7 @@ export async function parseExcelWorkbookBuffer(
       }
 
       const suggestedAssignDate = rawAssignDate.parsed || suggestedOpDate;
-      if (!rawAssignDate.parsed) {
+      if (!rawAssignDate.parsed && !isFlexibleSheet) {
         issues.push({
           field: 'assignmentDate',
           label: 'تاريخ الإسناد',
@@ -988,7 +1089,7 @@ export async function parseExcelWorkbookBuffer(
       }
 
       const suggestedAssignTime = rawAssignTime.parsed || suggestedOpStart;
-      if (!rawAssignTime.parsed) {
+      if (!rawAssignTime.parsed && !isFlexibleSheet) {
         issues.push({
           field: 'assignmentTime',
           label: 'وقت إسناد العملية',
@@ -1000,12 +1101,14 @@ export async function parseExcelWorkbookBuffer(
         });
       }
 
-      const duplicateMatch = suggestedWorkOrder
-        ? existingByWorkOrder.get(suggestedWorkOrder)
-        : undefined;
-      const intraFileDup = suggestedWorkOrder
-        ? seenInWorkbook.get(suggestedWorkOrder)
-        : undefined;
+      const duplicateMatch =
+        !isFlexibleSheet && suggestedWorkOrder
+          ? existingByWorkOrder.get(suggestedWorkOrder)
+          : undefined;
+      const intraFileDup =
+        !isFlexibleSheet && suggestedWorkOrder
+          ? seenInWorkbook.get(suggestedWorkOrder)
+          : undefined;
       let duplicateSource: 'existing' | 'file' | undefined;
 
       if (duplicateMatch) {
@@ -1028,7 +1131,7 @@ export async function parseExcelWorkbookBuffer(
         });
       }
 
-      if (suggestedWorkOrder && !intraFileDup) {
+      if (suggestedWorkOrder && !intraFileDup && !isFlexibleSheet) {
         seenInWorkbook.set(suggestedWorkOrder, {
           sheetName: ws.name,
           rowNumber: r,
@@ -1042,18 +1145,20 @@ export async function parseExcelWorkbookBuffer(
         suggestedAssignTime
       );
       const rawDelayNum = Number(unwrapCellValue(getVal('delayMinutes')));
-      const assignmentDelayMinutes =
-        computedDelay !== null
-          ? computedDelay
-          : Number.isFinite(rawDelayNum)
-          ? Math.round(rawDelayNum)
-          : 0;
+      const assignmentDelayMinutes = isFlexibleSheet
+        ? 0
+        : computedDelay !== null
+        ? computedDelay
+        : Number.isFinite(rawDelayNum)
+        ? Math.round(rawDelayNum)
+        : 0;
 
       const effectiveThreshold =
         options?.maxDelayThreshold && options.maxDelayThreshold > 0
           ? options.maxDelayThreshold
           : 15;
       if (
+        !isFlexibleSheet &&
         options?.requireDelayReason &&
         assignmentDelayMinutes > effectiveThreshold &&
         !assignmentIssue.trim()
@@ -1065,6 +1170,16 @@ export async function parseExcelWorkbookBuffer(
           reason: `مدة التسجيل & للإسناد (${assignmentDelayMinutes} دقيقة) تجاوزت ${effectiveThreshold} دقيقة — لماذا تأخر الإسناد؟`,
           suggestedValue: '',
         });
+      }
+
+      if (sheetIsFlowmeter && beforeImageDataUrl && !customValues[FLOWMETER_PHOTO_CUSTOM_KEY]) {
+        customValues[FLOWMETER_PHOTO_CUSTOM_KEY] = beforeImageDataUrl;
+      } else if (
+        sheetIsFlowmeter &&
+        customValues[FLOWMETER_PHOTO_CUSTOM_KEY] &&
+        !beforeImageDataUrl
+      ) {
+        beforeImageDataUrl = customValues[FLOWMETER_PHOTO_CUSTOM_KEY];
       }
 
       const monthYear =

@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSocialStore, normalizeCanonicalPhoneDigits } from './socialStore';
+import {
+  WELCOME_PINNED_POST_ID,
+  WELCOME_PINNED_POST_TEXT,
+  createSocialStore,
+  normalizeCanonicalPhoneDigits,
+} from './socialStore';
 import {
   getCustomProfanityRules,
   getScopedProfanityRules,
@@ -161,3 +166,36 @@ test('createSocialStore enforces separate posts vs chat filter scopes and dedupl
   }
 });
 
+test('ensureWelcomePost seeds pinned welcome post once without duplicates and stays first ahead of newer posts', () => {
+  const store = createSocialStore();
+  assert.equal(store.listPosts().length, 0);
+
+  const w1 = store.ensureWelcomePost();
+  const w2 = store.ensureWelcomePost();
+  assert.equal(w1.id, WELCOME_PINNED_POST_ID);
+  assert.equal(w1.isPinned, true);
+  assert.equal(w1.text, WELCOME_PINNED_POST_TEXT);
+  assert.equal(w2.id, w1.id);
+  assert.equal(store.listPosts().length, 1);
+
+  const userPost = store.createPost({
+    deviceId: 'dev_user',
+    operatorName: 'محمد',
+    text: 'تحديث جديد بعد الترحيب',
+  });
+  const feed = store.listPosts();
+  assert.equal(feed.length, 2);
+  assert.equal(feed[0].id, WELCOME_PINNED_POST_ID);
+  assert.equal(feed[0].isPinned, true);
+  assert.equal(feed[1].id, userPost.id);
+
+  // Regular user cannot delete pinned welcome post
+  const delAttempt = store.deletePost({
+    postId: WELCOME_PINNED_POST_ID,
+    callerKey: 'dev_user',
+    callerDeviceId: 'dev_user',
+    isOwner: false,
+  });
+  assert.equal(delAttempt.ok, false);
+  assert.equal(delAttempt.status, 403);
+});

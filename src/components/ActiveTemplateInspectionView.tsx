@@ -13,6 +13,7 @@ import {
 import type { PublicSharedTemplate } from '../utils/templatesClient';
 import { useLanguage } from '../utils/i18n';
 import {
+  BASE_EXCEL_SPEC_COLUMNS,
   DEFAULT_CONTRACTORS,
   DEFAULT_LOCATIONS,
   DEFAULT_REPORT_TYPES,
@@ -78,12 +79,25 @@ import {
 import {
   mutateSchemaAddCustomColumn,
   mutateSchemaChangeCustomColumnType,
+  mutateSchemaDeleteAnyColumn,
   mutateSchemaDeleteCustomColumn,
   mutateSchemaRenameColumn,
+  mutateSchemaRestoreAllColumns,
+  mutateSchemaRestoreHiddenColumn,
   type TemplateWorkspaceSchema,
 } from '../utils/templateWorkspaceConfig';
+import {
+  applyFlowmeterCarryForward,
+  isFlowmeterTemplate,
+} from '../utils/flowmeterLogic';
+import {
+  prepareDraftForDynamicSubmit,
+  resolveDynamicFormModel,
+  validateDynamicTemplateDraft,
+} from '../utils/dynamicTemplateForm';
 import { ReportForm } from './ReportForm';
 import { ReportsTable } from './ReportsTable';
+import { WorkspaceKpiStatCards } from './WorkspaceKpiStatCards';
 import { ReportsAnalyticsSection } from './ReportsAnalyticsSection';
 import {
   PrintPdfReport,
@@ -260,6 +274,31 @@ export const ActiveTemplateInspectionView: React.FC<
   const excelStyleConfig = templateSchema.excelStyle;
   const templateExcelFilename =
     templateSchema.excelFilename || `${templateTab.name || tpl.name || 'قالب'}.xlsx`;
+
+  const isFlowmeterActive = useMemo(
+    () =>
+      isFlowmeterTemplate({
+        programName: templateTab.name,
+        templateName: tpl.name,
+        category: tpl.category,
+        columnTitles,
+        customColumns,
+      }),
+    [templateTab.name, tpl.name, tpl.category, columnTitles, customColumns]
+  );
+
+  const formModel = useMemo(
+    () =>
+      resolveDynamicFormModel({
+        programName: templateTab.name,
+        templateName: tpl.name,
+        templateCategory: tpl.category,
+        columnTitles,
+        customColumns,
+        hiddenColumns,
+      }),
+    [templateTab.name, tpl.name, tpl.category, columnTitles, customColumns, hiddenColumns]
+  );
 
   const [draft, setDraft] = useState<ReportDraft>(makeInitialTemplateDraft);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -485,6 +524,14 @@ export const ActiveTemplateInspectionView: React.FC<
     [reports, selectedMonth]
   );
 
+  const flowmeterCarryResult = useMemo(
+    () =>
+      isFlowmeterActive
+        ? applyFlowmeterCarryForward(filteredReports, customColumns)
+        : null,
+    [isFlowmeterActive, filteredReports, customColumns]
+  );
+
   const shareExcelFilename = useMemo(
     () =>
       buildMonthExcelFilename(
@@ -653,21 +700,31 @@ export const ActiveTemplateInspectionView: React.FC<
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const errs = validateReportDraft(draft, {
-      flexibleWorkOrder: true,
-      columnTitles,
-    });
-    const duplicateRec = findDuplicateWorkOrder(draft.workOrder, reports, editingId);
+    const preparedDraft = prepareDraftForDynamicSubmit(draft, formModel);
+    const errs =
+      formModel.mode === 'complaints'
+        ? validateReportDraft(preparedDraft, {
+            flexibleWorkOrder: true,
+            columnTitles,
+          })
+        : validateDynamicTemplateDraft(preparedDraft, formModel, {
+            columnTitles,
+          });
+    const shouldCheckDuplicateWo =
+      !isFlowmeterActive && formModel.isCoreVisible('أمر العمل \\ العملية');
+    const duplicateRec = shouldCheckDuplicateWo
+      ? findDuplicateWorkOrder(preparedDraft.workOrder, reports, editingId)
+      : undefined;
     if (duplicateRec) {
       const workOrderTitle = columnTitles?.['أمر العمل \\ العملية'] || 'أمر العمل';
       errs.push(
-        `${workOrderTitle} (${draft.workOrder.trim()}) مسجل مسبقاً في هذا القالب (${duplicateRec.location} · ${duplicateRec.operationDate}).`
+        `${workOrderTitle} (${preparedDraft.workOrder.trim()}) مسجل مسبقاً في هذا القالب (${duplicateRec.location} · ${duplicateRec.operationDate}).`
       );
     }
     if (!editingId && !duplicateRec && errs.length === 0) {
       const cls = classifyIncomingReport(reports, {
-        ...draft,
-        monthYear: extractMonthYear(draft.operationDate),
+        ...preparedDraft,
+        monthYear: extractMonthYear(preparedDraft.operationDate),
       } as unknown as Record<string, unknown>);
       if (cls.action === 'skip_exact_duplicate') {
         errs.push('تم رصد سجل مطابق تماماً في البيانات والتاريخ — تم منعه لمنع التكرار.');
@@ -678,23 +735,30 @@ export const ActiveTemplateInspectionView: React.FC<
       return;
     }
 
-    const delayLimit = Math.min(
-      15,
-      alertSettings.maxDelayMinutesThreshold > 0
-        ? alertSettings.maxDelayMinutesThreshold
-        : 15
-    );
-    const delayReq = getDelayReasonRequirement(draft, delayLimit);
-    if (delayReq.required && delayReq.delayMinutes !== null) {
-      setPendingDelaySubmission({
-        draftSnapshot: draft,
-        delayMinutes: delayReq.delayMinutes,
-        threshold: delayReq.threshold,
-      });
-      return;
+    const requiresDelayPrompt =
+      !isFlowmeterActive &&
+      formModel.isCoreVisible('التسجيل&للاسناد') &&
+      formModel.isCoreVisible('مشكلة الإسناد') &&
+      formModel.isCoreVisible('وقت إسناد العملية');
+    if (requiresDelayPrompt) {
+      const delayLimit = Math.min(
+        15,
+        alertSettings.maxDelayMinutesThreshold > 0
+          ? alertSettings.maxDelayMinutesThreshold
+          : 15
+      );
+      const delayReq = getDelayReasonRequirement(preparedDraft, delayLimit);
+      if (delayReq.required && delayReq.delayMinutes !== null) {
+        setPendingDelaySubmission({
+          draftSnapshot: preparedDraft,
+          delayMinutes: delayReq.delayMinutes,
+          threshold: delayReq.threshold,
+        });
+        return;
+      }
     }
 
-    commitReportSubmission(draft);
+    commitReportSubmission(preparedDraft);
   };
 
   const handleEditRecord = (rec: ReportRecord) => {
@@ -939,6 +1003,29 @@ export const ActiveTemplateInspectionView: React.FC<
     void buildSelectedMonthExcelBlob(shareExportFormat);
   };
 
+  const mergeImportedColumnsIntoTemplate = (incomingCols: CustomColumn[]) => {
+    if (!incomingCols || incomingCols.length === 0) return;
+    onUpdateTemplateSchema((prev) => {
+      const existingIds = new Set(prev.customColumns.map((c) => c.id));
+      const existingNames = new Set(prev.customColumns.map((c) => c.name.trim()));
+      const toAdd = incomingCols.filter(
+        (c) => !existingIds.has(c.id) && !existingNames.has(c.name.trim())
+      );
+      if (toAdd.length === 0) return prev;
+      const nextCustom = [...prev.customColumns, ...toAdd];
+      const existingOrder = prev.columnOrder || [];
+      const nextOrder = [
+        ...existingOrder,
+        ...toAdd.map((c) => c.id).filter((id) => !existingOrder.includes(id)),
+      ];
+      return {
+        ...prev,
+        customColumns: nextCustom,
+        columnOrder: nextOrder,
+      };
+    });
+  };
+
   const handleImportExcel = async (file: File) => {
     try {
       const buffer = await file.arrayBuffer();
@@ -953,8 +1040,10 @@ export const ActiveTemplateInspectionView: React.FC<
         customColumns,
         reports,
         {
-          requireDelayReason: true,
+          requireDelayReason: !isFlowmeterActive,
           maxDelayThreshold,
+          templateMode: isFlowmeterActive ? 'flowmeter' : 'flexible',
+          programNameHint: templateTab.name,
         }
       );
 
@@ -975,6 +1064,10 @@ export const ActiveTemplateInspectionView: React.FC<
           imageSyncWarnings: result.imageSyncWarnings,
         });
         return;
+      }
+
+      if (result.newCustomColumns.length > 0) {
+        mergeImportedColumnsIntoTemplate(result.newCustomColumns);
       }
 
       const opName = operatorProfile.name?.trim() || 'مستخدم القالب';
@@ -1021,6 +1114,9 @@ export const ActiveTemplateInspectionView: React.FC<
 
   const handleConfirmImportReview = (payload: ExcelImportResolutionPayload) => {
     if (!pendingImportReview) return;
+    if (pendingImportReview.newCustomColumns.length > 0) {
+      mergeImportedColumnsIntoTemplate(pendingImportReview.newCustomColumns);
+    }
     const opName = operatorProfile.name?.trim() || 'مستخدم القالب';
     const opPhone = operatorProfile.phone?.trim() || '';
 
@@ -1070,7 +1166,7 @@ export const ActiveTemplateInspectionView: React.FC<
     setPendingImportReview(null);
   };
 
-  // Custom column handlers operating strictly on this template's schema
+  // Custom column & core column visibility handlers operating strictly on this template's schema
   const handleAddTemplateCustomColumn = (
     rawName: string,
     rawType: CustomColumnType = 'text'
@@ -1112,6 +1208,18 @@ export const ActiveTemplateInspectionView: React.FC<
     );
   };
 
+  const handleToggleHideTemplateCoreColumn = (colKey: string) => {
+    onUpdateTemplateSchema((prev) =>
+      prev.hiddenColumns.includes(colKey)
+        ? mutateSchemaRestoreHiddenColumn(prev, colKey)
+        : mutateSchemaDeleteAnyColumn(prev, colKey, false)
+    );
+  };
+
+  const handleRestoreAllTemplateColumns = () => {
+    onUpdateTemplateSchema((prev) => mutateSchemaRestoreAllColumns(prev));
+  };
+
   const contractorLabel = columnTitles?.['المقاول'] || 'المقاول';
 
   return (
@@ -1123,20 +1231,6 @@ export const ActiveTemplateInspectionView: React.FC<
       {/* Template Identity & Navigation Ribbon (Matches Workspace Operator Bar + Template Actions) */}
       <div className="glass-surface rounded-2xl px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 transition-colors">
         <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-          <button
-            type="button"
-            data-testid="toolbar-operator-btn"
-            onClick={onOpenUserRegistration}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/50 px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors"
-            title={
-              isEn
-                ? 'Edit operator details recorded in activity logs'
-                : 'تعديل بيانات المسؤول المسجلة في سجل النشاطات'
-            }
-          >
-            <User className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{operatorProfile.name || t('btnRegisterOperator')}</span>
-          </button>
 
           <div className="inline-flex items-center gap-2 rounded-xl border border-sky-500/25 bg-sky-500/10 px-3 py-1.5 min-w-0">
             <Layers className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
@@ -1233,8 +1327,16 @@ export const ActiveTemplateInspectionView: React.FC<
         </div>
       )}
 
-      {/* Exact 1:1 Reports Board Structure: ReportForm + ReportsTable + ReportsAnalyticsSection */}
+      {/* Exact 1:1 Reports Board Structure: KPI Strip + Dynamic ReportForm + ReportsTable + ReportsAnalyticsSection */}
       <div className="min-w-0 space-y-5">
+        <WorkspaceKpiStatCards
+          reports={filteredReports}
+          maxDelayThreshold={alertSettings.maxDelayMinutesThreshold || 15}
+          palette="violet"
+          isFlowmeterMode={isFlowmeterActive}
+          flowmeterTotalQuantity={flowmeterCarryResult?.totalQuantity}
+        />
+
         <ReportForm
           draft={draft}
           editingId={editingId}
@@ -1245,6 +1347,11 @@ export const ActiveTemplateInspectionView: React.FC<
           validationErrors={validationErrors}
           customColumns={customColumns}
           columnTitles={columnTitles}
+          hiddenColumns={hiddenColumns}
+          programName={templateTab.name}
+          templateCategory={tpl.category}
+          existingReports={reports}
+          isFlowmeterMode={isFlowmeterActive}
           flexibleWorkOrder={true}
           duplicateWorkOrderRecord={liveDuplicateWorkOrder}
           onViewDuplicateRecord={handleViewDuplicateRecord}
@@ -1268,6 +1375,7 @@ export const ActiveTemplateInspectionView: React.FC<
           columnOrder={columnOrder}
           columnTitles={columnTitles}
           hiddenColumns={hiddenColumns}
+          isFlowmeterMode={isFlowmeterActive}
           onNewReportClick={() => {
             document
               .getElementById('report-form')
@@ -1381,7 +1489,7 @@ export const ActiveTemplateInspectionView: React.FC<
         isOpen={Boolean(pendingImportReview)}
         fileName={pendingImportReview?.fileName || ''}
         reviewRows={pendingImportReview?.reviewRows || []}
-        newCustomColumns={[]}
+        newCustomColumns={pendingImportReview?.newCustomColumns || []}
         maxDelayThreshold={alertSettings.maxDelayMinutesThreshold || 15}
         knownAssignmentIssues={knownAssignmentIssues}
         imageSyncWarnings={pendingImportReview?.imageSyncWarnings}
@@ -1421,11 +1529,18 @@ export const ActiveTemplateInspectionView: React.FC<
       <CustomColumnsModal
         isOpen={customColumnsModalOpen}
         columns={customColumns}
+        coreColumns={BASE_EXCEL_SPEC_COLUMNS.filter((k) => k !== 'م').map((k) => ({
+          key: k,
+          title: columnTitles?.[k] || k,
+          hidden: hiddenColumns.includes(k),
+        }))}
         onClose={() => setCustomColumnsModalOpen(false)}
         onAddColumn={handleAddTemplateCustomColumn}
         onRenameColumn={handleRenameTemplateCustomColumn}
         onChangeColumnType={handleChangeTemplateCustomColumnType}
         onDeleteColumn={handleDeleteTemplateCustomColumn}
+        onToggleHideCoreColumn={handleToggleHideTemplateCoreColumn}
+        onRestoreAllColumns={handleRestoreAllTemplateColumns}
       />
 
       {deleteContractorModalOpen && (
@@ -1609,6 +1724,7 @@ export const ActiveTemplateInspectionView: React.FC<
         exportFormat={pdfPreviewFormat}
         filterContext={pdfFilterContext}
         programName={templateTab.name}
+        isFlowmeterMode={isFlowmeterActive}
         autoPrintTrigger={pdfAutoPrintTrigger}
         onClose={() => {
           setPdfPreviewOpen(false);

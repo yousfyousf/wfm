@@ -16,6 +16,7 @@ import {
   CURRENT_APP_VERSION,
 } from '../utils/operatorProfile';
 import { useLanguage } from '../utils/i18n';
+import { BrandLogoIcon } from './BrandLogoIcon';
 
 interface WelcomeSplashScreenModalProps {
   isOpen: boolean;
@@ -88,16 +89,14 @@ export const WelcomeSplashScreenModal: React.FC<WelcomeSplashScreenModalProps> =
         {/* Header Banner */}
         <div className="relative bg-gradient-to-r from-[#1E3A5F] to-[#162D4A] px-4 py-4 sm:px-6 sm:py-5 text-white flex items-start justify-between gap-2">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center text-white shrink-0 shadow-inner">
-              <Sparkles className="w-5 h-5 sm:w-6 sm:h-6 text-sky-300" />
-            </div>
+            <BrandLogoIcon iconId="shield" size="lg" className="!rounded-xl shrink-0" />
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2
                   id="welcome-splash-title"
                   className="text-base sm:text-lg font-bold tracking-tight text-white"
                 >
-                  {isEn ? 'Work Order Reports System' : 'نظام متابعة البلاغات الميدانية'}
+                  {isEn ? 'Follow-Up System' : 'نظام المتابعة'}
                 </h2>
                 <span className="text-[11px] font-mono-num font-semibold px-2 py-0.5 rounded-full bg-sky-500/25 border border-sky-400/30 text-sky-200">
                   v{CURRENT_APP_VERSION}

@@ -11,6 +11,10 @@ import {
   notifyUserOfUpdateVersion,
   verifyVersionAgainstRemote,
   fetchRemoteVersionJson,
+  comparePublishTimestamps,
+  evaluateUpdateAvailability,
+  saveInstalledPublishedTimestamp,
+  loadInstalledPublishedTimestamp,
 } from './versionTracker';
 import {
   STORAGE_APP_VERSION_MARKER_KEY,
@@ -218,17 +222,17 @@ test('runSafeUpgradeMigrationIfNeeded detects clean fresh install and losslessly
   }
 });
 
-test('all package/public manifests share consistent version 2.0.27 and Capacitor routes updates via HTTPS cloud backend', async () => {
+test('all package/public manifests share consistent version 2.0.28 and Capacitor routes updates via HTTPS cloud backend', async () => {
   const fs = await import('node:fs');
   const path = await import('node:path');
   const readVersion = (rel: string) =>
     JSON.parse(fs.readFileSync(path.join(process.cwd(), rel), 'utf-8')).version;
 
-  assert.equal(CURRENT_APP_VERSION, '2.0.27');
-  assert.equal(readVersion('package.json'), '2.0.27');
-  assert.equal(readVersion('desktop-electron/package.json'), '2.0.27');
-  assert.equal(readVersion('mobile-android/package.json'), '2.0.27');
-  assert.equal(readVersion('public/version.json'), '2.0.27');
+  assert.equal(CURRENT_APP_VERSION, '2.0.28');
+  assert.equal(readVersion('package.json'), '2.0.28');
+  assert.equal(readVersion('desktop-electron/package.json'), '2.0.28');
+  assert.equal(readVersion('mobile-android/package.json'), '2.0.28');
+  assert.equal(readVersion('public/version.json'), '2.0.28');
 
   const prevWindow = (globalThis as { window?: unknown }).window;
   const prevFetch = globalThis.fetch;
@@ -271,6 +275,60 @@ test('all package/public manifests share consistent version 2.0.27 and Capacitor
     globalThis.fetch = prevFetch;
     if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
     else (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+
+test('evaluateUpdateAvailability and verifyVersionAgainstRemote detect newer publish date even when semver matches', async () => {
+  assert.equal(comparePublishTimestamps('2026-12-10', '2026-12-13'), 'remote_newer');
+  assert.equal(comparePublishTimestamps('2026-12-13', '2026-12-13T18:00:00Z'), 'same');
+  assert.equal(comparePublishTimestamps('2026-12-13T12:00:00Z', '2026-12-13T18:00:00Z'), 'remote_newer');
+
+  const equalSemverNewerDate = evaluateUpdateAvailability({
+    currentVersion: '2.0.28',
+    remoteVersion: '2.0.28',
+    localPublishedAt: '2026-12-10T10:00:00Z',
+    remotePublishedAt: '2026-12-13T12:00:00Z',
+  });
+  assert.equal(equalSemverNewerDate.hasUpdate, true);
+  assert.equal(equalSemverNewerDate.reason, 'newer_publish_date');
+
+  const store = new Map<string, string>();
+  const origStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  const origFetch = globalThis.fetch;
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, String(v)),
+    removeItem: (k: string) => store.delete(k),
+  };
+
+  try {
+    saveInstalledPublishedTimestamp('2.0.28', '2026-12-10T10:00:00Z');
+    assert.equal(loadInstalledPublishedTimestamp('2.0.28'), '2026-12-10T10:00:00Z');
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/github-updates')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            latestVersion: '2.0.28',
+            publishedAt: '2026-12-13T15:00:00Z',
+            publishedDate: '2026-12-13',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    const verifyRes = await verifyVersionAgainstRemote({ currentVersion: '2.0.28' });
+    assert.equal(verifyRes.isNewer, true);
+    assert.equal(verifyRes.isNewerByDate, true);
+    assert.equal(verifyRes.status, 'update_available');
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
+    else (globalThis as { localStorage?: unknown }).localStorage = origStorage;
   }
 });
 

@@ -24,6 +24,7 @@ import {
   WorkspaceRestoreResult,
 } from '../utils/telemetrySync';
 import { useLanguage } from '../utils/i18n';
+import { BrandLogoIcon } from './BrandLogoIcon';
 
 interface UserRegistrationModalProps {
   isOpen: boolean;
@@ -170,9 +171,7 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
           >
             <div className="bg-gradient-to-r from-[#1E3A5F] to-[#162D4A] px-4 py-4 sm:px-6 sm:py-5 text-white flex items-start justify-between gap-2">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
-                  <UserCheck className="w-5 h-5 sm:w-6 sm:h-6 text-sky-200" aria-hidden="true" />
-                </div>
+                <BrandLogoIcon iconId="shield" size="lg" className="!rounded-xl shrink-0" />
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2
@@ -181,8 +180,8 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                     >
                       {isFirstTime
                         ? isEn
-                          ? 'Welcome to Work Order Reports System'
-                          : 'مرحباً بك في نظام متابعة البلاغات'
+                          ? 'Follow-Up System'
+                          : 'نظام المتابعة'
                         : isEn
                         ? 'Update User & Operator Profile'
                         : 'تحديث بيانات المستخدم والمسؤول'}

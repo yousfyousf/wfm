@@ -7,9 +7,18 @@ import {
   type CustomColumnType,
 } from '../utils/reportLogic';
 
+interface CoreColumnOption {
+  key: string;
+  title: string;
+  hidden: boolean;
+}
+
 interface CustomColumnsModalProps {
   isOpen: boolean;
   columns: CustomColumn[];
+  coreColumns?: CoreColumnOption[];
+  onToggleHideCoreColumn?: (key: string) => void;
+  onRestoreAllColumns?: () => void;
   onClose: () => void;
   onAddColumn: (name: string, type?: CustomColumnType) => string | undefined;
   onRenameColumn: (id: string, name: string) => string | undefined;
@@ -33,6 +42,9 @@ const COLUMN_TYPE_OPTIONS: Array<{
 export const CustomColumnsModal: React.FC<CustomColumnsModalProps> = ({
   isOpen,
   columns,
+  coreColumns,
+  onToggleHideCoreColumn,
+  onRestoreAllColumns,
   onClose,
   onAddColumn,
   onRenameColumn,
@@ -57,6 +69,8 @@ export const CustomColumnsModal: React.FC<CustomColumnsModalProps> = ({
     setError('');
   };
 
+  const hiddenCoreCount = (coreColumns || []).filter((c) => c.hidden).length;
+
   return (
     <div
       role="dialog"
@@ -65,17 +79,17 @@ export const CustomColumnsModal: React.FC<CustomColumnsModalProps> = ({
       data-testid="custom-columns-modal"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4"
     >
-      <div className="w-full max-w-xl rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+      <div className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800 shrink-0">
           <div>
             <h2
               id="custom-columns-modal-title"
               className="text-base font-bold text-slate-900 dark:text-slate-100"
             >
-              إدارة الأعمدة الإضافية في الجدول
+              إدارة الأعمدة في النموذج والجدول
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              أضف أعمدة إضافية وحدد نوع البيانات لكل عمود (نص، صورة، تاريخ، رقم، أو وقت)
+              أضف أعمدة جديدة أو احذف/أخفِ أي عمود لينعكس فوراً في النموذج العلوي والجدول والتصدير
             </p>
           </div>
           <button
@@ -88,7 +102,7 @@ export const CustomColumnsModal: React.FC<CustomColumnsModalProps> = ({
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="p-5 space-y-4 overflow-y-auto flex-1">
           <form onSubmit={handleAdd} className="space-y-3">
             <div>
               <label
@@ -107,7 +121,7 @@ export const CustomColumnsModal: React.FC<CustomColumnsModalProps> = ({
                     setNewName(e.target.value);
                     if (error) setError('');
                   }}
-                  placeholder="مثال: اسم الفني، صورة الموقع، تاريخ الإغلاق..."
+                  placeholder="مثال: اسم الفني، قراءة العداد، صورة الموقع..."
                   className="flex-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15"
                 />
                 <button
@@ -169,11 +183,11 @@ export const CustomColumnsModal: React.FC<CustomColumnsModalProps> = ({
             </div>
 
             {columns.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+              <div className="rounded-lg border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 py-5 text-center text-xs text-slate-500 dark:text-slate-400">
                 لم تقم بإضافة أي أعمدة إضافية بعد.
               </div>
             ) : (
-              <ul className="space-y-2 max-h-60 overflow-y-auto">
+              <ul className="space-y-2 max-h-52 overflow-y-auto">
                 {columns.map((col, idx) => {
                   const colType = normalizeCustomColumnType(col.type);
                   return (
@@ -217,6 +231,7 @@ export const CustomColumnsModal: React.FC<CustomColumnsModalProps> = ({
                       </select>
                       <button
                         type="button"
+                        data-testid={`modal-delete-custom-col-${col.id}`}
                         aria-label={`حذف العمود ${col.name}`}
                         onClick={() => onDeleteColumn(col.id)}
                         className="inline-flex items-center gap-1 rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-2.5 py-1 text-[11px] font-semibold text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950"
@@ -230,6 +245,57 @@ export const CustomColumnsModal: React.FC<CustomColumnsModalProps> = ({
               </ul>
             )}
           </div>
+
+          {coreColumns && coreColumns.length > 0 && onToggleHideCoreColumn && (
+            <div
+              data-testid="modal-core-columns-section"
+              className="border-t border-slate-100 dark:border-slate-800 pt-3 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  أعمدة اللوحة الأساسية (إزالة أو استعادة من النموذج والجدول)
+                </span>
+                {hiddenCoreCount > 0 && onRestoreAllColumns && (
+                  <button
+                    type="button"
+                    data-testid="modal-restore-all-core-cols-btn"
+                    onClick={onRestoreAllColumns}
+                    className="rounded-md border border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-950/40 px-2.5 py-1 text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-100"
+                  >
+                    استعادة الكل ({hiddenCoreCount})
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto">
+                {coreColumns.map((coreCol) => (
+                  <div
+                    key={coreCol.key}
+                    className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
+                      coreCol.hidden
+                        ? 'border-rose-200 dark:border-rose-900/50 bg-rose-50/50 dark:bg-rose-950/20 text-slate-400'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50 text-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    <span className={`truncate font-medium ${coreCol.hidden ? 'line-through' : ''}`}>
+                      {coreCol.title}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid={`modal-toggle-core-col-${coreCol.key}`}
+                      onClick={() => onToggleHideCoreColumn(coreCol.key)}
+                      className={`shrink-0 rounded px-2 py-0.5 text-[11px] font-semibold ${
+                        coreCol.hidden
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25'
+                          : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 hover:bg-rose-500/25'
+                      }`}
+                    >
+                      {coreCol.hidden ? 'استعادة' : 'حذف'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="flex justify-end pt-2 border-t border-slate-100 dark:border-slate-800">
             <button

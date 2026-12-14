@@ -13,6 +13,7 @@ import {
   X,
   Check,
   AlertCircle,
+  Pin,
 } from 'lucide-react';
 import { OperatorProfile } from '../utils/operatorProfile';
 import {
@@ -277,20 +278,31 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
     }
   };
 
-  const canManagePost = (post: SocialPostItem) =>
-    isOwner ||
-    (myUserKey && post.authorKey === myUserKey) ||
-    post.authorDeviceId === myDeviceId;
+  const canManagePost = (post: SocialPostItem) => {
+    if (post.isPinned) return isOwner;
+    return (
+      isOwner ||
+      (myUserKey && post.authorKey === myUserKey) ||
+      post.authorDeviceId === myDeviceId
+    );
+  };
 
   const filteredPosts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return posts;
-    return posts.filter(
-      (p) =>
-        p.authorName.toLowerCase().includes(q) ||
-        (p.authorBio || '').toLowerCase().includes(q) ||
-        (p.text || '').toLowerCase().includes(q)
-    );
+    const list = !q
+      ? posts
+      : posts.filter(
+          (p) =>
+            p.authorName.toLowerCase().includes(q) ||
+            (p.authorBio || '').toLowerCase().includes(q) ||
+            (p.text || '').toLowerCase().includes(q)
+        );
+    return [...list].sort((a, b) => {
+      if (Boolean(a.isPinned) !== Boolean(b.isPinned)) {
+        return a.isPinned ? -1 : 1;
+      }
+      return 0;
+    });
   }, [posts, searchQuery]);
 
   return (
@@ -596,7 +608,15 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
             const isConfirmingDelete = confirmDeleteId === post.id;
 
             return (
-              <article key={post.id} className="glass-surface rounded-3xl p-4 sm:p-5 space-y-3">
+              <article
+                key={post.id}
+                data-testid={post.isPinned ? 'pinned-welcome-post-card' : 'community-post-card'}
+                className={`glass-surface rounded-3xl p-4 sm:p-5 space-y-3 ${
+                  post.isPinned
+                    ? 'border border-sky-400/60 dark:border-sky-500/45 bg-gradient-to-br from-sky-500/10 via-indigo-500/5 to-transparent shadow-sm'
+                    : ''
+                }`}
+              >
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     {post.authorAvatarDataUrl ? (
@@ -612,9 +632,20 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
                     )}
 
                     <div className="min-w-0">
-                      <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                        {post.authorName}
-                      </h3>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                          {post.authorName}
+                        </h3>
+                        {post.isPinned && (
+                          <span
+                            data-testid="pinned-post-badge"
+                            className="inline-flex items-center gap-1 rounded-lg bg-sky-500/15 border border-sky-400/40 px-2 py-0.5 text-[10px] font-bold text-sky-700 dark:text-sky-300"
+                          >
+                            <Pin className="w-3 h-3" aria-hidden="true" />
+                            <span>{isEn ? 'Pinned' : 'منشور مثبت'}</span>
+                          </span>
+                        )}
+                      </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-1.5">
                         <span className="font-mono-num">
                           {formatRelativeTime(post.createdAt, language)}

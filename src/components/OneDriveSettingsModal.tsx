@@ -1934,22 +1934,11 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
               )}
 
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                {onCheckUpdatesNow && (
-                  <button
-                    type="button"
-                    data-testid="check-updates-now-btn"
-                    disabled={updateChecking}
-                    onClick={() => {
-                      void onCheckUpdatesNow();
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#162D4A] disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${updateChecking ? 'animate-spin' : ''}`} />
-                    {updateChecking
-                      ? isEn ? 'Checking...' : 'جاري الفحص...'
-                      : isEn ? 'Check for Updates' : 'التحقق من التحديثات الآن'}
-                  </button>
-                )}
+                <span className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 bg-sky-500/10 border border-sky-500/25 rounded-lg px-2.5 py-1.5">
+                  {isEn
+                    ? 'Tip: Use the external "Check for Updates" button next to the version badge in the top bar.'
+                    : 'تلميح: استخدم زر «تحقق من التحديث» الخارجي المباشر بجانب رقم الإصدار في الشريط العلوي.'}
+                </span>
                 {onInstallUpdateNow && updateCheckResult?.hasUpdate && (
                   <button
                     type="button"

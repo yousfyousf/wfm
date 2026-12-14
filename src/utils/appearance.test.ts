@@ -33,9 +33,19 @@ test('normalizeAppearance handles valid presets, invalid fallbacks, and system t
     glassIntensity: 'vivid',
     lowSpecMode: false,
     lowSpecModeSource: 'auto',
-    cursorStyle: 'ethereal-orb',
+    cursorStyle: 'system',
     cursorEnabled: false,
+    statCardPalette: 'default',
   });
+
+  const withStatPalette = normalizeAppearance({
+    statCardPalette: 'emerald',
+  });
+  assert.equal(withStatPalette.statCardPalette, 'emerald');
+  assert.equal(
+    normalizeAppearance({ statCardPalette: 'unknown-palette' as never }).statCardPalette,
+    'default'
+  );
 
   const manualDisabledCursor = normalizeAppearance({
     lowSpecMode: true,
@@ -69,13 +79,17 @@ test('normalizeAppearance handles valid presets, invalid fallbacks, and system t
 
   const emptyDark = normalizeAppearance(undefined, true);
   assert.deepEqual(emptyDark, DEFAULT_APPEARANCE);
+  assert.equal(DEFAULT_APPEARANCE.preset, 'violet-glass');
+  assert.equal(DEFAULT_APPEARANCE.cursorStyle, 'system');
+  assert.equal(DEFAULT_APPEARANCE.cursorEnabled, false);
+  assert.equal(DEFAULT_APPEARANCE.statCardPalette, 'default');
 });
 
 test('buildFaviconSvgDataUrl generates encoded SVG data URI for selected brand icon and accent', () => {
   const shieldUri = buildFaviconSvgDataUrl('shield', '#0ea5e9');
   assert.ok(shieldUri.startsWith('data:image/svg+xml,'));
   const decodedShield = decodeURIComponent(shieldUri.replace('data:image/svg+xml,', ''));
-  assert.ok(decodedShield.includes('#0ea5e9'));
+  assert.ok(decodedShield.includes('#143a78') && decodedShield.includes('#0284c7'));
   assert.ok(decodedShield.includes('<svg'));
 
   const zapUri = buildFaviconSvgDataUrl('zap', 'not-a-hex');

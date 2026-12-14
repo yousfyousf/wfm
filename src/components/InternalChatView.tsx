@@ -29,7 +29,11 @@ import {
   sendChatMessage,
 } from '../utils/socialClient';
 import { containsProfanity } from '../utils/profanityFilter';
-import { formatSyncDiagnosticSummary, getLastSyncDiagnostic } from '../utils/telemetrySync';
+import {
+  formatSyncDiagnosticSummary,
+  getLastSyncDiagnostic,
+  getNetworkQualitySnapshot,
+} from '../utils/telemetrySync';
 import { useLanguage } from '../utils/i18n';
 import {
   setLastSyncError,
@@ -194,13 +198,37 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
     if (!selectedPeerKey) return;
     setSendError(null);
     void loadActiveConversation(selectedPeerKey);
-    const interval = setInterval(() => {
+
+    const pollOnce = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       void fetchChatMessages(selectedPeerKey).then((res) => {
         if (res.ok) setMessages(res.messages);
       });
       void loadSidebar();
-    }, 8000);
-    return () => clearInterval(interval);
+    };
+
+    const intervalMs = getNetworkQualitySnapshot().recommendedPollIntervalMs;
+    const interval = setInterval(pollOnce, intervalMs);
+    const onResume = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      pollOnce();
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onResume);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', onResume);
+    }
+    return () => {
+      clearInterval(interval);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onResume);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', onResume);
+      }
+    };
   }, [selectedPeerKey, loadActiveConversation, loadSidebar]);
 
   useEffect(() => {

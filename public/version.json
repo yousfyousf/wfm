@@ -1,8 +1,9 @@
 {
-  "version": "2.0.27",
-  "releaseTitle": "الإصدار الثاني v2.0.27 — نظام متابعة البلاغات الميدانية",
-  "releaseNotes": "Release v2.0.27: Fixed 512x512 PNG & 256x256 multi-res Windows EXE icon assets, preserved Luxury Purple defaults & weak-network sync, and upgraded critical delay audio alerts",
+  "version": "2.0.28",
+  "releaseTitle": "الإصدار الثاني v2.0.28 — نظام متابعة البلاغات الميدانية",
+  "releaseNotes": "Release v2.0.28: Integrated version badge update check, clean single top bar operator name, resilient resumable downloads & Android APK in-app installer support",
   "exeDownloadUrl": "/api/download-exe",
   "apkDownloadUrl": "/api/download-apk",
-  "publishedDate": "2026-12-11"
+  "publishedDate": "2026-12-13",
+  "publishedAt": "2026-12-13T16:00:00Z"
 }

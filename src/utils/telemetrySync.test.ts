@@ -5,9 +5,14 @@ import {
   clearSyncDiagnostics,
   detectClientRuntimeKind,
   formatSyncDiagnosticSummary,
+  getJsonFromBackendEndpoints,
   getLastSyncDiagnostic,
+  getNetworkQualitySnapshot,
+  getOriginBackoffState,
+  isWrapperGatewayHost,
   mergeRestoredReportsSafely,
   postJsonToBackendEndpoints,
+  resetAdaptiveNetworkBackoff,
   resetBackendClientStateForTests,
   resolveApiEndpoints,
 } from './telemetrySync';
@@ -243,6 +248,112 @@ test('Capacitor native CapacitorHttp plugin handles JSON success and blocks __co
     resetBackendClientStateForTests();
     if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
     else (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+
+test('ai.studio wrapper gateway skips auth-redirected same-origin and 127.0.0.1, routes directly to PRIMARY_CLOUD_BACKEND', () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  try {
+    resetBackendClientStateForTests();
+    assert.equal(isWrapperGatewayHost('service-99999999999999999.ai.studio'), true);
+    assert.equal(isWrapperGatewayHost('service-99999999999999999-171805764837.asia-southeast1.run.app'), false);
+
+    const store = new Map<string, string>([
+      ['balaghat_custom_backend_url', 'http://127.0.0.1:3000'],
+    ]);
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, String(v)),
+      removeItem: (k: string) => store.delete(k),
+    };
+    (globalThis as { window?: unknown }).window = {
+      location: {
+        protocol: 'https:',
+        host: 'service-99999999999999999.ai.studio',
+        hostname: 'service-99999999999999999.ai.studio',
+        port: '',
+      },
+    };
+
+    const eps = resolveApiEndpoints('/api/chat/threads');
+    assert.equal(eps[0], `${PRIMARY_CLOUD_BACKEND}/api/chat/threads`);
+    assert.equal(eps.some((u) => u.startsWith('/api/')), false);
+    assert.equal(eps.some((u) => u.includes('127.0.0.1')), false);
+  } finally {
+    resetBackendClientStateForTests();
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+    if (prevStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
+    else (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+  }
+});
+
+test('getJsonFromBackendEndpoints deduplicates identical concurrent GET calls and tracks adaptive backoff on 5xx errors', async () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevFetch = globalThis.fetch;
+  let fetchCount = 0;
+
+  try {
+    resetBackendClientStateForTests();
+    (globalThis as { window?: unknown }).window = {
+      location: { protocol: 'https:', host: 'service-99999999999999999.ai.studio', hostname: 'service-99999999999999999.ai.studio', port: '' },
+    };
+
+    globalThis.fetch = (async () => {
+      fetchCount += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      if (fetchCount === 1) {
+        return new Response(JSON.stringify({ ok: false, error: 'upstream_busy' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, threads: [{ peerKey: 'p1' }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const [r1, r2] = await Promise.all([
+      getJsonFromBackendEndpoints('/api/chat/threads'),
+      getJsonFromBackendEndpoints('/api/chat/threads'),
+    ]);
+    assert.equal(r1.ok, true);
+    assert.equal(r2.ok, true);
+    assert.equal(fetchCount, 2); // 1 fail on primary + 1 success on shared, shared by both concurrent callers
+    assert.equal(getOriginBackoffState(PRIMARY_CLOUD_BACKEND).inCooldown, true);
+
+    resetAdaptiveNetworkBackoff();
+    assert.equal(getOriginBackoffState(PRIMARY_CLOUD_BACKEND).inCooldown, false);
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetBackendClientStateForTests();
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+
+test('getNetworkQualitySnapshot detects weak 2g/3g/saveData connections to defer heavy images and increase poll interval', () => {
+  const prevNavigator = (globalThis as { navigator?: unknown }).navigator;
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        onLine: true,
+        connection: { effectiveType: '2g', saveData: true, rtt: 950, downlink: 0.4 },
+      },
+    });
+    const weak = getNetworkQualitySnapshot();
+    assert.equal(weak.isWeakNetwork, true);
+    assert.equal(weak.shouldDeferHeavyImages, true);
+    assert.ok(weak.recommendedPollIntervalMs >= 20_000);
+    assert.ok(weak.recommendedTimeoutMs >= 15_000);
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: prevNavigator,
+    });
   }
 });
 

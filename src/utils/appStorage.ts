@@ -277,6 +277,7 @@ const PRESERVED_UPGRADE_KEYS = [
   'balaghat_column_titles_override_v1',
   'balaghat_hidden_excel_columns_v1',
   'balaghat_operator_profile_v1',
+  'balaghat_installed_published_at_v1',
 ] as const;
 
 export interface SafeUpgradeMigrationResult {

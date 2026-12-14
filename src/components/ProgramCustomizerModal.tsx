@@ -34,6 +34,7 @@ import {
   buildPortableTemplateJson,
   extractTemplateFromSpreadsheetBuffer,
   loadPreviousTemplateSnapshot,
+  normalizeAndEnsureTemplateCompatibility,
   parseAndValidateTemplateJson,
   savePreviousTemplateSnapshot,
   toApplicableSharedTemplate,
@@ -276,8 +277,9 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
           });
           return;
         }
+        const normalizedTpl = normalizeAndEnsureTemplateCompatibility(outcome.template);
         setPendingImport({
-          template: outcome.template,
+          template: normalizedTpl,
           summary: outcome.summary,
           fileName: file.name,
         });
@@ -296,8 +298,9 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
           });
           return;
         }
+        const normalizedTpl = normalizeAndEnsureTemplateCompatibility(outcome.template);
         setPendingImport({
-          template: outcome.template,
+          template: normalizedTpl,
           summary: outcome.summary,
           fileName: file.name,
         });
@@ -323,7 +326,7 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
 
   const handleConfirmImportTemplate = async () => {
     if (!pendingImport) return;
-    const schema = pendingImport.template;
+    const schema = normalizeAndEnsureTemplateCompatibility(pendingImport.template);
     snapshotCurrentForRollback(schema.name);
 
     const applicable = toApplicableSharedTemplate(schema);

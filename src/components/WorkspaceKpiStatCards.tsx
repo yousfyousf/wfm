@@ -1,0 +1,203 @@
+import React, { useMemo } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Droplets,
+  FileSpreadsheet,
+  ShieldCheck,
+} from 'lucide-react';
+import {
+  getStatCardPaletteStyles,
+  type StatCardPaletteId,
+} from '../utils/appearance';
+import { calculateAssignmentMinutes, type ReportRecord } from '../utils/reportLogic';
+import { useLanguage } from '../utils/i18n';
+
+interface WorkspaceKpiStatCardsProps {
+  reports: ReportRecord[];
+  maxDelayThreshold: number;
+  palette: StatCardPaletteId;
+  flowmeterTotalQuantity?: number;
+  isFlowmeterMode?: boolean;
+}
+
+export const WorkspaceKpiStatCards: React.FC<WorkspaceKpiStatCardsProps> = ({
+  reports,
+  maxDelayThreshold,
+  palette,
+  flowmeterTotalQuantity,
+  isFlowmeterMode = false,
+}) => {
+  const { language, isRtl } = useLanguage();
+  const isEn = language === 'en';
+  const styles = useMemo(() => getStatCardPaletteStyles(palette), [palette]);
+
+  const metrics = useMemo(() => {
+    const threshold = Number.isFinite(maxDelayThreshold) && maxDelayThreshold > 0 ? maxDelayThreshold : 15;
+    let onTime = 0;
+    let delayed = 0;
+    let delaySum = 0;
+    let delayCount = 0;
+
+    for (const r of reports) {
+      const mins =
+        typeof r.assignmentDelayMinutes === 'number' && Number.isFinite(r.assignmentDelayMinutes)
+          ? r.assignmentDelayMinutes
+          : calculateAssignmentMinutes(
+              r.operationDate,
+              r.operationStartTime,
+              r.assignmentDate,
+              r.assignmentTime
+            );
+      if (typeof mins === 'number' && Number.isFinite(mins)) {
+        delaySum += mins;
+        delayCount += 1;
+        if (mins > threshold) delayed += 1;
+        else onTime += 1;
+      } else {
+        onTime += 1;
+      }
+    }
+
+    const total = reports.length;
+    const compliancePct = total > 0 ? Math.round((onTime / total) * 100) : 100;
+    const avgDelay = delayCount > 0 ? Math.round((delaySum / delayCount) * 10) / 10 : 0;
+
+    return {
+      total,
+      onTime,
+      delayed,
+      compliancePct,
+      avgDelay,
+      threshold,
+    };
+  }, [reports, maxDelayThreshold]);
+
+  return (
+    <section
+      dir={isRtl ? 'rtl' : 'ltr'}
+      data-testid="workspace-kpi-stat-cards"
+      data-stat-palette={palette}
+      aria-label={isEn ? 'Workspace Key Performance Indicators' : 'بطاقات الإحصائيات البارزة'}
+      className="grid grid-cols-2 lg:grid-cols-4 gap-3"
+    >
+      {/* Card 1: Total Reports */}
+      <div
+        data-testid="kpi-stat-card-total"
+        className={`glass-surface rounded-2xl border p-3.5 sm:p-4 transition-all ${styles.total.container}`}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className={`text-[11px] font-bold truncate ${styles.total.badgeText}`}>
+              {isEn ? 'Total Records' : 'إجمالي السجلات'}
+            </p>
+            <p className={`mt-1 text-2xl sm:text-3xl font-extrabold font-mono-num ${styles.total.valueText}`}>
+              {metrics.total}
+            </p>
+          </div>
+          <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${styles.total.iconBg}`}>
+            <FileSpreadsheet className="w-4.5 h-4.5" aria-hidden="true" />
+          </div>
+        </div>
+        <p className="mt-1.5 text-[11px] text-slate-600 dark:text-slate-300 truncate">
+          {isEn ? 'Within active filter scope' : 'ضمن النطاق المصفى حالياً'}
+        </p>
+      </div>
+
+      {/* Card 2: On Time */}
+      <div
+        data-testid="kpi-stat-card-ontime"
+        className={`glass-surface rounded-2xl border p-3.5 sm:p-4 transition-all ${styles.onTime.container}`}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className={`text-[11px] font-bold truncate ${styles.onTime.badgeText}`}>
+              {isEn ? 'On Time' : 'ضمن المدة النظامية'}
+            </p>
+            <p className={`mt-1 text-2xl sm:text-3xl font-extrabold font-mono-num ${styles.onTime.valueText}`}>
+              {metrics.onTime}
+            </p>
+          </div>
+          <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${styles.onTime.iconBg}`}>
+            <CheckCircle2 className="w-4.5 h-4.5" aria-hidden="true" />
+          </div>
+        </div>
+        <p className="mt-1.5 text-[11px] text-slate-600 dark:text-slate-300 truncate">
+          {isEn ? `<= ${metrics.threshold} min threshold` : `≤ ${metrics.threshold} دقيقة`}
+        </p>
+      </div>
+
+      {/* Card 3: Exceeded Delay */}
+      <div
+        data-testid="kpi-stat-card-delayed"
+        className={`glass-surface rounded-2xl border p-3.5 sm:p-4 transition-all ${styles.delayed.container}`}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className={`text-[11px] font-bold truncate ${styles.delayed.badgeText}`}>
+              {isEn ? 'Exceeded Limit' : 'تجاوز حد التأخير'}
+            </p>
+            <p className={`mt-1 text-2xl sm:text-3xl font-extrabold font-mono-num ${styles.delayed.valueText}`}>
+              {metrics.delayed}
+            </p>
+          </div>
+          <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${styles.delayed.iconBg}`}>
+            <AlertTriangle className="w-4.5 h-4.5" aria-hidden="true" />
+          </div>
+        </div>
+        <p className="mt-1.5 text-[11px] text-slate-600 dark:text-slate-300 truncate">
+          {isEn ? `Avg delay: ${metrics.avgDelay}m` : `متوسط التأخير: ${metrics.avgDelay} د`}
+        </p>
+      </div>
+
+      {/* Card 4: Compliance % or Flowmeter TOTAL */}
+      <div
+        data-testid="kpi-stat-card-compliance"
+        className={`glass-surface rounded-2xl border p-3.5 sm:p-4 transition-all ${styles.compliance.container}`}
+      >
+        {isFlowmeterMode && typeof flowmeterTotalQuantity === 'number' ? (
+          <>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className={`text-[11px] font-bold truncate ${styles.compliance.badgeText}`}>
+                  {isEn ? 'TOTAL Flowmeter Qty' : 'TOTAL إجمالي الكمية'}
+                </p>
+                <p
+                  data-testid="kpi-flowmeter-total-value"
+                  className={`mt-1 text-2xl sm:text-3xl font-extrabold font-mono-num ${styles.compliance.valueText}`}
+                >
+                  {flowmeterTotalQuantity.toLocaleString('en-US')}
+                </p>
+              </div>
+              <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${styles.compliance.iconBg}`}>
+                <Droplets className="w-4.5 h-4.5" aria-hidden="true" />
+              </div>
+            </div>
+            <p className="mt-1.5 text-[11px] text-slate-600 dark:text-slate-300 truncate">
+              {isEn ? 'Sum of daily recorded deltas' : 'مجموع الفروقات اليومية فقط'}
+            </p>
+          </>
+        ) : (
+          <>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className={`text-[11px] font-bold truncate ${styles.compliance.badgeText}`}>
+                  {isEn ? 'SLA Compliance' : 'نسبة الالتزام بالوقت'}
+                </p>
+                <p className={`mt-1 text-2xl sm:text-3xl font-extrabold font-mono-num ${styles.compliance.valueText}`}>
+                  {metrics.compliancePct}%
+                </p>
+              </div>
+              <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${styles.compliance.iconBg}`}>
+                <ShieldCheck className="w-4.5 h-4.5" aria-hidden="true" />
+              </div>
+            </div>
+            <p className="mt-1.5 text-[11px] text-slate-600 dark:text-slate-300 truncate">
+              {isEn ? 'Live response accuracy' : 'مؤشر الأداء الفوري'}
+            </p>
+          </>
+        )}
+      </div>
+    </section>
+  );
+};

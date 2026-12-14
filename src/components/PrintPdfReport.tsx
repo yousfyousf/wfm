@@ -13,6 +13,10 @@ import {
   type CustomColumn,
   type ReportRecord,
 } from '../utils/reportLogic';
+import {
+  applyFlowmeterCarryForward,
+  isFlowmeterTemplate,
+} from '../utils/flowmeterLogic';
 
 export type PrintPdfExportFormat = 'detailed' | 'summary' | 'cards_summary';
 
@@ -28,6 +32,7 @@ interface PrintPdfReportProps {
   exportFormat?: PrintPdfExportFormat;
   filterContext?: PdfCardsFilterContext;
   programName?: string;
+  isFlowmeterMode?: boolean;
   autoPrintTrigger?: number;
   alwaysMountPrintSheet?: boolean;
   onPrintPdf?: () => void;
@@ -46,6 +51,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
   exportFormat = 'detailed',
   filterContext,
   programName,
+  isFlowmeterMode = false,
   autoPrintTrigger = 0,
   alwaysMountPrintSheet = false,
   onPrintPdf,
@@ -111,6 +117,27 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
     ]);
     return all.filter((col) => !col.isCustom && !summaryExcluded.has(col.key));
   }, [columnOrder, columnTitles, customColumns, hiddenColumns, isSummary]);
+
+  const isFlowmeterActive = useMemo(
+    () =>
+      Boolean(
+        isFlowmeterMode ||
+          isFlowmeterTemplate({
+            programName,
+            columnTitles,
+            customColumns,
+          })
+      ),
+    [isFlowmeterMode, programName, columnTitles, customColumns]
+  );
+
+  const flowmeterCarryResult = useMemo(
+    () =>
+      isFlowmeterActive
+        ? applyFlowmeterCarryForward(reports, customColumns)
+        : null,
+    [isFlowmeterActive, reports, customColumns]
+  );
 
   const cardsSummary = useMemo(
     () =>
@@ -189,7 +216,9 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
       {/* Executive KPI Summary Strip */}
       <div
         data-testid="cards-pdf-kpi-strip"
-        className="grid grid-cols-2 sm:grid-cols-5 gap-2"
+        className={`grid grid-cols-2 ${
+          flowmeterCarryResult ? 'sm:grid-cols-6' : 'sm:grid-cols-5'
+        } gap-2`}
       >
         <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
           <div className="text-[10px] text-slate-500 font-semibold">
@@ -232,6 +261,19 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
             {isEn ? 'm' : 'د'}
           </div>
         </div>
+        {flowmeterCarryResult && (
+          <div
+            data-testid="cards-pdf-flowmeter-total"
+            className="rounded-lg border border-indigo-200 bg-indigo-50/75 px-3 py-2"
+          >
+            <div className="text-[10px] text-indigo-800 font-semibold">
+              {isEn ? 'TOTAL Quantity' : 'TOTAL إجمالي الكمية'}
+            </div>
+            <div className="text-base font-bold font-mono-num text-indigo-950">
+              {flowmeterCarryResult.totalQuantity.toLocaleString('en-US')}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Contractor Summary Breakdown */}
@@ -295,7 +337,9 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
               : 'grid-cols-1 md:grid-cols-2 print:grid-cols-2'
           }`}
         >
-          {cardsSummary.cards.map((card) => (
+          {cardsSummary.cards.map((card) => {
+            const fmRow = flowmeterCarryResult?.byRecordId[card.id];
+            return (
             <article
               key={card.id}
               data-testid={`pdf-summary-card-${card.id}`}
@@ -345,6 +389,28 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                   <span className="font-medium text-slate-800">{card.location}</span>
                 </div>
               </div>
+
+              {fmRow && (
+                <div className="rounded-lg bg-sky-50/80 border border-sky-200 px-2.5 py-1.5 text-[10.5px] flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-slate-500">{isEn ? 'Reading: ' : 'القراءة: '}</span>
+                    <strong className="font-mono-num text-slate-900">
+                      {fmRow.effectiveReading !== null ? fmRow.effectiveReading.toLocaleString('en-US') : '—'}
+                    </strong>
+                    {fmRow.isCarriedForward && (
+                      <span className="ms-1 rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800">
+                        {isEn ? 'Carried Forward' : 'مرحل تلقائياً'}
+                      </span>
+                    )}
+                  </div>
+                  <div>
+                    <span className="text-slate-500">{isEn ? 'Daily Qty: ' : 'الكمية اليومية: '}</span>
+                    <strong className="font-mono-num text-sky-800">
+                      {fmRow.dailyQuantity.toLocaleString('en-US')}
+                    </strong>
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-50 border border-slate-200 p-2 text-[10px]">
                 <div>
@@ -428,7 +494,8 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                 </div>
               )}
             </article>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -462,6 +529,11 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                 {col.title}
               </th>
             ))}
+            {flowmeterCarryResult && (
+              <th className="border border-slate-300 px-1.5 py-2 bg-indigo-900">
+                {isEn ? 'Daily Qty' : 'الكمية اليومية'}
+              </th>
+            )}
           </tr>
         </thead>
         <tbody>
@@ -469,6 +541,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
             const isOver =
               maxDelayThreshold > 0 &&
               rec.assignmentDelayMinutes > maxDelayThreshold;
+            const fmRow = flowmeterCarryResult?.byRecordId[rec.id];
             return (
               <tr key={rec.id} className="even:bg-slate-50">
                 {visibleColumns.map((col) => {
@@ -669,10 +742,28 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                     </td>
                   );
                 })}
+                {flowmeterCarryResult && (
+                  <td className="border border-slate-300 px-1.5 py-1.5 font-mono-num font-bold text-indigo-900 bg-indigo-50/40">
+                    {fmRow ? fmRow.dailyQuantity.toLocaleString('en-US') : '0'}
+                    {fmRow?.isCarriedForward ? (isEn ? ' (CF)' : ' (مرحل)') : ''}
+                  </td>
+                )}
               </tr>
             );
           })}
         </tbody>
+        {flowmeterCarryResult && (
+          <tfoot>
+            <tr className="bg-indigo-900 text-white font-bold">
+              <td colSpan={visibleColumns.length} className="border border-slate-300 px-2 py-2 text-start">
+                TOTAL ({isEn ? 'Sum of daily recorded quantities' : 'مجموع الكميات اليومية المسجلة'})
+              </td>
+              <td className="border border-slate-300 px-2 py-2 font-mono-num">
+                {flowmeterCarryResult.totalQuantity.toLocaleString('en-US')}
+              </td>
+            </tr>
+          </tfoot>
+        )}
       </table>
     </div>
   );

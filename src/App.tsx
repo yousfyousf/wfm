@@ -14,6 +14,7 @@ import {
   Save,
   Layers,
   Pin,
+  RefreshCw,
   RotateCcw,
   FileSpreadsheet,
   SlidersHorizontal,
@@ -23,6 +24,7 @@ import {
   MessageSquare,
   ChevronDown,
   ShieldCheck,
+  Grid,
 } from 'lucide-react';
 import {
   CUSTOM_COLUMN_TYPE_LABELS,
@@ -63,6 +65,7 @@ import {
 } from './utils/excelImport';
 import { ReportForm } from './components/ReportForm';
 import { ReportsTable } from './components/ReportsTable';
+import { WorkspaceKpiStatCards } from './components/WorkspaceKpiStatCards';
 import { OneDriveSettingsModal } from './components/OneDriveSettingsModal';
 import { ExcelSpecView } from './components/ExcelSpecView';
 import { ReportsAnalyticsSection } from './components/ReportsAnalyticsSection';
@@ -231,6 +234,7 @@ import {
 } from './utils/realtimeOneDriveSync';
 import { useAppearance } from './utils/appearance';
 import { AppearanceModal, AppearanceTriggerButton } from './components/AppearanceModal';
+import { SudokuGameModal } from './components/SudokuGameModal';
 import { BrandLogoIcon } from './components/BrandLogoIcon';
 import { triggerDownloadFromBlob } from './utils/bulkExport';
 import {
@@ -280,6 +284,19 @@ import {
   type TemplateSwitcherTarget,
   type TemplateWorkspaceSchema,
 } from './utils/templateWorkspaceConfig';
+import {
+  applyFlowmeterCarryForward,
+  isFlowmeterTemplate,
+} from './utils/flowmeterLogic';
+import {
+  prepareDraftForDynamicSubmit,
+  resolveDynamicFormModel,
+  validateDynamicTemplateDraft,
+} from './utils/dynamicTemplateForm';
+import {
+  normalizeAndEnsureTemplateCompatibility,
+  toApplicableSharedTemplate,
+} from './utils/templateSchema';
 import { ExcelStyleCustomizerModal } from './components/ExcelStyleCustomizerModal';
 import { ProgramCustomizerModal } from './components/ProgramCustomizerModal';
 import { ProfileView } from './components/ProfileView';
@@ -509,6 +526,7 @@ export default function App() {
   } = useAppearance();
   const { language, t, isRtl } = useLanguage();
   const [appearanceModalOpen, setAppearanceModalOpen] = useState<boolean>(false);
+  const [sudokuModalOpen, setSudokuModalOpen] = useState<boolean>(false);
   const [programName, setProgramName] = useState<string>(() => getStoredProgramName(language));
   const [excelStyleConfig, setExcelStyleConfig] = useState<ExcelTableStyleConfig>(() =>
     loadExcelStyleConfig()
@@ -763,20 +781,27 @@ export default function App() {
     };
 
     const initialTimer = window.setTimeout(() => {
-      void pollCommunityUpdates();
+      if (document.visibilityState !== 'hidden' && navigator.onLine !== false) {
+        void pollCommunityUpdates();
+      }
     }, 2400);
     const interval = window.setInterval(() => {
+      if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
       void pollCommunityUpdates();
     }, 25_000);
-    const onFocus = () => {
-      void pollCommunityUpdates();
+    const onFocusOrOnline = () => {
+      if (document.visibilityState !== 'hidden' && navigator.onLine !== false) {
+        void pollCommunityUpdates();
+      }
     };
-    window.addEventListener('focus', onFocus);
+    window.addEventListener('focus', onFocusOrOnline);
+    window.addEventListener('online', onFocusOrOnline);
 
     return () => {
       window.clearTimeout(initialTimer);
       window.clearInterval(interval);
-      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('focus', onFocusOrOnline);
+      window.removeEventListener('online', onFocusOrOnline);
     };
   }, [isDashboardView, deviceBanNotice, language, activeTab]);
 
@@ -1013,6 +1038,7 @@ export default function App() {
   const [inAppUpdateProgress, setInAppUpdateProgress] =
     useState<InAppUpdateProgress | null>(null);
   const [inAppUpdateError, setInAppUpdateError] = useState<string | null>(null);
+  const updateAbortControllerRef = useRef<AbortController | null>(null);
 
   const [syncQueue, setSyncQueue] = useState<RealtimeSyncEvent[]>(() => loadSyncQueue());
   const [isSyncFlushing, setIsSyncFlushing] = useState<boolean>(false);
@@ -1267,6 +1293,8 @@ export default function App() {
       percent: 10,
       message: 'جاري الاتصال بمستودع GitHub لجلب أحدث إصدار...',
     });
+    const controller = new AbortController();
+    updateAbortControllerRef.current = controller;
     try {
       // 1) جلب أحدث بيانات الإصدار مباشرة من مستودع GitHub الرسمي المثبّت
       const latestGithubRelease = await checkAppUpdates(
@@ -1290,6 +1318,7 @@ export default function App() {
           setInAppUpdateProgress(progress);
         },
         {
+          signal: controller.signal,
           onNotifyVersion: (info) => {
             setDriveBackupToast({
               type: 'info',
@@ -1417,6 +1446,7 @@ export default function App() {
     }
     const intervalMs = resolveBackgroundUpdateIntervalMs(Boolean(appearance.lowSpecMode));
     const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
       void runVersionUpdateCheck(false, false, { silentBackground: true });
     }, intervalMs);
     return () => window.clearInterval(timer);
@@ -1533,6 +1563,7 @@ export default function App() {
   useEffect(() => {
     if (!storageHydrated || isAppLocked) return;
     const interval = window.setInterval(() => {
+      if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
       void runScheduledDailyBackupCheck();
     }, 30 * 60 * 1000);
     return () => window.clearInterval(interval);
@@ -2543,6 +2574,35 @@ export default function App() {
     settings.maxDelayMinutesThreshold,
   ]);
 
+  const isMainFlowmeterMode = useMemo(
+    () =>
+      isFlowmeterTemplate({
+        programName,
+        columnTitles,
+        customColumns,
+      }),
+    [programName, columnTitles, customColumns]
+  );
+
+  const mainFormModel = useMemo(
+    () =>
+      resolveDynamicFormModel({
+        programName,
+        columnTitles,
+        customColumns,
+        hiddenColumns,
+      }),
+    [programName, columnTitles, customColumns, hiddenColumns]
+  );
+
+  const mainFlowmeterCarryResult = useMemo(
+    () =>
+      isMainFlowmeterMode
+        ? applyFlowmeterCarryForward(filteredReports, customColumns)
+        : null,
+    [isMainFlowmeterMode, filteredReports, customColumns]
+  );
+
   const selectedMonthReports = useMemo(
     () => reports.filter((r) => r.monthYear === selectedMonth),
     [reports, selectedMonth]
@@ -3152,7 +3212,9 @@ export default function App() {
   }, [reports, appliedTemplateTabs, templateReportsVersion, language]);
 
   const handleApplySharedTemplate = useCallback(
-    (tpl: PublicSharedTemplate) => {
+    (rawTpl: PublicSharedTemplate) => {
+      const normalized = normalizeAndEnsureTemplateCompatibility(rawTpl);
+      const tpl = toApplicableSharedTemplate(normalized);
       const { tabs, targetTabId } = upsertAppliedTemplateTab(appliedTemplateTabsRef.current, tpl);
       appliedTemplateTabsRef.current = tabs;
       setAppliedTemplateTabs(tabs);
@@ -3861,23 +3923,33 @@ export default function App() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const errs = validateReportDraft(draft);
-    const duplicateRec = findDuplicateWorkOrder(draft.workOrder, reports, editingId);
+    const isDynamic = mainFormModel.mode !== 'complaints';
+    const preparedDraft = isDynamic
+      ? prepareDraftForDynamicSubmit(draft, mainFormModel)
+      : draft;
+    const errs = isDynamic
+      ? validateDynamicTemplateDraft(preparedDraft, mainFormModel, { columnTitles })
+      : validateReportDraft(preparedDraft);
+    const shouldCheckDuplicateWo =
+      !isMainFlowmeterMode && mainFormModel.isCoreVisible('أمر العمل \\ العملية');
+    const duplicateRec = shouldCheckDuplicateWo
+      ? findDuplicateWorkOrder(preparedDraft.workOrder, reports, editingId)
+      : undefined;
     if (duplicateRec) {
       errs.push(
-        `رقم CCB / أمر العمل (${draft.workOrder.trim()}) مسجل مسبقاً في بلاغ آخر (${duplicateRec.location} · ${duplicateRec.operationDate}) ولا يمكن إضافته أكثر من مرة.`
+        `رقم CCB / أمر العمل (${preparedDraft.workOrder.trim()}) مسجل مسبقاً في بلاغ آخر (${duplicateRec.location} · ${duplicateRec.operationDate}) ولا يمكن إضافته أكثر من مرة.`
       );
     }
     if (!editingId && !duplicateRec && errs.length === 0) {
       const probeCandidate = {
-        ...draft,
-        monthYear: extractMonthYear(draft.operationDate),
+        ...preparedDraft,
+        monthYear: extractMonthYear(preparedDraft.operationDate),
         assignmentDelayMinutes:
           calculateAssignmentMinutes(
-            draft.operationDate,
-            draft.operationStartTime,
-            draft.assignmentDate,
-            draft.assignmentTime
+            preparedDraft.operationDate,
+            preparedDraft.operationStartTime,
+            preparedDraft.assignmentDate,
+            preparedDraft.assignmentTime
           ) ?? 0,
       };
       const cls = classifyIncomingReport(reports, probeCandidate as unknown as Record<string, unknown>);
@@ -3890,23 +3962,30 @@ export default function App() {
       return;
     }
 
-    const delayLimit = Math.min(
-      15,
-      settings.maxDelayMinutesThreshold > 0
-        ? settings.maxDelayMinutesThreshold
-        : 15
-    );
-    const delayReq = getDelayReasonRequirement(draft, delayLimit);
-    if (delayReq.required && delayReq.delayMinutes !== null) {
-      setPendingDelaySubmission({
-        draftSnapshot: draft,
-        delayMinutes: delayReq.delayMinutes,
-        threshold: delayReq.threshold,
-      });
-      return;
+    const requiresDelayPrompt =
+      !isMainFlowmeterMode &&
+      mainFormModel.isCoreVisible('التسجيل&للاسناد') &&
+      mainFormModel.isCoreVisible('مشكلة الإسناد') &&
+      mainFormModel.isCoreVisible('وقت إسناد العملية');
+    if (requiresDelayPrompt) {
+      const delayLimit = Math.min(
+        15,
+        settings.maxDelayMinutesThreshold > 0
+          ? settings.maxDelayMinutesThreshold
+          : 15
+      );
+      const delayReq = getDelayReasonRequirement(preparedDraft, delayLimit);
+      if (delayReq.required && delayReq.delayMinutes !== null) {
+        setPendingDelaySubmission({
+          draftSnapshot: preparedDraft,
+          delayMinutes: delayReq.delayMinutes,
+          threshold: delayReq.threshold,
+        });
+        return;
+      }
     }
 
-    commitReportSubmission(draft);
+    commitReportSubmission(preparedDraft);
   };
 
   const liveDuplicateWorkOrder = useMemo(
@@ -4495,6 +4574,16 @@ export default function App() {
     );
   };
 
+  const mergeImportedMainCustomColumns = (incomingCols: CustomColumn[]) => {
+    if (!incomingCols || incomingCols.length === 0) return;
+    setCustomColumns((prev) => mergePreservedCustomColumns(prev, incomingCols));
+    setColumnOrder((prev) => {
+      const existingSet = new Set(prev);
+      const toAdd = incomingCols.map((c) => c.id).filter((id) => !existingSet.has(id));
+      return toAdd.length > 0 ? [...prev, ...toAdd] : prev;
+    });
+  };
+
   const handleImportExcel = async (file: File) => {
     try {
       const buffer = await file.arrayBuffer();
@@ -4505,8 +4594,14 @@ export default function App() {
           : 15
       );
       const result = await parseExcelWorkbookBuffer(buffer, customColumns, reports, {
-        requireDelayReason: true,
+        requireDelayReason: !isMainFlowmeterMode,
         maxDelayThreshold,
+        templateMode: isMainFlowmeterMode
+          ? 'flowmeter'
+          : mainFormModel.mode === 'custom_template'
+          ? 'flexible'
+          : undefined,
+        programNameHint: programName,
       });
 
       if (result.reviewRows.length === 0) {
@@ -4527,6 +4622,10 @@ export default function App() {
           imageSyncWarnings: result.imageSyncWarnings,
         });
         return;
+      }
+
+      if (result.newCustomColumns.length > 0) {
+        mergeImportedMainCustomColumns(result.newCustomColumns);
       }
 
       const storedProfile = loadOperatorProfile();
@@ -4675,6 +4774,9 @@ export default function App() {
 
   const handleConfirmImportReview = (payload: ExcelImportResolutionPayload) => {
     if (!pendingImportReview) return;
+    if (pendingImportReview.newCustomColumns.length > 0) {
+      mergeImportedMainCustomColumns(pendingImportReview.newCustomColumns);
+    }
 
     const storedProfile = loadOperatorProfile();
     const opName = (storedProfile.name || operatorProfileRef.current.name || '').trim();
@@ -4999,7 +5101,10 @@ export default function App() {
               type="button"
               data-action="update-modal"
               data-testid="app-header-version-badge"
-              onClick={() => setUpdateModalOpen(true)}
+              onClick={() => {
+                setUpdateModalOpen(true);
+                void runVersionUpdateCheck(false, true, { silentBackground: false });
+              }}
               title={bgUpdateState.message || t('btnUpdates')}
               aria-label={t('btnUpdates')}
               className={`inline-flex items-center gap-1 rounded-xl glass-subtle hover:opacity-90 px-2 py-1 text-[10px] sm:text-[11px] font-mono font-semibold shrink-0 cursor-pointer transition-opacity whitespace-nowrap ${
@@ -5403,7 +5508,7 @@ export default function App() {
               whileTap={{ scale: 0.94 }}
               type="button"
               data-action="tab-profile"
-              data-testid="nav-profile-btn"
+              data-testid="header-profile-btn"
               onClick={() => setActiveTab('profile')}
               title={t('tabProfile')}
               aria-label={t('tabProfile')}
@@ -5456,6 +5561,20 @@ export default function App() {
               onClick={() => setAppearanceModalOpen(true)}
               testId="header-appearance-btn"
             />
+
+            <button
+              type="button"
+              data-testid="header-sudoku-btn"
+              onClick={() => setSudokuModalOpen(true)}
+              title={language === 'en' ? 'Sudoku Puzzle Game' : 'لعبة سودوكو الذكية'}
+              aria-label={language === 'en' ? 'Sudoku Puzzle Game' : 'لعبة سودوكو الذكية'}
+              className="inline-flex items-center gap-1.5 h-10 px-3 rounded-xl glass-subtle text-[#1E3A5F] dark:text-sky-300 hover:opacity-95 font-semibold transition-colors cursor-pointer shrink-0"
+            >
+              <Grid className="w-4 h-4 shrink-0 text-sky-500" aria-hidden="true" />
+              <span className="hidden md:inline text-xs whitespace-nowrap">
+                {language === 'en' ? 'Sudoku' : 'سودوكو'}
+              </span>
+            </button>
 
             <button
               type="button"
@@ -5712,23 +5831,6 @@ export default function App() {
                 )}
               </AnimatePresence>
 
-              {/* Workspace Operator Bar (Theme/Language/Lock consolidated into Top Settings Modal) */}
-              <div className="glass-surface rounded-2xl px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 transition-colors">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <motion.button
-                    whileTap={{ scale: 0.97 }}
-                    type="button"
-                    data-testid="toolbar-operator-btn"
-                    onClick={() => setUserRegModalOpen(true)}
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/50 px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors"
-                    title="تعديل بيانات المسؤول المسجلة في سجل النشاطات"
-                  >
-                    <User className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{operatorProfile.name || t('btnRegisterOperator')}</span>
-                  </motion.button>
-                </div>
-              </div>
-
               <AnimatePresence>
                 {updateCheckResult?.hasUpdate && !updateModalOpen && (
                   <motion.div
@@ -5851,6 +5953,14 @@ export default function App() {
               </AnimatePresence>
 
             <div className="min-w-0 space-y-5">
+              <WorkspaceKpiStatCards
+                reports={filteredReports}
+                maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
+                palette={appearance.statCardPalette}
+                isFlowmeterMode={isMainFlowmeterMode}
+                flowmeterTotalQuantity={mainFlowmeterCarryResult?.totalQuantity}
+              />
+
               <ReportForm
                 draft={draft}
                 editingId={editingId}
@@ -5862,6 +5972,11 @@ export default function App() {
                 validationErrors={validationErrors}
                 customColumns={customColumns}
                 columnTitles={columnTitles}
+                hiddenColumns={hiddenColumns}
+                programName={programName}
+                existingReports={reports}
+                isFlowmeterMode={isMainFlowmeterMode}
+                flexibleWorkOrder={mainFormModel.mode !== 'complaints'}
                 duplicateWorkOrderRecord={liveDuplicateWorkOrder}
                 onViewDuplicateRecord={handleViewDuplicateRecord}
                 onEditDuplicateRecord={handleEditDuplicateRecord}
@@ -5884,6 +5999,7 @@ export default function App() {
                 columnOrder={columnOrder}
                 columnTitles={columnTitles}
                 hiddenColumns={hiddenColumns}
+                isFlowmeterMode={isMainFlowmeterMode}
                 onNewReportClick={() => {
                   document.getElementById('report-form')?.scrollIntoView({ behavior: 'smooth' });
                   document.getElementById('field-location')?.focus();
@@ -6495,7 +6611,7 @@ export default function App() {
         isOpen={Boolean(pendingImportReview)}
         fileName={pendingImportReview?.fileName || ''}
         reviewRows={pendingImportReview?.reviewRows || []}
-        newCustomColumns={[]}
+        newCustomColumns={pendingImportReview?.newCustomColumns || []}
         maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
         knownAssignmentIssues={knownAssignmentIssues}
         imageSyncWarnings={pendingImportReview?.imageSyncWarnings}
@@ -6611,14 +6727,32 @@ export default function App() {
         activityLogsCount={activityLogs.length}
       />
 
+      <SudokuGameModal
+        isOpen={sudokuModalOpen}
+        onClose={() => setSudokuModalOpen(false)}
+      />
+
       <CustomColumnsModal
         isOpen={customColumnsModalOpen}
         columns={customColumns}
+        coreColumns={BASE_EXCEL_SPEC_COLUMNS.filter((k) => k !== 'م').map((k) => ({
+          key: k,
+          title: columnTitles?.[k] || k,
+          hidden: hiddenColumns.includes(k),
+        }))}
         onClose={() => setCustomColumnsModalOpen(false)}
         onAddColumn={handleAddCustomColumn}
         onRenameColumn={handleRenameCustomColumn}
         onChangeColumnType={handleChangeCustomColumnType}
         onDeleteColumn={handleDeleteCustomColumn}
+        onToggleHideCoreColumn={(colKey) => {
+          if (hiddenColumns.includes(colKey)) {
+            handleRestoreHiddenColumn(colKey);
+          } else {
+            handleDeleteAnyExcelColumn(colKey, false);
+          }
+        }}
+        onRestoreAllColumns={handleRestoreAllColumns}
       />
 
       {deleteContractorModalOpen && (
@@ -6782,8 +6916,16 @@ export default function App() {
       <AppUpdateModal
         isOpen={updateModalOpen}
         updateInfo={updateCheckResult}
+        isChecking={updateChecking}
         onClose={() => setUpdateModalOpen(false)}
+        onCheckAgain={() =>
+          runVersionUpdateCheck(false, true, { silentBackground: false })
+        }
         onRunInAppUpdate={handleInstallInAppUpdate}
+        onCancelInAppUpdate={() => {
+          updateAbortControllerRef.current?.abort();
+          setInAppUpdating(false);
+        }}
         updatingInApp={inAppUpdating}
         updateProgress={inAppUpdateProgress}
         updateError={inAppUpdateError}
@@ -7159,6 +7301,7 @@ export default function App() {
         exportFormat={pdfPreviewFormat}
         filterContext={pdfFilterContext}
         programName={programName}
+        isFlowmeterMode={isMainFlowmeterMode}
         autoPrintTrigger={pdfAutoPrintTrigger}
         alwaysMountPrintSheet={!pdfPreviewOpen && activeTab === 'workspace'}
         onPrintPdf={() => {

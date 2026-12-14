@@ -11,6 +11,8 @@ import {
   AlertTriangle,
   CalendarDays,
   HardDrive,
+  Loader2,
+  Ban,
 } from 'lucide-react';
 import {
   formatReleaseAssetSize,
@@ -26,8 +28,11 @@ import { useLanguage } from '../utils/i18n';
 interface AppUpdateModalProps {
   isOpen: boolean;
   updateInfo: AppUpdateCheckResult | null;
+  isChecking?: boolean;
   onClose: () => void;
+  onCheckAgain?: () => Promise<void> | void;
   onRunInAppUpdate?: () => Promise<void>;
+  onCancelInAppUpdate?: () => void;
   updatingInApp?: boolean;
   updateProgress?: InAppUpdateProgress | null;
   updateError?: string | null;
@@ -36,8 +41,11 @@ interface AppUpdateModalProps {
 export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
   isOpen,
   updateInfo,
+  isChecking = false,
   onClose,
+  onCheckAgain,
   onRunInAppUpdate,
+  onCancelInAppUpdate,
   updatingInApp: externalUpdating,
   updateProgress: externalProgress,
   updateError: externalError,
@@ -87,13 +95,16 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
   const primaryPlatformSizeText = isAndroidRuntime
     ? apkSizeText || exeSizeText
     : exeSizeText || apkSizeText;
-  const formattedPublishedDate = formatReleaseDate(updateInfo?.publishedDate, language);
+  const formattedPublishedDate = formatReleaseDate(
+    updateInfo?.publishedAt || updateInfo?.publishedDate,
+    language
+  );
   const formattedLocalDate = updateInfo?.localPublishedDate
     ? formatReleaseDate(updateInfo.localPublishedDate, language)
     : null;
 
   const handleInstallClick = async () => {
-    if (isUpdating) return;
+    if (isUpdating || isChecking || !updateInfo) return;
     if (onRunInAppUpdate) {
       await onRunInAppUpdate();
       return;
@@ -120,9 +131,13 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
     }
   };
 
+  const isSameVersionNewerDate =
+    Boolean(updateInfo?.hasUpdate) &&
+    updateInfo?.updateReason === 'newer_publish_date';
+
   return (
     <AnimatePresence>
-      {isOpen && updateInfo && (
+      {isOpen && (updateInfo || isChecking) && (
         <motion.div
           key="app-update-modal-overlay"
           initial={{ opacity: 0 }}
@@ -145,14 +160,18 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
           >
             <div
               className={`px-5 py-4 text-white flex items-center justify-between ${
-                updateInfo.hasUpdate
+                isChecking
+                  ? 'bg-gradient-to-r from-[#1E3A5F] to-sky-800'
+                  : updateInfo?.hasUpdate
                   ? 'bg-gradient-to-r from-[#1E3A5F] to-emerald-800'
                   : 'bg-gradient-to-r from-[#1E3A5F] to-slate-800'
               }`}
             >
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
-                  {updateInfo.hasUpdate ? (
+                  {isChecking ? (
+                    <Loader2 className="w-5 h-5 text-sky-200 animate-spin" aria-hidden="true" />
+                  ) : updateInfo?.hasUpdate ? (
                     <Sparkles className="w-5 h-5 text-amber-300" aria-hidden="true" />
                   ) : (
                     <CheckCircle2 className="w-5 h-5 text-emerald-300" aria-hidden="true" />
@@ -160,8 +179,16 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                 </div>
                 <div>
                   <h2 id="app-update-modal-title" className="text-base font-bold text-white">
-                    {updateInfo.hasUpdate
+                    {isChecking
                       ? isEn
+                        ? 'Checking for Updates...'
+                        : 'جاري التحقق من توفر التحديثات...'
+                      : updateInfo?.hasUpdate
+                      ? isSameVersionNewerDate
+                        ? isEn
+                          ? 'Newer Release Build Available!'
+                          : 'يتوفر تحديث أحدث بنفس الإصدار (بتاريخ نشر جديد)!'
+                        : isEn
                         ? 'New Software Update Available!'
                         : 'يتوفر إصدار جديد من البرنامج!'
                       : isEn
@@ -169,11 +196,17 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                       : 'البرنامج محدث — لا توجد تحديثات جديدة'}
                   </h2>
                   <p className="text-xs text-sky-100 mt-0.5 font-mono-num">
-                    {updateInfo.hasUpdate
-                      ? `v${updateInfo.currentVersion} -> v${updateInfo.latestVersion}`
+                    {isChecking
+                      ? isEn
+                        ? 'Comparing version & publish date against GitHub...'
+                        : 'جاري مقارنة رقم الإصدار وتاريخ النشر مع GitHub...'
+                      : updateInfo?.hasUpdate
+                      ? isSameVersionNewerDate
+                        ? `v${updateInfo.currentVersion} (${formattedLocalDate || '—'} → ${formattedPublishedDate})`
+                        : `v${updateInfo.currentVersion} → v${updateInfo.latestVersion}`
                       : isEn
-                      ? `Current: v${updateInfo.currentVersion} · GitHub: v${updateInfo.latestVersion}`
-                      : `النسخة الحالية: v${updateInfo.currentVersion} · على GitHub: v${updateInfo.latestVersion}`}
+                      ? `Current: v${updateInfo?.currentVersion || '—'} · GitHub: v${updateInfo?.latestVersion || '—'}`
+                      : `النسخة الحالية: v${updateInfo?.currentVersion || '—'} · على GitHub: v${updateInfo?.latestVersion || '—'}`}
                   </p>
                 </div>
               </div>
@@ -182,238 +215,309 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                 aria-label={isEn ? 'Close update modal' : 'إغلاق نافذة التحديث'}
                 disabled={isUpdating}
                 onClick={onClose}
-                className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-white/10 transition-colors disabled:opacity-40"
+                className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-white/10 transition-colors disabled:opacity-40 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <div className="p-5 space-y-4">
-              <div
-                className={`rounded-xl border p-3.5 space-y-2.5 ${
-                  updateInfo.hasUpdate
-                    ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
-                  <CheckCircle2
-                    className={`w-4 h-4 shrink-0 ${
-                      updateInfo.hasUpdate ? 'text-amber-500' : 'text-emerald-500'
-                    }`}
-                  />
-                  <span>{updateInfo.releaseTitle}</span>
-                </div>
-                <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
-                  {updateInfo.releaseNotes}
-                </p>
-
-                <div className="pt-2 border-t border-slate-200 dark:border-slate-700/60 grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] font-mono-num">
-                  <div className="bg-white/90 dark:bg-slate-900/90 p-2 rounded-lg border border-slate-200 dark:border-slate-700">
-                    <span className="text-slate-500 block text-[10px]">
-                      {isEn ? 'Installed Version' : 'الإصدار المثبت:'}
-                    </span>
-                    <strong
-                      data-testid="update-modal-current-version"
-                      className="text-slate-800 dark:text-slate-200 text-xs block"
-                    >
-                      v{updateInfo.currentVersion}
-                    </strong>
-                    {formattedLocalDate && (
-                      <span className="text-[10px] text-slate-400 block mt-0.5">
-                        {formattedLocalDate}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="bg-white/90 dark:bg-slate-900/90 p-2 rounded-lg border border-slate-200 dark:border-slate-700">
-                    <span className="text-slate-500 block text-[10px]">
-                      {isEn ? 'GitHub Release' : 'الإصدار المتاح:'}
-                    </span>
-                    <strong
-                      data-testid="update-modal-latest-version"
-                      className={`text-xs block ${
-                        updateInfo.hasUpdate
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-slate-800 dark:text-slate-200'
-                      }`}
-                    >
-                      v{updateInfo.latestVersion}
-                    </strong>
-                    <span
-                      data-testid="update-modal-release-date"
-                      className="inline-flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 mt-0.5"
-                    >
-                      <CalendarDays className="w-3 h-3 opacity-75" />
-                      {formattedPublishedDate}
-                    </span>
-                  </div>
-
-                  <div className="col-span-2 sm:col-span-1 bg-white/90 dark:bg-slate-900/90 p-2 rounded-lg border border-slate-200 dark:border-slate-700">
-                    <span className="text-slate-500 block text-[10px]">
-                      {isEn ? 'Package Size' : 'حجم التحديث:'}
-                    </span>
-                    <strong
-                      data-testid="update-modal-package-size"
-                      className="inline-flex items-center gap-1 text-slate-800 dark:text-slate-200 text-xs mt-0.5"
-                    >
-                      <HardDrive className="w-3 h-3 opacity-75" />
-                      {primaryPlatformSizeText ||
-                        (isEn ? 'Unavailable' : 'غير متوفر من المستودع')}
-                    </strong>
-                    {(exeSizeText || apkSizeText) && (
-                      <span className="block text-[10px] text-slate-400 mt-0.5 truncate">
-                        {exeSizeText ? `EXE: ${exeSizeText}` : ''}
-                        {exeSizeText && apkSizeText ? ' · ' : ''}
-                        {apkSizeText ? `APK: ${apkSizeText}` : ''}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono-num flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <span>
-                    {isEn ? 'Last checked:' : 'آخر فحص:'} {updateInfo.checkedAt}
-                  </span>
-                  {updateInfo.commitSha && <span>#{updateInfo.commitSha}</span>}
-                </div>
-              </div>
-
-              {updateInfo.hasUpdate ? (
-                <div className="space-y-2.5">
-                  <button
-                    type="button"
-                    data-testid="in-app-update-now-btn"
-                    disabled={isUpdating}
-                    onClick={() => {
-                      void handleInstallClick();
-                    }}
-                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 px-4 py-3 text-sm font-bold text-white transition-colors shadow-sm disabled:opacity-70"
-                  >
-                    <RefreshCw
-                      className={`w-4 h-4 ${isUpdating ? 'animate-spin' : ''}`}
-                      aria-hidden="true"
-                    />
-                    <span>
-                      {isUpdating
-                        ? isEn
-                          ? 'Installing Update...'
-                          : 'جاري التحديث داخل البرنامج...'
-                        : isEn
-                        ? `Install Update (v${updateInfo.latestVersion})`
-                        : `تثبيت التحديث الجديد (v${updateInfo.latestVersion}) داخل البرنامج`}
-                    </span>
-                  </button>
-
-                  {progress && (
-                    <div
-                      data-testid="in-app-update-progress"
-                      className="rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/80 dark:bg-sky-950/40 p-2.5 space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between text-[11px] font-semibold text-sky-900 dark:text-sky-200">
-                        <span>{progress.message}</span>
-                        <span className="font-mono-num">{progress.percent}%</span>
-                      </div>
-                      <div className="h-1.5 w-full rounded-full bg-sky-200 dark:bg-sky-900 overflow-hidden">
-                        <div
-                          className="h-full bg-emerald-600 transition-all duration-200"
-                          style={{ width: `${Math.max(5, Math.min(100, progress.percent))}%` }}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {errorMsg && (
-                    <div
-                      role="alert"
-                      className="flex items-center gap-2 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-300"
-                    >
-                      <AlertTriangle className="w-4 h-4 shrink-0" />
-                      <span>{errorMsg}</span>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/30 p-3 flex items-center gap-2.5 text-xs text-emerald-900 dark:text-emerald-200 font-semibold">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>
-                    {isEn
-                      ? 'You are running the latest release from GitHub.'
-                      : 'البرنامج محدث بالكامل لديك ولا توجد أي إصدارات أحدث منشورة على المستودع لتثبيتها.'}
-                  </span>
-                </div>
-              )}
-
-              {updateInfo.hasUpdate && (
-                <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
-                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-2">
-                    {isEn
-                      ? 'Or download standalone installers:'
-                      : 'أو تحميل الحزم يدوياً للأجهزة الأخرى:'}
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <a
-                      href={exeUrl}
-                      {...exeLinkProps}
-                      data-testid="update-modal-download-exe"
-                      className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-                    >
-                      <Monitor className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>
-                        {isEn ? 'Windows (EXE)' : 'تنزيل ويندوز (EXE)'}
-                        {exeSizeText ? ` · ${exeSizeText}` : ''}
-                      </span>
-                      <ArrowDownToLine className="w-3 h-3 opacity-70" />
-                    </a>
-
-                    <a
-                      href={apkUrl}
-                      {...apkLinkProps}
-                      data-testid="update-modal-download-apk"
-                      className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-                    >
-                      <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>
-                        {isEn ? 'Android (APK)' : 'تنزيل أندرويد (APK)'}
-                        {apkSizeText ? ` · ${apkSizeText}` : ''}
-                      </span>
-                      <ArrowDownToLine className="w-3 h-3 opacity-70" />
-                    </a>
-                  </div>
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2 pt-1">
-                {updateInfo.hasUpdate && (
-                  <button
-                    type="button"
-                    disabled={isUpdating}
-                    onClick={() => {
-                      if (updateInfo?.latestVersion) {
-                        skipAppUpdateVersion(updateInfo.latestVersion);
-                      }
-                      onClose();
-                    }}
-                    className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
-                  >
-                    {isEn ? 'Skip Version' : 'تخطي هذا الإصدار'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={isUpdating}
-                  onClick={onClose}
-                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
+              {isChecking && !updateInfo ? (
+                <div
+                  data-testid="update-modal-checking-state"
+                  className="rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/30 p-5 flex flex-col items-center justify-center gap-3 text-center"
                 >
-                  {updateInfo.hasUpdate
-                    ? isEn
-                      ? 'Later'
-                      : 'لاحقاً'
-                    : isEn
-                    ? 'Close'
-                    : 'إغلاق'}
-                </button>
-              </div>
+                  <Loader2 className="w-7 h-7 text-sky-600 dark:text-sky-400 animate-spin" />
+                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    {isEn
+                      ? 'Fetching latest GitHub Release & version.json timestamps...'
+                      : 'جاري فحص أحدث حزمة منشورة وتاريخ النشر في مستودع GitHub...'}
+                  </p>
+                </div>
+              ) : updateInfo ? (
+                <>
+                  <div
+                    className={`rounded-xl border p-3.5 space-y-2.5 ${
+                      updateInfo.hasUpdate
+                        ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                      <div className="flex items-center gap-1.5">
+                        <CheckCircle2
+                          className={`w-4 h-4 shrink-0 ${
+                            updateInfo.hasUpdate ? 'text-amber-500' : 'text-emerald-500'
+                          }`}
+                        />
+                        <span>{updateInfo.releaseTitle}</span>
+                      </div>
+                      {updateInfo.hasUpdate && (
+                        <span
+                          data-testid="update-modal-reason-badge"
+                          className={`text-[10px] font-semibold px-2 py-0.5 rounded-md ${
+                            isSameVersionNewerDate
+                              ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-400/30'
+                              : 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-400/30'
+                          }`}
+                        >
+                          {isSameVersionNewerDate
+                            ? isEn
+                              ? 'Newer publish date'
+                              : 'تاريخ نشر أحدث'
+                            : isEn
+                            ? 'Newer version'
+                            : 'إصدار أحدث'}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                      {updateInfo.releaseNotes}
+                    </p>
+
+                    <div className="pt-2 border-t border-slate-200 dark:border-slate-700/60 grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] font-mono-num">
+                      <div className="bg-white/90 dark:bg-slate-900/90 p-2 rounded-lg border border-slate-200 dark:border-slate-700">
+                        <span className="text-slate-500 block text-[10px]">
+                          {isEn ? 'Installed Version' : 'الإصدار المثبت:'}
+                        </span>
+                        <strong
+                          data-testid="update-modal-current-version"
+                          className="text-slate-800 dark:text-slate-200 text-xs block"
+                        >
+                          v{updateInfo.currentVersion}
+                        </strong>
+                        {formattedLocalDate && (
+                          <span
+                            data-testid="update-modal-local-date"
+                            className="text-[10px] text-slate-400 block mt-0.5"
+                          >
+                            {formattedLocalDate}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="bg-white/90 dark:bg-slate-900/90 p-2 rounded-lg border border-slate-200 dark:border-slate-700">
+                        <span className="text-slate-500 block text-[10px]">
+                          {isEn ? 'GitHub Release' : 'الإصدار المتاح:'}
+                        </span>
+                        <strong
+                          data-testid="update-modal-latest-version"
+                          className={`text-xs block ${
+                            updateInfo.hasUpdate
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-slate-800 dark:text-slate-200'
+                          }`}
+                        >
+                          v{updateInfo.latestVersion}
+                        </strong>
+                        <span
+                          data-testid="update-modal-release-date"
+                          className="inline-flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 mt-0.5"
+                        >
+                          <CalendarDays className="w-3 h-3 opacity-75" />
+                          {formattedPublishedDate}
+                        </span>
+                      </div>
+
+                      <div className="col-span-2 sm:col-span-1 bg-white/90 dark:bg-slate-900/90 p-2 rounded-lg border border-slate-200 dark:border-slate-700">
+                        <span className="text-slate-500 block text-[10px]">
+                          {isEn ? 'Package Size' : 'حجم التحديث:'}
+                        </span>
+                        <strong
+                          data-testid="update-modal-package-size"
+                          className="inline-flex items-center gap-1 text-slate-800 dark:text-slate-200 text-xs mt-0.5"
+                        >
+                          <HardDrive className="w-3 h-3 opacity-75" />
+                          {primaryPlatformSizeText ||
+                            (isEn ? 'Unavailable' : 'غير متوفر من المستودع')}
+                        </strong>
+                        {(exeSizeText || apkSizeText) && (
+                          <span className="block text-[10px] text-slate-400 mt-0.5 truncate">
+                            {exeSizeText ? `EXE: ${exeSizeText}` : ''}
+                            {exeSizeText && apkSizeText ? ' · ' : ''}
+                            {apkSizeText ? `APK: ${apkSizeText}` : ''}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono-num flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                      <span>
+                        {isEn ? 'Last checked:' : 'آخر فحص:'} {updateInfo.checkedAt}
+                      </span>
+                      {updateInfo.commitSha && <span>#{updateInfo.commitSha}</span>}
+                    </div>
+                  </div>
+
+                  {updateInfo.hasUpdate ? (
+                    <div className="space-y-2.5">
+                      <button
+                        type="button"
+                        data-testid="in-app-update-now-btn"
+                        disabled={isUpdating || isChecking}
+                        onClick={() => {
+                          void handleInstallClick();
+                        }}
+                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 px-4 py-3 text-sm font-bold text-white transition-colors shadow-sm disabled:opacity-70 cursor-pointer"
+                      >
+                        <RefreshCw
+                          className={`w-4 h-4 ${isUpdating ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {isUpdating
+                            ? isEn
+                              ? 'Installing Update...'
+                              : 'جاري التحديث داخل البرنامج...'
+                            : isEn
+                            ? `Install Update (v${updateInfo.latestVersion})`
+                            : `تثبيت التحديث الآن (v${updateInfo.latestVersion}) داخل البرنامج`}
+                        </span>
+                      </button>
+
+                      {progress && (
+                        <div
+                          data-testid="in-app-update-progress"
+                          className="rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/80 dark:bg-sky-950/40 p-2.5 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-sky-900 dark:text-sky-200">
+                            <span>{progress.message}</span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="font-mono-num">{progress.percent}%</span>
+                              {isUpdating && onCancelInAppUpdate && (
+                                <button
+                                  type="button"
+                                  data-testid="in-app-update-cancel-btn"
+                                  onClick={onCancelInAppUpdate}
+                                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-bold bg-rose-500/15 text-rose-700 dark:text-rose-300 hover:bg-rose-500/25 cursor-pointer"
+                                >
+                                  <Ban className="w-3 h-3" />
+                                  {isEn ? 'Cancel' : 'إلغاء'}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <div className="h-1.5 w-full rounded-full bg-sky-200 dark:bg-sky-900 overflow-hidden">
+                            <div
+                              className="h-full bg-emerald-600 transition-all duration-200"
+                              style={{ width: `${Math.max(5, Math.min(100, progress.percent))}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {errorMsg && (
+                        <div
+                          role="alert"
+                          className="flex items-center gap-2 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-300"
+                        >
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          <span>{errorMsg}</span>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/30 p-3 flex items-center gap-2.5 text-xs text-emerald-900 dark:text-emerald-200 font-semibold">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>
+                        {isEn
+                          ? 'You are running the latest release from GitHub.'
+                          : 'البرنامج محدث بالكامل وفق أحدث إصدار وتاريخ نشر متاح على GitHub.'}
+                      </span>
+                    </div>
+                  )}
+
+                  {updateInfo.hasUpdate && (
+                    <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-2">
+                        {isEn
+                          ? 'Or download standalone installers:'
+                          : 'أو تحميل الحزم يدوياً للأجهزة الأخرى:'}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <a
+                          href={exeUrl}
+                          {...exeLinkProps}
+                          data-testid="update-modal-download-exe"
+                          className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                        >
+                          <Monitor className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {isEn ? 'Windows (EXE)' : 'تنزيل ويندوز (EXE)'}
+                            {exeSizeText ? ` · ${exeSizeText}` : ''}
+                          </span>
+                          <ArrowDownToLine className="w-3 h-3 opacity-70" />
+                        </a>
+
+                        <a
+                          href={apkUrl}
+                          {...apkLinkProps}
+                          data-testid="update-modal-download-apk"
+                          className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                        >
+                          <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {isEn ? 'Android (APK)' : 'تنزيل أندرويد (APK)'}
+                            {apkSizeText ? ` · ${apkSizeText}` : ''}
+                          </span>
+                          <ArrowDownToLine className="w-3 h-3 opacity-70" />
+                        </a>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    {onCheckAgain ? (
+                      <button
+                        type="button"
+                        data-testid="update-modal-recheck-btn"
+                        disabled={isUpdating || isChecking}
+                        onClick={() => {
+                          void onCheckAgain();
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300/70 dark:border-sky-700 bg-sky-50/70 dark:bg-sky-950/40 px-3 py-2 text-xs font-semibold text-sky-800 dark:text-sky-200 hover:bg-sky-100 dark:hover:bg-sky-900/50 transition-colors disabled:opacity-50 cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isChecking ? 'animate-spin' : ''}`} />
+                        <span>{isEn ? 'Check Again' : 'إعادة الفحص الآن'}</span>
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+
+                    <div className="flex items-center gap-2">
+                      {updateInfo.hasUpdate && (
+                        <button
+                          type="button"
+                          disabled={isUpdating}
+                          onClick={() => {
+                            if (updateInfo?.latestVersion) {
+                              skipAppUpdateVersion(updateInfo.latestVersion);
+                            }
+                            onClose();
+                          }}
+                          className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 cursor-pointer"
+                        >
+                          {isEn ? 'Skip Version' : 'تخطي هذا الإصدار'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isUpdating}
+                        onClick={onClose}
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 cursor-pointer"
+                      >
+                        {updateInfo.hasUpdate
+                          ? isEn
+                            ? 'Later'
+                            : 'لاحقاً'
+                          : isEn
+                          ? 'Close'
+                          : 'إغلاق'}
+                      </button>
+                    </div>
+                  </div>
+                </>
+              ) : null}
             </div>
           </motion.div>
         </motion.div>

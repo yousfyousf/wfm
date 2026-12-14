@@ -25,11 +25,13 @@ import {
 import {
   ACCENT_SWATCHES,
   BRAND_ICON_OPTIONS,
+  STAT_CARD_PALETTES,
   THEME_PRESETS,
   getLastAutoLowSpecEvaluation,
   type AppearancePreferences,
   type BrandIconId,
   type GlassIntensity,
+  type StatCardPaletteId,
   type ThemePresetId,
 } from '../utils/appearance';
 import {
@@ -574,6 +576,69 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                         <span className="text-[10px] font-semibold truncate max-w-full">
                           {isEn ? swatch.labelEn : swatch.label}
                         </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Prominent Reports Stat Cards Color Palette */}
+              <div className="space-y-2.5" data-testid="stat-card-palette-section">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                    {isEn
+                      ? 'Top Reports Stat Cards Palette'
+                      : 'ألوان بطاقات الإحصائيات البارزة في أعلى لوحة البلاغات'}
+                  </h3>
+                  <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                    {isEn ? 'Live workspace KPI strip' : 'تتغير فوراً أعلى الجدول'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {STAT_CARD_PALETTES.map((pal) => {
+                    const selected = (appearance.statCardPalette || 'default') === pal.id;
+                    return (
+                      <button
+                        key={pal.id}
+                        type="button"
+                        data-testid={`appearance-stat-palette-${pal.id}`}
+                        onClick={() => {
+                          onUpdateAppearance({ statCardPalette: pal.id as StatCardPaletteId });
+                          onNotify?.(
+                            isEn
+                              ? `Stat cards color: ${pal.labelEn}`
+                              : `تم تغيير ألوان بطاقات الإحصائيات إلى: ${pal.labelAr}`
+                          );
+                        }}
+                        className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-start transition-all cursor-pointer ${
+                          selected
+                            ? 'bg-white/85 dark:bg-slate-800/90 ring-1'
+                            : 'glass-subtle hover:border-slate-400/60'
+                        }`}
+                        style={
+                          selected
+                            ? {
+                                borderColor: appearance.accentColor,
+                                boxShadow: `0 0 0 1px ${appearance.accentColor}`,
+                              }
+                            : undefined
+                        }
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold truncate text-slate-900 dark:text-white">
+                            {isEn ? pal.labelEn : pal.labelAr}
+                          </div>
+                          <div className="flex items-center gap-1 mt-1">
+                            {pal.swatches.map((hex, idx) => (
+                              <span
+                                key={idx}
+                                className="w-3 h-3 rounded-full border border-white/50"
+                                style={{ backgroundColor: hex }}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                        {selected && <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />}
                       </button>
                     );
                   })}

@@ -188,3 +188,51 @@ test('template rollback snapshot saves, restores, and clears cleanly', () => {
   clearPreviousTemplateSnapshot();
   assert.equal(loadPreviousTemplateSnapshot(), null);
 });
+
+import { normalizeAndEnsureTemplateCompatibility } from './templateSchema';
+import {
+  FLOWMETER_PHOTO_CUSTOM_KEY,
+  FLOWMETER_READING_CUSTOM_KEY,
+} from './flowmeterLogic';
+
+test('normalizeAndEnsureTemplateCompatibility preserves editable fields and maps flowmeter spreadsheets cleanly', async () => {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('كمية المياه الموزعة بالغزالة');
+  ws.addRow(['التاريخ', 'المدينة', 'قراءة العداد الحالية', 'صورة القراءة', 'ملاحظات']);
+  ws.addRow(['01-12-2026', 'الغزالة', 1000, '', 'قراءة أولية']);
+  const buf = await wb.xlsx.writeBuffer();
+
+  const outcome = await extractTemplateFromSpreadsheetBuffer(
+    buf as ArrayBuffer,
+    'كمية_المياه_الموزعة_بالغزالة.xlsx',
+    { lang: 'ar' }
+  );
+  assert.equal(outcome.ok, true);
+  assert.ok(outcome.template);
+  assert.equal(outcome.template!.category, 'pumping');
+  assert.ok(
+    outcome.template!.customColumns.some((c) => c.id === FLOWMETER_READING_CUSTOM_KEY && c.type === 'number')
+  );
+  assert.ok(
+    outcome.template!.customColumns.some((c) => c.id === FLOWMETER_PHOTO_CUSTOM_KEY && c.type === 'image')
+  );
+
+  // Also test compatibility normalization directly on an incomplete partial object
+  const normalized = normalizeAndEnsureTemplateCompatibility({
+    name: 'قراءة الفولوميتر اليومي',
+    customColumns: [
+      { id: 'c1', name: 'عدد ساعات الضخ', type: 'text' },
+      { id: 'c2', name: 'تاريخ الفحص', type: 'text' },
+    ],
+  });
+  assert.equal(normalized.category, 'pumping');
+  assert.ok(normalized.customColumns.some((c) => c.id === FLOWMETER_READING_CUSTOM_KEY));
+  assert.equal(
+    normalized.customColumns.find((c) => c.name === 'عدد ساعات الضخ')?.type,
+    'number'
+  );
+  assert.equal(
+    normalized.customColumns.find((c) => c.name === 'تاريخ الفحص')?.type,
+    'date'
+  );
+});

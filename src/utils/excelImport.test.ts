@@ -448,6 +448,36 @@ test('extracts WPS DISPIMG cell images, floating custom-column images, and repor
   assert.equal(parsed.imageSyncWarnings.length, 0);
 });
 
+test('imports flowmeter workbook cleanly in flowmeter mode without CCB errors and computes carry-forward TOTAL', async () => {
+  const ExcelJS = (await import('exceljs')).default;
+  const { applyFlowmeterCarryForward, FLOWMETER_READING_CUSTOM_KEY } = await import('./flowmeterLogic');
 
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('كمية المياه الموزعة بالغزالة');
+  ws.addRow(['التاريخ', 'المدينة / القرية', 'قراءة العداد', 'ملاحظات']);
+  ws.addRow(['01-12-2026', 'الغزالة', 1000, 'قراءة أولية']);
+  ws.addRow(['02-12-2026', 'الغزالة', '', 'تعذر القراءة']);
+  ws.addRow(['03-12-2026', 'الغزالة', 1500, 'قراءة لاحقة']);
 
+  const buf = new Uint8Array(await wb.xlsx.writeBuffer());
+  const parsed = await parseExcelWorkbookBuffer(buf, [], [], {
+    templateMode: 'flowmeter',
+    programNameHint: 'كمية المياه الموزعة بالغزالة',
+    requireDelayReason: false,
+  });
 
+  assert.equal(parsed.hasIssues, false);
+  assert.equal(parsed.records.length, 3);
+  assert.ok(
+    parsed.newCustomColumns.some((c) => c.id === FLOWMETER_READING_CUSTOM_KEY),
+    'Expected auto-discovered flowmeter reading custom column'
+  );
+
+  const carry = applyFlowmeterCarryForward(parsed.records, parsed.newCustomColumns);
+  assert.equal(carry.byRecordId[parsed.records[0].id]?.dailyQuantity, 0);
+  assert.equal(carry.byRecordId[parsed.records[1].id]?.isCarriedForward, true);
+  assert.equal(carry.byRecordId[parsed.records[1].id]?.effectiveReading, 1000);
+  assert.equal(carry.byRecordId[parsed.records[1].id]?.dailyQuantity, 0);
+  assert.equal(carry.byRecordId[parsed.records[2].id]?.dailyQuantity, 500);
+  assert.equal(carry.totalQuantity, 500);
+});

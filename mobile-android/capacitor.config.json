@@ -1,6 +1,6 @@
 {
   "appId": "com.balaghat.tracker",
-  "appName": "نظام متابعة البلاغات",
+  "appName": "نظام المتابعة",
   "webDir": "../dist",
   "server": {
     "androidScheme": "https"

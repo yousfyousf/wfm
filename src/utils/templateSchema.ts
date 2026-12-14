@@ -16,6 +16,11 @@ import type {
   PublicSharedTemplate,
   SharedTemplateCategory,
 } from './templatesClient';
+import {
+  FLOWMETER_PHOTO_CUSTOM_KEY,
+  FLOWMETER_READING_CUSTOM_KEY,
+  isFlowmeterTemplate,
+} from './flowmeterLogic';
 
 export const EXPORTED_TEMPLATE_SCHEMA_VERSION = 'balaghat-template-v1' as const;
 export const PREVIOUS_TEMPLATE_SNAPSHOT_KEY = 'balaghat_prev_template_snapshot_v1';
@@ -57,6 +62,7 @@ export interface PortableTemplateSchema {
     name: string;
     type: CustomColumnType;
   }>;
+  hiddenColumns?: string[];
   excelStyle?: ExcelTableStyleConfig;
   analyticsLayout?: {
     panels: AnalyticsPanelConfigItem[];
@@ -212,6 +218,9 @@ export function inferCustomColumnTypeFromHeader(header: string): CustomColumnTyp
   if (
     norm.includes('كمية') ||
     norm.includes('مقدار') ||
+    norm.includes('قراءة') ||
+    norm.includes('قراءه') ||
+    norm.includes('فولوميتر') ||
     norm.includes('عدد') ||
     norm.includes('منسوب') ||
     norm.includes('ضغط') ||
@@ -219,6 +228,8 @@ export function inferCustomColumnTypeFromHeader(header: string): CustomColumnTyp
     norm.includes('مدة') ||
     norm.includes('متر') ||
     norm.includes('نسبة') ||
+    norm.includes('reading') ||
+    norm.includes('flowmeter') ||
     norm.includes('qty') ||
     norm.includes('quantity') ||
     norm.includes('volume') ||
@@ -233,6 +244,109 @@ export function inferCustomColumnTypeFromHeader(header: string): CustomColumnTyp
     return 'number';
   }
   return 'text';
+}
+
+/**
+ * Schema Compatibility & Normalization Layer:
+ * Ensures any imported, shared, or custom template conforms to a valid editable schema
+ * with normalized column titles, deduplicated & properly typed custom columns, and flowmeter support.
+ */
+export function normalizeAndEnsureTemplateCompatibility(
+  input: Omit<Partial<PortableTemplateSchema>, 'excelStyle' | 'analyticsLayout'> &
+    Omit<Partial<PublicSharedTemplate>, 'excelStyle' | 'analyticsLayout'> & {
+      excelStyle?: Partial<ExcelTableStyleConfig>;
+      analyticsLayout?: { panels?: AnalyticsPanelConfigItem[] };
+    },
+  options?: { ensureFlowmeterReadingColumn?: boolean }
+): PortableTemplateSchema {
+  const rawName = sanitizeLabel(input.name, 90);
+  const rawProgram = sanitizeLabel(input.programName, 80);
+  const resolvedProgram = rawProgram || rawName || 'قالب مخصص';
+  const resolvedName = rawName || resolvedProgram;
+
+  const columnTitles = sanitizeColumnTitlesRecord(input.columnTitles);
+  const rawCols = Array.isArray(input.customColumns) ? input.customColumns : [];
+  const normalizedCols = sanitizeCustomColumnsArray(
+    rawCols.map((col) => {
+      if (!col || typeof col !== 'object') return col;
+      const inferred = inferCustomColumnTypeFromHeader(String(col.name || ''));
+      const explicitType = col.type ? sanitizeColumnType(col.type) : inferred;
+      const finalType =
+        explicitType === 'text' && inferred !== 'text' ? inferred : explicitType;
+      return {
+        ...col,
+        type: finalType,
+      };
+    })
+  );
+
+  const detectedFlowmeter = isFlowmeterTemplate({
+    programName: resolvedProgram,
+    templateName: resolvedName,
+    category: input.category,
+    columnTitles,
+    customColumns: normalizedCols,
+  });
+
+  if (
+    detectedFlowmeter &&
+    options?.ensureFlowmeterReadingColumn !== false &&
+    !normalizedCols.some(
+      (c) =>
+        c.id === FLOWMETER_READING_CUSTOM_KEY ||
+        /قراءة|فولوميتر|reading|flowmeter/i.test(c.name)
+    )
+  ) {
+    normalizedCols.unshift({
+      id: FLOWMETER_READING_CUSTOM_KEY,
+      name: 'قراءة الفولوميتر',
+      type: 'number',
+    });
+  }
+
+  const hiddenColumns = Array.isArray(input.hiddenColumns)
+    ? Array.from(
+        new Set(
+          input.hiddenColumns
+            .map((k) => sanitizeLabel(k, 60))
+            .filter(Boolean)
+        )
+      )
+    : undefined;
+
+  const category = detectedFlowmeter
+    ? 'pumping'
+    : sanitizeCategory(input.category);
+
+  const excelStyle = input.excelStyle
+    ? normalizeExcelStyleConfig(input.excelStyle)
+    : undefined;
+
+  const rawPanels = (input.analyticsLayout as { panels?: AnalyticsPanelConfigItem[] } | undefined)
+    ?.panels;
+  const analyticsLayout =
+    Array.isArray(rawPanels) && rawPanels.length > 0
+      ? { panels: normalizeAnalyticsPanels(rawPanels) }
+      : undefined;
+
+  const exportedAt =
+    typeof input.exportedAt === 'string' && !Number.isNaN(Date.parse(input.exportedAt))
+      ? new Date(input.exportedAt).toISOString()
+      : new Date().toISOString();
+
+  return {
+    schemaVersion: EXPORTED_TEMPLATE_SCHEMA_VERSION,
+    exportedAt,
+    name: resolvedName,
+    description: sanitizeLabel(input.description || '', 300),
+    category,
+    programName: resolvedProgram,
+    columnTitles,
+    customColumns: normalizedCols,
+    ...(hiddenColumns && hiddenColumns.length > 0 ? { hiddenColumns } : {}),
+    ...(excelStyle ? { excelStyle } : {}),
+    ...(analyticsLayout ? { analyticsLayout } : {}),
+  };
 }
 
 /**
@@ -290,19 +404,20 @@ export function buildPortableTemplateJson(
 export function toApplicableSharedTemplate(
   schema: PortableTemplateSchema
 ): PublicSharedTemplate {
+  const normalized = normalizeAndEnsureTemplateCompatibility(schema);
   return {
     id: `imported_${Date.now().toString(36)}`,
-    name: schema.name,
-    description: schema.description,
-    category: schema.category,
-    programName: schema.programName,
-    columnTitles: schema.columnTitles,
-    customColumns: schema.customColumns,
-    ...(schema.excelStyle ? { excelStyle: schema.excelStyle } : {}),
-    ...(schema.analyticsLayout ? { analyticsLayout: schema.analyticsLayout } : {}),
+    name: normalized.name,
+    description: normalized.description,
+    category: normalized.category,
+    programName: normalized.programName,
+    columnTitles: normalized.columnTitles,
+    customColumns: normalized.customColumns,
+    ...(normalized.excelStyle ? { excelStyle: normalized.excelStyle } : {}),
+    ...(normalized.analyticsLayout ? { analyticsLayout: normalized.analyticsLayout } : {}),
     createdByName: 'قالب مستورد',
-    createdAt: schema.exportedAt,
-    updatedAt: schema.exportedAt,
+    createdAt: normalized.exportedAt,
+    updatedAt: normalized.exportedAt,
     isActive: true,
     trialsCount: 0,
   };
@@ -723,6 +838,20 @@ export async function extractTemplateFromSpreadsheetBuffer(
     };
   }
 
+  const resolvedProgramName =
+    sanitizeLabel(options?.programNameHint, 80) ||
+    baseTitle ||
+    (sheetTitle && !/^sheet\d*$/i.test(sheetTitle) && !/^ورقة/.test(sheetTitle) ? sheetTitle : '') ||
+    (isEn ? 'Imported Spreadsheet Template' : 'قالب مستورد من جدول إكسيل');
+
+  const sheetLooksLikeFlowmeter =
+    isFlowmeterTemplate({ programName: resolvedProgramName, templateName: sheetTitle }) ||
+    dedupedHeaders.some((h) =>
+      /فولوميتر|كمية المياه الموزعة|قراءة العداد|قراءة الفولوميتر|flowmeter|water distribution/i.test(
+        h
+      )
+    );
+
   const columnTitles: Record<string, string> = {};
   const customColumns: Array<{ id: string; name: string; type: CustomColumnType }> = [];
   const usedCoreKeys = new Set<string>();
@@ -730,6 +859,31 @@ export async function extractTemplateFromSpreadsheetBuffer(
   for (const header of dedupedHeaders.slice(0, 40)) {
     const low = header.toLowerCase();
     if (SKIPPED_FIXED_SYSTEM_HEADERS.has(low)) continue;
+
+    if (sheetLooksLikeFlowmeter) {
+      if (
+        /قراءة العداد|قراءة الفولوميتر|القراءة الحالية|قراءة|reading|flowmeter/i.test(header) &&
+        !customColumns.some((c) => c.id === FLOWMETER_READING_CUSTOM_KEY)
+      ) {
+        customColumns.push({
+          id: FLOWMETER_READING_CUSTOM_KEY,
+          name: header,
+          type: 'number',
+        });
+        continue;
+      }
+      if (
+        /صورة القراءة|صورة العداد|صورة الفولوميتر|photo|image/i.test(header) &&
+        !customColumns.some((c) => c.id === FLOWMETER_PHOTO_CUSTOM_KEY)
+      ) {
+        customColumns.push({
+          id: FLOWMETER_PHOTO_CUSTOM_KEY,
+          name: header,
+          type: 'image',
+        });
+        continue;
+      }
+    }
 
     const matchedCore = matchCoreColumnKey(header);
     if (matchedCore && !usedCoreKeys.has(matchedCore)) {
@@ -745,20 +899,14 @@ export async function extractTemplateFromSpreadsheetBuffer(
     });
   }
 
-  const resolvedProgramName =
-    sanitizeLabel(options?.programNameHint, 80) ||
-    baseTitle ||
-    (sheetTitle && !/^sheet\d*$/i.test(sheetTitle) && !/^ورقة/.test(sheetTitle) ? sheetTitle : '') ||
-    (isEn ? 'Imported Spreadsheet Template' : 'قالب مستورد من جدول إكسيل');
-
-  const template: PortableTemplateSchema = {
+  const template = normalizeAndEnsureTemplateCompatibility({
     schemaVersion: EXPORTED_TEMPLATE_SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
     name: resolvedProgramName,
     description: isEn
       ? `Extracted automatically from ${sourceFormat.toUpperCase()} (${dedupedHeaders.length} columns)`
       : `تم استخراج الهيكل والأعمدة تلقائياً من ملف ${sourceFormat.toUpperCase()} (${dedupedHeaders.length} عمود)`,
-    category: 'custom',
+    category: sheetLooksLikeFlowmeter ? 'pumping' : 'custom',
     programName: resolvedProgramName,
     columnTitles,
     customColumns,
@@ -766,15 +914,15 @@ export async function extractTemplateFromSpreadsheetBuffer(
       ? normalizeExcelStyleConfig(options.excelStyle)
       : { ...DEFAULT_EXCEL_STYLE_CONFIG },
     analyticsLayout: { panels: [...DEFAULT_ANALYTICS_PANELS] },
-  };
+  });
 
   return {
     ok: true,
     template,
     summary: {
       sourceFormat,
-      coreTitlesCount: Object.keys(columnTitles).length,
-      customColumnsCount: customColumns.length,
+      coreTitlesCount: Object.keys(template.columnTitles).length,
+      customColumnsCount: template.customColumns.length,
       hasExcelStyle: true,
       hasAnalyticsLayout: true,
       detectedHeaders: dedupedHeaders,

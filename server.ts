@@ -360,6 +360,7 @@ async function startServer() {
     postsFilePath: path.join(serverDataDir, 'social-posts.json'),
     chatsFilePath: path.join(serverDataDir, 'social-chats.json'),
   });
+  socialStore.ensureWelcomePost();
 
   const isHttpsRequest = (req: express.Request): boolean => {
     const xfProto = typeof req.headers['x-forwarded-proto'] === 'string'

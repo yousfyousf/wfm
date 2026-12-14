@@ -976,7 +976,7 @@ function downloadFileWithProgress(url, destPath, onProgress, redirectsLeft = 6) 
     }
     const req = https.get(
       url,
-      { headers: { 'User-Agent': 'BalaghatTracker-Updater' } },
+      { headers: { 'User-Agent': 'BalaghatTracker-Updater' }, timeout: 45000 },
       (res) => {
         if (
           res.statusCode &&
@@ -1028,8 +1028,32 @@ function downloadFileWithProgress(url, destPath, onProgress, redirectsLeft = 6) 
         });
       }
     );
+    req.on('timeout', () => {
+      req.destroy(new Error('انتهت مهلة تنزيل ملف التحديث بسبب بطء الشبكة.'));
+    });
     req.on('error', reject);
   });
+}
+
+async function downloadFileWithRetry(url, destPath, onProgress, maxRetries = 3) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      return await downloadFileWithProgress(url, destPath, onProgress);
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxRetries) {
+        if (onProgress) {
+          onProgress(
+            15,
+            `ضعف في الاتصال، جاري إعادة المحاولة تلقائياً (${attempt}/${maxRetries})...`
+          );
+        }
+        await new Promise((r) => setTimeout(r, attempt * 1200));
+      }
+    }
+  }
+  throw lastErr || new Error('فشل تنزيل ملف التحديث بعد عدة محاولات.');
 }
 
 function fetchGitHubReleaseJson(apiUrl) {
@@ -1141,8 +1165,8 @@ ipcMain.handle('install-in-app-update', async (event, { downloadUrl } = {}) => {
     }
 
     sendProgress(10, 'جاري تحميل التحديث داخل البرنامج...');
-    await downloadFileWithProgress(resolvedUrl, tempInstallerPath, (percent) => {
-      sendProgress(percent, `جاري تنزيل التحديث (${percent}%)...`);
+    await downloadFileWithRetry(resolvedUrl, tempInstallerPath, (percent, msg) => {
+      sendProgress(percent, typeof msg === 'string' ? msg : `جاري تنزيل التحديث (${percent}%)...`);
     });
 
     sendProgress(100, 'جاري تثبيت التحديث وإعادة تشغيل البرنامج...');

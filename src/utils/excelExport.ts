@@ -15,6 +15,10 @@ import {
   type ExcelTableStyleConfig,
 } from './excelStyleConfig';
 import type { SupportedLanguage } from './i18n';
+import {
+  applyFlowmeterCarryForward,
+  isFlowmeterTemplate,
+} from './flowmeterLogic';
 
 const COLUMN_WIDTHS = [6, 14, 22, 16, 20, 15, 15, 19, 15, 16, 22, 16, 28, 19, 19];
 
@@ -101,9 +105,28 @@ export async function exportReportsToExcelBlob(
     options.hiddenColumns || []
   );
 
+  const isFlowmeterMode =
+    !isSummary &&
+    isFlowmeterTemplate({
+      programName: options.programName,
+      columnTitles: options.columnTitles,
+      customColumns,
+    });
+  const flowmeterComputed = isFlowmeterMode
+    ? applyFlowmeterCarryForward(reports, customColumns)
+    : null;
+
   const allHeaders = isSummary
     ? [...SUMMARY_EXCEL_COLUMNS]
-    : resolvedColumns.map((c) => c.title);
+    : [
+        ...resolvedColumns.map((c) => c.title),
+        ...(isFlowmeterMode
+          ? [
+              options.language === 'en' ? 'Daily Quantity' : 'الكمية اليومية',
+              options.language === 'en' ? 'Carry-Forward Status' : 'حالة الترحيل',
+            ]
+          : []),
+      ];
   const lastColLetter = getExcelColumnLetter(allHeaders.length);
 
   const usedSheetNames = new Set<string>();
@@ -263,6 +286,28 @@ export async function exportReportsToExcelBlob(
             }
           });
 
+      if (isFlowmeterMode && flowmeterComputed) {
+        const fmRow = flowmeterComputed.byRecordId[rec.id];
+        rowValues.push(fmRow ? fmRow.dailyQuantity : 0);
+        rowValues.push(
+          fmRow?.isCarriedForward
+            ? options.language === 'en'
+              ? 'Carried Forward'
+              : 'ترحيل تلقائي'
+            : fmRow?.isNegativeDelta
+            ? options.language === 'en'
+              ? 'Warning: Reading Decreased'
+              : 'تنبيه: القراءة أقل من السابقة'
+            : fmRow?.isBaseline
+            ? options.language === 'en'
+              ? 'Initial Reading'
+              : 'قراءة أساس'
+            : options.language === 'en'
+            ? 'Recorded'
+            : 'قراءة مسجلة'
+        );
+      }
+
       if (effStyle.autoColumnWidth) {
         rowValues.forEach((val, colIdx) => {
           if (val !== null && val !== undefined && typeof val !== 'object') {
@@ -378,7 +423,7 @@ export async function exportReportsToExcelBlob(
       });
     }
 
-    if (effStyle.includeSummaryRow && rows.length > 0) {
+    if ((effStyle.includeSummaryRow || isFlowmeterMode) && rows.length > 0) {
       const avgDelay = Math.round(
         rows.reduce((sum, r) => sum + (Number(r.assignmentDelayMinutes) || 0), 0) /
           rows.length
@@ -386,12 +431,25 @@ export async function exportReportsToExcelBlob(
       const delayColIdx = !isSummary
         ? resolvedColumns.findIndex((c) => c.key === 'التسجيل&للاسناد')
         : -1;
+      const sheetFlowmeterTotal = isFlowmeterMode
+        ? Math.round(
+            rows.reduce(
+              (sum, r) =>
+                sum + (flowmeterComputed?.byRecordId[r.id]?.dailyQuantity || 0),
+              0
+            ) * 1000
+          ) / 1000
+        : 0;
+      const fmQtyColIdx = isFlowmeterMode ? resolvedColumns.length : -1;
       const totalsValues = allHeaders.map((_, colIdx) => {
-        if (colIdx === 0) return options.language === 'en' ? 'Total' : 'الإجمالي';
+        if (colIdx === 0) return isFlowmeterMode ? 'TOTAL' : options.language === 'en' ? 'Total' : 'الإجمالي';
         if (colIdx === 1)
           return options.language === 'en'
             ? `${rows.length} records`
             : `${rows.length} سجل`;
+        if (isFlowmeterMode && colIdx === fmQtyColIdx) {
+          return sheetFlowmeterTotal;
+        }
         if (colIdx === delayColIdx)
           return options.language === 'en'
             ? `Avg: ${avgDelay}m`

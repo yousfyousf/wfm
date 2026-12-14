@@ -43,8 +43,8 @@ export function applyLanguageToDocument(lang: SupportedLanguage): void {
 export const TRANSLATIONS = {
   ar: {
     // App Header & Branding
-    appTitle: 'نظام متابعة البلاغات',
-    appSubtitle: `الإصدار الثاني v${CURRENT_APP_VERSION} — إدارة البلاغات الميدانية وسرعة الإسناد`,
+    appTitle: 'نظام المتابعة',
+    appSubtitle: '',
     tabWorkspace: 'لوحة البلاغات',
     tabAnalytics: 'التحليلات الشاملة',
     tabExcel: 'تنسيق Excel',
@@ -152,8 +152,8 @@ export const TRANSLATIONS = {
   },
   en: {
     // App Header & Branding
-    appTitle: 'Work Order Reports System',
-    appSubtitle: `Version 2 (v${CURRENT_APP_VERSION}) — Field Operations & Assignment Velocity Management`,
+    appTitle: 'Follow-Up System',
+    appSubtitle: '',
     tabWorkspace: 'Reports Board',
     tabAnalytics: 'Comprehensive Analytics',
     tabExcel: 'Excel Specification',

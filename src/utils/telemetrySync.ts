@@ -154,6 +154,137 @@ export interface SyncDiagnosticEntry {
 
 const syncDiagnosticEntries: SyncDiagnosticEntry[] = [];
 let rememberedWorkingOrigin: string | null = null;
+const AUTH_BLOCKED_TTL_MS = 5 * 60 * 1000;
+const authBlockedOriginsMap = new Map<string, number>();
+const adaptiveBackoffMap = new Map<string, { failures: number; nextRetryAt: number }>();
+const inFlightGetRequestsMap = new Map<string, Promise<BackendRequestOutcome<unknown>>>();
+
+export interface NetworkQualitySnapshot {
+  online: boolean;
+  isWeakNetwork: boolean;
+  effectiveType: string;
+  saveData: boolean;
+  rttMs: number;
+  shouldDeferHeavyImages: boolean;
+  recommendedTimeoutMs: number;
+  recommendedPollIntervalMs: number;
+}
+
+export function getNetworkQualitySnapshot(): NetworkQualitySnapshot {
+  const nav =
+    typeof navigator !== 'undefined'
+      ? (navigator as unknown as {
+          onLine?: boolean;
+          connection?: {
+            effectiveType?: string;
+            saveData?: boolean;
+            rtt?: number;
+            downlink?: number;
+          };
+          mozConnection?: { effectiveType?: string; saveData?: boolean; rtt?: number; downlink?: number };
+          webkitConnection?: { effectiveType?: string; saveData?: boolean; rtt?: number; downlink?: number };
+        })
+      : undefined;
+
+  const online = nav?.onLine !== false;
+  const conn = nav?.connection || nav?.mozConnection || nav?.webkitConnection;
+  const effectiveType = String(conn?.effectiveType || '4g').toLowerCase();
+  const saveData = Boolean(conn?.saveData);
+  const rttMs = typeof conn?.rtt === 'number' && Number.isFinite(conn.rtt) ? conn.rtt : 0;
+  const downlink =
+    typeof conn?.downlink === 'number' && Number.isFinite(conn.downlink) ? conn.downlink : 10;
+
+  const isWeakNetwork =
+    !online ||
+    saveData ||
+    effectiveType === 'slow-2g' ||
+    effectiveType === '2g' ||
+    effectiveType === '3g' ||
+    rttMs >= 700 ||
+    downlink < 1.2;
+
+  return {
+    online,
+    isWeakNetwork,
+    effectiveType,
+    saveData,
+    rttMs,
+    shouldDeferHeavyImages: isWeakNetwork,
+    recommendedTimeoutMs: isWeakNetwork ? 18_000 : DEFAULT_REQUEST_TIMEOUT_MS,
+    recommendedPollIntervalMs: isWeakNetwork ? 24_000 : 8_000,
+  };
+}
+
+function getEndpointOriginKey(endpoint: string): string {
+  if (endpoint.startsWith('/')) return 'same-origin';
+  try {
+    return new URL(endpoint).origin;
+  } catch {
+    return endpoint;
+  }
+}
+
+export function isWrapperGatewayHost(hostname: string): boolean {
+  const host = (hostname || '').trim().toLowerCase();
+  if (!host) return false;
+  return /(^|\.)(ai\.studio|aistudio\.google\.com|makersuite\.google\.com)$/i.test(host);
+}
+
+function isLocalDevHost(hostname: string): boolean {
+  const host = (hostname || '').trim().toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+}
+
+function isOriginAuthBlocked(originKey: string): boolean {
+  const blockedAt = authBlockedOriginsMap.get(originKey);
+  if (!blockedAt) return false;
+  if (Date.now() - blockedAt > AUTH_BLOCKED_TTL_MS) {
+    authBlockedOriginsMap.delete(originKey);
+    return false;
+  }
+  return true;
+}
+
+function markOriginAuthBlocked(endpoint: string): void {
+  const originKey = getEndpointOriginKey(endpoint);
+  authBlockedOriginsMap.set(originKey, Date.now());
+  if (rememberedWorkingOrigin === originKey) {
+    rememberedWorkingOrigin = null;
+  }
+}
+
+function recordEndpointTransientFailure(endpoint: string): void {
+  const originKey = getEndpointOriginKey(endpoint);
+  const prev = adaptiveBackoffMap.get(originKey);
+  const failures = (prev?.failures ?? 0) + 1;
+  const delayMs = Math.min(60_000, 1_500 * Math.pow(2, Math.min(failures - 1, 5)));
+  adaptiveBackoffMap.set(originKey, {
+    failures,
+    nextRetryAt: Date.now() + delayMs,
+  });
+}
+
+export function getOriginBackoffState(originKey: string): {
+  failures: number;
+  nextRetryAt: number;
+  inCooldown: boolean;
+} {
+  const entry = adaptiveBackoffMap.get(originKey);
+  if (!entry) return { failures: 0, nextRetryAt: 0, inCooldown: false };
+  const inCooldown = Date.now() < entry.nextRetryAt;
+  return { ...entry, inCooldown };
+}
+
+export function resetAdaptiveNetworkBackoff(): void {
+  adaptiveBackoffMap.clear();
+  authBlockedOriginsMap.clear();
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('online', () => {
+    resetAdaptiveNetworkBackoff();
+  });
+}
 
 export function detectClientRuntimeKind(): ClientRuntimeKind {
   if (typeof window === 'undefined') return 'node';
@@ -354,6 +485,9 @@ export function resetBackendClientStateForTests(): void {
   syncDiagnosticEntries.length = 0;
   lastSyncedAccountDigestMap.clear();
   inFlightOperatorTokenPromise = null;
+  authBlockedOriginsMap.clear();
+  adaptiveBackoffMap.clear();
+  inFlightGetRequestsMap.clear();
   resetSecureTokenCacheForTests();
 }
 
@@ -370,9 +504,15 @@ function validateBackendOrigin(raw: unknown): string | null {
     }
     if (
       parsed.protocol === 'http:' &&
-      ['localhost', '127.0.0.1', '::1', '[::1]'].includes(parsed.hostname.toLowerCase())
+      isLocalDevHost(parsed.hostname)
     ) {
-      return parsed.origin;
+      const runtimeHost =
+        typeof window !== 'undefined' ? window.location?.hostname || '' : '';
+      const runtime = detectClientRuntimeKind();
+      if (runtime === 'web' && isLocalDevHost(runtimeHost) && !isWrapperGatewayHost(runtimeHost)) {
+        return parsed.origin;
+      }
+      return null;
     }
   } catch {
     return null;
@@ -459,14 +599,32 @@ export function resolveApiEndpoints(apiPath: string): string[] {
   const runtime = detectClientRuntimeKind();
   const isCapacitor = runtime === 'capacitor';
   const isElectron = runtime === 'electron';
+  const currentHost =
+    typeof window !== 'undefined' ? (window.location?.hostname || '').toLowerCase() : '';
+  const allowSameOrigin =
+    !isCapacitor &&
+    !isElectron &&
+    !isWrapperGatewayHost(currentHost) &&
+    !isOriginAuthBlocked('same-origin');
 
-  if (!isCapacitor && !isElectron) {
+  if (allowSameOrigin) {
     endpoints.push(normalizedPath);
   }
+
+  const allowLoopbackFallback =
+    runtime === 'web' && isLocalDevHost(currentHost) && !isWrapperGatewayHost(currentHost);
 
   const pushOriginIfAllowed = (origin: string | null) => {
     if (!origin) return;
     if (isCapacitor && !origin.startsWith('https://')) {
+      return;
+    }
+    try {
+      const parsed = new URL(origin);
+      if (isLocalDevHost(parsed.hostname) && !allowLoopbackFallback) {
+        return;
+      }
+    } catch {
       return;
     }
     endpoints.push(`${origin}${normalizedPath}`);
@@ -486,20 +644,40 @@ export function resolveApiEndpoints(apiPath: string): string[] {
   const unique = [...new Set(endpoints)].filter((ep) =>
     isCapacitor ? ep.startsWith('https://') : true
   );
-  if (rememberedWorkingOrigin) {
+
+  // Exclude origins currently marked authBlocked (unless all would be excluded)
+  const unblocked = unique.filter((ep) => !isOriginAuthBlocked(getEndpointOriginKey(ep)));
+  const pool = unblocked.length > 0 ? unblocked : unique;
+
+  // Move remembered working origin to the front if not blocked
+  let ordered = pool;
+  if (rememberedWorkingOrigin && !isOriginAuthBlocked(rememberedWorkingOrigin)) {
     const canUseRemembered =
       rememberedWorkingOrigin === 'same-origin'
-        ? !isCapacitor && !isElectron
+        ? allowSameOrigin
         : !isCapacitor || rememberedWorkingOrigin.startsWith('https://');
     const preferred =
       rememberedWorkingOrigin === 'same-origin'
         ? normalizedPath
         : `${rememberedWorkingOrigin}${normalizedPath}`;
-    if (canUseRemembered && unique.includes(preferred)) {
-      return [preferred, ...unique.filter((item) => item !== preferred)];
+    if (canUseRemembered && ordered.includes(preferred)) {
+      ordered = [preferred, ...ordered.filter((item) => item !== preferred)];
     }
   }
-  return unique;
+
+  // Deprioritize endpoints currently in adaptive backoff cooldown
+  const now = Date.now();
+  const ready: string[] = [];
+  const cooling: string[] = [];
+  for (const ep of ordered) {
+    const bo = adaptiveBackoffMap.get(getEndpointOriginKey(ep));
+    if (bo && now < bo.nextRetryAt) {
+      cooling.push(ep);
+    } else {
+      ready.push(ep);
+    }
+  }
+  return [...ready, ...cooling];
 }
 
 function resolveFetchCredentialsForEndpoint(endpoint: string): RequestCredentials {
@@ -672,8 +850,6 @@ async function performEndpointHttpRequest(params: {
     ? setTimeout(() => controller.abort(), timeoutMs)
     : undefined;
 
-  const isCrossOriginAbsolute = /^https?:\/\//i.test(endpoint);
-
   try {
     const res = await fetch(endpoint, {
       method,
@@ -681,13 +857,13 @@ async function performEndpointHttpRequest(params: {
       headers: cleanHeaders,
       ...(bodyText !== undefined ? { body: bodyText } : {}),
       mode: 'cors',
-      ...(isCrossOriginAbsolute ? { redirect: 'manual' as RequestRedirect } : {}),
+      redirect: 'manual',
       ...(controller ? { signal: controller.signal } : {}),
     });
     if (timer) clearTimeout(timer);
 
-    // Cross-origin 3xx redirects under redirect:'manual' produce opaqueredirect (status 0)
-    if (res.type === 'opaqueredirect' || res.status === 0) {
+    // 3xx redirects under redirect:'manual' produce opaqueredirect (status 0) or 300-399
+    if (res.type === 'opaqueredirect' || res.status === 0 || (res.status >= 300 && res.status < 400)) {
       return {
         ok: false,
         status: 401,
@@ -715,15 +891,10 @@ async function performEndpointHttpRequest(params: {
 }
 
 function rememberWorkingEndpointOrigin(endpoint: string): void {
-  if (endpoint.startsWith('/')) {
-    rememberedWorkingOrigin = 'same-origin';
-    return;
-  }
-  try {
-    rememberedWorkingOrigin = new URL(endpoint).origin;
-  } catch {
-    // ignore
-  }
+  const key = getEndpointOriginKey(endpoint);
+  rememberedWorkingOrigin = key;
+  adaptiveBackoffMap.delete(key);
+  authBlockedOriginsMap.delete(key);
 }
 
 function clearRememberedIfMatched(endpoint: string): void {
@@ -834,15 +1005,20 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
       }
 
       if (res.authBlocked) {
+        markOriginAuthBlocked(ep);
         lastError = 'تم توجيه الطلب إلى بوابة تسجيل الدخول بدلاً من الخادم — جاري تجربة المسار البديل';
       } else if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
         lastError = parsed.error.trim();
+        if (res.status >= 500 || res.status === 429) recordEndpointTransientFailure(ep);
       } else if (parsed && typeof parsed.message === 'string' && parsed.message.trim()) {
         lastError = parsed.message.trim();
+        if (res.status >= 500 || res.status === 429) recordEndpointTransientFailure(ep);
       } else if (res.proxyError) {
         lastError = `${res.proxyError} (HTTP ${res.status})`;
+        recordEndpointTransientFailure(ep);
       } else {
         lastError = `HTTP ${res.status}`;
+        if (res.status >= 500 || res.status === 429) recordEndpointTransientFailure(ep);
       }
 
       recordSyncDiagnostic({
@@ -912,6 +1088,7 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
       }
     } catch (err) {
       clearRememberedIfMatched(ep);
+      recordEndpointTransientFailure(ep);
       lastError =
         err instanceof Error && err.name === 'AbortError'
           ? 'انتهت مهلة الاتصال بالخادم'
@@ -980,7 +1157,7 @@ export function deleteJsonFromBackendEndpoints<T = Record<string, unknown>>(
   return sendJsonWithMethodToBackendEndpoints<T>('DELETE', apiPath, undefined, options);
 }
 
-export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
+async function executeGetJsonFromBackendEndpoints<T = Record<string, unknown>>(
   apiPath: string,
   options?: {
     timeoutMs?: number;
@@ -989,7 +1166,8 @@ export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
   }
 ): Promise<BackendRequestOutcome<T>> {
   const endpoints = resolveApiEndpoints(apiPath);
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const netSnap = getNetworkQualitySnapshot();
+  const timeoutMs = options?.timeoutMs ?? netSnap.recommendedTimeoutMs;
   let lastStatusCode: number | undefined;
   let lastError = 'تعذر الاتصال بالخادم المركزي';
   const cachedOpHeaders = shouldAttachOperatorTokenHeader(apiPath)
@@ -1049,7 +1227,7 @@ export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
       ) {
         const freshToken = await ensureOperatorSessionToken({ forceRefresh: true });
         if (freshToken) {
-          return getJsonFromBackendEndpoints<T>(apiPath, {
+          return executeGetJsonFromBackendEndpoints<T>(apiPath, {
             ...options,
             headers: {
               ...(options?.headers || {}),
@@ -1061,13 +1239,17 @@ export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
       }
 
       if (res.authBlocked) {
+        markOriginAuthBlocked(ep);
         lastError = 'تم توجيه الطلب إلى بوابة تسجيل الدخول بدلاً من الخادم — جاري تجربة المسار البديل';
       } else if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
         lastError = parsed.error.trim();
+        if (res.status >= 500 || res.status === 429) recordEndpointTransientFailure(ep);
       } else if (res.proxyError) {
         lastError = `${res.proxyError} (HTTP ${res.status})`;
+        recordEndpointTransientFailure(ep);
       } else {
         lastError = `HTTP ${res.status}`;
+        if (res.status >= 500 || res.status === 429) recordEndpointTransientFailure(ep);
       }
 
       recordSyncDiagnostic({
@@ -1127,6 +1309,7 @@ export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
       }
     } catch (err) {
       clearRememberedIfMatched(ep);
+      recordEndpointTransientFailure(ep);
       lastError =
         err instanceof Error && err.name === 'AbortError'
           ? 'انتهت مهلة الاتصال بالخادم'
@@ -1150,6 +1333,34 @@ export async function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
     retriable: true,
     error: lastError,
   };
+}
+
+export function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
+  apiPath: string,
+  options?: {
+    timeoutMs?: number;
+    headers?: Record<string, string>;
+    skipOperatorTokenRetry?: boolean;
+  }
+): Promise<BackendRequestOutcome<T>> {
+  const headerSig = options?.headers
+    ? Object.entries(options.headers)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => `${k}:${v}`)
+        .join('|')
+    : '';
+  const dedupeKey = `${apiPath}::${headerSig}`;
+  const existing = inFlightGetRequestsMap.get(dedupeKey);
+  if (existing) {
+    return existing as Promise<BackendRequestOutcome<T>>;
+  }
+  const promise = executeGetJsonFromBackendEndpoints<T>(apiPath, options).finally(() => {
+    if (inFlightGetRequestsMap.get(dedupeKey) === promise) {
+      inFlightGetRequestsMap.delete(dedupeKey);
+    }
+  });
+  inFlightGetRequestsMap.set(dedupeKey, promise as Promise<BackendRequestOutcome<unknown>>);
+  return promise;
 }
 
 let telemetryMemoryQueue: TelemetryPayload[] = [];
@@ -1401,26 +1612,42 @@ async function compressSnapshotImageDataUrl(dataUrl: string): Promise<string> {
   }
 }
 
+const WEAK_NETWORK_DEFER_IMAGE_LEN = 24_000;
+
 async function sanitizeLightReportItemAsync(
   raw: unknown,
-  onOmittedImage?: () => void
+  onOmittedImage?: () => void,
+  deferHeavyImages = false
 ): Promise<unknown> {
   if (!raw || typeof raw !== 'object') return raw;
   const r = raw as Record<string, unknown>;
   const rawBefore = typeof r.beforeImageDataUrl === 'string' ? r.beforeImageDataUrl : '';
   const rawAfter = typeof r.afterImageDataUrl === 'string' ? r.afterImageDataUrl : '';
+  const maxAllowed = deferHeavyImages ? WEAK_NETWORK_DEFER_IMAGE_LEN : MAX_SNAPSHOT_IMAGE_LEN;
 
-  const beforeImg = rawBefore.startsWith('data:image/')
-    ? await compressSnapshotImageDataUrl(rawBefore)
-    : '';
-  const afterImg = rawAfter.startsWith('data:image/')
-    ? await compressSnapshotImageDataUrl(rawAfter)
-    : '';
+  const beforeImg =
+    rawBefore.startsWith('data:image/')
+      ? deferHeavyImages && rawBefore.length > WEAK_NETWORK_DEFER_IMAGE_LEN
+        ? ''
+        : await compressSnapshotImageDataUrl(rawBefore)
+      : '';
+  const afterImg =
+    rawAfter.startsWith('data:image/')
+      ? deferHeavyImages && rawAfter.length > WEAK_NETWORK_DEFER_IMAGE_LEN
+        ? ''
+        : await compressSnapshotImageDataUrl(rawAfter)
+      : '';
 
-  if (beforeImg && beforeImg.length > MAX_SNAPSHOT_IMAGE_LEN) {
+  if (
+    (rawBefore.startsWith('data:image/') && !beforeImg) ||
+    (beforeImg && beforeImg.length > maxAllowed)
+  ) {
     onOmittedImage?.();
   }
-  if (afterImg && afterImg.length > MAX_SNAPSHOT_IMAGE_LEN) {
+  if (
+    (rawAfter.startsWith('data:image/') && !afterImg) ||
+    (afterImg && afterImg.length > maxAllowed)
+  ) {
     onOmittedImage?.();
   }
 
@@ -1429,12 +1656,17 @@ async function sanitizeLightReportItemAsync(
     const cvCopy: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(r.customValues as Record<string, unknown>)) {
       if (typeof v === 'string' && v.startsWith('data:image/')) {
-        const compressedCv = await compressSnapshotImageDataUrl(v);
-        if (compressedCv.length > MAX_SNAPSHOT_IMAGE_LEN) {
+        if (deferHeavyImages && v.length > WEAK_NETWORK_DEFER_IMAGE_LEN) {
           cvCopy[k] = '';
           onOmittedImage?.();
         } else {
-          cvCopy[k] = compressedCv;
+          const compressedCv = await compressSnapshotImageDataUrl(v);
+          if (compressedCv.length > maxAllowed) {
+            cvCopy[k] = '';
+            onOmittedImage?.();
+          } else {
+            cvCopy[k] = compressedCv;
+          }
         }
       } else {
         cvCopy[k] = v;
@@ -1446,13 +1678,9 @@ async function sanitizeLightReportItemAsync(
   return {
     ...r,
     beforeImageDataUrl:
-      beforeImg.startsWith('data:image/') && beforeImg.length <= MAX_SNAPSHOT_IMAGE_LEN
-        ? beforeImg
-        : '',
+      beforeImg.startsWith('data:image/') && beforeImg.length <= maxAllowed ? beforeImg : '',
     afterImageDataUrl:
-      afterImg.startsWith('data:image/') && afterImg.length <= MAX_SNAPSHOT_IMAGE_LEN
-        ? afterImg
-        : '',
+      afterImg.startsWith('data:image/') && afterImg.length <= maxAllowed ? afterImg : '',
     ...(lightCustomValues ? { customValues: lightCustomValues } : {}),
   };
 }
@@ -1479,6 +1707,7 @@ export async function syncUserWorkspaceSnapshot(params: {
     return false;
   }
 
+  const netSnap = getNetworkQualitySnapshot();
   const deviceId = getOrCreateDeviceId();
   const profile = loadOperatorProfile();
   const operatorName =
@@ -1506,7 +1735,7 @@ export async function syncUserWorkspaceSnapshot(params: {
   const lightReports = await Promise.all(
     boundSourceReports
       .slice(0, 10_000)
-      .map((item) => sanitizeLightReportItemAsync(item, markOmitted))
+      .map((item) => sanitizeLightReportItemAsync(item, markOmitted, netSnap.shouldDeferHeavyImages))
   );
 
   let lightTemplateReports: Record<string, unknown[]> | undefined;
@@ -1521,7 +1750,9 @@ export async function syncUserWorkspaceSnapshot(params: {
         identityCtx
       ).deduped;
       mapOut[tabId] = await Promise.all(
-        boundTpl.slice(0, 2000).map((item) => sanitizeLightReportItemAsync(item, markOmitted))
+        boundTpl
+          .slice(0, 2000)
+          .map((item) => sanitizeLightReportItemAsync(item, markOmitted, netSnap.shouldDeferHeavyImages))
       );
     }
     if (Object.keys(mapOut).length > 0) {
@@ -1530,9 +1761,11 @@ export async function syncUserWorkspaceSnapshot(params: {
   }
 
   if (omittedImagesCount > 0) {
-    const warnMsg = `تمت مزامنة السجلات بنجاح مع استثناء ${omittedImagesCount} صورة كبيرة تتجاوز الحد المسموح (${Math.round(
-      MAX_SNAPSHOT_IMAGE_LEN / 1024
-    )}KB)، بينما تبقى الصور محفوظة محلياً على جهازك.`;
+    const warnMsg = netSnap.shouldDeferHeavyImages
+      ? `تمت مزامنة السجلات والأرقام بنجاح وتأجيل رفع ${omittedImagesCount} صورة ثقيلة بسبب ضعف الشبكة، مع بقائها محفوظة محلياً على جهازك.`
+      : `تمت مزامنة السجلات بنجاح مع استثناء ${omittedImagesCount} صورة كبيرة تتجاوز الحد المسموح (${Math.round(
+          MAX_SNAPSHOT_IMAGE_LEN / 1024
+        )}KB)، بينما تبقى الصور محفوظة محلياً على جهازك.`;
     lastImageSyncWarning = warnMsg;
     params.onImageSyncWarning?.(warnMsg);
   } else {
@@ -1582,7 +1815,7 @@ export async function syncUserWorkspaceSnapshot(params: {
     ok?: boolean;
     pendingDualDeleteIds?: string[];
   }>('/api/telemetry/snapshot', payload, {
-    timeoutMs: 15_000,
+    timeoutMs: netSnap.isWeakNetwork ? 22_000 : 15_000,
   });
 
   if (outcome.ok && accountKey && snapshotDigest) {

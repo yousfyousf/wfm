@@ -224,8 +224,8 @@ test('pins update repository to yousfyousf/wfm and rejects untrusted external re
   );
 });
 
-test('strictly matches semver and avoids false update when latest-build date is newer or local is ahead', async () => {
-  // 1) Same version (1.2.7 === 1.2.7) with newer published_at on latest-build must NOT trigger update
+test('triggers update when publish date is newer even with equal semver, and avoids false update when dates match or local is ahead', async () => {
+  // 1) Same version (1.2.7 === 1.2.7) with newer published_at (2026-12-03 > 2026-12-02) triggers update via newer_publish_date
   const sameVersionClient = createGitHubUpdatesClient({
     getEnv: () => ({}),
     fetchImpl: (async (input: RequestInfo | URL) => {
@@ -252,13 +252,23 @@ test('strictly matches semver and avoids false update when latest-build date is 
     }) as typeof fetch,
   });
 
-  const sameRes = await sameVersionClient.checkLatestFromGitHub({
+  const newerDateRes = await sameVersionClient.checkLatestFromGitHub({
     currentVersion: '1.2.7',
     localPublishedDate: '2026-12-02',
   });
-  assert.equal(sameRes.ok, true);
-  assert.equal(sameRes.latestVersion, '1.2.7');
-  assert.equal(sameRes.hasUpdate, false);
+  assert.equal(newerDateRes.ok, true);
+  assert.equal(newerDateRes.latestVersion, '1.2.7');
+  assert.equal(newerDateRes.hasUpdate, true);
+  assert.equal(newerDateRes.updateReason, 'newer_publish_date');
+
+  // When local publish date matches or is newer than remote, no update should trigger
+  const sameDateRes = await sameVersionClient.checkLatestFromGitHub({
+    currentVersion: '1.2.7',
+    localPublishedDate: '2026-12-04',
+  });
+  assert.equal(sameDateRes.ok, true);
+  assert.equal(sameDateRes.latestVersion, '1.2.7');
+  assert.equal(sameDateRes.hasUpdate, false);
 
   // 2) Local 1.2.7 ahead of GitHub 1.2.6 must NOT trigger update
   const aheadClient = createGitHubUpdatesClient({

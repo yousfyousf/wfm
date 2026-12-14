@@ -32,6 +32,267 @@ export type BrandIconId =
 
 export type GlassIntensity = 'subtle' | 'balanced' | 'vivid';
 export type LowSpecModeSource = 'auto' | 'manual';
+export type StatCardPaletteId =
+  | 'default'
+  | 'ocean'
+  | 'emerald'
+  | 'violet'
+  | 'amber'
+  | 'rose';
+
+export interface StatCardPaletteDefinition {
+  id: StatCardPaletteId;
+  labelAr: string;
+  labelEn: string;
+  swatches: [string, string, string, string];
+}
+
+export const STAT_CARD_PALETTES: StatCardPaletteDefinition[] = [
+  {
+    id: 'default',
+    labelAr: 'افتراضي النظام',
+    labelEn: 'System Default',
+    swatches: ['#0ea5e9', '#10b981', '#ef4444', '#8b5cf6'],
+  },
+  {
+    id: 'ocean',
+    labelAr: 'أزرق محيطي',
+    labelEn: 'Ocean Blue',
+    swatches: ['#0284c7', '#06b6d4', '#2563eb', '#0ea5e9'],
+  },
+  {
+    id: 'emerald',
+    labelAr: 'أخضر زمردي',
+    labelEn: 'Emerald Mint',
+    swatches: ['#059669', '#10b981', '#14b8a6', '#34d399'],
+  },
+  {
+    id: 'violet',
+    labelAr: 'بنفسجي ملكي',
+    labelEn: 'Royal Violet',
+    swatches: ['#7c3aed', '#8b5cf6', '#a855f7', '#6366f1'],
+  },
+  {
+    id: 'amber',
+    labelAr: 'ذهبي كهرماني',
+    labelEn: 'Warm Amber',
+    swatches: ['#d97706', '#f59e0b', '#ea580c', '#eab308'],
+  },
+  {
+    id: 'rose',
+    labelAr: 'وردي ياقوتي',
+    labelEn: 'Ruby Rose',
+    swatches: ['#e11d48', '#f43f5e', '#ec4899', '#be123c'],
+  },
+];
+
+export interface StatCardToneStyle {
+  container: string;
+  iconBg: string;
+  valueText: string;
+  badgeText: string;
+}
+
+export interface StatCardPaletteStyleSet {
+  total: StatCardToneStyle;
+  onTime: StatCardToneStyle;
+  delayed: StatCardToneStyle;
+  compliance: StatCardToneStyle;
+}
+
+export function getStatCardPaletteStyles(
+  palette: StatCardPaletteId = 'default'
+): StatCardPaletteStyleSet {
+  switch (palette) {
+    case 'ocean':
+      return {
+        total: {
+          container:
+            'border-sky-300/70 dark:border-sky-500/35 bg-gradient-to-br from-sky-500/12 via-cyan-500/6 to-transparent',
+          iconBg: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
+          valueText: 'text-sky-900 dark:text-sky-100',
+          badgeText: 'text-sky-700 dark:text-sky-300',
+        },
+        onTime: {
+          container:
+            'border-cyan-300/70 dark:border-cyan-500/35 bg-gradient-to-br from-cyan-500/12 via-teal-500/6 to-transparent',
+          iconBg: 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300',
+          valueText: 'text-cyan-900 dark:text-cyan-100',
+          badgeText: 'text-cyan-700 dark:text-cyan-300',
+        },
+        delayed: {
+          container:
+            'border-blue-300/70 dark:border-blue-500/35 bg-gradient-to-br from-blue-600/12 via-indigo-500/6 to-transparent',
+          iconBg: 'bg-blue-600/15 text-blue-700 dark:text-blue-300',
+          valueText: 'text-blue-900 dark:text-blue-100',
+          badgeText: 'text-blue-700 dark:text-blue-300',
+        },
+        compliance: {
+          container:
+            'border-indigo-300/70 dark:border-indigo-500/35 bg-gradient-to-br from-indigo-500/12 via-sky-500/6 to-transparent',
+          iconBg: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300',
+          valueText: 'text-indigo-900 dark:text-indigo-100',
+          badgeText: 'text-indigo-700 dark:text-indigo-300',
+        },
+      };
+    case 'emerald':
+      return {
+        total: {
+          container:
+            'border-emerald-300/70 dark:border-emerald-500/35 bg-gradient-to-br from-emerald-500/12 via-teal-500/6 to-transparent',
+          iconBg: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+          valueText: 'text-emerald-900 dark:text-emerald-100',
+          badgeText: 'text-emerald-700 dark:text-emerald-300',
+        },
+        onTime: {
+          container:
+            'border-teal-300/70 dark:border-teal-500/35 bg-gradient-to-br from-teal-500/12 via-emerald-500/6 to-transparent',
+          iconBg: 'bg-teal-500/15 text-teal-700 dark:text-teal-300',
+          valueText: 'text-teal-900 dark:text-teal-100',
+          badgeText: 'text-teal-700 dark:text-teal-300',
+        },
+        delayed: {
+          container:
+            'border-green-300/70 dark:border-green-500/35 bg-gradient-to-br from-green-500/12 via-lime-500/6 to-transparent',
+          iconBg: 'bg-green-500/15 text-green-700 dark:text-green-300',
+          valueText: 'text-green-900 dark:text-green-100',
+          badgeText: 'text-green-700 dark:text-green-300',
+        },
+        compliance: {
+          container:
+            'border-cyan-300/70 dark:border-cyan-500/35 bg-gradient-to-br from-cyan-500/12 via-emerald-500/6 to-transparent',
+          iconBg: 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300',
+          valueText: 'text-cyan-900 dark:text-cyan-100',
+          badgeText: 'text-cyan-700 dark:text-cyan-300',
+        },
+      };
+    case 'violet':
+      return {
+        total: {
+          container:
+            'border-violet-300/75 dark:border-violet-500/40 bg-gradient-to-br from-violet-500/14 via-purple-500/6 to-transparent',
+          iconBg: 'bg-violet-500/15 text-violet-700 dark:text-violet-300',
+          valueText: 'text-violet-900 dark:text-violet-100',
+          badgeText: 'text-violet-700 dark:text-violet-300',
+        },
+        onTime: {
+          container:
+            'border-purple-300/75 dark:border-purple-500/40 bg-gradient-to-br from-purple-500/14 via-fuchsia-500/6 to-transparent',
+          iconBg: 'bg-purple-500/15 text-purple-700 dark:text-purple-300',
+          valueText: 'text-purple-900 dark:text-purple-100',
+          badgeText: 'text-purple-700 dark:text-purple-300',
+        },
+        delayed: {
+          container:
+            'border-fuchsia-300/75 dark:border-fuchsia-500/40 bg-gradient-to-br from-fuchsia-500/14 via-pink-500/6 to-transparent',
+          iconBg: 'bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-300',
+          valueText: 'text-fuchsia-900 dark:text-fuchsia-100',
+          badgeText: 'text-fuchsia-700 dark:text-fuchsia-300',
+        },
+        compliance: {
+          container:
+            'border-indigo-300/75 dark:border-indigo-500/40 bg-gradient-to-br from-indigo-500/14 via-violet-500/6 to-transparent',
+          iconBg: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300',
+          valueText: 'text-indigo-900 dark:text-indigo-100',
+          badgeText: 'text-indigo-700 dark:text-indigo-300',
+        },
+      };
+    case 'amber':
+      return {
+        total: {
+          container:
+            'border-amber-300/75 dark:border-amber-500/40 bg-gradient-to-br from-amber-500/14 via-yellow-500/6 to-transparent',
+          iconBg: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+          valueText: 'text-amber-900 dark:text-amber-100',
+          badgeText: 'text-amber-700 dark:text-amber-300',
+        },
+        onTime: {
+          container:
+            'border-yellow-300/75 dark:border-yellow-500/40 bg-gradient-to-br from-yellow-500/14 via-amber-500/6 to-transparent',
+          iconBg: 'bg-yellow-500/15 text-yellow-700 dark:text-yellow-300',
+          valueText: 'text-yellow-900 dark:text-yellow-100',
+          badgeText: 'text-yellow-700 dark:text-yellow-300',
+        },
+        delayed: {
+          container:
+            'border-orange-300/75 dark:border-orange-500/40 bg-gradient-to-br from-orange-500/14 via-red-500/6 to-transparent',
+          iconBg: 'bg-orange-500/15 text-orange-700 dark:text-orange-300',
+          valueText: 'text-orange-900 dark:text-orange-100',
+          badgeText: 'text-orange-700 dark:text-orange-300',
+        },
+        compliance: {
+          container:
+            'border-lime-300/75 dark:border-lime-500/40 bg-gradient-to-br from-lime-500/12 via-amber-500/6 to-transparent',
+          iconBg: 'bg-lime-500/15 text-lime-700 dark:text-lime-300',
+          valueText: 'text-lime-900 dark:text-lime-100',
+          badgeText: 'text-lime-700 dark:text-lime-300',
+        },
+      };
+    case 'rose':
+      return {
+        total: {
+          container:
+            'border-rose-300/75 dark:border-rose-500/40 bg-gradient-to-br from-rose-500/14 via-pink-500/6 to-transparent',
+          iconBg: 'bg-rose-500/15 text-rose-700 dark:text-rose-300',
+          valueText: 'text-rose-900 dark:text-rose-100',
+          badgeText: 'text-rose-700 dark:text-rose-300',
+        },
+        onTime: {
+          container:
+            'border-pink-300/75 dark:border-pink-500/40 bg-gradient-to-br from-pink-500/14 via-rose-500/6 to-transparent',
+          iconBg: 'bg-pink-500/15 text-pink-700 dark:text-pink-300',
+          valueText: 'text-pink-900 dark:text-pink-100',
+          badgeText: 'text-pink-700 dark:text-pink-300',
+        },
+        delayed: {
+          container:
+            'border-red-300/75 dark:border-red-500/40 bg-gradient-to-br from-red-500/14 via-rose-500/6 to-transparent',
+          iconBg: 'bg-red-500/15 text-red-700 dark:text-red-300',
+          valueText: 'text-red-900 dark:text-red-100',
+          badgeText: 'text-red-700 dark:text-red-300',
+        },
+        compliance: {
+          container:
+            'border-fuchsia-300/75 dark:border-fuchsia-500/40 bg-gradient-to-br from-fuchsia-500/14 via-rose-500/6 to-transparent',
+          iconBg: 'bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-300',
+          valueText: 'text-fuchsia-900 dark:text-fuchsia-100',
+          badgeText: 'text-fuchsia-700 dark:text-fuchsia-300',
+        },
+      };
+    case 'default':
+    default:
+      return {
+        total: {
+          container:
+            'border-sky-300/70 dark:border-sky-500/35 bg-gradient-to-br from-sky-500/12 via-blue-500/5 to-transparent',
+          iconBg: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
+          valueText: 'text-slate-900 dark:text-white',
+          badgeText: 'text-sky-700 dark:text-sky-300',
+        },
+        onTime: {
+          container:
+            'border-emerald-300/70 dark:border-emerald-500/35 bg-gradient-to-br from-emerald-500/12 via-teal-500/5 to-transparent',
+          iconBg: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+          valueText: 'text-emerald-800 dark:text-emerald-200',
+          badgeText: 'text-emerald-700 dark:text-emerald-300',
+        },
+        delayed: {
+          container:
+            'border-rose-300/70 dark:border-rose-500/35 bg-gradient-to-br from-rose-500/12 via-red-500/5 to-transparent',
+          iconBg: 'bg-rose-500/15 text-rose-700 dark:text-rose-300',
+          valueText: 'text-rose-800 dark:text-rose-200',
+          badgeText: 'text-rose-700 dark:text-rose-300',
+        },
+        compliance: {
+          container:
+            'border-violet-300/70 dark:border-violet-500/35 bg-gradient-to-br from-violet-500/12 via-indigo-500/5 to-transparent',
+          iconBg: 'bg-violet-500/15 text-violet-700 dark:text-violet-300',
+          valueText: 'text-violet-900 dark:text-violet-200',
+          badgeText: 'text-violet-700 dark:text-violet-300',
+        },
+      };
+  }
+}
 
 export interface AppearancePreferences {
   preset: ThemePresetId;
@@ -42,6 +303,7 @@ export interface AppearancePreferences {
   lowSpecModeSource: LowSpecModeSource;
   cursorStyle: CustomCursorStyle;
   cursorEnabled: boolean;
+  statCardPalette: StatCardPaletteId;
 }
 
 export interface ThemePresetDefinition {
@@ -179,8 +441,9 @@ export const DEFAULT_APPEARANCE: AppearancePreferences = {
   glassIntensity: 'balanced',
   lowSpecMode: false,
   lowSpecModeSource: 'auto',
-  cursorStyle: 'ethereal-orb',
+  cursorStyle: 'system',
   cursorEnabled: false,
+  statCardPalette: 'default',
 };
 
 let lastAutoLowSpecEvaluation: DeviceCapabilityEvaluation | null = null;
@@ -245,11 +508,17 @@ export function normalizeAppearance(
       ? glassCandidate
       : 'balanced';
 
-  const cursorStyle = sanitizeCursorStyle(raw?.cursorStyle, 'ethereal-orb');
+  const cursorStyle = sanitizeCursorStyle(raw?.cursorStyle, 'system');
   const cursorEnabled =
     typeof raw?.cursorEnabled === 'boolean' ? raw.cursorEnabled : false;
   const lowSpecModeSource: LowSpecModeSource =
     raw?.lowSpecModeSource === 'manual' ? 'manual' : 'auto';
+  const statCardCandidate = raw?.statCardPalette;
+  const statCardPalette: StatCardPaletteId = STAT_CARD_PALETTES.some(
+    (p) => p.id === statCardCandidate
+  )
+    ? (statCardCandidate as StatCardPaletteId)
+    : 'default';
 
   return {
     preset: validPreset,
@@ -260,6 +529,7 @@ export function normalizeAppearance(
     lowSpecModeSource,
     cursorStyle,
     cursorEnabled,
+    statCardPalette,
   };
 }
 
@@ -336,9 +606,10 @@ export function buildFaviconSvgDataUrl(iconId: BrandIconId, accentHex: string): 
       innerPath = `<rect x="17" y="14" width="30" height="36" rx="3" fill="none" stroke="white" stroke-width="3.5"/><path d="M25 22h4M35 22h4M25 30h4M35 30h4M28 50v-9h8v9" fill="none" stroke="white" stroke-width="3.2" stroke-linecap="round"/>`;
       break;
     case 'shield':
-    default:
-      innerPath = `<path d="M32 13L48 20v12c0 10.5-6.8 18.6-16 21-9.2-2.4-16-10.5-16-21V20l16-7z" fill="none" stroke="white" stroke-width="3.5" stroke-linejoin="round"/><path d="M25 33l5 5 10-11" fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>`;
-      break;
+    default: {
+      const shieldSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#e0ecf9"/></linearGradient><linearGradient id="sh" x1="15%" y1="90%" x2="88%" y2="10%"><stop offset="0%" stop-color="#143a78"/><stop offset="55%" stop-color="#0284c7"/><stop offset="100%" stop-color="#38bdf8"/></linearGradient></defs><rect width="64" height="64" rx="15" fill="url(#bg)"/><path d="M32 7.5L51 15.2v14.8c0 12.2-8.2 21.4-19 25.5C21.2 51.4 13 42.2 13 30V15.2L32 7.5z" fill="#eff6ff" stroke="url(#sh)" stroke-width="3.6" stroke-linejoin="round"/><path d="M18.6 42.8c1.1-8.5 5.4-14.8 11.6-17.8l-2.6-2.4 9.2-1.9-2.2 9.1-2.5-2.3c-4.8 2.4-7.9 7.4-8.8 14.3z" fill="#17386e"/><path d="M22.2 31.2l7.1 7.6c6.6-9.8 14.8-18.8 24.4-24.8-7.8 8.3-15.8 19.3-22.2 30.8-.7 1.2-2.3 1.4-3.2.4l-9.2-9.8c-.8-.9-.7-2.3.2-3.1.9-.9 2.2-.8 2.9-.1z" fill="url(#sh)"/><path d="M10.2 38.2c2.8 10.2 14.8 13.7 28.4 9.1 8.5-2.9 14.5-8.2 15.6-14.6-2.4 5.1-8.5 9.1-16.5 11.2-12.5 3.3-22.4.7-25.2-7.3z" fill="url(#sh)"/></svg>`;
+      return `data:image/svg+xml,${encodeURIComponent(shieldSvg)}`;
+    }
   }
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="${accent}"/><stop offset="100%" stop-color="${darkAccent}"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="url(#g)"/>${innerPath}</svg>`;
@@ -368,6 +639,7 @@ export function applyAppearanceToDocument(prefs: AppearancePreferences): void {
   root.dataset.glassIntensity = prefs.glassIntensity;
   root.dataset.lowSpecMode = String(prefs.lowSpecMode);
   root.dataset.lowSpecSource = prefs.lowSpecModeSource;
+  root.dataset.statCardPalette = prefs.statCardPalette || 'default';
   applyCursorAttributesToDocument(prefs.cursorStyle, undefined, prefs.cursorEnabled);
 
   const glassAlpha =

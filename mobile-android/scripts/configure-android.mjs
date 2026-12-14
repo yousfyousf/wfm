@@ -42,6 +42,7 @@ export function patchAndroidManifest(manifestInput, options = {}) {
     '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
     '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
     '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />',
+    '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
   ];
 
   for (const perm of requiredPermissions) {
@@ -143,14 +144,39 @@ export function runConfigureAndroid() {
   if (fs.existsSync(stringsPath)) {
     const stringsXml = `<?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">نظام متابعة البلاغات</string>
-    <string name="title_activity_main">نظام متابعة البلاغات</string>
+    <string name="app_name">نظام المتابعة</string>
+    <string name="title_activity_main">نظام المتابعة</string>
     <string name="package_name">com.balaghat.tracker</string>
     <string name="custom_url_scheme">com.balaghat.tracker</string>
 </resources>
 `;
     fs.writeFileSync(stringsPath, stringsXml, 'utf-8');
-    console.log('Updated strings.xml with Arabic app name.');
+    console.log('Updated strings.xml with Arabic app name (نظام المتابعة).');
+  }
+
+  // Sync unified Blue Shield launcher icon PNG (512x512) into Android mipmap directories
+  const sourceIconPng = path.join(mobileRoot, '..', 'desktop-electron', 'assets', 'icon.png');
+  const androidResDir = path.join(androidDir, 'app', 'src', 'main', 'res');
+  if (fs.existsSync(sourceIconPng) && fs.existsSync(androidResDir)) {
+    const mipmapDirs = [
+      'mipmap-mdpi',
+      'mipmap-hdpi',
+      'mipmap-xhdpi',
+      'mipmap-xxhdpi',
+      'mipmap-xxxhdpi',
+    ];
+    for (const dirName of mipmapDirs) {
+      const targetDir = path.join(androidResDir, dirName);
+      if (fs.existsSync(targetDir)) {
+        for (const iconFile of ['ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png']) {
+          const dest = path.join(targetDir, iconFile);
+          if (fs.existsSync(dest)) {
+            fs.copyFileSync(sourceIconPng, dest);
+          }
+        }
+      }
+    }
+    console.log('Synced unified Blue Shield icon into Android mipmap resources.');
   }
 
   const buildGradlePath = path.join(androidDir, 'app', 'build.gradle');

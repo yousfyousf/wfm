@@ -53,6 +53,7 @@ export interface SocialPostItem {
   authorAvatarDataUrl?: string;
   text: string;
   imageDataUrl?: string;
+  isPinned?: boolean;
   createdAt: string;
   updatedAt?: string;
 }

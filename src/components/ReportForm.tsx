@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ImagePlus, Trash2, Clock, AlertTriangle, Eye, Pencil } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ImagePlus, Trash2, Clock, AlertTriangle, Eye, Pencil, Droplets } from 'lucide-react';
 import {
   DEFAULT_CONTRACTORS,
   DEFAULT_REPORT_TYPES,
@@ -15,6 +15,13 @@ import {
 import { playResolvedAlertAudio } from '../utils/alertAudio';
 import { CalendarDatePicker } from './CalendarDatePicker';
 import { useLanguage } from '../utils/i18n';
+import { resolveDynamicFormModel } from '../utils/dynamicTemplateForm';
+import {
+  FLOWMETER_PHOTO_CUSTOM_KEY,
+  FLOWMETER_READING_CUSTOM_KEY,
+  previewFlowmeterDraftDelta,
+  resolveFlowmeterReadingColumnId,
+} from '../utils/flowmeterLogic';
 
 interface ReportFormProps {
   draft: ReportDraft;
@@ -37,6 +44,11 @@ interface ReportFormProps {
   validationErrors: string[];
   customColumns?: CustomColumn[];
   columnTitles?: Record<string, string>;
+  hiddenColumns?: string[];
+  programName?: string;
+  templateCategory?: string;
+  existingReports?: ReportRecord[];
+  isFlowmeterMode?: boolean;
   flexibleWorkOrder?: boolean;
   duplicateWorkOrderRecord?: ReportRecord | null;
   onViewDuplicateRecord?: (rec: ReportRecord) => void;
@@ -90,6 +102,11 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   validationErrors,
   customColumns = [],
   columnTitles = {},
+  hiddenColumns = [],
+  programName,
+  templateCategory,
+  existingReports = [],
+  isFlowmeterMode = false,
   flexibleWorkOrder = false,
   duplicateWorkOrderRecord = null,
   onViewDuplicateRecord,
@@ -105,6 +122,38 @@ export const ReportForm: React.FC<ReportFormProps> = ({
     if (custom && custom !== key) return custom;
     return isEn ? enDefault : key;
   };
+  const formModel = useMemo(
+    () =>
+      resolveDynamicFormModel({
+        programName,
+        templateCategory,
+        columnTitles,
+        customColumns,
+        hiddenColumns,
+        forceFlowmeterMode: isFlowmeterMode,
+      }),
+    [programName, templateCategory, columnTitles, customColumns, hiddenColumns, isFlowmeterMode]
+  );
+  const flowmeterPreview = useMemo(
+    () =>
+      formModel.mode === 'flowmeter'
+        ? previewFlowmeterDraftDelta(draft, existingReports, editingId, customColumns)
+        : null,
+    [formModel.mode, draft, existingReports, editingId, customColumns]
+  );
+  const readingColId = useMemo(
+    () => resolveFlowmeterReadingColumnId(customColumns),
+    [customColumns]
+  );
+  const extraVisibleCustomColumns = useMemo(() => {
+    if (formModel.mode !== 'flowmeter') return formModel.visibleCustomColumns;
+    return formModel.visibleCustomColumns.filter(
+      (c) =>
+        c.id !== FLOWMETER_READING_CUSTOM_KEY &&
+        c.id !== FLOWMETER_PHOTO_CUSTOM_KEY &&
+        c.id !== readingColId
+    );
+  }, [formModel.mode, formModel.visibleCustomColumns, readingColId]);
   const beforeInputRef = useRef<HTMLInputElement>(null);
   const afterInputRef = useRef<HTMLInputElement>(null);
   const [reportIssueFocused, setReportIssueFocused] = useState(false);
@@ -178,32 +227,95 @@ export const ReportForm: React.FC<ReportFormProps> = ({
     >
       <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4 pb-4 mb-4 border-b border-slate-200/70 dark:border-white/10">
         <div className="min-w-0">
-          <h2 id="form-heading" className="text-base font-bold text-slate-900 dark:text-slate-100">
-            {editingId
-              ? (isEn ? 'Edit Selected Report' : 'تعديل بيانات البلاغ المحدد')
-              : (isEn ? 'New Report Registration Form' : 'نموذج تسجيل بلاغ جديد')}
+          <h2 id="form-heading" className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+            {formModel.mode === 'flowmeter' && (
+              <Droplets className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
+            )}
+            <span>
+              {formModel.mode === 'flowmeter'
+                ? editingId
+                  ? isEn
+                    ? 'Edit Flowmeter Reading'
+                    : 'تعديل قراءة الفولوميتر'
+                  : isEn
+                  ? 'Flowmeter Reading & Water Distribution Form'
+                  : 'نموذج تسجيل قراءة الفولوميتر وتوزيع المياه'
+                : editingId
+                ? isEn
+                  ? 'Edit Selected Report'
+                  : 'تعديل بيانات البلاغ المحدد'
+                : formModel.mode === 'custom_template'
+                ? isEn
+                  ? `Dynamic Entry Form — ${programName || 'Template'}`
+                  : `نموذج الإدخال الديناميكي${programName ? ` — ${programName}` : ''}`
+                : isEn
+                ? 'New Report Registration Form'
+                : 'نموذج تسجيل بلاغ جديد'}
+            </span>
           </h2>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-            {isEn
-              ? 'Fields marked with (*) are required · Work Order is saved as text to prevent scientific notation in Excel'
-              : 'الحقول المعلّمة بعلامة (*) إلزامية · رقم أمر العمل يُحفظ كنص لتفادي الصيغة العلمية في Excel'}
+            {formModel.mode === 'flowmeter'
+              ? isEn
+                ? 'Leave reading empty for automatic Carry-Forward (Qty = 0). Total consumption sums daily deltas automatically.'
+                : 'اترك القراءة فارغة للترحيل التلقائي (الكمية = 0)، ويُحسب إجمالي TOTAL من الفروقات اليومية تلقائياً.'
+              : isEn
+              ? 'Fields adapt dynamically to active template & columns · Fields marked with (*) are required'
+              : 'يتكيّف النموذج تلقائياً مع القالب والأعمدة النشطة · الحقول المعلّمة بـ (*) إلزامية'}
           </p>
         </div>
 
-        <div className="flex items-center gap-2 glass-subtle rounded-xl px-3.5 py-2 shrink-0">
-          <Clock className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
-          <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
-            {isEn ? 'Assign Velocity:' : 'التسجيل & للإسناد:'}
-          </span>
-          <span
-            data-testid="live-delay-minutes"
-            className="font-mono-num text-sm font-bold text-[#1E3A5F] dark:text-sky-400"
+        {formModel.mode === 'flowmeter' && flowmeterPreview ? (
+          <div
+            data-testid="flowmeter-live-delta-badge"
+            className={`flex flex-wrap items-center gap-2.5 rounded-xl px-3.5 py-2 shrink-0 border text-xs ${
+              flowmeterPreview.isNegativeWarning
+                ? 'border-rose-400/60 bg-rose-500/12 text-rose-800 dark:text-rose-200'
+                : 'glass-subtle border-sky-400/40 text-slate-800 dark:text-slate-100'
+            }`}
           >
-            {liveMinutes !== null
-              ? `${liveMinutes} ${isEn ? 'min' : 'دقيقة'}`
-              : isEn ? '-- min' : '-- دقيقة'}
-          </span>
-        </div>
+            <span>
+              {isEn ? 'Prev. Carried:' : 'القراءة السابقة المرحلة:'}{' '}
+              <strong className="font-mono-num">
+                {flowmeterPreview.previousReading !== null ? flowmeterPreview.previousReading : '—'}
+              </strong>
+            </span>
+            <span className="opacity-40">|</span>
+            <span>
+              {isEn ? 'Daily Qty:' : 'الكمية اليومية:'}{' '}
+              <strong
+                className={`font-mono-num ${
+                  flowmeterPreview.isNegativeWarning
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-emerald-700 dark:text-emerald-400'
+                }`}
+              >
+                {flowmeterPreview.expectedQuantity !== null ? flowmeterPreview.expectedQuantity : 0}
+              </strong>
+            </span>
+            {flowmeterPreview.isCarriedForwardIfEmpty && (
+              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                {isEn ? 'Auto Carry-Forward' : 'ترحيل تلقائي'}
+              </span>
+            )}
+          </div>
+        ) : (
+          (formModel.isCoreVisible('تاريخ الإسناد') || formModel.isCoreVisible('وقت إسناد العملية')) && (
+            <div className="flex items-center gap-2 glass-subtle rounded-xl px-3.5 py-2 shrink-0">
+              <Clock className="w-4 h-4 text-[#1E3A5F] dark:text-sky-400" aria-hidden="true" />
+              <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                {isEn ? 'Assign Velocity:' : 'التسجيل & للإسناد:'}
+              </span>
+              <span
+                data-testid="live-delay-minutes"
+                className="font-mono-num text-sm font-bold text-[#1E3A5F] dark:text-sky-400"
+              >
+                {liveMinutes !== null
+                  ? `${liveMinutes} ${isEn ? 'min' : 'دقيقة'}`
+                  : isEn ? '-- min' : '-- دقيقة'}
+              </span>
+            </div>
+          )
+        )}
       </div>
 
       {validationErrors.length > 0 && (
@@ -284,8 +396,125 @@ export const ReportForm: React.FC<ReportFormProps> = ({
       )}
 
       <form onSubmit={onSubmit} className="space-y-4">
+        {formModel.mode === 'flowmeter' ? (
+          <div data-testid="flowmeter-entry-form" className="space-y-4">
+            {flowmeterPreview?.isNegativeWarning && (
+              <div
+                role="alert"
+                data-testid="flowmeter-negative-warning"
+                className="flex items-center gap-2 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 dark:text-rose-200"
+              >
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>
+                  {isEn
+                    ? `Warning: Current reading (${flowmeterPreview.currentReading}) is lower than previous carried-forward reading (${flowmeterPreview.previousReading}). Daily quantity is negative (${flowmeterPreview.expectedQuantity}).`
+                    : `تنبيه: القراءة المدخلة (${flowmeterPreview.currentReading}) أقل من القراءة السابقة المرحلة (${flowmeterPreview.previousReading}) — الكمية المحتسبة (${flowmeterPreview.expectedQuantity}). يرجى التحقق!`}
+                </span>
+              </div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {/* Date */}
+              <div>
+                <label
+                  htmlFor="field-op-date"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                >
+                  {colLabel('تاريخ العملية', 'Reading Date')} * (DD-MM-YYYY)
+                </label>
+                <CalendarDatePicker
+                  id="field-op-date"
+                  label={colLabel('تاريخ العملية', 'Reading Date')}
+                  value={draft.operationDate}
+                  onChange={(nextDate) => onChange({ operationDate: nextDate })}
+                  showTodayButton
+                />
+              </div>
+
+              {/* Location / City / Village */}
+              <div>
+                <label
+                  htmlFor="field-location"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                >
+                  {colLabel('الموقع', 'Location / City / Village')} * ({isEn ? 'Autocomplete' : 'المدينة / القرية'})
+                </label>
+                <input
+                  id="field-location"
+                  list="locations-list"
+                  value={draft.location}
+                  onChange={(e) => onChange({ location: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15"
+                  placeholder={isEn ? 'e.g., Al-Ghazalah...' : 'مثال: الغزالة، حائل...'}
+                />
+                <datalist id="locations-list">
+                  {knownLocations.map((loc) => (
+                    <option key={loc} value={loc} />
+                  ))}
+                </datalist>
+              </div>
+
+              {/* Current Flowmeter Reading */}
+              <div>
+                <label
+                  htmlFor="field-flowmeter-reading"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                >
+                  {isEn ? 'Current Flowmeter Reading' : 'قراءة الفولوميتر الحالية'} ({isEn ? 'Optional = Carry-Forward' : 'فارغ = ترحيل تلقائي'})
+                </label>
+                <input
+                  id="field-flowmeter-reading"
+                  data-testid="flowmeter-reading-input"
+                  type="number"
+                  step="any"
+                  dir="ltr"
+                  inputMode="decimal"
+                  value={
+                    draft.customValues?.[FLOWMETER_READING_CUSTOM_KEY] ??
+                    (readingColId ? draft.customValues?.[readingColId] : undefined) ??
+                    ''
+                  }
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    const nextCustom: Record<string, string> = {
+                      ...(draft.customValues || {}),
+                      [FLOWMETER_READING_CUSTOM_KEY]: nextVal,
+                    };
+                    if (readingColId && readingColId !== FLOWMETER_READING_CUSTOM_KEY) {
+                      nextCustom[readingColId] = nextVal;
+                    }
+                    onChange({ customValues: nextCustom });
+                  }}
+                  className="w-full font-mono-num text-left rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15"
+                  placeholder={
+                    flowmeterPreview?.previousReading !== null && flowmeterPreview?.previousReading !== undefined
+                      ? `${isEn ? 'Prev:' : 'السابقة:'} ${flowmeterPreview.previousReading}`
+                      : '1000'
+                  }
+                />
+              </div>
+
+              {/* Notes */}
+              <div>
+                <label
+                  htmlFor="field-report-issue"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                >
+                  {isEn ? 'Reading Notes (Optional)' : 'ملاحظات القراءة (اختياري)'}
+                </label>
+                <input
+                  id="field-report-issue"
+                  value={draft.reportIssue}
+                  onChange={(e) => onChange({ reportIssue: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15"
+                  placeholder={isEn ? 'Optional operational note...' : 'أي ملاحظة عن العداد أو الضخ...'}
+                />
+              </div>
+            </div>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {/* المقاول */}
+          {formModel.isCoreVisible('المقاول') && (
           <div>
             <label
               htmlFor="field-contractor"
@@ -311,8 +540,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               ))}
             </datalist>
           </div>
+          )}
 
           {/* نوع البلاغ */}
+          {formModel.isCoreVisible('نوع البلاغ') && (
           <div>
             <label
               htmlFor="field-report-type"
@@ -338,8 +569,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               ))}
             </datalist>
           </div>
+          )}
 
           {/* الموقع */}
+          {formModel.isCoreVisible('الموقع') && (
           <div>
             <label
               htmlFor="field-location"
@@ -366,8 +599,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               ))}
             </datalist>
           </div>
+          )}
 
           {/* أمر العمل \ العملية */}
+          {formModel.isCoreVisible('أمر العمل \\ العملية') && (
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label
@@ -413,8 +648,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               </p>
             )}
           </div>
+          )}
 
           {/* تاريخ العملية */}
+          {formModel.isCoreVisible('تاريخ العملية') && (
           <div>
             <label
               htmlFor="field-op-date"
@@ -430,8 +667,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               showTodayButton
             />
           </div>
+          )}
 
           {/* وقت بدء العملية */}
+          {formModel.isCoreVisible('وقت بدء العملية') && (
           <div>
             <label
               htmlFor="field-op-time"
@@ -449,8 +688,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               placeholder="08:15"
             />
           </div>
+          )}
 
           {/* وقت الاستلام بالواتساب */}
+          {formModel.isCoreVisible('وقت الاستلام بالواتساب') && (
           <div>
             <label
               htmlFor="field-wa-time"
@@ -469,8 +710,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               placeholder="HH:MM"
             />
           </div>
+          )}
 
           {/* تاريخ الإسناد */}
+          {formModel.isCoreVisible('تاريخ الإسناد') && (
           <div>
             <label
               htmlFor="field-assign-date"
@@ -485,8 +728,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               onChange={(nextDate) => onChange({ assignmentDate: nextDate }, true)}
             />
           </div>
+          )}
 
           {/* وقت إسناد العملية */}
+          {formModel.isCoreVisible('وقت إسناد العملية') && (
           <div>
             <label
               htmlFor="field-assign-time"
@@ -504,8 +749,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               placeholder="08:47"
             />
           </div>
+          )}
 
           {/* مشكلة البلاغ */}
+          {formModel.isCoreVisible('مشكلة البلاغ') && (
           <div className="relative">
             <label
               htmlFor="field-report-issue"
@@ -566,8 +813,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               </div>
             )}
           </div>
+          )}
 
           {/* مشكلة الإسناد */}
+          {formModel.isCoreVisible('مشكلة الإسناد') && (
           <div className="lg:col-span-2 relative">
             {(() => {
               const effectiveThreshold = Math.min(
@@ -698,16 +947,18 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               );
             })()}
           </div>
+          )}
         </div>
+        )}
 
         {/* Custom Columns Inputs */}
-        {customColumns && customColumns.length > 0 && (
+        {extraVisibleCustomColumns.length > 0 && (
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
             <div className="text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
               {isEn ? 'Additional Custom Fields:' : 'الحقول الإضافية المخصصة:'}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {customColumns.map((col) => {
+              {extraVisibleCustomColumns.map((col) => {
                 const title =
                   (columnTitles && columnTitles[col.id]) ||
                   (columnTitles && columnTitles[col.name]) ||
@@ -881,13 +1132,18 @@ export const ReportForm: React.FC<ReportFormProps> = ({
 
         {/* Attachments & Actions */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-2 border-t border-slate-200/70 dark:border-white/10 items-stretch">
-          {/* صورة قبل */}
+          {/* صورة قبل / صورة قراءة الفولوميتر */}
+          {formModel.showBeforePhoto && (
           <div className="flex items-center gap-3 rounded-xl border border-dashed border-slate-300/80 dark:border-white/15 glass-subtle p-3">
             <div className="w-16 h-12 rounded-md bg-slate-200 dark:bg-slate-700 overflow-hidden flex items-center justify-center shrink-0">
               {draft.beforeImageDataUrl ? (
                 <img
                   src={draft.beforeImageDataUrl}
-                  alt={colLabel('صورة قبل', 'Before Photo')}
+                  alt={
+                    formModel.mode === 'flowmeter'
+                      ? isEn ? 'Flowmeter Photo' : 'صورة قراءة الفولوميتر'
+                      : colLabel('صورة قبل', 'Before Photo')
+                  }
                   className="w-full h-full object-cover"
                 />
               ) : (
@@ -900,12 +1156,25 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               <div className="flex items-center gap-2">
                 <input
                   ref={beforeInputRef}
+                  data-testid={formModel.mode === 'flowmeter' ? 'flowmeter-photo-input' : 'before-photo-input'}
                   type="file"
                   accept="image/*"
                   className="hidden"
-                  onChange={(e) =>
-                    handleImagePick('before', e.target.files?.[0])
-                  }
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    await handleImagePick('before', file);
+                    if (file && formModel.mode === 'flowmeter') {
+                      const dataUrl = await fileToResizedDataUrl(file);
+                      onChange({
+                        beforeImageDataUrl: dataUrl,
+                        beforeImageName: file.name,
+                        customValues: {
+                          ...(draft.customValues || {}),
+                          [FLOWMETER_PHOTO_CUSTOM_KEY]: dataUrl,
+                        },
+                      });
+                    }
+                  }}
                 />
                 <button
                   type="button"
@@ -913,14 +1182,25 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                   className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
                 >
                   <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
-                  {isEn ? `Attach ${colLabel('صورة قبل', 'Before Photo')}` : `إرفاق ${colLabel('صورة قبل', 'Before Photo')}`}
+                  {formModel.mode === 'flowmeter'
+                    ? isEn ? 'Attach Reading Photo' : 'إرفاق صورة قراءة الفولوميتر'
+                    : isEn
+                    ? `Attach ${colLabel('صورة قبل', 'Before Photo')}`
+                    : `إرفاق ${colLabel('صورة قبل', 'Before Photo')}`}
                 </button>
                 {draft.beforeImageDataUrl && (
                   <button
                     type="button"
-                    aria-label={isEn ? `Remove ${colLabel('صورة قبل', 'Before Photo')}` : `إزالة ${colLabel('صورة قبل', 'Before Photo')}`}
+                    aria-label={isEn ? 'Remove photo' : 'إزالة الصورة'}
                     onClick={() =>
-                      onChange({ beforeImageDataUrl: '', beforeImageName: '' })
+                      onChange({
+                        beforeImageDataUrl: '',
+                        beforeImageName: '',
+                        customValues: {
+                          ...(draft.customValues || {}),
+                          [FLOWMETER_PHOTO_CUSTOM_KEY]: '',
+                        },
+                      })
                     }
                     className="p-1.5 rounded-md text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60"
                   >
@@ -933,8 +1213,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               </p>
             </div>
           </div>
+          )}
 
           {/* صورة بعد */}
+          {formModel.showAfterPhoto && (
           <div className="flex items-center gap-3 rounded-xl border border-dashed border-slate-300/80 dark:border-white/15 glass-subtle p-3">
             <div className="w-16 h-12 rounded-md bg-slate-200 dark:bg-slate-700 overflow-hidden flex items-center justify-center shrink-0">
               {draft.afterImageDataUrl ? (
@@ -986,6 +1268,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               </p>
             </div>
           </div>
+          )}
 
           {/* أزرار الحفظ */}
           <div className="flex flex-wrap items-center justify-end gap-2.5">

@@ -64,6 +64,10 @@ export interface StoredUserProfile {
   updatedAt: string;
 }
 
+export const WELCOME_PINNED_POST_ID = 'post_system_welcome_pinned_v1';
+export const WELCOME_PINNED_POST_TEXT =
+  'مرحباً بكم في برنامج نظام المتابعة! صُمّم البرنامج بواجهة مخصصة مستوحاة من أسلوب Excel لتسهيل استعراض البيانات وسرعة إدخالها وتعبئتها، مع متابعة أدق وأسرع للتقارير والبلاغات اليومية.';
+
 export interface StoredPost {
   id: string;
   clientTempId?: string;
@@ -75,6 +79,7 @@ export interface StoredPost {
   authorAvatarDataUrl?: string;
   text: string;
   imageDataUrl?: string;
+  isPinned?: boolean;
   createdAt: string;
   updatedAt?: string;
 }
@@ -169,8 +174,11 @@ export function createSocialStore(options?: {
           p.authorAvatarDataUrl,
           MAX_AVATAR_DATA_URL_LEN
         );
+        const idVal =
+          sanitizeTextField(p.id, 64) || `post_${crypto.randomBytes(4).toString('hex')}`;
+        const isPinned = Boolean(p.isPinned) || idVal === WELCOME_PINNED_POST_ID;
         return {
-          id: sanitizeTextField(p.id, 64) || `post_${crypto.randomBytes(4).toString('hex')}`,
+          id: idVal,
           ...(p.clientTempId ? { clientTempId: sanitizeTextField(p.clientTempId, 64) } : {}),
           authorKey: sanitizeTextField(p.authorKey, 80) || 'unknown_user',
           authorDeviceId: sanitizeTextField(p.authorDeviceId, 64) || 'unknown_device',
@@ -180,6 +188,7 @@ export function createSocialStore(options?: {
           ...(authorAvatarDataUrl ? { authorAvatarDataUrl } : {}),
           text: sanitizeTextField(p.text, 1500),
           ...(imageDataUrl ? { imageDataUrl } : {}),
+          ...(isPinned ? { isPinned: true } : {}),
           createdAt:
             typeof p.createdAt === 'string' && !Number.isNaN(Date.parse(p.createdAt))
               ? new Date(p.createdAt).toISOString()
@@ -293,8 +302,54 @@ export function createSocialStore(options?: {
   };
 
   // ---------------- Posts Feed ----------------
+  const sortPostsWithPinnedFirst = (list: StoredPost[]): StoredPost[] => {
+    return [...list].sort((a, b) => {
+      const aPinned = Boolean(a.isPinned);
+      const bPinned = Boolean(b.isPinned);
+      if (aPinned !== bPinned) return aPinned ? -1 : 1;
+      return Date.parse(b.createdAt) - Date.parse(a.createdAt);
+    });
+  };
+
+  const ensureWelcomePost = (): StoredPost => {
+    const existingIdx = posts.findIndex((p) => p.id === WELCOME_PINNED_POST_ID);
+    if (existingIdx >= 0) {
+      const existing = posts[existingIdx];
+      let dirty = false;
+      const updated: StoredPost = {
+        ...existing,
+        isPinned: true,
+        text: existing.text?.trim() ? existing.text : WELCOME_PINNED_POST_TEXT,
+      };
+      if (!existing.isPinned || !existing.text?.trim()) {
+        dirty = true;
+      }
+      if (dirty) {
+        posts[existingIdx] = updated;
+        posts = sortPostsWithPinnedFirst(posts);
+        writeJsonArray(postsFilePath, posts);
+      }
+      return updated;
+    }
+
+    const welcomePost: StoredPost = {
+      id: WELCOME_PINNED_POST_ID,
+      authorKey: 'system_admin',
+      authorDeviceId: 'system_admin',
+      authorName: 'إدارة نظام المتابعة',
+      authorPhone: '',
+      authorBio: 'إعلان ترحيبي مثبت',
+      text: WELCOME_PINNED_POST_TEXT,
+      isPinned: true,
+      createdAt: new Date().toISOString(),
+    };
+    posts = sortPostsWithPinnedFirst([welcomePost, ...posts]);
+    writeJsonArray(postsFilePath, posts);
+    return welcomePost;
+  };
+
   const listPosts = (): PublicPost[] => {
-    return posts.map((post) => {
+    return sortPostsWithPinnedFirst(posts).map((post) => {
       const latestAuthorProfile = profiles.get(post.authorKey);
       const enriched: StoredPost = {
         ...post,
@@ -356,8 +411,13 @@ export function createSocialStore(options?: {
     };
     posts.unshift(post);
     if (posts.length > MAX_POSTS) {
-      posts = posts.slice(0, MAX_POSTS);
+      const pinned = posts.filter((p) => p.isPinned || p.id === WELCOME_PINNED_POST_ID);
+      const regular = posts
+        .filter((p) => !p.isPinned && p.id !== WELCOME_PINNED_POST_ID)
+        .slice(0, Math.max(0, MAX_POSTS - pinned.length));
+      posts = [...pinned, ...regular];
     }
+    posts = sortPostsWithPinnedFirst(posts);
     writeJsonArray(postsFilePath, posts);
     return post;
   };
@@ -436,6 +496,9 @@ export function createSocialStore(options?: {
     if (idx < 0) return { ok: false, status: 404, error: 'البوست غير موجود.' };
 
     const target = posts[idx];
+    if ((target.isPinned || target.id === WELCOME_PINNED_POST_ID) && !params.isOwner) {
+      return { ok: false, status: 403, error: 'لا يمكن حذف المنشور الترحيبي المثبت.' };
+    }
     const isAuthor = isMatchingPostAuthor(target, params);
     if (!isAuthor && !params.isOwner) {
       return { ok: false, status: 403, error: 'لا تملك صلاحية حذف بوست لمستخدم آخر.' };
@@ -612,6 +675,7 @@ export function createSocialStore(options?: {
     upsertProfile,
     getProfile,
     listDirectoryProfiles,
+    ensureWelcomePost,
     listPosts,
     createPost,
     updatePost,
