@@ -9,6 +9,7 @@ import {
   savePreviousTemplateSnapshot,
   loadPreviousTemplateSnapshot,
   clearPreviousTemplateSnapshot,
+  parseSmartTemplateFromText,
   EXPORTED_TEMPLATE_SCHEMA_VERSION,
 } from './templateSchema';
 import { DEFAULT_EXCEL_STYLE_CONFIG } from './excelStyleConfig';
@@ -296,8 +297,6 @@ test('buildCustomTemplateFromScratch and value-aware Excel extraction adapt sche
   assert.equal(workspaceSchema.hiddenColumns.includes('الموقع'), false);
 });
 
-import { parseSmartTemplateFromText } from './templateSchema';
-
 test('parseSmartTemplateFromText parses natural schema text with type hints and hides unrelated complaints fields', () => {
   const outcome = parseSmartTemplateFromText(
     'اسم القالب: فحص المحولات الكهربائية\nالأعمدة: التاريخ، الموقع، رقم المحول (رقم)، صورة الفحص (صورة)، ملاحظات'
@@ -350,5 +349,102 @@ test('extractTemplateFromSpreadsheetBuffer handles Gazala 2-row merged matrix he
     outcome.template!.customColumns.some((c) => c.name.includes('المستهلكه') || c.name === 'TOTAL'),
     false
   );
+});
+
+test('parseSmartTemplateFromText parses fenced JSON with preamble and does not convert JSON keys or comments to columns', () => {
+  const fencedText = `
+فيما يلي كود القالب المعتمد:
+\`\`\`json
+{
+  "name": "كمية المياه الموزعة بالغزالة",
+  "programName": "كمية المياه الموزعة بالغزالة",
+  "fixedFirstColumn": {
+    "key": "cityOrVillage",
+    "header": "اسم المدينة/ قرية",
+    "locations": [
+      "الغزالة المخطط الشمالي",
+      "الغزالة الإسكان التنموي",
+      "بزاخة FS"
+    ]
+  },
+  "dateBlockSubColumns": [
+    "صوره الفولمياتر",
+    "قرائة الفلومياتر",
+    "الكمية المستهلكه"
+  ]
+}
+\`\`\`
+مع الشكر والتقدير.
+  `.trim();
+
+  const outcome = parseSmartTemplateFromText(fencedText, { lang: 'ar' });
+  assert.equal(outcome.ok, true);
+  assert.ok(outcome.template);
+  assert.equal(outcome.template!.name, 'كمية المياه الموزعة بالغزالة');
+  assert.equal(outcome.template!.category, 'pumping');
+  assert.equal(outcome.template!.columnTitles['الموقع'], 'اسم المدينة/ قرية');
+
+  // Verify that neither dateBlockSubColumns nor fixedFirstColumn nor cityOrVillage became columns
+  const colNames = outcome.template!.customColumns.map((c) => c.name);
+  assert.equal(colNames.includes('dateBlockSubColumns'), false);
+  assert.equal(colNames.includes('fixedFirstColumn'), false);
+  assert.equal(colNames.includes('cityOrVillage'), false);
+  assert.equal(colNames.includes('الكمية المستهلكه'), false);
+
+  // Locations must NOT be custom columns
+  assert.equal(colNames.includes('الغزالة المخطط الشمالي'), false);
+  assert.equal(colNames.includes('الغزالة الإسكان التنموي'), false);
+  assert.equal(colNames.includes('بزاخة FS'), false);
+
+  // Reading & photo columns must exist
+  assert.ok(colNames.some((n) => /قراءة|قرائة/i.test(n)));
+  assert.ok(colNames.some((n) => /صورة|صوره/i.test(n)));
+
+  // Locations must be preserved in sampleRows
+  assert.ok(Array.isArray(outcome.template!.sampleRows));
+  assert.ok(outcome.template!.sampleRows!.length >= 3);
+});
+
+test('parseSmartTemplateFromText ignores TypeScript code lines, interfaces, and village rows, preserving columns strictly as columns', () => {
+  const tsText = `
+export interface GazalaDateBlockSchema {
+  date: string; // YYYY-MM-DD (يظهر في رأس الأعمدة الثلاثة)
+  subColumns: [
+    'صوره الفولمياتر',
+    'قرائة الفلومياتر',
+    'الكمية المستهلكه'
+  ];
+}
+
+export const GAZALA_LOCATIONS: string[] = [
+  'الغزالة المخطط الشمالي',
+  'الغزالة الإسكان التنموي',
+  'بزاخة FS',
+  'الروضة FS'
+];
+  `.trim();
+
+  const outcome = parseSmartTemplateFromText(tsText, { lang: 'ar', templateNameHint: 'كمية المياه الموزعة بالغزالة' });
+  assert.equal(outcome.ok, true);
+  assert.ok(outcome.template);
+
+  const colNames = outcome.template!.customColumns.map((c) => c.name);
+  assert.equal(colNames.includes('subColumns'), false);
+  assert.equal(colNames.includes('GazalaDateBlockSchema'), false);
+  assert.equal(colNames.includes('GAZALA_LOCATIONS'), false);
+
+  // Village locations must NOT become columns
+  assert.equal(colNames.includes('الغزالة المخطط الشمالي'), false);
+  assert.equal(colNames.includes('الغزالة الإسكان التنموي'), false);
+  assert.equal(colNames.includes('بزاخة FS'), false);
+  assert.equal(colNames.includes('الروضة FS'), false);
+
+  // Reading & photo columns must exist cleanly
+  assert.ok(colNames.some((n) => /قراءة|قرائة/i.test(n)));
+  assert.ok(colNames.some((n) => /صورة|صوره/i.test(n)));
+
+  // Locations must be preserved in sampleRows
+  assert.ok(Array.isArray(outcome.template!.sampleRows));
+  assert.ok(outcome.template!.sampleRows!.length >= 4);
 });
 

@@ -1,7 +1,7 @@
 import type * as ExcelJS from 'exceljs';
 import {loadExcelJS} from './exceljsLazy';
 import type { SupportedLanguage } from './i18n';
-import type { CustomColumn, CustomColumnType } from './reportLogic';
+import { DEFAULT_LOCATIONS, type CustomColumn, type CustomColumnType } from './reportLogic';
 import {
   DEFAULT_EXCEL_STYLE_CONFIG,
   normalizeExcelStyleConfig,
@@ -383,6 +383,9 @@ export function normalizeAndEnsureTemplateCompatibility(
     ...(hiddenColumns && hiddenColumns.length > 0 ? { hiddenColumns } : {}),
     ...(excelStyle ? { excelStyle } : {}),
     ...(analyticsLayout ? { analyticsLayout } : {}),
+    ...(Array.isArray(input.sampleRows) && input.sampleRows.length > 0
+      ? { sampleRows: input.sampleRows }
+      : {}),
   };
 }
 
@@ -478,6 +481,175 @@ export function toApplicableSharedTemplate(
   };
 }
 
+function normalizeSiteName(str: string): string {
+  return (str || '')
+    .toLowerCase()
+    .replace(/[\s\-_,،;/\\."'`()]+/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/[ىي]/g, 'ي');
+}
+
+const KNOWN_SITE_NAMES = new Set<string>();
+for (const loc of GAZALA_WATER_LOCATIONS) {
+  KNOWN_SITE_NAMES.add(normalizeSiteName(loc));
+}
+for (const loc of DEFAULT_LOCATIONS) {
+  KNOWN_SITE_NAMES.add(normalizeSiteName(loc));
+}
+
+const EXTRA_KNOWN_LOCATIONS = [
+  'إسكان الشنان', 'إسكان الغزالة', 'اسكان الشنان', 'الإسكان الغزالة', 'الاسكان الغزاله',
+  'البركة', 'البركه', 'الجحفة', 'الجحفه', 'الجحفه الشنان', 'الجرعاء', 'الحائط',
+  'الحفيرة', 'الحفيره', 'الحفيره الشملي', 'الحقيره', 'الحليفة', 'الحليفه', 'الحليفه السفلى',
+  'الحماد', 'الخبه', 'الخبه دليهان', 'الخنقه', 'الروضه', 'الروضه المخطط', 'الروضه قديمة',
+  'السبعان', 'السفن', 'السلام الشنان', 'السليمس القديمة', 'السليمي', 'الشقيق', 'الشملي',
+  'الشملي الحفيرة', 'الشملي الحفيره', 'الشنان', 'الشنان الجحفه', 'الشنان الصناعية', 'الغزاله',
+  'الوسعة', 'الودي', 'قصر العشروات',
+];
+for (const loc of EXTRA_KNOWN_LOCATIONS) {
+  KNOWN_SITE_NAMES.add(normalizeSiteName(loc));
+}
+
+export function isSiteOrLocationValue(name: string): boolean {
+  if (!name || typeof name !== 'string') return false;
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+
+  const norm = normalizeSiteName(trimmed);
+  if (KNOWN_SITE_NAMES.has(norm)) return true;
+
+  if (
+    /^(?:الغزالة|الغزاله|الوسيطاء|الهويدى|الهويدي|العوشزيه|العوشزية|ارينبه|أرينبة|الروضة|الروضه|السليمي|السليمى|الصداعية|الصداعيه|المستجدة|المستجده|القاعية|القاعيه|عقلة|عقله|ريع|بدائع|الشملي|الشنان|الحائط)\s+/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  if (/\b(?:fs|FS)\b/.test(trimmed)) {
+    return true;
+  }
+  if (
+    /(?:المخطط الشمالي|الإسكان التنموي|المخطط الغربي|العودة|المهاش|غضور|بزاخة|الدارة|الحفن|دوار الأمير|حي الشايع|المركز والقعقاع|الجنفاء|بدائع العليا|المحمي|المنخفضة|المرتفعة|بن جبرين|الضربه|العش|الصهوه)/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isJsonOrCommentArtifact(name: string): boolean {
+  if (!name || typeof name !== 'string') return false;
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+
+  // 1. Comments and code preamble
+  if (/^(?:\/\/|\/\*|\*|\*\/|#|<!--)/.test(trimmed)) return true;
+  if (
+    /^(?:export\s+|interface\s+|const\s+|type\s+|let\s+|var\s+|import\s+|class\s+|function\s+|return\s+)/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+
+  // 2. Syntax punctuation artifacts
+  if (
+    trimmed.includes(';') ||
+    trimmed.includes('{') ||
+    trimmed.includes('}') ||
+    trimmed.includes('=>') ||
+    trimmed.includes('[]')
+  ) {
+    return true;
+  }
+
+  // 3. Quoted literals or keys
+  const unquoted = trimmed.replace(/^["'`]|["'`]$/g, '').trim();
+
+  // 4. Known schema / code identifiers
+  if (
+    /^(?:dateblocksubcolumns|subcolumns|dateblocks|fixedfirstcolumn|summarycolumn|calculationrules|displayconfig|exceleditorconfig|formulamode|layoutorientation|firstcolumnheader|requiredselectionfromlist|allowcustomdateselection|carryforwardlastreadingtounrecordeddays|unrecordeddayconsumedvalue|consumedformula|warnwhenreadinglessthanprevious|excelfloatingimageanchoredtocell|schemaversion|templateid|templatename|programname|columntitles|customcolumns|samplerows|locations|defaultcitiesandvillages|key|header|monthheader|label|rules|cityorvillage|requiredselection|formula|gazaladateblockschema|gazaladistributiontemplateschema|gazalawaterdistributionconfig|beforeafterreadinginput|readingbefore|readingafter|imagebeforeurl|imageafterurl|notesfield)$/i.test(
+      unquoted.replace(/[^a-zA-Z]/g, '')
+    )
+  ) {
+    return true;
+  }
+
+  // 5. TypeScript types or assignments
+  if (/:\s*(?:string|number|boolean|any|unknown|void|Record|Array|readonly)/i.test(trimmed)) {
+    return true;
+  }
+
+  // 6. Explanatory sentences or narrative text
+  if (trimmed.length > 60) return true;
+  if (
+    /(?:يظهر في رأس الأعمدة|المدن والقرى في الصفوف|التواريخ في الأعمدة|مثال:\s*اسم الشهر|قالب رسمي لمتابعة|الوصف التفصيلي|الهيكل والكود|شرح القالب|كود القالب|فيما يلي)/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function extractJsonCandidateFromText(rawText: string): string | null {
+  if (typeof rawText !== 'string' || !rawText.trim()) return null;
+  const trimmed = rawText.trim();
+
+  // 1. Look for markdown fenced code blocks ```json ... ``` or ``` ... ```
+  const codeBlockRegex = /```(?:json|javascript|js|ts)?\s*([\s\S]*?)\s*```/gi;
+  let match: RegExpExecArray | null;
+  while ((match = codeBlockRegex.exec(trimmed)) !== null) {
+    const candidate = match[1].trim();
+    if (candidate.startsWith('{') && candidate.endsWith('}')) {
+      return candidate;
+    }
+    const start = candidate.indexOf('{');
+    const end = candidate.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      return candidate.slice(start, end + 1);
+    }
+  }
+
+  // 2. Look for the first '{' and the last '}'
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return trimmed.slice(firstBrace, lastBrace + 1);
+  }
+
+  return null;
+}
+
+export function tryParseRelaxedJson(text: string): Record<string, unknown> | null {
+  try {
+    let cleaned = text.replace(/\/\/[^\n]*/g, '');
+    cleaned = cleaned.replace(/\/\*[\s\S]*?\*\//g, '');
+    cleaned = cleaned.replace(/,\s*([}\]])/g, '$1');
+    cleaned = cleaned.replace(/'([^'\\]*(?:\\.[^'\\]*)*)'/g, (_m, content) => {
+      return `"${content.replace(/"/g, '\\"')}"`;
+    });
+    cleaned = cleaned.replace(/([{\s,])([a-zA-Z_$][a-zA-Z0-9_$]*)\s*:/g, '$1"$2":');
+    cleaned = cleaned.replace(
+      /:\s*(?:string|number|boolean|string\[\]|[A-Za-z0-9_]+\[\])\s*;/g,
+      ': null,'
+    );
+    cleaned = cleaned.replace(/;\s*([}\n])/g, ',$1');
+    cleaned = cleaned.replace(/,\s*([}\]])/g, '$1');
+
+    const parsed = JSON.parse(cleaned);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Relaxed parse failed
+  }
+  return null;
+}
+
 export function parseAndValidateTemplateJson(
   rawText: string,
   lang: SupportedLanguage = 'ar'
@@ -520,12 +692,17 @@ export function parseAndValidateTemplateJson(
       return value;
     });
   } catch {
-    return {
-      ok: false,
-      error: isEn
-        ? 'Invalid or corrupted JSON file. Could not parse template structure.'
-        : 'ملف JSON تالف أو غير صالح — تعذر قراءة بنية القالب.',
-    };
+    const relaxed = tryParseRelaxedJson(textToParse);
+    if (relaxed) {
+      parsedUnknown = relaxed;
+    } else {
+      return {
+        ok: false,
+        error: isEn
+          ? 'Invalid or corrupted JSON file. Could not parse template structure.'
+          : 'ملف JSON تالف أو غير صالح — تعذر قراءة بنية القالب.',
+      };
+    }
   }
 
   if (!parsedUnknown || typeof parsedUnknown !== 'object' || Array.isArray(parsedUnknown)) {
@@ -645,11 +822,41 @@ export function parseAndValidateTemplateJson(
         الموقع: sanitizeLabel(String(loc), 80),
       }))
       .filter((r) => Boolean(r.الموقع));
+  } else if (obj.fixedFirstColumn && typeof obj.fixedFirstColumn === 'object') {
+    const ffc = obj.fixedFirstColumn as Record<string, unknown>;
+    if (ffc.header && typeof ffc.header === 'string') {
+      columnTitles['الموقع'] = sanitizeLabel(ffc.header, 80);
+    }
+    if (Array.isArray(ffc.locations) && ffc.locations.length > 0) {
+      sampleRows = ffc.locations
+        .map((loc) => ({
+          'اسم المدينة/ قرية': sanitizeLabel(String(loc), 80),
+          الموقع: sanitizeLabel(String(loc), 80),
+        }))
+        .filter((r) => Boolean(r.الموقع));
+    }
+  }
+
+  if (
+    (!sampleRows || sampleRows.length === 0) &&
+    isFlowmeter &&
+    /غزالة|غزاله/i.test(rawProgramName || rawName)
+  ) {
+    sampleRows = GAZALA_WATER_LOCATIONS.map((loc) => ({
+      'اسم المدينة/ قرية': loc,
+      الموقع: loc,
+    }));
   }
 
   // Filter customColumns to strictly remove any location/site names and JSON artifacts
   const cleanedCustomColumns = customColumns.filter(
-    (c) => !isSiteOrLocationValue(c.name) && !isJsonOrCommentArtifact(c.name)
+    (c) =>
+      !isSiteOrLocationValue(c.name) &&
+      !isJsonOrCommentArtifact(c.name) &&
+      (!isFlowmeter ||
+        !/^(?:الكمية|كمية المياه|الكمية المستهلكة|الكمية المستهلكه|total|quantity|diff|الفرق|اسم المدينة\/ قرية|الموقع|التاريخ|تاريخ العملية)$/i.test(
+          c.name.trim()
+        ))
   );
 
   const hasExcelStyleKey =
@@ -711,7 +918,7 @@ export function parseAndValidateTemplateJson(
         : new Date().toISOString(),
     name: resolvedName,
     description: sanitizeLabel(obj.description, 300),
-    category: sanitizeCategory(obj.category),
+    category: isFlowmeter ? 'pumping' : sanitizeCategory(obj.category),
     programName: resolvedProgram,
     columnTitles,
     customColumns: cleanedCustomColumns,
@@ -1349,6 +1556,15 @@ export function parseSmartTemplateFromText(
     return parseAndValidateTemplateJson(trimmed, lang);
   }
 
+  // 1. Try to extract and validate JSON candidate (including fenced code blocks or embedded { ... })
+  const jsonCandidate = extractJsonCandidateFromText(trimmed);
+  if (jsonCandidate) {
+    const jsonOutcome = parseAndValidateTemplateJson(jsonCandidate, lang);
+    if (jsonOutcome.ok) {
+      return jsonOutcome;
+    }
+  }
+
   const lines = trimmed
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -1358,6 +1574,11 @@ export function parseSmartTemplateFromText(
   const rawColumnTokens: string[] = [];
 
   for (const line of lines) {
+    // Skip entire comment or code declaration lines
+    if (/^(?:\/\/|\/\*|\*|\*\/|export\s+|interface\s+|const\s+|import\s+|type\s+)/i.test(line)) {
+      continue;
+    }
+
     const namePrefixMatch = line.match(
       /^(?:اسم\s+القالب|القالب|اسم\s+البرنامج|البرنامج|النظام|template\s*name|template|program\s*name|name)\s*[:：]\s*(.+)$/i
     );
@@ -1381,7 +1602,9 @@ export function parseSmartTemplateFromText(
       lines.length > 1 &&
       splitParts.length === 1 &&
       rawColumnTokens.length === 0 &&
-      !/[(（]/.test(body)
+      !/[(（]/.test(body) &&
+      !isSiteOrLocationValue(body) &&
+      !isJsonOrCommentArtifact(body)
     ) {
       inferredName = sanitizeLabel(body, 80);
       continue;
@@ -1391,10 +1614,30 @@ export function parseSmartTemplateFromText(
   }
 
   const parsedCols: ScratchTemplateColumnInput[] = [];
+  const detectedLocations: string[] = [];
   const seenNames = new Set<string>();
+
   for (const rawTok of rawColumnTokens) {
-    const { name, explicitType } = parseTypeHintFromToken(rawTok);
+    const unquotedTok = rawTok.replace(/^["'`]|["'`]$/g, '').trim();
+    if (!unquotedTok) continue;
+
+    // Never add site/location names as columns; save them as sample rows
+    if (isSiteOrLocationValue(unquotedTok)) {
+      if (!detectedLocations.includes(unquotedTok)) {
+        detectedLocations.push(unquotedTok);
+      }
+      continue;
+    }
+
+    // Skip JSON syntax / code / comment artifacts
+    if (isJsonOrCommentArtifact(unquotedTok)) {
+      continue;
+    }
+
+    const { name, explicitType } = parseTypeHintFromToken(unquotedTok);
     if (!name) continue;
+    if (isSiteOrLocationValue(name) || isJsonOrCommentArtifact(name)) continue;
+
     const low = name.toLowerCase();
     if (IGNORED_SEQ_HEADERS.has(low) || seenNames.has(low)) continue;
     seenNames.add(low);
@@ -1403,6 +1646,35 @@ export function parseSmartTemplateFromText(
       type: explicitType || inferCustomColumnTypeFromHeader(name),
       role: 'auto',
     });
+  }
+
+  const resolvedName =
+    inferredName || (isEn ? 'Smart Custom Template' : 'قالب ذكي مخصص');
+
+  const looksFlowmeter =
+    isFlowmeterTemplate({ programName: resolvedName, templateName: resolvedName }) ||
+    parsedCols.some((c) =>
+      /فولوميتر|فولمياتر|فلومياتر|قراءة العداد|قرائة الفلومياتر|كمية المياه|flowmeter/i.test(c.name)
+    ) ||
+    /غزالة|غزاله/i.test(resolvedName);
+
+  if (looksFlowmeter) {
+    if (!parsedCols.some((c) => /قراءة|قرائة|فلومياتر|فولوميتر|reading/i.test(c.name))) {
+      parsedCols.push({
+        id: FLOWMETER_READING_CUSTOM_KEY,
+        name: 'قرائة الفلومياتر',
+        type: 'number',
+        role: 'meter_reading',
+      });
+    }
+    if (!parsedCols.some((c) => /صورة|صوره|photo|image/i.test(c.name))) {
+      parsedCols.push({
+        id: FLOWMETER_PHOTO_CUSTOM_KEY,
+        name: 'صوره الفولمياتر',
+        type: 'image',
+        role: 'meter_photo',
+      });
+    }
   }
 
   if (parsedCols.length === 0) {
@@ -1414,15 +1686,6 @@ export function parseSmartTemplateFromText(
     };
   }
 
-  const resolvedName =
-    inferredName || (isEn ? 'Smart Custom Template' : 'قالب ذكي مخصص');
-
-  const looksFlowmeter =
-    isFlowmeterTemplate({ programName: resolvedName, templateName: resolvedName }) ||
-    parsedCols.some((c) =>
-      /فولوميتر|فولمياتر|فلومياتر|قراءة العداد|قرائة الفلومياتر|كمية المياه|flowmeter/i.test(c.name)
-    );
-
   const looksComplaints =
     !looksFlowmeter &&
     parsedCols.some((c) => /المقاول|contractor/i.test(c.name)) &&
@@ -1431,11 +1694,24 @@ export function parseSmartTemplateFromText(
   const filteredCols = looksFlowmeter
     ? parsedCols.filter(
         (c) =>
-          !/^(الكمية|كمية المياه|الكمية المستهلكة|الكمية المستهلكه|total|quantity|diff|الفرق)$/i.test(
+          !/^(?:الكمية|كمية المياه|الكمية المستهلكة|الكمية المستهلكه|total|quantity|diff|الفرق|اسم المدينة\/ قرية|الموقع|التاريخ|تاريخ العملية)$/i.test(
             c.name.trim()
           )
       )
     : parsedCols;
+
+  const sampleRowsToUse =
+    detectedLocations.length > 0
+      ? detectedLocations.map((loc) => ({
+          'اسم المدينة/ قرية': loc,
+          الموقع: loc,
+        }))
+      : looksFlowmeter && /غزالة|غزاله/i.test(resolvedName)
+      ? GAZALA_WATER_LOCATIONS.map((loc) => ({
+          'اسم المدينة/ قرية': loc,
+          الموقع: loc,
+        }))
+      : undefined;
 
   const built = buildCustomTemplateFromScratch({
     name: resolvedName,
@@ -1444,6 +1720,7 @@ export function parseSmartTemplateFromText(
       : `قالب ذكي مُنشأ تلقائياً ومطابق لـ ${filteredCols.length} أعمدة وصفها المستخدم`,
     mode: looksFlowmeter ? 'flowmeter' : looksComplaints ? 'complaints' : 'custom',
     columns: filteredCols,
+    sampleRows: sampleRowsToUse,
     excelStyle: options?.excelStyle,
   });
 
@@ -1473,6 +1750,7 @@ export function buildCustomTemplateFromScratch(input: {
   description?: string;
   mode: 'custom' | 'flowmeter' | 'complaints';
   columns: ScratchTemplateColumnInput[];
+  sampleRows?: Array<Record<string, unknown>>;
   excelStyle?: Partial<ExcelTableStyleConfig>;
   analyticsPanels?: AnalyticsPanelConfigItem[];
 }): PortableTemplateSchema {
@@ -1591,6 +1869,7 @@ export function buildCustomTemplateFromScratch(input: {
       columnTitles,
       customColumns,
       hiddenColumns,
+      ...(input.sampleRows && input.sampleRows.length > 0 ? { sampleRows: input.sampleRows } : {}),
       excelStyle: input.excelStyle
         ? normalizeExcelStyleConfig(input.excelStyle)
         : { ...DEFAULT_EXCEL_STYLE_CONFIG },
