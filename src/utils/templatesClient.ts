@@ -208,3 +208,28 @@ export async function deleteOwnerDashboardTemplate(
     error: outcome.error,
   };
 }
+
+// Explicit owner add from the dashboard. The new template is always created
+// inactive: it never force-activates in anyone's app. Each user must choose
+// it themselves in the gallery («كل قالب على روحه»).
+export async function createOwnerDashboardTemplate(
+  params: {
+    name: string;
+    description?: string;
+    category: SharedTemplateCategory;
+    programName: string;
+    columnTitles?: Record<string, string>;
+    customColumns?: Array<{ id: string; name: string; type?: string }>;
+  },
+  ownerHeaders: Record<string, string>
+): Promise<{ ok: boolean; template?: OwnerManagedTemplate; error?: string }> {
+  const outcome = await postJsonToBackendEndpoints<{
+    ok: boolean;
+    template?: OwnerManagedTemplate;
+  }>('/api/dashboard/templates', { ...params, isActive: false }, { headers: ownerHeaders });
+  return {
+    ok: outcome.ok,
+    template: outcome.data?.template,
+    error: outcome.error,
+  };
+}

@@ -94,6 +94,7 @@ import {
   fetchOwnerDashboardTemplates,
   updateOwnerDashboardTemplate,
   deleteOwnerDashboardTemplate,
+  createOwnerDashboardTemplate,
   type OwnerManagedTemplate,
   type SharedTemplateCategory,
 } from '../utils/templatesClient';
@@ -553,6 +554,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     isActive: boolean;
   } | null>(null);
   const [savingTemplate, setSavingTemplate] = useState(false);
+  const [showAddTemplate, setShowAddTemplate] = useState(false);
+  const [savingNewTemplate, setSavingNewTemplate] = useState(false);
+  const [newTemplateDraft, setNewTemplateDraft] = useState<{
+    name: string;
+    description: string;
+    programName: string;
+    category: SharedTemplateCategory;
+  }>({ name: '', description: '', programName: '', category: 'custom' });
   const [confirmDeleteTplId, setConfirmDeleteTplId] = useState<string | null>(null);
   const [expandedTriedById, setExpandedTriedById] = useState<string | null>(null);
   const [pendingReportDelete, setPendingReportDelete] = useState<{
@@ -1460,6 +1469,44 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       }
     } finally {
       setSavingTemplate(false);
+    }
+  };
+
+  const handleSaveNewTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newTemplateDraft.name.trim();
+    if (!name || savingNewTemplate) return;
+    setSavingNewTemplate(true);
+    try {
+      // Always created INACTIVE — adding a template never force-activates it
+      // for anyone. The owner enables it explicitly; each user still applies
+      // it themselves («كل قالب على روحه»). راجع الثبات: «كل قالب على روحه».
+      const res = await createOwnerDashboardTemplate(
+        {
+          name,
+          description: newTemplateDraft.description.trim(),
+          programName:
+            newTemplateDraft.programName.trim() ||
+            (isEn ? 'Reports System' : 'نظام متابعة البلاغات'),
+          category: newTemplateDraft.category,
+        },
+        buildAuthHeaders() || {}
+      );
+      if (res.ok && res.template) {
+        setTemplates((prev) => [res.template!, ...prev]);
+        setShowAddTemplate(false);
+        setNewTemplateDraft({ name: '', description: '', programName: '', category: 'custom' });
+        showToast(
+          'success',
+          isEn
+            ? `Template "${name}" added (inactive — enable it when ready).`
+            : `تمت إضافة القالب "${name}" (غير مفعّل — فعّله عندما تريد).`
+        );
+      } else {
+        showToast('error', res.error || (isEn ? 'Could not add template.' : 'تعذر إضافة القالب.'));
+      }
+    } finally {
+      setSavingNewTemplate(false);
     }
   };
 
@@ -4569,7 +4616,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </p>
               </div>
 
-              <div className="relative sm:min-w-[260px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="dashboard-add-template-button"
+                  onClick={() => setShowAddTemplate((v) => !v)}
+                  className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white px-3.5 py-2 text-xs font-bold"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{isEn ? 'Add template' : 'إضافة قالب'}</span>
+                </button>
+                <div className="relative sm:min-w-[260px] flex-1">
                 <Search
                   className={`w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 pointer-events-none ${
                     isRtl ? 'right-3' : 'left-3'
@@ -4584,8 +4641,106 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3'
                   }`}
                 />
+                </div>
               </div>
             </div>
+
+            {showAddTemplate && (
+              <form
+                onSubmit={handleSaveNewTemplate}
+                className="rounded-2xl glass-subtle p-4 space-y-3 border border-sky-300/50 dark:border-sky-700/40"
+              >
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <LayoutTemplate className="w-4 h-4 text-sky-500 shrink-0" />
+                  <span>{isEn ? 'New shared template' : 'قالب مشاركة جديد'}</span>
+                </h3>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                  {isEn
+                    ? 'Added inactive: nobody\'s app changes. Enable it explicitly when ready, and each user still applies it themselves.'
+                    : 'يُضاف غير مفعّل: لا تتغير شاشة أي مستخدم. فعّله أنت صراحةً عندما تريد، وكل مستخدم يطبّقه بنفسه («كل قالب على روحه»).'}
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold mb-1">{isEn ? 'Template name *' : 'اسم القالب *'}</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={90}
+                      value={newTemplateDraft.name}
+                      onChange={(e) => setNewTemplateDraft({ ...newTemplateDraft, name: e.target.value })}
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                      placeholder={isEn ? 'e.g. Pump quantities template' : 'مثال: قالب كميات الضخ'}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">{isEn ? 'Category' : 'التصنيف'}</label>
+                    <select
+                      value={newTemplateDraft.category}
+                      onChange={(e) =>
+                        setNewTemplateDraft({
+                          ...newTemplateDraft,
+                          category: e.target.value as SharedTemplateCategory,
+                        })
+                      }
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                    >
+                      <option value="custom">{isEn ? 'Custom' : 'مخصص'}</option>
+                      <option value="complaints">{isEn ? 'Complaints' : 'بلاغات'}</option>
+                      <option value="pumping">{isEn ? 'Pumping' : 'ضخ'}</option>
+                      <option value="levels">{isEn ? 'Levels' : 'مناسيب'}</option>
+                      <option value="excel_style">{isEn ? 'Excel style' : 'تنسيق إكسيل'}</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">{isEn ? 'Program name' : 'اسم البرنامج'}</label>
+                    <input
+                      type="text"
+                      maxLength={90}
+                      value={newTemplateDraft.programName}
+                      onChange={(e) =>
+                        setNewTemplateDraft({ ...newTemplateDraft, programName: e.target.value })
+                      }
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                      placeholder={isEn ? 'Default: Reports System' : 'الافتراضي: نظام متابعة البلاغات'}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">{isEn ? 'Description' : 'الوصف'}</label>
+                    <textarea
+                      rows={2}
+                      maxLength={300}
+                      value={newTemplateDraft.description}
+                      onChange={(e) =>
+                        setNewTemplateDraft({ ...newTemplateDraft, description: e.target.value })
+                      }
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 text-xs resize-none"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setShowAddTemplate(false)}
+                    className="px-4 py-2 rounded-xl glass-subtle text-xs font-semibold"
+                  >
+                    {isEn ? 'Cancel' : 'إلغاء'}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingNewTemplate || !newTemplateDraft.name.trim()}
+                    className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold disabled:opacity-50"
+                  >
+                    {savingNewTemplate
+                      ? isEn
+                        ? 'Adding...'
+                        : 'جاري الإضافة...'
+                      : isEn
+                      ? 'Add (inactive)'
+                      : 'إضافة (غير مفعّل)'}
+                  </button>
+                </div>
+              </form>
+            )}
 
             {filteredTemplates.length === 0 ? (
               <div className="py-12 px-4 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-800 text-slate-500 dark:text-slate-400 space-y-1.5">

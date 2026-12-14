@@ -2408,6 +2408,28 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
   });
 
+  app.post('/api/dashboard/templates', (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const created = templatesStore.createTemplate({
+      name: body.name,
+      description: body.description,
+      category: body.category,
+      programName: body.programName,
+      columnTitles: body.columnTitles,
+      customColumns: body.customColumns,
+      excelStyle: body.excelStyle,
+      analyticsLayout: body.analyticsLayout,
+      // Explicit owner add: still opt-in — starts inactive unless the owner
+      // deliberately enables it, and users must apply it themselves.
+      isActive: body.isActive === true,
+      createdByName: body.createdByName,
+      createdByPhone: body.createdByPhone,
+      createdByDeviceId: body.createdByDeviceId,
+    });
+    res.status(201).json({ ok: true, template: created });
+  });
+
   app.patch('/api/dashboard/templates/:id', (req, res) => {
     if (!requireOwnerSession(req, res)) return;
     const body = (req.body || {}) as Record<string, unknown>;
