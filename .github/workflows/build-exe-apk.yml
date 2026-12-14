@@ -125,7 +125,7 @@ jobs:
     name: Windows installer (Electron)
     needs: prepare-release
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       TAG: ${{ needs.prepare-release.outputs.tag }}
     steps:
@@ -180,16 +180,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "$TAG" \
-            desktop-electron/release/BalaghatTracker-Setup-x64.exe \
-            desktop-electron/release/BalaghatTracker-Portable-x64.exe \
-            --clobber
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" \
+              desktop-electron/release/BalaghatTracker-Setup-x64.exe \
+              desktop-electron/release/BalaghatTracker-Portable-x64.exe \
+              --clobber; then
+              break
+            fi
+            echo "Upload attempt $attempt failed, retrying in 10s..."
+            sleep 10
+            if [ "$attempt" = "3" ]; then
+              echo "::error::Release upload failed after 3 attempts"
+              exit 1
+            fi
+          done
 
   windows-pyqt6:
     name: Windows EXE (Python PyQt6)
     needs: prepare-release
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       TAG: ${{ needs.prepare-release.outputs.tag }}
     steps:
@@ -216,13 +226,24 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" python_app/dist/BalaghatTracker-PyQt6.exe --clobber
+        run: |
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" python_app/dist/BalaghatTracker-PyQt6.exe --clobber; then
+              break
+            fi
+            echo "Upload attempt $attempt failed, retrying in 10s..."
+            sleep 10
+            if [ "$attempt" = "3" ]; then
+              echo "::error::Release upload failed after 3 attempts"
+              exit 1
+            fi
+          done
 
   android-apk:
     name: Android APK (Capacitor)
     needs: prepare-release
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 50
     env:
       TAG: ${{ needs.prepare-release.outputs.tag }}
     steps:
@@ -243,24 +264,24 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          cmdline-tools-version: latest
-          accept-android-sdk-licenses: "yes"
-          packages: "platform-tools platforms;android-34 build-tools;34.0.0"
-
-      - name: Check SDK installation
+      - name: Setup Android SDK (platform 34 + build-tools 34.0.0)
         run: |
-          echo "Verifying SDK installation..."
-          ls -la "$ANDROID_HOME/platforms/" | grep -q "android-34" || {
+          set -e
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          yes | "$SDKMANAGER" --install "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          if [ ! -d "$ANDROID_HOME/platforms/android-34" ]; then
             echo '::error::Android platform 34 not installed'
+            ls -la "$ANDROID_HOME/platforms" || true
             exit 1
-          }
-          ls -la "$ANDROID_HOME/build-tools/" | grep -q "34.0.0" || {
+          fi
+          if [ ! -d "$ANDROID_HOME/build-tools/34.0.0" ]; then
             echo '::error::Android build-tools 34.0.0 not installed'
+            ls -la "$ANDROID_HOME/build-tools" || true
             exit 1
-          }
+          fi
+          echo "Android SDK OK: platform 34 + build-tools 34.0.0"
 
       - name: Build web bundle
         env:
@@ -297,4 +318,15 @@ jobs:
       - name: Upload APK to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" mobile-android/out/BalaghatTracker-Android.apk --clobber
+        run: |
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" mobile-android/out/BalaghatTracker-Android.apk --clobber; then
+              break
+            fi
+            echo "Upload attempt $attempt failed, retrying in 10s..."
+            sleep 10
+            if [ "$attempt" = "3" ]; then
+              echo "::error::Release upload failed after 3 attempts"
+              exit 1
+            fi
+          done
