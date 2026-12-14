@@ -168,11 +168,20 @@ test('templatesStore isolates operational data, manages active visibility, and t
   assert.equal((pub as unknown as Record<string, unknown>).triedBy, undefined);
   assert.equal((pub as unknown as Record<string, unknown>).createdByPhone, undefined);
 
+  // Built-in Gazala Water Distribution template is available by default
+  assert.ok(
+    store.listPublicTemplates().some((t) => t.id === 'builtin_al_ghazalah_water_distribution')
+  );
+
   // Disabling template hides it from public list while keeping it in owner list
   store.updateTemplate(created.id, { isActive: false, name: 'قالب الضخ المعتمد' });
-  assert.equal(store.listPublicTemplates().length, 0);
-  assert.equal(store.listOwnerTemplates().length, 1);
-  assert.equal(store.listOwnerTemplates()[0].name, 'قالب الضخ المعتمد');
+  assert.equal(
+    store.listPublicTemplates().some((t) => t.id === created.id),
+    false
+  );
+  const updatedOwnerCopy = store.listOwnerTemplates().find((t) => t.id === created.id);
+  assert.ok(updatedOwnerCopy);
+  assert.equal(updatedOwnerCopy.name, 'قالب الضخ المعتمد');
 });
 
 test('socialStore enforces author-only post edits/deletes and strict 1-to-1 participant chat isolation', () => {

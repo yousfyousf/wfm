@@ -2,6 +2,7 @@ import {
   FLOWMETER_PHOTO_CUSTOM_KEY,
   FLOWMETER_READING_CUSTOM_KEY,
   isFlowmeterTemplate,
+  isValidAllowedFlowmeterLocation,
   parseNumericReading,
 } from './flowmeterLogic';
 import {
@@ -87,13 +88,20 @@ export function resolveDynamicFormModel(input: {
 export function prepareDraftForDynamicSubmit(
   draft: ReportDraft,
   model: ResolvedFormModel,
-  existingRecordsCount: number = 0
+  existingRecordsCount: number = 0,
+  allowedFlowmeterLocations?: readonly string[]
 ): ReportDraft {
   const nextCustomValues: Record<string, string> = { ...(draft.customValues || {}) };
-  const resolvedLocation = draft.location.trim() || 'الغزالة';
+  let resolvedLocation = draft.location.trim();
   const resolvedDate = draft.operationDate.trim();
 
   if (model.mode === 'flowmeter') {
+    if (resolvedLocation && allowedFlowmeterLocations && allowedFlowmeterLocations.length > 0) {
+      const check = isValidAllowedFlowmeterLocation(resolvedLocation, allowedFlowmeterLocations);
+      if (check.valid && check.matchedCanonical) {
+        resolvedLocation = check.matchedCanonical;
+      }
+    }
     const fallbackAutoWo = `FM-${resolvedDate.replace(/-/g, '')}-${existingRecordsCount + 1}`;
     const rawReading = nextCustomValues[FLOWMETER_READING_CUSTOM_KEY];
     if (rawReading !== undefined) {
@@ -155,19 +163,37 @@ export function validateDynamicTemplateDraft(
     maxDelayThreshold?: number;
     flexibleWorkOrder?: boolean;
     columnTitles?: Record<string, string>;
+    allowedFlowmeterLocations?: readonly string[];
+    requireAllowedFlowmeterLocation?: boolean;
   }
 ): string[] {
   if (model.mode === 'flowmeter') {
     const errs: string[] = [];
     if (!parseDateDDMMYYYY(draft.operationDate)) {
-      errs.push('صيغة تاريخ القراءة يجب أن تكون DD-MM-YYYY.');
+      errs.push('صيغة التاريخ يجب أن تكون DD-MM-YYYY.');
     }
-    if (!draft.location.trim()) {
-      errs.push(`يرجى اختيار أو إدخال ${options?.columnTitles?.['الموقع'] || 'الموقع / المدينة / القرية'}.`);
+    const cleanLoc = draft.location.trim();
+    const locTitle = options?.columnTitles?.['الموقع'] || 'اسم المدينة/ قرية';
+    if (!cleanLoc) {
+      errs.push(`يرجى اختيار ${locTitle} من القائمة المعتمدة (لا يمكن تركها فارغة).`);
+    } else if (
+      options?.requireAllowedFlowmeterLocation !== false &&
+      options?.allowedFlowmeterLocations &&
+      options.allowedFlowmeterLocations.length > 0
+    ) {
+      const check = isValidAllowedFlowmeterLocation(
+        cleanLoc,
+        options.allowedFlowmeterLocations
+      );
+      if (!check.valid) {
+        errs.push(
+          `${locTitle} "${cleanLoc}" غير مدرج في القائمة المعتمدة. اختر مدينة/قرية من القائمة أو أضفها للقائمة أولاً.`
+        );
+      }
     }
     const rawReadingStr = (draft.customValues?.[FLOWMETER_READING_CUSTOM_KEY] ?? '').trim();
     if (rawReadingStr && parseNumericReading(rawReadingStr) === null) {
-      errs.push('قراءة الفولوميتر يجب أن تكون رقماً صالحاً (أو اتركها فارغة للترحيل التلقائي).');
+      errs.push('قرائة الفلومياتر يجب أن تكون رقماً صالحاً (أو اتركها فارغة للترحيل التلقائي).');
     }
     return errs;
   }

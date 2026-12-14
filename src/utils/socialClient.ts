@@ -51,6 +51,7 @@ export interface SocialPostItem {
   authorName: string;
   authorBio?: string;
   authorAvatarDataUrl?: string;
+  title?: string;
   text: string;
   imageDataUrl?: string;
   isPinned?: boolean;

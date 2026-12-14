@@ -216,3 +216,56 @@ test('ensureWelcomePost seeds pinned welcome post once without duplicates, enfor
   assert.equal(delAttempt.ok, false);
   assert.equal(delAttempt.status, 403);
 });
+
+test('owner dashboard can publish complete posts and add/change/remove images when editing', () => {
+  const store = createSocialStore();
+  const imgA = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const imgB = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/';
+
+  const created = store.createPost({
+    deviceId: 'owner_dashboard',
+    operatorName: 'إدارة نظام المتابعة',
+    title: 'إعلان هام للمشغلين',
+    text: 'يرجى تحديث قراءات الفولوميتر قبل الساعة 5 مساءً',
+    imageDataUrl: imgA,
+    isPinned: true,
+    isOwner: true,
+  });
+
+  assert.equal(created.title, 'إعلان هام للمشغلين');
+  assert.equal(created.imageDataUrl, imgA);
+  assert.equal(created.isPinned, true);
+
+  // Change image & title on existing post
+  const replaced = store.updatePost({
+    postId: created.id,
+    callerKey: 'owner_dashboard',
+    isOwner: true,
+    title: 'إعلان محدّث',
+    imageDataUrl: imgB,
+  });
+  assert.equal(replaced.ok, true);
+  assert.equal(replaced.post?.title, 'إعلان محدّث');
+  assert.equal(replaced.post?.imageDataUrl, imgB);
+
+  // Remove image from existing post
+  const removed = store.updatePost({
+    postId: created.id,
+    callerKey: 'owner_dashboard',
+    isOwner: true,
+    removeImage: true,
+  });
+  assert.equal(removed.ok, true);
+  assert.equal(removed.post?.imageDataUrl, undefined);
+
+  // Add image back to existing text-only post
+  const addedBack = store.updatePost({
+    postId: created.id,
+    callerKey: 'owner_dashboard',
+    isOwner: true,
+    imageDataUrl: imgA,
+  });
+  assert.equal(addedBack.ok, true);
+  assert.equal(addedBack.post?.imageDataUrl, imgA);
+});
+

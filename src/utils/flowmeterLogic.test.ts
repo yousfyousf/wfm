@@ -173,3 +173,136 @@ test('previewFlowmeterDraftDelta computes live expected quantity, carry-forward 
   assert.equal(negativePreview.expectedQuantity, -100);
   assert.equal(negativePreview.isNegativeWarning, true);
 });
+
+import {
+  FLOWMETER_METER_ID_CUSTOM_KEY,
+  GAZALA_WATER_DISTRIBUTION_CONFIG,
+  GAZALA_WATER_LOCATIONS,
+  buildFlowmeterMonthlyMatrix,
+  isValidAllowedFlowmeterLocation,
+} from './flowmeterLogic';
+
+test('GAZALA_WATER_LOCATIONS contains exact 37 sites and GAZALA_WATER_DISTRIBUTION_CONFIG matches specification', () => {
+  assert.equal(GAZALA_WATER_LOCATIONS.length, 37);
+  assert.equal(new Set(GAZALA_WATER_LOCATIONS).size, 37);
+  assert.equal(GAZALA_WATER_LOCATIONS[0], 'الغزالة المخطط الشمالي');
+  assert.equal(GAZALA_WATER_LOCATIONS[36], 'السليمي FS');
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.id, 'gazala-water-distribution');
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.name, 'كمية المياه الموزعة بالغزالة');
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.firstColumnHeader, 'اسم المدينة/ قرية');
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.requiredCitySelectionFromListOrCustom, true);
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.defaultCitiesAndVillages.length, 37);
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.totalColumn.bottomOrColumnLabel, 'TOTAL');
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.isolatedFromOtherTemplates, true);
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.calculationRules.askReadingBeforeAndAfterExplicitly, true);
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.calculationRules.allowSingleOrBothBeforeAfterImages, true);
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.calculationRules.readLcdAndMeterValueFromImage, true);
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.calculationRules.allowManualEditOfReadingCells, true);
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.calculationRules.consumedFormula, 'readingAfter - readingBefore');
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.calculationRules.carryForwardLastReadingOnUnrecordedDays, true);
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.calculationRules.unrecordedDayConsumedQuantity, 0);
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.calculationRules.warnWhenReadingAfterLessThanReadingBefore, true);
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.calculationRules.floatingImageInExcelAnchoredToCell, true);
+  // Backwards-compatible aliases
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.templateId, 'gazala-water-distribution');
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.templateName, 'كمية المياه الموزعة بالغزالة');
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.fixedFirstColumn.header, 'اسم المدينة/ قرية');
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.fixedFirstColumn.locations.length, 37);
+  assert.equal(GAZALA_WATER_DISTRIBUTION_CONFIG.summaryColumn.label, 'TOTAL');
+});
+
+test('isValidAllowedFlowmeterLocation enforces approved Gazala/custom list and rejects empty or invented cities', () => {
+  assert.equal(isValidAllowedFlowmeterLocation('', GAZALA_WATER_LOCATIONS).valid, false);
+  assert.equal(isValidAllowedFlowmeterLocation('قرية مخترعة غير معتمدة', GAZALA_WATER_LOCATIONS).valid, false);
+  const validExact = isValidAllowedFlowmeterLocation('السليمي FS', GAZALA_WATER_LOCATIONS);
+  assert.equal(validExact.valid, true);
+  assert.equal(validExact.matchedCanonical, 'السليمي FS');
+  const validExtraSpaces = isValidAllowedFlowmeterLocation('ريع البكر  والجنفاء ', GAZALA_WATER_LOCATIONS);
+  assert.equal(validExtraSpaces.valid, true);
+  assert.equal(validExtraSpaces.matchedCanonical, 'ريع البكر والجنفاء');
+});
+
+test('applyFlowmeterCarryForward and previewFlowmeterDraftDelta link shared locations on the same flowmeter', () => {
+  const sharedGroups = {
+    'الروضة الجديدة': 'FM-RAWDA-SHARED',
+    'الروضه القديمة': 'FM-RAWDA-SHARED',
+  };
+  const r1 = makeRec({
+    id: 'sh1',
+    location: 'الروضة الجديدة',
+    operationDate: '01-12-2026',
+    customValues: {
+      [FLOWMETER_READING_CUSTOM_KEY]: '5000',
+      [FLOWMETER_METER_ID_CUSTOM_KEY]: 'FM-RAWDA-SHARED',
+    },
+  });
+  const r2 = makeRec({
+    id: 'sh2',
+    location: 'الروضه القديمة',
+    operationDate: '02-12-2026',
+    customValues: {
+      [FLOWMETER_READING_CUSTOM_KEY]: '5320',
+      [FLOWMETER_METER_ID_CUSTOM_KEY]: 'FM-RAWDA-SHARED',
+    },
+  });
+  const carry = applyFlowmeterCarryForward([r1, r2], [], sharedGroups);
+  assert.equal(carry.byRecordId.sh2.previousReading, 5000);
+  assert.equal(carry.byRecordId.sh2.dailyQuantity, 320);
+  assert.equal(carry.totalQuantity, 320);
+
+  const negDraft = previewFlowmeterDraftDelta(
+    {
+      operationDate: '03-12-2026',
+      location: 'الروضة الجديدة',
+      customValues: { [FLOWMETER_READING_CUSTOM_KEY]: '5200' },
+      reportIssue: '',
+      beforeImageDataUrl: '',
+    },
+    [r1, r2],
+    null,
+    [],
+    sharedGroups
+  );
+  assert.equal(negDraft.previousReading, 5320);
+  assert.equal(negDraft.expectedQuantity, -120);
+  assert.equal(negDraft.isNegativeWarning, true);
+});
+
+test('buildFlowmeterMonthlyMatrix carries forward previous reading on completely unrecorded date columns with consumed=0', () => {
+  const recDay1 = makeRec({
+    id: 'g1',
+    location: 'الغزالة المخطط الشمالي',
+    operationDate: '01-12-2026',
+    customValues: { [FLOWMETER_READING_CUSTOM_KEY]: '1000' },
+  });
+  const otherSiteDay2 = makeRec({
+    id: 'g2',
+    location: 'السليمي FS',
+    operationDate: '02-12-2026',
+    customValues: { [FLOWMETER_READING_CUSTOM_KEY]: '500' },
+  });
+  const recDay3 = makeRec({
+    id: 'g3',
+    location: 'الغزالة المخطط الشمالي',
+    operationDate: '03-12-2026',
+    customValues: { [FLOWMETER_READING_CUSTOM_KEY]: '1450' },
+  });
+
+  const matrix = buildFlowmeterMonthlyMatrix({
+    records: [recDay3, recDay1, otherSiteDay2],
+    locations: GAZALA_WATER_LOCATIONS,
+    customColumns: [],
+  });
+
+  assert.deepEqual(matrix.isoDates, ['2026-12-01', '2026-12-02', '2026-12-03']);
+  // Day 2 had no record for الغزالة المخطط الشمالي, so reading=1000 must carry forward with consumed=0
+  assert.equal(matrix.cells['الغزالة المخطط الشمالي']['02-12-2026'].reading, 1000);
+  assert.equal(matrix.cells['الغزالة المخطط الشمالي']['02-12-2026'].dailyQuantity, 0);
+  assert.equal(matrix.cells['الغزالة المخطط الشمالي']['02-12-2026'].isCarriedForward, true);
+
+  assert.equal(matrix.cells['الغزالة المخطط الشمالي']['03-12-2026'].reading, 1450);
+  assert.equal(matrix.cells['الغزالة المخطط الشمالي']['03-12-2026'].dailyQuantity, 450);
+  assert.equal(matrix.siteTotals['الغزالة المخطط الشمالي'], 450);
+  assert.equal(matrix.grandTotal, 450);
+});
+

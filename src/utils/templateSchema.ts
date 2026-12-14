@@ -220,7 +220,10 @@ export function inferCustomColumnTypeFromHeader(header: string): CustomColumnTyp
     norm.includes('مقدار') ||
     norm.includes('قراءة') ||
     norm.includes('قراءه') ||
+    norm.includes('قرائة') ||
     norm.includes('فولوميتر') ||
+    norm.includes('فولمياتر') ||
+    norm.includes('فلومياتر') ||
     norm.includes('عدد') ||
     norm.includes('منسوب') ||
     norm.includes('ضغط') ||
@@ -326,7 +329,7 @@ export function normalizeAndEnsureTemplateCompatibility(
     !normalizedCols.some(
       (c) =>
         c.id === FLOWMETER_READING_CUSTOM_KEY ||
-        /قراءة|فولوميتر|reading|flowmeter/i.test(c.name)
+        /قراءة|قرائة|فولوميتر|فولمياتر|فلومياتر|reading|flowmeter/i.test(c.name)
     )
   ) {
     normalizedCols.unshift({
@@ -441,11 +444,16 @@ export function buildPortableTemplateJson(
  * Converts a PortableTemplateSchema into a PublicSharedTemplate object compatible with handleApplySharedTemplate and publishUiTemplate.
  */
 export function toApplicableSharedTemplate(
-  schema: PortableTemplateSchema
+  schema: PortableTemplateSchema,
+  preserveId?: string
 ): PublicSharedTemplate {
   const normalized = normalizeAndEnsureTemplateCompatibility(schema);
+  const resolvedId =
+    typeof preserveId === 'string' && preserveId.trim()
+      ? preserveId.trim()
+      : `imported_${Date.now().toString(36)}`;
   return {
-    id: `imported_${Date.now().toString(36)}`,
+    id: resolvedId,
     name: normalized.name,
     description: normalized.description,
     category: normalized.category,
@@ -922,18 +930,71 @@ export async function extractTemplateFromSpreadsheetBuffer(
           bestRowNum = r;
         }
       }
-      headerRow = pickBestHeaderRow(candidateRows);
-      const rawHeaderRow = ws.getRow(bestRowNum);
-      const colPositions: number[] = [];
-      rawHeaderRow.eachCell({ includeEmpty: false }, (cell, colIdx) => {
-        if (extractCellDisplayText(cell.value)) colPositions.push(colIdx);
+
+      // If the top candidate row contains grouped dates (e.g. YYYY-MM-DD / DD-MM-YYYY)
+      // above a sub-header row with multiple non-numeric labels (e.g. صوره الفولمياتر / قرائة الفلومياتر / TOTAL),
+      // advance bestRowNum to that sub-header row so row-1 becomes parentHeaderRow.
+      const bestRowPreview: string[] = [];
+      ws.getRow(bestRowNum).eachCell({ includeEmpty: false }, (cell) => {
+        const txt = extractCellDisplayText(cell.value);
+        if (txt) bestRowPreview.push(txt);
       });
+      const looksLikeGroupedDateRow = bestRowPreview.some(
+        (txt) => /^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(txt) || /^\d{1,2}[-/]\d{1,2}[-/]\d{4}$/.test(txt)
+      );
+      if (looksLikeGroupedDateRow && bestRowNum < (ws.rowCount || bestRowNum)) {
+        const nextRowVals: string[] = [];
+        ws.getRow(bestRowNum + 1).eachCell({ includeEmpty: false }, (cell) => {
+          const txt = extractCellDisplayText(cell.value);
+          if (txt && !/^-?\d+(\.\d+)?$/.test(txt)) nextRowVals.push(txt);
+        });
+        if (nextRowVals.length >= 2) {
+          bestRowNum += 1;
+        }
+      }
+
+      // Support 2-row merged matrix headers (e.g. Gazala matrix: Row 1 has Location/Dates, Row 2 has sub-columns + TOTAL)
+      const rawHeaderRow = ws.getRow(bestRowNum);
+      const parentHeaderRow = bestRowNum > 1 ? ws.getRow(bestRowNum - 1) : null;
+      const mergedHeaderCells: Array<{ colIdx: number; text: string }> = [];
+      const maxCheckCols = Math.max(ws.columnCount || 0, bestCount + 2, 16);
+      let hasDateInParentRow = false;
+
+      if (parentHeaderRow) {
+        parentHeaderRow.eachCell({ includeEmpty: false }, (cell) => {
+          const txt = extractCellDisplayText(cell.value);
+          if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(txt) || /^\d{1,2}[-/]\d{1,2}[-/]\d{4}$/.test(txt)) {
+            hasDateInParentRow = true;
+          }
+        });
+      }
+
+      for (let cIdx = 1; cIdx <= Math.min(maxCheckCols, 120); cIdx += 1) {
+        const currentTxt = extractCellDisplayText(rawHeaderRow.getCell(cIdx).value);
+        const parentTxt = parentHeaderRow
+          ? extractCellDisplayText(parentHeaderRow.getCell(cIdx).value)
+          : '';
+        const chosen = currentTxt || parentTxt;
+        if (chosen) {
+          mergedHeaderCells.push({ colIdx: cIdx, text: chosen });
+        }
+      }
+
+      headerRow =
+        mergedHeaderCells.length > 0
+          ? mergedHeaderCells.map((item) => item.text)
+          : pickBestHeaderRow(candidateRows);
+
+      const colPositions = mergedHeaderCells.map((item) => item.colIdx);
       for (let r = bestRowNum + 1; r <= Math.min(bestRowNum + 10, ws.rowCount || bestRowNum); r += 1) {
         const rowObj = ws.getRow(r);
         const alignedVals = colPositions.map((cIdx) => extractCellDisplayText(rowObj.getCell(cIdx).value));
         if (alignedVals.some(Boolean)) {
           sampleRowsMatrix.push(alignedVals);
         }
+      }
+      if (hasDateInParentRow && !headerRow.some((h) => /تاريخ|date/i.test(h))) {
+        headerRow.push('التاريخ');
       }
       sourceFormat = 'xlsx';
     } else {
@@ -985,7 +1046,7 @@ export async function extractTemplateFromSpreadsheetBuffer(
   const sheetLooksLikeFlowmeter =
     isFlowmeterTemplate({ programName: resolvedProgramName, templateName: sheetTitle }) ||
     dedupedHeaders.some((h) =>
-      /فولوميتر|كمية المياه الموزعة|قراءة العداد|قراءة الفولوميتر|flowmeter|water distribution/i.test(
+      /فولوميتر|فولمياتر|فلومياتر|كمية المياه|قراءة العداد|قراءة الفولوميتر|قرائة الفلومياتر|صوره الفولمياتر|flowmeter|water distribution/i.test(
         h
       )
     );
@@ -1003,9 +1064,17 @@ export async function extractTemplateFromSpreadsheetBuffer(
 
     if (SKIPPED_FIXED_SYSTEM_HEADERS.has(low)) continue;
 
+    if (/^(التاريخ|تاريخ العملية|date|operation date)$/i.test(header.trim())) {
+      usedCoreKeys.add('تاريخ العملية');
+      columnTitles['تاريخ العملية'] = header.trim();
+      continue;
+    }
+
     if (sheetLooksLikeFlowmeter) {
       if (
-        /قراءة العداد|قراءة الفولوميتر|القراءة الحالية|قراءة|reading|flowmeter/i.test(header) &&
+        /قراءة العداد|قراءة الفولوميتر|قرائة الفلومياتر|قرائة الفولمياتر|القراءة الحالية|قراءة|قرائة|reading|flowmeter/i.test(
+          header
+        ) &&
         !customColumns.some((c) => c.id === FLOWMETER_READING_CUSTOM_KEY)
       ) {
         customColumns.push({
@@ -1016,7 +1085,9 @@ export async function extractTemplateFromSpreadsheetBuffer(
         continue;
       }
       if (
-        /صورة القراءة|صورة العداد|صورة الفولوميتر|photo|image/i.test(header) &&
+        /صورة القراءة|صورة العداد|صورة الفولوميتر|صوره الفولمياتر|صوره الفلومياتر|صورة الفولمياتر|photo|image/i.test(
+          header
+        ) &&
         !customColumns.some((c) => c.id === FLOWMETER_PHOTO_CUSTOM_KEY)
       ) {
         customColumns.push({
@@ -1026,8 +1097,13 @@ export async function extractTemplateFromSpreadsheetBuffer(
         });
         continue;
       }
-      if (/^(الكمية|كمية المياه|total|quantity|diff|الفرق)$/i.test(header.trim())) {
-        // Flowmeter calculated delta/TOTAL is automatically computed by Carry-Forward engine
+      if (
+        /^(الكمية|كمية المياه|الكمية المستهلكة|الكمية المستهلكه|المستهلكة|المستهلكه|total|quantity|diff|الفرق)$/i.test(
+          header.trim()
+        ) ||
+        /^شهر\s+/i.test(header.trim())
+      ) {
+        // Flowmeter calculated delta/TOTAL/month header is automatically computed by Carry-Forward engine
         continue;
       }
     }
@@ -1081,6 +1157,196 @@ export async function extractTemplateFromSpreadsheetBuffer(
       hasExcelStyle: true,
       hasAnalyticsLayout: true,
       detectedHeaders: dedupedHeaders,
+    },
+  };
+}
+
+function parseTypeHintFromToken(rawToken: string): {
+  name: string;
+  explicitType?: CustomColumnType;
+} {
+  let token = rawToken
+    .replace(/^[\s\-*•\d.)]+(?=\S)/, '')
+    .trim();
+  let explicitType: CustomColumnType | undefined;
+
+  const parenMatch = token.match(/\(([^()]{1,20})\)\s*$/);
+  if (parenMatch) {
+    const hint = parenMatch[1].trim().toLowerCase();
+    if (/^(رقم|عدد|كمية|قراءة|number|num|numeric)$/.test(hint)) explicitType = 'number';
+    else if (/^(تاريخ|يوم|date)$/.test(hint)) explicitType = 'date';
+    else if (/^(وقت|ساعة|time)$/.test(hint)) explicitType = 'time';
+    else if (/^(صورة|صوره|مرفق|image|photo|img)$/.test(hint)) explicitType = 'image';
+    else if (/^(نص|كتابة|text|string)$/.test(hint)) explicitType = 'text';
+    if (explicitType) {
+      token = token.slice(0, parenMatch.index).trim();
+    }
+  } else if (/[:：]/.test(token)) {
+    const parts = token.split(/[:：]/);
+    if (parts.length === 2) {
+      const hint = parts[1].trim().toLowerCase();
+      if (/^(رقم|عدد|number|num)$/.test(hint)) {
+        explicitType = 'number';
+        token = parts[0].trim();
+      } else if (/^(تاريخ|date)$/.test(hint)) {
+        explicitType = 'date';
+        token = parts[0].trim();
+      } else if (/^(وقت|time)$/.test(hint)) {
+        explicitType = 'time';
+        token = parts[0].trim();
+      } else if (/^(صورة|صوره|photo|image)$/.test(hint)) {
+        explicitType = 'image';
+        token = parts[0].trim();
+      } else if (/^(نص|text)$/.test(hint)) {
+        explicitType = 'text';
+        token = parts[0].trim();
+      }
+    }
+  }
+
+  return {
+    name: sanitizeLabel(token, 60),
+    explicitType,
+  };
+}
+
+/**
+ * Smart Text / Described Schema Importer:
+ * Accepts either pasted JSON template schema or natural Arabic/English column list & description
+ * and generates a clean schema containing ONLY the requested columns without unrelated complaints fields.
+ */
+export function parseSmartTemplateFromText(
+  rawText: string,
+  options?: {
+    lang?: SupportedLanguage;
+    templateNameHint?: string;
+    excelStyle?: Partial<ExcelTableStyleConfig>;
+  }
+): TemplateParseOutcome {
+  const lang = options?.lang ?? 'ar';
+  const isEn = lang === 'en';
+  const trimmed = (rawText || '').trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      error: isEn
+        ? 'Please paste a JSON template or describe/list the desired template columns.'
+        : 'يرجى لصق كود القالب أو كتابة اسم القالب وأعمدته أولاً.',
+    };
+  }
+
+  if (trimmed.startsWith('{')) {
+    return parseAndValidateTemplateJson(trimmed, lang);
+  }
+
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  let inferredName = sanitizeLabel(options?.templateNameHint || '', 80);
+  const rawColumnTokens: string[] = [];
+
+  for (const line of lines) {
+    const namePrefixMatch = line.match(
+      /^(?:اسم\s+القالب|القالب|اسم\s+البرنامج|البرنامج|النظام|template\s*name|template|program\s*name|name)\s*[:：]\s*(.+)$/i
+    );
+    if (namePrefixMatch) {
+      if (!inferredName) inferredName = sanitizeLabel(namePrefixMatch[1], 80);
+      continue;
+    }
+
+    const colsPrefixMatch = line.match(
+      /^(?:الأعمدة|الاعمدة|الحقول|عناصر\s+القالب|columns|fields|headers)\s*[:：]\s*(.+)$/i
+    );
+    const body = colsPrefixMatch ? colsPrefixMatch[1].trim() : line;
+    const splitParts = body
+      .split(/[,،;|/\t]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (
+      !inferredName &&
+      !colsPrefixMatch &&
+      lines.length > 1 &&
+      splitParts.length === 1 &&
+      rawColumnTokens.length === 0 &&
+      !/[(（]/.test(body)
+    ) {
+      inferredName = sanitizeLabel(body, 80);
+      continue;
+    }
+
+    rawColumnTokens.push(...splitParts);
+  }
+
+  const parsedCols: ScratchTemplateColumnInput[] = [];
+  const seenNames = new Set<string>();
+  for (const rawTok of rawColumnTokens) {
+    const { name, explicitType } = parseTypeHintFromToken(rawTok);
+    if (!name) continue;
+    const low = name.toLowerCase();
+    if (IGNORED_SEQ_HEADERS.has(low) || seenNames.has(low)) continue;
+    seenNames.add(low);
+    parsedCols.push({
+      name,
+      type: explicitType || inferCustomColumnTypeFromHeader(name),
+      role: 'auto',
+    });
+  }
+
+  if (parsedCols.length === 0) {
+    return {
+      ok: false,
+      error: isEn
+        ? 'Could not detect column names from the entered text. Separate columns with commas or new lines.'
+        : 'تعذر استخراج أسماء الأعمدة من النص — افصل بين الأعمدة بفاصلة (،) أو سطر جديد.',
+    };
+  }
+
+  const resolvedName =
+    inferredName || (isEn ? 'Smart Custom Template' : 'قالب ذكي مخصص');
+
+  const looksFlowmeter =
+    isFlowmeterTemplate({ programName: resolvedName, templateName: resolvedName }) ||
+    parsedCols.some((c) =>
+      /فولوميتر|فولمياتر|فلومياتر|قراءة العداد|قرائة الفلومياتر|كمية المياه|flowmeter/i.test(c.name)
+    );
+
+  const looksComplaints =
+    !looksFlowmeter &&
+    parsedCols.some((c) => /المقاول|contractor/i.test(c.name)) &&
+    parsedCols.some((c) => /نوع البلاغ|أمر العمل|work order/i.test(c.name));
+
+  const filteredCols = looksFlowmeter
+    ? parsedCols.filter(
+        (c) =>
+          !/^(الكمية|كمية المياه|الكمية المستهلكة|الكمية المستهلكه|total|quantity|diff|الفرق)$/i.test(
+            c.name.trim()
+          )
+      )
+    : parsedCols;
+
+  const built = buildCustomTemplateFromScratch({
+    name: resolvedName,
+    description: isEn
+      ? `Smart template built from exact ${filteredCols.length} described columns`
+      : `قالب ذكي مُنشأ تلقائياً ومطابق لـ ${filteredCols.length} أعمدة وصفها المستخدم`,
+    mode: looksFlowmeter ? 'flowmeter' : looksComplaints ? 'complaints' : 'custom',
+    columns: filteredCols,
+    excelStyle: options?.excelStyle,
+  });
+
+  return {
+    ok: true,
+    template: built,
+    summary: {
+      sourceFormat: 'csv',
+      coreTitlesCount: Object.keys(built.columnTitles).length,
+      customColumnsCount: built.customColumns.length,
+      hasExcelStyle: Boolean(built.excelStyle),
+      hasAnalyticsLayout: Boolean(built.analyticsLayout),
+      detectedHeaders: filteredCols.map((c) => c.name),
     },
   };
 }
@@ -1141,7 +1407,7 @@ export function buildCustomTemplateFromScratch(input: {
       (role === 'meter_reading' ||
         (role === 'auto' &&
           !customColumns.some((c) => c.id === FLOWMETER_READING_CUSTOM_KEY) &&
-          /قراءة|فولوميتر|عداد|reading|flowmeter/i.test(colName)))
+          /قراءة|قرائة|فولوميتر|فولمياتر|فلومياتر|عداد|reading|flowmeter/i.test(colName)))
     ) {
       customColumns.push({
         id: FLOWMETER_READING_CUSTOM_KEY,

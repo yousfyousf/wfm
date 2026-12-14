@@ -295,3 +295,60 @@ test('buildCustomTemplateFromScratch and value-aware Excel extraction adapt sche
   assert.ok(workspaceSchema.hiddenColumns.includes('المقاول'));
   assert.equal(workspaceSchema.hiddenColumns.includes('الموقع'), false);
 });
+
+import { parseSmartTemplateFromText } from './templateSchema';
+
+test('parseSmartTemplateFromText parses natural schema text with type hints and hides unrelated complaints fields', () => {
+  const outcome = parseSmartTemplateFromText(
+    'اسم القالب: فحص المحولات الكهربائية\nالأعمدة: التاريخ، الموقع، رقم المحول (رقم)، صورة الفحص (صورة)، ملاحظات'
+  );
+  assert.equal(outcome.ok, true);
+  assert.ok(outcome.template);
+  assert.equal(outcome.template!.name, 'فحص المحولات الكهربائية');
+  assert.equal(outcome.template!.category, 'custom');
+  assert.equal(outcome.template!.columnTitles['الموقع'], 'الموقع');
+  assert.equal(outcome.template!.columnTitles['تاريخ العملية'], 'التاريخ');
+
+  const transformerNum = outcome.template!.customColumns.find((c) => c.name === 'رقم المحول');
+  const inspectImg = outcome.template!.customColumns.find((c) => c.name === 'صورة الفحص');
+  const notesCol = outcome.template!.customColumns.find((c) => c.name === 'ملاحظات');
+  assert.equal(transformerNum?.type, 'number');
+  assert.equal(inspectImg?.type, 'image');
+  assert.equal(notesCol?.type, 'text');
+  assert.ok(outcome.template!.hiddenColumns?.includes('المقاول'));
+  assert.ok(outcome.template!.hiddenColumns?.includes('نوع البلاغ'));
+});
+
+test('extractTemplateFromSpreadsheetBuffer handles Gazala 2-row merged matrix headers and Arabic spelling variants cleanly', async () => {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('كمية المياه الموزعة بالغزالة');
+  ws.addRow(['اسم المدينة/ قرية', '2026-12-01', '', '', '2026-12-02', '', '', 'شهر ديسمبر']);
+  ws.addRow(['', 'صوره الفولمياتر', 'قرائة الفلومياتر', 'الكمية المستهلكه', 'صوره الفولمياتر', 'قرائة الفلومياتر', 'الكمية المستهلكه', 'TOTAL']);
+  ws.mergeCells('A1:A2');
+  ws.mergeCells('B1:D1');
+  ws.mergeCells('E1:G1');
+  ws.addRow(['الغزالة المخطط الشمالي', '', 1000, 0, '', 1250, 250, 250]);
+
+  const buf = await wb.xlsx.writeBuffer();
+  const outcome = await extractTemplateFromSpreadsheetBuffer(buf as ArrayBuffer, 'gazala_matrix.xlsx', {
+    lang: 'ar',
+  });
+  assert.equal(outcome.ok, true);
+  assert.ok(outcome.template);
+  assert.equal(outcome.template!.category, 'pumping');
+  assert.equal(outcome.template!.columnTitles['الموقع'], 'اسم المدينة/ قرية');
+  assert.equal(
+    outcome.template!.customColumns.filter((c) => c.id === FLOWMETER_READING_CUSTOM_KEY).length,
+    1
+  );
+  assert.equal(
+    outcome.template!.customColumns.filter((c) => c.id === FLOWMETER_PHOTO_CUSTOM_KEY).length,
+    1
+  );
+  // Calculated الكمية المستهلكه and TOTAL must NOT become duplicate manual custom columns
+  assert.equal(
+    outcome.template!.customColumns.some((c) => c.name.includes('المستهلكه') || c.name === 'TOTAL'),
+    false
+  );
+});
+

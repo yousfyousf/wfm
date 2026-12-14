@@ -35,8 +35,14 @@ import {
   Layers,
   ChevronRight,
   ChevronLeft,
+  Palette,
+  SlidersHorizontal,
+  BarChart3,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import {
+  BASE_EXCEL_SPEC_COLUMNS,
   CUSTOM_COLUMN_TYPE_LABELS,
   resolveAllColumns,
   type ColumnMeta,
@@ -47,6 +53,19 @@ import {
   getCycleTemplateTargetId,
   type TemplateSwitcherTarget,
 } from '../utils/templateWorkspaceConfig';
+import {
+  EXCEL_STYLE_PRESETS,
+  resolveEffectiveExcelHeaderColor,
+  type ExcelTableStyleConfig,
+} from '../utils/excelStyleConfig';
+import {
+  ANALYTICS_PANEL_LABELS,
+  DEFAULT_ANALYTICS_PANELS,
+  moveAnalyticsPanel,
+  type AnalyticsPanelConfigItem,
+  type AnalyticsPanelId,
+} from '../utils/analyticsConfig';
+import { ACCENT_SWATCHES } from '../utils/appearance';
 import { useLanguage } from '../utils/i18n';
 
 const CUSTOM_COLUMN_TYPE_LABELS_EN: Record<CustomColumnType, string> = {
@@ -56,6 +75,8 @@ const CUSTOM_COLUMN_TYPE_LABELS_EN: Record<CustomColumnType, string> = {
   time: 'Time (HH:MM)',
   image: 'Image',
 };
+
+export type ExcelHubSubsectionId = 'templates' | 'style' | 'editor' | 'analytics';
 
 export interface ExcelSpecViewProps {
   customColumns: CustomColumn[];
@@ -74,6 +95,16 @@ export interface ExcelSpecViewProps {
   templateTargets?: TemplateSwitcherTarget[];
   selectedTargetId?: string;
   onSelectTargetId?: (targetId: string) => void;
+  activeSubsection?: ExcelHubSubsectionId;
+  onSelectSubsection?: (sub: ExcelHubSubsectionId) => void;
+  onOpenProgramCustomizer?: () => void;
+  excelStyleConfig?: ExcelTableStyleConfig;
+  activeAccentColor?: string;
+  onChangeExcelStyle?: (next: ExcelTableStyleConfig) => void;
+  onResetExcelStyle?: () => void;
+  analyticsPanels?: AnalyticsPanelConfigItem[];
+  onAnalyticsPanelsChange?: (next: AnalyticsPanelConfigItem[]) => void;
+  onOpenComprehensiveAnalytics?: (templateId?: string) => void;
 }
 
 export const STORAGE_CUSTOM_EXCEL_ORDER_KEY = 'balaghat_custom_excel_col_order_v1';
@@ -352,9 +383,25 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
   templateTargets = [],
   selectedTargetId = 'workspace',
   onSelectTargetId,
+  activeSubsection: controlledSubsection,
+  onSelectSubsection,
+  onOpenProgramCustomizer,
+  excelStyleConfig,
+  activeAccentColor = '#1E3A5F',
+  onChangeExcelStyle,
+  onResetExcelStyle,
+  analyticsPanels,
+  onAnalyticsPanelsChange,
+  onOpenComprehensiveAnalytics,
 }) => {
   const { language, isRtl } = useLanguage();
   const isEn = language === 'en';
+  const [internalSubsection, setInternalSubsection] = useState<ExcelHubSubsectionId>('editor');
+  const activeSubsection: ExcelHubSubsectionId = controlledSubsection ?? internalSubsection;
+  const handleSelectSubsection = (sub: ExcelHubSubsectionId) => {
+    setInternalSubsection(sub);
+    onSelectSubsection?.(sub);
+  };
   const [addPromptOpen, setAddPromptOpen] = useState<boolean>(false);
   const [newColName, setNewColName] = useState<string>('');
   const [newColType, setNewColType] = useState<CustomColumnType>('text');
@@ -376,6 +423,14 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
     customColumns,
     hiddenColumns
   );
+
+  const effectiveStyleConfig: ExcelTableStyleConfig = excelStyleConfig ?? EXCEL_STYLE_PRESETS[0].config;
+  const effectiveHeaderColor = resolveEffectiveExcelHeaderColor(
+    effectiveStyleConfig,
+    activeAccentColor
+  );
+  const effectiveAnalyticsPanels: AnalyticsPanelConfigItem[] =
+    analyticsPanels && analyticsPanels.length > 0 ? analyticsPanels : DEFAULT_ANALYTICS_PANELS;
 
   const handleDeleteColumnRow = (col: ColumnMeta) => {
     if (resolvedColumns.length <= 1) return;
@@ -468,6 +523,17 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
     }
   };
 
+  const subsections: Array<{
+    id: ExcelHubSubsectionId;
+    label: string;
+    Icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    { id: 'templates', label: isEn ? 'Template Formatting' : 'تنسيق القوالب', Icon: SlidersHorizontal },
+    { id: 'style', label: isEn ? 'Excel Formatting' : 'تنسيق الإكسيل', Icon: Palette },
+    { id: 'editor', label: isEn ? 'Excel Editor' : 'محرر الإكسيل', Icon: FileSpreadsheet },
+    { id: 'analytics', label: isEn ? 'Comprehensive Analytics Editor' : 'محرر / تنسيق التحليل الشامل', Icon: BarChart3 },
+  ];
+
   return (
     <section
       aria-labelledby="excel-spec-heading"
@@ -479,30 +545,76 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
           <h2 id="excel-spec-heading" className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
             <FileSpreadsheet className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
             <span>
-              {isEn ? `Excel File Specification — ${activeTarget.label}` : `مواصفات ملف Excel — ${activeTarget.label}`}
+              {isEn ? `Excel Formatting & Specification — ${activeTarget.label}` : `تنسيق الإكسيل والمواصفات — ${activeTarget.label}`}
             </span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {isEn
-              ? 'Manage custom columns, drag-and-drop column order, and rename columns independently per template.'
-              : 'إدارة الأعمدة المخصصة، السحب والإفلات لتغيير الترتيب عبر النظام بالكامل، وإعادة تسمية الأعمدة لكل قالب بشكل مستقل.'}
+              ? 'Organized into 4 clear subsections: Template Formatting, Excel Style, Excel Editor, and Comprehensive Analytics Layout.'
+              : 'مقسمة إلى 4 أقسام واضحة: تنسيق القوالب، تنسيق الإكسيل، محرر الإكسيل، ومحرر / تنسيق التحليل الشامل.'}
           </p>
         </div>
 
-        <button
-          type="button"
-          data-testid="add-excel-column-btn"
-          onClick={() => {
-            setErrorMsg(null);
-            setNewColName('');
-            setNewColType('text');
-            setAddPromptOpen(true);
-          }}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#162D4A] transition-colors shadow-xs whitespace-nowrap"
-        >
-          <Plus className="w-4 h-4" />
-          {isEn ? 'Add Column' : 'إضافة عمود'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenProgramCustomizer && (
+            <button
+              type="button"
+              data-testid="excel-hub-open-program-customizer-btn"
+              onClick={onOpenProgramCustomizer}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-violet-300 dark:border-violet-700 bg-violet-50/80 dark:bg-violet-950/40 px-3 py-2 text-xs font-bold text-violet-800 dark:text-violet-200 hover:bg-violet-100 dark:hover:bg-violet-900/50 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>{isEn ? 'Program, Domain & Template' : 'تخصيص اسم البرنامج والمجال والقالب'}</span>
+            </button>
+          )}
+
+          {activeSubsection === 'editor' && (
+            <button
+              type="button"
+              data-testid="add-excel-column-btn"
+              onClick={() => {
+                setErrorMsg(null);
+                setNewColName('');
+                setNewColType('text');
+                setAddPromptOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#162D4A] transition-colors shadow-xs whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              {isEn ? 'Add Column' : 'إضافة عمود'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* 4 Explicit Subsections Navigation Bar under تنسيق الإكسيل */}
+      <div
+        data-testid="excel-hub-subsections-nav"
+        role="tablist"
+        aria-label={isEn ? 'Excel Formatting Subsections' : 'أقسام تنسيق الإكسيل'}
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2"
+      >
+        {subsections.map(({ id, label, Icon }) => {
+          const isActive = activeSubsection === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              data-testid={`excel-hub-tab-${id}`}
+              onClick={() => handleSelectSubsection(id)}
+              className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-xs font-bold transition-all cursor-pointer ${
+                isActive
+                  ? 'bg-[#1E3A5F] text-white shadow-sm'
+                  : 'bg-white/90 dark:bg-slate-900/80 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700/70 hover:border-sky-400'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span>{label}</span>
+            </button>
+          );
+        })}
       </div>
 
       {/* Prominent Rectangular Template Switcher in Excel Spec */}
@@ -590,7 +702,427 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
         </div>
       </div>
 
-      {addPromptOpen && (
+      {/* Subsection 1: تنسيق القوالب */}
+      {activeSubsection === 'templates' && (
+        <div data-testid="excel-subsection-templates-panel" className="space-y-4">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                {isEn ? `Template Structure — ${activeTarget.label}` : `تنسيق القوالب — ${activeTarget.label}`}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {isEn
+                  ? 'Show/hide columns, rename labels for this template only, or import/create templates cleanly.'
+                  : 'إظهار وإخفاء الأعمدة وإعادة تسميتها لهذا القالب بشكل معزول، أو فتح نافذة القوالب للاستيراد الذكي والإنشاء.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {onRestoreAllColumns && hiddenColumns.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onRestoreAllColumns}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 px-3 py-1.5 text-xs font-bold text-amber-800 dark:text-amber-200 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{isEn ? 'Restore All Columns' : 'استعادة كل الأعمدة'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleSelectSubsection('editor')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#162D4A] cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>{isEn ? 'Open Excel Column Editor' : 'فتح محرر الإكسيل للأعمدة'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {BASE_EXCEL_SPEC_COLUMNS.map((coreKey) => {
+              const isHidden = hiddenColumns.includes(coreKey);
+              const label = columnTitles[coreKey] || coreKey;
+              return (
+                <div
+                  key={coreKey}
+                  className={`rounded-xl border p-3 flex items-center justify-between gap-2 text-xs ${
+                    isHidden
+                      ? 'border-slate-200/70 dark:border-slate-800 bg-slate-100/60 dark:bg-slate-900/40 opacity-65'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-900 dark:text-slate-100 truncate">
+                      {label}
+                    </div>
+                    {label !== coreKey && (
+                      <div className="text-[10px] text-slate-400 truncate">{coreKey}</div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {!isHidden && onRenameColumn && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleSelectSubsection('editor');
+                          startRename(coreKey, label);
+                        }}
+                        title={isEn ? 'Rename label' : 'إعادة التسمية'}
+                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={!isHidden && resolvedColumns.length <= 1}
+                      onClick={() => {
+                        if (isHidden) {
+                          onRestoreHiddenColumn?.(coreKey);
+                        } else {
+                          onDeleteAnyColumn?.(coreKey, false);
+                        }
+                      }}
+                      title={isHidden ? (isEn ? 'Show column' : 'إظهار العمود') : (isEn ? 'Hide column' : 'إخفاء العمود')}
+                      className={`p-1.5 rounded-lg border cursor-pointer disabled:opacity-35 ${
+                        isHidden
+                          ? 'border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {isHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+            {customColumns.map((col) => {
+              const isHidden = hiddenColumns.includes(col.id);
+              const label = columnTitles[col.id] || col.name;
+              return (
+                <div
+                  key={col.id}
+                  className="rounded-xl border border-sky-300/60 dark:border-sky-800/60 bg-sky-50/50 dark:bg-sky-950/25 p-3 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-900 dark:text-slate-100 truncate">
+                      {label}
+                    </div>
+                    <div className="text-[10px] text-sky-700 dark:text-sky-300">
+                      {isEn
+                        ? CUSTOM_COLUMN_TYPE_LABELS_EN[col.type || 'text']
+                        : CUSTOM_COLUMN_TYPE_LABELS[col.type || 'text']}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isHidden) {
+                        onRestoreHiddenColumn?.(col.id);
+                      } else {
+                        handleSelectSubsection('editor');
+                        startRename(col.id, label);
+                      }
+                    }}
+                    className="p-1.5 rounded-lg border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 hover:bg-sky-100/70 cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Subsection 2: تنسيق الإكسيل */}
+      {activeSubsection === 'style' && (
+        <div data-testid="excel-subsection-style-panel" className="space-y-5">
+          <div>
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-2.5">
+              {isEn ? 'Ready Table Presets' : 'الأنماط الجاهزة لجدول الإكسيل'}
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {EXCEL_STYLE_PRESETS.map((preset) => {
+                const active = effectiveStyleConfig.presetId === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() =>
+                      onChangeExcelStyle?.({
+                        ...preset.config,
+                        syncHeaderWithTheme: effectiveStyleConfig.syncHeaderWithTheme,
+                      })
+                    }
+                    className={`text-start rounded-xl p-3 border transition-all cursor-pointer ${
+                      active
+                        ? 'border-sky-500 bg-sky-500/10 dark:bg-sky-500/15 ring-1 ring-sky-500/40'
+                        : 'border-slate-200 dark:border-slate-700/70 hover:border-slate-400'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                        {isEn ? preset.labelEn : preset.labelAr}
+                      </span>
+                      <span
+                        className="w-4 h-4 rounded-full border border-white/40 shrink-0 flex items-center justify-center"
+                        style={{ backgroundColor: preset.config.headerColor }}
+                      >
+                        {active && <Check className="w-2.5 h-2.5 text-white" />}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                      {isEn ? preset.descriptionEn : preset.descriptionAr}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200">
+                <Palette className="w-4 h-4 text-sky-500" />
+                <span>{isEn ? 'Table Header Color' : 'لون ترويسة الجدول في الإكسيل'}</span>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={effectiveStyleConfig.syncHeaderWithTheme}
+                  onChange={(e) =>
+                    onChangeExcelStyle?.({
+                      ...effectiveStyleConfig,
+                      syncHeaderWithTheme: e.target.checked,
+                    })
+                  }
+                  className="rounded border-slate-400"
+                />
+                <span>{isEn ? 'Sync with active theme color' : 'مزامنة مع لون الثيم النشط'}</span>
+              </label>
+            </div>
+            {!effectiveStyleConfig.syncHeaderWithTheme && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {ACCENT_SWATCHES.map((sw) => (
+                  <button
+                    key={sw.color}
+                    type="button"
+                    title={sw.label}
+                    onClick={() =>
+                      onChangeExcelStyle?.({ ...effectiveStyleConfig, headerColor: sw.color })
+                    }
+                    className={`w-7 h-7 rounded-lg border-2 transition-transform cursor-pointer ${
+                      effectiveStyleConfig.headerColor.toLowerCase() === sw.color.toLowerCase()
+                        ? 'scale-110 border-white ring-2 ring-sky-400'
+                        : 'border-slate-300/60 dark:border-white/30'
+                    }`}
+                    style={{ backgroundColor: sw.color }}
+                  />
+                ))}
+                <input
+                  type="color"
+                  aria-label={isEn ? 'Pick header color' : 'اختر لوناً مخصصاً'}
+                  value={effectiveStyleConfig.headerColor}
+                  onChange={(e) =>
+                    onChangeExcelStyle?.({ ...effectiveStyleConfig, headerColor: e.target.value })
+                  }
+                  className="w-8 h-8 rounded-lg cursor-pointer bg-transparent border-0"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+            {(
+              [
+                { key: 'showGridlines', ar: 'إظهار حدود الشبكة للخلايا', en: 'Show cell gridlines & borders' },
+                { key: 'zebraStriping', ar: 'تظليل الصفوف المتناوبة (Zebra)', en: 'Alternating row shading' },
+                { key: 'freezeHeader', ar: 'تجميد صف الترويسة عند التمرير', en: 'Freeze top header row' },
+                { key: 'autoColumnWidth', ar: 'توسيع عرض الأعمدة تلقائياً', en: 'Auto-fit column widths' },
+                { key: 'includeSummaryRow', ar: 'إضافة صف الإجمالي والمتوسط بالأسفل', en: 'Append Summary & Totals row' },
+              ] as const
+            ).map((opt) => (
+              <label
+                key={opt.key}
+                className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-700 px-3.5 py-2.5 cursor-pointer"
+              >
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  {isEn ? opt.en : opt.ar}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(effectiveStyleConfig[opt.key])}
+                  onChange={(e) =>
+                    onChangeExcelStyle?.({
+                      ...effectiveStyleConfig,
+                      [opt.key]: e.target.checked,
+                    })
+                  }
+                  className="w-4 h-4 accent-sky-600 rounded"
+                />
+              </label>
+            ))}
+          </div>
+
+          <div className="rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 bg-white text-slate-900 text-[11px]">
+            <table className="w-full border-collapse">
+              <thead>
+                <tr style={{ backgroundColor: effectiveHeaderColor, color: '#ffffff' }}>
+                  {resolvedColumns.slice(0, 5).map((col) => (
+                    <th key={col.key} className="py-2 px-2 text-center font-bold">
+                      {col.title}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {[1, 2].map((rowIdx) => (
+                  <tr
+                    key={rowIdx}
+                    style={{
+                      backgroundColor:
+                        effectiveStyleConfig.zebraStriping && rowIdx % 2 === 0
+                          ? '#F8FAFC'
+                          : '#FFFFFF',
+                      borderBottom: effectiveStyleConfig.showGridlines
+                        ? '1px solid #CBD5E1'
+                        : '1px solid #F1F5F9',
+                    }}
+                  >
+                    {resolvedColumns.slice(0, 5).map((col, colIdx) => (
+                      <td key={col.key} className="py-1.5 px-2 text-center">
+                        {colIdx === 0 ? rowIdx : `${col.title} ${rowIdx}`}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {onResetExcelStyle && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={onResetExcelStyle}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-600 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{isEn ? 'Reset Default Style' : 'استعادة التنسيق الافتراضي'}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Subsection 4: محرر / تنسيق التحليل الشامل */}
+      {activeSubsection === 'analytics' && (
+        <div data-testid="excel-subsection-analytics-panel" className="space-y-4">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                {isEn
+                  ? `Comprehensive Analytics Layout — ${activeTarget.label}`
+                  : `محرر وتنسيق التحليل الشامل — ${activeTarget.label}`}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {isEn
+                  ? 'Show, hide, and reorder analytics panels. Opening Comprehensive Analytics auto-focuses the currently active template.'
+                  : 'إظهار وإخفاء وترتيب لوحات التحليل الشامل. يتتبع التحليل الشامل تلقائياً القالب المفتوح حالياً.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {onAnalyticsPanelsChange && (
+                <button
+                  type="button"
+                  onClick={() => onAnalyticsPanelsChange(DEFAULT_ANALYTICS_PANELS.map((p) => ({ ...p })))}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 px-3 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{isEn ? 'Reset Default Order' : 'استعادة الافتراضي'}</span>
+                </button>
+              )}
+              {onOpenComprehensiveAnalytics && (
+                <button
+                  type="button"
+                  data-testid="excel-hub-open-analytics-btn"
+                  onClick={() => onOpenComprehensiveAnalytics(activeTarget.id)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#162D4A] cursor-pointer"
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  <span>{isEn ? 'Open Comprehensive Analytics' : 'فتح التحليل الشامل لهذا القالب'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {[...effectiveAnalyticsPanels]
+              .sort((a, b) => a.order - b.order)
+              .map((panel, idx, arr) => {
+                const label = ANALYTICS_PANEL_LABELS[panel.id];
+                return (
+                  <div
+                    key={panel.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 px-3.5 py-2.5 text-xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAnalyticsPanelsChange?.(
+                          effectiveAnalyticsPanels.map((p) =>
+                            p.id === panel.id ? { ...p, visible: !p.visible } : p
+                          )
+                        )
+                      }
+                      className="flex items-center gap-2 text-start font-bold text-slate-800 dark:text-slate-100 cursor-pointer"
+                    >
+                      {panel.visible ? (
+                        <Eye className="w-4 h-4 text-emerald-500 shrink-0" />
+                      ) : (
+                        <EyeOff className="w-4 h-4 text-slate-400 shrink-0" />
+                      )}
+                      <span className={panel.visible ? '' : 'line-through opacity-60'}>
+                        {isEn ? label.en : label.ar}
+                      </span>
+                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() =>
+                          onAnalyticsPanelsChange?.(
+                            moveAnalyticsPanel(effectiveAnalyticsPanels, panel.id as AnalyticsPanelId, 'up')
+                          )
+                        }
+                        aria-label={isEn ? 'Move up' : 'تحريك لأعلى'}
+                        className="p-1 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-30 cursor-pointer"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === arr.length - 1}
+                        onClick={() =>
+                          onAnalyticsPanelsChange?.(
+                            moveAnalyticsPanel(effectiveAnalyticsPanels, panel.id as AnalyticsPanelId, 'down')
+                          )
+                        }
+                        aria-label={isEn ? 'Move down' : 'تحريك لأسفل'}
+                        className="p-1 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-30 cursor-pointer"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        </div>
+      )}
+
+      {addPromptOpen && activeSubsection === 'editor' && (
         <div
           role="dialog"
           aria-modal="true"
@@ -721,107 +1253,111 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
         </div>
       )}
 
-      {errorMsg && !addPromptOpen && (
-        <div className="rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 p-3 text-xs text-red-700 dark:text-red-300">
-          {errorMsg}
-        </div>
-      )}
+      {activeSubsection === 'editor' && (
+        <>
+          {errorMsg && !addPromptOpen && (
+            <div className="rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 p-3 text-xs text-red-700 dark:text-red-300">
+              {errorMsg}
+            </div>
+          )}
 
-      <div className="w-full max-w-full overflow-x-auto overscroll-x-contain scroll-smooth touch-pan-x [-webkit-overflow-scrolling:touch] border border-slate-200 dark:border-slate-700 rounded-lg">
-        <DndContext
-          sensors={sensors}
-          collisionDetection={closestCenter}
-          onDragEnd={handleDragEnd}
-        >
-          <table className="w-full min-w-max text-xs text-center border-collapse">
-            <thead>
-              <tr className="bg-[#1E3A5F] text-white">
-                <th className="px-3 py-2.5 w-16">{isEn ? 'Order' : 'الترتيب'}</th>
-                <th className="px-3 py-2.5 w-14">{isEn ? 'Col' : 'العمود'}</th>
-                <th className="px-3 py-2.5">{isEn ? 'Excel Column Name' : 'اسم العمود في الإكسيل'}</th>
-                <th className="px-3 py-2.5">{isEn ? 'Type & Format' : 'النوع والتنسيق'}</th>
-                <th className="px-3 py-2.5 w-32">{isEn ? 'Actions' : 'إجراءات'}</th>
-              </tr>
-            </thead>
-            <SortableContext
-              items={resolvedColumns.map((c) => c.key)}
-              strategy={verticalListSortingStrategy}
+          <div className="w-full max-w-full overflow-x-auto overscroll-x-contain scroll-smooth touch-pan-x [-webkit-overflow-scrolling:touch] border border-slate-200 dark:border-slate-700 rounded-lg">
+            <DndContext
+              sensors={sensors}
+              collisionDetection={closestCenter}
+              onDragEnd={handleDragEnd}
             >
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {resolvedColumns.map((col, idx) => (
-                  <SortableColumnRow
-                    key={col.key}
-                    col={col}
-                    idx={idx}
-                    totalCount={resolvedColumns.length}
-                    isEditing={editingKey === col.key}
-                    editingName={editingName}
-                    onEditingNameChange={setEditingName}
-                    onStartRename={startRename}
-                    onSaveRename={saveRename}
-                    onCancelRename={() => {
-                      setEditingKey(null);
-                      setEditingName('');
-                    }}
-                    onMoveColumn={moveColumn}
-                    onDeleteColumnRow={handleDeleteColumnRow}
-                    onChangeCustomColumnType={onChangeCustomColumnType}
-                    isEn={isEn}
-                  />
-                ))}
-              </tbody>
-            </SortableContext>
-          </table>
-        </DndContext>
-      </div>
-
-      {hiddenColumns.length > 0 && (
-        <div
-          data-testid="deleted-excel-columns-panel"
-          className="rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/60 dark:bg-amber-950/20 p-4 space-y-2.5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-bold text-amber-900 dark:text-amber-200">
-              {isEn
-                ? `Deleted / Hidden Columns (${hiddenColumns.length}):`
-                : `الأعمدة المحذوفة من الجدول وملف الإكسيل (${hiddenColumns.length}):`}
-            </span>
-            {onRestoreAllColumns && (
-              <button
-                type="button"
-                data-testid="restore-all-excel-columns-btn"
-                onClick={onRestoreAllColumns}
-                className="inline-flex items-center gap-1 rounded-md border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100/70 dark:hover:bg-slate-700 transition-colors"
-              >
-                <RotateCcw className="w-3 h-3" />
-                {isEn ? 'Restore All Deleted Columns' : 'استعادة كل الأعمدة المحذوفة'}
-              </button>
-            )}
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {hiddenColumns.map((colKey) => {
-              const title = (columnTitles && columnTitles[colKey]) || colKey;
-              return (
-                <span
-                  key={colKey}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs text-slate-700 dark:text-slate-200"
+              <table className="w-full min-w-max text-xs text-center border-collapse">
+                <thead>
+                  <tr className="bg-[#1E3A5F] text-white">
+                    <th className="px-3 py-2.5 w-16">{isEn ? 'Order' : 'الترتيب'}</th>
+                    <th className="px-3 py-2.5 w-14">{isEn ? 'Col' : 'العمود'}</th>
+                    <th className="px-3 py-2.5">{isEn ? 'Excel Column Name' : 'اسم العمود في الإكسيل'}</th>
+                    <th className="px-3 py-2.5">{isEn ? 'Type & Format' : 'النوع والتنسيق'}</th>
+                    <th className="px-3 py-2.5 w-32">{isEn ? 'Actions' : 'إجراءات'}</th>
+                  </tr>
+                </thead>
+                <SortableContext
+                  items={resolvedColumns.map((c) => c.key)}
+                  strategy={verticalListSortingStrategy}
                 >
-                  <span>{title}</span>
-                  {onRestoreHiddenColumn && (
-                    <button
-                      type="button"
-                      data-testid={`restore-excel-col-${colKey}`}
-                      onClick={() => onRestoreHiddenColumn(colKey)}
-                      className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
-                    >
-                      {isEn ? 'Restore' : 'استعادة'}
-                    </button>
-                  )}
-                </span>
-              );
-            })}
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {resolvedColumns.map((col, idx) => (
+                      <SortableColumnRow
+                        key={col.key}
+                        col={col}
+                        idx={idx}
+                        totalCount={resolvedColumns.length}
+                        isEditing={editingKey === col.key}
+                        editingName={editingName}
+                        onEditingNameChange={setEditingName}
+                        onStartRename={startRename}
+                        onSaveRename={saveRename}
+                        onCancelRename={() => {
+                          setEditingKey(null);
+                          setEditingName('');
+                        }}
+                        onMoveColumn={moveColumn}
+                        onDeleteColumnRow={handleDeleteColumnRow}
+                        onChangeCustomColumnType={onChangeCustomColumnType}
+                        isEn={isEn}
+                      />
+                    ))}
+                  </tbody>
+                </SortableContext>
+              </table>
+            </DndContext>
           </div>
-        </div>
+
+          {hiddenColumns.length > 0 && (
+            <div
+              data-testid="deleted-excel-columns-panel"
+              className="rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/60 dark:bg-amber-950/20 p-4 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                  {isEn
+                    ? `Deleted / Hidden Columns (${hiddenColumns.length}):`
+                    : `الأعمدة المحذوفة من الجدول وملف الإكسيل (${hiddenColumns.length}):`}
+                </span>
+                {onRestoreAllColumns && (
+                  <button
+                    type="button"
+                    data-testid="restore-all-excel-columns-btn"
+                    onClick={onRestoreAllColumns}
+                    className="inline-flex items-center gap-1 rounded-md border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100/70 dark:hover:bg-slate-700 transition-colors"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    {isEn ? 'Restore All Deleted Columns' : 'استعادة كل الأعمدة المحذوفة'}
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {hiddenColumns.map((colKey) => {
+                  const title = (columnTitles && columnTitles[colKey]) || colKey;
+                  return (
+                    <span
+                      key={colKey}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs text-slate-700 dark:text-slate-200"
+                    >
+                      <span>{title}</span>
+                      {onRestoreHiddenColumn && (
+                        <button
+                          type="button"
+                          data-testid={`restore-excel-col-${colKey}`}
+                          onClick={() => onRestoreHiddenColumn(colKey)}
+                          className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
+                        >
+                          {isEn ? 'Restore' : 'استعادة'}
+                        </button>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </>
       )}
     </section>
   );

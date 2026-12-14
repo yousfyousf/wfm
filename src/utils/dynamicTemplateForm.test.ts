@@ -90,3 +90,48 @@ test('validateDynamicTemplateDraft respects hidden core columns in custom templa
   const errs = validateDynamicTemplateDraft(prepared, model, { flexibleWorkOrder: true });
   assert.equal(errs.length, 0);
 });
+
+import { GAZALA_WATER_LOCATIONS } from './flowmeterLogic';
+
+test('validateDynamicTemplateDraft blocks empty or invented locations for Gazala Water Distribution template', () => {
+  const model = resolveDynamicFormModel({
+    programName: 'كمية المياه الموزعة بالغزالة',
+  });
+
+  const emptyPrepared = prepareDraftForDynamicSubmit(
+    makeBaseDraft({ location: '   ' }),
+    model,
+    0,
+    GAZALA_WATER_LOCATIONS
+  );
+  assert.equal(emptyPrepared.location, '');
+  const emptyErrs = validateDynamicTemplateDraft(emptyPrepared, model, {
+    allowedFlowmeterLocations: GAZALA_WATER_LOCATIONS,
+    requireAllowedFlowmeterLocation: true,
+  });
+  assert.equal(emptyErrs.length, 1);
+
+  const inventedPrepared = prepareDraftForDynamicSubmit(
+    makeBaseDraft({ location: 'مدينة غير معتمدة' }),
+    model,
+    0,
+    GAZALA_WATER_LOCATIONS
+  );
+  const inventedErrs = validateDynamicTemplateDraft(inventedPrepared, model, {
+    allowedFlowmeterLocations: GAZALA_WATER_LOCATIONS,
+    requireAllowedFlowmeterLocation: true,
+  });
+  assert.equal(inventedErrs.length, 1);
+
+  const validPrepared = prepareDraftForDynamicSubmit(
+    makeBaseDraft({ location: 'السليمي FS', customValues: { [FLOWMETER_READING_CUSTOM_KEY]: '1200' } }),
+    model,
+    0,
+    GAZALA_WATER_LOCATIONS
+  );
+  const validErrs = validateDynamicTemplateDraft(validPrepared, model, {
+    allowedFlowmeterLocations: GAZALA_WATER_LOCATIONS,
+    requireAllowedFlowmeterLocation: true,
+  });
+  assert.equal(validErrs.length, 0);
+});

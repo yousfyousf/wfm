@@ -77,6 +77,7 @@ export interface StoredPost {
   authorPhone: string;
   authorBio?: string;
   authorAvatarDataUrl?: string;
+  title?: string;
   text: string;
   imageDataUrl?: string;
   isPinned?: boolean;
@@ -381,25 +382,36 @@ export function createSocialStore(options?: {
     deviceId?: unknown;
     operatorName?: unknown;
     operatorPhone?: unknown;
+    title?: unknown;
     text?: unknown;
     imageDataUrl?: unknown;
+    isPinned?: unknown;
+    isOwner?: boolean;
     clientTempId?: unknown;
   }): StoredPost => {
+    const cleanTitle = sanitizeTextField(params.title, 120);
     const cleanText = sanitizeTextField(params.text, 1500);
     const cleanImage = sanitizeImageDataUrl(params.imageDataUrl, MAX_POST_IMAGE_DATA_URL_LEN);
-    if (!cleanText && !cleanImage) {
-      throw new Error('لا يمكن نشر بوست فارغ. أضف نصاً أو صورة.');
+    if (!cleanTitle && !cleanText && !cleanImage) {
+      throw new Error('لا يمكن نشر بوست فارغ. أضف عنواناً أو نصاً أو صورة.');
     }
-    if (cleanText && containsProfanity(cleanText, 'posts')) {
+    if (!params.isOwner && cleanText && containsProfanity(cleanText, 'posts')) {
       throw new Error('تم رفض المنشور لاحتوائه على ألفاظ محظورة أو غير لائقة وفق فلتر البوستات.');
     }
-    const cleanDeviceId = sanitizeTextField(params.deviceId, 64) || 'unknown_device';
-    const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
-    const cleanName = sanitizeTextField(params.operatorName, 100) || 'مستخدم_عام';
-    const authorKey = resolveCanonicalUserKey({
-      operatorPhone: cleanPhone,
-      deviceId: cleanDeviceId,
-    });
+    if (!params.isOwner && cleanTitle && containsProfanity(cleanTitle, 'posts')) {
+      throw new Error('تم رفض عنوان المنشور لاحتوائه على ألفاظ محظورة وفق فلتر البوستات.');
+    }
+    const cleanDeviceId = params.isOwner
+      ? 'system_admin'
+      : sanitizeTextField(params.deviceId, 64) || 'unknown_device';
+    const cleanPhone = params.isOwner ? '' : sanitizePhoneField(params.operatorPhone, 30);
+    const cleanName = sanitizeTextField(params.operatorName, 100) || (params.isOwner ? 'إدارة نظام المتابعة' : 'مستخدم_عام');
+    const authorKey = params.isOwner
+      ? 'system_admin'
+      : resolveCanonicalUserKey({
+          operatorPhone: cleanPhone,
+          deviceId: cleanDeviceId,
+        });
     const cleanTempId = sanitizeTextField(params.clientTempId, 64);
     if (cleanTempId) {
       const existingDup = posts.find(
@@ -407,7 +419,7 @@ export function createSocialStore(options?: {
       );
       if (existingDup) return existingDup;
     }
-    const existingProfile = profiles.get(authorKey);
+    const existingProfile = params.isOwner ? undefined : profiles.get(authorKey);
 
     const post: StoredPost = {
       id: `post_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
@@ -416,12 +428,18 @@ export function createSocialStore(options?: {
       authorDeviceId: cleanDeviceId,
       authorName: existingProfile?.operatorName || cleanName,
       authorPhone: cleanPhone || existingProfile?.operatorPhone || '',
-      ...(existingProfile?.bio ? { authorBio: existingProfile.bio } : {}),
+      ...(params.isOwner
+        ? { authorBio: params.isPinned ? 'منشور إداري مثبت' : 'منشور إداري من الداشبورد' }
+        : existingProfile?.bio
+        ? { authorBio: existingProfile.bio }
+        : {}),
       ...(existingProfile?.avatarDataUrl
         ? { authorAvatarDataUrl: existingProfile.avatarDataUrl }
         : {}),
+      ...(cleanTitle ? { title: cleanTitle } : {}),
       text: cleanText,
       ...(cleanImage ? { imageDataUrl: cleanImage } : {}),
+      ...(params.isPinned === true ? { isPinned: true } : {}),
       createdAt: new Date().toISOString(),
     };
     posts.unshift(post);
@@ -457,6 +475,9 @@ export function createSocialStore(options?: {
     callerDeviceId?: string;
     callerPhone?: string;
     isOwner?: boolean;
+    title?: unknown;
+    authorName?: unknown;
+    isPinned?: unknown;
     text?: unknown;
     imageDataUrl?: unknown;
     removeImage?: boolean;
@@ -471,10 +492,15 @@ export function createSocialStore(options?: {
       return { ok: false, status: 403, error: 'لا تملك صلاحية تعديل بوست لمستخدم آخر.' };
     }
 
+    const nextTitle =
+      params.title !== undefined ? sanitizeTextField(params.title, 120) : target.title || '';
     const nextText =
       params.text !== undefined ? sanitizeTextField(params.text, 1500) : target.text;
-    if (nextText && containsProfanity(nextText, 'posts')) {
+    if (!params.isOwner && nextText && containsProfanity(nextText, 'posts')) {
       return { ok: false, status: 400, error: 'تم رفض التعديل لاحتوائه على ألفاظ محظورة وفق فلتر البوستات.' };
+    }
+    if (!params.isOwner && nextTitle && containsProfanity(nextTitle, 'posts')) {
+      return { ok: false, status: 400, error: 'تم رفض تعديل العنوان لاحتوائه على ألفاظ محظورة وفق فلتر البوستات.' };
     }
     const nextImage = params.removeImage
       ? undefined
@@ -482,19 +508,35 @@ export function createSocialStore(options?: {
       ? sanitizeImageDataUrl(params.imageDataUrl, MAX_POST_IMAGE_DATA_URL_LEN)
       : target.imageDataUrl;
 
-    if (!nextText && !nextImage) {
-      return { ok: false, status: 400, error: 'يجب أن يحتوي البوست على نص أو صورة.' };
+    if (!nextTitle && !nextText && !nextImage) {
+      return { ok: false, status: 400, error: 'يجب أن يحتوي البوست على عنوان أو نص أو صورة.' };
     }
+
+    const nextAuthorName =
+      params.isOwner && params.authorName !== undefined
+        ? sanitizeTextField(params.authorName, 100) || target.authorName
+        : target.authorName;
+
+    const nextPinned =
+      params.isOwner && params.isPinned !== undefined
+        ? Boolean(params.isPinned)
+        : target.isPinned;
 
     const updated: StoredPost = {
       ...target,
+      authorName: nextAuthorName,
+      ...(nextTitle ? { title: nextTitle } : {}),
       text: nextText,
       ...(nextImage ? { imageDataUrl: nextImage } : {}),
+      ...(nextPinned ? { isPinned: true } : {}),
       updatedAt: new Date().toISOString(),
     };
     if (!nextImage) delete updated.imageDataUrl;
+    if (!nextTitle) delete updated.title;
+    if (!nextPinned) delete updated.isPinned;
 
     posts[idx] = updated;
+    posts = sortPostsWithPinnedFirst(posts);
     writeJsonArray(postsFilePath, posts);
     return { ok: true, status: 200, post: updated };
   };

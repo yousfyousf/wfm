@@ -51,7 +51,12 @@ import {
   Volume2,
   VolumeX,
   Languages,
+  ImagePlus,
+  Pin,
+  Send,
+  Loader2,
 } from 'lucide-react';
+import { compressImageFileToDataUrl } from '../utils/socialClient';
 import { CURRENT_APP_VERSION, loadOperatorProfile } from '../utils/operatorProfile';
 import {
   Bar,
@@ -587,10 +592,29 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [editingPostTarget, setEditingPostTarget] = useState<{
     id: string;
-    operatorName?: string;
+    authorName?: string;
+    title?: string;
     text: string;
+    imageDataUrl?: string;
+    isPinned?: boolean;
   } | null>(null);
+  const [editingPostTitle, setEditingPostTitle] = useState('');
   const [editingPostDraft, setEditingPostDraft] = useState('');
+  const [editingPostImage, setEditingPostImage] = useState<string | undefined>(undefined);
+  const [editingPostRemoveImage, setEditingPostRemoveImage] = useState(false);
+  const [editingPostPinned, setEditingPostPinned] = useState(false);
+  const [editingPostCompressing, setEditingPostCompressing] = useState(false);
+  const editPostImageInputRef = useRef<HTMLInputElement>(null);
+
+  const [newPostTitle, setNewPostTitle] = useState('');
+  const [newPostAuthor, setNewPostAuthor] = useState('إدارة نظام المتابعة');
+  const [newPostText, setNewPostText] = useState('');
+  const [newPostImage, setNewPostImage] = useState<string | undefined>(undefined);
+  const [newPostPinned, setNewPostPinned] = useState(false);
+  const [newPostBusy, setNewPostBusy] = useState(false);
+  const [newPostCompressing, setNewPostCompressing] = useState(false);
+  const newPostImageInputRef = useRef<HTMLInputElement>(null);
+
   const [confirmDeletePostTarget, setConfirmDeletePostTarget] = useState<{
     id: string;
     operatorName?: string;
@@ -3500,21 +3524,21 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             )}
           </section>
         ) : activeView === 'posts' ? (
-          <section data-testid="dashboard-posts-section" className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
+          <section data-testid="dashboard-posts-section" className="rounded-2xl glass-surface p-4 sm:p-6 space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <Layers className="w-4.5 h-4.5 text-sky-500" />
                   <span>
                     {isEn
-                      ? 'User Posts Moderation (View, Edit & Dual Delete)'
-                      : 'إدارة ومراجعة بوستات المستخدمين (عرض، تعديل، وحذف من الطرفين)'}
+                      ? 'Posts Management (Publish Full Posts, Edit Text & Photos)'
+                      : 'إدارة البوستات (نشر بوستات كاملة + تعديل النص والصور)'}
                   </span>
                 </h2>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                   {isEn
-                    ? 'Edits or deletions here update the post on dashboard and sync to all user devices.'
-                    : 'أي تعديل أو حذف هنا يحدّث البوست في الداشبورد ويسري على أجهزة جميع المستخدمين في المزامنة.'}
+                    ? 'Publish new announcements or edit/remove post photos and content — synced live to the Community feed.'
+                    : 'انشر بوستات كاملة مباشرة أو عدّل الصور والنصوص والتثبيت على البوستات الموجودة لتظهر فوراً في قسم المجتمع.'}
                 </p>
               </div>
               <input
@@ -3525,60 +3549,278 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 className="sm:w-64 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
               />
             </div>
+
+            {/* Publish Full Post Form directly inside Dashboard */}
+            <form
+              data-testid="dashboard-create-post-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (newPostBusy || newPostCompressing) return;
+                if (!newPostTitle.trim() && !newPostText.trim() && !newPostImage) {
+                  showToast('error', isEn ? 'Add a title, text, or image first.' : 'يرجى إضافة عنوان أو نص أو صورة قبل النشر.');
+                  return;
+                }
+                setNewPostBusy(true);
+                const res = await postJsonToBackendEndpoints<{ ok: boolean; post?: any; error?: string }>(
+                  '/api/dashboard/posts',
+                  {
+                    title: newPostTitle.trim(),
+                    authorName: newPostAuthor.trim() || 'إدارة نظام المتابعة',
+                    text: newPostText.trim(),
+                    ...(newPostImage ? { imageDataUrl: newPostImage } : {}),
+                    isPinned: newPostPinned,
+                  },
+                  { headers: buildAuthHeaders(), timeoutMs: 20_000 }
+                );
+                setNewPostBusy(false);
+                if (res.statusCode === 401) {
+                  resetAuthToLoginGuard(
+                    isEn ? 'Session expired. Verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.'
+                  );
+                  return;
+                }
+                if (res.ok && res.data?.post) {
+                  const created = res.data.post;
+                  setPosts((prev) => {
+                    const next = [created, ...prev.filter((item) => item.id !== created.id)];
+                    return next.sort((a, b) => {
+                      const ap = a.isPinned ? 1 : 0;
+                      const bp = b.isPinned ? 1 : 0;
+                      if (ap !== bp) return bp - ap;
+                      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+                    });
+                  });
+                  setNewPostTitle('');
+                  setNewPostText('');
+                  setNewPostImage(undefined);
+                  setNewPostPinned(false);
+                  showToast('success', isEn ? 'Post published to Community!' : 'تم نشر البوست بنجاح وظهوره فوراً في قسم المجتمع.');
+                } else {
+                  showToast('error', res.error || (isEn ? 'Failed to publish post.' : 'تعذر نشر البوست من الداشبورد.'));
+                }
+              }}
+              className="glass-subtle rounded-2xl p-4 border border-sky-400/35 dark:border-sky-600/35 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Plus className="w-4 h-4 text-sky-500" />
+                  <span>{isEn ? 'Publish New Post to Community' : 'نشر بوست جديد متكامل في المجتمع'}</span>
+                </span>
+                <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="dashboard-new-post-pinned"
+                    checked={newPostPinned}
+                    onChange={(e) => setNewPostPinned(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded accent-sky-600"
+                  />
+                  <Pin className="w-3.5 h-3.5 text-sky-500" />
+                  <span>{isEn ? 'Pin Post at Top' : 'تثبيت البوست بالأعلى'}</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  data-testid="dashboard-new-post-title"
+                  value={newPostTitle}
+                  onChange={(e) => setNewPostTitle(e.target.value)}
+                  maxLength={120}
+                  placeholder={isEn ? 'Post title (optional)...' : 'عنوان البوست (مثال: تنويه هام للفريق)...'}
+                  className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                />
+                <input
+                  type="text"
+                  data-testid="dashboard-new-post-author"
+                  value={newPostAuthor}
+                  onChange={(e) => setNewPostAuthor(e.target.value)}
+                  maxLength={100}
+                  placeholder={isEn ? 'Publisher / Author name...' : 'اسم الناشر / الإدارة...'}
+                  className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                />
+              </div>
+
+              <textarea
+                rows={3}
+                data-testid="dashboard-new-post-text"
+                value={newPostText}
+                onChange={(e) => setNewPostText(e.target.value)}
+                maxLength={1500}
+                placeholder={isEn ? 'Write post content here...' : 'اكتب نص ومحتوى البوست الكامل هنا...'}
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+              />
+
+              {newPostImage && (
+                <div className="relative inline-block">
+                  <img
+                    src={newPostImage}
+                    alt="Post attachment preview"
+                    data-testid="dashboard-new-post-image-preview"
+                    className="max-h-48 rounded-xl border border-slate-300 dark:border-slate-700 object-contain bg-slate-950/15"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setNewPostImage(undefined)}
+                    aria-label={isEn ? 'Remove image' : 'إزالة الصورة'}
+                    className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-slate-900/80 text-white flex items-center justify-center hover:bg-rose-600 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <button
+                    type="button"
+                    data-testid="dashboard-new-post-image-btn"
+                    disabled={newPostCompressing}
+                    onClick={() => newPostImageInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white/80 dark:bg-slate-900/80 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:brightness-95 cursor-pointer"
+                  >
+                    {newPostCompressing ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <ImagePlus className="w-3.5 h-3.5 text-sky-500" />
+                    )}
+                    <span>{newPostImage ? (isEn ? 'Change Photo' : 'تغيير الصورة') : (isEn ? 'Attach Photo' : 'إرفاق صورة للبوست')}</span>
+                  </button>
+                  <input
+                    ref={newPostImageInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    data-testid="dashboard-new-post-image-input"
+                    className="hidden"
+                    onChange={async (ev) => {
+                      const file = ev.target.files?.[0];
+                      ev.target.value = '';
+                      if (!file) return;
+                      setNewPostCompressing(true);
+                      try {
+                        const dataUrl = await compressImageFileToDataUrl(file, {
+                          maxSide: 960,
+                          maxDataUrlLength: 230_000,
+                        });
+                        setNewPostImage(dataUrl);
+                      } catch (err) {
+                        showToast('error', err instanceof Error ? err.message : 'تعذر ضغط الصورة.');
+                      } finally {
+                        setNewPostCompressing(false);
+                      }
+                    }}
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  data-testid="dashboard-publish-post-btn"
+                  disabled={newPostBusy || newPostCompressing || (!newPostTitle.trim() && !newPostText.trim() && !newPostImage)}
+                  className="inline-flex items-center gap-1.5 rounded-xl accent-btn px-4 py-2 text-xs font-bold text-white shadow-sm disabled:opacity-50 cursor-pointer"
+                >
+                  {newPostBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                  <span>{isEn ? 'Publish Post Now' : 'نشر البوست الآن في المجتمع'}</span>
+                </button>
+              </div>
+            </form>
+
             <div className="space-y-3">
               {(() => {
                 const pq = postSearchFilter.trim().toLowerCase();
                 const visiblePosts = posts.filter((p) => {
                   if (!pq) return true;
+                  const author = (p.authorName || p.operatorName || '').toLowerCase();
                   return (
+                    (p.title || '').toLowerCase().includes(pq) ||
                     (p.text || '').toLowerCase().includes(pq) ||
-                    (p.operatorName || '').toLowerCase().includes(pq) ||
+                    author.includes(pq) ||
                     (p.operatorPhone || '').toLowerCase().includes(pq)
                   );
                 });
                 return visiblePosts.length > 0 ? (
-                  visiblePosts.map((p) => (
-                    <div key={p.id} className="glass-subtle rounded-xl p-4 space-y-2 border border-slate-200 dark:border-slate-800">
-                      <div className="flex items-center justify-between text-xs text-slate-500">
-                        <span className="font-bold text-slate-800 dark:text-slate-200">
-                          {p.operatorName || (isEn ? 'User' : 'مستخدم')} ({p.operatorPhone || (isEn ? 'No phone' : 'بدون هاتف')})
-                        </span>
-                        <span className="font-mono">{new Date(p.createdAt).toLocaleString(dateLocale)}</span>
+                  visiblePosts.map((p) => {
+                    const displayAuthor = p.authorName || p.operatorName || (isEn ? 'User' : 'مستخدم');
+                    return (
+                      <div
+                        key={p.id}
+                        data-testid={`dashboard-post-card-${p.id}`}
+                        className={`glass-subtle rounded-xl p-4 space-y-2.5 border ${
+                          p.isPinned
+                            ? 'border-sky-400/60 dark:border-sky-500/45'
+                            : 'border-slate-200 dark:border-slate-800'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-slate-800 dark:text-slate-200">
+                              {displayAuthor}
+                              {p.operatorPhone ? ` (${p.operatorPhone})` : ''}
+                            </span>
+                            {p.isPinned && (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 border border-sky-400/40 px-2 py-0.5 text-[10px] font-bold text-sky-700 dark:text-sky-300">
+                                <Pin className="w-3 h-3" />
+                                <span>{isEn ? 'Pinned' : 'مثبت'}</span>
+                              </span>
+                            )}
+                          </div>
+                          <span className="font-mono">{new Date(p.createdAt).toLocaleString(dateLocale)}</span>
+                        </div>
+                        {p.title && (
+                          <h4 className="text-sm font-bold text-slate-900 dark:text-white">{p.title}</h4>
+                        )}
+                        {p.text && (
+                          <p className="text-sm text-slate-800 dark:text-slate-100 whitespace-pre-wrap">{p.text}</p>
+                        )}
+                        {p.imageDataUrl && (
+                          <div className="pt-1">
+                            <img
+                              src={p.imageDataUrl}
+                              alt={p.title || displayAuthor}
+                              data-testid={`dashboard-post-img-${p.id}`}
+                              className="max-h-56 rounded-xl border border-slate-200 dark:border-slate-700 object-contain bg-slate-950/15"
+                            />
+                          </div>
+                        )}
+                        <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
+                          <button
+                            type="button"
+                            data-testid={`dashboard-edit-post-${p.id}`}
+                            onClick={() => {
+                              setEditingPostTarget({
+                                id: p.id,
+                                authorName: displayAuthor,
+                                title: p.title || '',
+                                text: p.text || '',
+                                imageDataUrl: p.imageDataUrl,
+                                isPinned: Boolean(p.isPinned),
+                              });
+                              setEditingPostTitle(p.title || '');
+                              setEditingPostDraft(p.text || '');
+                              setEditingPostImage(p.imageDataUrl);
+                              setEditingPostRemoveImage(false);
+                              setEditingPostPinned(Boolean(p.isPinned));
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold hover:bg-sky-500/25 cursor-pointer"
+                          >
+                            {isEn ? 'Edit Post & Photo' : 'تعديل البوست والصورة'}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`dashboard-delete-post-${p.id}`}
+                            onClick={() => {
+                              setConfirmDeletePostTarget({
+                                id: p.id,
+                                operatorName: displayAuthor,
+                                preview: (p.title || p.text || '').slice(0, 120),
+                              });
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/25 cursor-pointer"
+                          >
+                            {isEn ? 'Delete Permanently (Both Sides)' : 'حذف نهائي بالكامل (من الطرفين)'}
+                          </button>
+                        </div>
                       </div>
-                      <p className="text-sm text-slate-800 dark:text-slate-100 whitespace-pre-wrap">{p.text}</p>
-                      <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
-                        <button
-                          type="button"
-                          data-testid={`dashboard-edit-post-${p.id}`}
-                          onClick={() => {
-                            setEditingPostTarget({
-                              id: p.id,
-                              operatorName: p.operatorName,
-                              text: p.text || '',
-                            });
-                            setEditingPostDraft(p.text || '');
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold hover:bg-sky-500/25 cursor-pointer"
-                        >
-                          {isEn ? 'Edit Post' : 'تعديل البوست'}
-                        </button>
-                        <button
-                          type="button"
-                          data-testid={`dashboard-delete-post-${p.id}`}
-                          onClick={() => {
-                            setConfirmDeletePostTarget({
-                              id: p.id,
-                              operatorName: p.operatorName,
-                              preview: (p.text || '').slice(0, 120),
-                            });
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/25 cursor-pointer"
-                        >
-                          {isEn ? 'Delete Permanently (Both Sides)' : 'حذف نهائي بالكامل (من الطرفين)'}
-                        </button>
-                      </div>
-                    </div>
-                  ))
+                    );
+                  })
                 ) : (
                   <p className="text-xs text-slate-500 italic py-6 text-center">
                     {isEn ? 'No matching posts found right now.' : 'لا توجد بوستات مطابقة للبحث حالياً.'}
@@ -6956,11 +7198,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               initial={{ opacity: 0, scale: 0.96, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 10 }}
-              className="w-full max-w-lg rounded-2xl glass-surface border border-white/20 dark:border-white/10 p-5 shadow-2xl space-y-4"
+              className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl glass-surface border border-white/20 dark:border-white/10 p-5 shadow-2xl space-y-4"
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  تعديل البوست ({editingPostTarget.operatorName || 'مستخدم'})
+                  {isEn ? 'Edit Post' : 'تعديل البوست'} ({editingPostTarget.authorName || (isEn ? 'User' : 'مستخدم')})
                 </h3>
                 <button
                   type="button"
@@ -6971,13 +7213,136 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   <X className="w-4 h-4" />
                 </button>
               </div>
+
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                    {isEn ? 'Post Title (Optional):' : 'عنوان البوست (اختياري):'}
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      data-testid="dashboard-edit-post-pinned"
+                      checked={editingPostPinned}
+                      onChange={(e) => setEditingPostPinned(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded accent-sky-600"
+                    />
+                    <Pin className="w-3.5 h-3.5 text-sky-500" />
+                    <span>{isEn ? 'Pin Post' : 'تثبيت البوست'}</span>
+                  </label>
+                </div>
+                <input
+                  type="text"
+                  data-testid="dashboard-edit-post-title"
+                  value={editingPostTitle}
+                  onChange={(e) => setEditingPostTitle(e.target.value)}
+                  maxLength={120}
+                  placeholder={isEn ? 'Post title...' : 'عنوان البوست...'}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                />
+              </div>
+
               <textarea
                 rows={4}
                 value={editingPostDraft}
                 onChange={(e) => setEditingPostDraft(e.target.value)}
                 data-testid="dashboard-edit-post-textarea"
+                placeholder={isEn ? 'Post body text...' : 'نص البوست...'}
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
               />
+
+              {/* Image Add / Change / Remove Controls */}
+              <div className="rounded-xl glass-subtle border border-slate-200/70 dark:border-slate-700/70 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                    {isEn ? 'Post Image Attachment' : 'صورة البوست المرفقة'}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="dashboard-edit-post-image-btn"
+                      disabled={editingPostCompressing || moderationBusy}
+                      onClick={() => editPostImageInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/50 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-bold text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 cursor-pointer"
+                    >
+                      {editingPostCompressing ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <ImagePlus className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {editingPostImage && !editingPostRemoveImage
+                          ? isEn
+                            ? 'Replace Image'
+                            : 'تغيير الصورة'
+                          : isEn
+                          ? 'Add Image'
+                          : 'إضافة صورة'}
+                      </span>
+                    </button>
+                    {editingPostImage && !editingPostRemoveImage && (
+                      <button
+                        type="button"
+                        data-testid="dashboard-edit-post-remove-image-btn"
+                        disabled={moderationBusy}
+                        onClick={() => {
+                          setEditingPostImage(undefined);
+                          setEditingPostRemoveImage(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-400/50 bg-rose-500/10 px-2.5 py-1.5 text-[11px] font-bold text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{isEn ? 'Remove Image' : 'إزالة الصورة'}</span>
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    ref={editPostImageInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    data-testid="dashboard-edit-post-image-input"
+                    className="hidden"
+                    onChange={async (ev) => {
+                      const file = ev.target.files?.[0];
+                      ev.target.value = '';
+                      if (!file) return;
+                      setEditingPostCompressing(true);
+                      try {
+                        const dataUrl = await compressImageFileToDataUrl(file, {
+                          maxSide: 960,
+                          maxDataUrlLength: 230_000,
+                        });
+                        setEditingPostImage(dataUrl);
+                        setEditingPostRemoveImage(false);
+                      } catch (err) {
+                        showToast('error', err instanceof Error ? err.message : 'تعذر ضغط الصورة.');
+                      } finally {
+                        setEditingPostCompressing(false);
+                      }
+                    }}
+                  />
+                </div>
+
+                {editingPostImage && !editingPostRemoveImage ? (
+                  <img
+                    src={editingPostImage}
+                    alt="Post image preview"
+                    data-testid="dashboard-edit-post-image-preview"
+                    className="max-h-48 rounded-xl border border-slate-300 dark:border-slate-700 object-contain bg-slate-950/15"
+                  />
+                ) : (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {editingPostRemoveImage
+                      ? isEn
+                        ? 'Current image will be removed when you save.'
+                        : 'سيتم حذف الصورة الحالية عند حفظ التعديل.'
+                      : isEn
+                      ? 'No image attached to this post.'
+                      : 'لا توجد صورة مرفقة حالياً — يمكنك إضافة صورة جديدة.'}
+                  </p>
+                )}
+              </div>
+
               <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
@@ -6985,21 +7350,39 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   onClick={() => setEditingPostTarget(null)}
                   className="px-4 py-2 rounded-xl glass-subtle text-xs font-semibold cursor-pointer"
                 >
-                  إلغاء
+                  {isEn ? 'Cancel' : 'إلغاء'}
                 </button>
                 <button
                   type="button"
-                  disabled={moderationBusy || !editingPostDraft.trim()}
+                  disabled={
+                    moderationBusy ||
+                    editingPostCompressing ||
+                    (!editingPostTitle.trim() &&
+                      !editingPostDraft.trim() &&
+                      !(editingPostImage && !editingPostRemoveImage))
+                  }
                   data-testid="dashboard-edit-post-save-btn"
                   onClick={async () => {
                     if (!editingPostTarget) return;
+                    const trimmedTitle = editingPostTitle.trim();
                     const trimmed = editingPostDraft.trim();
-                    if (!trimmed) return;
+                    const hasFinalImage = Boolean(editingPostImage && !editingPostRemoveImage);
+                    if (!trimmedTitle && !trimmed && !hasFinalImage) return;
                     setModerationBusy(true);
+                    const payload: Record<string, unknown> = {
+                      title: trimmedTitle,
+                      text: trimmed,
+                      isPinned: editingPostPinned,
+                    };
+                    if (editingPostRemoveImage) {
+                      payload.removeImage = true;
+                    } else if (editingPostImage && editingPostImage !== editingPostTarget.imageDataUrl) {
+                      payload.imageDataUrl = editingPostImage;
+                    }
                     const res = await patchJsonToBackendEndpoints<{ ok: boolean; post?: any; error?: string }>(
                       `/api/dashboard/posts/${editingPostTarget.id}`,
-                      { text: trimmed },
-                      { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+                      payload,
+                      { headers: buildAuthHeaders(), timeoutMs: 20_000 }
                     );
                     setModerationBusy(false);
                     if (res.statusCode === 401) {
@@ -7008,11 +7391,31 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       return;
                     }
                     if (res.ok) {
+                      const updatedPost = res.data?.post;
                       setPosts((prev) =>
-                        prev.map((x) => (x.id === editingPostTarget.id ? { ...x, text: trimmed } : x))
+                        prev
+                          .map((x) =>
+                            x.id === editingPostTarget.id
+                              ? updatedPost
+                                ? { ...x, ...updatedPost }
+                                : {
+                                    ...x,
+                                    title: trimmedTitle || undefined,
+                                    text: trimmed,
+                                    isPinned: editingPostPinned || undefined,
+                                    imageDataUrl: editingPostRemoveImage ? undefined : editingPostImage,
+                                  }
+                              : x
+                          )
+                          .sort((a, b) => {
+                            const ap = a.isPinned ? 1 : 0;
+                            const bp = b.isPinned ? 1 : 0;
+                            if (ap !== bp) return bp - ap;
+                            return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+                          })
                       );
                       setEditingPostTarget(null);
-                      showToast('success', 'تم تعديل البوست بنجاح.');
+                      showToast('success', 'تم حفظ تعديلات البوست والصورة بنجاح.');
                     } else {
                       showToast('error', res.error || 'تعذر تعديل البوست.');
                     }

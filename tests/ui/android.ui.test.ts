@@ -454,10 +454,9 @@ describe('UI Environment [Android Mobile Touch / Capacitor APK WebView — 390x8
       expect(reportFormSource).toContain('scrollIntoView');
 
       const activeViewSource = readProjectTextFile('src/components/ActiveTemplateInspectionView.tsx');
-      expect(activeViewSource).toContain(
-        'const isCustomOrFlowmeter =\n      isFlowmeterActive || (Array.isArray(tpl.sampleRows) && tpl.sampleRows.length > 0);'
-      );
-      expect(activeViewSource).toContain('new Set<string>(isCustomOrFlowmeter ? [] : DEFAULT_LOCATIONS)');
+      expect(activeViewSource).toContain('GAZALA_WATER_LOCATIONS.forEach((loc) => set.add(loc))');
+      expect(activeViewSource).toContain('loadManagedFlowmeterLocations');
+      expect(activeViewSource).toContain('else if (!Array.isArray(tpl.sampleRows) || tpl.sampleRows.length === 0)');
     });
   });
 });

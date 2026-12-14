@@ -58,6 +58,7 @@ import {
   getOptionalIntegrationsStatus,
   resolveServerEnvConfig,
 } from './server/envConfig.js';
+import { extractFlowmeterReadingFromImageServer } from './server/flowmeterVision.js';
 import {
   getCustomProfanityRules,
   getScopedProfanityRules,
@@ -297,6 +298,7 @@ async function startServer() {
     '/api/profile',
     '/api/workspace/restore',
     '/api/composio/sync-reports',
+    '/api/flowmeter/extract-reading',
   ];
   const largeJsonParser = express.json({ limit: '50mb' });
   const standardJsonParser = express.json({ limit: '1mb' });
@@ -2767,6 +2769,29 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
   });
 
+  app.post('/api/dashboard/posts', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requireOwnerSession(req, res)) return;
+    try {
+      const { title, authorName, operatorName, text, imageDataUrl, isPinned } = req.body || {};
+      const post = socialStore.createPost({
+        isOwner: true,
+        deviceId: 'system_admin',
+        operatorName: authorName || operatorName || 'إدارة نظام المتابعة',
+        title,
+        text,
+        imageDataUrl,
+        isPinned: Boolean(isPinned),
+      });
+      res.status(201).json({ ok: true, post });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'تعذر نشر البوست من الداشبورد.',
+      });
+    }
+  });
+
   app.get('/api/dashboard/chats', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!requireOwnerSession(req, res)) return;
@@ -2794,11 +2819,14 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   app.patch('/api/dashboard/posts/:id', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!requireOwnerSession(req, res)) return;
-    const { text, imageDataUrl, removeImage } = req.body || {};
+    const { title, authorName, isPinned, text, imageDataUrl, removeImage } = req.body || {};
     const outcome = socialStore.updatePost({
       postId: req.params.id,
       callerKey: 'owner',
       isOwner: true,
+      title,
+      authorName,
+      isPinned,
       text,
       imageDataUrl,
       removeImage,
@@ -3384,6 +3412,55 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         ok: false,
         error: 'حدث خطأ أثناء معالجة الاستعلام باللغة الطبيعية.',
         executedTools: [],
+      });
+    }
+  });
+
+  app.post('/api/flowmeter/extract-reading', async (req, res) => {
+    try {
+      const body = req.body as {
+        imageDataUrl?: unknown;
+        hintLocation?: unknown;
+      } | undefined;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'INVALID_BODY',
+          error: 'بيانات الصورة غير صالحة.',
+        });
+        return;
+      }
+
+      if (
+        !takeRateLimitSlot(
+          `flowmeter-ocr:${getRequestIp(req)}`,
+          40,
+          5 * 60 * 1000
+        )
+      ) {
+        res.status(429).json({
+          ok: false,
+          errorCode: 'RATE_LIMITED',
+          error: 'تم تجاوز الحد المؤقت لقراءة صور العدادات — يرجى المحاولة بعد قليل أو إدخال القراءة يدوياً.',
+        });
+        return;
+      }
+
+      const result = await extractFlowmeterReadingFromImageServer({
+        imageDataUrl: body.imageDataUrl,
+        hintLocation:
+          typeof body.hintLocation === 'string' ? body.hintLocation : undefined,
+      });
+      res.status(result.statusCode || 200).json(result);
+    } catch (err) {
+      console.error(
+        'Flowmeter vision extract error:',
+        err instanceof Error ? err.message : 'unknown error'
+      );
+      res.status(500).json({
+        ok: false,
+        errorCode: 'INTERNAL_ERROR',
+        error: 'تعذر قراءة صورة الفلوميتر حالياً — يمكنك إدخال القراءة يدوياً.',
       });
     }
   });

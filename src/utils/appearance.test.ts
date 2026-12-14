@@ -29,7 +29,7 @@ test('normalizeAppearance handles valid presets, invalid fallbacks, and system t
   assert.deepEqual(custom, {
     preset: 'emerald-glass',
     accentColor: '#10b981',
-    brandIcon: 'wrench',
+    brandIcon: 'shield',
     glassIntensity: 'vivid',
     lowSpecMode: false,
     lowSpecModeSource: 'auto',
@@ -85,7 +85,7 @@ test('normalizeAppearance handles valid presets, invalid fallbacks, and system t
   assert.equal(DEFAULT_APPEARANCE.statCardPalette, 'default');
 });
 
-test('buildFaviconSvgDataUrl generates encoded SVG data URI for selected brand icon and accent', () => {
+test('buildFaviconSvgDataUrl generates encoded official Blue Shield SVG data URI', () => {
   const shieldUri = buildFaviconSvgDataUrl('shield', '#0ea5e9');
   assert.ok(shieldUri.startsWith('data:image/svg+xml,'));
   const decodedShield = decodeURIComponent(shieldUri.replace('data:image/svg+xml,', ''));
@@ -94,8 +94,8 @@ test('buildFaviconSvgDataUrl generates encoded SVG data URI for selected brand i
 
   const zapUri = buildFaviconSvgDataUrl('zap', 'not-a-hex');
   const decodedZap = decodeURIComponent(zapUri.replace('data:image/svg+xml,', ''));
-  assert.ok(decodedZap.includes('#0ea5e9'));
-  assert.ok(decodedZap.includes('<polygon') || decodedZap.includes('M35 12'));
+  assert.ok(decodedZap.includes('#143a78') && decodedZap.includes('#38bdf8'));
+  assert.ok(decodedZap.includes('<path'));
 });
 
 test('formatArabicRelativeTime formats Arabic intervals clearly', () => {

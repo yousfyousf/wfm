@@ -1,11 +1,15 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  Area,
+  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
   Cell,
   Legend,
+  Line,
+  LineChart,
   Pie,
   PieChart,
   ResponsiveContainer,
@@ -88,6 +92,7 @@ interface ComprehensiveAnalyticsViewProps {
   analyticsPanels?: AnalyticsPanelConfigItem[];
   onAnalyticsPanelsChange?: (panels: AnalyticsPanelConfigItem[]) => void;
   templateOptions?: ComprehensiveAnalyticsTemplateOption[];
+  activeWorkspaceTemplateId?: string;
 }
 
 const PALETTE_LIGHT = [
@@ -117,6 +122,7 @@ type ExtendedAnalysisModeId =
   | AnalyticsPanelId
   | 'flowmeter_by_location'
   | 'flowmeter_timeline'
+  | 'flowmeter_daily_series'
   | 'custom_overview';
 
 const ANALYSIS_MODES: Array<{
@@ -181,6 +187,12 @@ const FLOWMETER_ANALYSIS_MODES: Array<{
     labelEn: 'Daily Timeline & Carry-Forward',
     keywords: 'يومي زمني ترحيل تلقائي قراءة الفولوميتر timeline carry forward',
   },
+  {
+    id: 'flowmeter_daily_series',
+    labelAr: 'استهلاك المياه اليومي (متعدد السلاسل)',
+    labelEn: 'Daily Water Consumption Series',
+    keywords: 'استهلاك يومي مياه قرى مدن مقارنة متعددة السلاسل daily water consumption series chart',
+  },
 ];
 
 const CUSTOM_TEMPLATE_OVERVIEW_MODE: {
@@ -207,6 +219,7 @@ export const ComprehensiveAnalyticsView: React.FC<
   analyticsPanels: controlledPanels,
   onAnalyticsPanelsChange,
   templateOptions,
+  activeWorkspaceTemplateId,
 }) => {
   const { language, isRtl, t } = useLanguage();
   const isEn = language === 'en';
@@ -238,6 +251,12 @@ export const ComprehensiveAnalyticsView: React.FC<
   }, [templateOptions, reports, isEn]);
 
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(() => {
+    if (
+      activeWorkspaceTemplateId &&
+      (!templateOptions || templateOptions.some((t) => t.id === activeWorkspaceTemplateId))
+    ) {
+      return activeWorkspaceTemplateId;
+    }
     try {
       if (typeof localStorage !== 'undefined') {
         const saved = localStorage.getItem(ANALYTICS_TEMPLATE_STORAGE_KEY);
@@ -248,6 +267,25 @@ export const ComprehensiveAnalyticsView: React.FC<
     }
     return 'workspace_main';
   });
+
+  const lastWorkspaceTemplateIdRef = useRef<string | undefined>(activeWorkspaceTemplateId);
+  useEffect(() => {
+    if (!activeWorkspaceTemplateId) return;
+    if (lastWorkspaceTemplateIdRef.current !== activeWorkspaceTemplateId) {
+      lastWorkspaceTemplateIdRef.current = activeWorkspaceTemplateId;
+      if (templateList.some((t) => t.id === activeWorkspaceTemplateId)) {
+        setSelectedTemplateId(activeWorkspaceTemplateId);
+        setSelectedAnalysisMode('all');
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(ANALYTICS_TEMPLATE_STORAGE_KEY, activeWorkspaceTemplateId);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, [activeWorkspaceTemplateId, templateList]);
 
   const resolvedTemplateId = templateList.some((t) => t.id === selectedTemplateId)
     ? selectedTemplateId
@@ -284,6 +322,31 @@ export const ComprehensiveAnalyticsView: React.FC<
     [activeTemplate]
   );
 
+  const isCustomTpl = activeFormModel.mode === 'custom_template';
+  const isFlowmeterTpl = activeFormModel.mode === 'flowmeter';
+  const tplTitles = activeTemplate?.columnTitles || {};
+  const entityLabel = isCustomTpl
+    ? tplTitles['المقاول'] || (isEn ? 'Entity / Owner' : 'الجهة / المسؤول')
+    : isEn
+    ? 'Contractor'
+    : 'المقاول';
+  const categoryLabel = isCustomTpl
+    ? tplTitles['نوع البلاغ'] || (isEn ? 'Category' : 'التصنيف / النوع')
+    : isEn
+    ? 'Report Type'
+    : 'نوع البلاغ';
+  const recordNounPlural = isFlowmeterTpl
+    ? isEn
+      ? 'Readings'
+      : 'القراءات'
+    : isCustomTpl
+    ? isEn
+      ? 'Records'
+      : 'السجلات'
+    : isEn
+    ? 'Reports'
+    : 'البلاغات';
+
   const templateModesForActive = useMemo(() => {
     if (activeFormModel.mode === 'flowmeter') {
       return FLOWMETER_ANALYSIS_MODES;
@@ -291,10 +354,25 @@ export const ComprehensiveAnalyticsView: React.FC<
     if (activeFormModel.mode === 'custom_template') {
       const modes = [ANALYSIS_MODES[0], CUSTOM_TEMPLATE_OVERVIEW_MODE];
       if (activeFormModel.isCoreVisible('المقاول')) {
-        modes.push(ANALYSIS_MODES[1], ANALYSIS_MODES[3]);
+        modes.push(
+          {
+            ...ANALYSIS_MODES[1],
+            labelAr: `ملخص أداء ${entityLabel}`,
+            labelEn: `${entityLabel} Summary`,
+          },
+          {
+            ...ANALYSIS_MODES[3],
+            labelAr: `مقارنة ${entityLabel}`,
+            labelEn: `By ${entityLabel}`,
+          }
+        );
       }
       if (activeFormModel.isCoreVisible('نوع البلاغ')) {
-        modes.push(ANALYSIS_MODES[2]);
+        modes.push({
+          ...ANALYSIS_MODES[2],
+          labelAr: `توزيع حسب ${categoryLabel}`,
+          labelEn: `By ${categoryLabel}`,
+        });
       }
       if (activeFormModel.isCoreVisible('تاريخ الإسناد')) {
         modes.push(ANALYSIS_MODES[4]);
@@ -302,7 +380,7 @@ export const ComprehensiveAnalyticsView: React.FC<
       return modes;
     }
     return ANALYSIS_MODES;
-  }, [activeFormModel]);
+  }, [activeFormModel, entityLabel, categoryLabel]);
 
   const effectiveAnalysisMode: ExtendedAnalysisModeId = templateModesForActive.some(
     (m) => m.id === selectedAnalysisMode
@@ -369,7 +447,10 @@ export const ComprehensiveAnalyticsView: React.FC<
   const yearlyPanelRef = useRef<HTMLDivElement | null>(null);
   const flowmeterLocationPanelRef = useRef<HTMLDivElement | null>(null);
   const flowmeterTimelinePanelRef = useRef<HTMLDivElement | null>(null);
+  const flowmeterDailySeriesPanelRef = useRef<HTMLDivElement | null>(null);
   const customOverviewPanelRef = useRef<HTMLDivElement | null>(null);
+
+  const [flowmeterChartStyle, setFlowmeterChartStyle] = useState<'area' | 'bar' | 'line'>('area');
 
   const scopedMonth = scope === 'month' ? selectedMonth : '';
   const scopedReports = useMemo(
@@ -432,10 +513,28 @@ export const ComprehensiveAnalyticsView: React.FC<
         isCarriedForward: row.isCarriedForward,
       }));
 
+    const dailySeriesMap = new Map<string, Record<string, number | string>>();
+    const locationSet = new Set<string>();
+    for (const row of carry.rows) {
+      const d = row.date || 'غير محدد';
+      const loc = row.location || 'غير محدد';
+      locationSet.add(loc);
+      const existing = dailySeriesMap.get(d) || { date: d };
+      const prevVal = typeof existing[loc] === 'number' ? (existing[loc] as number) : 0;
+      existing[loc] = Math.round((prevVal + row.dailyQuantity) * 1000) / 1000;
+      dailySeriesMap.set(d, existing);
+    }
+    const allLocations = Array.from(locationSet);
+    const dailyTimeSeries = Array.from(dailySeriesMap.values()).sort((a, b) =>
+      String(a.date || '').localeCompare(String(b.date || ''))
+    );
+
     return {
       carry,
       byLocation,
       timeline,
+      dailyTimeSeries,
+      allLocations,
     };
   }, [activeFormModel.mode, activeTemplate?.customColumns, scopedReports]);
 
@@ -854,7 +953,7 @@ export const ComprehensiveAnalyticsView: React.FC<
             >
               {(filteredTemplateList.length > 0 ? filteredTemplateList : templateList).map((opt) => (
                 <option key={opt.id} value={opt.id}>
-                  {opt.name} ({opt.reports.length} {isEn ? 'reports' : 'بلاغ'})
+                  {opt.name} ({opt.reports.length} {opt.isFlowmeterMode ? (isEn ? 'readings' : 'قراءة') : opt.id === 'workspace_main' ? (isEn ? 'reports' : 'بلاغ') : (isEn ? 'records' : 'سجل')})
                 </option>
               ))}
             </select>
@@ -972,10 +1071,20 @@ export const ComprehensiveAnalyticsView: React.FC<
             <FileText className="w-6 h-6" />
           </div>
           <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200">
-            {isEn ? 'No records found in this template yet' : 'لا توجد سجلات أو بلاغات مسجلة في هذا القالب بعد'}
+            {isCustomTpl || isFlowmeterTpl
+              ? isEn
+                ? `No ${recordNounPlural.toLowerCase()} found in "${activeTemplate?.name || ''}" yet`
+                : `لا توجد ${recordNounPlural} مسجلة في «${activeTemplate?.name || ''}» بعد`
+              : isEn
+              ? 'No records found in this template yet'
+              : 'لا توجد سجلات أو بلاغات مسجلة في هذا القالب بعد'}
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-            {isEn
+            {isCustomTpl || isFlowmeterTpl
+              ? isEn
+                ? `Add entries directly in "${activeTemplate?.name || ''}" to generate live charts and metrics for its columns.`
+                : `أضف سجلات داخل قالب «${activeTemplate?.name || ''}» لعرض الرسوم البيانية والمؤشرات المحسوبة من أعمدته.`
+              : isEn
               ? 'Switch back to the Main Reports Board or add records to this template workspace to view complete statistical analytics.'
               : 'قم بإضافة بعض البلاغات والسجلات إلى هذا القالب أو اختر لوحة البلاغات الرئيسية لعرض التحليلات الشاملة.'}
           </p>
@@ -1309,6 +1418,175 @@ export const ComprehensiveAnalyticsView: React.FC<
               )}
             </div>
           )}
+
+          {(effectiveAnalysisMode === 'all' || effectiveAnalysisMode === 'flowmeter_daily_series') && (
+            <div
+              data-testid="flowmeter-daily-consumption-panel"
+              className="glass-surface rounded-2xl p-4 sm:p-5 space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/70 dark:border-white/10">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    {isEn
+                      ? 'Daily Water Consumption by City / Village Over Time'
+                      : 'استهلاك المياه اليومي للمدن والقرى المختارة عبر الزمن (مقارنة متعددة السلاسل)'}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {isEn
+                      ? 'Advanced multi-series Recharts chart showing daily consumption deltas per location.'
+                      : 'رسم بياني متقدم ومتعدد السلاسل يوضح تفاصيل استهلاك المياه اليومي لكل قرية أو مدينة بمرور الأيام.'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex rounded-lg bg-slate-200/70 dark:bg-slate-800 p-1 text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setFlowmeterChartStyle('area')}
+                      className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                        flowmeterChartStyle === 'area'
+                          ? 'bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {isEn ? 'Area' : 'مساحي'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFlowmeterChartStyle('bar')}
+                      className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                        flowmeterChartStyle === 'bar'
+                          ? 'bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {isEn ? 'Bar' : 'أشرطة'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFlowmeterChartStyle('line')}
+                      className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                        flowmeterChartStyle === 'line'
+                          ? 'bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {isEn ? 'Line' : 'خطي'}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="export-flowmeter-daily-png-btn"
+                    disabled={exportingPanel === 'fm_daily' || flowmeterAnalytics.dailyTimeSeries.length === 0}
+                    onClick={() =>
+                      void handleExportPanelPng(
+                        'fm_daily',
+                        flowmeterDailySeriesPanelRef,
+                        `flowmeter_daily_consumption_${scopedMonth || 'all'}`,
+                        isEn ? 'Export Daily Consumption Chart' : 'تصدير رسم الاستهلاك اليومي'
+                      )
+                    }
+                    className="accent-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-45"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{isEn ? 'Export as PNG' : 'تصدير كصورة PNG'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {flowmeterAnalytics.dailyTimeSeries.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-700 rounded-lg">
+                  {isEn ? 'No daily consumption records in this scope.' : 'لا توجد سجلات استهلاك يومي في هذا النطاق.'}
+                </div>
+              ) : (
+                <div
+                  ref={flowmeterDailySeriesPanelRef}
+                  dir="ltr"
+                  className="h-[340px] w-full p-3 rounded-xl glass-subtle"
+                >
+                  <ResponsiveContainer width="100%" height="100%">
+                    {flowmeterChartStyle === 'area' ? (
+                      <AreaChart
+                        data={flowmeterAnalytics.dailyTimeSeries}
+                        margin={{ top: 14, right: 16, left: 0, bottom: 16 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+                        <XAxis dataKey="date" tick={{ fill: tickColor, fontSize: 11 }} />
+                        <YAxis tick={{ fill: tickColor, fontSize: 12 }} />
+                        <Tooltip contentStyle={tooltipContentStyle} />
+                        <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
+                        {flowmeterAnalytics.allLocations.slice(0, 10).map((loc, idx) => {
+                          const color = palette[idx % palette.length];
+                          return (
+                            <Area
+                              key={loc}
+                              type="monotone"
+                              dataKey={loc}
+                              name={loc}
+                              stroke={color}
+                              fill={color}
+                              fillOpacity={0.25}
+                              strokeWidth={2}
+                              isAnimationActive={false}
+                            />
+                          );
+                        })}
+                      </AreaChart>
+                    ) : flowmeterChartStyle === 'line' ? (
+                      <LineChart
+                        data={flowmeterAnalytics.dailyTimeSeries}
+                        margin={{ top: 14, right: 16, left: 0, bottom: 16 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+                        <XAxis dataKey="date" tick={{ fill: tickColor, fontSize: 11 }} />
+                        <YAxis tick={{ fill: tickColor, fontSize: 12 }} />
+                        <Tooltip contentStyle={tooltipContentStyle} />
+                        <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
+                        {flowmeterAnalytics.allLocations.slice(0, 10).map((loc, idx) => {
+                          const color = palette[idx % palette.length];
+                          return (
+                            <Line
+                              key={loc}
+                              type="monotone"
+                              dataKey={loc}
+                              name={loc}
+                              stroke={color}
+                              strokeWidth={2}
+                              dot={{ r: 3 }}
+                              isAnimationActive={false}
+                            />
+                          );
+                        })}
+                      </LineChart>
+                    ) : (
+                      <BarChart
+                        data={flowmeterAnalytics.dailyTimeSeries}
+                        margin={{ top: 14, right: 16, left: 0, bottom: 16 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+                        <XAxis dataKey="date" tick={{ fill: tickColor, fontSize: 11 }} />
+                        <YAxis tick={{ fill: tickColor, fontSize: 12 }} />
+                        <Tooltip contentStyle={tooltipContentStyle} />
+                        <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
+                        {flowmeterAnalytics.allLocations.slice(0, 10).map((loc, idx) => {
+                          const color = palette[idx % palette.length];
+                          return (
+                            <Bar
+                              key={loc}
+                              dataKey={loc}
+                              name={loc}
+                              fill={color}
+                              radius={[3, 3, 0, 0]}
+                              isAnimationActive={false}
+                            />
+                          );
+                        })}
+                      </BarChart>
+                    )}
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1427,10 +1705,20 @@ export const ComprehensiveAnalyticsView: React.FC<
             </div>
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                {isEn ? 'Selected Contractor Performance Summary' : 'ملخص أداء المقاول المحدد (لوحة المسؤول)'}
+                {isCustomTpl
+                  ? isEn
+                    ? `Selected ${entityLabel} Performance Summary`
+                    : `ملخص أداء ${entityLabel} المحدد`
+                  : isEn
+                  ? 'Selected Contractor Performance Summary'
+                  : 'ملخص أداء المقاول المحدد (لوحة المسؤول)'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {isEn
+                {isCustomTpl
+                  ? isEn
+                    ? `Choose a ${entityLabel} to inspect counts, delay, and SLA compliance.`
+                    : `اختر ${entityLabel} لعرض الإحصائيات التفصيلية ونسبة الالتزام.`
+                  : isEn
                   ? 'Choose a contractor to inspect average delay, total reports, and SLA compliance.'
                   : 'اختر اسم المقاول لعرض متوسط وقت التأخير، إجمالي عدد البلاغات، ونسبة التزام المواعيد.'}
               </p>
@@ -1442,7 +1730,7 @@ export const ComprehensiveAnalyticsView: React.FC<
               htmlFor="contractor-inspector-select"
               className="text-xs font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap"
             >
-              {isEn ? 'Contractor:' : 'اختر المقاول:'}
+              {isCustomTpl ? `${entityLabel}:` : isEn ? 'Contractor:' : 'اختر المقاول:'}
             </label>
             <select
               id="contractor-inspector-select"
@@ -1452,7 +1740,15 @@ export const ComprehensiveAnalyticsView: React.FC<
               className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-bold text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] focus:outline-none"
             >
               {contractorNames.length === 0 ? (
-                <option value="">{isEn ? 'No contractors found' : 'لا يوجد مقاولون مسجلون'}</option>
+                <option value="">
+                  {isCustomTpl
+                    ? isEn
+                      ? `No ${entityLabel} entries found`
+                      : `لا توجد بيانات ${entityLabel}`
+                    : isEn
+                    ? 'No contractors found'
+                    : 'لا يوجد مقاولون مسجلون'}
+                </option>
               ) : (
                 contractorNames.map((name) => (
                   <option key={name} value={name}>
@@ -1466,7 +1762,13 @@ export const ComprehensiveAnalyticsView: React.FC<
 
         {!activeContractorSummary ? (
           <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-700 rounded-lg">
-            {isEn ? 'No reports recorded for contractor inspection in this scope.' : 'لا توجد بلاغات مسجلة لعرض ملخص المقاول في هذا النطاق.'}
+            {isCustomTpl
+              ? isEn
+                ? `No ${recordNounPlural.toLowerCase()} recorded for ${entityLabel} inspection in this scope.`
+                : `لا توجد ${recordNounPlural} مسجلة لعرض ملخص ${entityLabel} في هذا النطاق.`
+              : isEn
+              ? 'No reports recorded for contractor inspection in this scope.'
+              : 'لا توجد بلاغات مسجلة لعرض ملخص المقاول في هذا النطاق.'}
           </div>
         ) : (
           <div className="space-y-4">
@@ -1480,7 +1782,13 @@ export const ComprehensiveAnalyticsView: React.FC<
                 </div>
                 <div>
                   <span className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    {isEn ? 'Total Reports' : 'إجمالي عدد البلاغات'}
+                    {isCustomTpl
+                      ? isEn
+                        ? `Total ${recordNounPlural}`
+                        : `إجمالي ${recordNounPlural}`
+                      : isEn
+                      ? 'Total Reports'
+                      : 'إجمالي عدد البلاغات'}
                   </span>
                   <strong
                     data-testid="inspector-total-reports"
@@ -1554,7 +1862,13 @@ export const ComprehensiveAnalyticsView: React.FC<
             {activeContractorTypeBreakdown.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 text-[11px] pt-1">
                 <span className="font-semibold text-slate-600 dark:text-slate-400">
-                  {isEn ? `Breakdown for ${activeContractorName}:` : `توزيع بلاغات ${activeContractorName}:`}
+                  {isCustomTpl
+                    ? isEn
+                      ? `Breakdown for ${activeContractorName}:`
+                      : `توزيع ${recordNounPlural} لـ ${activeContractorName}:`
+                    : isEn
+                    ? `Breakdown for ${activeContractorName}:`
+                    : `توزيع بلاغات ${activeContractorName}:`}
                 </span>
                 {activeContractorTypeBreakdown.map((item) => (
                   <span
@@ -1595,10 +1909,22 @@ export const ComprehensiveAnalyticsView: React.FC<
             />
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                {isEn ? 'Reports by Report Type (Pie + Bar)' : 'توزيع البلاغات حسب نوع البلاغ (دائري + عمودي)'}
+                {isCustomTpl
+                  ? isEn
+                    ? `${recordNounPlural} by ${categoryLabel} (Pie + Bar)`
+                    : `توزيع ${recordNounPlural} حسب ${categoryLabel} (دائري + عمودي)`
+                  : isEn
+                  ? 'Reports by Report Type (Pie + Bar)'
+                  : 'توزيع البلاغات حسب نوع البلاغ (دائري + عمودي)'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {isEn ? 'Detailed view of report shares and counts by category.' : 'نظرة تفصيلية لنسب وأعداد البلاغات لكل نوع بلاغ مسجل.'}
+                {isCustomTpl
+                  ? isEn
+                    ? `Breakdown of ${recordNounPlural.toLowerCase()} grouped by ${categoryLabel}.`
+                    : `نظرة تفصيلية لنسب وأعداد ${recordNounPlural} حسب ${categoryLabel}.`
+                  : isEn
+                  ? 'Detailed view of report shares and counts by category.'
+                  : 'نظرة تفصيلية لنسب وأعداد البلاغات لكل نوع بلاغ مسجل.'}
               </p>
             </div>
           </div>
@@ -1698,7 +2024,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                   <Tooltip contentStyle={tooltipContentStyle} />
                   <Bar
                     dataKey="value"
-                    name={isEn ? 'Reports Count' : 'عدد البلاغات'}
+                    name={isCustomTpl ? (isEn ? `${recordNounPlural} Count` : `عدد ${recordNounPlural}`) : (isEn ? 'Reports Count' : 'عدد البلاغات')}
                     radius={[5, 5, 0, 0]}
                     maxBarSize={46}
                     isAnimationActive={false}
@@ -1734,10 +2060,20 @@ export const ComprehensiveAnalyticsView: React.FC<
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/70 dark:border-white/10">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              {isEn ? 'Reports by Contractor (Pie + Bar)' : 'توزيع البلاغات حسب المقاول (دائري + عمودي)'}
+              {isCustomTpl
+                ? isEn
+                  ? `${recordNounPlural} by ${entityLabel} (Pie + Bar)`
+                  : `توزيع ${recordNounPlural} حسب ${entityLabel} (دائري + عمودي)`
+                : isEn
+                ? 'Reports by Contractor (Pie + Bar)'
+                : 'توزيع البلاغات حسب المقاول (دائري + عمودي)'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {isEn
+              {isCustomTpl
+                ? isEn
+                  ? `Compare ${entityLabel} distribution in ${activeTemplate?.name || ''}.`
+                  : `مقارنة توزيع ${recordNounPlural} وحصص ${entityLabel} في قالب ${activeTemplate?.name || ''}.`
+                : isEn
                 ? `Compare contractor shares and SLA compliance (${effectiveThreshold}m limit) vs delays.`
                 : `مقارنة حصص المقاولين ونسب الالتزام بالحد (${effectiveThreshold} دقيقة) مقابل المتأخرة.`}
             </p>
@@ -1896,10 +2232,14 @@ export const ComprehensiveAnalyticsView: React.FC<
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/70 dark:border-white/10">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              {isEn ? `Monthly On-Time vs Delayed Reports for ${activeYear}` : `مقارنة البلاغات المنجزة والمتأخرة لجميع أشهر سنة ${activeYear}`}
+              {isEn
+                ? `Monthly On-Time vs Delayed ${recordNounPlural} for ${activeYear}`
+                : `مقارنة ${recordNounPlural} المنجزة والمتأخرة لجميع أشهر سنة ${activeYear}`}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {isEn ? 'Accurate monthly tracking of SLA completion versus delayed reports.' : 'متابعة شهرية دقيقة لمؤشر الإنجاز ضمن الموعد مقابل البلاغات المتأخرة.'}
+              {isEn
+                ? 'Accurate monthly tracking of SLA completion versus delayed items.'
+                : `متابعة شهرية دقيقة لمؤشر الإنجاز ضمن الموعد مقابل ${recordNounPlural} المتأخرة.`}
             </p>
           </div>
 

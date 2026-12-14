@@ -1,5 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ImagePlus, Trash2, Clock, AlertTriangle, Eye, Pencil, Droplets } from 'lucide-react';
+import {
+  ImagePlus,
+  Trash2,
+  Clock,
+  AlertTriangle,
+  Eye,
+  Pencil,
+  Droplets,
+  Loader2,
+  Sparkles,
+  CheckCircle2,
+  Plus,
+  RefreshCw,
+} from 'lucide-react';
 import {
   DEFAULT_CONTRACTORS,
   DEFAULT_REPORT_TYPES,
@@ -17,11 +30,16 @@ import { CalendarDatePicker } from './CalendarDatePicker';
 import { useLanguage } from '../utils/i18n';
 import { resolveDynamicFormModel } from '../utils/dynamicTemplateForm';
 import {
+  FLOWMETER_METER_ID_CUSTOM_KEY,
   FLOWMETER_PHOTO_CUSTOM_KEY,
   FLOWMETER_READING_CUSTOM_KEY,
+  isValidAllowedFlowmeterLocation,
   previewFlowmeterDraftDelta,
+  resolveFlowmeterBucketKey,
   resolveFlowmeterReadingColumnId,
+  type FlowmeterGroupMap,
 } from '../utils/flowmeterLogic';
+import { extractFlowmeterReadingFromImage } from '../utils/flowmeterVisionClient';
 
 interface ReportFormProps {
   draft: ReportDraft;
@@ -49,6 +67,11 @@ interface ReportFormProps {
   templateCategory?: string;
   existingReports?: ReportRecord[];
   isFlowmeterMode?: boolean;
+  requireAllowedLocation?: boolean;
+  onAddKnownLocation?: (loc: string) => void;
+  sharedFlowmeterGroups?: FlowmeterGroupMap;
+  onChangeSharedFlowmeterGroup?: (location: string, meterGroupId: string) => void;
+  onNotify?: (type: 'success' | 'info' | 'error', message: string) => void;
   flexibleWorkOrder?: boolean;
   duplicateWorkOrderRecord?: ReportRecord | null;
   onViewDuplicateRecord?: (rec: ReportRecord) => void;
@@ -58,14 +81,17 @@ interface ReportFormProps {
   onReset: () => void;
 }
 
-function fileToResizedDataUrl(file: File): Promise<string> {
+function fileToResizedDataUrl(
+  file: File,
+  maxW = 420,
+  maxH = 300,
+  quality = 0.85
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const maxW = 360;
-        const maxH = 260;
         let w = img.width;
         let h = img.height;
         const ratio = Math.min(maxW / w, maxH / h, 1);
@@ -81,7 +107,7 @@ function fileToResizedDataUrl(file: File): Promise<string> {
           return;
         }
         ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL('image/jpeg', 0.85));
+        resolve(canvas.toDataURL('image/jpeg', quality));
       };
       img.onerror = () => resolve(String(reader.result));
       img.src = String(reader.result);
@@ -107,6 +133,11 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   templateCategory,
   existingReports = [],
   isFlowmeterMode = false,
+  requireAllowedLocation = false,
+  onAddKnownLocation,
+  sharedFlowmeterGroups,
+  onChangeSharedFlowmeterGroup,
+  onNotify,
   flexibleWorkOrder = false,
   duplicateWorkOrderRecord = null,
   onViewDuplicateRecord,
@@ -137,9 +168,15 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   const flowmeterPreview = useMemo(
     () =>
       formModel.mode === 'flowmeter'
-        ? previewFlowmeterDraftDelta(draft, existingReports, editingId, customColumns)
+        ? previewFlowmeterDraftDelta(
+            draft,
+            existingReports,
+            editingId,
+            customColumns,
+            sharedFlowmeterGroups
+          )
         : null,
-    [formModel.mode, draft, existingReports, editingId, customColumns]
+    [formModel.mode, draft, existingReports, editingId, customColumns, sharedFlowmeterGroups]
   );
   const readingColId = useMemo(
     () => resolveFlowmeterReadingColumnId(customColumns),
@@ -151,6 +188,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
       (c) =>
         c.id !== FLOWMETER_READING_CUSTOM_KEY &&
         c.id !== FLOWMETER_PHOTO_CUSTOM_KEY &&
+        c.id !== FLOWMETER_METER_ID_CUSTOM_KEY &&
         c.id !== readingColId
     );
   }, [formModel.mode, formModel.visibleCustomColumns, readingColId]);
@@ -167,6 +205,18 @@ export const ReportForm: React.FC<ReportFormProps> = ({
     maxHeight: number;
   }>({ openAbove: false, maxHeight: 192 });
   const lastDraftChimeSigRef = useRef<string>('');
+  const lastNegativeWarnSigRef = useRef<string>('');
+  const latestDraftRef = useRef(draft);
+  latestDraftRef.current = draft;
+  const latestOcrImageRef = useRef<string>('');
+  const [ocrState, setOcrState] = useState<{
+    status: 'idle' | 'loading' | 'success' | 'warning' | 'error';
+    message?: string;
+    meterType?: string;
+    rawDisplayText?: string;
+    multiplierApplied?: string;
+    confidence?: number;
+  }>({ status: 'idle' });
 
   const locationSuggestions = useMemo(() => {
     if (!locationFocused || !knownLocations || knownLocations.length === 0) {
@@ -294,6 +344,103 @@ export const ReportForm: React.FC<ReportFormProps> = ({
       masterSoundEnabled: notifSoundEnabled,
     });
   }, [liveDraftAlert, draft.workOrder, draft.reportType, liveMinutes, alertSettings, notifSoundEnabled]);
+
+  useEffect(() => {
+    if (formModel.mode !== 'flowmeter' || !flowmeterPreview?.isNegativeWarning) {
+      lastNegativeWarnSigRef.current = '';
+      return;
+    }
+    const sig = `${draft.location.trim()}|${flowmeterPreview.previousReading}|${flowmeterPreview.currentReading}`;
+    if (lastNegativeWarnSigRef.current === sig) return;
+    lastNegativeWarnSigRef.current = sig;
+    onNotify?.(
+      'error',
+      isEn
+        ? `Alert: Current reading (${flowmeterPreview.currentReading}) is less than latest meter reading (${flowmeterPreview.previousReading}). Consumed = ${flowmeterPreview.expectedQuantity}.`
+        : `تنبيه: القراءة المدخلة (${flowmeterPreview.currentReading}) أقل من آخر قراءة لنفس الفلوميتر (${flowmeterPreview.previousReading}) — الكمية المستهلكة (${flowmeterPreview.expectedQuantity}).`
+    );
+  }, [
+    formModel.mode,
+    flowmeterPreview?.isNegativeWarning,
+    flowmeterPreview?.previousReading,
+    flowmeterPreview?.currentReading,
+    flowmeterPreview?.expectedQuantity,
+    draft.location,
+    onNotify,
+    isEn,
+  ]);
+
+  useEffect(() => {
+    if (!draft.beforeImageDataUrl && !draft.customValues?.[FLOWMETER_PHOTO_CUSTOM_KEY]) {
+      latestOcrImageRef.current = '';
+      setOcrState({ status: 'idle' });
+    }
+  }, [draft.beforeImageDataUrl, draft.customValues]);
+
+  const runFlowmeterOcr = async (ocrImageUrl: string, hintLocation?: string) => {
+    if (!ocrImageUrl) return;
+    latestOcrImageRef.current = ocrImageUrl;
+    setOcrState({
+      status: 'loading',
+      message: isEn
+        ? 'Reading flowmeter digits from photo...'
+        : 'جارٍ قراءة أرقام الفلوميتر من الصورة تلقائياً...',
+    });
+
+    const res = await extractFlowmeterReadingFromImage({
+      imageDataUrl: ocrImageUrl,
+      hintLocation: hintLocation || latestDraftRef.current.location,
+    });
+
+    const ext = res.extraction;
+    if (res.ok && ext?.isClear && ext.reading !== null) {
+      const currentDraft = latestDraftRef.current;
+      const nextReadingStr = String(ext.reading);
+      const nextCustom: Record<string, string> = {
+        ...(currentDraft.customValues || {}),
+        [FLOWMETER_READING_CUSTOM_KEY]: nextReadingStr,
+      };
+      if (readingColId && readingColId !== FLOWMETER_READING_CUSTOM_KEY) {
+        nextCustom[readingColId] = nextReadingStr;
+      }
+      onChange({ customValues: nextCustom });
+      setOcrState({
+        status: 'success',
+        meterType: ext.meterType,
+        rawDisplayText: ext.rawDisplayText,
+        multiplierApplied: ext.multiplierApplied,
+        confidence: ext.confidence,
+        message: ext.warningAr
+          ? ext.warningAr
+          : isEn
+          ? `Extracted reading: ${nextReadingStr} (editable anytime)`
+          : `تمت قراءة العداد: ${nextReadingStr} (الحقل قابل للتعديل اليدوي المباشر)`,
+      });
+      onNotify?.(
+        'success',
+        isEn
+          ? `Flowmeter reading extracted (${nextReadingStr}). You can adjust it manually if needed.`
+          : `تم استخراج قراءة الفلوميتر (${nextReadingStr}) تلقائياً — يمكنك تعديلها يدوياً في أي وقت.`
+      );
+      return;
+    }
+
+    const warnMsg =
+      ext?.warningAr ||
+      res.error ||
+      (isEn
+        ? 'Could not read meter digits clearly — please enter the reading manually.'
+        : 'تعذر الجزم بأرقام العداد من الصورة — يرجى إدخال القراءة يدوياً.');
+    setOcrState({
+      status: ext ? 'warning' : 'error',
+      meterType: ext?.meterType,
+      rawDisplayText: ext?.rawDisplayText,
+      multiplierApplied: ext?.multiplierApplied,
+      confidence: ext?.confidence,
+      message: warnMsg,
+    });
+    onNotify?.('info', warnMsg);
+  };
 
   const handleImagePick = async (
     slot: 'before' | 'after',
@@ -489,161 +636,476 @@ export const ReportForm: React.FC<ReportFormProps> = ({
       <form onSubmit={onSubmit} className="space-y-4">
         {formModel.mode === 'flowmeter' ? (
           <div data-testid="flowmeter-entry-form" className="space-y-4">
-            {flowmeterPreview?.isNegativeWarning && (
-              <div
-                role="alert"
-                data-testid="flowmeter-negative-warning"
-                className="flex items-center gap-2 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 dark:text-rose-200"
-              >
-                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-                <span>
-                  {isEn
-                    ? `Warning: Current reading (${flowmeterPreview.currentReading}) is lower than previous carried-forward reading (${flowmeterPreview.previousReading}). Daily quantity is negative (${flowmeterPreview.expectedQuantity}).`
-                    : `تنبيه: القراءة المدخلة (${flowmeterPreview.currentReading}) أقل من القراءة السابقة المرحلة (${flowmeterPreview.previousReading}) — الكمية المحتسبة (${flowmeterPreview.expectedQuantity}). يرجى التحقق!`}
-                </span>
-              </div>
-            )}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {/* Date */}
-              <div>
-                <label
-                  htmlFor="field-op-date"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
-                >
-                  {colLabel('تاريخ العملية', 'Reading Date')} * (DD-MM-YYYY)
-                </label>
-                <CalendarDatePicker
-                  id="field-op-date"
-                  label={colLabel('تاريخ العملية', 'Reading Date')}
-                  value={draft.operationDate}
-                  onChange={(nextDate) => onChange({ operationDate: nextDate })}
-                  showTodayButton
-                />
-              </div>
+            {(() => {
+              const trimmedLoc = draft.location.trim();
+              const locationCheck =
+                trimmedLoc && knownLocations.length > 0
+                  ? isValidAllowedFlowmeterLocation(trimmedLoc, knownLocations)
+                  : { valid: true };
+              const showUnlistedLocationAlert =
+                requireAllowedLocation && Boolean(trimmedLoc) && !locationCheck.valid;
+              const currentPhotoUrl =
+                draft.beforeImageDataUrl ||
+                draft.customValues?.[FLOWMETER_PHOTO_CUSTOM_KEY] ||
+                '';
+              const activeMeterBucket = resolveFlowmeterBucketKey(
+                draft.location,
+                draft.customValues,
+                sharedFlowmeterGroups
+              );
+              const activeSharedGroupName =
+                (draft.customValues?.[FLOWMETER_METER_ID_CUSTOM_KEY] || '').trim() ||
+                (trimmedLoc
+                  ? sharedFlowmeterGroups?.[trimmedLoc.replace(/\s+/g, ' ').trim().toLowerCase()] || ''
+                  : '');
+              const readingInputVal =
+                draft.customValues?.[FLOWMETER_READING_CUSTOM_KEY] ??
+                (readingColId ? draft.customValues?.[readingColId] : undefined) ??
+                '';
 
-              {/* Location / City / Village */}
-              <div ref={locationContainerRef} className="relative">
-                <label
-                  htmlFor="field-location"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
-                >
-                  {colLabel('الموقع', 'Location / City / Village')} * ({isEn ? 'Autocomplete' : 'المدينة / القرية'})
-                </label>
-                <input
-                  id="field-location"
-                  autoComplete="off"
-                  role="combobox"
-                  aria-expanded={locationSuggestions.length > 0}
-                  aria-autocomplete="list"
-                  aria-controls="location-suggestions-listbox"
-                  value={draft.location}
-                  onFocus={(e) => {
-                    setLocationFocused(true);
-                    scrollFieldIntoVisualViewport(e.currentTarget);
-                  }}
-                  onBlur={() => setLocationFocused(false)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') {
-                      setLocationFocused(false);
-                    }
-                  }}
-                  onChange={(e) => {
-                    onChange({ location: e.target.value });
-                    if (!locationFocused) setLocationFocused(true);
-                  }}
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15"
-                  placeholder={isEn ? 'e.g., Al-Ghazalah...' : 'مثال: الغزالة، حائل...'}
-                />
-                {locationSuggestions.length > 0 && (
-                  <div
-                    id="location-suggestions-listbox"
-                    role="listbox"
-                    data-testid="location-suggestions-listbox"
-                    data-placement={dropdownBounds.openAbove ? 'top' : 'bottom'}
-                    style={{ maxHeight: `${dropdownBounds.maxHeight}px` }}
-                    className={`absolute inset-x-0 ${
-                      dropdownBounds.openAbove ? 'bottom-full mb-1' : 'top-full mt-1'
-                    } z-40 overflow-y-auto overscroll-contain rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1`}
-                  >
-                    {locationSuggestions.map((loc) => (
-                      <button
-                        key={loc}
-                        type="button"
-                        role="option"
-                        aria-selected={draft.location.trim() === loc}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => {
-                          onChange({ location: loc });
-                          setLocationFocused(false);
-                        }}
-                        className={`w-full px-3 py-2 text-xs ${
-                          isEn ? 'text-left' : 'text-right'
-                        } text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors truncate`}
+              return (
+                <>
+                  {flowmeterPreview?.isNegativeWarning && (
+                    <div
+                      role="alert"
+                      data-testid="flowmeter-negative-warning"
+                      className="flex items-center gap-2 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 dark:text-rose-200"
+                    >
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span>
+                        {isEn
+                          ? `Warning: Current reading (${flowmeterPreview.currentReading}) is lower than latest meter reading (${flowmeterPreview.previousReading}). Daily quantity is negative (${flowmeterPreview.expectedQuantity}).`
+                          : `تنبيه هام: القراءة المدخلة (${flowmeterPreview.currentReading}) أقل من آخر قراءة لنفس الفلوميتر (${flowmeterPreview.previousReading}) — الكمية المستهلكة سالبة (${flowmeterPreview.expectedQuantity}). يرجى التحقق!`}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* الخطوة 1 والخطوة 2: التاريخ ثم اسم المدينة/ القرية */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {/* 1. التاريخ */}
+                    <div data-testid="flowmeter-step-1-date">
+                      <label
+                        htmlFor="field-op-date"
+                        className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
                       >
-                        {loc}
-                      </button>
-                    ))}
+                        1. {colLabel('تاريخ العملية', 'Reading Date')} * (DD-MM-YYYY)
+                      </label>
+                      <CalendarDatePicker
+                        id="field-op-date"
+                        label={colLabel('تاريخ العملية', 'Reading Date')}
+                        value={draft.operationDate}
+                        onChange={(nextDate) => onChange({ operationDate: nextDate })}
+                        showTodayButton
+                      />
+                    </div>
+
+                    {/* 2. اسم المدينة / القرية */}
+                    <div ref={locationContainerRef} data-testid="flowmeter-step-2-location" className="relative">
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <label
+                          htmlFor="field-location"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                        >
+                          2. {colLabel('الموقع', 'City / Village Name')} * (
+                          {knownLocations.length > 0
+                            ? `${knownLocations.length} ${isEn ? 'approved sites' : 'موقع معتمد'}`
+                            : isEn
+                            ? 'City / Village'
+                            : 'اسم المدينة / القرية'}
+                          )
+                        </label>
+                        {knownLocations.length > 0 && (
+                          <button
+                            type="button"
+                            data-testid="toggle-locations-list-btn"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setLocationFocused((prev) => !prev);
+                              document.getElementById('field-location')?.focus();
+                            }}
+                            className="text-[11px] font-bold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                          >
+                            {isEn ? 'Choose from list' : 'اختر من القائمة'}
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        id="field-location"
+                        autoComplete="off"
+                        role="combobox"
+                        aria-expanded={locationSuggestions.length > 0}
+                        aria-autocomplete="list"
+                        aria-controls="location-suggestions-listbox"
+                        value={draft.location}
+                        onFocus={(e) => {
+                          setLocationFocused(true);
+                          scrollFieldIntoVisualViewport(e.currentTarget);
+                        }}
+                        onBlur={() => setLocationFocused(false)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            setLocationFocused(false);
+                          }
+                        }}
+                        onChange={(e) => {
+                          onChange({ location: e.target.value });
+                          if (!locationFocused) setLocationFocused(true);
+                        }}
+                        className={`w-full rounded-lg border px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 ${
+                          showUnlistedLocationAlert
+                            ? 'border-amber-500 bg-amber-50/60 dark:bg-amber-950/30 focus:border-amber-600 focus:ring-amber-500/20'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:ring-[#1E3A5F]/15'
+                        }`}
+                        placeholder={
+                          isEn
+                            ? 'Select an approved city or village...'
+                            : 'اختر اسم القرية / المدينة من القائمة المعتمدة...'
+                        }
+                      />
+                      {locationSuggestions.length > 0 && (
+                        <div
+                          id="location-suggestions-listbox"
+                          role="listbox"
+                          data-testid="location-suggestions-listbox"
+                          data-placement={dropdownBounds.openAbove ? 'top' : 'bottom'}
+                          style={{ maxHeight: `${dropdownBounds.maxHeight}px` }}
+                          className={`absolute inset-x-0 ${
+                            dropdownBounds.openAbove ? 'bottom-full mb-1' : 'top-full mt-1'
+                          } z-40 overflow-y-auto overscroll-contain rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1`}
+                        >
+                          {locationSuggestions.map((loc) => (
+                            <button
+                              key={loc}
+                              type="button"
+                              role="option"
+                              aria-selected={draft.location.trim() === loc}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                onChange({ location: loc });
+                                setLocationFocused(false);
+                              }}
+                              className={`w-full px-3 py-2 text-xs ${
+                                isEn ? 'text-left' : 'text-right'
+                              } text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors truncate`}
+                            >
+                              {loc}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {showUnlistedLocationAlert && (
+                        <div
+                          data-testid="flowmeter-unlisted-location-notice"
+                          className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 dark:text-amber-200"
+                        >
+                          <span>
+                            {isEn
+                              ? `"${trimmedLoc}" is not in the approved list.`
+                              : `"${trimmedLoc}" غير موجود في القائمة المعتمدة — اختر من القائمة أو أضفه:`}
+                          </span>
+                          {onAddKnownLocation && (
+                            <button
+                              type="button"
+                              data-testid="add-custom-gazala-location-btn"
+                              onClick={() => onAddKnownLocation(trimmedLoc)}
+                              className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-amber-700 cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              {isEn ? 'Add to list' : 'إضافة للقائمة'}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {trimmedLoc && onChangeSharedFlowmeterGroup && (
+                        <div className="mt-1.5 flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-400">
+                          <label htmlFor="field-flowmeter-group" className="shrink-0 font-semibold">
+                            {isEn ? 'Shared Meter ID:' : 'معرف الفلوميتر المشترك (اختياري):'}
+                          </label>
+                          <input
+                            id="field-flowmeter-group"
+                            data-testid="flowmeter-shared-group-input"
+                            type="text"
+                            value={activeSharedGroupName}
+                            onChange={(e) => {
+                              const nextGroup = e.target.value;
+                              onChange({
+                                customValues: {
+                                  ...(draft.customValues || {}),
+                                  [FLOWMETER_METER_ID_CUSTOM_KEY]: nextGroup,
+                                },
+                              });
+                              onChangeSharedFlowmeterGroup(trimmedLoc, nextGroup);
+                            }}
+                            placeholder={isEn ? 'e.g., FM-WEST-1' : 'مثال: عداد الغزالة الرئيسي'}
+                            className="flex-1 min-w-0 rounded border border-slate-300 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-800 dark:text-slate-100"
+                          />
+                        </div>
+                      )}
+                    </div>
                   </div>
-                )}
-              </div>
 
-              {/* Current Flowmeter Reading */}
-              <div>
-                <label
-                  htmlFor="field-flowmeter-reading"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
-                >
-                  {isEn ? 'Current Flowmeter Reading' : 'قراءة الفولوميتر الحالية'} ({isEn ? 'Optional = Carry-Forward' : 'فارغ = ترحيل تلقائي'})
-                </label>
-                <input
-                  id="field-flowmeter-reading"
-                  data-testid="flowmeter-reading-input"
-                  type="number"
-                  step="any"
-                  dir="ltr"
-                  inputMode="decimal"
-                  value={
-                    draft.customValues?.[FLOWMETER_READING_CUSTOM_KEY] ??
-                    (readingColId ? draft.customValues?.[readingColId] : undefined) ??
-                    ''
-                  }
-                  onChange={(e) => {
-                    const nextVal = e.target.value;
-                    const nextCustom: Record<string, string> = {
-                      ...(draft.customValues || {}),
-                      [FLOWMETER_READING_CUSTOM_KEY]: nextVal,
-                    };
-                    if (readingColId && readingColId !== FLOWMETER_READING_CUSTOM_KEY) {
-                      nextCustom[readingColId] = nextVal;
-                    }
-                    onChange({ customValues: nextCustom });
-                  }}
-                  className="w-full font-mono-num text-left rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15"
-                  placeholder={
-                    flowmeterPreview?.previousReading !== null && flowmeterPreview?.previousReading !== undefined
-                      ? `${isEn ? 'Prev:' : 'السابقة:'} ${flowmeterPreview.previousReading}`
-                      : '1000'
-                  }
-                />
-              </div>
+                  {/* الخطوة 3: إرفاق صورة الفولوميتر + استخراج القراءة تلقائياً */}
+                  <div
+                    data-testid="flowmeter-step-3-photo"
+                    className="rounded-xl border border-dashed border-sky-400/60 dark:border-sky-700/60 bg-sky-50/40 dark:bg-sky-950/20 p-3.5 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                        3. {isEn ? 'Attach Flowmeter Photo (Auto-OCR Reading)' : 'صوره الفولمياتر (إرفاق الصورة لقراءة العداد تلقائياً)'}
+                      </span>
+                      {ocrState.status === 'loading' && (
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-sky-700 dark:text-sky-300">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          {ocrState.message}
+                        </span>
+                      )}
+                    </div>
 
-              {/* Notes */}
-              <div>
-                <label
-                  htmlFor="field-report-issue"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
-                >
-                  {isEn ? 'Reading Notes (Optional)' : 'ملاحظات القراءة (اختياري)'}
-                </label>
-                <input
-                  id="field-report-issue"
-                  value={draft.reportIssue}
-                  onChange={(e) => onChange({ reportIssue: e.target.value })}
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15"
-                  placeholder={isEn ? 'Optional operational note...' : 'أي ملاحظة عن العداد أو الضخ...'}
-                />
-              </div>
-            </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <div className="w-20 h-16 rounded-lg bg-slate-200 dark:bg-slate-800 overflow-hidden flex items-center justify-center shrink-0 border border-slate-300/70 dark:border-slate-700">
+                        {currentPhotoUrl ? (
+                          <img
+                            src={currentPhotoUrl}
+                            alt={isEn ? 'Flowmeter Photo' : 'صوره الفولمياتر'}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <span className="text-[10px] text-slate-500 dark:text-slate-400 text-center px-1">
+                            {isEn ? 'No photo' : 'لا توجد صورة'}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            ref={beforeInputRef}
+                            id="field-flowmeter-photo"
+                            data-testid="flowmeter-photo-input"
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.currentTarget.value = '';
+                              if (!file) return;
+                              const [thumbUrl, ocrUrl] = await Promise.all([
+                                fileToResizedDataUrl(file, 420, 300, 0.85),
+                                fileToResizedDataUrl(file, 1280, 960, 0.92),
+                              ]);
+                              onChange({
+                                beforeImageDataUrl: thumbUrl,
+                                beforeImageName: file.name,
+                                customValues: {
+                                  ...(draft.customValues || {}),
+                                  [FLOWMETER_PHOTO_CUSTOM_KEY]: thumbUrl,
+                                },
+                              });
+                              await runFlowmeterOcr(ocrUrl, draft.location);
+                            }}
+                          />
+                          <button
+                            type="button"
+                            data-testid="flowmeter-photo-pick-btn"
+                            onClick={() => beforeInputRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 px-3 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                          >
+                            <ImagePlus className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                            {isEn ? 'Attach Flowmeter Photo' : 'إرفاق صوره الفولمياتر'}
+                          </button>
+
+                          {currentPhotoUrl && (
+                            <>
+                              <button
+                                type="button"
+                                data-testid="flowmeter-rescan-ocr-btn"
+                                disabled={ocrState.status === 'loading'}
+                                onClick={() =>
+                                  void runFlowmeterOcr(
+                                    latestOcrImageRef.current || currentPhotoUrl,
+                                    draft.location
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-sky-400/60 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-bold text-sky-800 dark:text-sky-200 hover:bg-sky-500/20 disabled:opacity-50 cursor-pointer"
+                              >
+                                <RefreshCw className={`w-3 h-3 ${ocrState.status === 'loading' ? 'animate-spin' : ''}`} />
+                                {isEn ? 'Re-read Meter' : 'إعادة قراءة الصورة'}
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={isEn ? 'Remove photo' : 'إزالة الصورة'}
+                                onClick={() => {
+                                  latestOcrImageRef.current = '';
+                                  setOcrState({ status: 'idle' });
+                                  onChange({
+                                    beforeImageDataUrl: '',
+                                    beforeImageName: '',
+                                    customValues: {
+                                      ...(draft.customValues || {}),
+                                      [FLOWMETER_PHOTO_CUSTOM_KEY]: '',
+                                    },
+                                  });
+                                }}
+                                className="p-1.5 rounded-md text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {draft.beforeImageName ||
+                            (isEn
+                              ? 'Supports LCD 2-line (Q / ∑+), Badger M5000, Siemens MAG 8000, R100HV'
+                              : 'يدعم عدادات LCD بسطرين (Q و ∑+) وBadger M5000 وSiemens MAG 8000 وR100HV')}
+                        </p>
+                      </div>
+                    </div>
+
+                    {ocrState.status !== 'idle' && ocrState.status !== 'loading' && (
+                      <div
+                        data-testid="flowmeter-ocr-feedback"
+                        role={ocrState.status === 'error' || ocrState.status === 'warning' ? 'alert' : 'status'}
+                        className={`flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-[11px] font-semibold ${
+                          ocrState.status === 'success'
+                            ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200'
+                            : 'border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200'
+                        }`}
+                      >
+                        {ocrState.status === 'success' ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        )}
+                        <span className="flex-1 min-w-0">{ocrState.message}</span>
+                        {ocrState.meterType && (
+                          <span className="rounded bg-black/5 dark:bg-white/10 px-1.5 py-0.5 text-[10px]">
+                            {ocrState.meterType}
+                            {ocrState.multiplierApplied && ocrState.multiplierApplied !== 'لا يوجد'
+                              ? ` · ${ocrState.multiplierApplied}`
+                              : ''}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* الخطوة 4، 5، 6: قرائة الفلومياتر، الكمية المستهلكه التلقائية، ملاحظات القراءة */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {/* 4. قرائة الفلومياتر */}
+                    <div data-testid="flowmeter-step-4-reading">
+                      <label
+                        htmlFor="field-flowmeter-reading"
+                        className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                      >
+                        4. {isEn ? 'Flowmeter Reading (Editable)' : 'قرائة الفلومياتر (قابلة للتعديل اليدوي)'}
+                      </label>
+                      <input
+                        id="field-flowmeter-reading"
+                        data-testid="flowmeter-reading-input"
+                        type="number"
+                        step="any"
+                        dir="ltr"
+                        inputMode="decimal"
+                        value={readingInputVal}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          const nextCustom: Record<string, string> = {
+                            ...(draft.customValues || {}),
+                            [FLOWMETER_READING_CUSTOM_KEY]: nextVal,
+                          };
+                          if (readingColId && readingColId !== FLOWMETER_READING_CUSTOM_KEY) {
+                            nextCustom[readingColId] = nextVal;
+                          }
+                          onChange({ customValues: nextCustom });
+                        }}
+                        className={`w-full font-mono-num text-left rounded-lg border px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 ${
+                          flowmeterPreview?.isNegativeWarning
+                            ? 'border-rose-500 bg-rose-50/40 dark:bg-rose-950/30 focus:border-rose-600 focus:ring-rose-500/20'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:ring-[#1E3A5F]/15'
+                        }`}
+                        placeholder={
+                          flowmeterPreview?.previousReading !== null &&
+                          flowmeterPreview?.previousReading !== undefined
+                            ? `${isEn ? 'Prev:' : 'السابقة:'} ${flowmeterPreview.previousReading}`
+                            : '1000'
+                        }
+                      />
+                      <p className="mt-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        {isEn
+                          ? 'Empty = Auto carry-forward (0 consumed)'
+                          : 'اتركه فارغاً للترحيل التلقائي، أو صحّح أي رقم مباشرة.'}
+                      </p>
+                    </div>
+
+                    {/* 5. الكمية المستهلكه (حساب تلقائي من آخر قراءة لنفس الفلوميتر) */}
+                    <div
+                      data-testid="flowmeter-consumed-step-card"
+                      className={`rounded-xl border px-3.5 py-2.5 flex flex-col justify-between ${
+                        flowmeterPreview?.isNegativeWarning
+                          ? 'border-rose-400/70 bg-rose-50/70 dark:bg-rose-950/40'
+                          : 'border-sky-300/70 dark:border-sky-800/70 bg-sky-50/60 dark:bg-sky-950/30'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-700 dark:text-slate-200">
+                        <span>5. {isEn ? 'Consumed Quantity' : 'الكمية المستهلكه (تلقائي)'}</span>
+                        <span
+                          data-testid="flowmeter-consumed-value"
+                          className={`font-mono-num text-base font-extrabold ${
+                            flowmeterPreview?.isNegativeWarning
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
+                          }`}
+                        >
+                          {flowmeterPreview?.expectedQuantity !== null &&
+                          flowmeterPreview?.expectedQuantity !== undefined
+                            ? flowmeterPreview.expectedQuantity
+                            : 0}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[11px] text-slate-600 dark:text-slate-300 space-y-0.5">
+                        {flowmeterPreview?.previousReading !== null &&
+                        flowmeterPreview?.previousReading !== undefined ? (
+                          <div>
+                            {isEn ? 'Latest same meter:' : 'آخر قراءة لنفس الفلوميتر:'}{' '}
+                            <strong className="font-mono-num">{flowmeterPreview.previousReading}</strong>
+                            {flowmeterPreview.previousDate ? ` (${flowmeterPreview.previousDate})` : ''}
+                            {flowmeterPreview.previousLocation &&
+                            activeMeterBucket.startsWith('meter:') &&
+                            flowmeterPreview.previousLocation !== trimmedLoc
+                              ? ` · ${flowmeterPreview.previousLocation}`
+                              : ''}
+                          </div>
+                        ) : (
+                          <div>
+                            {isEn
+                              ? 'First recorded reading for this flowmeter (baseline = 0).'
+                              : 'أول قراءة مسجلة لهذا الفلوميتر (قراءة تأسيسية = 0).'}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 6. ملاحظات القراءة */}
+                    <div data-testid="flowmeter-step-6-notes">
+                      <label
+                        htmlFor="field-report-issue"
+                        className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                      >
+                        6. {isEn ? 'Reading Notes (Optional)' : 'ملاحظات القراءة (اختياري)'}
+                      </label>
+                      <input
+                        id="field-report-issue"
+                        value={draft.reportIssue}
+                        onChange={(e) => onChange({ reportIssue: e.target.value })}
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15"
+                        placeholder={isEn ? 'Optional operational note...' : 'أي ملاحظة عن العداد أو الضخ...'}
+                      />
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1324,19 +1786,19 @@ export const ReportForm: React.FC<ReportFormProps> = ({
         )}
 
         {/* Attachments & Actions */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-2 border-t border-slate-200/70 dark:border-white/10 items-stretch">
-          {/* صورة قبل / صورة قراءة الفولوميتر */}
-          {formModel.showBeforePhoto && (
+        <div
+          className={`grid grid-cols-1 ${
+            formModel.mode === 'flowmeter' ? '' : 'lg:grid-cols-3'
+          } gap-4 pt-2 border-t border-slate-200/70 dark:border-white/10 items-stretch`}
+        >
+          {/* صورة قبل (مخفية هنا في وضع الفولوميتر لأنها مدمجة بالخطوة 3 أعلاه) */}
+          {formModel.showBeforePhoto && formModel.mode !== 'flowmeter' && (
           <div className="flex items-center gap-3 rounded-xl border border-dashed border-slate-300/80 dark:border-white/15 glass-subtle p-3">
             <div className="w-16 h-12 rounded-md bg-slate-200 dark:bg-slate-700 overflow-hidden flex items-center justify-center shrink-0">
               {draft.beforeImageDataUrl ? (
                 <img
                   src={draft.beforeImageDataUrl}
-                  alt={
-                    formModel.mode === 'flowmeter'
-                      ? isEn ? 'Flowmeter Photo' : 'صورة قراءة الفولوميتر'
-                      : colLabel('صورة قبل', 'Before Photo')
-                  }
+                  alt={colLabel('صورة قبل', 'Before Photo')}
                   className="w-full h-full object-cover"
                 />
               ) : (
@@ -1349,24 +1811,13 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               <div className="flex items-center gap-2">
                 <input
                   ref={beforeInputRef}
-                  data-testid={formModel.mode === 'flowmeter' ? 'flowmeter-photo-input' : 'before-photo-input'}
+                  data-testid="before-photo-input"
                   type="file"
                   accept="image/*"
                   className="hidden"
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
                     await handleImagePick('before', file);
-                    if (file && formModel.mode === 'flowmeter') {
-                      const dataUrl = await fileToResizedDataUrl(file);
-                      onChange({
-                        beforeImageDataUrl: dataUrl,
-                        beforeImageName: file.name,
-                        customValues: {
-                          ...(draft.customValues || {}),
-                          [FLOWMETER_PHOTO_CUSTOM_KEY]: dataUrl,
-                        },
-                      });
-                    }
                   }}
                 />
                 <button
@@ -1375,9 +1826,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                   className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
                 >
                   <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
-                  {formModel.mode === 'flowmeter'
-                    ? isEn ? 'Attach Reading Photo' : 'إرفاق صورة قراءة الفولوميتر'
-                    : isEn
+                  {isEn
                     ? `Attach ${colLabel('صورة قبل', 'Before Photo')}`
                     : `إرفاق ${colLabel('صورة قبل', 'Before Photo')}`}
                 </button>
@@ -1389,10 +1838,6 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                       onChange({
                         beforeImageDataUrl: '',
                         beforeImageName: '',
-                        customValues: {
-                          ...(draft.customValues || {}),
-                          [FLOWMETER_PHOTO_CUSTOM_KEY]: '',
-                        },
                       })
                     }
                     className="p-1.5 rounded-md text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60"

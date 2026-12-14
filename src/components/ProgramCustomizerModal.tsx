@@ -42,6 +42,7 @@ import {
   loadPreviousTemplateSnapshot,
   normalizeAndEnsureTemplateCompatibility,
   parseAndValidateTemplateJson,
+  parseSmartTemplateFromText,
   savePreviousTemplateSnapshot,
   toApplicableSharedTemplate,
   type ImportedTemplateSummary,
@@ -121,6 +122,8 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
   const [publishAfterImport, setPublishAfterImport] = useState(false);
   const [newImportColName, setNewImportColName] = useState('');
   const [newImportColType, setNewImportColType] = useState<CustomColumnType>('text');
+  const [smartImportNameHint, setSmartImportNameHint] = useState('');
+  const [smartImportText, setSmartImportText] = useState('');
   const [prevSnapshot, setPrevSnapshot] = useState<TemplateRollbackSnapshot | null>(null);
 
   // Create From Scratch State
@@ -150,6 +153,8 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
     setPublishAfterImport(false);
     setNewImportColName('');
     setNewImportColType('text');
+    setSmartImportNameHint('');
+    setSmartImportText('');
     setPrevSnapshot(loadPreviousTemplateSnapshot());
     let active = true;
     setLoadingTemplates(true);
@@ -353,6 +358,39 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
     }
   };
 
+  const handleParseSmartText = () => {
+    setFeedback(null);
+    const outcome = parseSmartTemplateFromText(smartImportText, {
+      lang: language,
+      templateNameHint: smartImportNameHint,
+      excelStyle,
+    });
+    if (!outcome.ok || !outcome.template || !outcome.summary) {
+      setPendingImport(null);
+      setFeedback({
+        type: 'error',
+        text:
+          outcome.error ||
+          (isEn
+            ? 'Could not parse smart template description.'
+            : 'تعذر تحليل وصف القالب الذكي — تأكد من كتابة أسماء الأعمدة.'),
+      });
+      return;
+    }
+    const normalizedTpl = normalizeAndEnsureTemplateCompatibility(outcome.template);
+    setPendingImport({
+      template: normalizedTpl,
+      summary: outcome.summary,
+      fileName: isEn ? 'Smart Schema Input' : 'استيراد ذكي مباشر',
+    });
+    setFeedback({
+      type: 'success',
+      text: isEn
+        ? `Extracted ${outcome.summary.detectedHeaders.length} columns for "${normalizedTpl.name}". Review the preview below and click Apply.`
+        : `تم تحليل واستخراج ${outcome.summary.detectedHeaders.length} أعمدة لقالب «${normalizedTpl.name}» بنجاح — راجع المعاينة أدناه ثم اضغط اعتماد.`,
+    });
+  };
+
   const handleConfirmImportTemplate = async () => {
     if (!pendingImport) return;
     const schema = normalizeAndEnsureTemplateCompatibility(pendingImport.template);
@@ -383,16 +421,17 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
 
     setPendingImport(null);
     setPublishAfterImport(false);
-    setFeedback({
-      type: 'success',
-      text: isEn
-        ? `Auto-adapted UI, columns & export styles from "${schema.name}" without deleting any old records${
-            sharedToGallery ? ' (also published to Templates gallery)' : ''
-          }.`
-        : `تم تطبيق قالب "${schema.name}" وضبط الأعمدة والإكسيل والتحليلات تلقائياً مع الحفاظ الكامل على سجلاتك القديمة${
-            sharedToGallery ? ' ونشره في معرض القوالب' : ''
-          }.`,
-    });
+      setFeedback({
+        type: 'success',
+        text: isEn
+          ? `Auto-adapted UI, columns & export styles from "${schema.name}" without deleting any old records${
+              sharedToGallery ? ' (also published to Templates gallery)' : ''
+            }.`
+          : `تم تطبيق قالب "${schema.name}" وضبط الأعمدة والإكسيل والتحليلات تلقائياً مع الحفاظ الكامل على سجلاتك القديمة${
+              sharedToGallery ? ' ونشره في معرض القوالب' : ''
+            }.`,
+      });
+    onClose();
   };
 
   const handleRestorePrevious = () => {
@@ -550,6 +589,7 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
               : ''
           }.`,
     });
+    onClose();
   };
 
   return (
@@ -680,6 +720,58 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
                     onChange={(e) => void handleTemplateFileSelected(e)}
                     className="hidden"
                   />
+                </div>
+
+                {/* Smart Text / Column Schema Paste Importer */}
+                <div
+                  data-testid="smart-template-text-box"
+                  className="rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-white/70 dark:bg-slate-900/60 p-3 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                      {isEn
+                        ? 'Or Paste JSON / Column Schema Description Directly:'
+                        : 'أو الصق الأعمدة / وصف القالب / كود JSON مباشرة:'}
+                    </span>
+                    <input
+                      type="text"
+                      data-testid="smart-import-name-input"
+                      value={smartImportNameHint}
+                      onChange={(e) => setSmartImportNameHint(e.target.value)}
+                      placeholder={isEn ? 'Template name (optional)...' : 'اسم القالب (اختياري)...'}
+                      className="min-w-[180px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1 text-[11px] font-semibold"
+                    />
+                  </div>
+                  <textarea
+                    rows={3}
+                    data-testid="smart-template-text-input"
+                    value={smartImportText}
+                    onChange={(e) => setSmartImportText(e.target.value)}
+                    placeholder={
+                      isEn
+                        ? 'Example:\nTemplate: Transformer Inspection\nColumns: Date, Location, Transformer # (number), Status, Photo (image), Notes'
+                        : 'مثال: اكتب الأعمدة مفصولة بفاصلة أو سطر جديد، أو الصق كود JSON:\nاسم القالب: متابعة المحولات\nالأعمدة: التاريخ، الموقع، رقم المحول (رقم)، صورة الفحص (صورة)، ملاحظات'
+                    }
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 resize-y"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {isEn
+                        ? 'Only matching/described columns are created; unrelated Complaints fields are auto-hidden.'
+                        : 'يتم توليد القالب والأعمدة المطلوبة بدقة فقط مع إخفاء أي أعمدة بلاغات غير مطابقة.'}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="smart-template-text-parse-btn"
+                      onClick={handleParseSmartText}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-bold text-sky-700 dark:text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>
+                        {isEn ? 'Analyze & Preview Template' : 'تحليل ومعاينة القالب الذكي'}
+                      </span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Imported Template Preview Card */}
@@ -1047,6 +1139,7 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
                       isActive: true,
                       trialsCount: 142,
                     };
+                    snapshotCurrentForRollback(tpl.name);
                     onApplySharedTemplate(tpl);
                     setDraftName(tpl.programName);
                     setDraftTitles(tpl.columnTitles);
@@ -1056,6 +1149,7 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
                         ? 'Activated Al-Ghazalah template with 37 sites and carry-forward engine successfully!'
                         : 'تم تفعيل قالب «كمية المياه الموزعة بالغزالة» (37 موقع) ومحرك الترحيل التلقائي بنجاح!',
                     });
+                    onClose();
                   }}
                   className="accent-btn inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white cursor-pointer"
                 >

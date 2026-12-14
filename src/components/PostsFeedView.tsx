@@ -746,11 +746,21 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
                     </div>
                   </div>
                 ) : (
-                  post.text && (
-                    <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed">
-                      {post.text}
-                    </p>
-                  )
+                  <div className="space-y-1">
+                    {post.title && (
+                      <h4
+                        data-testid="community-post-title"
+                        className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug"
+                      >
+                        {post.title}
+                      </h4>
+                    )}
+                    {post.text && (
+                      <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed">
+                        {post.text}
+                      </p>
+                    )}
+                  </div>
                 )}
 
                 {post.imageDataUrl && (

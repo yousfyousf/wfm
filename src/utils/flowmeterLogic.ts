@@ -8,19 +8,75 @@ import {
 
 export const FLOWMETER_READING_CUSTOM_KEY = 'flowmeter_reading';
 export const FLOWMETER_PHOTO_CUSTOM_KEY = 'flowmeter_photo';
+export const FLOWMETER_METER_ID_CUSTOM_KEY = 'flowmeter_meter_id';
 
 export const AL_GHAZALAH_TEMPLATE_ID = 'builtin_al_ghazalah_water_distribution';
 
-export interface GazalaDateBlockSchema {
-  date: string; // YYYY-MM-DD
+export interface BeforeAfterReadingInput {
+  date: string;
+  cityOrVillage: string;
+  readingBefore: number | null;
+  readingAfter: number | null;
+  imageBeforeUrl?: string;
+  imageAfterUrl?: string;
+  notes?: string;
+}
+
+export interface TemplateDisplayAndAlertConfig {
+  independentLayoutFromBalaghat: true;
+  independentNotificationStyle: true;
+  customizableInnerViewOptions: {
+    showBeforeAfterImageSlots: boolean;
+    showFlowmeterReadingInput: boolean;
+    showCalculatedConsumedBadge: boolean;
+    showOptionalNotesField: boolean;
+    layoutDensity: 'comfortable' | 'compact' | 'excel-grid';
+  };
+}
+
+export interface FullExcelEditorConfig {
+  openInsideExcelFormatting: true;
+  interactiveGridEditing: true;
+  syncImmediatelyToOuterUi: true;
+  propagateToSubsequentColumns: true;
+  recalculateConsumedAndTotalAutomatically: true;
+}
+
+export interface GazalaDateBlock {
+  date: string; // YYYY-MM-DD — التواريخ في الأعمدة (وليس في الصفوف)
   subColumns: [
     'صوره الفولمياتر',
     'قرائة الفلومياتر',
-    'الكمية المستهلكه'
+    'الكمية المستهلكه',
   ];
 }
 
-export interface GazalaDistributionTemplateSchema {
+export interface GazalaWaterDistributionConfig {
+  id: 'gazala-water-distribution';
+  name: 'كمية المياه الموزعة بالغزالة';
+  isolatedFromOtherTemplates: true;
+  displayConfig: TemplateDisplayAndAlertConfig;
+  excelEditorConfig: FullExcelEditorConfig;
+  firstColumnHeader: 'اسم المدينة/ قرية'; // المدن والقرى في الصفوف
+  requiredCitySelectionFromListOrCustom: true;
+  defaultCitiesAndVillages: string[];
+  dateBlocks: GazalaDateBlock[];
+  totalColumn: {
+    topMonthHeader: string;
+    bottomOrColumnLabel: 'TOTAL';
+  };
+  calculationRules: {
+    askReadingBeforeAndAfterExplicitly: true;
+    allowSingleOrBothBeforeAfterImages: true;
+    readLcdAndMeterValueFromImage: true;
+    allowManualEditOfReadingCells: true;
+    consumedFormula: 'readingAfter - readingBefore';
+    carryForwardLastReadingOnUnrecordedDays: true;
+    unrecordedDayConsumedQuantity: 0;
+    warnWhenReadingAfterLessThanReadingBefore: true;
+    floatingImageInExcelAnchoredToCell: true;
+  };
+  // Backwards-compatible aliases
   templateId: 'gazala-water-distribution';
   templateName: 'كمية المياه الموزعة بالغزالة';
   layoutOrientation: 'dates-in-columns-locations-in-rows';
@@ -30,7 +86,6 @@ export interface GazalaDistributionTemplateSchema {
     requiredSelectionFromList: true;
     locations: string[];
   };
-  dateBlocks: GazalaDateBlockSchema[];
   summaryColumn: {
     monthHeader: string;
     label: 'TOTAL';
@@ -40,13 +95,16 @@ export interface GazalaDistributionTemplateSchema {
     allowCustomDateSelection: true;
     carryForwardLastReadingToUnrecordedDays: true;
     unrecordedDayConsumedValue: 0;
-    consumedFormula: 'currentReading - previousCarriedReading';
-    warnWhenReadingLessThanPrevious: true;
+    consumedFormula: 'readingAfter - readingBefore';
+    warnWhenReadingAfterLessThanReadingBefore: true;
     excelFloatingImageAnchoredToCell: true;
   };
 }
 
-export const GAZALA_LOCATIONS: string[] = [
+export type GazalaDateBlockSchema = GazalaDateBlock;
+export type GazalaDistributionTemplateSchema = GazalaWaterDistributionConfig;
+
+export const GAZALA_WATER_LOCATIONS: string[] = [
   'الغزالة المخطط الشمالي',
   'الغزالة الإسكان التنموي',
   'الغزالة المخطط الغربي ، الشرقي ، العودة',
@@ -65,33 +123,99 @@ export const GAZALA_LOCATIONS: string[] = [
   'الوسيطاء المركز والقعقاع',
   'الروضة الجديدة',
   'الروضه القديمة',
-  'ريع البكر  والجنفاء',
+  'ريع البكر والجنفاء',
   'الصداعيه , بدائع الصداعية ، الأبيض',
   'المعترضة ، بدائع العليا ، المحمي',
-  'الهويدى  المنخفضة ',
-  'الهويدى  المرتفعة',
-  'العوشزيه المنخفضة ',
+  'الهويدى المنخفضة',
+  'الهويدى المرتفعة',
+  'العوشزيه المنخفضة',
   'العوشزيه المرتفعة',
-  'ارينبه  المنخفضة',
-  'ارينبه  المرتفعة',
+  'ارينبه المنخفضة',
+  'ارينبه المرتفعة',
   'المستجده',
   'القاعية',
   'عقلة بن جبرين',
   'الضربه',
-  'العش ',
+  'العش',
   'الصهوه',
-  'السليمى القديم ',
+  'السليمى القديم',
   'المخطط الجديد',
   'المخطط القديم',
   'السليمي FS',
 ];
 
-export const AL_GHAZALAH_DEFAULT_LOCATIONS: readonly string[] = GAZALA_LOCATIONS;
+export const GAZALA_LOCATIONS: string[] = GAZALA_WATER_LOCATIONS;
+export const AL_GHAZALAH_DEFAULT_LOCATIONS: readonly string[] = GAZALA_WATER_LOCATIONS;
+
+export const GAZALA_WATER_DISTRIBUTION_CONFIG: GazalaWaterDistributionConfig = {
+  id: 'gazala-water-distribution',
+  name: 'كمية المياه الموزعة بالغزالة',
+  isolatedFromOtherTemplates: true,
+  displayConfig: {
+    independentLayoutFromBalaghat: true,
+    independentNotificationStyle: true,
+    customizableInnerViewOptions: {
+      showBeforeAfterImageSlots: true,
+      showFlowmeterReadingInput: true,
+      showCalculatedConsumedBadge: true,
+      showOptionalNotesField: true,
+      layoutDensity: 'comfortable',
+    },
+  },
+  excelEditorConfig: {
+    openInsideExcelFormatting: true,
+    interactiveGridEditing: true,
+    syncImmediatelyToOuterUi: true,
+    propagateToSubsequentColumns: true,
+    recalculateConsumedAndTotalAutomatically: true,
+  },
+  firstColumnHeader: 'اسم المدينة/ قرية',
+  requiredCitySelectionFromListOrCustom: true,
+  defaultCitiesAndVillages: GAZALA_WATER_LOCATIONS,
+  dateBlocks: [],
+  totalColumn: {
+    topMonthHeader: 'الشهر',
+    bottomOrColumnLabel: 'TOTAL',
+  },
+  calculationRules: {
+    askReadingBeforeAndAfterExplicitly: true,
+    allowSingleOrBothBeforeAfterImages: true,
+    readLcdAndMeterValueFromImage: true,
+    allowManualEditOfReadingCells: true,
+    consumedFormula: 'readingAfter - readingBefore',
+    carryForwardLastReadingOnUnrecordedDays: true,
+    unrecordedDayConsumedQuantity: 0,
+    warnWhenReadingAfterLessThanReadingBefore: true,
+    floatingImageInExcelAnchoredToCell: true,
+  },
+  templateId: 'gazala-water-distribution',
+  templateName: 'كمية المياه الموزعة بالغزالة',
+  layoutOrientation: 'dates-in-columns-locations-in-rows',
+  fixedFirstColumn: {
+    key: 'cityOrVillage',
+    header: 'اسم المدينة/ قرية',
+    requiredSelectionFromList: true,
+    locations: GAZALA_WATER_LOCATIONS,
+  },
+  summaryColumn: {
+    monthHeader: 'الشهر',
+    label: 'TOTAL',
+    formulaMode: 'sum-of-consumed-quantities',
+  },
+  rules: {
+    allowCustomDateSelection: true,
+    carryForwardLastReadingToUnrecordedDays: true,
+    unrecordedDayConsumedValue: 0,
+    consumedFormula: 'readingAfter - readingBefore',
+    warnWhenReadingAfterLessThanReadingBefore: true,
+    excelFloatingImageAnchoredToCell: true,
+  },
+};
 
 export const AL_GHAZALAH_BUILTIN_TEMPLATE = {
   id: AL_GHAZALAH_TEMPLATE_ID,
   name: 'كمية المياه الموزعة بالغزالة',
-  description: 'قالب رسمي لمتابعة كميات المياه الموزعة لـ 37 موقع بمدن وقرى الغزالة مع الترحيل التلقائي وحساب TOTAL',
+  description: 'قالب رسمي لمتابعة كميات المياه الموزعة لـ 37 موقع بمدن وقرى الغزالة مع قراءة الصور التلقائية والترحيل وحساب TOTAL',
   category: 'pumping' as const,
   programName: 'كمية المياه الموزعة بالغزالة',
   columnTitles: {
@@ -117,6 +241,29 @@ export const AL_GHAZALAH_BUILTIN_TEMPLATE = {
   isActive: true,
   trialsCount: 142,
 };
+
+export function normalizeLocationBucketKey(location: string): string {
+  return normalizeArabicDigits(location || '').replace(/\s+/g, ' ').trim().toLowerCase() || '__default__';
+}
+
+export function normalizeFlowmeterLocationKey(location: string): string {
+  return normalizeLocationBucketKey(location);
+}
+
+export function isValidAllowedFlowmeterLocation(
+  rawLocation: string,
+  allowedLocations: readonly string[]
+): { valid: boolean; matchedCanonical?: string } {
+  const trimmed = normalizeArabicDigits(rawLocation || '').replace(/\s+/g, ' ').trim();
+  if (!trimmed) return { valid: false };
+  const targetKey = normalizeLocationBucketKey(trimmed);
+  for (const loc of allowedLocations) {
+    if (normalizeLocationBucketKey(loc) === targetKey) {
+      return { valid: true, matchedCanonical: loc };
+    }
+  }
+  return { valid: false };
+}
 
 export function loadManagedFlowmeterLocations(templateId: string = AL_GHAZALAH_TEMPLATE_ID): string[] {
   if (typeof window === 'undefined') return [...AL_GHAZALAH_DEFAULT_LOCATIONS];
@@ -146,13 +293,145 @@ export function saveManagedFlowmeterLocations(templateId: string, locations: str
   return clean;
 }
 
+export function addManagedFlowmeterLocation(
+  templateId: string,
+  newLocation: string,
+  baseLocations: readonly string[] = []
+): string[] {
+  const trimmed = newLocation.replace(/\s+/g, ' ').trim();
+  const current = loadManagedFlowmeterLocations(templateId);
+  const combined = Array.from(new Set([...baseLocations, ...current]));
+  if (trimmed) {
+    const targetKey = normalizeLocationBucketKey(trimmed);
+    const exists = combined.some((l) => normalizeLocationBucketKey(l) === targetKey);
+    if (!exists) {
+      combined.push(trimmed);
+    }
+  }
+  return saveManagedFlowmeterLocations(templateId, combined);
+}
+
+export type FlowmeterGroupMap = Record<string, string>;
+
+export function loadFlowmeterSharedGroups(
+  templateId: string = AL_GHAZALAH_TEMPLATE_ID
+): FlowmeterGroupMap {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(`balaghat_flowmeter_shared_groups_${templateId}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const clean: FlowmeterGroupMap = {};
+        for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+          const nk = normalizeLocationBucketKey(k);
+          const nv = String(v || '').trim();
+          if (nk !== '__default__' && nv) clean[nk] = nv;
+        }
+        return clean;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {};
+}
+
+export function saveFlowmeterSharedGroups(
+  templateId: string,
+  groups: FlowmeterGroupMap
+): FlowmeterGroupMap {
+  const clean: FlowmeterGroupMap = {};
+  for (const [k, v] of Object.entries(groups || {})) {
+    const nk = normalizeLocationBucketKey(k);
+    const nv = String(v || '').trim();
+    if (nk !== '__default__' && nv) clean[nk] = nv;
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(`balaghat_flowmeter_shared_groups_${templateId}`, JSON.stringify(clean));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return clean;
+}
+
+export function resolveFlowmeterBucketKey(
+  location: string,
+  customValues?: Record<string, string>,
+  sharedGroups?: FlowmeterGroupMap
+): string {
+  const explicitMeterId = normalizeArabicDigits(
+    String(customValues?.[FLOWMETER_METER_ID_CUSTOM_KEY] || '')
+  )
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (explicitMeterId) {
+    return `meter:${explicitMeterId}`;
+  }
+  const locKey = normalizeLocationBucketKey(location);
+  if (sharedGroups && locKey !== '__default__') {
+    const mappedGroup = sharedGroups[locKey];
+    if (mappedGroup && mappedGroup.trim()) {
+      return `meter:${mappedGroup.trim().toLowerCase()}`;
+    }
+  }
+  return locKey;
+}
+
+export interface FlowmeterMonthlyMatrixCell {
+  reading: number | null;
+  dailyQuantity: number;
+  photoUrl: string;
+  isCarriedForward: boolean;
+  isNegativeDelta?: boolean;
+  previousReading?: number | null;
+  recordIds?: string[];
+}
+
 export interface FlowmeterMonthlyMatrixResult {
   dates: string[];
+  isoDates: string[];
   locations: string[];
-  cells: Record<string, Record<string, { reading: number | null; dailyQuantity: number; photoUrl: string; isCarriedForward: boolean }>>;
+  cells: Record<string, Record<string, FlowmeterMonthlyMatrixCell>>;
   siteTotals: Record<string, number>;
   dateTotals: Record<string, number>;
   grandTotal: number;
+}
+
+export function formatDateToIsoYmd(rawDate: string): string {
+  const clean = normalizeArabicDigits(rawDate || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) return clean;
+  const parsed = parseDateDDMMYYYY(clean);
+  if (parsed) {
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const d = String(parsed.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  return clean;
+}
+
+export function isGazalaWaterDistributionTemplate(input: {
+  templateId?: string;
+  programName?: string;
+  templateName?: string;
+}): boolean {
+  if (
+    input.templateId === AL_GHAZALAH_TEMPLATE_ID ||
+    input.templateId === 'gazala-water-distribution' ||
+    input.templateId === `tpl_${AL_GHAZALAH_TEMPLATE_ID}`
+  ) {
+    return true;
+  }
+  const combined = `${input.programName || ''} ${input.templateName || ''}`.toLowerCase();
+  return (
+    combined.includes('بالغزالة') ||
+    combined.includes('الغزالة') ||
+    combined.includes('gazala')
+  );
 }
 
 export function buildFlowmeterMonthlyMatrix(params: {
@@ -160,8 +439,9 @@ export function buildFlowmeterMonthlyMatrix(params: {
   locations: string[];
   customColumns: CustomColumn[];
   monthYear?: string;
+  sharedGroups?: FlowmeterGroupMap;
 }): FlowmeterMonthlyMatrixResult {
-  const { records, locations, customColumns, monthYear } = params;
+  const { records, locations, customColumns, monthYear, sharedGroups } = params;
   const filtered = monthYear
     ? records.filter((r) => (!r.monthYear || r.monthYear === monthYear || extractMonthYearCached(r.operationDate) === monthYear))
     : records;
@@ -177,11 +457,23 @@ export function buildFlowmeterMonthlyMatrix(params: {
     const tb = parseDateDDMMYYYY(b)?.getTime() ?? 0;
     return ta - tb;
   });
+  const isoDates = dates.map((d) => formatDateToIsoYmd(d));
 
-  const locList = Array.from(new Set([...locations, ...filtered.map((r) => (r.location || '').trim()).filter(Boolean)]));
-  const computed = applyFlowmeterCarryForward(filtered, customColumns);
+  const seenLocBuckets = new Set<string>();
+  const locList: string[] = [];
+  for (const rawLoc of [...locations, ...filtered.map((r) => (r.location || '').trim())]) {
+    const trimmed = rawLoc.trim();
+    if (!trimmed) continue;
+    const bucket = normalizeLocationBucketKey(trimmed);
+    if (!seenLocBuckets.has(bucket)) {
+      seenLocBuckets.add(bucket);
+      locList.push(trimmed);
+    }
+  }
 
-  const cells: Record<string, Record<string, { reading: number | null; dailyQuantity: number; photoUrl: string; isCarriedForward: boolean }>> = {};
+  const computed = applyFlowmeterCarryForward(filtered, customColumns, sharedGroups);
+
+  const cells: Record<string, Record<string, FlowmeterMonthlyMatrixCell>> = {};
   locList.forEach((loc) => {
     cells[loc] = {};
   });
@@ -192,31 +484,88 @@ export function buildFlowmeterMonthlyMatrix(params: {
   const dateTotals: Record<string, number> = {};
   dates.forEach((d) => { dateTotals[d] = 0; });
 
-  // Map recordId to computed row
   const rowMap = computed.byRecordId;
 
-  // For each location and date, find the corresponding record
   locList.forEach((loc) => {
+    const locBucket = normalizeLocationBucketKey(loc);
+    let lastKnownReading: number | null = null;
     dates.forEach((date) => {
-      const rec = filtered.find((r) => (r.location || '').trim() === loc && (r.operationDate || '').trim() === date);
-      if (rec && rowMap[rec.id]) {
-        const row = rowMap[rec.id];
+      const matchingRecs = filtered.filter(
+        (r) =>
+          normalizeLocationBucketKey(r.location) === locBucket &&
+          (r.operationDate || '').trim() === date
+      );
+      if (matchingRecs.length > 0) {
+        let dayConsumed = 0;
+        let latestReading: number | null = lastKnownReading;
+        let previousReading: number | null = null;
+        let latestPhoto = '';
+        let allCarried = true;
+        let hasNegative = false;
+        const recordIds: string[] = [];
+        for (const rec of matchingRecs) {
+          recordIds.push(rec.id);
+          const row = rowMap[rec.id];
+          if (!row) continue;
+          dayConsumed = Math.round((dayConsumed + row.dailyQuantity) * 1000) / 1000;
+          if (row.effectiveReading !== null) {
+            latestReading = row.effectiveReading;
+          }
+          if (row.previousReading !== null) {
+            previousReading = row.previousReading;
+          }
+          if (row.photoDataUrl) {
+            latestPhoto = row.photoDataUrl;
+          }
+          if (!row.isCarriedForward) {
+            allCarried = false;
+          }
+          if (row.isNegativeDelta) {
+            hasNegative = true;
+          }
+        }
+        if (latestReading !== null) {
+          lastKnownReading = latestReading;
+        }
         cells[loc][date] = {
-          reading: row.effectiveReading,
-          dailyQuantity: row.dailyQuantity,
-          photoUrl: row.photoDataUrl,
-          isCarriedForward: row.isCarriedForward,
+          reading: latestReading,
+          dailyQuantity: dayConsumed,
+          photoUrl: latestPhoto,
+          isCarriedForward: allCarried,
+          isNegativeDelta: hasNegative,
+          previousReading,
+          recordIds,
         };
-        siteTotals[loc] = Math.round((siteTotals[loc] + row.dailyQuantity) * 1000) / 1000;
-        dateTotals[date] = Math.round((dateTotals[date] + row.dailyQuantity) * 1000) / 1000;
+        siteTotals[loc] = Math.round((siteTotals[loc] + dayConsumed) * 1000) / 1000;
+        dateTotals[date] = Math.round((dateTotals[date] + dayConsumed) * 1000) / 1000;
+      } else if (lastKnownReading !== null) {
+        // Carry forward last known reading on unrecorded days with consumed = 0
+        cells[loc][date] = {
+          reading: lastKnownReading,
+          dailyQuantity: 0,
+          photoUrl: '',
+          isCarriedForward: true,
+          isNegativeDelta: false,
+          previousReading: lastKnownReading,
+          recordIds: [],
+        };
       } else {
-        cells[loc][date] = { reading: null, dailyQuantity: 0, photoUrl: '', isCarriedForward: false };
+        cells[loc][date] = {
+          reading: null,
+          dailyQuantity: 0,
+          photoUrl: '',
+          isCarriedForward: false,
+          isNegativeDelta: false,
+          previousReading: null,
+          recordIds: [],
+        };
       }
     });
   });
 
   return {
     dates,
+    isoDates,
     locations: locList,
     cells,
     siteTotals,
@@ -236,11 +585,17 @@ function extractMonthYearCached(dateStr?: string): string {
 const FLOWMETER_KEYWORDS = [
   'فولوميتر',
   'الفولوميتر',
+  'فولمياتر',
+  'الفولمياتر',
+  'فلومياتر',
+  'الفلومياتر',
   'كمية المياه الموزعة',
   'كمية المياه',
   'توزيع المياه',
   'قراءة العداد',
   'قراءة الفولوميتر',
+  'قرائة الفلومياتر',
+  'صوره الفولمياتر',
   'القراءة الحالية',
   'flowmeter',
   'water distribution',
@@ -249,8 +604,11 @@ const FLOWMETER_KEYWORDS = [
 
 const READING_COL_KEYWORDS = [
   'قراءة',
+  'قرائة',
   'القراءة',
   'فولوميتر',
+  'فولمياتر',
+  'فلومياتر',
   'العداد',
   'reading',
   'flowmeter',
@@ -260,7 +618,9 @@ const PHOTO_COL_KEYWORDS = [
   'صورة العداد',
   'صورة القراءة',
   'صورة الفولوميتر',
+  'صوره الفولمياتر',
   'صورة',
+  'صوره',
   'photo',
   'image',
 ];
@@ -398,6 +758,7 @@ export interface FlowmeterComputedRow {
   recordId: string;
   date: string;
   location: string;
+  flowmeterBucket: string;
   rawReading: number | null;
   effectiveReading: number | null;
   previousReading: number | null;
@@ -415,6 +776,7 @@ export interface FlowmeterCarryForwardResult {
   negativeWarningsCount: number;
   carriedForwardCount: number;
   latestReadingByLocation: Record<string, { date: string; reading: number }>;
+  latestReadingByFlowmeter: Record<string, { date: string; reading: number; location: string }>;
 }
 
 function getChronologicalTimestamp(rec: Pick<ReportRecord, 'operationDate' | 'createdAt'>): number {
@@ -424,18 +786,15 @@ function getChronologicalTimestamp(rec: Pick<ReportRecord, 'operationDate' | 'cr
   return Number.isFinite(fallback) ? fallback : 0;
 }
 
-function normalizeLocationBucketKey(location: string): string {
-  return (location || '').trim().toLowerCase() || '__default__';
-}
-
 export function applyFlowmeterCarryForward(
   records: ReportRecord[],
-  customColumns: CustomColumn[] = []
+  customColumns: CustomColumn[] = [],
+  sharedGroups?: FlowmeterGroupMap
 ): FlowmeterCarryForwardResult {
   const buckets = new Map<string, Array<{ rec: ReportRecord; idx: number; ts: number }>>();
 
   records.forEach((rec, idx) => {
-    const bucketKey = normalizeLocationBucketKey(rec.location);
+    const bucketKey = resolveFlowmeterBucketKey(rec.location, rec.customValues, sharedGroups);
     if (!buckets.has(bucketKey)) buckets.set(bucketKey, []);
     buckets.get(bucketKey)!.push({
       rec,
@@ -447,11 +806,12 @@ export function applyFlowmeterCarryForward(
   const byRecordId: Record<string, FlowmeterComputedRow> = {};
   const allRows: FlowmeterComputedRow[] = [];
   const latestReadingByLocation: Record<string, { date: string; reading: number }> = {};
+  const latestReadingByFlowmeter: Record<string, { date: string; reading: number; location: string }> = {};
   let totalQuantity = 0;
   let negativeWarningsCount = 0;
   let carriedForwardCount = 0;
 
-  for (const entries of buckets.values()) {
+  for (const [bucketKey, entries] of buckets.entries()) {
     entries.sort((a, b) => {
       if (a.ts !== b.ts) return a.ts - b.ts;
       const ca = a.rec.createdAt ? Date.parse(a.rec.createdAt) : 0;
@@ -504,12 +864,18 @@ export function applyFlowmeterCarryForward(
           date: rec.operationDate,
           reading: effectiveReading,
         };
+        latestReadingByFlowmeter[bucketKey] = {
+          date: rec.operationDate,
+          reading: effectiveReading,
+          location: displayLoc,
+        };
       }
 
       const computed: FlowmeterComputedRow = {
         recordId: rec.id,
         date: resolved.date,
         location: resolved.location || 'غير محدد',
+        flowmeterBucket: bucketKey,
         rawReading,
         effectiveReading,
         previousReading: previousReadingUsed,
@@ -531,6 +897,7 @@ export function applyFlowmeterCarryForward(
     negativeWarningsCount,
     carriedForwardCount,
     latestReadingByLocation,
+    latestReadingByFlowmeter,
   };
 }
 
@@ -538,6 +905,7 @@ export interface FlowmeterDraftPreview {
   currentReading: number | null;
   previousReading: number | null;
   previousDate: string | null;
+  previousLocation: string | null;
   expectedQuantity: number | null;
   isCarriedForwardIfEmpty: boolean;
   isNegativeWarning: boolean;
@@ -550,31 +918,34 @@ export function previewFlowmeterDraftDelta(
   >,
   existingRecords: ReportRecord[],
   editingId?: string | null,
-  customColumns: CustomColumn[] = []
+  customColumns: CustomColumn[] = [],
+  sharedGroups?: FlowmeterGroupMap
 ): FlowmeterDraftPreview {
   const { reading: currentReading } = resolveFlowmeterFieldValues(draft, customColumns);
-  const targetBucket = normalizeLocationBucketKey(draft.location);
+  const targetBucket = resolveFlowmeterBucketKey(draft.location, draft.customValues, sharedGroups);
   const draftDateTs = parseDateDDMMYYYY(draft.operationDate || '')?.getTime() ?? Infinity;
 
-  const sameLocRecords = existingRecords.filter((rec) => {
+  const sameMeterRecords = existingRecords.filter((rec) => {
     if (editingId && rec.id === editingId) return false;
-    if (normalizeLocationBucketKey(rec.location) !== targetBucket) return false;
+    const recBucket = resolveFlowmeterBucketKey(rec.location, rec.customValues, sharedGroups);
+    if (recBucket !== targetBucket) return false;
     const recTs = parseDateDDMMYYYY(rec.operationDate || '')?.getTime() ?? 0;
     return recTs <= draftDateTs;
   });
 
-  if (sameLocRecords.length === 0) {
+  if (sameMeterRecords.length === 0) {
     return {
       currentReading,
       previousReading: null,
       previousDate: null,
+      previousLocation: null,
       expectedQuantity: currentReading !== null ? 0 : null,
       isCarriedForwardIfEmpty: false,
       isNegativeWarning: false,
     };
   }
 
-  const computed = applyFlowmeterCarryForward(sameLocRecords, customColumns);
+  const computed = applyFlowmeterCarryForward(sameMeterRecords, customColumns, sharedGroups);
   let latestRow: FlowmeterComputedRow | null = null;
   let latestTs = -1;
   for (const row of computed.rows) {
@@ -591,6 +962,7 @@ export function previewFlowmeterDraftDelta(
       currentReading,
       previousReading: null,
       previousDate: null,
+      previousLocation: null,
       expectedQuantity: currentReading !== null ? 0 : null,
       isCarriedForwardIfEmpty: false,
       isNegativeWarning: false,
@@ -602,6 +974,7 @@ export function previewFlowmeterDraftDelta(
       currentReading: null,
       previousReading: latestRow.effectiveReading,
       previousDate: latestRow.date,
+      previousLocation: latestRow.location,
       expectedQuantity: 0,
       isCarriedForwardIfEmpty: true,
       isNegativeWarning: false,
@@ -615,6 +988,7 @@ export function previewFlowmeterDraftDelta(
     currentReading,
     previousReading: latestRow.effectiveReading,
     previousDate: latestRow.date,
+    previousLocation: latestRow.location,
     expectedQuantity,
     isCarriedForwardIfEmpty: false,
     isNegativeWarning: expectedQuantity < 0,

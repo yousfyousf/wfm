@@ -87,9 +87,21 @@ import {
   type TemplateWorkspaceSchema,
 } from '../utils/templateWorkspaceConfig';
 import {
+  addManagedFlowmeterLocation,
+  AL_GHAZALAH_TEMPLATE_ID,
   applyFlowmeterCarryForward,
+  buildFlowmeterMonthlyMatrix,
+  FLOWMETER_METER_ID_CUSTOM_KEY,
+  FLOWMETER_READING_CUSTOM_KEY,
+  GAZALA_WATER_LOCATIONS,
   isFlowmeterTemplate,
+  isGazalaWaterDistributionTemplate,
+  loadFlowmeterSharedGroups,
+  loadManagedFlowmeterLocations,
+  parseNumericReading,
   previewFlowmeterDraftDelta,
+  saveFlowmeterSharedGroups,
+  type FlowmeterGroupMap,
 } from '../utils/flowmeterLogic';
 import {
   prepareDraftForDynamicSubmit,
@@ -382,10 +394,73 @@ export const ActiveTemplateInspectionView: React.FC<
   const [lastBulkEditSnapshot, setLastBulkEditSnapshot] =
     useState<BulkEditSnapshot | null>(null);
 
+  const isGazalaActive = useMemo(
+    () =>
+      isGazalaWaterDistributionTemplate({
+        templateId: tpl.id || templateTab.id,
+        programName: templateTab.name,
+        templateName: tpl.name,
+      }),
+    [tpl.id, templateTab.id, templateTab.name, tpl.name]
+  );
+
+  const [managedLocationsRevision, setManagedLocationsRevision] = useState(0);
+  const [sharedFlowmeterGroups, setSharedFlowmeterGroups] = useState<FlowmeterGroupMap>(() =>
+    loadFlowmeterSharedGroups(tpl.id || templateTab.id || AL_GHAZALAH_TEMPLATE_ID)
+  );
+
+  useEffect(() => {
+    setSharedFlowmeterGroups(
+      loadFlowmeterSharedGroups(tpl.id || templateTab.id || AL_GHAZALAH_TEMPLATE_ID)
+    );
+  }, [tpl.id, templateTab.id]);
+
+  const handleAddKnownLocation = (newLoc: string) => {
+    const clean = newLoc.replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    const targetTplId = tpl.id || (isGazalaActive ? AL_GHAZALAH_TEMPLATE_ID : templateTab.id);
+    addManagedFlowmeterLocation(
+      targetTplId,
+      clean,
+      isGazalaActive ? GAZALA_WATER_LOCATIONS : []
+    );
+    setManagedLocationsRevision((v) => v + 1);
+    setDraft((prev) => ({ ...prev, location: clean }));
+    onNotify?.('success', `تمت إضافة "${clean}" إلى قائمة المواقع المعتمدة.`);
+  };
+
+  const handleChangeSharedFlowmeterGroup = (location: string, meterGroupId: string) => {
+    const cleanLocKey = location.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!cleanLocKey) return;
+    const targetTplId = tpl.id || templateTab.id || AL_GHAZALAH_TEMPLATE_ID;
+    setSharedFlowmeterGroups((prev) => {
+      const next = { ...prev };
+      const trimmedId = meterGroupId.trim();
+      if (trimmedId) {
+        next[cleanLocKey] = trimmedId;
+      } else {
+        delete next[cleanLocKey];
+      }
+      return saveFlowmeterSharedGroups(targetTplId, next);
+    });
+  };
+
   const knownLocations = useMemo(() => {
-    const isCustomOrFlowmeter =
-      isFlowmeterActive || (Array.isArray(tpl.sampleRows) && tpl.sampleRows.length > 0);
-    const set = new Set<string>(isCustomOrFlowmeter ? [] : DEFAULT_LOCATIONS);
+    void managedLocationsRevision;
+    const set = new Set<string>();
+    if (isGazalaActive) {
+      GAZALA_WATER_LOCATIONS.forEach((loc) => set.add(loc));
+      loadManagedFlowmeterLocations(tpl.id || AL_GHAZALAH_TEMPLATE_ID).forEach((loc) => {
+        if (loc.trim()) set.add(loc.trim());
+      });
+    } else if (isFlowmeterActive) {
+      loadManagedFlowmeterLocations(tpl.id || templateTab.id).forEach((loc) => {
+        if (loc.trim()) set.add(loc.trim());
+      });
+    } else if (!Array.isArray(tpl.sampleRows) || tpl.sampleRows.length === 0) {
+      DEFAULT_LOCATIONS.forEach((loc) => set.add(loc));
+    }
+
     if (Array.isArray(tpl.sampleRows)) {
       for (const sample of tpl.sampleRows) {
         if (sample && typeof sample === 'object') {
@@ -395,7 +470,8 @@ export const ActiveTemplateInspectionView: React.FC<
             (typeof rec['الموقع'] === 'string' ? rec['الموقع'] : '') ||
             (typeof rec['المدينة'] === 'string' ? rec['المدينة'] : '') ||
             (typeof rec['القرية'] === 'string' ? rec['القرية'] : '') ||
-            (typeof rec['المدينة / القرية'] === 'string' ? rec['المدينة / القرية'] : '');
+            (typeof rec['المدينة / القرية'] === 'string' ? rec['المدينة / القرية'] : '') ||
+            (typeof rec['اسم المدينة/ قرية'] === 'string' ? rec['اسم المدينة/ قرية'] : '');
           if (directLoc.trim()) set.add(directLoc.trim());
         }
       }
@@ -404,7 +480,7 @@ export const ActiveTemplateInspectionView: React.FC<
       if (r.location?.trim()) set.add(r.location.trim());
     }
     return Array.from(set);
-  }, [reports, isFlowmeterActive, tpl.sampleRows]);
+  }, [reports, isFlowmeterActive, isGazalaActive, tpl.id, templateTab.id, tpl.sampleRows, managedLocationsRevision]);
 
   const { knownReportIssues, knownAssignmentIssues } = useMemo(
     () => ({
@@ -550,10 +626,136 @@ export const ActiveTemplateInspectionView: React.FC<
   const flowmeterCarryResult = useMemo(
     () =>
       isFlowmeterActive
-        ? applyFlowmeterCarryForward(filteredReports, customColumns)
+        ? applyFlowmeterCarryForward(filteredReports, customColumns, sharedFlowmeterGroups)
         : null,
-    [isFlowmeterActive, filteredReports, customColumns]
+    [isFlowmeterActive, filteredReports, customColumns, sharedFlowmeterGroups]
   );
+
+  const [showFlowmeterMatrix, setShowFlowmeterMatrix] = useState(false);
+
+  const flowmeterMatrix = useMemo(
+    () =>
+      isFlowmeterActive
+        ? buildFlowmeterMonthlyMatrix({
+            records: filteredReports,
+            locations: isGazalaActive ? knownLocations : knownLocations,
+            customColumns,
+            monthYear: showAllMonths ? undefined : selectedMonth,
+            sharedGroups: sharedFlowmeterGroups,
+          })
+        : null,
+    [
+      isFlowmeterActive,
+      isGazalaActive,
+      filteredReports,
+      knownLocations,
+      customColumns,
+      showAllMonths,
+      selectedMonth,
+      sharedFlowmeterGroups,
+    ]
+  );
+
+  const handleInlineMatrixReadingCommit = (
+    loc: string,
+    date: string,
+    rawVal: string,
+    existingRecordIds?: string[]
+  ) => {
+    const trimmed = rawVal.trim();
+    if (trimmed !== '' && parseNumericReading(trimmed) === null) {
+      onNotify?.('error', 'يرجى إدخال قيمة رقمية صالحة لقرائة الفلومياتر.');
+      return;
+    }
+    const opName = operatorProfile.name?.trim() || 'مستخدم القالب';
+    const opPhone = operatorProfile.phone?.trim() || '';
+    const targetId = existingRecordIds && existingRecordIds.length > 0
+      ? existingRecordIds[existingRecordIds.length - 1]
+      : null;
+
+    const prevPreview = previewFlowmeterDraftDelta(
+      {
+        operationDate: date,
+        location: loc,
+        customValues: { [FLOWMETER_READING_CUSTOM_KEY]: trimmed },
+        reportIssue: '',
+        beforeImageDataUrl: '',
+      },
+      reports,
+      targetId,
+      customColumns,
+      sharedFlowmeterGroups
+    );
+    if (prevPreview.isNegativeWarning) {
+      onNotify?.(
+        'error',
+        `تنبيه: القراءة المدخلة (${prevPreview.currentReading}) أقل من آخر قراءة لنفس الفلوميتر (${prevPreview.previousReading}) في "${loc}" (الكمية: ${prevPreview.expectedQuantity}).`
+      );
+    }
+
+    if (targetId) {
+      setReports((prev) =>
+        prev.map((rec) => {
+          if (rec.id !== targetId) return rec;
+          const nextCustom = {
+            ...(rec.customValues || {}),
+            [FLOWMETER_READING_CUSTOM_KEY]: trimmed,
+          };
+          return bindRecordToAccount(
+            {
+              ...rec,
+              customValues: nextCustom,
+              updatedAt: new Date().toISOString(),
+            },
+            { operatorName: opName, operatorPhone: opPhone },
+            { isUpdate: true }
+          );
+        })
+      );
+      return;
+    }
+
+    if (trimmed === '') return;
+
+    const nowIso = new Date().toISOString();
+    const monthYear = extractMonthYear(date) || selectedMonth;
+    const newRec = bindRecordToAccount(
+      {
+        id: `tpl-rec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        contractor: 'الخريف',
+        reportType: 'قراءة الفولوميتر',
+        location: loc,
+        workOrder: `FM-${date.replace(/-/g, '')}-${reports.length + 1}`,
+        operationDate: date,
+        operationStartTime: '08:00',
+        whatsappReceivedTime: '',
+        assignmentDate: date,
+        assignmentTime: '08:00',
+        reportIssue: '',
+        assignmentDelayMinutes: 0,
+        assignmentIssue: '',
+        beforeImageDataUrl: '',
+        beforeImageName: '',
+        afterImageDataUrl: '',
+        afterImageName: '',
+        customValues: {
+          [FLOWMETER_READING_CUSTOM_KEY]: trimmed,
+          ...(sharedFlowmeterGroups[loc.replace(/\s+/g, ' ').trim().toLowerCase()]
+            ? {
+                [FLOWMETER_METER_ID_CUSTOM_KEY]:
+                  sharedFlowmeterGroups[loc.replace(/\s+/g, ' ').trim().toLowerCase()],
+              }
+            : {}),
+        },
+        monthYear,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        programName: templateTab.name,
+      } as ReportRecord,
+      { operatorName: opName, operatorPhone: opPhone }
+    );
+    setReports((prev) => [...prev, newRec]);
+  };
 
   const shareExcelFilename = useMemo(
     () =>
@@ -599,11 +801,17 @@ export const ActiveTemplateInspectionView: React.FC<
 
   const commitReportSubmission = (resolvedDraft: ReportDraft) => {
     if (isFlowmeterActive) {
-      const preview = previewFlowmeterDraftDelta(resolvedDraft, reports, editingId, customColumns);
+      const preview = previewFlowmeterDraftDelta(
+        resolvedDraft,
+        reports,
+        editingId,
+        customColumns,
+        sharedFlowmeterGroups
+      );
       if (preview.isNegativeWarning) {
         const warnMsg = isEn
-          ? `Warning: Current reading (${preview.currentReading}) is lower than previous reading (${preview.previousReading}) at "${resolvedDraft.location}". Daily quantity is negative (${preview.expectedQuantity}).`
-          : `تنبيه نقص العداد: القراءة المدخلة (${preview.currentReading}) أقل من القراءة السابقة (${preview.previousReading}) في موقع "${resolvedDraft.location}" (الكمية: ${preview.expectedQuantity}). تم تسجيل التنبيه!`;
+          ? `Warning: Current reading (${preview.currentReading}) is lower than latest meter reading (${preview.previousReading}) at "${resolvedDraft.location}". Daily quantity is negative (${preview.expectedQuantity}).`
+          : `تنبيه نقص العداد: القراءة المدخلة (${preview.currentReading}) أقل من آخر قراءة لنفس الفلوميتر (${preview.previousReading}) في موقع "${resolvedDraft.location}" (الكمية المستهلكة: ${preview.expectedQuantity}).`;
         onNotify?.('error', warnMsg);
       }
     }
@@ -732,7 +940,12 @@ export const ActiveTemplateInspectionView: React.FC<
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const preparedDraft = prepareDraftForDynamicSubmit(draft, formModel);
+    const preparedDraft = prepareDraftForDynamicSubmit(
+      draft,
+      formModel,
+      reports.length,
+      isGazalaActive ? knownLocations : undefined
+    );
     const errs =
       formModel.mode === 'complaints'
         ? validateReportDraft(preparedDraft, {
@@ -741,6 +954,8 @@ export const ActiveTemplateInspectionView: React.FC<
           })
         : validateDynamicTemplateDraft(preparedDraft, formModel, {
             columnTitles,
+            allowedFlowmeterLocations: isGazalaActive ? knownLocations : undefined,
+            requireAllowedFlowmeterLocation: isGazalaActive,
           });
     const shouldCheckDuplicateWo =
       !isFlowmeterActive && formModel.isCoreVisible('أمر العمل \\ العملية');
@@ -764,6 +979,7 @@ export const ActiveTemplateInspectionView: React.FC<
     }
     if (errs.length > 0) {
       setValidationErrors(errs);
+      onNotify?.('error', errs[0]);
       return;
     }
 
@@ -953,6 +1169,8 @@ export const ActiveTemplateInspectionView: React.FC<
           activeAccentColor,
           language,
           programName: templateTab.name,
+          flowmeterLocations: isGazalaActive ? knownLocations : undefined,
+          sharedFlowmeterGroups: isFlowmeterActive ? sharedFlowmeterGroups : undefined,
         });
         triggerBlobDownload(blob, finalFilename);
         onNotify?.('success', `تم تصدير "${finalFilename}" بنجاح.`);
@@ -999,6 +1217,8 @@ export const ActiveTemplateInspectionView: React.FC<
         activeAccentColor,
         language,
         programName: templateTab.name,
+        flowmeterLocations: isGazalaActive ? knownLocations : undefined,
+        sharedFlowmeterGroups: isFlowmeterActive ? sharedFlowmeterGroups : undefined,
       });
       const safeWo = (rec.workOrder || rec.id || 'report').replace(
         /[^\w\u0600-\u06FF-]/g,
@@ -1025,6 +1245,8 @@ export const ActiveTemplateInspectionView: React.FC<
         activeAccentColor,
         language,
         programName: templateTab.name,
+        flowmeterLocations: isGazalaActive ? knownLocations : undefined,
+        sharedFlowmeterGroups: isFlowmeterActive ? sharedFlowmeterGroups : undefined,
       });
       const stamp = new Date().toISOString().slice(0, 10);
       const filename = `${templateTab.name}_محدد_${targetRecords.length}_${stamp}.xlsx`;
@@ -1049,6 +1271,8 @@ export const ActiveTemplateInspectionView: React.FC<
       activeAccentColor,
       language,
       programName: templateTab.name,
+      flowmeterLocations: isGazalaActive ? knownLocations : undefined,
+      sharedFlowmeterGroups: isFlowmeterActive ? sharedFlowmeterGroups : undefined,
     });
     setPreparedMonthBlobState({ format, blob });
     return blob;
@@ -1434,6 +1658,13 @@ export const ActiveTemplateInspectionView: React.FC<
           templateCategory={tpl.category}
           existingReports={reports}
           isFlowmeterMode={isFlowmeterActive}
+          requireAllowedLocation={isGazalaActive}
+          onAddKnownLocation={isFlowmeterActive ? handleAddKnownLocation : undefined}
+          sharedFlowmeterGroups={isFlowmeterActive ? sharedFlowmeterGroups : undefined}
+          onChangeSharedFlowmeterGroup={
+            isFlowmeterActive ? handleChangeSharedFlowmeterGroup : undefined
+          }
+          onNotify={onNotify}
           flexibleWorkOrder={true}
           duplicateWorkOrderRecord={liveDuplicateWorkOrder}
           onViewDuplicateRecord={handleViewDuplicateRecord}
@@ -1442,6 +1673,194 @@ export const ActiveTemplateInspectionView: React.FC<
           onSubmit={handleSubmit}
           onReset={handleReset}
         />
+
+        {isFlowmeterActive && flowmeterMatrix && (
+          <div
+            data-testid="gazala-matrix-preview"
+            className="glass-surface rounded-2xl border border-sky-500/25 p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                  {isEn
+                    ? `Horizontal Daily Matrix View (${flowmeterMatrix.locations.length} sites × ${flowmeterMatrix.dates.length} dates)`
+                    : `الجدول الأفقي للتوزيع اليومي (${flowmeterMatrix.locations.length} موقع × ${flowmeterMatrix.dates.length} تاريخ مسجل)`}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isEn
+                    ? 'Edit any reading cell directly to recalculate consumed deltas & TOTAL. Unrecorded days auto-carry forward (0).'
+                    : 'يمكنك تعديل أي خلية قراءة مباشرة داخل الجدول لإعادة حساب الكمية المستهلكة وTOTAL فوراً — والأيام غير المسجلة تُرحّل تلقائياً (0).'}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <span
+                  data-testid="gazala-matrix-grand-total"
+                  className="rounded-lg bg-sky-500/12 border border-sky-500/30 px-2.5 py-1 text-xs font-bold font-mono-num text-sky-700 dark:text-sky-300"
+                >
+                  TOTAL: {flowmeterMatrix.grandTotal.toLocaleString('en-US')}
+                </span>
+                <button
+                  type="button"
+                  data-testid="toggle-gazala-matrix-btn"
+                  onClick={() => setShowFlowmeterMatrix((prev) => !prev)}
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white/80 dark:bg-slate-900/75 px-3 py-1.5 text-xs font-bold text-slate-800 dark:text-slate-100 cursor-pointer"
+                >
+                  {showFlowmeterMatrix
+                    ? isEn
+                      ? 'Collapse Matrix'
+                      : 'طي الجدول الأفقي'
+                    : isEn
+                    ? 'Show Horizontal Matrix'
+                    : 'عرض الجدول الأفقي كاملاً'}
+                </button>
+              </div>
+            </div>
+
+            {showFlowmeterMatrix && (
+              <div className="overflow-x-auto max-h-96 rounded-xl border border-slate-200 dark:border-slate-700">
+                <table className="w-full text-[11px] border-collapse">
+                  <thead className="sticky top-0 z-10 bg-slate-800 text-white">
+                    <tr>
+                      <th
+                        rowSpan={2}
+                        className="px-3 py-2 border border-slate-700 text-start whitespace-nowrap sticky start-0 bg-slate-800 z-20"
+                      >
+                        اسم المدينة/ قرية
+                      </th>
+                      {flowmeterMatrix.dates.map((d, dIdx) => (
+                        <th
+                          key={d}
+                          colSpan={3}
+                          className="px-2 py-1.5 border border-slate-700 text-center font-mono-num whitespace-nowrap"
+                        >
+                          {flowmeterMatrix.isoDates[dIdx] || d}
+                        </th>
+                      ))}
+                      <th className="px-3 py-1.5 border border-slate-700 text-center whitespace-nowrap">
+                        {formatArabicMonthLabel(selectedMonth)}
+                      </th>
+                    </tr>
+                    <tr>
+                      {flowmeterMatrix.dates.map((d) => (
+                        <React.Fragment key={`${d}-sub`}>
+                          <th className="px-2 py-1 border border-slate-700 whitespace-nowrap">صوره الفولمياتر</th>
+                          <th className="px-2 py-1 border border-slate-700 whitespace-nowrap">قرائة الفلومياتر</th>
+                          <th className="px-2 py-1 border border-slate-700 whitespace-nowrap">الكمية المستهلكه</th>
+                        </React.Fragment>
+                      ))}
+                      <th className="px-3 py-1 border border-slate-700 text-center whitespace-nowrap">
+                        TOTAL
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="bg-white dark:bg-slate-900 divide-y divide-slate-200 dark:divide-slate-800">
+                    {flowmeterMatrix.locations.map((loc) => (
+                      <tr key={loc} className="hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                        <td className="px-3 py-1.5 font-semibold text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 whitespace-nowrap sticky start-0 bg-white dark:bg-slate-900">
+                          {loc}
+                        </td>
+                        {flowmeterMatrix.dates.map((d, dIdx) => {
+                          const cell = flowmeterMatrix.cells[loc]?.[d];
+                          const cellValueStr =
+                            cell?.reading !== null && cell?.reading !== undefined
+                              ? String(cell.reading)
+                              : '';
+                          return (
+                            <React.Fragment key={`${loc}-${d}`}>
+                              <td className="px-2 py-1 text-center border border-slate-200 dark:border-slate-800">
+                                {cell?.photoUrl ? (
+                                  <img
+                                    src={cell.photoUrl}
+                                    alt={`${loc} ${d}`}
+                                    className="w-8 h-8 object-cover rounded mx-auto"
+                                  />
+                                ) : (
+                                  <span className="text-slate-400">—</span>
+                                )}
+                              </td>
+                              <td
+                                className={`px-1.5 py-1 text-center font-mono-num border border-slate-200 dark:border-slate-800 ${
+                                  cell?.isNegativeDelta
+                                    ? 'bg-rose-50/70 dark:bg-rose-950/30'
+                                    : ''
+                                }`}
+                              >
+                                <input
+                                  type="number"
+                                  step="any"
+                                  dir="ltr"
+                                  aria-label={`قرائة الفلومياتر ${loc} ${d}`}
+                                  data-testid={`matrix-reading-input-${dIdx}`}
+                                  key={`${loc}|${d}|${cellValueStr}|${cell?.isCarriedForward ? 'cf' : 'raw'}`}
+                                  defaultValue={cellValueStr}
+                                  placeholder="—"
+                                  onBlur={(e) => {
+                                    const nextVal = e.currentTarget.value.trim();
+                                    if (nextVal !== cellValueStr) {
+                                      handleInlineMatrixReadingCommit(
+                                        loc,
+                                        d,
+                                        nextVal,
+                                        cell?.recordIds
+                                      );
+                                    }
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.currentTarget.blur();
+                                    }
+                                  }}
+                                  className={`w-24 font-mono-num text-center rounded border px-1.5 py-0.5 text-[11px] bg-transparent focus:bg-white dark:focus:bg-slate-800 focus:border-sky-500 focus:outline-none ${
+                                    cell?.isCarriedForward
+                                      ? 'text-slate-400 italic border-dashed border-slate-300/70 dark:border-slate-700'
+                                      : 'text-slate-800 dark:text-slate-100 font-semibold border-slate-200 dark:border-slate-700'
+                                  }`}
+                                />
+                              </td>
+                              <td
+                                className={`px-2 py-1 text-center font-mono-num font-bold border border-slate-200 dark:border-slate-800 ${
+                                  cell?.isNegativeDelta
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : 'text-sky-700 dark:text-sky-300'
+                                }`}
+                              >
+                                {cell?.reading !== null && cell?.reading !== undefined
+                                  ? cell.dailyQuantity
+                                  : 0}
+                              </td>
+                            </React.Fragment>
+                          );
+                        })}
+                        <td className="px-3 py-1.5 text-center font-mono-num font-bold text-emerald-700 dark:text-emerald-300 border border-slate-200 dark:border-slate-800">
+                          {flowmeterMatrix.siteTotals[loc] ?? 0}
+                        </td>
+                      </tr>
+                    ))}
+                    {flowmeterMatrix.locations.length > 0 && (
+                      <tr className="bg-slate-100 dark:bg-slate-800/80 font-bold">
+                        <td className="px-3 py-1.5 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 sticky start-0 bg-slate-100 dark:bg-slate-800">
+                          TOTAL
+                        </td>
+                        {flowmeterMatrix.dates.map((d) => (
+                          <React.Fragment key={`total-${d}`}>
+                            <td className="px-2 py-1 border border-slate-300 dark:border-slate-700" />
+                            <td className="px-2 py-1 border border-slate-300 dark:border-slate-700" />
+                            <td className="px-2 py-1 text-center font-mono-num text-sky-800 dark:text-sky-300 border border-slate-300 dark:border-slate-700">
+                              {flowmeterMatrix.dateTotals[d] ?? 0}
+                            </td>
+                          </React.Fragment>
+                        ))}
+                        <td className="px-3 py-1.5 text-center font-mono-num text-emerald-800 dark:text-emerald-300 border border-slate-300 dark:border-slate-700">
+                          {flowmeterMatrix.grandTotal}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
 
         <ReportsTable
           reports={filteredReports}

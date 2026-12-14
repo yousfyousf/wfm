@@ -64,7 +64,7 @@ import { ReportForm } from './components/ReportForm';
 import { ReportsTable } from './components/ReportsTable';
 import { WorkspaceKpiStatCards } from './components/WorkspaceKpiStatCards';
 import { OneDriveSettingsModal } from './components/OneDriveSettingsModal';
-import { ExcelSpecView } from './components/ExcelSpecView';
+import { ExcelSpecView, type ExcelHubSubsectionId } from './components/ExcelSpecView';
 import { ReportsAnalyticsSection } from './components/ReportsAnalyticsSection';
 import { AlertsBanner } from './components/AlertsBanner';
 import {
@@ -569,7 +569,9 @@ export default function App() {
     minWidth: number;
   }>({ top: 0, left: 0, minWidth: 196 });
   const [excelSpecTargetId, setExcelSpecTargetId] = useState<string>(MAIN_WORKSPACE_TEMPLATE_ID);
+  const [excelHubSubsection, setExcelHubSubsection] = useState<ExcelHubSubsectionId>('editor');
   const [excelStyleTargetId, setExcelStyleTargetId] = useState<string>('main_workspace');
+  const [lastWorkspaceTemplateId, setLastWorkspaceTemplateId] = useState<string>('workspace_main');
 
   const collectTemplateReportsMap = useCallback((): Record<string, unknown[]> => {
     const out: Record<string, unknown[]> = {};
@@ -668,6 +670,13 @@ export default function App() {
   useEffect(() => {
     if (activeTab === 'posts') {
       setUnreadPostsCount(0);
+    }
+    if (activeTab === 'workspace') {
+      setLastWorkspaceTemplateId('workspace_main');
+      setExcelSpecTargetId(MAIN_WORKSPACE_TEMPLATE_ID);
+    } else if (appliedTemplateTabsRef.current.some((t) => t.id === activeTab)) {
+      setLastWorkspaceTemplateId(activeTab);
+      setExcelSpecTargetId(activeTab);
     }
     setCommunityDropdownOpen(false);
   }, [activeTab]);
@@ -3260,7 +3269,7 @@ export default function App() {
   const handleApplySharedTemplate = useCallback(
     (rawTpl: PublicSharedTemplate) => {
       const normalized = normalizeAndEnsureTemplateCompatibility(rawTpl);
-      const tpl = toApplicableSharedTemplate(normalized);
+      const tpl = toApplicableSharedTemplate(normalized, rawTpl.id);
       const { tabs, targetTabId } = upsertAppliedTemplateTab(appliedTemplateTabsRef.current, tpl);
       appliedTemplateTabsRef.current = tabs;
       setAppliedTemplateTabs(tabs);
@@ -3272,8 +3281,17 @@ export default function App() {
       setActiveTab(targetTabId);
 
       // Register template application/sync immediately in Dashboard with operator identity
-      void recordTemplateTrial(tpl.id);
-      if (tpl.id.startsWith('imported_tpl_') || tpl.id.startsWith('custom_preset_')) {
+      const isClientLocalTemplateId =
+        tpl.id.startsWith('imported_') ||
+        tpl.id.startsWith('custom_preset_') ||
+        tpl.id.startsWith('rollback_');
+      if (!isClientLocalTemplateId) {
+        void recordTemplateTrial(tpl.id);
+      }
+      if (
+        tpl.id.startsWith('imported_') ||
+        tpl.id.startsWith('custom_preset_')
+      ) {
         void publishUiTemplate({
           name: tpl.name,
           description: tpl.description,
@@ -6203,6 +6221,7 @@ export default function App() {
                   saveAnalyticsPanelsConfig(nextPanels);
                 }}
                 templateOptions={comprehensiveTemplateOptions}
+                activeWorkspaceTemplateId={lastWorkspaceTemplateId}
                 lowSpecMode={appearance.lowSpecMode}
               />
             </motion.div>
@@ -6315,6 +6334,50 @@ export default function App() {
                 templateTargets={excelTemplateTargets}
                 selectedTargetId={resolvedExcelSpecTargetId}
                 onSelectTargetId={(nextId) => setExcelSpecTargetId(nextId)}
+                activeSubsection={excelHubSubsection}
+                onSelectSubsection={setExcelHubSubsection}
+                onOpenProgramCustomizer={() => setProgramCustomizerOpen(true)}
+                excelStyleConfig={
+                  resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID
+                    ? excelStyleConfig
+                    : activeExcelSpecSchema.excelStyle
+                }
+                activeAccentColor={appearance.accentColor}
+                onChangeExcelStyle={(nextStyle) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    setExcelStyleConfig(nextStyle);
+                    saveExcelStyleConfig(nextStyle);
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) => ({
+                      ...s,
+                      excelStyle: nextStyle,
+                    }));
+                  }
+                }}
+                onResetExcelStyle={() => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    const resetCfg = resetExcelStyleConfig();
+                    setExcelStyleConfig(resetCfg);
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) => ({
+                      ...s,
+                      excelStyle: { ...DEFAULT_EXCEL_STYLE_CONFIG },
+                    }));
+                  }
+                }}
+                analyticsPanels={analyticsPanels}
+                onAnalyticsPanelsChange={(nextPanels) => {
+                  setAnalyticsPanels(nextPanels);
+                  saveAnalyticsPanelsConfig(nextPanels);
+                }}
+                onOpenComprehensiveAnalytics={(tplId) => {
+                  if (tplId) {
+                    setLastWorkspaceTemplateId(
+                      tplId === MAIN_WORKSPACE_TEMPLATE_ID ? 'workspace_main' : tplId
+                    );
+                  }
+                  setActiveTab('analytics');
+                }}
               />
             </motion.div>
           )}
@@ -6792,6 +6855,10 @@ export default function App() {
         onNotify={(message) => setDriveBackupToast({ type: 'success', message })}
         onOpenProgramCustomizer={() => setProgramCustomizerOpen(true)}
         onOpenExcelStyle={() => setExcelStyleModalOpen(true)}
+        onOpenExcelSubsection={(sub) => {
+          setExcelHubSubsection(sub);
+          setActiveTab('excel');
+        }}
         onOpenAlertsBackupSettings={() => setSettingsOpen(true)}
         onOpenComposio={() => setComposioModalOpen(true)}
         onOpenDataProtection={() => setAppLockModalOpen(true)}
