@@ -243,27 +243,23 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Update Android SDK and install components
-        run: |
-          echo "Updating Android SDK tools..."
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          "$SDKMANAGER" --update 2>/dev/null || true
-          echo "Accepting Android SDK licenses..."
-          yes | "$SDKMANAGER" --licenses 2>/dev/null || true
-          echo "Installing required Android SDK components..."
-          "$SDKMANAGER" --install "platform-tools" "platforms;android-34" "build-tools;34.0.0" || {
-            echo '::error::Failed to install Android SDK components'
-            exit 1
-          }
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          api-level: 34
+          ndk-version: r27c
+          build-tools-version: 34.0.0
+          cmdline-tools-version: latest
+          cache: true
 
       - name: Check SDK installation
         run: |
           echo "Verifying SDK installation..."
-          "$SDKMANAGER" --list | grep -q 'platforms;android-34' || {
+          ls -la "$ANDROID_HOME/platforms/" | grep -q "android-34" || {
             echo '::error::Android platform 34 not installed'
             exit 1
           }
-          "$SDKMANAGER" --list | grep -q 'build-tools;34.0.0' || {
+          ls -la "$ANDROID_HOME/build-tools/" | grep -q "34.0.0" || {
             echo '::error::Android build-tools 34.0.0 not installed'
             exit 1
           }
