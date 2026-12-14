@@ -1,0 +1,36 @@
+[package]
+name = "wfm_github_updates"
+version = "0.1.0"
+edition = "2021"
+description = "Rust port of server/githubUpdates.ts: GitHub release/version check + trusted download metadata."
+license = "MIT"
+
+[lib]
+crate-type = ["lib"]
+
+# The default build uses only pure-Rust crates so it links with rust-lld on
+# machines without a full native C toolchain (Windows GNU/MSVC). The real
+# `reqwest` HTTP fetcher is behind the `http` feature and is exercised in CI.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+base64 = "0.22"
+async-trait = "0.1"
+
+reqwest = { version = "0.12", optional = true, default-features = false, features = ["json", "rustls-tls"] }
+
+[features]
+default = []
+http = ["reqwest"]
+
+# No default dev-dependencies: the library is pure-Rust (no native C deps) so
+# it links with rust-lld on machines without a full MSVC/MinGW toolchain. The
+# test harness drives the (synchronous) mock fetcher with a no-op waker, so it
+# needs no async runtime either.
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

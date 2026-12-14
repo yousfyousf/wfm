@@ -1,10 +1,48 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+:root {
+  --app-accent: #1E3A5F;
+  --app-accent-strong: #162D4A;
+  --app-accent-soft: rgba(30, 58, 95, 0.12);
+  --app-accent-border: rgba(30, 58, 95, 0.28);
+  --app-accent-rgb: 30, 58, 95;
+  --app-bg-base: #eef4fb;
+  --app-mesh-1: rgba(14, 165, 233, 0.20);
+  --app-mesh-2: rgba(16, 185, 129, 0.16);
+  --app-mesh-3: rgba(99, 102, 241, 0.14);
+  --glass-bg: rgba(255, 255, 255, 0.76);
+  --glass-subtle-bg: rgba(248, 250, 252, 0.66);
+  --glass-border: rgba(148, 163, 184, 0.34);
+  --glass-blur: 18px;
+}
+
+html.dark {
+  --app-accent: #0ea5e9;
+  --app-accent-strong: #0284c7;
+  --app-accent-soft: rgba(14, 165, 233, 0.18);
+  --app-accent-border: rgba(14, 165, 233, 0.40);
+  --app-accent-rgb: 14, 165, 233;
+  --app-bg-base: #050b16;
+  --app-mesh-1: rgba(14, 165, 233, 0.28);
+  --app-mesh-2: rgba(20, 184, 166, 0.22);
+  --app-mesh-3: rgba(99, 102, 241, 0.18);
+  --glass-bg: rgba(15, 23, 42, 0.56);
+  --glass-subtle-bg: rgba(30, 41, 59, 0.44);
+  --glass-border: rgba(255, 255, 255, 0.14);
+  --glass-blur: 18px;
+}
+
 @layer base {
   html {
     font-family: "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif;
     scroll-behavior: auto;
+    overflow-x: clip;
+  }
+
+  body {
+    overflow-x: clip;
+    background-color: var(--app-bg-base);
   }
 
   .font-mono-num {
@@ -12,19 +50,18 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* أشرطة تمرير حديثة ومتوافقة مع ألوان القالب (عمودي وأفقي) */
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgba(30, 58, 95, 0.42) rgba(148, 163, 184, 0.14);
+    scrollbar-color: rgba(var(--app-accent-rgb), 0.45) rgba(148, 163, 184, 0.14);
   }
 
   html.dark * {
-    scrollbar-color: rgba(56, 189, 248, 0.45) rgba(15, 23, 42, 0.45);
+    scrollbar-color: rgba(var(--app-accent-rgb), 0.50) rgba(15, 23, 42, 0.45);
   }
 
   ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+    width: 9px;
+    height: 9px;
   }
 
   ::-webkit-scrollbar-track {
@@ -37,39 +74,9 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: linear-gradient(135deg, rgba(30, 58, 95, 0.52), rgba(14, 116, 144, 0.58));
+    background: linear-gradient(135deg, var(--app-accent), rgba(var(--app-accent-rgb), 0.7));
     border-radius: 9999px;
     border: 2px solid transparent;
-    background-clip: content-box;
-  }
-
-  ::-webkit-scrollbar-thumb:hover {
-    background: linear-gradient(135deg, #1E3A5F, #0284C7);
-    border-width: 1.5px;
-    background-clip: content-box;
-  }
-
-  ::-webkit-scrollbar-thumb:active {
-    background: linear-gradient(135deg, #162D4A, #059669);
-    border-width: 1px;
-    background-clip: content-box;
-  }
-
-  html.dark ::-webkit-scrollbar-thumb {
-    background: linear-gradient(135deg, rgba(56, 189, 248, 0.48), rgba(16, 185, 129, 0.48));
-    border: 2px solid transparent;
-    background-clip: content-box;
-  }
-
-  html.dark ::-webkit-scrollbar-thumb:hover {
-    background: linear-gradient(135deg, #38BDF8, #10B981);
-    border-width: 1.5px;
-    background-clip: content-box;
-  }
-
-  html.dark ::-webkit-scrollbar-thumb:active {
-    background: linear-gradient(135deg, #0EA5E9, #059669);
-    border-width: 1px;
     background-clip: content-box;
   }
 
@@ -78,14 +85,88 @@
   }
 }
 
+.app-ambient-canvas {
+  background-color: var(--app-bg-base);
+  background-image:
+    radial-gradient(900px 520px at 90% -6%, var(--app-mesh-1), transparent 62%),
+    radial-gradient(760px 480px at 8% 12%, var(--app-mesh-2), transparent 60%),
+    radial-gradient(780px 540px at 52% 96%, var(--app-mesh-3), transparent 64%);
+  background-attachment: scroll;
+  background-position: var(--canvas-shift-x, 0px) var(--canvas-shift-y, 0px);
+  transition: background-position 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.electron-drag-region {
+  -webkit-app-region: drag;
+}
+
+.electron-drag-region button,
+.electron-drag-region a,
+.electron-drag-region input,
+.electron-drag-region select,
+.electron-drag-region textarea,
+.electron-drag-region [role="button"],
+.electron-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.glass-surface {
+  background: var(--glass-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(175%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(175%);
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    0 12px 34px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+html.dark .glass-surface {
+  box-shadow:
+    0 16px 40px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.glass-subtle {
+  background: var(--glass-subtle-bg);
+  backdrop-filter: blur(calc(var(--glass-blur) * 0.75)) saturate(160%);
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 0.75)) saturate(160%);
+  border: 1px solid var(--glass-border);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.accent-btn {
+  background-color: var(--app-accent);
+  transition: filter 150ms ease, transform 150ms ease;
+}
+
+.accent-btn:hover:not(:disabled) {
+  background-color: var(--app-accent-strong);
+}
+
+.accent-pill {
+  background-color: var(--app-accent-soft);
+  border-color: var(--app-accent-border);
+  color: var(--app-accent);
+}
+
 @page {
   size: A4 landscape;
   margin: 10mm;
 }
 
 @media print {
-  body {
+  body,
+  .app-ambient-canvas {
     background: #ffffff !important;
+    background-image: none !important;
     color: #0f172a !important;
   }
 
@@ -97,3 +178,153 @@
     display: block !important;
   }
 }
+
+@keyframes assistantTargetPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(249, 115, 22, 0.75), 0 0 20px rgba(249, 115, 22, 0.5);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 0 10px rgba(249, 115, 22, 0), 0 0 32px rgba(249, 115, 22, 0.85);
+    transform: scale(1.02);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(249, 115, 22, 0), 0 0 20px rgba(249, 115, 22, 0.5);
+    transform: scale(1);
+  }
+}
+
+.assistant-target-highlight {
+  animation: assistantTargetPulse 1.2s infinite ease-in-out !important;
+  outline: 3px solid #f97316 !important;
+  outline-offset: 4px !important;
+  z-index: 45 !important;
+  position: relative !important;
+  transition: all 0.3s ease !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Low-Spec Mode optimizes backdrop blur, radial meshes & heavy shadows while strictly preserving interactive companion visibility */
+.low-spec-mode.app-ambient-canvas,
+.low-spec-mode .app-ambient-canvas {
+  background-image: none !important;
+  background-attachment: scroll !important;
+}
+
+.low-spec-mode .glass-surface,
+.low-spec-mode .glass-subtle {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06) !important;
+}
+
+@keyframes appWindowEnter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.app-window-enter {
+  animation: appWindowEnter 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.low-spec-mode .app-window-enter,
+.low-spec-mode.app-window-enter {
+  animation: none !important;
+  background-position: 0 0 !important;
+  transition: none !important;
+}
+
+.low-spec-mode [data-testid="companion-character-root"],
+.low-spec-mode [data-testid="companion-avatar-svg"],
+[data-testid="companion-character-root"],
+[data-testid="companion-avatar-svg"] {
+  opacity: 1 !important;
+  visibility: visible !important;
+}
+
+@keyframes lightStreamWave {
+  0%, 100% {
+    transform: translateY(-6px) scaleY(0.85);
+    opacity: 0.35;
+  }
+  50% {
+    transform: translateY(8px) scaleY(1.2);
+    opacity: 0.88;
+  }
+}
+
+/* Multi-style custom mouse cursors: Desktop / Fine-Pointer + Hover ONLY (100% disabled on Android/Touch) */
+@media (pointer: fine) and (hover: hover) and (min-width: 768px) {
+  html[data-cursor-enabled="true"][data-cursor-style="ethereal-orb"] body {
+    cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 24 24'><circle cx='12' cy='12' r='5' fill='%230ea5e9' opacity='0.85'/><circle cx='12' cy='12' r='9' fill='none' stroke='%2338bdf8' stroke-width='1.5'/></svg>") 11 11, auto;
+  }
+  html[data-cursor-enabled="true"][data-cursor-style="ethereal-orb"] button,
+  html[data-cursor-enabled="true"][data-cursor-style="ethereal-orb"] a,
+  html[data-cursor-enabled="true"][data-cursor-style="ethereal-orb"] select,
+  html[data-cursor-enabled="true"][data-cursor-style="ethereal-orb"] [role="button"],
+  html[data-cursor-enabled="true"][data-cursor-style="ethereal-orb"] label {
+    cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><circle cx='12' cy='12' r='6.5' fill='%2310b981' opacity='0.9'/><circle cx='12' cy='12' r='10' fill='none' stroke='%236ee7b7' stroke-width='2'/></svg>") 12 12, pointer;
+  }
+
+  html[data-cursor-enabled="true"][data-cursor-style="precision-dot"] body {
+    cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 20 20'><circle cx='10' cy='10' r='3' fill='%232563eb'/><path d='M10 2v4M10 14v4M2 10h4M14 10h4' stroke='%2360a5fa' stroke-width='1.5' stroke-linecap='round'/></svg>") 10 10, crosshair;
+  }
+  html[data-cursor-enabled="true"][data-cursor-style="precision-dot"] button,
+  html[data-cursor-enabled="true"][data-cursor-style="precision-dot"] a,
+  html[data-cursor-enabled="true"][data-cursor-style="precision-dot"] select,
+  html[data-cursor-enabled="true"][data-cursor-style="precision-dot"] [role="button"],
+  html[data-cursor-enabled="true"][data-cursor-style="precision-dot"] label {
+    cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 22 22'><circle cx='11' cy='11' r='4.2' fill='%2310b981'/><circle cx='11' cy='11' r='8.5' fill='none' stroke='%2334d399' stroke-width='1.5'/></svg>") 11 11, pointer;
+  }
+
+  html[data-cursor-enabled="true"][data-cursor-style="soft-ring"] body {
+    cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><circle cx='12' cy='12' r='8' fill='rgba(14,165,233,0.12)' stroke='%230ea5e9' stroke-width='1.75'/><circle cx='12' cy='12' r='2' fill='%230ea5e9'/></svg>") 12 12, auto;
+  }
+  html[data-cursor-enabled="true"][data-cursor-style="soft-ring"] button,
+  html[data-cursor-enabled="true"][data-cursor-style="soft-ring"] a,
+  html[data-cursor-enabled="true"][data-cursor-style="soft-ring"] select,
+  html[data-cursor-enabled="true"][data-cursor-style="soft-ring"] [role="button"],
+  html[data-cursor-enabled="true"][data-cursor-style="soft-ring"] label {
+    cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='26' height='26' viewBox='0 0 26 26'><circle cx='13' cy='13' r='10' fill='rgba(16,185,129,0.16)' stroke='%2310b981' stroke-width='2'/><circle cx='13' cy='13' r='2.5' fill='%2310b981'/></svg>") 13 13, pointer;
+  }
+
+  html[data-cursor-enabled="true"][data-cursor-style="wameed-mini"] body {
+    cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='26' height='26' viewBox='0 0 26 26'><path d='M16 2c2 3.8 5 6.4 4.2 10.6-.7 3.7-3.4 7.2-6.8 9.2-2.9-2-4.6-4.8-4.4-8.2.2-3.4 2.5-6.2 7-11.6z' fill='%23e0f2fe' stroke='%230ea5e9' stroke-width='1.5'/><circle cx='12.2' cy='12.2' r='1.3' fill='%230284c7'/><circle cx='15.8' cy='12.2' r='1.3' fill='%230284c7'/></svg>") 13 3, auto;
+  }
+  html[data-cursor-enabled="true"][data-cursor-style="wameed-mini"] button,
+  html[data-cursor-enabled="true"][data-cursor-style="wameed-mini"] a,
+  html[data-cursor-enabled="true"][data-cursor-style="wameed-mini"] select,
+  html[data-cursor-enabled="true"][data-cursor-style="wameed-mini"] [role="button"],
+  html[data-cursor-enabled="true"][data-cursor-style="wameed-mini"] label {
+    cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'><path d='M17 2c2.2 4 5.4 7 4.5 11.4-.8 4-3.7 7.8-7.4 10-3.1-2.2-5-5.2-4.8-8.8.2-3.7 2.8-6.7 7.7-12.6z' fill='%23bbf7d0' stroke='%2310b981' stroke-width='1.6'/><circle cx='13' cy='13.2' r='1.4' fill='%23047857'/><circle cx='16.8' cy='13.2' r='1.4' fill='%23047857'/></svg>") 14 3, pointer;
+  }
+}
+
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  html,
+  body,
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  [role="button"],
+  label {
+    cursor: auto !important;
+  }
+}
+

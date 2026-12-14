@@ -1,4 +1,5 @@
-import ExcelJS from 'exceljs';
+import type * as ExcelJS from 'exceljs';
+import {loadExcelJS} from './exceljsLazy';
 
 export interface DashboardEventChange {
   field: string;
@@ -49,10 +50,12 @@ const ACTION_CATEGORY_LABELS: Record<string, string> = {
   LOGIN: 'تسجيل دخول',
   EXPORT: 'استيراد / تصدير',
   SETTINGS: 'تحديث إعدادات',
+  SECURITY: 'حظر / فك حظر',
 };
 
 export function resolveDashboardActionLabel(actionType: string): string {
   const raw = (actionType || '').toLowerCase();
+  if (raw.includes('ban') || raw.includes('unban')) return ACTION_CATEGORY_LABELS.SECURITY;
   if (raw.includes('delete') || raw.includes('remove')) return ACTION_CATEGORY_LABELS.DELETE;
   if (raw.includes('create') || raw === 'add' || raw.includes('report_add')) {
     return ACTION_CATEGORY_LABELS.CREATE;
@@ -173,7 +176,8 @@ function applyDataRowStyle(row: ExcelJS.Row, seq: number, textCols: number[] = [
 export async function exportDashboardEventsToExcelBlob(
   events: DashboardExportEvent[]
 ): Promise<Blob> {
-  const workbook = new ExcelJS.Workbook();
+  const ExcelJSModule = await loadExcelJS();
+  const workbook = new ExcelJSModule.Workbook();
   workbook.creator = 'لوحة المتابعة المركزية - نظام متابعة البلاغات';
   workbook.created = new Date();
 
@@ -318,7 +322,8 @@ export async function exportDashboardEventsToExcelBlob(
 export async function exportSingleDashboardEventToExcelBlob(
   ev: DashboardExportEvent
 ): Promise<Blob> {
-  const workbook = new ExcelJS.Workbook();
+  const ExcelJSModule = await loadExcelJS();
+  const workbook = new ExcelJSModule.Workbook();
   workbook.creator = 'لوحة المتابعة المركزية - نظام متابعة البلاغات';
   workbook.created = new Date();
 

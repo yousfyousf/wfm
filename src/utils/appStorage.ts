@@ -264,3 +264,103 @@ export function mergeUploadedSheetsIntoWorkspace(
 
   return [...uniqueUploaded, ...kept];
 }
+
+export const STORAGE_APP_VERSION_MARKER_KEY = 'balaghat_installed_version_v1';
+
+const PRESERVED_UPGRADE_KEYS = [
+  'balaghat_reports_v1',
+  'balaghat_custom_columns_v1',
+  'balaghat_settings_v1',
+  'balaghat_applied_template_tabs_v1',
+  'balaghat_template_schemas_v1',
+  'balaghat_custom_excel_col_order_v1',
+  'balaghat_column_titles_override_v1',
+  'balaghat_hidden_excel_columns_v1',
+  'balaghat_operator_profile_v1',
+  'balaghat_installed_published_at_v1',
+] as const;
+
+export interface SafeUpgradeMigrationResult {
+  previousVersion: string | null;
+  currentVersion: string;
+  isFreshInstall: boolean;
+  migrated: boolean;
+  preservedKeys: string[];
+}
+
+/**
+ * Losslessly records version transitions on upgrade without ever clearing or
+ * overwriting reports, templates, custom columns, or user preferences.
+ * Ensures fresh installations begin completely clean with zero seed/mock data.
+ */
+export function runSafeUpgradeMigrationIfNeeded(
+  currentVersion: string
+): SafeUpgradeMigrationResult {
+  const cleanCurrent = (currentVersion || '').trim() || '2.0.0';
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
+    return {
+      previousVersion: null,
+      currentVersion: cleanCurrent,
+      isFreshInstall: true,
+      migrated: false,
+      preservedKeys: [],
+    };
+  }
+
+  let previousVersion: string | null = null;
+  try {
+    previousVersion = localStorage.getItem(STORAGE_APP_VERSION_MARKER_KEY);
+  } catch {
+    previousVersion = null;
+  }
+
+  const preservedKeys: string[] = [];
+  for (const key of PRESERVED_UPGRADE_KEYS) {
+    try {
+      const val = localStorage.getItem(key);
+      if (val !== null && val.length > 0) {
+        preservedKeys.push(key);
+      }
+    } catch {
+      // ignore read errors
+    }
+  }
+
+  const hasExistingData = preservedKeys.length > 0;
+  const isFreshInstall = !previousVersion && !hasExistingData;
+  const migrated = Boolean(previousVersion !== cleanCurrent && (previousVersion || hasExistingData));
+
+  try {
+    localStorage.setItem(STORAGE_APP_VERSION_MARKER_KEY, cleanCurrent);
+  } catch {
+    // ignore storage write errors
+  }
+
+  return {
+    previousVersion,
+    currentVersion: cleanCurrent,
+    isFreshInstall,
+    migrated,
+    preservedKeys,
+  };
+}
+
+export function saveReports(reports: ReportRecord[]): void {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem('balaghat_reports_v1', JSON.stringify(reports));
+  } catch {
+    // ignore
+  }
+}
+
+export function saveSyncQueue(queue: any[]): void {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem('balaghat_sync_queue_v1', JSON.stringify(queue));
+  } catch {
+    // ignore
+  }
+}
+
+

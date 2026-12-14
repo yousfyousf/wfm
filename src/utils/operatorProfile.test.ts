@@ -5,6 +5,7 @@ import {
   compareSemver,
   normalizePhoneNumber,
   performInAppUpdate,
+  skipAppUpdateVersion,
   validateOperatorProfile,
 } from './operatorProfile';
 
@@ -399,14 +400,14 @@ test('performInAppUpdate honors confirmBeforeProceed hook and aborts if user dec
   }
 });
 
-test('checkAppUpdates rejects stale hasUpdate flag when versions match and checks GitHub version.json in standalone fallback', async () => {
+test('checkAppUpdates triggers update when publish date is newer even with equal semver, rejects same-date matching versions, and supports GitHub standalone fallback', async () => {
   const originalFetch = globalThis.fetch;
 
-  // 1) Proxy returns latestVersion equal to currentVersion even with stale hasUpdate: true
+  // 1a) Same version (1.2.7 === 1.2.7) with matching publish date -> hasUpdate: false
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.includes('./version.json')) {
-      return new Response(JSON.stringify({ version: '1.2.7', publishedDate: '2026-12-02' }), { status: 200 });
+      return new Response(JSON.stringify({ version: '1.2.7', publishedDate: '2026-12-03' }), { status: 200 });
     }
     if (url.includes('/api/github-updates')) {
       return new Response(
@@ -424,9 +425,46 @@ test('checkAppUpdates rejects stale hasUpdate flag when versions match and check
   }) as typeof fetch;
 
   try {
-    const res = await checkAppUpdates('1.2.7', undefined, { forceGithub: true });
-    assert.equal(res.hasUpdate, false);
-    assert.equal(res.latestVersion, '1.2.7');
+    const sameDateRes = await checkAppUpdates('1.2.7', undefined, {
+      forceGithub: true,
+      localPublishedDate: '2026-12-03',
+    });
+    assert.equal(sameDateRes.hasUpdate, false);
+    assert.equal(sameDateRes.latestVersion, '1.2.7');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // 1b) Same version (1.2.7 === 1.2.7) with newer remote publish date (2026-12-03 > 2026-12-02) -> hasUpdate: true (newer_publish_date)
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('./version.json')) {
+      return new Response(JSON.stringify({ version: '1.2.7', publishedDate: '2026-12-02' }), { status: 200 });
+    }
+    if (url.includes('/api/github-updates')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          status: 'ok',
+          latestVersion: '1.2.7',
+          hasUpdate: true,
+          updateReason: 'newer_publish_date',
+          publishedDate: '2026-12-03',
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const newerDateRes = await checkAppUpdates('1.2.7', undefined, {
+      forceGithub: true,
+      localPublishedDate: '2026-12-02',
+    });
+    assert.equal(newerDateRes.hasUpdate, true);
+    assert.equal(newerDateRes.updateReason, 'newer_publish_date');
+    assert.equal(newerDateRes.latestVersion, '1.2.7');
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -457,6 +495,37 @@ test('checkAppUpdates rejects stale hasUpdate flag when versions match and check
     assert.equal(res.hasUpdate, true);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('skipAppUpdateVersion suppresses update availability for skipped version', async () => {
+  skipAppUpdateVersion('1.3.5');
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/api/github-updates')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          status: 'ok',
+          latestVersion: '1.3.5',
+          hasUpdate: true,
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await checkAppUpdates('1.3.0', undefined, { forceGithub: true });
+    assert.equal(res.latestVersion, '1.3.5');
+    assert.equal(res.hasUpdate, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('balaghat_skipped_version_v1');
+    }
   }
 });
 

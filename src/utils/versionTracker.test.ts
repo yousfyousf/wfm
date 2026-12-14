@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CURRENT_APP_VERSION,
+  buildCount,
   compareVersions,
   extractSemver,
   formatVersion,
@@ -10,12 +11,22 @@ import {
   notifyUserOfUpdateVersion,
   verifyVersionAgainstRemote,
   fetchRemoteVersionJson,
+  comparePublishTimestamps,
+  evaluateUpdateAvailability,
+  saveInstalledPublishedTimestamp,
+  loadInstalledPublishedTimestamp,
 } from './versionTracker';
+import {
+  STORAGE_APP_VERSION_MARKER_KEY,
+  runSafeUpgradeMigrationIfNeeded,
+} from './appStorage';
 
-test('getCurrentVersion returns current tracked app version', () => {
+test('getCurrentVersion returns current tracked Version 2 (2.0.0x)', () => {
   const ver = getCurrentVersion();
-  assert.match(ver, /^\d+\.\d+\.\d+$/);
+  assert.match(ver, /^2\.0\.\d+$/);
   assert.equal(ver, CURRENT_APP_VERSION);
+  assert.ok(CURRENT_APP_VERSION.startsWith('2.0.'));
+  assert.equal(buildCount, 2);
 });
 
 test('formatVersion adds v prefix and handles already formatted or arbitrary text', () => {
@@ -160,3 +171,164 @@ test('notifyUserOfUpdateVersion builds notification payload with formatted versi
   assert.equal(payload.formattedCurrentVersion, 'v1.2.6');
   assert.equal(payload.releaseTitle, 'تحديث رئيسي v1.2.7');
 });
+
+test('runSafeUpgradeMigrationIfNeeded detects clean fresh install and losslessly preserves existing data on upgrade', () => {
+  const store = new Map<string, string>();
+  const mockLocalStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, String(v));
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+  };
+  const origWindow = (globalThis as any).window;
+  const origStorage = (globalThis as any).localStorage;
+  (globalThis as any).window = {};
+  (globalThis as any).localStorage = mockLocalStorage;
+
+  try {
+    const fresh = runSafeUpgradeMigrationIfNeeded('2.0.07');
+    assert.equal(fresh.isFreshInstall, true);
+    assert.equal(fresh.migrated, false);
+    assert.deepEqual(fresh.preservedKeys, []);
+    assert.equal(store.get(STORAGE_APP_VERSION_MARKER_KEY), '2.0.07');
+
+    // Simulate existing user data before upgrade
+    const reportsPayload = JSON.stringify([{ id: 'r1', workOrder: '15027062015550' }]);
+    const customColsPayload = JSON.stringify([{ id: 'c1', name: 'الضخ', type: 'number' }]);
+    const templatesPayload = JSON.stringify({ tpl_1: { columnTitles: { المقاول: 'المحطة' } } });
+    store.set('balaghat_reports_v1', reportsPayload);
+    store.set('balaghat_custom_columns_v1', customColsPayload);
+    store.set('balaghat_template_schemas_v1', templatesPayload);
+
+    const upgraded = runSafeUpgradeMigrationIfNeeded('2.0.08');
+    assert.equal(upgraded.isFreshInstall, false);
+    assert.equal(upgraded.migrated, true);
+    assert.equal(upgraded.previousVersion, '2.0.07');
+    assert.equal(upgraded.currentVersion, '2.0.08');
+    assert.ok(upgraded.preservedKeys.includes('balaghat_reports_v1'));
+    assert.ok(upgraded.preservedKeys.includes('balaghat_custom_columns_v1'));
+    assert.ok(upgraded.preservedKeys.includes('balaghat_template_schemas_v1'));
+    // Zero data loss
+    assert.equal(store.get('balaghat_reports_v1'), reportsPayload);
+    assert.equal(store.get('balaghat_custom_columns_v1'), customColsPayload);
+    assert.equal(store.get('balaghat_template_schemas_v1'), templatesPayload);
+    assert.equal(store.get(STORAGE_APP_VERSION_MARKER_KEY), '2.0.08');
+  } finally {
+    (globalThis as any).window = origWindow;
+    (globalThis as any).localStorage = origStorage;
+  }
+});
+
+test('all package/public manifests share consistent version 2.0.28 and Capacitor routes updates via HTTPS cloud backend', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const readVersion = (rel: string) =>
+    JSON.parse(fs.readFileSync(path.join(process.cwd(), rel), 'utf-8')).version;
+
+  assert.equal(CURRENT_APP_VERSION, '2.0.28');
+  assert.equal(readVersion('package.json'), '2.0.28');
+  assert.equal(readVersion('desktop-electron/package.json'), '2.0.28');
+  assert.equal(readVersion('mobile-android/package.json'), '2.0.28');
+  assert.equal(readVersion('public/version.json'), '2.0.28');
+
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevFetch = globalThis.fetch;
+  const requestedUrls: string[] = [];
+
+  try {
+    (globalThis as { window?: unknown }).window = {
+      location: { protocol: 'https:', host: 'localhost', hostname: 'localhost', port: '' },
+      Capacitor: { isNativePlatform: () => true },
+    };
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.startsWith('https://ais-dev-') && url.includes('/api/github-updates')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            latestVersion: '2.0.21',
+            releaseTitle: 'v2.0.21',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    }) as typeof fetch;
+
+    const manifest = await fetchRemoteVersionJson({ currentVersion: '2.0.20' });
+    assert.ok(manifest);
+    assert.equal(manifest?.version, '2.0.21');
+    assert.equal(
+      requestedUrls.some((u) => u.startsWith('https://ais-dev-') && u.includes('/api/github-updates')),
+      true
+    );
+    assert.equal(
+      requestedUrls.some((u) => u.startsWith('/api/')),
+      false
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+
+test('evaluateUpdateAvailability and verifyVersionAgainstRemote detect newer publish date even when semver matches', async () => {
+  assert.equal(comparePublishTimestamps('2026-12-10', '2026-12-13'), 'remote_newer');
+  assert.equal(comparePublishTimestamps('2026-12-13', '2026-12-13T18:00:00Z'), 'same');
+  assert.equal(comparePublishTimestamps('2026-12-13T12:00:00Z', '2026-12-13T18:00:00Z'), 'remote_newer');
+
+  const equalSemverNewerDate = evaluateUpdateAvailability({
+    currentVersion: '2.0.28',
+    remoteVersion: '2.0.28',
+    localPublishedAt: '2026-12-10T10:00:00Z',
+    remotePublishedAt: '2026-12-13T12:00:00Z',
+  });
+  assert.equal(equalSemverNewerDate.hasUpdate, true);
+  assert.equal(equalSemverNewerDate.reason, 'newer_publish_date');
+
+  const store = new Map<string, string>();
+  const origStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  const origFetch = globalThis.fetch;
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, String(v)),
+    removeItem: (k: string) => store.delete(k),
+  };
+
+  try {
+    saveInstalledPublishedTimestamp('2.0.28', '2026-12-10T10:00:00Z');
+    assert.equal(loadInstalledPublishedTimestamp('2.0.28'), '2026-12-10T10:00:00Z');
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/github-updates')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            latestVersion: '2.0.28',
+            publishedAt: '2026-12-13T15:00:00Z',
+            publishedDate: '2026-12-13',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    const verifyRes = await verifyVersionAgainstRemote({ currentVersion: '2.0.28' });
+    assert.equal(verifyRes.isNewer, true);
+    assert.equal(verifyRes.isNewerByDate, true);
+    assert.equal(verifyRes.status, 'update_available');
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
+    else (globalThis as { localStorage?: unknown }).localStorage = origStorage;
+  }
+});
+

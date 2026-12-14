@@ -7,6 +7,7 @@ import {
   buildContractorAvgAssignmentByMonth,
   buildAssignmentIntelligenceSummary,
   buildContractorPerformanceComparison,
+  buildContractorProgressOverTime,
   buildMonthlyReportTypeChartData,
   buildSummaryBreakdown,
   calculateAssignmentMinutes,
@@ -114,6 +115,30 @@ test('filters by month or ALL months and searches by work order, location, or co
   const acrossMonths = filterReports(INITIAL_SEED_REPORTS, 'ALL', 'الشنان');
   assert.equal(acrossMonths.length, 1);
   assert.equal(acrossMonths[0].monthYear, '12-2026');
+
+  const richRecord: typeof INITIAL_SEED_REPORTS[0] = {
+    ...INITIAL_SEED_REPORTS[0],
+    id: 'rich_search_1',
+    operationStartTime: '06:42',
+    whatsappReceivedTime: '06:44',
+    assignmentDate: '29-11-2026',
+    assignmentTime: '07:17',
+    assignmentDelayMinutes: 35,
+    reportIssue: 'انفجار صمام رئيسي بالقطاع',
+    assignmentIssue: 'انتظار تصريح الحفر من البلدية',
+    beforeImageDataUrl: 'data:image/png;base64,UNIQUE_BASE64_TOKEN',
+    customValues: {
+      col_meter: '99887',
+      col_note: 'قراءة مؤكدة ميدانياً',
+    },
+  };
+  assert.equal(filterReports([richRecord], 'ALL', 'تصريح الحفر').length, 1);
+  assert.equal(filterReports([richRecord], 'ALL', 'صمام رئيسي').length, 1);
+  assert.equal(filterReports([richRecord], 'ALL', '06:44').length, 1);
+  assert.equal(filterReports([richRecord], 'ALL', '35').length, 1);
+  assert.equal(filterReports([richRecord], 'ALL', '99887').length, 1);
+  assert.equal(filterReports([richRecord], 'ALL', 'مؤكدة ميدانياً').length, 1);
+  assert.equal(filterReports([richRecord], 'ALL', 'UNIQUE_BASE64_TOKEN').length, 0);
 });
 
 test('groups reports chronologically by month-year and matches 15 Excel columns', () => {
@@ -777,6 +802,61 @@ test('matchesReportAttributes and filterReports filter accurately by contractor,
     }),
     false
   );
+
+  // Multi-select contractors
+  const multiContractors = filterReports(sample, 'ALL', '', {
+    contractors: ['الخريف', 'اليمامة'],
+  });
+  assert.equal(multiContractors.length, 3);
+
+  const singleFromMulti = filterReports(sample, 'ALL', '', {
+    contractors: ['اليمامة'],
+  });
+  assert.deepEqual(
+    singleFromMulti.map((r) => r.id),
+    ['f2']
+  );
+
+  const emptyOrAllMulti = filterReports(sample, 'ALL', '', {
+    contractors: ['ALL'],
+  });
+  assert.equal(emptyOrAllMulti.length, 3);
+
+  // Advanced delay range sliders (minDelayMinutes and maxDelayMinutes)
+  const rangeBetween = filterReports(sample, 'ALL', '', {
+    minDelayMinutes: 12,
+    maxDelayMinutes: 18,
+  });
+  assert.deepEqual(
+    rangeBetween.map((r) => r.id),
+    ['f2']
+  );
+
+  const delayFrom15 = filterReports(sample, 'ALL', '', {
+    minDelayMinutes: 15,
+  });
+  assert.deepEqual(
+    delayFrom15.map((r) => r.id),
+    ['f1', 'f2']
+  );
+
+  const delayUpTo12 = filterReports(sample, 'ALL', '', {
+    maxDelayMinutes: 12,
+  });
+  assert.deepEqual(
+    delayUpTo12.map((r) => r.id),
+    ['f3']
+  );
+
+  // Combined multi-select contractors + delay range
+  const combinedMultiAndRange = filterReports(sample, 'ALL', '', {
+    contractors: ['الخريف'],
+    minDelayMinutes: 15,
+  });
+  assert.deepEqual(
+    combinedMultiAndRange.map((r) => r.id),
+    ['f1']
+  );
 });
 
 test('filterColumnsForCompactView collapses non-essential columns cleanly and guards against hiding all columns', () => {
@@ -804,6 +884,149 @@ test('filterColumnsForCompactView collapses non-essential columns cleanly and gu
   );
   assert.equal(forceEmpty.visibleColumns.length, 4);
 });
+
+test('filterReports and matchesReportAttributes support custom dateFrom and dateTo boundaries', () => {
+  const sample = [
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'd1',
+      operationDate: '01-12-2026',
+      createdAt: '2026-12-01T08:00:00.000Z',
+      monthYear: '12-2026',
+    },
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'd2',
+      operationDate: '15-12-2026',
+      createdAt: '2026-12-15T12:00:00.000Z',
+      monthYear: '12-2026',
+    },
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'd3',
+      operationDate: '',
+      createdAt: '2026-12-28T15:30:00.000Z',
+      monthYear: '12-2026',
+    },
+  ];
+
+  // Inclusive both bounds using YYYY-MM-DD
+  const midOnly = filterReports(sample, 'ALL', '', {
+    dateFrom: '2026-12-10',
+    dateTo: '2026-12-20',
+  });
+  assert.deepEqual(
+    midOnly.map((r) => r.id),
+    ['d2']
+  );
+
+  // Inclusive boundary match + createdAt fallback when operationDate is empty
+  const fromMid = filterReports(sample, 'ALL', '', {
+    dateFrom: '15-12-2026',
+  });
+  assert.deepEqual(
+    fromMid.map((r) => r.id),
+    ['d2', 'd3']
+  );
+
+  // Open end to 2026-12-15 includes d1 and d2, excludes d3
+  const upToMid = filterReports(sample, 'ALL', '', {
+    dateTo: '2026-12-15',
+  });
+  assert.deepEqual(
+    upToMid.map((r) => r.id),
+    ['d1', 'd2']
+  );
+
+  // Empty strings act as cleared filters
+  const allUnfiltered = filterReports(sample, 'ALL', '', {
+    dateFrom: '',
+    dateTo: '',
+  });
+  assert.equal(allUnfiltered.length, 3);
+});
+
+test('evaluateReportAlerts matches customTypeAlerts rules and assigns priority, sound, and visual flags', () => {
+  const sample = [
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'alert-high',
+      workOrder: '10000000000001',
+      reportType: 'كسر في الشبكة',
+      assignmentDelayMinutes: 25,
+      monthYear: '12-2026',
+    },
+    {
+      ...INITIAL_SEED_REPORTS[0],
+      id: 'alert-low',
+      workOrder: '10000000000002',
+      reportType: 'عطل محبس',
+      assignmentDelayMinutes: 20,
+      monthYear: '12-2026',
+    },
+  ];
+
+  const alerts = evaluateReportAlerts(
+    sample,
+    {
+      alertsEnabled: true,
+      maxDelayMinutesThreshold: 15,
+      approachingMinutesWindow: 5,
+      customTypeAlerts: [
+        {
+          id: 'r1',
+          reportType: 'كسر في الشبكة',
+          priority: 'high',
+          soundEnabled: true,
+          visualAlert: true,
+          soundType: 'urgent_bell',
+        },
+        {
+          id: 'r2',
+          reportType: 'عطل محبس',
+          priority: 'low',
+          soundEnabled: false,
+          visualAlert: true,
+          soundType: 'soft_ping',
+        },
+      ],
+    },
+    new Date(),
+    '12-2026'
+  );
+
+  assert.equal(alerts.length, 2);
+  assert.equal(alerts[0].priority, 'high');
+  assert.equal(alerts[0].soundType, 'urgent_bell');
+  assert.equal(alerts[0].soundEnabled, true);
+  assert.equal(alerts[0].delayMinutes, 25);
+  assert.equal(alerts[0].delayTier, 'critical_breach');
+  assert.match(alerts[0].title, /حرج|عاجل/);
+
+  assert.equal(alerts[1].priority, 'low');
+  assert.equal(alerts[1].soundType, 'soft_ping');
+  assert.equal(alerts[1].soundEnabled, false);
+  assert.equal(alerts[1].delayTier, 'exceeded');
+});
+
+test('buildContractorProgressOverTime calculates multi-series timeline completion rates per contractor', () => {
+  const sample = [
+    { ...INITIAL_SEED_REPORTS[0], id: 't1', contractor: 'المقاول أ', monthYear: '10-2026', assignmentDelayMinutes: 5 },
+    { ...INITIAL_SEED_REPORTS[0], id: 't2', contractor: 'المقاول أ', monthYear: '10-2026', assignmentDelayMinutes: 30 },
+    { ...INITIAL_SEED_REPORTS[0], id: 't3', contractor: 'المقاول أ', monthYear: '11-2026', assignmentDelayMinutes: 10 },
+    { ...INITIAL_SEED_REPORTS[0], id: 't4', contractor: 'المقاول ب', monthYear: '11-2026', assignmentDelayMinutes: 8 },
+  ];
+
+  const res = buildContractorProgressOverTime(sample, 15);
+  assert.ok(res.contractors.includes('المقاول أ'));
+  assert.ok(res.contractors.includes('المقاول ب'));
+  assert.ok(res.data.length >= 2);
+  const rowOct = res.data.find(d => d.monthYear === '10-2026');
+  assert.ok(rowOct);
+  assert.equal(rowOct['المقاول أ'], 50); // 1 on-time out of 2
+});
+
+
 
 
 

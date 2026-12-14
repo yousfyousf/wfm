@@ -4,11 +4,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
-import { createTelemetryStore, createUserWorkspacesStore } from './telemetryStore.js';
+import {
+  createTelemetryStore,
+  createUserWorkspacesStore,
+  createBannedUsersStore,
+} from './telemetryStore.js';
 import { createOwnerSessionStore } from './securityUtils.js';
 import {
   exportDashboardEventsToExcelBlob,
   exportSingleDashboardEventToExcelBlob,
+  resolveDashboardActionLabel,
 } from '../src/utils/dashboardExcelExport.ts';
 
 test('telemetryStore records rich report details & field changes, strips secrets/IP, and persists edits & deletes across reloads', () => {
@@ -225,7 +230,8 @@ test('createUserWorkspacesStore stores, sanitizes, lists, retrieves, and deletes
 
   try {
     const store = createUserWorkspacesStore({ persistFilePath: storePath });
-    const hugeBase64 = 'data:image/png;base64,' + 'A'.repeat(40_000);
+    const hugeBase64 = 'data:image/png;base64,' + 'A'.repeat(270_000);
+    const normalBase64 = 'data:image/png;base64,' + 'B'.repeat(100_000);
 
     const s1 = store.upsertWorkspace({
       deviceId: 'dev_user_1',
@@ -249,7 +255,7 @@ test('createUserWorkspacesStore stores, sanitizes, lists, retrieves, and deletes
           assignmentIssue: '',
           beforeImageDataUrl: hugeBase64,
           beforeImageName: 'before.png',
-          afterImageDataUrl: 'data:image/png;base64,tiny',
+          afterImageDataUrl: normalBase64,
           afterImageName: 'after.png',
           customValues: {
             __proto__: 'evil',
@@ -296,10 +302,10 @@ test('createUserWorkspacesStore stores, sanitizes, lists, retrieves, and deletes
     assert.ok(u1);
     assert.equal(u1.operatorName, 'أحمد العتيبي');
     assert.equal(u1.reports.length, 1);
-    // Huge inline base64 >32KB must be stripped while metadata filename stays
+    // Huge inline base64 >260KB must be stripped while <=260KB base64 is retained
     assert.equal(u1.reports[0].beforeImageDataUrl, '');
     assert.equal(u1.reports[0].beforeImageName, 'before.png');
-    assert.equal(u1.reports[0].afterImageDataUrl, 'data:image/png;base64,tiny');
+    assert.equal(u1.reports[0].afterImageDataUrl, normalBase64);
     assert.equal(u1.reports[0].customValues?.col_1, 'قيمة مخصصة');
     assert.equal(Object.prototype.hasOwnProperty.call(u1.reports[0].customValues || {}, '__proto__'), false);
 
@@ -310,4 +316,347 @@ test('createUserWorkspacesStore stores, sanitizes, lists, retrieves, and deletes
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('createOwnerSessionStore supports TTL expiration and rotateSession invalidating old tokens', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-sess-ttl-'));
+  const sessionPath = path.join(tmpDir, 'sessions.json');
+
+  try {
+    const store = createOwnerSessionStore({ persistFilePath: sessionPath, ttlMs: 80 });
+    const token1 = store.createSession('owner@example.com');
+    const rotated = store.rotateSession(token1);
+    assert.ok(rotated);
+    assert.notEqual(rotated.token, token1);
+    assert.equal(store.getSession(token1), null);
+    assert.equal(store.getSession(rotated.token, { touch: true })?.email, 'owner@example.com');
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(store.getSession(rotated.token), null);
+    assert.equal(store.size(), 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('createBannedUsersStore persists bans across reloads and matches by userKey, deviceId, and normalized phone', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-bans-'));
+  const banPath = path.join(tmpDir, 'banned-users.json');
+
+  try {
+    const store1 = createBannedUsersStore({ persistFilePath: banPath });
+    const entry = store1.banUser({
+      userKey: 'dev_banned_9',
+      deviceId: 'dev_banned_9',
+      operatorName: 'مشغل محظور',
+      operatorPhone: '+966 55 444 3322',
+      uid: 'uid_999',
+      reason: 'مخالفة سياسات التشغيل',
+      bannedBy: 'youssef.i.ahmed.dev@gmail.com',
+    });
+
+    assert.equal(entry.userKey, 'dev_banned_9');
+    assert.equal(store1.listBans().length, 1);
+
+    const store2 = createBannedUsersStore({ persistFilePath: banPath });
+    assert.ok(store2.isBanned({ userKey: 'dev_banned_9' }));
+    assert.ok(store2.isBanned({ deviceId: 'dev_banned_9' }));
+    assert.ok(store2.isBanned({ operatorPhone: '966554443322' }));
+    assert.ok(store2.isBanned({ uid: 'uid_999' }));
+    assert.equal(store2.isBanned({ deviceId: 'dev_clean_1', operatorPhone: '0500000000' }), null);
+
+    const removed = store2.unbanUser('dev_banned_9');
+    assert.ok(removed);
+    assert.equal(store2.listBans().length, 0);
+
+    const store3 = createBannedUsersStore({ persistFilePath: banPath });
+    assert.equal(store3.isBanned({ deviceId: 'dev_banned_9' }), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('updateEvent generates Arabic auto-diffs for changed fields and resolveDashboardActionLabel classifies BAN/UNBAN', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-autodiff-'));
+  const storePath = path.join(tmpDir, 'telemetry.json');
+
+  try {
+    const store = createTelemetryStore({ persistFilePath: storePath });
+    store.recordEvent({
+      eventId: 'ev-diff-1',
+      deviceId: 'dev_1',
+      operatorName: 'فني أول',
+      operatorPhone: '0500000000',
+      actionSummary: 'إضافة بلاغ',
+      actionType: 'CREATE_REPORT',
+      version: '2.0.0',
+      workOrder: 'WO-55',
+      report: {
+        contractor: 'الخريف',
+        location: 'الشرق',
+      },
+    });
+
+    const updated = store.updateEvent('ev-diff-1', {
+      ownerNotes: 'ملاحظة مدققة',
+      report: {
+        contractor: 'اليمامة',
+        location: 'الغرب',
+      },
+    });
+
+    assert.ok(updated?.changes && updated.changes.length >= 3);
+    assert.ok(updated.changes.some((c) => c.label === 'ملاحظات المالك' && c.newValue === 'ملاحظة مدققة'));
+    assert.ok(updated.changes.some((c) => c.label === 'المقاول' && c.oldValue === 'الخريف' && c.newValue === 'اليمامة'));
+    assert.ok(updated.changes.some((c) => c.label === 'الموقع' && c.oldValue === 'الشرق' && c.newValue === 'الغرب'));
+
+    assert.equal(resolveDashboardActionLabel('BAN_USER'), 'حظر / فك حظر');
+    assert.equal(resolveDashboardActionLabel('UNBAN_USER'), 'حظر / فك حظر');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('deleteEvents removes multiple telemetry and SQL events, persists tombstones, and prevents re-ingest', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-bulk-del-'));
+  const storePath = path.join(tmpDir, 'telemetry.json');
+
+  try {
+    const store = createTelemetryStore({ persistFilePath: storePath });
+    store.recordEvent({
+      eventId: 'bulk-1',
+      deviceId: 'dev_1',
+      operatorName: 'فني 1',
+      operatorPhone: '0501111111',
+      actionSummary: 'حركة أولى',
+      actionType: 'CREATE_REPORT',
+      version: '2.0.0',
+    });
+    store.recordEvent({
+      eventId: 'bulk-2',
+      deviceId: 'dev_2',
+      operatorName: 'فني 2',
+      operatorPhone: '0502222222',
+      actionSummary: 'حركة ثانية',
+      actionType: 'UPDATE_REPORT',
+      version: '2.0.0',
+    });
+    store.recordEvent({
+      eventId: 'bulk-keep',
+      deviceId: 'dev_3',
+      operatorName: 'فني 3',
+      operatorPhone: '0503333333',
+      actionSummary: 'حركة باقية',
+      actionType: 'CREATE_REPORT',
+      version: '2.0.0',
+    });
+
+    const bulkResult = store.deleteEvents(['bulk-1', 'bulk-2', 'sql_91', 'sql_91', 'nonexistent']);
+    assert.equal(bulkResult.deletedCount, 3);
+    assert.deepEqual(bulkResult.sqlRowIds, [91]);
+
+    // Remaining list has only bulk-keep
+    const remaining = store.listAll();
+    assert.equal(remaining.length, 1);
+    assert.equal(remaining[0].id, 'bulk-keep');
+
+    // Tombstone prevents deleted eventId from re-ingesting
+    const reIngested = store.recordEvent({
+      eventId: 'bulk-1',
+      deviceId: 'dev_1',
+      operatorName: 'فني 1',
+      operatorPhone: '0501111111',
+      actionSummary: 'إعادة إرسال محذوفة',
+      actionType: 'CREATE_REPORT',
+      version: '2.0.0',
+    });
+    assert.equal(reIngested.id, 'bulk-1');
+    assert.equal(store.listAll().length, 1);
+
+    // Reload from disk preserves deletions & tombstones
+    const reloaded = createTelemetryStore({ persistFilePath: storePath });
+    assert.equal(reloaded.listAll().length, 1);
+    const merged = reloaded.mergeWithSqlEvents(
+      [
+        {
+          id: 91,
+          deviceId: 'dev_sql',
+          operatorName: 'SQL Deleted',
+          actionSummary: 'Should stay hidden',
+          actionType: 'CREATE_REPORT',
+        },
+        {
+          id: 92,
+          deviceId: 'dev_sql2',
+          operatorName: 'SQL Active',
+          actionSummary: 'Active SQL row',
+          actionType: 'CREATE_REPORT',
+          timestamp: '2026-12-05T10:00:00.000Z',
+        },
+      ],
+      '2.0.0'
+    );
+    assert.equal(merged.some((ev) => ev.id === 'sql_91'), false);
+    assert.equal(merged.some((ev) => ev.id === 'sql_92'), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('createUserWorkspacesStore folds 900+ reports across sessions/deviceIds sharing verified Name+Phone and enforces owner tombstones', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-fold-'));
+  const storePath = path.join(tmpDir, 'workspaces.json');
+
+  try {
+    const store = createUserWorkspacesStore({ persistFilePath: storePath });
+    const bulkReports = Array.from({ length: 900 }, (_, i) => ({
+      id: `rep-bulk-${i + 1}`,
+      contractor: 'الخريف',
+      reportType: 'تسرب عداد',
+      location: 'شمال الرياض',
+      workOrder: `WO-${100000 + i}`,
+      operationDate: '05-12-2026',
+      operationStartTime: '08:00',
+      whatsappReceivedTime: '08:05',
+      assignmentDate: '05-12-2026',
+      assignmentTime: '08:10',
+      reportIssue: '',
+      assignmentDelayMinutes: 10,
+      assignmentIssue: '',
+      monthYear: '12-2026',
+      createdAt: '2026-12-05T08:10:00.000Z',
+    }));
+
+    const first = store.upsertWorkspace({
+      deviceId: 'dev_old_browser',
+      operatorName: 'يوسف أحمد',
+      operatorPhone: '0551234567',
+      version: '2.0.07',
+      reports: bulkReports,
+    });
+    assert.equal(first.reportsCount, 900);
+
+    // Owner permanently deletes rep-bulk-1 on Dashboard
+    const delRes = store.deleteWorkspaceReport({
+      userKey: 'dev_old_browser',
+      reportId: 'rep-bulk-1',
+      mode: 'dashboard_and_user',
+    });
+    assert.equal(delRes.removed, true);
+
+    // Same operator reconnects from a brand-new deviceId / cleared origin with an empty local snapshot
+    const next = store.upsertWorkspace({
+      deviceId: 'dev_fresh_session',
+      operatorName: '  يوسف   أحمد ',
+      operatorPhone: '+966 55 123 4567',
+      version: '2.0.08',
+      reports: [],
+    });
+
+    assert.equal(next.userKey, 'dev_fresh_session');
+    assert.equal(next.reportsCount, 899);
+    assert.ok(next.pendingDualDeleteIds?.includes('rep-bulk-1'));
+    assert.equal(store.listSummaries().length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('createUserWorkspacesStore persists and restores customTemplates, templateSchemas, templateReports, and notes across disk reloads', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-full-restore-'));
+  const storePath = path.join(tmpDir, 'workspaces.json');
+
+  try {
+    const store = createUserWorkspacesStore({ persistFilePath: storePath });
+    store.upsertWorkspace({
+      deviceId: 'dev_orig',
+      operatorName: 'خالد الميداني',
+      operatorPhone: '0507778899',
+      version: '2.0.17',
+      reports: [
+        {
+          id: 'main-rep-1',
+          contractor: 'الخريف',
+          reportType: 'تسرب عداد',
+          location: 'جدة',
+          workOrder: 'WO-771',
+          operationDate: '06-12-2026',
+          operationStartTime: '09:00',
+          whatsappReceivedTime: '09:02',
+          assignmentDate: '06-12-2026',
+          assignmentTime: '09:05',
+          reportIssue: '',
+          assignmentDelayMinutes: 5,
+          assignmentIssue: '',
+          monthYear: '12-2026',
+          createdAt: '2026-12-06T09:05:00.000Z',
+        },
+      ],
+      customTemplates: [
+        {
+          id: 'tpl_1',
+          name: 'قالب صيانة مضخات',
+          template: { id: 'tpl_1', name: 'قالب صيانة مضخات', customColumns: [] },
+        },
+      ],
+      templateSchemas: {
+        tpl_1: {
+          templateId: 'tpl_1',
+          customColumns: [{ id: 'col_pump', name: 'رقم المضخة', type: 'text' }],
+        },
+      },
+      templateReports: {
+        tpl_1: [
+          {
+            id: 'tpl-rep-1',
+            contractor: 'الخريف',
+            reportType: 'فحص مضخة',
+            location: 'جنوب الرياض',
+            workOrder: 'TPL-WO-1',
+            operationDate: '06-12-2026',
+            operationStartTime: '10:00',
+            whatsappReceivedTime: '10:02',
+            assignmentDate: '06-12-2026',
+            assignmentTime: '10:05',
+            reportIssue: '',
+            assignmentDelayMinutes: 5,
+            assignmentIssue: '',
+            monthYear: '12-2026',
+            createdAt: '2026-12-06T10:05:00.000Z',
+          },
+        ],
+      },
+      notes: [
+        {
+          id: 'note_1',
+          title: 'ملاحظة مهمة',
+          content: 'فحص الصمام الرئيسي',
+          color: 'sky',
+          pinned: true,
+          checklist: [{ id: 'chk_1', text: 'تأكيد الإغلاق', checked: false }],
+          createdAt: '2026-12-06T08:00:00.000Z',
+          updatedAt: '2026-12-06T08:05:00.000Z',
+        },
+      ],
+    });
+
+    const reloaded = createUserWorkspacesStore({ persistFilePath: storePath });
+    const restored = reloaded.restoreByIdentity({
+      operatorName: 'خالد الميداني',
+      operatorPhone: '+966 50 777 8899',
+    });
+
+    assert.equal(restored.matched, true);
+    assert.equal(restored.reports.length, 1);
+    assert.equal(restored.customTemplates.length, 1);
+    assert.ok(restored.templateSchemas.tpl_1);
+    assert.equal(restored.templateReports.tpl_1?.length, 1);
+    assert.equal(restored.templateReports.tpl_1?.[0].id, 'tpl-rep-1');
+    assert.equal(restored.notes.length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
+
 

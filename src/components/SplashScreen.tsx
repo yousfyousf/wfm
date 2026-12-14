@@ -1,7 +1,7 @@
 import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { CheckCircle2, ClipboardCheck } from 'lucide-react';
 import { CURRENT_APP_VERSION } from '../utils/operatorProfile';
+import { BrandLogoIcon } from './BrandLogoIcon';
 
 interface SplashScreenProps {
   visible: boolean;
@@ -26,24 +26,18 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ visible }) => {
           >
             <div className="relative">
               <motion.div
-                animate={{ scale: [1, 1.06, 1] }}
+                animate={{ scale: [1, 1.05, 1] }}
                 transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
-                className="w-20 h-20 rounded-2xl bg-white/10 border border-white/25 backdrop-blur-md flex items-center justify-center shadow-2xl"
+                className="flex items-center justify-center"
               >
-                <ClipboardCheck className="w-10 h-10 text-sky-300" aria-hidden="true" />
+                <BrandLogoIcon iconId="shield" size="lg" className="!w-24 !h-24 !rounded-3xl shadow-2xl" />
               </motion.div>
-              <span className="absolute -bottom-1.5 -left-1.5 w-7 h-7 rounded-full bg-emerald-500 border-2 border-[#1E3A5F] flex items-center justify-center shadow-md">
-                <CheckCircle2 className="w-4 h-4 text-white" aria-hidden="true" />
-              </span>
             </div>
 
-            <div className="space-y-1.5">
-              <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
-                نظام متابعة البلاغات الميدانية
+            <div className="space-y-1">
+              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+                نظام المتابعة
               </h1>
-              <p className="text-xs sm:text-sm text-sky-100/85">
-                مرحباً بك — جاري تجهيز لوحة متابعة البلاغات...
-              </p>
             </div>
 
             <div className="w-48 h-1.5 rounded-full bg-white/15 overflow-hidden">

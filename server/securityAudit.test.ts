@@ -1,14 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
+  buildContentSecurityPolicy,
+  createOwnerSessionStore,
   createRateLimiter,
   extractBearerToken,
+  hasValidCsrfGuard,
   isLoopbackSocketRequest,
   isStrictSixDigitOtp,
+  issueOperatorSessionToken,
+  parseCookieValue,
   sanitizeAttachmentFilename,
   sanitizePhoneField,
   sanitizeTextField,
+  verifyOperatorSessionToken,
 } from './securityUtils.js';
+import { createTelemetryStore, toPublicTelemetryEvent } from './telemetryStore.js';
 import { createEmailSummarySender } from './emailSummary.js';
 import {
   neutralizeCsvCell,
@@ -118,3 +128,167 @@ test('emailSummary ignores raw html overrides and escapes injected tags', async 
   assert.ok(capturedHtml.includes('&lt;script&gt;'));
   assert.ok(capturedHtml.includes('&lt;img src=x'));
 });
+
+test('parseCookieValue and hasValidCsrfGuard enforce cookie CSRF protection', () => {
+  const token = parseCookieValue(
+    'other=1; balaghat_owner_sess=sess_abc%2B123; theme=dark',
+    'balaghat_owner_sess'
+  );
+  assert.equal(token, 'sess_abc+123');
+  assert.equal(parseCookieValue('foo=bar', 'missing'), '');
+
+  assert.equal(
+    hasValidCsrfGuard({ method: 'GET', authSource: 'cookie' }),
+    true
+  );
+  assert.equal(
+    hasValidCsrfGuard({ method: 'POST', authSource: 'cookie' }),
+    false
+  );
+  assert.equal(
+    hasValidCsrfGuard({
+      method: 'PATCH',
+      authSource: 'cookie',
+      xRequestedWith: 'XMLHttpRequest',
+      origin: 'https://evil.example',
+      isAllowedOrigin: (o) => o === 'https://localhost',
+    }),
+    false
+  );
+  assert.equal(
+    hasValidCsrfGuard({
+      method: 'DELETE',
+      authSource: 'cookie',
+      xRequestedWith: 'XMLHttpRequest',
+      origin: 'https://localhost',
+      isAllowedOrigin: (o) => o === 'https://localhost',
+    }),
+    true
+  );
+  assert.equal(
+    hasValidCsrfGuard({ method: 'POST', authSource: 'bearer' }),
+    true
+  );
+});
+
+test('createOwnerSessionStore persists hashed sessions across reloads and revokes cleanly', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-sess-'));
+  const filePath = path.join(tmpDir, 'sessions.json');
+  try {
+    const store1 = createOwnerSessionStore({ persistFilePath: filePath, maxSessions: 5 });
+    const tok = store1.createSession('owner@example.com');
+    assert.ok(tok.startsWith('sess_'));
+    assert.equal(store1.getSession(tok)?.email, 'owner@example.com');
+
+    const rawOnDisk = fs.readFileSync(filePath, 'utf-8');
+    assert.ok(!rawOnDisk.includes(tok), 'raw token must never be stored on disk');
+
+    const store2 = createOwnerSessionStore({ persistFilePath: filePath, maxSessions: 5 });
+    assert.equal(store2.getSession(tok)?.email, 'owner@example.com');
+    assert.equal(store2.getSession(tok)?.isContinuous, true);
+
+    const fourDaysMs = 4 * 86_400_000;
+    const tok4d = store2.createSession('owner@example.com', { ttlMs: fourDaysMs });
+    const info4d = store2.getSession(tok4d);
+    assert.ok(info4d);
+    assert.equal(info4d.isContinuous, false);
+    assert.equal(info4d.ttlMs, fourDaysMs);
+
+    const upgraded = store2.updateSessionTtl(tok4d, 0);
+    assert.ok(upgraded);
+    assert.equal(upgraded.isContinuous, true);
+
+    const store3 = createOwnerSessionStore({
+      persistFilePath: filePath,
+      maxSessions: 5,
+      ttlMs: fourDaysMs,
+    });
+    assert.equal(store3.getSession(tok4d)?.isContinuous, true);
+    assert.equal(store3.revokeSession(tok), true);
+    assert.equal(store3.getSession(tok), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('createTelemetryStore omits raw IP in public events and persists edits/deletes', () => {
+  const store = createTelemetryStore();
+  const recorded = store.recordEvent({
+    eventId: 'evt_test_1',
+    deviceId: 'dev_1',
+    operatorName: 'فهد الحربي',
+    operatorPhone: '+966501112233',
+    actionSummary: 'إضافة بلاغ صيانة',
+    actionType: 'CREATE_REPORT',
+    version: '1.3.4',
+    ip: '198.51.100.42',
+    workOrder: 'WO-2026-99',
+    reportId: 'rep_99',
+    report: { workOrder: 'WO-2026-99', contractor: 'المقاول الأول', location: 'الرياض' },
+  });
+
+  const pub = toPublicTelemetryEvent(recorded);
+  assert.equal('ip' in pub, false);
+  assert.equal(pub.workOrder, 'WO-2026-99');
+  assert.equal(pub.report?.contractor, 'المقاول الأول');
+
+  const merged = store.mergeWithSqlEvents([], '1.3.4');
+  assert.equal(merged.length, 1);
+  assert.equal('ip' in merged[0], false);
+
+  const updated = store.updateEvent('evt_test_1', {
+    actionSummary: 'تم التحديث من المالك',
+    ownerNotes: 'ملاحظة فنية',
+  });
+  assert.equal(updated?.actionSummary, 'تم التحديث من المالك');
+  assert.equal(updated?.ownerNotes, 'ملاحظة فنية');
+
+  const del = store.deleteEvent('evt_test_1');
+  assert.equal(del.deleted, true);
+  assert.equal(store.mergeWithSqlEvents([], '1.3.4').length, 0);
+});
+
+test('issueOperatorSessionToken and verifyOperatorSessionToken bind identity and reject tampering/expiry', () => {
+  const secret = 'test-signing-secret-0123456789abcdef';
+  const now = 1_700_000_000_000;
+  const issued = issueOperatorSessionToken({
+    canonicalKey: '966551234567',
+    deviceId: 'dev_win_1',
+    canonicalPhone: '966551234567',
+    signingSecret: secret,
+    ttlMs: 60_000,
+    nowMs: now,
+  });
+
+  assert.ok(issued.token.startsWith('op1.'));
+  const verified = verifyOperatorSessionToken(issued.token, secret, now + 10_000);
+  assert.ok(verified);
+  assert.equal(verified.sub, '966551234567');
+  assert.equal(verified.dev, 'dev_win_1');
+  assert.equal(verified.ph, '966551234567');
+
+  // Expired token rejected
+  assert.equal(verifyOperatorSessionToken(issued.token, secret, now + 65_000), null);
+  // Wrong signing secret rejected
+  assert.equal(verifyOperatorSessionToken(issued.token, 'wrong-secret', now + 10_000), null);
+  // Tampered payload rejected
+  const [prefix, payloadB64, sigB64] = issued.token.split('.');
+  const forgedPayload = Buffer.from(
+    JSON.stringify({ v: 1, sub: 'victim_user', dev: 'dev_win_1', ph: '966500000000', iat: now, exp: now + 60_000 }),
+    'utf8'
+  ).toString('base64url');
+  assert.equal(verifyOperatorSessionToken(`${prefix}.${forgedPayload}.${sigB64}`, secret, now + 1000), null);
+  assert.equal(verifyOperatorSessionToken(`${prefix}.${payloadB64}.tampered_sig`, secret, now + 1000), null);
+  assert.equal(verifyOperatorSessionToken('bad-token-format', secret, now + 1000), null);
+});
+
+test('buildContentSecurityPolicy restricts unsafe-eval in production while preserving AI Studio framing', () => {
+  const prodCsp = buildContentSecurityPolicy({ isProduction: true });
+  assert.ok(!prodCsp.includes("'unsafe-eval'"));
+  assert.ok(prodCsp.includes("frame-ancestors 'self' https://aistudio.google.com https://*.google.com"));
+  assert.ok(prodCsp.includes("object-src 'none'"));
+
+  const devCsp = buildContentSecurityPolicy({ isProduction: false });
+  assert.ok(devCsp.includes("'unsafe-eval'"));
+});
+

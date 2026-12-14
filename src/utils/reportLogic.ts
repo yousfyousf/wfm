@@ -1,3 +1,11 @@
+import {
+  classifyAlertDelayTier,
+  type AlertDelaySeverityTier,
+  type CustomAlertSoundType,
+} from './alertAudio';
+
+export type { AlertDelaySeverityTier, CustomAlertSoundType };
+
 export const DEFAULT_CONTRACTORS = ['الخريف'];
 
 export const DEFAULT_REPORT_TYPES = [
@@ -289,6 +297,7 @@ export interface ReportRecord {
   afterImageName: string;
   monthYear: string;
   createdAt: string;
+  updatedAt?: string;
   operatorName?: string;
   operatorPhone?: string;
   updatedByName?: string;
@@ -298,6 +307,8 @@ export interface ReportRecord {
   readingBefore?: number;
   readingAfter?: number;
   consumption?: number;
+  programName?: string;
+  columnTitles?: Record<string, string>;
 }
 
 export interface ReportDraft {
@@ -317,7 +328,55 @@ export interface ReportDraft {
   afterImageDataUrl: string;
   afterImageName: string;
   customValues?: Record<string, string>;
+  programName?: string;
+  columnTitles?: Record<string, string>;
 }
+
+export type AlertPriorityLevel = 'high' | 'medium' | 'low';
+
+export interface CustomTypeAlertRule {
+  id: string;
+  reportType: string;
+  priority: AlertPriorityLevel;
+  soundEnabled: boolean;
+  visualAlert: boolean;
+  soundType: CustomAlertSoundType;
+}
+
+export const DEFAULT_CUSTOM_TYPE_ALERTS: CustomTypeAlertRule[] = [
+  {
+    id: 'rule_network_break',
+    reportType: 'كسر في الشبكة',
+    priority: 'high',
+    soundEnabled: true,
+    visualAlert: true,
+    soundType: 'urgent_bell',
+  },
+  {
+    id: 'rule_meter_leak',
+    reportType: 'تسرب عداد',
+    priority: 'medium',
+    soundEnabled: true,
+    visualAlert: true,
+    soundType: 'subtle_chime',
+  },
+  {
+    id: 'rule_water_outage',
+    reportType: 'انقطاع مياه',
+    priority: 'high',
+    soundEnabled: true,
+    visualAlert: true,
+    soundType: 'urgent_bell',
+  },
+  {
+    id: 'rule_valve_fault',
+    reportType: 'عطل محبس',
+    priority: 'low',
+    soundEnabled: true,
+    visualAlert: true,
+    soundType: 'soft_ping',
+  },
+];
 
 export interface OneDriveSettings {
   excelFilename: string;
@@ -338,6 +397,11 @@ export interface OneDriveSettings {
   emailSummaryRecipient?: string;
   lastEmailSummaryDate?: string;
   googleDriveWebhookUrl?: string;
+  customTypeAlerts?: CustomTypeAlertRule[];
+  criticalAudioAlertsEnabled?: boolean;
+  criticalAlertSoundType?: CustomAlertSoundType;
+  criticalRepeatEnabled?: boolean;
+  alertAudioVolume?: number;
 }
 
 
@@ -648,27 +712,39 @@ export function getDelayReasonRequirement(
 
 export function validateReportDraft(
   draft: ReportDraft,
-  options?: { requireDelayReason?: boolean; maxDelayThreshold?: number }
+  options?: {
+    requireDelayReason?: boolean;
+    maxDelayThreshold?: number;
+    flexibleWorkOrder?: boolean;
+    columnTitles?: Record<string, string>;
+  }
 ): string[] {
   const errors: string[] = [];
+  const titles = options?.columnTitles || {};
+  const contractorTitle = titles['المقاول'] || 'المقاول';
+  const reportTypeTitle = titles['نوع البلاغ'] || 'نوع البلاغ';
+  const locationTitle = titles['الموقع'] || 'الموقع';
+  const workOrderTitle = titles['أمر العمل \\ العملية'] || 'أمر العمل \\ العملية';
 
   if (!draft.contractor.trim()) {
-    errors.push('يرجى إدخال اسم المقاول.');
+    errors.push(`يرجى إدخال ${contractorTitle}.`);
   }
   if (!draft.reportType.trim()) {
-    errors.push('يرجى اختيار أو كتابة نوع البلاغ.');
+    errors.push(`يرجى اختيار أو كتابة ${reportTypeTitle}.`);
   }
   if (!draft.location.trim()) {
-    errors.push('يرجى إدخال الموقع.');
+    errors.push(`يرجى إدخال ${locationTitle}.`);
   }
 
   const wo = draft.workOrder.trim();
   if (!wo) {
-    errors.push('يرجى إدخال رقم أمر العمل \\ العملية.');
-  } else if (!/^\d+$/.test(wo)) {
-    errors.push('رقم أمر العمل \\ العملية يجب أن يحتوي على أرقام فقط.');
-  } else if (wo.length !== 14) {
-    errors.push(`رقم أمر العمل \\ العملية يجب أن يتكون من 14 خانة (الحالي: ${wo.length}).`);
+    errors.push(`يرجى إدخال رقم ${workOrderTitle}.`);
+  } else if (!options?.flexibleWorkOrder) {
+    if (!/^\d+$/.test(wo)) {
+      errors.push('رقم أمر العمل \\ العملية يجب أن يحتوي على أرقام فقط.');
+    } else if (wo.length !== 14) {
+      errors.push(`رقم أمر العمل \\ العملية يجب أن يتكون من 14 خانة (الحالي: ${wo.length}).`);
+    }
   }
 
   if (!parseDateDDMMYYYY(draft.operationDate)) {
@@ -694,7 +770,7 @@ export function validateReportDraft(
     );
     if (req.required && req.delayMinutes !== null) {
       errors.push(
-        `مدة التسجيل & للإسناد (${req.delayMinutes} دقيقة) تجاوزت ${req.threshold} دقيقة — يجب توضيح سبب التأخير (مشكلة الإسناد).`
+        `مدة التسجيل & للإسناد (${req.delayMinutes} دقيقة) تجاوزت ${req.threshold} دقيقة — يجب توضيح سبب التأخير (${titles['مشكلة الإسناد'] || 'مشكلة الإسناد'}).`
       );
     }
   }
@@ -718,9 +794,45 @@ export type DelayStatusFilter = 'all' | 'exceeded' | 'on_time';
 
 export interface ReportFilterOptions {
   contractor?: string;
+  contractors?: string[];
   reportType?: string;
   delayStatus?: DelayStatusFilter;
   maxDelayThreshold?: number;
+  minDelayMinutes?: number | null;
+  maxDelayMinutes?: number | null;
+  dateFrom?: string;
+  dateTo?: string;
+}
+
+function parseFlexibleDateBoundaryMs(raw?: string, endOfDay: boolean = false): number | null {
+  const clean = (raw || '').trim();
+  if (!clean) return null;
+
+  let dt: Date | null = null;
+  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(clean);
+  if (isoMatch) {
+    const year = Number(isoMatch[1]);
+    const month = Number(isoMatch[2]) - 1;
+    const day = Number(isoMatch[3]);
+    const candidate = new Date(year, month, day);
+    if (
+      candidate.getFullYear() === year &&
+      candidate.getMonth() === month &&
+      candidate.getDate() === day
+    ) {
+      dt = candidate;
+    }
+  } else {
+    dt = parseDateDDMMYYYY(clean);
+  }
+
+  if (!dt) return null;
+  if (endOfDay) {
+    dt.setHours(23, 59, 59, 999);
+  } else {
+    dt.setHours(0, 0, 0, 0);
+  }
+  return dt.getTime();
 }
 
 export function matchesReportAttributes(
@@ -728,23 +840,68 @@ export function matchesReportAttributes(
   options?: ReportFilterOptions
 ): boolean {
   if (!options) return true;
-  const contractor = (options.contractor || '').trim();
-  if (contractor && contractor !== 'ALL' && rec.contractor.trim() !== contractor) {
-    return false;
+
+  // Multi-select contractors support with backward-compatible single contractor fallback
+  if (Array.isArray(options.contractors) && options.contractors.length > 0) {
+    const activeContractors = options.contractors
+      .map((c) => c.trim())
+      .filter((c) => c && c !== 'ALL');
+    if (activeContractors.length > 0) {
+      const recContractor = rec.contractor.trim().toLowerCase();
+      const matchesAny = activeContractors.some(
+        (c) => c.toLowerCase() === recContractor
+      );
+      if (!matchesAny) return false;
+    }
+  } else {
+    const contractor = (options.contractor || '').trim();
+    if (contractor && contractor !== 'ALL' && rec.contractor.trim() !== contractor) {
+      return false;
+    }
   }
+
   const reportType = (options.reportType || '').trim();
   if (reportType && reportType !== 'ALL' && rec.reportType.trim() !== reportType) {
     return false;
   }
+
+  // Advanced delay range slider evaluation (min and max minutes)
+  const delay = Number(rec.assignmentDelayMinutes) || 0;
+  if (typeof options.minDelayMinutes === 'number' && !Number.isNaN(options.minDelayMinutes)) {
+    if (delay < options.minDelayMinutes) return false;
+  }
+  if (typeof options.maxDelayMinutes === 'number' && !Number.isNaN(options.maxDelayMinutes)) {
+    if (delay > options.maxDelayMinutes) return false;
+  }
+
   const delayStatus = options.delayStatus || 'all';
   if (delayStatus !== 'all') {
     const threshold =
       typeof options.maxDelayThreshold === 'number' && options.maxDelayThreshold > 0
         ? options.maxDelayThreshold
         : 15;
-    const isExceeded = (Number(rec.assignmentDelayMinutes) || 0) > threshold;
+    const isExceeded = delay > threshold;
     if (delayStatus === 'exceeded' && !isExceeded) return false;
     if (delayStatus === 'on_time' && isExceeded) return false;
+  }
+  const fromMs = parseFlexibleDateBoundaryMs(options.dateFrom, false);
+  const toMs = parseFlexibleDateBoundaryMs(options.dateTo, true);
+  if (fromMs !== null || toMs !== null) {
+    const recDate = parseDateDDMMYYYY(rec.operationDate) || (rec.createdAt ? new Date(rec.createdAt) : null);
+    if (!recDate || Number.isNaN(recDate.getTime())) {
+      return false;
+    }
+    const recDayMs = new Date(
+      recDate.getFullYear(),
+      recDate.getMonth(),
+      recDate.getDate(),
+      12,
+      0,
+      0,
+      0
+    ).getTime();
+    if (fromMs !== null && recDayMs < fromMs) return false;
+    if (toMs !== null && recDayMs > toMs) return false;
   }
   return true;
 }
@@ -755,19 +912,47 @@ export function filterReports(
   searchQuery: string,
   options?: ReportFilterOptions
 ): ReportRecord[] {
-  const q = searchQuery.trim().toLowerCase();
+  const q = normalizeArabicDigits(searchQuery).trim().toLowerCase();
   const isAllMonths = !monthYear || monthYear === 'ALL';
   return reports.filter((rec) => {
     if (!isAllMonths && rec.monthYear !== monthYear) return false;
     if (!matchesReportAttributes(rec, options)) return false;
     if (!q) return true;
-    return (
-      rec.workOrder.toLowerCase().includes(q) ||
-      rec.location.toLowerCase().includes(q) ||
-      rec.contractor.toLowerCase().includes(q) ||
-      rec.reportType.toLowerCase().includes(q) ||
-      rec.operationDate.toLowerCase().includes(q)
-    );
+    const baseFields: Array<string | number | undefined> = [
+      rec.workOrder,
+      rec.location,
+      rec.contractor,
+      rec.reportType,
+      rec.operationDate,
+      rec.operationStartTime,
+      rec.whatsappReceivedTime,
+      rec.assignmentDate,
+      rec.assignmentTime,
+      rec.reportIssue,
+      rec.assignmentIssue,
+      rec.monthYear,
+      rec.assignmentDelayMinutes,
+      rec.operatorName,
+      rec.operatorPhone,
+      rec.updatedByName,
+      rec.updatedByPhone,
+      rec.beforeImageName,
+      rec.afterImageName,
+    ];
+    for (const rawVal of baseFields) {
+      if (rawVal === undefined || rawVal === null) continue;
+      const normalized = normalizeArabicDigits(String(rawVal)).toLowerCase();
+      if (normalized.includes(q)) return true;
+    }
+    if (rec.customValues) {
+      for (const val of Object.values(rec.customValues)) {
+        if (typeof val !== 'string' && typeof val !== 'number') continue;
+        const s = String(val);
+        if (!s || s.startsWith('data:image/')) continue;
+        if (normalizeArabicDigits(s).toLowerCase().includes(q)) return true;
+      }
+    }
+    return false;
   });
 }
 
@@ -1021,7 +1206,7 @@ export function buildContractorPerformanceComparison(
 
   const buckets = new Map<string, ReportRecord[]>();
   for (const r of scoped) {
-    const key = r.contractor.trim() || 'غير محدد';
+    const key = (r.contractor || '').trim() || 'غير محدد';
     if (!buckets.has(key)) buckets.set(key, []);
     buckets.get(key)!.push(r);
   }
@@ -1323,6 +1508,13 @@ export interface ReportAlert {
   kind: 'exceeded_delay' | 'approaching_time' | 'approaching_limit';
   title: string;
   message: string;
+  priority?: AlertPriorityLevel;
+  reportType?: string;
+  soundType?: CustomAlertSoundType;
+  soundEnabled?: boolean;
+  visualAlert?: boolean;
+  delayMinutes?: number;
+  delayTier?: AlertDelaySeverityTier;
 }
 
 export function evaluateReportAlerts(
@@ -1330,8 +1522,8 @@ export function evaluateReportAlerts(
   settings: Pick<
     OneDriveSettings,
     'alertsEnabled' | 'maxDelayMinutesThreshold' | 'approachingMinutesWindow'
-  >,
-  now: Date = new Date(),
+  > & { customTypeAlerts?: CustomTypeAlertRule[] },
+  _now: Date = new Date(),
   monthYearFilter?: string,
   onlyReportIds?: ReadonlySet<string>
 ): ReportAlert[] {
@@ -1339,7 +1531,9 @@ export function evaluateReportAlerts(
   if (onlyReportIds && onlyReportIds.size === 0) return [];
 
   const maxDelay = Math.max(0, Number(settings.maxDelayMinutesThreshold) || 0);
-  const windowMins = Math.max(0, Number(settings.approachingMinutesWindow) || 0);
+  const rules = Array.isArray(settings.customTypeAlerts)
+    ? settings.customTypeAlerts
+    : DEFAULT_CUSTOM_TYPE_ALERTS;
   const monthReports = monthYearFilter
     ? reports.filter((r) => r.monthYear === monthYearFilter)
     : reports;
@@ -1354,6 +1548,26 @@ export function evaluateReportAlerts(
       const reasonSuffix = rec.assignmentIssue?.trim()
         ? ''
         : ' — يجب كتابة إفادة (سبب التأخير).';
+      const detectedType = (rec.reportType || rec.customValues?.['نوع البلاغ'] || '').trim();
+      const detectedLower = detectedType.toLowerCase();
+      const matchedRule = detectedLower
+        ? rules.find((rule) => {
+            const ruleType = (rule.reportType || '').trim().toLowerCase();
+            return ruleType.length > 0 && (detectedLower === ruleType || detectedLower.includes(ruleType) || ruleType.includes(detectedLower));
+          })
+        : undefined;
+
+      const priority: AlertPriorityLevel = matchedRule?.priority ?? 'medium';
+      const delayTier = classifyAlertDelayTier({
+        delayMinutes: rec.assignmentDelayMinutes,
+        maxDelayThreshold: maxDelay,
+        priority,
+        severity: 'exceeded',
+      });
+      const soundType: CustomAlertSoundType = matchedRule?.soundType ?? (priority === 'high' ? 'urgent_bell' : priority === 'low' ? 'soft_ping' : 'subtle_chime');
+      const soundEnabled = matchedRule?.soundEnabled ?? true;
+      const visualAlert = matchedRule?.visualAlert ?? true;
+
       alerts.push({
         id: `exceeded-${rec.id}`,
         reportId: rec.id,
@@ -1361,8 +1575,20 @@ export function evaluateReportAlerts(
         location: rec.location,
         severity: 'exceeded',
         kind: 'exceeded_delay',
-        title: 'تجاوز مدة تأخير الإسناد',
+        title:
+          delayTier === 'critical_breach'
+            ? '🚨 بلاغ حرج متجاوز مدة الإسناد'
+            : priority === 'high'
+            ? '🚨 بلاغ عاجل متجاوز مدة الإسناد'
+            : 'تجاوز مدة تأخير الإسناد',
         message: `البلاغ ${rec.workOrder} (${rec.location}) استغرق ${rec.assignmentDelayMinutes} دقيقة، متجاوزاً مدة ${maxDelay} دقيقة بـ ${overBy} د${reasonSuffix}`,
+        priority,
+        reportType: detectedType || matchedRule?.reportType || undefined,
+        soundType,
+        soundEnabled,
+        visualAlert,
+        delayMinutes: rec.assignmentDelayMinutes,
+        delayTier,
       });
     }
   }
@@ -1374,13 +1600,19 @@ export function evaluateDraftAlert(
   draft: Pick<
     ReportDraft,
     'operationDate' | 'operationStartTime' | 'assignmentDate' | 'assignmentTime'
-  >,
+  > & { reportType?: string },
   settings: Pick<
     OneDriveSettings,
     'alertsEnabled' | 'maxDelayMinutesThreshold' | 'approachingMinutesWindow'
-  >,
+  > & { customTypeAlerts?: CustomTypeAlertRule[] },
   _now: Date = new Date()
-): { severity: ReportAlertSeverity; message: string } | null {
+): {
+  severity: ReportAlertSeverity;
+  message: string;
+  delayMinutes?: number;
+  delayTier?: AlertDelaySeverityTier;
+  priority?: AlertPriorityLevel;
+} | null {
   if (!settings.alertsEnabled) return null;
 
   const delay = calculateAssignmentMinutes(
@@ -1392,9 +1624,33 @@ export function evaluateDraftAlert(
   const maxDelay = Math.max(0, Number(settings.maxDelayMinutesThreshold) || 0);
 
   if (delay !== null && maxDelay > 0 && delay > maxDelay) {
+    const rules = Array.isArray(settings.customTypeAlerts)
+      ? settings.customTypeAlerts
+      : DEFAULT_CUSTOM_TYPE_ALERTS;
+    const detectedLower = (draft.reportType || '').trim().toLowerCase();
+    const matchedRule = detectedLower
+      ? rules.find((rule) => {
+          const ruleType = (rule.reportType || '').trim().toLowerCase();
+          return ruleType.length > 0 && (detectedLower === ruleType || detectedLower.includes(ruleType) || ruleType.includes(detectedLower));
+        })
+      : undefined;
+    const priority: AlertPriorityLevel = matchedRule?.priority ?? 'medium';
+    const delayTier = classifyAlertDelayTier({
+      delayMinutes: delay,
+      maxDelayThreshold: maxDelay,
+      priority,
+      severity: 'exceeded',
+    });
+
     return {
       severity: 'exceeded',
-      message: `تنبيه: مدة الإسناد (${delay} دقيقة) تجاوزت ${maxDelay} دقيقة — يجب كتابة إفادة (سبب التأخير) قبل الحفظ.`,
+      delayMinutes: delay,
+      delayTier,
+      priority,
+      message:
+        delayTier === 'critical_breach'
+          ? `🚨 تجاوز حرج: مدة الإسناد (${delay} دقيقة) للبلاغ الحرج تجاوزت الحد (${maxDelay} دقيقة) — يجب كتابة إفادة (سبب التأخير) قبل الحفظ.`
+          : `تنبيه: مدة الإسناد (${delay} دقيقة) تجاوزت ${maxDelay} دقيقة — يجب كتابة إفادة (سبب التأخير) قبل الحفظ.`,
     };
   }
 
@@ -1579,3 +1835,51 @@ export function filterIssueSuggestions(
     );
   });
 }
+
+export interface ContractorProgressOverTimeItem {
+  monthYear: string;
+  [contractorKey: string]: string | number;
+}
+
+export function buildContractorProgressOverTime(
+  reports: ReportRecord[],
+  maxDelayThreshold: number = 15
+): { data: ContractorProgressOverTimeItem[]; contractors: string[] } {
+  const threshold = maxDelayThreshold > 0 ? maxDelayThreshold : 15;
+  const monthMap = new Map<string, Map<string, { total: number; onTime: number }>>();
+  const contractorSet = new Set<string>();
+
+  for (const r of reports) {
+    const my = (r.monthYear || '').trim() || 'عام';
+    const c = (r.contractor || '').trim() || 'غير محدد';
+    contractorSet.add(c);
+
+    if (!monthMap.has(my)) monthMap.set(my, new Map());
+    const cMap = monthMap.get(my)!;
+    if (!cMap.has(c)) cMap.set(c, { total: 0, onTime: 0 });
+
+    const entry = cMap.get(c)!;
+    entry.total += 1;
+    const delay = Number(r.assignmentDelayMinutes) || 0;
+    if (delay <= threshold) {
+      entry.onTime += 1;
+    }
+  }
+
+  const contractors = Array.from(contractorSet).sort();
+  const sortedMonths = Array.from(monthMap.keys()).sort((a, b) => a.localeCompare(b));
+
+  const data: ContractorProgressOverTimeItem[] = sortedMonths.map((monthYear) => {
+    const row: ContractorProgressOverTimeItem = { monthYear };
+    const cMap = monthMap.get(monthYear)!;
+    for (const c of contractors) {
+      const stats = cMap.get(c);
+      const rate = stats && stats.total > 0 ? Math.round((stats.onTime / stats.total) * 100) : 0;
+      row[c] = rate;
+    }
+    return row;
+  });
+
+  return { data, contractors };
+}
+

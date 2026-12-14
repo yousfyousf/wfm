@@ -1,10 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
-  Settings,
-  Moon,
-  Sun,
-  History,
   X,
   User,
   Sparkles,
@@ -15,10 +12,16 @@ import {
   CloudUpload,
   CloudAlert,
   Save,
-  PlugZap,
-  Lock,
-  ShieldCheck,
+  Layers,
+  Pin,
+  RefreshCw,
   RotateCcw,
+  Volume2,
+  VolumeX,
+  StickyNote,
+  MessageSquare,
+  ChevronDown,
+  Grid,
 } from 'lucide-react';
 import {
   CUSTOM_COLUMN_TYPE_LABELS,
@@ -32,6 +35,7 @@ import {
   removeCustomColumn,
   updateCustomColumnType,
   evaluateReportAlerts,
+  DEFAULT_CUSTOM_TYPE_ALERTS,
   extractMonthYear,
   extractUniqueIssueSuggestions,
   filterReports,
@@ -58,11 +62,16 @@ import {
 } from './utils/excelImport';
 import { ReportForm } from './components/ReportForm';
 import { ReportsTable } from './components/ReportsTable';
+import { WorkspaceKpiStatCards } from './components/WorkspaceKpiStatCards';
 import { OneDriveSettingsModal } from './components/OneDriveSettingsModal';
-import { ExcelSpecView } from './components/ExcelSpecView';
+import { ExcelSpecView, type ExcelHubSubsectionId } from './components/ExcelSpecView';
 import { ReportsAnalyticsSection } from './components/ReportsAnalyticsSection';
 import { AlertsBanner } from './components/AlertsBanner';
-import { PrintPdfReport } from './components/PrintPdfReport';
+import {
+  PrintPdfReport,
+  type PrintPdfExportFormat,
+} from './components/PrintPdfReport';
+import type { PdfCardsFilterContext } from './utils/pdfCardsSummary';
 import {
   ExcelImportReviewModal,
   type ExcelImportResolutionPayload,
@@ -71,11 +80,62 @@ import { WhatsAppShareModal } from './components/WhatsAppShareModal';
 import { ActivityLogModal } from './components/ActivityLogModal';
 import { DelayReasonPromptModal } from './components/DelayReasonPromptModal';
 import {
+  OPERATOR_SESSION_STORAGE_KEY,
+  ackPendingDualDeletes,
+  ensureOperatorSessionToken,
   flushTelemetryQueue,
+  formatSyncDiagnosticSummary,
+  getLastSyncDiagnostic,
+  hasDirtyWorkspaceSnapshot,
+  hydrateTelemetryQueueFromIdb,
+  mergeRestoredReportsSafely,
+  restoreUserWorkspaceFromDashboard,
   sendTelemetryAction,
+  subscribeDeviceBanned,
   syncUserWorkspaceSnapshot,
+  type DeviceBanEventPayload,
+  type WorkspaceRestoreResult,
 } from './utils/telemetrySync.ts';
+import { hydrateSecureTokenStorage } from './utils/secureTokenStorage.ts';
+import {
+  bindRecordToAccount,
+  classifyIncomingReport,
+  deduplicateRecordsStrict,
+} from './utils/syncIdentityAndDedupe.ts';
+import {
+  undoBulkEditSnapshot,
+  type BulkEditSnapshot,
+} from './utils/bulkEditLogic';
+import {
+  createInitialBackgroundUpdateState,
+  evaluateUpdateResultToBackgroundState,
+  resolveBackgroundUpdateIntervalMs,
+  savePersistedBackgroundUpdateMeta,
+  shouldRunBackgroundUpdateCheck,
+  verifyLocalSessionIntegrityForUpdate,
+  type BackgroundUpdateState,
+} from './utils/backgroundUpdateCoordinator.ts';
+import {
+  loadDesktopBackgroundSettings,
+  saveDesktopBackgroundSettings,
+  subscribeDesktopBackgroundEvents,
+  syncDesktopBackgroundSettingsToElectron,
+  type DesktopBackgroundSettings,
+} from './utils/desktopBackgroundMode.ts';
+import {
+  createInitialAndroidBackgroundRuntimeState,
+  executeAndroidBoundedPauseFlush,
+  executeAndroidResumeSyncCycle,
+  loadAndroidBackgroundSettings,
+  saveAndroidBackgroundSettings,
+  subscribeAndroidLifecycleAndNetworkEvents,
+  type AndroidBackgroundRuntimeState,
+  type AndroidBackgroundSyncSettings,
+  type AndroidResumeTriggerReason,
+} from './utils/androidBackgroundSync.ts';
 import { OwnerDashboardView } from './components/OwnerDashboardView.tsx';
+import { InAppAssistant } from './components/InAppAssistant';
+import { useLanguage } from './utils/i18n';
 import { CustomColumnsModal } from './components/CustomColumnsModal';
 import { ComprehensiveAnalyticsView } from './components/ComprehensiveAnalyticsView';
 import {
@@ -96,7 +156,9 @@ import {
   mergePreservedActivityLogs,
   mergePreservedCustomColumns,
   mergePreservedReports,
+  runSafeUpgradeMigrationIfNeeded,
   saveIdbValue,
+  saveReports,
 } from './utils/appStorage';
 import {
   buildMonthExcelFilename,
@@ -171,6 +233,128 @@ import {
   type RealtimeSyncActionType,
   type RealtimeSyncEvent,
 } from './utils/realtimeOneDriveSync';
+import { useAppearance } from './utils/appearance';
+import { AppearanceModal, AppearanceTriggerButton } from './components/AppearanceModal';
+import { SudokuGameModal } from './components/SudokuGameModal';
+import { BrandLogoIcon } from './components/BrandLogoIcon';
+import { triggerDownloadFromBlob } from './utils/bulkExport';
+import {
+  DEFAULT_PROGRAM_NAME_AR,
+  DEFAULT_PROGRAM_NAME_EN,
+  FIXED_SYSTEM_BRAND_AR,
+  FIXED_SYSTEM_BRAND_EN,
+  getFixedSystemBrandTitle,
+  getStoredColumnTitles,
+  getStoredProgramName,
+  PROGRAM_PROFILE_EVENT,
+  setStoredColumnTitles,
+  setStoredProgramName,
+  upsertAppliedTemplateTab,
+} from './utils/programProfile';
+import {
+  DEFAULT_EXCEL_STYLE_CONFIG,
+  loadExcelStyleConfig,
+  resetExcelStyleConfig,
+  saveExcelStyleConfig,
+  type ExcelTableStyleConfig,
+} from './utils/excelStyleConfig';
+import {
+  loadAnalyticsPanelsConfig,
+  normalizeAnalyticsPanels,
+  saveAnalyticsPanelsConfig,
+  type AnalyticsPanelConfigItem,
+} from './utils/analyticsConfig';
+import {
+  publishUiTemplate,
+  recordTemplateTrial,
+  type PublicSharedTemplate,
+} from './utils/templatesClient';
+import {
+  MAIN_WORKSPACE_TEMPLATE_ID,
+  createSchemaFromTemplate,
+  loadTemplateSchemasMap,
+  mutateSchemaAddCustomColumn,
+  mutateSchemaChangeCustomColumnType,
+  mutateSchemaDeleteAnyColumn,
+  mutateSchemaDeleteCustomColumn,
+  mutateSchemaRenameColumn,
+  mutateSchemaRestoreAllColumns,
+  mutateSchemaRestoreHiddenColumn,
+  resolveTargetSchema,
+  saveTemplateSchemasMap,
+  type TemplateSwitcherTarget,
+  type TemplateWorkspaceSchema,
+} from './utils/templateWorkspaceConfig';
+import {
+  applyFlowmeterCarryForward,
+  isFlowmeterTemplate,
+} from './utils/flowmeterLogic';
+import {
+  prepareDraftForDynamicSubmit,
+  resolveDynamicFormModel,
+  validateDynamicTemplateDraft,
+} from './utils/dynamicTemplateForm';
+import {
+  normalizeAndEnsureTemplateCompatibility,
+  toApplicableSharedTemplate,
+} from './utils/templateSchema';
+import { ExcelStyleCustomizerModal } from './components/ExcelStyleCustomizerModal';
+import { ProgramCustomizerModal } from './components/ProgramCustomizerModal';
+import { ProfileView } from './components/ProfileView';
+import { PostsFeedView } from './components/PostsFeedView';
+import { InternalChatView } from './components/InternalChatView';
+import { ActiveTemplateInspectionView } from './components/ActiveTemplateInspectionView';
+import { CommunityNotesView } from './components/CommunityNotesView';
+import {
+  fetchChatThreads,
+  fetchPostsFeed,
+  flushChatOfflineOutbox,
+  flushPostsOfflineOutbox,
+  hydrateSocialOutboxesFromIdb,
+  syncRemoteProfanityRules,
+} from './utils/socialClient';
+import {
+  flushCloudNotesSync,
+  hydrateNotesFromIdb,
+  loadLocalNotes,
+  mergeCloudAndLocalNotes,
+  normalizeNotesArray,
+  saveLocalNotes,
+} from './utils/notesStorage';
+import {
+  IDB_CUSTOM_TEMPLATES_KEY,
+  IDB_TEMPLATE_SCHEMAS_KEY,
+  computeOutboxCounts,
+  releaseSyncingIndicatorSafe,
+  runOrderedOutboxFlush,
+  setLastSyncError,
+  subscribeOutboxStatus,
+  writeTemplateReportsResilient,
+  type OutboxStatusSnapshot,
+} from './utils/outboxQueue';
+import { getOrCreateDeviceId } from './utils/telemetrySync';
+import {
+  detectNewCommunityItems,
+  loadNotifSoundEnabled,
+  playCommunityNotificationChime,
+  saveNotifSoundEnabled,
+  type CommunityNotificationItem,
+} from './utils/communityNotifications';
+import {
+  pickHighestPriorityAudioAlert,
+  playResolvedAlertAudio,
+  unlockAlertAudioContext,
+} from './utils/alertAudio';
+import { DashboardLoginModal } from './components/DashboardLoginModal';
+import {
+  DASHBOARD_SESSION_STORAGE_KEY,
+  checkDashboardServerSession,
+  isDashboardPathRequested,
+  loadPersistedDashboardSession,
+  logoutDashboardServerSession,
+  subscribeDashboardSessionChanged,
+  syncDashboardLocationBar,
+} from './utils/dashboardAuth';
 
 const STORAGE_REPORTS_KEY = 'balaghat_reports_v1';
 const STORAGE_SETTINGS_KEY = 'balaghat_onedrive_settings_v2';
@@ -189,8 +373,35 @@ const IDB_COLUMN_TITLES_KEY = 'balaghat_idb_column_titles_v1';
 const STORAGE_HIDDEN_EXCEL_COLUMNS_KEY = 'balaghat_hidden_excel_columns_v1';
 const IDB_HIDDEN_EXCEL_COLUMNS_KEY = 'balaghat_idb_hidden_excel_columns_v1';
 const STORAGE_READ_ALERTS_KEY = 'balaghat_read_alert_ids_v1';
+const STORAGE_DELETED_REPORT_IDS_KEY = 'balaghat_deleted_report_ids_v1';
 
-type ActiveTab = 'workspace' | 'analytics' | 'excel';
+function loadLocalDeletedReportIds(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(STORAGE_DELETED_REPORT_IDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordLocalDeletedReportIds(ids: string[]): void {
+  if (typeof window === 'undefined' || !Array.isArray(ids) || ids.length === 0) return;
+  try {
+    const clean = ids.filter((id) => typeof id === 'string' && id.trim().length > 0);
+    if (clean.length === 0) return;
+    const merged = Array.from(new Set([...loadLocalDeletedReportIds(), ...clean])).slice(-2000);
+    window.localStorage.setItem(STORAGE_DELETED_REPORT_IDS_KEY, JSON.stringify(merged));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+type ActiveTab = 'workspace' | 'analytics' | 'excel' | 'profile' | 'posts' | 'chat' | 'notes' | string;
 
 function makeInitialDraft(): ReportDraft {
   const today = getTodayDDMMYYYY();
@@ -229,10 +440,56 @@ const DEFAULT_ONEDRIVE_SETTINGS: OneDriveSettings = {
   browserDailyNotificationTime: '17:00',
   lastBrowserDailyNotificationDate: '',
   osPushNotificationsEnabled: true,
+  customTypeAlerts: DEFAULT_CUSTOM_TYPE_ALERTS,
+  criticalAudioAlertsEnabled: true,
+  criticalAlertSoundType: 'critical_siren',
+  criticalRepeatEnabled: true,
+  alertAudioVolume: 0.85,
 };
 
+const HIDE_DEFAULT_WORKSPACE_KEY = 'balaghat_hide_default_workspace_v1';
+const PINNED_PRIMARY_TAB_KEY = 'balaghat_pinned_primary_tab_v1';
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('workspace');
+  const [appliedTemplateTabs, setAppliedTemplateTabs] = useState<Array<{ id: string; name: string; template: PublicSharedTemplate }>>(() => {
+    try {
+      const raw = localStorage.getItem('balaghat_applied_template_tabs_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+  const [isDefaultWorkspaceHidden, setIsDefaultWorkspaceHidden] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(HIDE_DEFAULT_WORKSPACE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [pinnedPrimaryTabId, setPinnedPrimaryTabId] = useState<string>(() => {
+    try {
+      return localStorage.getItem(PINNED_PRIMARY_TAB_KEY) || 'workspace';
+    } catch {
+      return 'workspace';
+    }
+  });
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
+    try {
+      const tabsRaw = localStorage.getItem('balaghat_applied_template_tabs_v1');
+      const tabs = tabsRaw ? (JSON.parse(tabsRaw) as Array<{ id: string }>) : [];
+      const hidden = localStorage.getItem(HIDE_DEFAULT_WORKSPACE_KEY) === 'true';
+      const pinned = localStorage.getItem(PINNED_PRIMARY_TAB_KEY) || 'workspace';
+      if (pinned && pinned !== 'workspace' && Array.isArray(tabs) && tabs.some((t) => t.id === pinned)) {
+        return pinned;
+      }
+      if (hidden && Array.isArray(tabs) && tabs.length > 0) {
+        return tabs[0].id;
+      }
+    } catch {}
+    return 'workspace';
+  });
   const [appLockEnabled, setAppLockEnabled] = useState<boolean>(() => isDataLockEnabled());
   const [isAppLocked, setIsAppLocked] = useState<boolean>(() => isDataLockEnabled());
   const [appLockModalOpen, setAppLockModalOpen] = useState<boolean>(false);
@@ -244,13 +501,432 @@ export default function App() {
     useState<PendingSaveFileRequest | null>(null);
   const [isDashboardView, setIsDashboardView] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    return (
-      window.location.pathname.startsWith('/dashboard') ||
-      window.location.hash.startsWith('#dashboard') ||
-      window.location.hash.startsWith('#/dashboard') ||
-      window.location.search.includes('dashboard=1')
-    );
+    return isDashboardPathRequested(window);
   });
+  const [dashboardLoginModalOpen, setDashboardLoginModalOpen] = useState<boolean>(false);
+  const [isDashboardOwnerVerified, setIsDashboardOwnerVerified] = useState<boolean>(false);
+  const [dashboardSessionMeta, setDashboardSessionMeta] = useState<{
+    email?: string | null;
+    expiresAt?: string | null;
+  }>(() => {
+    const persisted = loadPersistedDashboardSession();
+    return {
+      email: persisted?.email || null,
+      expiresAt: persisted?.expiresAt || null,
+    };
+  });
+
+  const {
+    appearance,
+    isDarkMode,
+    autoLowSpecEvaluation,
+    updateAppearance,
+    selectPreset,
+    toggleLightDark,
+    resetAppearance,
+  } = useAppearance();
+  const { language, t, isRtl } = useLanguage();
+  const [appearanceModalOpen, setAppearanceModalOpen] = useState<boolean>(false);
+  const [sudokuModalOpen, setSudokuModalOpen] = useState<boolean>(false);
+  const [programName, setProgramName] = useState<string>(() => getStoredProgramName(language));
+  const [excelStyleConfig, setExcelStyleConfig] = useState<ExcelTableStyleConfig>(() =>
+    loadExcelStyleConfig()
+  );
+  const [excelStyleModalOpen, setExcelStyleModalOpen] = useState<boolean>(false);
+  const [programCustomizerOpen, setProgramCustomizerOpen] = useState<boolean>(false);
+  const [lastBulkEditSnapshot, setLastBulkEditSnapshot] =
+    useState<BulkEditSnapshot | null>(null);
+  const [analyticsPanels, setAnalyticsPanels] = useState<AnalyticsPanelConfigItem[]>(() =>
+    loadAnalyticsPanelsConfig()
+  );
+  const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
+  const [unreadPostsCount, setUnreadPostsCount] = useState<number>(0);
+  const [notifSoundEnabled, setNotifSoundEnabled] = useState<boolean>(() =>
+    loadNotifSoundEnabled()
+  );
+  const notifSoundEnabledRef = useRef(notifSoundEnabled);
+  notifSoundEnabledRef.current = notifSoundEnabled;
+  const [communityAlerts, setCommunityAlerts] = useState<CommunityNotificationItem[]>([]);
+  const [communityToast, setCommunityToast] = useState<CommunityNotificationItem | null>(null);
+  const seenPostIdsRef = useRef<Set<string>>(new Set());
+  const seenThreadSigsRef = useRef<Map<string, string>>(new Map());
+  const communityBaselineLoadedRef = useRef<boolean>(false);
+  const [ambientShift, setAmbientShift] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const appliedTemplateTabsRef = useRef(appliedTemplateTabs);
+  appliedTemplateTabsRef.current = appliedTemplateTabs;
+  const [templateSchemasMap, setTemplateSchemasMap] = useState<
+    Record<string, TemplateWorkspaceSchema>
+  >(() => loadTemplateSchemasMap());
+  const templateSchemasMapRef = useRef(templateSchemasMap);
+  templateSchemasMapRef.current = templateSchemasMap;
+  const [templateReportsVersion, setTemplateReportsVersion] = useState(0);
+  const [communityDropdownOpen, setCommunityDropdownOpen] = useState(false);
+  const communityDropdownTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const communityDropdownMenuRef = useRef<HTMLDivElement | null>(null);
+  const [communityDropdownPos, setCommunityDropdownPos] = useState<{
+    top: number;
+    left: number;
+    minWidth: number;
+  }>({ top: 0, left: 0, minWidth: 196 });
+  const [excelSpecTargetId, setExcelSpecTargetId] = useState<string>(MAIN_WORKSPACE_TEMPLATE_ID);
+  const [excelHubSubsection, setExcelHubSubsection] = useState<ExcelHubSubsectionId>('editor');
+  const [excelStyleTargetId, setExcelStyleTargetId] = useState<string>('main_workspace');
+  const [lastWorkspaceTemplateId, setLastWorkspaceTemplateId] = useState<string>('workspace_main');
+
+  const collectTemplateReportsMap = useCallback((): Record<string, unknown[]> => {
+    const out: Record<string, unknown[]> = {};
+    if (typeof window === 'undefined') return out;
+    for (const tab of appliedTemplateTabsRef.current) {
+      try {
+        const raw = window.localStorage.getItem(`balaghat_tpl_workspace_${tab.id}_reports`);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          out[tab.id] = parsed;
+        }
+      } catch {
+        // ignore storage read errors
+      }
+    }
+    return out;
+  }, []);
+
+  const handleToggleNotifSound = useCallback(() => {
+    setNotifSoundEnabled((prev) => {
+      const next = !prev;
+      saveNotifSoundEnabled(next);
+      if (next) {
+        playCommunityNotificationChime('message', true);
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    runSafeUpgradeMigrationIfNeeded(CURRENT_APP_VERSION);
+    void syncRemoteProfanityRules(true);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onTemplateReportsUpdated = () => {
+      setTemplateReportsVersion((prev) => prev + 1);
+    };
+    window.addEventListener('balaghat:template-reports-updated', onTemplateReportsUpdated);
+    return () => {
+      window.removeEventListener('balaghat:template-reports-updated', onTemplateReportsUpdated);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!communityDropdownOpen) return;
+    const updatePosition = () => {
+      const trigger = communityDropdownTriggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const menuWidth = 210;
+      const clampedLeft = Math.max(
+        10,
+        Math.min(
+          window.innerWidth - menuWidth - 10,
+          isRtl ? rect.right - menuWidth : rect.left
+        )
+      );
+      const top = Math.min(window.innerHeight - 190, rect.bottom + 8);
+      setCommunityDropdownPos({
+        top: Math.max(8, top),
+        left: clampedLeft,
+        minWidth: Math.max(menuWidth, rect.width),
+      });
+    };
+    updatePosition();
+    const handlePointerDown = (event: MouseEvent | PointerEvent) => {
+      const target = event.target as Node | null;
+      if (
+        communityDropdownTriggerRef.current?.contains(target) ||
+        communityDropdownMenuRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setCommunityDropdownOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setCommunityDropdownOpen(false);
+      }
+    };
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [communityDropdownOpen, isRtl]);
+
+  useEffect(() => {
+    if (activeTab === 'posts') {
+      setUnreadPostsCount(0);
+    }
+    if (activeTab === 'workspace') {
+      setLastWorkspaceTemplateId('workspace_main');
+      setExcelSpecTargetId(MAIN_WORKSPACE_TEMPLATE_ID);
+    } else if (appliedTemplateTabsRef.current.some((t) => t.id === activeTab)) {
+      setLastWorkspaceTemplateId(activeTab);
+      setExcelSpecTargetId(activeTab);
+    }
+    setCommunityDropdownOpen(false);
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || appearance.lowSpecMode) {
+      setAmbientShift({ x: 0, y: 0 });
+      return;
+    }
+    const win = window as Window & {
+      electronPlatform?: {
+        onWindowMotion?: (
+          cb: (data: { dx: number; dy: number; settled?: boolean }) => void
+        ) => () => void;
+      };
+    };
+    const unsubscribe = win.electronPlatform?.onWindowMotion?.((motionData) => {
+      if (motionData?.settled) {
+        setAmbientShift({ x: 0, y: 0 });
+        return;
+      }
+      const shiftX = Math.max(-28, Math.min(28, -(motionData?.dx || 0) * 0.55));
+      const shiftY = Math.max(-22, Math.min(22, -(motionData?.dy || 0) * 0.45));
+      setAmbientShift({ x: shiftX, y: shiftY });
+    });
+    return () => {
+      unsubscribe?.();
+    };
+  }, [appearance.lowSpecMode]);
+
+  const [deviceBanNotice, setDeviceBanNotice] = useState<DeviceBanEventPayload | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || isDashboardView || deviceBanNotice) return;
+
+    const pollCommunityUpdates = async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      try {
+        await hydrateSecureTokenStorage([DASHBOARD_SESSION_STORAGE_KEY, OPERATOR_SESSION_STORAGE_KEY]);
+        await ensureOperatorSessionToken().catch(() => null);
+        const [postsRes, threadsRes] = await Promise.all([
+          fetchPostsFeed(),
+          fetchChatThreads(),
+        ]);
+        const postsList = postsRes.ok ? postsRes.posts : [];
+        const threadsList = threadsRes.ok ? threadsRes.threads : [];
+
+        if (threadsRes.ok) {
+          const totalUnread = threadsList.reduce(
+            (sum, t) => sum + (Number(t.unreadCount) || 0),
+            0
+          );
+          setUnreadChatCount(totalUnread);
+        }
+
+        const ownKeys = new Set<string>([getOrCreateDeviceId()]);
+        const cleanPhone = (operatorProfileRef.current?.phone || '').replace(/\D+/g, '');
+        if (cleanPhone) ownKeys.add(`phone:${cleanPhone}`);
+        if (threadsRes.callerKey) ownKeys.add(threadsRes.callerKey);
+
+        const isBaseline = !communityBaselineLoadedRef.current;
+        const { notifications, unreadPostsDelta } = detectNewCommunityItems({
+          posts: postsList,
+          threads: threadsList,
+          ownKeys,
+          seenPostIds: seenPostIdsRef.current,
+          seenThreadSignatures: seenThreadSigsRef.current,
+          isBaseline,
+          language,
+        });
+        communityBaselineLoadedRef.current = true;
+
+        if (unreadPostsDelta > 0 && activeTab !== 'posts') {
+          setUnreadPostsCount((prev) => prev + unreadPostsDelta);
+        }
+
+        if (notifications.length > 0) {
+          setCommunityAlerts((prev) => [...notifications, ...prev].slice(0, 20));
+          const latest = notifications[0];
+          setCommunityToast(latest);
+          playCommunityNotificationChime(latest.kind, notifSoundEnabledRef.current);
+
+          const electronBridge = (
+            window as Window & {
+              electronPlatform?: {
+                showNativeNotification?: (payload: {
+                  title: string;
+                  body: string;
+                }) => Promise<unknown>;
+              };
+            }
+          ).electronPlatform;
+
+          if (electronBridge?.showNativeNotification && document.hidden) {
+            void electronBridge.showNativeNotification({
+              title: latest.title,
+              body: latest.body,
+            });
+          } else if (
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted' &&
+            document.hidden
+          ) {
+            try {
+              new Notification(latest.title, { body: latest.body });
+            } catch {
+              // ignore browser notification failures
+            }
+          }
+        }
+      } catch {
+        // silent background poll
+      }
+    };
+
+    const initialTimer = window.setTimeout(() => {
+      if (document.visibilityState !== 'hidden' && navigator.onLine !== false) {
+        void pollCommunityUpdates();
+      }
+    }, 2400);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
+      void pollCommunityUpdates();
+    }, 25_000);
+    const onFocusOrOnline = () => {
+      if (document.visibilityState !== 'hidden' && navigator.onLine !== false) {
+        void pollCommunityUpdates();
+      }
+    };
+    window.addEventListener('focus', onFocusOrOnline);
+    window.addEventListener('online', onFocusOrOnline);
+
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocusOrOnline);
+      window.removeEventListener('online', onFocusOrOnline);
+    };
+  }, [isDashboardView, deviceBanNotice, language, activeTab]);
+
+  // Synchronize & verify Owner Dashboard authentication state across Web / Electron / Android
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let cancelled = false;
+
+    const revalidateSession = async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const res = await checkDashboardServerSession({ timeoutMs: 8_000 });
+      if (cancelled) return;
+      if (res.authenticated) {
+        setIsDashboardOwnerVerified(true);
+        setDashboardSessionMeta({
+          email: res.email || null,
+          expiresAt: res.expiresAt || null,
+        });
+      } else if (!res.offlineOrUnreachable) {
+        setIsDashboardOwnerVerified(false);
+        setDashboardSessionMeta({ email: null, expiresAt: null });
+      }
+    };
+
+    void revalidateSession();
+
+    const unsub = subscribeDashboardSessionChanged((detail) => {
+      setIsDashboardOwnerVerified(Boolean(detail.authenticated));
+      setDashboardSessionMeta({
+        email: detail.authenticated ? detail.email || null : null,
+        expiresAt: detail.authenticated ? detail.expiresAt || null : null,
+      });
+    });
+
+    const onResumeCheck = () => {
+      void revalidateSession();
+    };
+    window.addEventListener('online', onResumeCheck);
+    window.addEventListener('focus', onResumeCheck);
+
+    return () => {
+      cancelled = true;
+      unsub();
+      window.removeEventListener('online', onResumeCheck);
+      window.removeEventListener('focus', onResumeCheck);
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('balaghat_applied_template_tabs_v1', JSON.stringify(appliedTemplateTabs));
+    } catch {}
+    if (storageHydratedRef.current) {
+      void saveIdbValue(IDB_CUSTOM_TEMPLATES_KEY, appliedTemplateTabs);
+    }
+  }, [appliedTemplateTabs]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HIDE_DEFAULT_WORKSPACE_KEY, String(isDefaultWorkspaceHidden));
+    } catch {}
+  }, [isDefaultWorkspaceHidden]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PINNED_PRIMARY_TAB_KEY, pinnedPrimaryTabId);
+    } catch {}
+  }, [pinnedPrimaryTabId]);
+
+  useEffect(() => {
+    if (isDefaultWorkspaceHidden && appliedTemplateTabs.length === 0) {
+      setIsDefaultWorkspaceHidden(false);
+    }
+    if (
+      pinnedPrimaryTabId !== 'workspace' &&
+      !appliedTemplateTabs.some((t) => t.id === pinnedPrimaryTabId)
+    ) {
+      setPinnedPrimaryTabId('workspace');
+    }
+  }, [appliedTemplateTabs, isDefaultWorkspaceHidden, pinnedPrimaryTabId]);
+
+  useEffect(() => {
+    saveTemplateSchemasMap(templateSchemasMap);
+    if (storageHydratedRef.current) {
+      void saveIdbValue(IDB_TEMPLATE_SCHEMAS_KEY, templateSchemasMap);
+    }
+  }, [templateSchemasMap]);
+
+  useEffect(() => {
+    const resolved = getStoredProgramName(language);
+    if (resolved !== DEFAULT_PROGRAM_NAME_AR && resolved !== DEFAULT_PROGRAM_NAME_EN) {
+      setProgramName(resolved);
+    } else {
+      setProgramName(language === 'en' ? DEFAULT_PROGRAM_NAME_EN : DEFAULT_PROGRAM_NAME_AR);
+    }
+  }, [language]);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.title = getFixedSystemBrandTitle(language);
+    }
+  }, [language]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleProgramProfileChange = () => {
+      setProgramName(getStoredProgramName(language));
+    };
+    window.addEventListener(PROGRAM_PROFILE_EVENT, handleProgramProfileChange);
+    return () => {
+      window.removeEventListener(PROGRAM_PROFILE_EVENT, handleProgramProfileChange);
+    };
+  }, [language]);
 
   const [hasManualThemeOverride, setHasManualThemeOverride] = useState<boolean>(() => {
     try {
@@ -259,20 +935,6 @@ export default function App() {
     } catch {
       return false;
     }
-  });
-
-  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
-    try {
-      const v2 = localStorage.getItem('balaghat_theme_preference_v2');
-      if (v2 === 'dark') return true;
-      if (v2 === 'light') return false;
-    } catch {
-      // ignore
-    }
-    if (typeof window !== 'undefined' && window.matchMedia) {
-      return window.matchMedia('(prefers-color-scheme: dark)').matches;
-    }
-    return false;
   });
 
   const [reports, setReports] = useState<ReportRecord[]>(() => {
@@ -334,9 +996,20 @@ export default function App() {
     return 'all';
   });
   const [contractorFilter, setContractorFilter] = useState<string>('ALL');
+  const [selectedContractors, setSelectedContractors] = useState<string[]>([]);
   const [reportTypeFilter, setReportTypeFilter] = useState<string>('ALL');
   const [delayStatusFilter, setDelayStatusFilter] = useState<DelayStatusFilter>('all');
+  const [reportDateFrom, setReportDateFrom] = useState<string>('');
+  const [reportDateTo, setReportDateTo] = useState<string>('');
+  const [minDelayMinutes, setMinDelayMinutes] = useState<number>(0);
+  const [maxDelayMinutes, setMaxDelayMinutes] = useState<number | null>(null);
   const [exportMode, setExportMode] = useState<ExportGroupingMode>('selected_month');
+
+  useEffect(() => {
+    return subscribeDeviceBanned((payload) => {
+      setDeviceBanNotice(payload);
+    });
+  }, []);
 
   const [operatorProfile, setOperatorProfile] = useState<OperatorProfile>(() =>
     loadOperatorProfile()
@@ -354,20 +1027,50 @@ export default function App() {
     null
   );
   const [updateChecking, setUpdateChecking] = useState<boolean>(false);
+  const [bgUpdateState, setBgUpdateState] = useState<BackgroundUpdateState>(() =>
+    createInitialBackgroundUpdateState({ currentVersion: CURRENT_APP_VERSION })
+  );
+  const bgUpdateStateRef = useRef<BackgroundUpdateState>(bgUpdateState);
+  bgUpdateStateRef.current = bgUpdateState;
   const [updateModalOpen, setUpdateModalOpen] = useState<boolean>(false);
+  const [desktopBgSettings, setDesktopBgSettings] = useState<DesktopBackgroundSettings>(
+    () => loadDesktopBackgroundSettings()
+  );
+  const desktopBgSettingsRef = useRef<DesktopBackgroundSettings>(desktopBgSettings);
+  desktopBgSettingsRef.current = desktopBgSettings;
+  const [androidBgSettings, setAndroidBgSettings] = useState<AndroidBackgroundSyncSettings>(
+    () => loadAndroidBackgroundSettings()
+  );
+  const androidBgSettingsRef = useRef<AndroidBackgroundSyncSettings>(androidBgSettings);
+  androidBgSettingsRef.current = androidBgSettings;
+  const androidBgRuntimeRef = useRef<AndroidBackgroundRuntimeState>(
+    createInitialAndroidBackgroundRuntimeState()
+  );
   const [inAppUpdating, setInAppUpdating] = useState<boolean>(false);
   const [inAppUpdateProgress, setInAppUpdateProgress] =
     useState<InAppUpdateProgress | null>(null);
   const [inAppUpdateError, setInAppUpdateError] = useState<string | null>(null);
+  const updateAbortControllerRef = useRef<AbortController | null>(null);
 
   const [syncQueue, setSyncQueue] = useState<RealtimeSyncEvent[]>(() => loadSyncQueue());
   const [isSyncFlushing, setIsSyncFlushing] = useState<boolean>(false);
   const [syncIssueMessage, setSyncIssueMessage] = useState<string | null>(null);
+  const [outboxStatus, setOutboxStatus] = useState<OutboxStatusSnapshot | null>(null);
+  useEffect(() => subscribeOutboxStatus(setOutboxStatus), []);
   const [notificationsOpen, setNotificationsOpen] = useState<boolean>(false);
   const notificationsContainerRef = useRef<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [composioModalOpen, setComposioModalOpen] = useState<boolean>(false);
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState<boolean>(false);
+  const [pdfPreviewFormat, setPdfPreviewFormat] =
+    useState<PrintPdfExportFormat>('detailed');
+  const [pdfCardsRecords, setPdfCardsRecords] = useState<ReportRecord[] | null>(
+    null
+  );
+  const [pdfFilterContext, setPdfFilterContext] = useState<
+    PdfCardsFilterContext | undefined
+  >(undefined);
+  const [pdfAutoPrintTrigger, setPdfAutoPrintTrigger] = useState<number>(0);
   const [whatsAppModalOpen, setWhatsAppModalOpen] = useState<boolean>(false);
   const [shareModalIntent, setShareModalIntent] = useState<'whatsapp' | 'excel_share'>('whatsapp');
   const [shareExportFormat, setShareExportFormat] = useState<'detailed' | 'summary'>('detailed');
@@ -397,6 +1100,7 @@ export default function App() {
     reviewRows: ExcelImportRowReview[];
     newCustomColumns: CustomColumn[];
     skippedBlankRows: number;
+    imageSyncWarnings?: string[];
   } | null>(null);
   const [importFeedback, setImportFeedback] = useState<{
     type: 'success' | 'error';
@@ -511,35 +1215,98 @@ export default function App() {
     }
   };
 
-  const runVersionUpdateCheck = async (
-    openModalIfUpdate: boolean,
-    forceGithub: boolean = false
-  ) => {
-    setUpdateChecking(true);
-    try {
-      const result = await checkAppUpdates(CURRENT_APP_VERSION, undefined, {
-        forceGithub,
+  const runVersionUpdateCheck = useCallback(
+    async (
+      openModalIfUpdate: boolean,
+      forceGithub: boolean = false,
+      options?: { silentBackground?: boolean }
+    ) => {
+      const gate = shouldRunBackgroundUpdateCheck({
+        isOnline: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+        isVisible: typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
+        autoCheckEnabled: operatorProfileRef.current.autoCheckUpdates !== false,
+        lowSpecMode: Boolean(appearance.lowSpecMode),
+        state: bgUpdateStateRef.current,
+        force: !options?.silentBackground || forceGithub,
       });
-      setUpdateCheckResult(result);
-      if (openModalIfUpdate && result.hasUpdate) {
-        setSettingsOpen(false);
-        setUpdateModalOpen(true);
-      } else if (openModalIfUpdate && !result.hasUpdate && !result.noticeMessage && !forceGithub) {
-        // Silent when already up-to-date on startup
+      if (!gate.allowed) {
+        return;
       }
-    } finally {
-      setUpdateChecking(false);
-    }
-  };
+
+      setUpdateChecking(true);
+      setBgUpdateState((prev) => ({
+        ...prev,
+        status: 'checking',
+        message: 'جاري التحقق في الخلفية من وجود تحديثات...',
+        preservesLocalSession: true,
+      }));
+      try {
+        const result = await checkAppUpdates(CURRENT_APP_VERSION, undefined, {
+          forceGithub,
+        });
+        setUpdateCheckResult(result);
+        const evaluated = evaluateUpdateResultToBackgroundState(
+          bgUpdateStateRef.current,
+          result,
+          { lowSpecMode: Boolean(appearance.lowSpecMode) }
+        );
+        setBgUpdateState(evaluated);
+        savePersistedBackgroundUpdateMeta(evaluated);
+
+        if (openModalIfUpdate && result.hasUpdate) {
+          setSettingsOpen(false);
+          setUpdateModalOpen(true);
+        } else if (options?.silentBackground && result.hasUpdate) {
+          setDriveBackupToast((prev) =>
+            prev || {
+              type: 'info',
+              message: `يتوفر تحديث جديد (${result.latestVersion}) في الخلفية — بياناتك المحلية وهويتك محفوظة بالكامل عند التثبيت أو إعادة التشغيل.`,
+            }
+          );
+        }
+      } catch {
+        const failed = evaluateUpdateResultToBackgroundState(
+          bgUpdateStateRef.current,
+          {
+            currentVersion: CURRENT_APP_VERSION,
+            latestVersion: CURRENT_APP_VERSION,
+            hasUpdate: false,
+            releaseTitle: '',
+            releaseNotes: '',
+            exeDownloadUrl: '',
+            apkDownloadUrl: '',
+            publishedDate: '',
+            checkedAt: new Date().toISOString(),
+            source: 'offline',
+          },
+          { lowSpecMode: Boolean(appearance.lowSpecMode) }
+        );
+        setBgUpdateState(failed);
+        savePersistedBackgroundUpdateMeta(failed);
+      } finally {
+        setUpdateChecking(false);
+      }
+    },
+    [appearance.lowSpecMode]
+  );
 
   const handleInstallInAppUpdate = async () => {
     if (inAppUpdating) return;
     setInAppUpdating(true);
     setInAppUpdateError(null);
+    verifyLocalSessionIntegrityForUpdate();
+    setBgUpdateState((prev) => ({
+      ...prev,
+      status: 'updating',
+      message: 'جاري تنزيل التحديث في الخلفية مع الحفاظ على بياناتك...',
+      preservesLocalSession: true,
+    }));
     setInAppUpdateProgress({
       percent: 10,
       message: 'جاري الاتصال بمستودع GitHub لجلب أحدث إصدار...',
     });
+    const controller = new AbortController();
+    updateAbortControllerRef.current = controller;
     try {
       // 1) جلب أحدث بيانات الإصدار مباشرة من مستودع GitHub الرسمي المثبّت
       const latestGithubRelease = await checkAppUpdates(
@@ -563,6 +1330,7 @@ export default function App() {
           setInAppUpdateProgress(progress);
         },
         {
+          signal: controller.signal,
           onNotifyVersion: (info) => {
             setDriveBackupToast({
               type: 'info',
@@ -574,6 +1342,13 @@ export default function App() {
 
       if (!outcome.ok) {
         setInAppUpdateError(outcome.message);
+        setBgUpdateState((prev) => ({
+          ...prev,
+          status: 'restart_required',
+          requiresRestart: true,
+          message: outcome.message,
+          preservesLocalSession: true,
+        }));
         setInAppUpdating(false);
         return;
       }
@@ -583,6 +1358,13 @@ export default function App() {
         hasUpdate: false,
       });
       if (outcome.mode === 'already_latest') {
+        setBgUpdateState((prev) => ({
+          ...prev,
+          status: 'up_to_date',
+          requiresRestart: false,
+          message: outcome.message,
+          preservesLocalSession: true,
+        }));
         setDriveBackupToast({
           type: 'info',
           message: outcome.message,
@@ -600,6 +1382,15 @@ export default function App() {
           summary: `تحديث تلقائي داخل البرنامج إلى الإصدار v${latestGithubRelease.latestVersion} من GitHub`,
         })
       );
+      const needsRestartNow = outcome.mode === 'electron_installer';
+      setBgUpdateState((prev) => ({
+        ...prev,
+        status: needsRestartNow ? 'restart_required' : 'updated',
+        latestVersion: latestGithubRelease.latestVersion,
+        requiresRestart: needsRestartNow,
+        message: outcome.message,
+        preservesLocalSession: true,
+      }));
       setDriveBackupToast({
         type: 'success',
         message: outcome.message,
@@ -611,6 +1402,13 @@ export default function App() {
       setInAppUpdateError(
         err instanceof Error ? err.message : 'تعذر إتمام التحديث من مستودع GitHub.'
       );
+      setBgUpdateState((prev) => ({
+        ...prev,
+        status: 'backoff_waiting',
+        consecutiveFailures: prev.consecutiveFailures + 1,
+        nextAllowedCheckAt: Date.now() + 5 * 60 * 1000,
+        preservesLocalSession: true,
+      }));
       setInAppUpdating(false);
     }
   };
@@ -620,22 +1418,51 @@ export default function App() {
       const updatedVer = sessionStorage.getItem(SESSION_UPDATED_TOAST_KEY);
       if (updatedVer) {
         sessionStorage.removeItem(SESSION_UPDATED_TOAST_KEY);
+        verifyLocalSessionIntegrityForUpdate();
+        setBgUpdateState((prev) => ({
+          ...prev,
+          status: 'updated',
+          latestVersion: updatedVer,
+          requiresRestart: false,
+          preservesLocalSession: true,
+          message: `تم التحديث إلى الإصدار v${updatedVer} مع الحفاظ على جلسة المستخدم وبياناتك`,
+        }));
         setDriveBackupToast({
           type: 'success',
-          message: `تم تحديث البرنامج داخل التطبيق بنجاح إلى الإصدار v${updatedVer}.`,
+          message: `تم تحديث البرنامج داخل التطبيق بنجاح إلى الإصدار v${updatedVer} مع الحفاظ على كافة البيانات والجلسة.`,
         });
       }
     } catch {
       // ignore storage errors
     }
     if (operatorProfile.autoCheckUpdates !== false) {
-      void runVersionUpdateCheck(true);
+      void runVersionUpdateCheck(false, false, { silentBackground: true });
     }
-    void sendTelemetryAction({
-      actionSummary: `تشغيل البرنامج والاتصال بلوحة المتابعة المركزية (الإصدار v${CURRENT_APP_VERSION})`,
-      actionType: 'startup',
-    });
+    void hydrateSecureTokenStorage([
+      DASHBOARD_SESSION_STORAGE_KEY,
+      OPERATOR_SESSION_STORAGE_KEY,
+    ])
+      .then(() => ensureOperatorSessionToken())
+      .catch(() => null)
+      .then(() =>
+        sendTelemetryAction({
+          actionSummary: `تشغيل البرنامج والاتصال بلوحة المتابعة المركزية (الإصدار v${CURRENT_APP_VERSION})`,
+          actionType: 'startup',
+        })
+      );
   }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || operatorProfile.autoCheckUpdates === false) {
+      return;
+    }
+    const intervalMs = resolveBackgroundUpdateIntervalMs(Boolean(appearance.lowSpecMode));
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
+      void runVersionUpdateCheck(false, false, { silentBackground: true });
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [appearance.lowSpecMode, operatorProfile.autoCheckUpdates, runVersionUpdateCheck]);
 
   const runScheduledDailyBackupCheck = useCallback(
     async (options?: { forceAlert?: boolean }) => {
@@ -748,6 +1575,7 @@ export default function App() {
   useEffect(() => {
     if (!storageHydrated || isAppLocked) return;
     const interval = window.setInterval(() => {
+      if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
       void runScheduledDailyBackupCheck();
     }, 30 * 60 * 1000);
     return () => window.clearInterval(interval);
@@ -787,6 +1615,14 @@ export default function App() {
         actionType: entry.action,
         operatorName: entry.operatorName,
         operatorPhone: entry.operatorPhone,
+        timestamp: entry.timestamp,
+        workOrder: entry.workOrder,
+        reportId: entry.reportId,
+        contractor: entry.contractor,
+        location: entry.location,
+        reportType: entry.reportType,
+        monthYear: entry.monthYear,
+        changes: entry.changes,
       });
     } catch {
       // ignore network errors on telemetry relay
@@ -802,36 +1638,13 @@ export default function App() {
   }, [whatsAppPhone]);
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', isDarkMode);
-  }, [isDarkMode]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const checkRoute = () => {
-      const isDash =
-        window.location.pathname.startsWith('/dashboard') ||
-        window.location.hash.startsWith('#dashboard') ||
-        window.location.hash.startsWith('#/dashboard') ||
-        window.location.search.includes('dashboard=1');
-      setIsDashboardView(isDash);
-    };
-    window.addEventListener('popstate', checkRoute);
-    window.addEventListener('hashchange', checkRoute);
-    return () => {
-      window.removeEventListener('popstate', checkRoute);
-      window.removeEventListener('hashchange', checkRoute);
-    };
-  }, []);
-
-  useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
     const handleSystemThemeChange = (e: MediaQueryListEvent) => {
       try {
         const stored = localStorage.getItem('balaghat_theme_preference_v2');
-        // Automatically sync if the user has not explicitly set a manual preference
         if (!stored || stored === 'system') {
-          setIsDarkMode(e.matches);
+          selectPreset(e.matches ? 'dark-glass' : 'light-glass');
         }
       } catch {
         // ignore
@@ -845,33 +1658,21 @@ export default function App() {
       (mediaQuery as any).addListener(handleSystemThemeChange);
       return () => (mediaQuery as any).removeListener(handleSystemThemeChange);
     }
-  }, []);
-
-  const handleToggleTheme = () => {
-    setIsDarkMode((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem('balaghat_theme_preference_v2', next ? 'dark' : 'light');
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-    setHasManualThemeOverride(true);
-  };
+  }, [selectPreset]);
 
   const handleResetThemeToSystem = () => {
     try {
       localStorage.removeItem('balaghat_theme_preference_v2');
+      localStorage.removeItem('balaghat_appearance_v2');
       localStorage.removeItem(STORAGE_DARK_MODE_KEY);
     } catch {
       // ignore
     }
     setHasManualThemeOverride(false);
+    resetAppearance();
     if (typeof window !== 'undefined' && window.matchMedia) {
       const systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      setIsDarkMode(systemDark);
-      document.documentElement.classList.toggle('dark', systemDark);
+      selectPreset(systemDark ? 'dark-glass' : 'light-glass');
     }
   };
 
@@ -935,16 +1736,19 @@ export default function App() {
   });
 
   const [columnTitles, setColumnTitles] = useState<Record<string, string>>(() => {
+    const storedProfileTitles = getStoredColumnTitles();
     try {
       const raw = localStorage.getItem(STORAGE_COLUMN_TITLES_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') return parsed;
+        if (parsed && typeof parsed === 'object') {
+          return { ...storedProfileTitles, ...parsed };
+        }
       }
     } catch {
       // ignore
     }
-    return {};
+    return storedProfileTitles;
   });
 
   const [hiddenColumns, setHiddenColumns] = useState<string[]>(() => {
@@ -979,6 +1783,7 @@ export default function App() {
     } catch {
       // ignore
     }
+    setStoredColumnTitles(columnTitles);
     void saveIdbValue(IDB_COLUMN_TITLES_KEY, columnTitles);
   }, [columnTitles, storageHydrated]);
 
@@ -1076,6 +1881,7 @@ export default function App() {
     const matching = reports.filter((r) => r.contractor === contractor);
     if (matching.length === 0) return;
 
+    recordLocalDeletedReportIds(matching.map((r) => r.id));
     const nextReports = reports.filter((r) => r.contractor !== contractor);
     setReports(nextReports);
 
@@ -1238,6 +2044,8 @@ export default function App() {
           idbOrder,
           idbTitles,
           idbHiddenCols,
+          idbTemplates,
+          idbSchemas,
         ] = await Promise.all([
           loadIdbValue<ReportRecord[]>(IDB_REPORTS_KEY),
           loadIdbValue<ActivityLogEntry[]>(IDB_ACTIVITY_LOGS_KEY),
@@ -1246,16 +2054,37 @@ export default function App() {
           loadIdbValue<string[]>(IDB_CUSTOM_EXCEL_ORDER_KEY),
           loadIdbValue<Record<string, string>>(IDB_COLUMN_TITLES_KEY),
           loadIdbValue<string[]>(IDB_HIDDEN_EXCEL_COLUMNS_KEY),
+          loadIdbValue<Array<{ id: string; name: string; template: PublicSharedTemplate }>>(IDB_CUSTOM_TEMPLATES_KEY),
+          loadIdbValue<Record<string, TemplateWorkspaceSchema>>(IDB_TEMPLATE_SCHEMAS_KEY),
+          hydrateTelemetryQueueFromIdb(),
+          hydrateSocialOutboxesFromIdb(),
+          hydrateNotesFromIdb(),
+          hydrateSecureTokenStorage([DASHBOARD_SESSION_STORAGE_KEY, OPERATOR_SESSION_STORAGE_KEY]).then(
+            () => ensureOperatorSessionToken()
+          ),
         ]);
         if (cancelled) return;
         if (!isDataLockEnabled() && Array.isArray(idbReports) && idbReports.length > 0) {
-          setReports((prev) => mergePreservedReports(prev, idbReports));
+          const localDeleted = new Set(loadLocalDeletedReportIds());
+          const filteredIdbReports =
+            localDeleted.size > 0
+              ? idbReports.filter((r) => !localDeleted.has(r.id))
+              : idbReports;
+          if (filteredIdbReports.length > 0) {
+            setReports((prev) => mergePreservedReports(prev, filteredIdbReports));
+          }
         }
         if (Array.isArray(idbActivityLogs) && idbActivityLogs.length > 0) {
           setActivityLogs((prev) => mergePreservedActivityLogs(prev, idbActivityLogs));
         }
         if (Array.isArray(idbCustomCols) && idbCustomCols.length > 0) {
           setCustomColumns((prev) => mergePreservedCustomColumns(prev, idbCustomCols));
+        }
+        if (Array.isArray(idbTemplates) && idbTemplates.length > 0) {
+          setAppliedTemplateTabs((prev) => (prev.length > 0 ? prev : idbTemplates));
+        }
+        if (idbSchemas && typeof idbSchemas === 'object' && Object.keys(idbSchemas).length > 0) {
+          setTemplateSchemasMap((prev) => ({ ...idbSchemas, ...prev }));
         }
         if (Array.isArray(idbOrder) && idbOrder.length > 0) {
           setColumnOrder(idbOrder);
@@ -1282,7 +2111,7 @@ export default function App() {
             hydratedQueue.length > 0 &&
             (typeof navigator === 'undefined' || navigator.onLine !== false)
           ) {
-            void flushSyncQueue(hydratedQueue);
+            void runOrderedReconnectSyncRef.current();
           }
         }
       } finally {
@@ -1319,29 +2148,69 @@ export default function App() {
       reports.length > 0 ||
       activityLogs.length > 0 ||
       customColumns.length > 0 ||
+      appliedTemplateTabs.length > 0 ||
+      Object.keys(templateSchemasMap).length > 0 ||
       operatorProfile.hasCompletedOnboarding ||
       Boolean(operatorProfile.name.trim());
     if (!hasIdentityOrData) return;
 
+    const delayMs = isDashboardView ? 80 : 1000;
     const timer = window.setTimeout(() => {
       void syncUserWorkspaceSnapshot({
         operatorName: operatorProfileRef.current.name.trim() || undefined,
         operatorPhone: operatorProfileRef.current.phone.trim() || undefined,
+        programName,
+        columnTitles,
         reports,
         customColumns,
         activityLogs,
-      });
-    }, 1200);
+        customTemplates: appliedTemplateTabsRef.current,
+        templateSchemas: templateSchemasMapRef.current,
+        templateReports: collectTemplateReportsMap(),
+        notes: loadLocalNotes(),
+        onPendingDualDeleteIds: handlePendingDualDeletes,
+        onImageSyncWarning: (warnMsg) => {
+          setDriveBackupToast((prev) => prev || { type: 'info', message: warnMsg });
+        },
+      })
+        .then((ok) => {
+          if (ok) {
+            if (syncQueueRef.current.length === 0) {
+              setSyncIssueMessage(null);
+              setLastSyncError(null, true);
+            }
+          } else if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+            const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
+            const msg = diag || 'تعذرت مزامنة مساحة العمل مع الخادم';
+            setSyncIssueMessage(msg);
+            setLastSyncError(msg, true);
+          }
+        })
+        .catch((err) => {
+          if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+            const msg = err instanceof Error ? err.message : 'تعذرت مزامنة مساحة العمل مع الخادم';
+            setSyncIssueMessage(msg);
+            setLastSyncError(msg, true);
+          }
+        });
+    }, delayMs);
     return () => window.clearTimeout(timer);
   }, [
     reports,
     customColumns,
     activityLogs,
+    programName,
+    columnTitles,
+    appliedTemplateTabs,
+    templateSchemasMap,
+    templateReportsVersion,
     operatorProfile.name,
     operatorProfile.phone,
     operatorProfile.hasCompletedOnboarding,
     storageHydrated,
     isAppLocked,
+    isDashboardView,
+    collectTemplateReportsMap,
   ]);
 
   useEffect(() => {
@@ -1641,17 +2510,24 @@ export default function App() {
     return Array.from(set);
   }, [reports]);
 
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
   const filteredReports = useMemo(() => {
     const threshold = settings.maxDelayMinutesThreshold || 15;
     const attributeOptions = {
       contractor: contractorFilter,
+      contractors: selectedContractors,
       reportType: reportTypeFilter,
       delayStatus: delayStatusFilter,
       maxDelayThreshold: threshold,
+      minDelayMinutes: minDelayMinutes > 0 ? minDelayMinutes : null,
+      maxDelayMinutes: maxDelayMinutes !== null ? maxDelayMinutes : null,
+      dateFrom: reportDateFrom,
+      dateTo: reportDateTo,
     };
 
     if (quickFilterMode === 'today') {
-      const q = searchQuery.trim().toLowerCase();
+      const q = deferredSearchQuery.trim().toLowerCase();
       return reports.filter((r) => {
         const isToday = isReportRegisteredOnDate(
           r,
@@ -1671,7 +2547,7 @@ export default function App() {
       });
     }
     if (quickFilterMode === 'delayed') {
-      const q = searchQuery.trim().toLowerCase();
+      const q = deferredSearchQuery.trim().toLowerCase();
       return reports.filter((r) => {
         if (r.assignmentDelayMinutes <= threshold) return false;
         if (!matchesReportAttributes(r, attributeOptions)) return false;
@@ -1688,22 +2564,56 @@ export default function App() {
     return filterReports(
       reports,
       showAllMonths ? 'ALL' : selectedMonth,
-      searchQuery,
+      deferredSearchQuery,
       attributeOptions
     );
   }, [
     reports,
     selectedMonth,
     showAllMonths,
-    searchQuery,
+    deferredSearchQuery,
     quickFilterMode,
     contractorFilter,
+    selectedContractors,
     reportTypeFilter,
     delayStatusFilter,
+    minDelayMinutes,
+    maxDelayMinutes,
+    reportDateFrom,
+    reportDateTo,
     dailyNotifPayload.stats.todayDDMMYYYY,
     dailyNotifPayload.stats.todayISO,
     settings.maxDelayMinutesThreshold,
   ]);
+
+  const isMainFlowmeterMode = useMemo(
+    () =>
+      isFlowmeterTemplate({
+        programName,
+        columnTitles,
+        customColumns,
+      }),
+    [programName, columnTitles, customColumns]
+  );
+
+  const mainFormModel = useMemo(
+    () =>
+      resolveDynamicFormModel({
+        programName,
+        columnTitles,
+        customColumns,
+        hiddenColumns,
+      }),
+    [programName, columnTitles, customColumns, hiddenColumns]
+  );
+
+  const mainFlowmeterCarryResult = useMemo(
+    () =>
+      isMainFlowmeterMode
+        ? applyFlowmeterCarryForward(filteredReports, customColumns)
+        : null,
+    [isMainFlowmeterMode, filteredReports, customColumns]
+  );
 
   const selectedMonthReports = useMemo(
     () => reports.filter((r) => r.monthYear === selectedMonth),
@@ -1745,10 +2655,55 @@ export default function App() {
     [reports, settings, nowTick, alertsTargetMonth]
   );
 
-  const visibleAlerts = useMemo(
-    () => allAlerts.filter((a) => !dismissedAlertIds.includes(a.id)),
-    [allAlerts, dismissedAlertIds]
-  );
+  const visibleAlerts = useMemo(() => {
+    const priorityRank = { high: 0, medium: 1, low: 2 } as const;
+    return allAlerts
+      .filter((a) => !dismissedAlertIds.includes(a.id) && a.visualAlert !== false)
+      .sort((a, b) => {
+        const pA = priorityRank[a.priority || 'medium'];
+        const pB = priorityRank[b.priority || 'medium'];
+        return pA - pB;
+      });
+  }, [allAlerts, dismissedAlertIds]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const unlockOnce = () => {
+      unlockAlertAudioContext();
+    };
+    window.addEventListener('pointerdown', unlockOnce, { once: true, passive: true });
+    window.addEventListener('keydown', unlockOnce, { once: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
+    };
+  }, []);
+
+  const seenAlertIdsRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (seenAlertIdsRef.current === null) {
+      seenAlertIdsRef.current = new Set(visibleAlerts.map((a) => a.id));
+      return;
+    }
+    const newlyTriggered = visibleAlerts.filter(
+      (a) => !seenAlertIdsRef.current!.has(a.id)
+    );
+    visibleAlerts.forEach((a) => seenAlertIdsRef.current!.add(a.id));
+
+    if (newlyTriggered.length > 0 && notifSoundEnabledRef.current) {
+      const topAlert = pickHighestPriorityAudioAlert(
+        newlyTriggered,
+        settings.maxDelayMinutesThreshold
+      );
+      if (topAlert) {
+        playResolvedAlertAudio({
+          alert: topAlert,
+          settings,
+          masterSoundEnabled: notifSoundEnabledRef.current,
+        });
+      }
+    }
+  }, [visibleAlerts, settings]);
 
   const dismissedAlertsCount = allAlerts.length - visibleAlerts.length;
 
@@ -1787,26 +2742,652 @@ export default function App() {
   customColumnsRef.current = customColumns;
   const columnOrderRef = useRef<string[]>(columnOrder);
   columnOrderRef.current = columnOrder;
+  const programNameRef = useRef<string>(programName);
+  programNameRef.current = programName;
+  const columnTitlesRef = useRef<Record<string, string>>(columnTitles);
+  columnTitlesRef.current = columnTitles;
+  const activityLogsRef = useRef<ActivityLogEntry[]>(activityLogs);
+  activityLogsRef.current = activityLogs;
   const flushPromiseRef = useRef<Promise<void> | null>(null);
   const pendingFlushRequestedRef = useRef<boolean>(false);
+  const flushChainDepthRef = useRef<number>(0);
+  const lastVisibilitySyncAtRef = useRef<number>(0);
   const initialLoginSyncedRef = useRef<boolean>(false);
   const initialLoginBackupSentRef = useRef<boolean>(false);
+
+  const applyFullWorkspaceExtras = useCallback(
+    (
+      payload: {
+        customTemplates?: unknown[];
+        templateSchemas?: Record<string, unknown>;
+        templateReports?: Record<string, unknown[]>;
+        notes?: unknown[];
+      },
+      mode: 'merge' | 'replace',
+      blockedIds: string[] = []
+    ) => {
+      const normalizedTemplates: Array<{ id: string; name: string; template: PublicSharedTemplate }> = [];
+      if (Array.isArray(payload.customTemplates)) {
+        for (const item of payload.customTemplates) {
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as Record<string, unknown>;
+          const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : '';
+          if (!id) continue;
+          const tplObj =
+            rec.template && typeof rec.template === 'object'
+              ? (rec.template as PublicSharedTemplate)
+              : (rec as unknown as PublicSharedTemplate);
+          const name =
+            (typeof rec.name === 'string' && rec.name.trim()) ||
+            (typeof tplObj.name === 'string' && tplObj.name.trim()) ||
+            id;
+          normalizedTemplates.push({ id, name, template: tplObj });
+        }
+      }
+
+      if (normalizedTemplates.length > 0 || mode === 'replace') {
+        setAppliedTemplateTabs((prev) => {
+          if (mode === 'replace') {
+            return normalizedTemplates;
+          }
+          const byId = new Map(prev.map((t) => [t.id, t]));
+          for (const t of normalizedTemplates) {
+            if (!byId.has(t.id)) {
+              byId.set(t.id, t);
+            }
+          }
+          return Array.from(byId.values());
+        });
+      }
+
+      if (payload.templateSchemas && typeof payload.templateSchemas === 'object') {
+        const incomingSchemas = payload.templateSchemas as Record<string, TemplateWorkspaceSchema>;
+        setTemplateSchemasMap((prev) =>
+          mode === 'replace' ? incomingSchemas : { ...incomingSchemas, ...prev }
+        );
+      }
+
+      if (payload.templateReports && typeof payload.templateReports === 'object' && typeof window !== 'undefined') {
+        const blocked = new Set(blockedIds);
+        for (const [tabId, rawList] of Object.entries(payload.templateReports)) {
+          if (!Array.isArray(rawList)) continue;
+          const incomingList = (rawList as unknown as ReportRecord[]).filter(
+            (r) => r && typeof r.id === 'string' && !blocked.has(r.id)
+          );
+          const storageKey = `balaghat_tpl_workspace_${tabId}_reports`;
+          try {
+            let nextList = incomingList;
+            if (mode === 'merge') {
+              const existingRaw = window.localStorage.getItem(storageKey);
+              const existingList: ReportRecord[] = existingRaw ? JSON.parse(existingRaw) : [];
+              const mergedRes = mergeRestoredReportsSafely(
+                Array.isArray(existingList) ? existingList : [],
+                incomingList,
+                blockedIds
+              );
+              nextList = mergedRes.merged;
+            }
+            writeTemplateReportsResilient(tabId, nextList);
+            window.dispatchEvent(
+              new CustomEvent('balaghat:template-reports-restored', {
+                detail: { tabId },
+              })
+            );
+          } catch {
+            // ignore storage quota errors
+          }
+        }
+      }
+
+      if (Array.isArray(payload.notes)) {
+        const normalizedIncomingNotes = normalizeNotesArray(payload.notes);
+        if (mode === 'replace') {
+          saveLocalNotes(normalizedIncomingNotes);
+          window.dispatchEvent(new CustomEvent('balaghat:notes-restored'));
+        } else if (normalizedIncomingNotes.length > 0) {
+          const mergedNotes = mergeCloudAndLocalNotes(loadLocalNotes(), normalizedIncomingNotes);
+          saveLocalNotes(mergedNotes);
+          window.dispatchEvent(new CustomEvent('balaghat:notes-restored'));
+        }
+      }
+    },
+    []
+  );
+
+  const handlePendingDualDeletes = useCallback((ids: string[]) => {
+    if (!Array.isArray(ids) || ids.length === 0) return;
+    recordLocalDeletedReportIds(ids);
+    const idSet = new Set(ids);
+    setReports((prev) => prev.filter((r) => !idSet.has(r.id)));
+    if (typeof window !== 'undefined') {
+      for (const tab of appliedTemplateTabsRef.current) {
+        try {
+          const storageKey = `balaghat_tpl_workspace_${tab.id}_reports`;
+          const raw = window.localStorage.getItem(storageKey);
+          if (!raw) continue;
+          const parsed = JSON.parse(raw);
+          if (!Array.isArray(parsed)) continue;
+          const filtered = parsed.filter(
+            (r) => !r || typeof r.id !== 'string' || !idSet.has(r.id)
+          );
+          if (filtered.length !== parsed.length) {
+            writeTemplateReportsResilient(tab.id, filtered);
+            window.dispatchEvent(
+              new CustomEvent('balaghat:template-reports-restored', {
+                detail: { tabId: tab.id },
+              })
+            );
+          }
+        } catch {
+          // ignore per-tab cleanup errors
+        }
+      }
+    }
+    void ackPendingDualDeletes(ids);
+  }, []);
+
+  const handleWorkspaceRestored = useCallback(
+    (result: WorkspaceRestoreResult): { addedCount: number; totalCount: number } => {
+      const ownerBlockedIds = Array.isArray(result.pendingDualDeleteIds)
+        ? result.pendingDualDeleteIds
+        : [];
+      if (ownerBlockedIds.length > 0) {
+        recordLocalDeletedReportIds(ownerBlockedIds);
+      }
+      const blockedIds = Array.from(new Set([...ownerBlockedIds, ...loadLocalDeletedReportIds()]));
+      const incomingReports = Array.isArray(result.reports)
+        ? (result.reports as unknown as ReportRecord[])
+        : [];
+      const currentOp = loadOperatorProfile();
+      const opIdentity = {
+        operatorName: (currentOp.name || operatorProfileRef.current.name || result.operatorName || '').trim(),
+        operatorPhone: (currentOp.phone || operatorProfileRef.current.phone || result.operatorPhone || '').trim(),
+      };
+      const { merged, addedCount, updatedCount, hasChanges } = mergeRestoredReportsSafely(
+        reportsRef.current,
+        incomingReports,
+        blockedIds,
+        opIdentity
+      );
+      if (hasChanges || merged.length !== reportsRef.current.length) {
+        setReports(merged);
+      }
+      if (Array.isArray(result.customColumns) && result.customColumns.length > 0) {
+        const normalizedCols: CustomColumn[] = result.customColumns.map((c) => ({
+          id: c.id,
+          name: c.name,
+          type: normalizeCustomColumnType(c.type),
+        }));
+        setCustomColumns((prev) => mergePreservedCustomColumns(prev, normalizedCols));
+      }
+      if (
+        result.programName &&
+        result.programName.trim() &&
+        (programNameRef.current === DEFAULT_PROGRAM_NAME_AR ||
+          programNameRef.current === DEFAULT_PROGRAM_NAME_EN)
+      ) {
+        const cleanName = result.programName.trim();
+        setProgramName(cleanName);
+        setStoredProgramName(cleanName);
+      }
+      if (result.columnTitles && Object.keys(result.columnTitles).length > 0) {
+        setColumnTitles((prev) => ({ ...result.columnTitles, ...prev }));
+      }
+      applyFullWorkspaceExtras(
+        {
+          customTemplates: result.customTemplates,
+          templateSchemas: result.templateSchemas,
+          templateReports: result.templateReports,
+          notes: result.notes,
+        },
+        'merge',
+        blockedIds
+      );
+      if (ownerBlockedIds.length > 0) {
+        void ackPendingDualDeletes(ownerBlockedIds);
+      }
+      return { addedCount: addedCount + updatedCount, totalCount: merged.length };
+    },
+    [applyFullWorkspaceExtras]
+  );
+
+  const accountDeltaSyncInFlightRef = useRef<boolean>(false);
+  const runBackgroundAccountDeltaSync = useCallback(
+    async (opName?: string, opPhone?: string) => {
+      if (accountDeltaSyncInFlightRef.current) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const profile = loadOperatorProfile();
+      const name = (opName || profile.name || operatorProfileRef.current.name || '').trim();
+      const phone = (opPhone || profile.phone || operatorProfileRef.current.phone || '').trim();
+      if (!name || !phone || isAppLocked) return;
+
+      accountDeltaSyncInFlightRef.current = true;
+      try {
+        const restored = await restoreUserWorkspaceFromDashboard({
+          operatorName: name,
+          operatorPhone: phone,
+        });
+        if (restored.ok && restored.matched) {
+          const outcome = handleWorkspaceRestored(restored);
+          if (outcome.addedCount > 0) {
+            setDriveBackupToast((prev) =>
+              prev || {
+                type: 'success',
+                message: `تمت مزامنة ${outcome.addedCount} تحديث/سجل مرتبط بحسابك (${name}) دون أي تكرار.`,
+              }
+            );
+          }
+        }
+      } catch {
+        // non-blocking silent delta check
+      } finally {
+        accountDeltaSyncInFlightRef.current = false;
+      }
+    },
+    [handleWorkspaceRestored, isAppLocked]
+  );
+
+  const runBackgroundAccountDeltaSyncRef = useRef(runBackgroundAccountDeltaSync);
+  runBackgroundAccountDeltaSyncRef.current = runBackgroundAccountDeltaSync;
+
+  const initialAccountDeltaSyncedRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (!storageHydrated || isAppLocked || initialAccountDeltaSyncedRef.current) return;
+    const stored = loadOperatorProfile();
+    if (stored.name.trim() && stored.phone.trim()) {
+      initialAccountDeltaSyncedRef.current = true;
+      void runBackgroundAccountDeltaSync(stored.name.trim(), stored.phone.trim());
+    }
+  }, [storageHydrated, isAppLocked, runBackgroundAccountDeltaSync]);
+
+  useEffect(() => {
+    const pendingTotal = outboxStatus ? outboxStatus.pendingCount : syncQueue.length;
+    const isSyncActive = isSyncFlushing || Boolean(outboxStatus?.isSyncing);
+    const activeSyncStatus = !isOnline
+      ? 'offline'
+      : isSyncActive
+      ? 'syncing'
+      : pendingTotal > 0
+      ? 'pending'
+      : outboxStatus?.status === 'error' || syncIssueMessage
+      ? 'error'
+      : 'synced';
+    const accountLabel = operatorProfile.name.trim()
+      ? `${operatorProfile.name.trim()}${
+          operatorProfile.phone.trim() ? ` (${operatorProfile.phone.trim()})` : ''
+        }`
+      : '';
+    void syncDesktopBackgroundSettingsToElectron(
+      {
+        ...desktopBgSettings,
+        lowSpecMode: Boolean(appearance.lowSpecMode),
+      },
+      {
+        pendingCount: pendingTotal,
+        syncStatus: activeSyncStatus,
+        accountLabel,
+      }
+    );
+  }, [
+    desktopBgSettings,
+    appearance.lowSpecMode,
+    isOnline,
+    isSyncFlushing,
+    outboxStatus,
+    syncQueue.length,
+    syncIssueMessage,
+    operatorProfile.name,
+    operatorProfile.phone,
+  ]);
+
+  useEffect(() => {
+    return subscribeDesktopBackgroundEvents({
+      onBackgroundModeChanged: (next) => {
+        const saved = saveDesktopBackgroundSettings({
+          ...next,
+          lowSpecMode: Boolean(appearance.lowSpecMode),
+        });
+        setDesktopBgSettings(saved);
+      },
+      onTriggerBackgroundSync: () => {
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          void runOrderedReconnectSyncRef.current();
+          void runBackgroundAccountDeltaSyncRef.current();
+        }
+      },
+      onWindowBackgroundHidden: () => {
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          void runOrderedReconnectSyncRef.current();
+          void runBackgroundAccountDeltaSyncRef.current();
+        }
+      },
+    });
+  }, [appearance.lowSpecMode]);
+
+  const mainWorkspaceSchema = useMemo<TemplateWorkspaceSchema>(
+    () => ({
+      templateId: MAIN_WORKSPACE_TEMPLATE_ID,
+      customColumns,
+      columnOrder,
+      columnTitles,
+      hiddenColumns,
+      excelStyle: excelStyleConfig,
+      excelFilename: settings.excelFilename,
+    }),
+    [
+      customColumns,
+      columnOrder,
+      columnTitles,
+      hiddenColumns,
+      excelStyleConfig,
+      settings.excelFilename,
+    ]
+  );
+
+  const updateIsolatedTemplateSchema = useCallback(
+    (
+      targetId: string,
+      updater: (prev: TemplateWorkspaceSchema) => TemplateWorkspaceSchema
+    ) => {
+      if (!targetId || targetId === MAIN_WORKSPACE_TEMPLATE_ID || targetId === 'main_workspace') {
+        return;
+      }
+      const matchedTab = appliedTemplateTabsRef.current.find((t) => t.id === targetId);
+      setTemplateSchemasMap((prevMap) => {
+        const current =
+          prevMap[targetId] ||
+          createSchemaFromTemplate(targetId, matchedTab?.template, excelStyleConfig);
+        return {
+          ...prevMap,
+          [targetId]: updater(current),
+        };
+      });
+    },
+    [excelStyleConfig]
+  );
+
+  const resolvedExcelSpecTargetId = useMemo(() => {
+    if (
+      excelSpecTargetId !== MAIN_WORKSPACE_TEMPLATE_ID &&
+      appliedTemplateTabs.some((t) => t.id === excelSpecTargetId)
+    ) {
+      return excelSpecTargetId;
+    }
+    return MAIN_WORKSPACE_TEMPLATE_ID;
+  }, [excelSpecTargetId, appliedTemplateTabs]);
+
+  const resolvedExcelStyleTargetId = useMemo(() => {
+    if (
+      excelStyleTargetId !== 'main_workspace' &&
+      appliedTemplateTabs.some((t) => t.id === excelStyleTargetId)
+    ) {
+      return excelStyleTargetId;
+    }
+    return 'main_workspace';
+  }, [excelStyleTargetId, appliedTemplateTabs]);
+
+  const excelTemplateTargets = useMemo<TemplateSwitcherTarget[]>(() => {
+    const mainLabel = language === 'en' ? 'Reports Board (Main)' : 'لوحة البلاغات';
+    const items: TemplateSwitcherTarget[] = [
+      {
+        id: MAIN_WORKSPACE_TEMPLATE_ID,
+        label: mainLabel,
+        isMain: true,
+        columnsCount:
+          BASE_EXCEL_SPEC_COLUMNS.length + customColumns.length - hiddenColumns.length,
+        category: 'main',
+      },
+    ];
+    for (const tab of appliedTemplateTabs) {
+      const schema = resolveTargetSchema(tab.id, mainWorkspaceSchema, templateSchemasMap, tab);
+      items.push({
+        id: tab.id,
+        label: tab.name,
+        isMain: false,
+        columnsCount:
+          BASE_EXCEL_SPEC_COLUMNS.length +
+          schema.customColumns.length -
+          schema.hiddenColumns.length,
+        category: tab.template.category,
+      });
+    }
+    return items;
+  }, [
+    language,
+    customColumns.length,
+    hiddenColumns.length,
+    appliedTemplateTabs,
+    mainWorkspaceSchema,
+    templateSchemasMap,
+  ]);
+
+  const activeExcelSpecTab = useMemo(
+    () => appliedTemplateTabs.find((t) => t.id === resolvedExcelSpecTargetId) || null,
+    [appliedTemplateTabs, resolvedExcelSpecTargetId]
+  );
+
+  const activeExcelSpecSchema = useMemo(
+    () =>
+      resolveTargetSchema(
+        resolvedExcelSpecTargetId,
+        mainWorkspaceSchema,
+        templateSchemasMap,
+        activeExcelSpecTab
+      ),
+    [resolvedExcelSpecTargetId, mainWorkspaceSchema, templateSchemasMap, activeExcelSpecTab]
+  );
+
+  const activeExcelStyleTab = useMemo(
+    () => appliedTemplateTabs.find((t) => t.id === resolvedExcelStyleTargetId) || null,
+    [appliedTemplateTabs, resolvedExcelStyleTargetId]
+  );
+
+  const activeExcelStyleSchema = useMemo(
+    () =>
+      resolvedExcelStyleTargetId === 'main_workspace'
+        ? mainWorkspaceSchema
+        : resolveTargetSchema(
+            resolvedExcelStyleTargetId,
+            mainWorkspaceSchema,
+            templateSchemasMap,
+            activeExcelStyleTab
+          ),
+    [resolvedExcelStyleTargetId, mainWorkspaceSchema, templateSchemasMap, activeExcelStyleTab]
+  );
+
+  const comprehensiveTemplateOptions = useMemo(() => {
+    const list: Array<{
+      id: string;
+      name: string;
+      reports: ReportRecord[];
+      programName?: string;
+      category?: string;
+      columnTitles?: Record<string, string>;
+      customColumns?: CustomColumn[];
+      hiddenColumns?: string[];
+      isFlowmeterMode?: boolean;
+    }> = [
+      {
+        id: 'workspace_main',
+        name: language === 'en' ? 'Main Reports Board (لوحة البلاغات)' : 'لوحة البلاغات الرئيسية',
+        reports: reports,
+        programName,
+        columnTitles,
+        customColumns,
+        hiddenColumns,
+        isFlowmeterMode: isMainFlowmeterMode,
+      },
+    ];
+    for (const tab of appliedTemplateTabs) {
+      let tplReports: ReportRecord[] = [];
+      try {
+        const raw = typeof window !== 'undefined' ? localStorage.getItem(`balaghat_tpl_workspace_${tab.id}_reports`) : null;
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) tplReports = parsed;
+        }
+      } catch {
+        // ignore
+      }
+      const schema = templateSchemasMap[tab.id];
+      const tplCustomCols = schema?.customColumns ?? tab.template.customColumns ?? [];
+      const tplTitles = schema?.columnTitles ?? tab.template.columnTitles ?? {};
+      const tplHidden = schema?.hiddenColumns ?? [];
+      const tplProgramName = tab.template.programName || tab.name || tab.template.name;
+      list.push({
+        id: tab.id,
+        name: tab.name || tab.template.name,
+        reports: tplReports,
+        programName: tplProgramName,
+        category: tab.template.category,
+        columnTitles: tplTitles,
+        customColumns: tplCustomCols,
+        hiddenColumns: tplHidden,
+        isFlowmeterMode: isFlowmeterTemplate({
+          programName: tplProgramName,
+          templateName: tab.name || tab.template.name,
+          category: tab.template.category,
+          columnTitles: tplTitles,
+          customColumns: tplCustomCols,
+        }),
+      });
+    }
+    return list;
+  }, [
+    reports,
+    appliedTemplateTabs,
+    templateReportsVersion,
+    language,
+    programName,
+    columnTitles,
+    customColumns,
+    hiddenColumns,
+    isMainFlowmeterMode,
+    templateSchemasMap,
+  ]);
+
+  const handleApplySharedTemplate = useCallback(
+    (rawTpl: PublicSharedTemplate) => {
+      const normalized = normalizeAndEnsureTemplateCompatibility(rawTpl);
+      const tpl = toApplicableSharedTemplate(normalized, rawTpl.id);
+      const { tabs, targetTabId } = upsertAppliedTemplateTab(appliedTemplateTabsRef.current, tpl);
+      appliedTemplateTabsRef.current = tabs;
+      setAppliedTemplateTabs(tabs);
+      setTemplateSchemasMap((prevMap) => ({
+        ...prevMap,
+        [targetTabId]: createSchemaFromTemplate(targetTabId, tpl, excelStyleConfig),
+      }));
+      setExcelSpecTargetId(targetTabId);
+      setActiveTab(targetTabId);
+
+      // Register template application/sync immediately in Dashboard with operator identity
+      const isClientLocalTemplateId =
+        tpl.id.startsWith('imported_') ||
+        tpl.id.startsWith('custom_preset_') ||
+        tpl.id.startsWith('rollback_');
+      if (!isClientLocalTemplateId) {
+        void recordTemplateTrial(tpl.id);
+      }
+      if (
+        tpl.id.startsWith('imported_') ||
+        tpl.id.startsWith('custom_preset_')
+      ) {
+        void publishUiTemplate({
+          name: tpl.name,
+          description: tpl.description,
+          category: tpl.category,
+          programName: tpl.programName,
+          columnTitles: tpl.columnTitles || {},
+          customColumns: (tpl.customColumns || []).map((c) => ({
+            id: c.id,
+            name: c.name,
+            type: normalizeCustomColumnType(c.type),
+          })),
+          hiddenColumns: tpl.hiddenColumns,
+          excelStyle: excelStyleConfig,
+          analyticsLayout: { panels: analyticsPanels },
+        });
+      }
+      void sendTelemetryAction({
+        actionType: 'TEMPLATE_CREATE',
+        actionSummary: `إضافة وتفعيل قالب "${tpl.name}" (${tpl.programName})`,
+        operatorName: operatorProfileRef.current.name.trim() || undefined,
+        operatorPhone: operatorProfileRef.current.phone.trim() || undefined,
+        changes: {
+          templateId: tpl.id,
+          templateName: tpl.name,
+          programName: tpl.programName,
+          category: tpl.category,
+        },
+      });
+
+      setDriveBackupToast({
+        type: 'success',
+        message: `تمت إضافة قالب "${tpl.name}" إلى الشريط وتطبيقه كمساحة مستقلة مع بقاء «لوحة البلاغات» وسجلاتها دون تغيير.`,
+      });
+    },
+    [excelStyleConfig, analyticsPanels]
+  );
+
+  const handleRestorePreviousTemplate = useCallback(
+    (snap: {
+      programName: string;
+      columnTitles: Record<string, string>;
+      customColumns: CustomColumn[];
+      excelStyle: ExcelTableStyleConfig;
+      analyticsPanels: AnalyticsPanelConfigItem[];
+    }) => {
+      const cleanName = snap.programName.trim();
+      if (cleanName) {
+        setProgramName(cleanName);
+        setStoredProgramName(cleanName);
+      }
+      const restoredTitles = { ...(snap.columnTitles || {}) };
+      setColumnTitles(restoredTitles);
+      setStoredColumnTitles(restoredTitles);
+      if (Array.isArray(snap.customColumns)) {
+        setCustomColumns((prev) => mergePreservedCustomColumns(prev, snap.customColumns));
+      }
+      if (snap.excelStyle) {
+        setExcelStyleConfig(snap.excelStyle);
+        saveExcelStyleConfig(snap.excelStyle);
+      }
+      if (Array.isArray(snap.analyticsPanels)) {
+        const normalized = normalizeAnalyticsPanels(snap.analyticsPanels);
+        setAnalyticsPanels(normalized);
+        saveAnalyticsPanelsConfig(normalized);
+      }
+      setDriveBackupToast({
+        type: 'success',
+        message: `تمت استعادة الإعداد السابق (${cleanName || 'النظام'}) بنجاح دون تعديل السجلات.`,
+      });
+    },
+    []
+  );
 
   useEffect(() => {
     saveSyncQueue(syncQueue);
   }, [syncQueue]);
 
-  const flushSyncQueue = async (overrideQueue?: RealtimeSyncEvent[]) => {
+  const flushSyncQueue = async (overrideQueue?: RealtimeSyncEvent[]): Promise<boolean> => {
     if (flushPromiseRef.current) {
       pendingFlushRequestedRef.current = true;
-      return flushPromiseRef.current;
+      await flushPromiseRef.current;
+      return syncQueueRef.current.length === 0;
     }
 
     const initialQueue = overrideQueue || syncQueueRef.current;
-    if (!initialQueue || initialQueue.length === 0) return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (!initialQueue || initialQueue.length === 0) {
+      setIsSyncFlushing(false);
+      return true;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setIsSyncFlushing(false);
+      return false;
+    }
 
     let shouldChainNextFlush = false;
+    let flushSucceeded = true;
     setIsSyncFlushing(true);
     const runner = (async () => {
       const activeWebhookUrl = resolveEffectiveDriveWebhookUrl(
@@ -1835,17 +3416,41 @@ export default function App() {
           saveSyncQueue(workingQueue);
         },
         onIssue: (msg) => {
-          setSyncIssueMessage(msg);
+          if (!msg) {
+            setSyncIssueMessage(null);
+            setLastSyncError(null);
+            return;
+          }
+          const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
+          const fullMsg = diag && !msg.includes(diag) ? `${msg} · ${diag}` : msg;
+          setSyncIssueMessage(fullMsg);
+          setLastSyncError(fullMsg);
         },
       });
 
+      if (result.failedCount > 0 || (result.remainingQueue?.length ?? 0) > 0) {
+        flushSucceeded = false;
+      } else {
+        flushSucceeded = true;
+        setSyncIssueMessage(null);
+        setLastSyncError(null);
+      }
+
       if (
         result.failedCount === 0 &&
+        flushChainDepthRef.current < 1 &&
         (syncQueueRef.current.length > 0 || pendingFlushRequestedRef.current)
       ) {
         shouldChainNextFlush = true;
       }
-    })();
+    })().catch((err) => {
+      flushSucceeded = false;
+      const errMsg = err instanceof Error ? err.message : 'تعذرت مزامنة الطابور';
+      const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
+      const fullMsg = diag ? `${errMsg} · ${diag}` : errMsg;
+      setSyncIssueMessage(fullMsg);
+      setLastSyncError(fullMsg);
+    });
 
     const wrappedPromise = runner.finally(() => {
       if (flushPromiseRef.current === wrappedPromise) {
@@ -1855,16 +3460,76 @@ export default function App() {
       const hadPending = pendingFlushRequestedRef.current;
       pendingFlushRequestedRef.current = false;
       if (
-        (shouldChainNextFlush || hadPending) &&
+        (shouldChainNextFlush || (hadPending && flushSucceeded)) &&
+        flushChainDepthRef.current < 1 &&
         syncQueueRef.current.length > 0 &&
         (typeof navigator === 'undefined' || navigator.onLine !== false)
       ) {
+        flushChainDepthRef.current += 1;
         void flushSyncQueue();
+      } else {
+        flushChainDepthRef.current = 0;
       }
     });
     flushPromiseRef.current = wrappedPromise;
-    return wrappedPromise;
+    await wrappedPromise;
+    return flushSucceeded;
   };
+
+  const runOrderedReconnectSync = useCallback(async () => {
+    lastVisibilitySyncAtRef.current = Date.now();
+    const res = await runOrderedOutboxFlush([
+      { name: 'telemetry', run: () => flushTelemetryQueue() },
+      { name: 'realtimeSync', run: () => flushSyncQueue() },
+      {
+        name: 'workspaceSnapshot',
+        run: async () => {
+          if (
+            reportsRef.current.length > 0 ||
+            customColumnsRef.current.length > 0 ||
+            appliedTemplateTabsRef.current.length > 0 ||
+            hasDirtyWorkspaceSnapshot()
+          ) {
+            const ok = await syncUserWorkspaceSnapshot({
+              operatorName: operatorProfileRef.current.name,
+              operatorPhone: operatorProfileRef.current.phone,
+              programName: programNameRef.current,
+              columnTitles: columnTitlesRef.current,
+              reports: reportsRef.current,
+              customColumns: customColumnsRef.current,
+              activityLogs: activityLogsRef.current,
+              customTemplates: appliedTemplateTabsRef.current,
+              templateSchemas: templateSchemasMapRef.current,
+              templateReports: collectTemplateReportsMap(),
+              notes: loadLocalNotes(),
+              onPendingDualDeleteIds: handlePendingDualDeletes,
+            });
+            if (!ok) {
+              const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
+              if (diag) setLastSyncError(diag);
+            }
+            return ok;
+          }
+          return true;
+        },
+      },
+      { name: 'posts', run: () => flushPostsOfflineOutbox() },
+      { name: 'chat', run: () => flushChatOfflineOutbox() },
+      { name: 'notes', run: () => flushCloudNotesSync() },
+    ]);
+    if (!res.skippedOffline && res.failedSteps.length === 0 && res.finalStatus === 'synced') {
+      setSyncIssueMessage(null);
+    } else if (!res.skippedOffline && res.failedSteps.length > 0) {
+      const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
+      if (diag) {
+        setSyncIssueMessage(diag);
+      }
+    }
+    return res;
+  }, [collectTemplateReportsMap, handlePendingDualDeletes]);
+
+  const runOrderedReconnectSyncRef = useRef(runOrderedReconnectSync);
+  runOrderedReconnectSyncRef.current = runOrderedReconnectSync;
 
   const enqueueAndSyncAction = (params: {
     actionType: RealtimeSyncActionType;
@@ -1991,46 +3656,134 @@ export default function App() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    const handleOnline = () => {
-      setSyncIssueMessage(null);
-      void flushSyncQueue();
-      void flushTelemetryQueue();
-      if (reportsRef.current.length > 0) {
-        void syncUserWorkspaceSnapshot({
-          operatorName: operatorProfileRef.current.name,
-          operatorPhone: operatorProfileRef.current.phone,
-          reports: reportsRef.current,
-          customColumns: customColumnsRef.current,
-          activityLogs,
+    const triggerAndroidAwareResumeSync = async (
+      reason: AndroidResumeTriggerReason,
+      force = false
+    ) => {
+      const storedOp = loadOperatorProfile();
+      const opName = (storedOp.name || operatorProfileRef.current.name || '').trim();
+      const opPhone = (storedOp.phone || operatorProfileRef.current.phone || '').trim();
+      const onlineNow =
+        typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+      const pendingCount = computeOutboxCounts().totalPending + syncQueueRef.current.length;
+
+      const outcome = await executeAndroidResumeSyncCycle({
+        reason,
+        isOnline: onlineNow,
+        hasPendingOutbox: pendingCount > 0,
+        settings: {
+          ...androidBgSettingsRef.current,
+          lowSpecMode: Boolean(appearance.lowSpecMode),
+        },
+        state: androidBgRuntimeRef.current,
+        operatorName: opName,
+        operatorPhone: opPhone,
+        force,
+        flushOutbox: async () => {
+          lastVisibilitySyncAtRef.current = Date.now();
+          const flushRes = await runOrderedReconnectSyncRef.current();
+          return !flushRes.skippedOffline && flushRes.failedSteps.length === 0;
+        },
+        pullAccountDelta: async ({ operatorName: aName, operatorPhone: aPhone }) => {
+          await runBackgroundAccountDeltaSyncRef.current(aName, aPhone);
+          return { ok: true, addedCount: 0, updatedCount: 0 };
+        },
+        onGuaranteeUiReset: () => {
+          setIsSyncFlushing(false);
+          releaseSyncingIndicatorSafe();
+        },
+      });
+      androidBgRuntimeRef.current = outcome.nextState;
+    };
+
+    const unsubscribeLifecycle = subscribeAndroidLifecycleAndNetworkEvents({
+      onOnline: () => {
+        setIsOnline(true);
+        setSyncIssueMessage(null);
+        androidBgRuntimeRef.current = {
+          ...androidBgRuntimeRef.current,
+          isOnline: true,
+          consecutiveFailures: 0,
+          nextAllowedSyncAt: 0,
+        };
+        void triggerAndroidAwareResumeSync('network_restored', true);
+      },
+      onOffline: () => {
+        setIsOnline(false);
+        setIsSyncFlushing(false);
+        releaseSyncingIndicatorSafe();
+        androidBgRuntimeRef.current = {
+          ...androidBgRuntimeRef.current,
+          isOnline: false,
+          isRunning: false,
+          status: 'paused_offline',
+        };
+        setSyncIssueMessage(
+          'لا يوجد اتصال بالإنترنت · يتم حفظ التعديلات محلياً وسيتم إرسالها فور عودة الاتصال'
+        );
+      },
+      onPause: () => {
+        const pendingCount = computeOutboxCounts().totalPending + syncQueueRef.current.length;
+        const onlineNow =
+          typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+        void executeAndroidBoundedPauseFlush({
+          settings: {
+            ...androidBgSettingsRef.current,
+            lowSpecMode: Boolean(appearance.lowSpecMode),
+          },
+          isOnline: onlineNow,
+          pendingCount,
+          persistLocalSnapshot: () => {
+            saveReports(reportsRef.current);
+            saveSyncQueue(syncQueueRef.current);
+          },
+          flushOutbox: async () => {
+            const flushRes = await runOrderedReconnectSyncRef.current();
+            return !flushRes.skippedOffline && flushRes.failedSteps.length === 0;
+          },
+          onGuaranteeUiReset: () => {
+            setIsSyncFlushing(false);
+            releaseSyncingIndicatorSafe();
+          },
+        }).then((pauseOutcome) => {
+          androidBgRuntimeRef.current = {
+            ...androidBgRuntimeRef.current,
+            isActive: false,
+            isRunning: false,
+            lastPausedAt: pauseOutcome.pausedAt,
+            status: pauseOutcome.flushed ? 'flushed_on_pause' : androidBgRuntimeRef.current.status,
+          };
         });
-      }
-    };
-
-    const handleOffline = () => {
-      setSyncIssueMessage(
-        'لا يوجد اتصال بالإنترنت · يتم حفظ التعديلات محلياً وسيتم إرسالها فور عودة الاتصال'
-      );
-    };
-
-    const handleVisibilityOrFocus = () => {
-      if (
-        typeof document !== 'undefined' &&
-        document.visibilityState === 'visible' &&
-        (typeof navigator === 'undefined' || navigator.onLine !== false)
-      ) {
-        if (syncQueueRef.current.length > 0) {
-          void flushSyncQueue();
+      },
+      onResume: (source) => {
+        if (
+          source === 'visibility_visible' &&
+          typeof document !== 'undefined' &&
+          document.visibilityState !== 'visible'
+        ) {
+          return;
         }
-      }
-    };
+        const reason: AndroidResumeTriggerReason =
+          source === 'capacitor_resume' || source === 'capacitor_appStateChange'
+            ? 'app_resumed'
+            : 'visibility_visible';
+        void triggerAndroidAwareResumeSync(reason, false);
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          void checkDashboardServerSession({ timeoutMs: 8_000, emitOnVerify: true }).then((res) => {
+            if (res.authenticated) {
+              setIsDashboardOwnerVerified(true);
+              setDashboardSessionMeta({
+                email: res.email || null,
+                expiresAt: res.expiresAt || null,
+              });
+            }
+          });
+        }
+      },
+    });
 
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
-    window.addEventListener('focus', handleVisibilityOrFocus);
-
-    if (syncQueueRef.current.length > 0) {
-      void flushSyncQueue(syncQueueRef.current);
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      void runOrderedReconnectSyncRef.current();
     }
 
     const storedOp = loadOperatorProfile();
@@ -2047,12 +3800,9 @@ export default function App() {
     }
 
     return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
-      window.removeEventListener('focus', handleVisibilityOrFocus);
+      unsubscribeLifecycle();
     };
-  }, []);
+  }, [appearance.lowSpecMode]);
 
   useEffect(() => {
     if (!storageHydrated || initialLoginBackupSentRef.current) return;
@@ -2119,19 +3869,20 @@ export default function App() {
 
     if (editingId) {
       const oldRec = reports.find((rec) => rec.id === editingId);
-      const updatedRec: ReportRecord = {
-        ...(oldRec || ({} as ReportRecord)),
-        ...resolvedDraft,
-        id: editingId,
-        workOrder: resolvedDraft.workOrder.trim(),
-        assignmentIssue: resolvedDraft.assignmentIssue.trim(),
-        assignmentDelayMinutes: delayMins,
-        monthYear,
-        operatorName: oldRec?.operatorName || opName || undefined,
-        operatorPhone: oldRec?.operatorPhone || opPhone || undefined,
-        updatedByName: opName || undefined,
-        updatedByPhone: opPhone || undefined,
-      };
+      const updatedRec = bindRecordToAccount(
+        {
+          ...(oldRec || ({} as ReportRecord)),
+          ...resolvedDraft,
+          id: editingId,
+          workOrder: resolvedDraft.workOrder.trim(),
+          assignmentIssue: resolvedDraft.assignmentIssue.trim(),
+          assignmentDelayMinutes: delayMins,
+          monthYear,
+          updatedAt: new Date().toISOString(),
+        } as ReportRecord,
+        { operatorName: opName, operatorPhone: opPhone },
+        { isUpdate: true }
+      );
       if (oldRec) {
         const changes = compareReportChanges(oldRec, updatedRec, customColumns);
         if (changes.length > 0) {
@@ -2169,30 +3920,40 @@ export default function App() {
       setDismissedAlertIds([]);
       void triggerOsPushForReports([updatedRec]);
     } else {
-      const newRecord: ReportRecord = {
-        id: `rep-${Date.now()}`,
-        contractor: resolvedDraft.contractor.trim(),
-        reportType: resolvedDraft.reportType.trim(),
-        location: resolvedDraft.location.trim(),
-        workOrder: resolvedDraft.workOrder.trim(),
-        operationDate: resolvedDraft.operationDate.trim(),
-        operationStartTime: resolvedDraft.operationStartTime.trim(),
-        whatsappReceivedTime: resolvedDraft.whatsappReceivedTime.trim(),
-        assignmentDate: resolvedDraft.assignmentDate.trim(),
-        assignmentTime: resolvedDraft.assignmentTime.trim(),
-        reportIssue: resolvedDraft.reportIssue.trim(),
-        assignmentDelayMinutes: delayMins,
-        assignmentIssue: resolvedDraft.assignmentIssue.trim(),
-        beforeImageDataUrl: resolvedDraft.beforeImageDataUrl,
-        beforeImageName: resolvedDraft.beforeImageName,
-        afterImageDataUrl: resolvedDraft.afterImageDataUrl,
-        afterImageName: resolvedDraft.afterImageName,
-        customValues: resolvedDraft.customValues || {},
-        monthYear,
-        createdAt: new Date().toISOString(),
-        operatorName: opName || undefined,
-        operatorPhone: opPhone || undefined,
-      };
+      const nowIso = new Date().toISOString();
+      const newRecord = bindRecordToAccount(
+        {
+          id: `rep-${Date.now()}`,
+          contractor: resolvedDraft.contractor.trim(),
+          reportType: resolvedDraft.reportType.trim(),
+          location: resolvedDraft.location.trim(),
+          workOrder: resolvedDraft.workOrder.trim(),
+          operationDate: resolvedDraft.operationDate.trim(),
+          operationStartTime: resolvedDraft.operationStartTime.trim(),
+          whatsappReceivedTime: resolvedDraft.whatsappReceivedTime.trim(),
+          assignmentDate: resolvedDraft.assignmentDate.trim(),
+          assignmentTime: resolvedDraft.assignmentTime.trim(),
+          reportIssue: resolvedDraft.reportIssue.trim(),
+          assignmentDelayMinutes: delayMins,
+          assignmentIssue: resolvedDraft.assignmentIssue.trim(),
+          beforeImageDataUrl: resolvedDraft.beforeImageDataUrl,
+          beforeImageName: resolvedDraft.beforeImageName,
+          afterImageDataUrl: resolvedDraft.afterImageDataUrl,
+          afterImageName: resolvedDraft.afterImageName,
+          customValues: resolvedDraft.customValues || {},
+          monthYear,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        } as ReportRecord,
+        { operatorName: opName, operatorPhone: opPhone }
+      );
+      const dedupeCheck = classifyIncomingReport(reports, newRecord);
+      if (dedupeCheck.action === 'skip_exact_duplicate') {
+        setValidationErrors([
+          'هذا البلاغ مسجل ومطابق تماماً في المحتوى والتاريخ بالفعل (تم منع التكرار تلقائياً).',
+        ]);
+        return;
+      }
       setReports((prev) => [...prev, newRecord]);
       setNewlyAddedReportIds([newRecord.id]);
       setDismissedAlertIds([]);
@@ -2227,35 +3988,69 @@ export default function App() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const errs = validateReportDraft(draft);
-    const duplicateRec = findDuplicateWorkOrder(draft.workOrder, reports, editingId);
+    const isDynamic = mainFormModel.mode !== 'complaints';
+    const preparedDraft = isDynamic
+      ? prepareDraftForDynamicSubmit(draft, mainFormModel)
+      : draft;
+    const errs = isDynamic
+      ? validateDynamicTemplateDraft(preparedDraft, mainFormModel, { columnTitles })
+      : validateReportDraft(preparedDraft);
+    const shouldCheckDuplicateWo =
+      !isMainFlowmeterMode && mainFormModel.isCoreVisible('أمر العمل \\ العملية');
+    const duplicateRec = shouldCheckDuplicateWo
+      ? findDuplicateWorkOrder(preparedDraft.workOrder, reports, editingId)
+      : undefined;
     if (duplicateRec) {
       errs.push(
-        `رقم CCB / أمر العمل (${draft.workOrder.trim()}) مسجل مسبقاً في بلاغ آخر (${duplicateRec.location} · ${duplicateRec.operationDate}) ولا يمكن إضافته أكثر من مرة.`
+        `رقم CCB / أمر العمل (${preparedDraft.workOrder.trim()}) مسجل مسبقاً في بلاغ آخر (${duplicateRec.location} · ${duplicateRec.operationDate}) ولا يمكن إضافته أكثر من مرة.`
       );
+    }
+    if (!editingId && !duplicateRec && errs.length === 0) {
+      const probeCandidate = {
+        ...preparedDraft,
+        monthYear: extractMonthYear(preparedDraft.operationDate),
+        assignmentDelayMinutes:
+          calculateAssignmentMinutes(
+            preparedDraft.operationDate,
+            preparedDraft.operationStartTime,
+            preparedDraft.assignmentDate,
+            preparedDraft.assignmentTime
+          ) ?? 0,
+      };
+      const cls = classifyIncomingReport(reports, probeCandidate as unknown as Record<string, unknown>);
+      if (cls.action === 'skip_exact_duplicate') {
+        errs.push('تم رصد سجل مطابق تماماً في البيانات والتاريخ — تم منعه لحفظ التطابق ومنع التكرار.');
+      }
     }
     if (errs.length > 0) {
       setValidationErrors(errs);
       return;
     }
 
-    const delayLimit = Math.min(
-      15,
-      settings.maxDelayMinutesThreshold > 0
-        ? settings.maxDelayMinutesThreshold
-        : 15
-    );
-    const delayReq = getDelayReasonRequirement(draft, delayLimit);
-    if (delayReq.required && delayReq.delayMinutes !== null) {
-      setPendingDelaySubmission({
-        draftSnapshot: draft,
-        delayMinutes: delayReq.delayMinutes,
-        threshold: delayReq.threshold,
-      });
-      return;
+    const requiresDelayPrompt =
+      !isMainFlowmeterMode &&
+      mainFormModel.isCoreVisible('التسجيل&للاسناد') &&
+      mainFormModel.isCoreVisible('مشكلة الإسناد') &&
+      mainFormModel.isCoreVisible('وقت إسناد العملية');
+    if (requiresDelayPrompt) {
+      const delayLimit = Math.min(
+        15,
+        settings.maxDelayMinutesThreshold > 0
+          ? settings.maxDelayMinutesThreshold
+          : 15
+      );
+      const delayReq = getDelayReasonRequirement(preparedDraft, delayLimit);
+      if (delayReq.required && delayReq.delayMinutes !== null) {
+        setPendingDelaySubmission({
+          draftSnapshot: preparedDraft,
+          delayMinutes: delayReq.delayMinutes,
+          threshold: delayReq.threshold,
+        });
+        return;
+      }
     }
 
-    commitReportSubmission(draft);
+    commitReportSubmission(preparedDraft);
   };
 
   const liveDuplicateWorkOrder = useMemo(
@@ -2324,6 +4119,7 @@ export default function App() {
     const opName = (storedProfile.name || operatorProfile.name || '').trim();
     const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
 
+    recordLocalDeletedReportIds([rec.id]);
     setReports((prev) => prev.filter((item) => item.id !== rec.id));
     setNewlyAddedReportIds((prev) => prev.filter((id) => id !== rec.id));
     if (editingId === rec.id) {
@@ -2351,6 +4147,164 @@ export default function App() {
       report: rec,
       activityLog: deleteEntry,
     });
+    setDriveBackupToast({
+      type: 'success',
+      message: `تم حذف البلاغ (${rec.workOrder || rec.id}) بنجاح.`,
+    });
+  };
+
+  const handleDeleteActivityLogs = (ids: string[]) => {
+    if (!ids || ids.length === 0) return;
+    const idSet = new Set(ids);
+    setActivityLogs((prev) => prev.filter((item) => !idSet.has(item.id)));
+    setDriveBackupToast({
+      type: 'success',
+      message: `تم حذف ${ids.length} سجل من سجل النشاطات بنجاح.`,
+    });
+  };
+
+  const handleBulkDeleteReports = (targetRecords: ReportRecord[]) => {
+    if (!targetRecords || targetRecords.length === 0) return;
+    const idSet = new Set(targetRecords.map((r) => r.id));
+    const storedProfile = loadOperatorProfile();
+    const opName = (storedProfile.name || operatorProfile.name || '').trim();
+    const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
+
+    recordLocalDeletedReportIds(targetRecords.map((r) => r.id));
+    setReports((prev) => prev.filter((item) => !idSet.has(item.id)));
+    setNewlyAddedReportIds((prev) => prev.filter((id) => !idSet.has(id)));
+    if (editingId && idSet.has(editingId)) {
+      handleReset();
+    }
+
+    const sampleOrders = targetRecords
+      .map((r) => r.workOrder)
+      .filter(Boolean)
+      .slice(0, 4)
+      .join('، ');
+    const deleteEntry = createActivityEntry({
+      action: 'delete',
+      workOrder: targetRecords[0]?.workOrder || '—',
+      contractor: targetRecords[0]?.contractor,
+      location: targetRecords[0]?.location,
+      monthYear: targetRecords[0]?.monthYear,
+      operatorName: opName || undefined,
+      operatorPhone: opPhone || undefined,
+      summary: `حذف جماعي لعدد (${targetRecords.length}) بلاغ${sampleOrders ? ` (${sampleOrders}${targetRecords.length > 4 ? '، ...' : ''})` : ''}`,
+    });
+    logActivity(deleteEntry, { skipRemoteTelemetry: true });
+    enqueueAndSyncAction({
+      actionType: 'DELETE_REPORT',
+      summary: deleteEntry.summary,
+      description: `قام المستخدم (${opName || 'مستخدم_عام'}) بحذف ${targetRecords.length} بلاغاً دفعة واحدة.`,
+      activityLog: deleteEntry,
+      overrideUsername: opName || undefined,
+      overridePhone: opPhone || undefined,
+      metadata: {
+        bulkDeletedCount: targetRecords.length,
+        workOrders: targetRecords.map((r) => r.workOrder).slice(0, 20).join('، '),
+      },
+    });
+    setDriveBackupToast({
+      type: 'success',
+      message: `تم حذف ${targetRecords.length} بلاغ محدّد بنجاح.`,
+    });
+  };
+
+  const handleBulkUpdateReports = (
+    updatedRecords: ReportRecord[],
+    snapshot: BulkEditSnapshot
+  ) => {
+    if (!updatedRecords || updatedRecords.length === 0) return;
+    const updatedMap = new Map(updatedRecords.map((r) => [r.id, r]));
+    const storedProfile = loadOperatorProfile();
+    const opName = (storedProfile.name || operatorProfile.name || '').trim();
+    const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
+
+    setReports((prev) =>
+      prev.map((rec) => {
+        const replacement = updatedMap.get(rec.id);
+        return replacement
+          ? bindRecordToAccount(
+              replacement,
+              { operatorName: opName || undefined, operatorPhone: opPhone || undefined },
+              { isUpdate: true }
+            )
+          : rec;
+      })
+    );
+    setLastBulkEditSnapshot(snapshot);
+
+    const sampleOrders = updatedRecords
+      .map((r) => r.workOrder)
+      .filter(Boolean)
+      .slice(0, 4)
+      .join('، ');
+    const editEntry = createActivityEntry({
+      action: 'update',
+      workOrder: updatedRecords[0]?.workOrder || '—',
+      contractor: updatedRecords[0]?.contractor,
+      location: updatedRecords[0]?.location,
+      monthYear: updatedRecords[0]?.monthYear,
+      operatorName: opName || undefined,
+      operatorPhone: opPhone || undefined,
+      summary: `تعديل جماعي لحقل "${snapshot.columnLabel}" لعدد (${snapshot.affectedCount}) صف إلى "${snapshot.newValue || 'فارغ'}"${
+        sampleOrders ? ` (${sampleOrders}${updatedRecords.length > 4 ? '، ...' : ''})` : ''
+      }`,
+    });
+    logActivity(editEntry, { skipRemoteTelemetry: true });
+    enqueueAndSyncAction({
+      actionType: 'UPDATE_REPORT',
+      summary: editEntry.summary,
+      description: `قام المستخدم (${opName || 'مستخدم_عام'}) بتعديل جماعي لحقل "${snapshot.columnLabel}" لعدد ${snapshot.affectedCount} صفاً.`,
+      activityLog: editEntry,
+      overrideUsername: opName || undefined,
+      overridePhone: opPhone || undefined,
+      metadata: {
+        bulkEditedCount: snapshot.affectedCount,
+        columnKey: snapshot.columnKey,
+        columnLabel: snapshot.columnLabel,
+        newValue: snapshot.newValue,
+      },
+    });
+    setDriveBackupToast({
+      type: 'success',
+      message: `تم تعديل "${snapshot.columnLabel}" لعدد ${snapshot.affectedCount} صف بنجاح (يمكنك التراجع بنقرة واحدة).`,
+    });
+  };
+
+  const handleUndoBulkEdit = () => {
+    if (!lastBulkEditSnapshot) return;
+    const { nextReports, restoredCount } = undoBulkEditSnapshot(
+      reportsRef.current,
+      lastBulkEditSnapshot
+    );
+    if (restoredCount > 0) {
+      setReports(nextReports);
+      const storedProfile = loadOperatorProfile();
+      const opName = (storedProfile.name || operatorProfile.name || '').trim();
+      const opPhone = (storedProfile.phone || operatorProfile.phone || '').trim();
+      const undoEntry = createActivityEntry({
+        action: 'update',
+        operatorName: opName || undefined,
+        operatorPhone: opPhone || undefined,
+        summary: `تراجع عن التعديل الجماعي لحقل "${lastBulkEditSnapshot.columnLabel}" واستعادة ${restoredCount} صف`,
+      });
+      logActivity(undoEntry, { skipRemoteTelemetry: true });
+      enqueueAndSyncAction({
+        actionType: 'UPDATE_REPORT',
+        summary: undoEntry.summary,
+        description: `قام المستخدم (${opName || 'مستخدم_عام'}) بالتراجع عن آخر تعديل جماعي واستعادة ${restoredCount} صف.`,
+        activityLog: undoEntry,
+        overrideUsername: opName || undefined,
+        overridePhone: opPhone || undefined,
+      });
+      setDriveBackupToast({
+        type: 'info',
+        message: `تم التراجع عن التعديل الجماعي واستعادة ${restoredCount} صف كما كان.`,
+      });
+    }
+    setLastBulkEditSnapshot(null);
   };
 
   const trackExportActivity = (params: {
@@ -2413,6 +4367,10 @@ export default function App() {
           columnOrder,
           columnTitles,
           hiddenColumns,
+          styleConfig: excelStyleConfig,
+          activeAccentColor: appearance.accentColor,
+          language,
+          programName,
         });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -2451,6 +4409,10 @@ export default function App() {
           columnOrder,
           columnTitles,
           hiddenColumns,
+          styleConfig: excelStyleConfig,
+          activeAccentColor: appearance.accentColor,
+          language,
+          programName,
         });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -2470,6 +4432,147 @@ export default function App() {
     });
   };
 
+  const handleExportSingleReport = async (rec: ReportRecord) => {
+    try {
+      const blob = await exportReportsToExcelBlob([rec], customColumns, {
+        mode: 'all_single_sheet',
+        exportFormat: 'detailed',
+        columnOrder,
+        columnTitles,
+        hiddenColumns,
+        styleConfig: excelStyleConfig,
+        activeAccentColor: appearance.accentColor,
+        language,
+        programName,
+      });
+      const safeWorkOrder = (rec.workOrder || rec.id || 'report').replace(/[^\w\u0600-\u06FF-]/g, '_');
+      const finalFilename = `بلاغ_${safeWorkOrder}.xlsx`;
+      triggerBlobDownload(blob, finalFilename);
+      setImportFeedback({
+        type: 'success',
+        message: `تم تصدير البلاغ (${rec.workOrder}) إلى ملف Excel (${finalFilename}) بنجاح.`,
+      });
+      trackExportActivity({
+        format: 'excel',
+        filename: finalFilename,
+        details: `بتصدير البلاغ الفردي رقم (${rec.workOrder}) إلى ملف إكسيل (${finalFilename})`,
+        recordsCount: 1,
+      });
+    } catch {
+      setImportFeedback({
+        type: 'error',
+        message: `تعذر تصدير البلاغ (${rec.workOrder}) إلى ملف Excel.`,
+      });
+    }
+  };
+
+  const handleBulkExportReportsExcel = async (targetRecords: ReportRecord[]) => {
+    if (!targetRecords || targetRecords.length === 0) return;
+    try {
+      const blob = await exportReportsToExcelBlob(targetRecords, customColumns, {
+        mode: 'all_single_sheet',
+        exportFormat: 'detailed',
+        columnOrder,
+        columnTitles,
+        hiddenColumns,
+        styleConfig: excelStyleConfig,
+        activeAccentColor: appearance.accentColor,
+        language,
+        programName,
+      });
+      const stamp = new Date().toISOString().slice(0, 10);
+      const filename = `بلاغات_محددة_${targetRecords.length}_${stamp}.xlsx`;
+      triggerDownloadFromBlob(blob, filename);
+      trackExportActivity({
+        format: 'excel',
+        filename,
+        details: `بتصدير (${targetRecords.length}) بلاغ محدد إلى ملف إكسيل (${filename})`,
+        recordsCount: targetRecords.length,
+      });
+      setDriveBackupToast({
+        type: 'success',
+        message: `تم تصدير ${targetRecords.length} بلاغ محدد إلى ملف Excel بنجاح.`,
+      });
+    } catch {
+      setDriveBackupToast({
+        type: 'error',
+        message: 'تعذر تصدير البلاغات المحددة إلى ملف Excel.',
+      });
+    }
+  };
+
+  const handleAssistantAction = useCallback(
+    (actionKey: string) => {
+      switch (actionKey) {
+        case 'new_report':
+          setActiveTab('workspace');
+          setTimeout(() => {
+            document.getElementById('report-form')?.scrollIntoView({ behavior: 'smooth' });
+            const input = (document.getElementById('field-workOrder') ||
+              document.getElementById('field-location')) as HTMLInputElement | null;
+            input?.focus();
+          }, 120);
+          break;
+        case 'excel_style':
+          setExcelStyleModalOpen(true);
+          break;
+        case 'program_customizer':
+          setProgramCustomizerOpen(true);
+          break;
+        case 'open_profile':
+          setActiveTab('profile');
+          break;
+        case 'open_posts':
+          setActiveTab('posts');
+          break;
+        case 'open_chat':
+          setActiveTab('chat');
+          break;
+        case 'open_notes':
+          setActiveTab('notes');
+          break;
+        case 'export_excel':
+          setActiveTab('workspace');
+          void handleExportExcel();
+          break;
+        case 'export_pdf':
+          setPdfPreviewFormat('detailed');
+          setPdfCardsRecords(null);
+          setPdfFilterContext(undefined);
+          setPdfAutoPrintTrigger(0);
+          setPdfPreviewOpen(true);
+          break;
+        case 'change_theme':
+          setAppearanceModalOpen(true);
+          break;
+        case 'check_updates':
+          setUpdateModalOpen(true);
+          break;
+        case 'search_table':
+          setActiveTab('workspace');
+          setTimeout(() => {
+            document.getElementById('reports-table')?.scrollIntoView({ behavior: 'smooth' });
+            const input = document.getElementById('search-reports') as HTMLInputElement | null;
+            input?.focus();
+          }, 120);
+          break;
+        case 'history_table':
+          setActiveTab('workspace');
+          setTimeout(() => {
+            document.getElementById('reports-table')?.scrollIntoView({ behavior: 'smooth' });
+          }, 120);
+          break;
+        case 'view_analytics':
+          setActiveTab('analytics');
+          break;
+        default:
+          break;
+      }
+    },
+    [handleExportExcel]
+  );
+
+
   const buildSelectedMonthExcelBlob = async (
     format: 'detailed' | 'summary' = shareExportFormat
   ): Promise<Blob> => {
@@ -2480,6 +4583,10 @@ export default function App() {
       columnOrder,
       columnTitles,
       hiddenColumns,
+      styleConfig: excelStyleConfig,
+      activeAccentColor: appearance.accentColor,
+      language,
+      programName,
     });
     setPreparedMonthBlobState({ format, blob });
     return blob;
@@ -2628,6 +4735,16 @@ export default function App() {
     );
   };
 
+  const mergeImportedMainCustomColumns = (incomingCols: CustomColumn[]) => {
+    if (!incomingCols || incomingCols.length === 0) return;
+    setCustomColumns((prev) => mergePreservedCustomColumns(prev, incomingCols));
+    setColumnOrder((prev) => {
+      const existingSet = new Set(prev);
+      const toAdd = incomingCols.map((c) => c.id).filter((id) => !existingSet.has(id));
+      return toAdd.length > 0 ? [...prev, ...toAdd] : prev;
+    });
+  };
+
   const handleImportExcel = async (file: File) => {
     try {
       const buffer = await file.arrayBuffer();
@@ -2638,8 +4755,14 @@ export default function App() {
           : 15
       );
       const result = await parseExcelWorkbookBuffer(buffer, customColumns, reports, {
-        requireDelayReason: true,
+        requireDelayReason: !isMainFlowmeterMode,
         maxDelayThreshold,
+        templateMode: isMainFlowmeterMode
+          ? 'flowmeter'
+          : mainFormModel.mode === 'custom_template'
+          ? 'flexible'
+          : undefined,
+        programNameHint: programName,
       });
 
       if (result.reviewRows.length === 0) {
@@ -2657,25 +4780,41 @@ export default function App() {
           reviewRows: result.reviewRows,
           newCustomColumns: result.newCustomColumns,
           skippedBlankRows: result.skippedRows,
+          imageSyncWarnings: result.imageSyncWarnings,
         });
         return;
+      }
+
+      if (result.newCustomColumns.length > 0) {
+        mergeImportedMainCustomColumns(result.newCustomColumns);
       }
 
       const storedProfile = loadOperatorProfile();
       const opName = (storedProfile.name || operatorProfileRef.current.name || '').trim();
       const opPhone = (storedProfile.phone || operatorProfileRef.current.phone || '').trim();
-      const stampedRecords = result.records.map((rec) => ({
-        ...rec,
-        operatorName: opName || rec.operatorName || undefined,
-        operatorPhone: opPhone || rec.operatorPhone || undefined,
-      }));
+      const stampedRecords = result.records.map((rec) =>
+        bindRecordToAccount(
+          {
+            ...rec,
+            updatedAt: rec.updatedAt || rec.createdAt || new Date().toISOString(),
+          },
+          { operatorName: opName, operatorPhone: opPhone }
+        )
+      );
 
-      const nextReports = [...reports, ...stampedRecords];
-      setReports(nextReports);
-      void triggerOsPushForReports(stampedRecords);
+      const mergedImport = mergeRestoredReportsSafely(
+        reports,
+        stampedRecords,
+        loadLocalDeletedReportIds(),
+        { operatorName: opName, operatorPhone: opPhone }
+      );
+      setReports(mergedImport.merged);
+      if (stampedRecords.length > 0) {
+        void triggerOsPushForReports(stampedRecords);
+      }
       const nextMonth = stampedRecords.some((r) => r.monthYear === selectedMonth)
         ? selectedMonth
-        : stampedRecords[0].monthYear;
+        : stampedRecords[0]?.monthYear || selectedMonth;
       setSelectedMonth(nextMonth);
       const importedMonthSet = new Set(
         stampedRecords.map((r) => r.monthYear).filter(Boolean)
@@ -2695,15 +4834,24 @@ export default function App() {
         .join(' · ');
 
       const parts = [
-        `تم استيراد ${stampedRecords.length} بلاغ من "${file.name}" عبر ${
+        `تم استيراد ${mergedImport.addedCount} سجل جديد من "${file.name}" عبر ${
           result.sheetSummaries.length || 1
         } صفحة وحفظ جدول الإكسيل داخل البرنامج`,
       ];
+      if (mergedImport.skippedDuplicatesCount > 0) {
+        parts.push(`(تم منع تكرار ${mergedImport.skippedDuplicatesCount} سجل متطابق تماماً)`);
+      }
+      if (result.embeddedImagesCount > 0) {
+        parts.push(`مع استخراج ومزامنة ${result.embeddedImagesCount} صورة مدمجة`);
+      }
       if (monthNamesSummary) {
         parts.push(`وتوزيعها على الأشهر: ${monthNamesSummary}`);
       }
       if (result.skippedRows > 0) {
         parts.push(`(تجاهل ${result.skippedRows} صف فارغ/بدون CCB)`);
+      }
+      if (result.imageSyncWarnings.length > 0) {
+        parts.push(`· تنبيه الصور: ${result.imageSyncWarnings[0]}`);
       }
 
       setImportFeedback({
@@ -2714,7 +4862,7 @@ export default function App() {
         action: 'import',
         operatorName: opName || undefined,
         operatorPhone: opPhone || undefined,
-        summary: `استيراد وحفظ جدول "${file.name}" (${stampedRecords.length} بلاغ عبر ${result.sheetSummaries.length || 1} صفحة)`,
+        summary: `استيراد وحفظ جدول "${file.name}" (${mergedImport.addedCount} جديد، ${result.embeddedImagesCount} صورة مدمجة)`,
       });
       logActivity(importEntry, { skipRemoteTelemetry: true });
       enqueueAndSyncAction({
@@ -2725,7 +4873,10 @@ export default function App() {
         overridePhone: opPhone || undefined,
         metadata: {
           fileName: file.name,
-          importedCount: stampedRecords.length,
+          importedCount: mergedImport.addedCount,
+          skippedDuplicatesCount: mergedImport.skippedDuplicatesCount,
+          embeddedImagesCount: result.embeddedImagesCount,
+          imageSyncWarnings: result.imageSyncWarnings,
           importedBy: opName || undefined,
         },
       });
@@ -2784,6 +4935,9 @@ export default function App() {
 
   const handleConfirmImportReview = (payload: ExcelImportResolutionPayload) => {
     if (!pendingImportReview) return;
+    if (pendingImportReview.newCustomColumns.length > 0) {
+      mergeImportedMainCustomColumns(pendingImportReview.newCustomColumns);
+    }
 
     const storedProfile = loadOperatorProfile();
     const opName = (storedProfile.name || operatorProfileRef.current.name || '').trim();
@@ -2803,33 +4957,48 @@ export default function App() {
     const updated = reports.map((rec) => {
       const replacement = updateMap.get(rec.id);
       return replacement
-        ? {
-            ...replacement,
-            id: rec.id,
-            operatorName: rec.operatorName || opName || undefined,
-            operatorPhone: rec.operatorPhone || opPhone || undefined,
-            updatedByName: opName || undefined,
-            updatedByPhone: opPhone || undefined,
-          }
+        ? bindRecordToAccount(
+            {
+              ...replacement,
+              id: rec.id,
+              operatorName: rec.operatorName || undefined,
+              operatorPhone: rec.operatorPhone || undefined,
+              updatedAt: new Date().toISOString(),
+            },
+            { operatorName: opName, operatorPhone: opPhone },
+            { isUpdate: true }
+          )
         : rec;
     });
-    // Guarantee uniqueness & strict sanitization: never append any record whose CCB already exists or fails validation
-    const existingWoSet = new Set(updated.map((r) => r.workOrder.trim()));
-    const dedupedToAdd: ReportRecord[] = [];
+    // Guarantee uniqueness & strict deduplication by CCB + content + date + attachments
+    const candidatesToAdd: ReportRecord[] = [];
     for (const rec of payload.recordsToAdd || []) {
       const sanitized = sanitizeReportRecord(rec);
       if (!sanitized) continue;
-      const wo = sanitized.workOrder.trim();
-      if (!wo || existingWoSet.has(wo)) continue;
-      existingWoSet.add(wo);
-      dedupedToAdd.push({
-        ...sanitized,
-        operatorName: opName || sanitized.operatorName || undefined,
-        operatorPhone: opPhone || sanitized.operatorPhone || undefined,
-      });
+      candidatesToAdd.push(
+        bindRecordToAccount(
+          {
+            ...sanitized,
+            updatedAt: sanitized.updatedAt || sanitized.createdAt || new Date().toISOString(),
+          },
+          { operatorName: opName, operatorPhone: opPhone }
+        )
+      );
     }
-    const nextReports = [...updated, ...dedupedToAdd];
+    const { merged: dedupedCombined, addedCount: strictAddedCount } = mergeRestoredReportsSafely(
+      updated,
+      candidatesToAdd,
+      [],
+      { operatorName: opName, operatorPhone: opPhone }
+    );
+    const existingIds = new Set(updated.map((r) => r.id));
+    const dedupedToAdd = dedupedCombined.filter((r) => !existingIds.has(r.id));
+    const nextReports = deduplicateRecordsStrict(dedupedCombined, {
+      operatorName: opName,
+      operatorPhone: opPhone,
+    }).deduped;
     setReports(nextReports);
+    void strictAddedCount;
     void triggerOsPushForReports([
       ...sanitizedToUpdate.map((u) => ({ ...u.record, id: u.targetId })),
       ...dedupedToAdd,
@@ -2855,6 +5024,19 @@ export default function App() {
       setShowAllMonths(true);
     }
 
+    const importedImagesCount = [...sanitizedToUpdate.map((u) => u.record), ...dedupedToAdd].reduce(
+      (acc, rec) => {
+        let count = (rec.beforeImageDataUrl ? 1 : 0) + (rec.afterImageDataUrl ? 1 : 0);
+        if (rec.customValues) {
+          for (const val of Object.values(rec.customValues)) {
+            if (typeof val === 'string' && val.startsWith('data:image/')) count += 1;
+          }
+        }
+        return acc + count;
+      },
+      0
+    );
+
     setSearchQuery('');
     const parts = [
       `تم اعتماد استيراد ملف "${pendingImportReview.fileName}": إضافة ${dedupedToAdd.length} بلاغ`,
@@ -2862,8 +5044,14 @@ export default function App() {
     if (payload.recordsToUpdate.length > 0) {
       parts.push(`تحديث ${payload.recordsToUpdate.length} سجل`);
     }
+    if (importedImagesCount > 0) {
+      parts.push(`مزامنة ${importedImagesCount} صورة مدمجة`);
+    }
     if (payload.skippedCount > 0) {
       parts.push(`تجاهل ${payload.skippedCount} صف بناءً على اختيارك`);
+    }
+    if (pendingImportReview.imageSyncWarnings && pendingImportReview.imageSyncWarnings.length > 0) {
+      parts.push(pendingImportReview.imageSyncWarnings[0]);
     }
 
     setImportFeedback({
@@ -2877,6 +5065,9 @@ export default function App() {
     }
     if (payload.recordsToUpdate.length > 0) {
       summaryParts.push(`تحديث ${payload.recordsToUpdate.length} سجل`);
+    }
+    if (importedImagesCount > 0) {
+      summaryParts.push(`${importedImagesCount} صورة مدمجة`);
     }
     if (payload.skippedCount > 0) {
       summaryParts.push(`تجاهل ${payload.skippedCount}`);
@@ -2898,6 +5089,7 @@ export default function App() {
         fileName: pendingImportReview.fileName,
         addedCount: dedupedToAdd.length,
         updatedCount: payload.recordsToUpdate.length,
+        embeddedImagesCount: importedImagesCount,
         importedBy: opName || undefined,
       },
     });
@@ -2907,11 +5099,13 @@ export default function App() {
 
   if (isDashboardView) {
     return (
-      <OwnerDashboardView
+      <>
+        <OwnerDashboardView
+        localDeviceReportsCount={reports.length}
+        localDeviceActivityLogsCount={activityLogs.length}
+        localDeviceCustomColumnsCount={customColumns.length}
         onBackToApp={() => {
-          if (typeof window !== 'undefined') {
-            window.history.replaceState(null, '', '/');
-          }
+          syncDashboardLocationBar(false);
           setIsDashboardView(false);
         }}
         onPushCurrentDeviceSnapshot={async () => {
@@ -2919,9 +5113,16 @@ export default function App() {
           return syncUserWorkspaceSnapshot({
             operatorName: operatorProfileRef.current.name.trim() || undefined,
             operatorPhone: operatorProfileRef.current.phone.trim() || undefined,
+            programName: programNameRef.current,
+            columnTitles: columnTitlesRef.current,
             reports,
             customColumns,
             activityLogs,
+            customTemplates: appliedTemplateTabsRef.current,
+            templateSchemas: templateSchemasMapRef.current,
+            templateReports: collectTemplateReportsMap(),
+            notes: loadLocalNotes(),
+            onPendingDualDeleteIds: handlePendingDualDeletes,
           });
         }}
         onPullUserWorkspace={(workspace, mode) => {
@@ -2938,6 +5139,7 @@ export default function App() {
 
           let addedCount = 0;
           let nextTotalCount = incomingReports.length;
+          const localDeleted = loadLocalDeletedReportIds();
 
           if (mode === 'replace') {
             addedCount = incomingReports.length;
@@ -2947,15 +5149,29 @@ export default function App() {
               setCustomColumns(incomingCols);
             }
           } else {
-            const existingIds = new Set(reports.map((r) => r.id));
-            addedCount = incomingReports.filter((r) => !existingIds.has(r.id)).length;
-            const merged = mergePreservedReports(reports, incomingReports);
+            const { merged, addedCount: safeAdded } = mergeRestoredReportsSafely(
+              reports,
+              incomingReports,
+              localDeleted
+            );
+            addedCount = safeAdded;
             nextTotalCount = merged.length;
             setReports(merged);
             if (incomingCols.length > 0) {
               setCustomColumns((prev) => mergePreservedCustomColumns(prev, incomingCols));
             }
           }
+
+          applyFullWorkspaceExtras(
+            {
+              customTemplates: workspace.customTemplates,
+              templateSchemas: workspace.templateSchemas,
+              templateReports: workspace.templateReports,
+              notes: workspace.notes,
+            },
+            mode,
+            mode === 'merge' ? localDeleted : []
+          );
 
           const opName =
             operatorProfileRef.current.name.trim() || 'المالك';
@@ -2975,49 +5191,206 @@ export default function App() {
           return { addedCount, totalCount: nextTotalCount };
         }}
       />
-    );
-  }
+      <InAppAssistant
+        reports={reports}
+        isOwner={isDashboardOwnerVerified}
+        currentVersion={CURRENT_APP_VERSION}
+        accentColor={appearance.accentColor}
+        isDark={isDarkMode}
+        isOnline={isOnline}
+        lowSpecMode={appearance.lowSpecMode}
+        language={language}
+        programName={programName}
+        columnTitles={columnTitles}
+        onTriggerAction={handleAssistantAction}
+      />
+    </>
+  );
+}
 
   return (
-    <MotionConfig reducedMotion="user">
+    <MotionConfig reducedMotion={appearance.lowSpecMode ? 'always' : 'user'}>
       <SplashScreen visible={!storageHydrated} />
       <div
+        dir={isRtl ? 'rtl' : 'ltr'}
         aria-hidden={isAppLocked}
-        className={`no-print min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors ${
+        style={
+          {
+            '--canvas-shift-x': `${ambientShift.x}px`,
+            '--canvas-shift-y': `${ambientShift.y}px`,
+          } as React.CSSProperties
+        }
+        className={`no-print min-h-screen overflow-x-hidden app-ambient-canvas text-slate-900 dark:text-slate-100 flex flex-col ${
+          appearance.lowSpecMode ? '' : 'transition-colors app-window-enter'
+        } ${
           isAppLocked ? 'invisible pointer-events-none select-none overflow-hidden max-h-screen' : ''
         }`}
       >
-        {/* Top Bar Contract: 3 zones separated by gap-8 */}
-        <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-30 transition-colors">
-        <div className="max-w-[1380px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
-          <div className="flex items-center gap-2.5 shrink-0">
+        {/* Top Bar Contract: clean fixed top system bar (نظام المتابعة) + lower navigation bar with template side tabs */}
+        <header className="glass-surface electron-drag-region border-x-0 border-t-0 sticky top-0 z-30 transition-colors">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pt-[max(0.5rem,env(safe-area-inset-top))] pb-1.5 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+          <div className="order-1 flex items-center gap-2 shrink-0 min-w-0">
+            <BrandLogoIcon
+              iconId={appearance.brandIcon}
+              accentColor={appearance.accentColor}
+              size="sm"
+            />
             <a
               href="#top"
+              data-testid="header-system-brand-title"
               onClick={(e) => {
                 e.preventDefault();
                 setActiveTab('workspace');
               }}
-              className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap"
+              className="text-sm sm:text-base xl:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0"
+              title={getFixedSystemBrandTitle(language)}
             >
-              نظام متابعة البلاغات
+              {getFixedSystemBrandTitle(language)}
             </a>
-            <span
+            <button
+              type="button"
+              data-action="update-modal"
               data-testid="app-header-version-badge"
-              className="rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2 py-0.5 text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300"
+              data-update-status={bgUpdateState.status}
+              onClick={() => {
+                setUpdateModalOpen(true);
+                void runVersionUpdateCheck(false, true, { silentBackground: false });
+              }}
+              title={bgUpdateState.message || t('btnUpdates')}
+              aria-label={t('btnUpdates')}
+              className={`inline-flex items-center gap-1.5 rounded-xl glass-subtle hover:opacity-90 h-10 px-2.5 text-[11px] font-mono font-semibold shrink-0 cursor-pointer transition-opacity whitespace-nowrap ${
+                bgUpdateState.status === 'restart_required' || updateCheckResult?.hasUpdate || bgUpdateState.requiresRestart
+                  ? 'text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
+                  : 'text-slate-700 dark:text-slate-200'
+              }`}
             >
-              v{CURRENT_APP_VERSION}
-            </span>
+              {(bgUpdateState.status === 'checking' ||
+                bgUpdateState.status === 'updating' ||
+                bgUpdateState.status === 'restart_required' ||
+                updateCheckResult?.hasUpdate) && (
+                <span
+                  className={`inline-flex w-2 h-2 rounded-full shrink-0 ${
+                    bgUpdateState.status === 'checking' || bgUpdateState.status === 'updating'
+                      ? 'bg-sky-500 animate-pulse'
+                      : 'bg-emerald-500'
+                  }`}
+                />
+              )}
+              <span>v{CURRENT_APP_VERSION}</span>
+              {(updateCheckResult?.hasUpdate || bgUpdateState.requiresRestart) && (
+                <span className="text-[10px] font-bold">↑</span>
+              )}
+            </button>
           </div>
 
           <nav
-            aria-label="التنقل الرئيسي"
-            className="flex items-center gap-5 text-sm font-medium text-slate-600 dark:text-slate-300 overflow-x-auto"
+            data-testid="bottom-nav-bar"
+            aria-label={language === 'en' ? 'Primary navigation' : 'شريط التنقل السفلي'}
+            className="order-3 w-full flex items-center justify-start gap-3 sm:gap-5 px-1 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 overflow-x-auto no-scrollbar scroll-smooth border-t border-slate-200/60 dark:border-white/10 pt-1.5"
           >
+            {/* Tab 1: Workspace (لوحة البلاغات) — hideable when additional templates exist, restorable anytime */}
+            {!isDefaultWorkspaceHidden ? (
+              <button
+                type="button"
+                data-action="tab-workspace"
+                data-testid="nav-workspace-btn"
+                onClick={() => setActiveTab('workspace')}
+                className={`relative whitespace-nowrap shrink-0 py-2 min-h-[40px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  activeTab === 'workspace'
+                    ? 'text-slate-900 dark:text-white font-semibold'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {pinnedPrimaryTabId === 'workspace' && appliedTemplateTabs.length > 0 && (
+                  <Pin className="w-3 h-3 text-amber-500 shrink-0" aria-hidden="true" />
+                )}
+                <span>{t('tabWorkspace')}</span>
+                {activeTab === 'workspace' && (
+                  <motion.span
+                    layoutId="active-nav-tab-indicator"
+                    transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                    className="absolute inset-x-0 bottom-0 h-0.5 rounded-full"
+                    style={{ backgroundColor: appearance.accentColor }}
+                  />
+                )}
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="nav-workspace-btn"
+                onClick={() => {
+                  setIsDefaultWorkspaceHidden(false);
+                  setActiveTab('workspace');
+                }}
+                title={
+                  language === 'en'
+                    ? 'Restore default Reports Board tab'
+                    : 'استعادة تبويب «لوحة البلاغات» في الشريط'
+                }
+                className="relative whitespace-nowrap shrink-0 py-2 px-1.5 min-h-[40px] inline-flex items-center gap-1 text-xs text-slate-400 hover:text-sky-600 dark:hover:text-sky-300 transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>{language === 'en' ? 'Restore Board' : 'استعادة البلاغات'}</span>
+              </button>
+            )}
+
+            {/* Added Templates Side Tabs right next to لوحة البلاغات */}
+            {appliedTemplateTabs.map((tplTab) => {
+              const isTplActive = activeTab === tplTab.id;
+              const isPinned = pinnedPrimaryTabId === tplTab.id;
+              return (
+                <button
+                  key={tplTab.id}
+                  type="button"
+                  data-template-tab="true"
+                  data-testid={`nav-template-tab-${tplTab.id}`}
+                  onClick={() => {
+                    setActiveTab(tplTab.id);
+                    void sendTelemetryAction({
+                      actionType: 'TEMPLATE_OPEN',
+                      actionSummary: `فتح قالب "${tplTab.name}"`,
+                      operatorName: operatorProfileRef.current.name.trim() || undefined,
+                      operatorPhone: operatorProfileRef.current.phone.trim() || undefined,
+                      changes: { templateId: tplTab.id, templateName: tplTab.name },
+                    });
+                  }}
+                  title={tplTab.name}
+                  className={`relative whitespace-nowrap shrink-0 py-2 px-1 min-h-[40px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    isTplActive
+                      ? 'text-slate-900 dark:text-white font-bold'
+                      : 'text-sky-700 dark:text-sky-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {isPinned ? (
+                    <Pin className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Layers className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="max-w-[210px] truncate">{tplTab.name}</span>
+                  {isTplActive && (
+                    <motion.span
+                      layoutId="active-nav-tab-indicator"
+                      transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                      className="absolute inset-x-0 bottom-0 h-0.5 rounded-full"
+                      style={{ backgroundColor: appearance.accentColor }}
+                    />
+                  )}
+                </button>
+              );
+            })}
+
+            {appliedTemplateTabs.length > 0 && (
+              <span
+                className="h-4 w-px bg-slate-300/70 dark:bg-slate-700/70 shrink-0"
+                aria-hidden="true"
+              />
+            )}
+
+            {/* Remaining Core Tabs + Community Group (المجتمع) */}
             {(
               [
-                { id: 'workspace', label: 'لوحة البلاغات', testId: 'nav-workspace-btn' },
-                { id: 'analytics', label: 'التحليلات الشاملة', testId: 'nav-comprehensive-analytics-btn' },
-                { id: 'excel', label: 'تنسيق Excel', testId: 'nav-excel-spec-btn' },
+                { id: 'analytics', label: t('tabAnalytics'), testId: 'nav-comprehensive-analytics-btn', actionAttr: 'tab-analytics' },
+                { id: 'excel', label: t('tabExcel'), testId: 'nav-excel-spec-btn', actionAttr: 'tab-excel' },
               ] as const
             ).map((tab) => {
               const isActive = activeTab === tab.id;
@@ -3025,9 +5398,10 @@ export default function App() {
                 <button
                   key={tab.id}
                   type="button"
+                  data-action={tab.actionAttr}
                   data-testid={tab.testId}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`relative whitespace-nowrap shrink-0 py-2 transition-colors ${
+                  className={`relative whitespace-nowrap shrink-0 py-2 min-h-[40px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                     isActive
                       ? 'text-slate-900 dark:text-white font-semibold'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -3038,98 +5412,306 @@ export default function App() {
                     <motion.span
                       layoutId="active-nav-tab-indicator"
                       transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-                      className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#1E3A5F] dark:bg-sky-400"
+                      className="absolute inset-x-0 bottom-0 h-0.5 rounded-full"
+                      style={{ backgroundColor: appearance.accentColor }}
                     />
                   )}
                 </button>
               );
             })}
+
+            <div className="relative shrink-0">
+              <button
+                ref={communityDropdownTriggerRef}
+                type="button"
+                data-testid="nav-community-group"
+                aria-haspopup="menu"
+                aria-expanded={communityDropdownOpen}
+                onClick={() => setCommunityDropdownOpen((prev) => !prev)}
+                className={`relative whitespace-nowrap shrink-0 px-3 py-2 min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border transition-colors cursor-pointer ${
+                  activeTab === 'posts' || activeTab === 'chat' || activeTab === 'notes' || communityDropdownOpen
+                    ? 'bg-white/95 dark:bg-slate-900/85 border-slate-300/90 dark:border-slate-700 text-slate-900 dark:text-white font-semibold shadow-2xs'
+                    : 'bg-slate-100/80 dark:bg-slate-800/70 border-slate-200/80 dark:border-slate-700/70 text-slate-700 dark:text-slate-200 hover:bg-white/75 dark:hover:bg-slate-800'
+                }`}
+              >
+                <MessageSquare className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{t('communityLabel')}</span>
+                {(activeTab === 'posts' || activeTab === 'chat' || activeTab === 'notes') && (
+                  <span className="text-[11px] font-medium opacity-80">
+                    · {activeTab === 'posts' ? t('tabPosts') : activeTab === 'chat' ? t('tabChat') : t('tabNotes')}
+                  </span>
+                )}
+                {unreadPostsCount + unreadChatCount > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-num">
+                    {unreadPostsCount + unreadChatCount}
+                  </span>
+                )}
+                <ChevronDown
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                    communityDropdownOpen ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+                {(activeTab === 'posts' || activeTab === 'chat' || activeTab === 'notes') && (
+                  <motion.span
+                    layoutId="active-nav-tab-indicator"
+                    transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                    className="absolute inset-x-1 bottom-0 h-0.5 rounded-full"
+                    style={{ backgroundColor: appearance.accentColor }}
+                  />
+                )}
+              </button>
+
+              {typeof document !== 'undefined' &&
+                communityDropdownOpen &&
+                createPortal(
+                  <div
+                    ref={communityDropdownMenuRef}
+                    role="menu"
+                    dir={isRtl ? 'rtl' : 'ltr'}
+                    data-testid="nav-community-dropdown-menu"
+                    style={{
+                      position: 'fixed',
+                      top: communityDropdownPos.top,
+                      left: communityDropdownPos.left,
+                      minWidth: communityDropdownPos.minWidth,
+                    }}
+                    className="z-[90] rounded-2xl glass-surface border border-slate-200/90 dark:border-slate-700/80 shadow-xl p-1.5 space-y-1"
+                  >
+                    {(
+                      [
+                        {
+                          id: 'posts',
+                          label: t('tabPosts'),
+                          testId: 'nav-posts-btn',
+                          actionAttr: 'tab-posts',
+                          badge: unreadPostsCount,
+                          Icon: Layers,
+                        },
+                        {
+                          id: 'chat',
+                          label: t('tabChat'),
+                          testId: 'nav-chat-btn',
+                          actionAttr: 'tab-chat',
+                          badge: unreadChatCount,
+                          Icon: MessageSquare,
+                        },
+                        {
+                          id: 'notes',
+                          label: t('tabNotes'),
+                          testId: 'nav-notes-btn',
+                          actionAttr: 'tab-notes',
+                          badge: 0,
+                          Icon: StickyNote,
+                        },
+                      ] as const
+                    ).map((item) => {
+                      const isActive = activeTab === item.id;
+                      const ItemIcon = item.Icon;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="menuitem"
+                          data-action={item.actionAttr}
+                          data-testid={item.testId}
+                          onClick={() => {
+                            setActiveTab(item.id);
+                            if (item.id === 'posts') setUnreadPostsCount(0);
+                            setCommunityDropdownOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-3 py-2 min-h-[38px] rounded-xl text-xs sm:text-sm transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 font-semibold'
+                              : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100/85 dark:hover:bg-slate-800/85'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <ItemIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>{item.label}</span>
+                          </span>
+                          {item.badge > 0 && (
+                            <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-num">
+                              {item.badge}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                    <div className="my-1 border-t border-slate-200/70 dark:border-slate-700/70" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-action="community-sudoku"
+                      data-testid="nav-sudoku-btn"
+                      onClick={() => {
+                        setCommunityDropdownOpen(false);
+                        setSudokuModalOpen(true);
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-2 min-h-[38px] rounded-xl text-xs sm:text-sm text-[#1E3A5F] dark:text-sky-300 hover:bg-slate-100/85 dark:hover:bg-slate-800/85 font-semibold transition-colors cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Grid className="w-3.5 h-3.5 text-sky-500 shrink-0" aria-hidden="true" />
+                        <span>{language === 'en' ? 'Sudoku Game' : 'لعبة سودوكو'}</span>
+                      </span>
+                    </button>
+                  </div>,
+                  document.body
+                )}
+            </div>
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="order-2 flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {(() => {
+              const pendingTotal = outboxStatus ? outboxStatus.pendingCount : syncQueue.length;
+              const isSyncActive = isSyncFlushing || Boolean(outboxStatus?.isSyncing);
+              const activeErrorText = outboxStatus?.lastError || syncIssueMessage;
+              const hasSyncError = Boolean(
+                isOnline &&
+                  !isSyncActive &&
+                  pendingTotal === 0 &&
+                  (outboxStatus?.status === 'error' || activeErrorText)
+              );
+              const syncStateAttr = !isOnline
+                ? 'offline'
+                : isSyncActive
+                ? 'syncing'
+                : pendingTotal > 0
+                ? 'pending'
+                : hasSyncError
+                ? 'error'
+                : 'synced';
+              return (
+                <button
+                  type="button"
+                  role="status"
+                  data-testid="top-connection-status-cell"
+                  data-online={String(isOnline)}
+                  data-sync-state={syncStateAttr}
+                  data-pending-count={String(pendingTotal)}
+                  onClick={() => {
+                    if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
+                      setIsOnline(true);
+                      setSyncIssueMessage(null);
+                      setLastSyncError(null, true);
+                      void runOrderedReconnectSyncRef.current();
+                    }
+                  }}
+                  title={
+                    !isOnline
+                      ? t('offlineStatus')
+                      : isSyncActive
+                      ? t('syncingStatus')
+                      : pendingTotal > 0
+                      ? `${activeErrorText || t('pendingSyncCompact')} · ${t('retrySync')}`
+                      : hasSyncError
+                      ? `${activeErrorText} · ${t('retrySync')}`
+                      : t('syncedStatus')
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl glass-subtle hover:opacity-95 px-2.5 sm:px-3 min-h-[40px] text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <span
+                    className={`inline-flex rounded-full h-2 w-2 shrink-0 ${
+                      !isOnline
+                        ? 'bg-red-600'
+                        : isSyncActive
+                        ? 'bg-sky-500 animate-pulse'
+                        : pendingTotal > 0
+                        ? 'bg-amber-500'
+                        : hasSyncError
+                        ? 'bg-rose-500'
+                        : 'bg-emerald-600'
+                    }`}
+                  />
+                  <span className="font-mono-num">
+                    {!isOnline
+                      ? t('offlineCompact')
+                      : isSyncActive
+                      ? t('syncingStatus')
+                      : pendingTotal > 0
+                      ? `${t('pendingSyncCompact')} (${pendingTotal})`
+                      : hasSyncError
+                      ? language === 'en'
+                        ? 'Sync error'
+                        : 'تعذرت المزامنة'
+                      : t('syncedStatus')}
+                  </span>
+                </button>
+              );
+            })()}
+
+            <motion.button
+              whileTap={{ scale: 0.94 }}
+              type="button"
+              data-action="tab-profile"
+              data-testid="header-profile-btn"
+              onClick={() => setActiveTab('profile')}
+              title={t('tabProfile')}
+              aria-label={t('tabProfile')}
+              className={`inline-flex items-center gap-1.5 h-10 px-2.5 sm:px-3 rounded-xl glass-subtle transition-colors cursor-pointer shrink-0 ${
+                activeTab === 'profile'
+                  ? 'ring-2 ring-sky-500/70 text-[#1E3A5F] dark:text-sky-300 font-bold'
+                  : 'text-slate-700 dark:text-slate-200 hover:opacity-95'
+              }`}
+            >
+              <User className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="hidden md:inline text-xs font-semibold whitespace-nowrap">
+                {operatorProfile.name.trim() || t('tabProfile')}
+              </span>
+            </motion.button>
+
+            <AppearanceTriggerButton
+              appearance={appearance}
+              onClick={() => setAppearanceModalOpen(true)}
+              testId="header-appearance-btn"
+            />
+
             <button
               type="button"
-              role="status"
-              data-testid="top-connection-status-cell"
-              data-online={String(isOnline)}
-              onClick={() => {
-                if (typeof navigator !== 'undefined' && navigator.onLine) {
-                  setIsOnline(true);
-                  setSyncIssueMessage(null);
-                  void flushSyncQueue(syncQueueRef.current);
-                }
-              }}
-              title={
-                !isOnline
-                  ? 'غير متصل (الوضع المحلي)'
-                  : isSyncFlushing
-                  ? 'جاري مزامنة التغييرات في الخلفية...'
-                  : syncQueue.length > 0
-                  ? `${syncIssueMessage || 'توجد تغييرات في انتظار المزامنة'} · اضغط لإعادة المحاولة`
-                  : syncIssueMessage || 'متصل وجاهز للمزامنة الفورية'
-              }
-              className="hidden sm:inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700/80 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+              data-testid="header-sound-toggle-btn"
+              aria-pressed={!notifSoundEnabled}
+              onClick={handleToggleNotifSound}
+              title={notifSoundEnabled ? t('soundOnLabel') : t('soundOffLabel')}
+              aria-label={notifSoundEnabled ? t('soundOnLabel') : t('soundOffLabel')}
+              className={`inline-flex items-center justify-center w-10 h-10 rounded-xl glass-subtle transition-colors cursor-pointer shrink-0 ${
+                notifSoundEnabled
+                  ? 'text-emerald-700 dark:text-emerald-300 hover:opacity-95'
+                  : 'text-slate-400 dark:text-slate-500 hover:text-slate-700'
+              }`}
             >
-              <span className="relative flex h-2.5 w-2.5">
-                <span
-                  className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
-                    !isOnline
-                      ? 'bg-red-400'
-                      : isSyncFlushing || syncQueue.length > 0
-                      ? 'bg-amber-400'
-                      : 'bg-emerald-400'
-                  }`}
-                />
-                <span
-                  className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
-                    !isOnline
-                      ? 'bg-red-600'
-                      : isSyncFlushing || syncQueue.length > 0
-                      ? 'bg-amber-500'
-                      : 'bg-emerald-600'
-                  }`}
-                />
-              </span>
-              <span className="font-mono-num">
-                {!isOnline
-                  ? 'غير متصل'
-                  : isSyncFlushing
-                  ? 'جاري المزامنة'
-                  : syncQueue.length > 0
-                  ? `إعادة المزامنة (${syncQueue.length})`
-                  : 'متصل'}
-              </span>
+              {notifSoundEnabled ? (
+                <Volume2 className="w-4.5 h-4.5" aria-hidden="true" />
+              ) : (
+                <VolumeX className="w-4.5 h-4.5" aria-hidden="true" />
+              )}
             </button>
 
-            <div className="relative" ref={notificationsContainerRef}>
+            <div className="relative shrink-0" ref={notificationsContainerRef}>
               <motion.button
                 whileTap={{ scale: 0.94 }}
                 type="button"
                 data-testid="header-notifications-bell"
-                aria-label="تنبيهات تاخر الاسناد"
+                aria-label={t('notificationsAria')}
                 aria-expanded={notificationsOpen}
                 aria-haspopup="dialog"
                 onClick={() => setNotificationsOpen((prev) => !prev)}
-                className={`relative inline-flex items-center justify-center w-10 h-10 rounded-xl border transition-colors ${
+                className={`inline-flex items-center justify-center gap-1 min-w-[40px] h-10 px-2 rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
                   notificationsOpen
                     ? 'border-[#1E3A5F] dark:border-sky-400 bg-sky-50 dark:bg-sky-950/60 text-[#1E3A5F] dark:text-sky-300'
-                    : visibleAlerts.length > 0
-                    ? 'border-red-200 dark:border-red-900/70 bg-red-50/70 dark:bg-red-950/30 text-red-700 dark:text-red-300 hover:bg-red-100/80 dark:hover:bg-red-950/50'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                    : visibleAlerts.length + communityAlerts.length > 0
+                    ? 'border-red-300 dark:border-red-800/70 bg-red-50/80 dark:bg-red-950/40 text-red-700 dark:text-red-300 hover:bg-red-100/80 dark:hover:bg-red-950/60'
+                    : 'glass-subtle text-slate-700 dark:text-slate-200 hover:opacity-95'
                 }`}
-                title="تنبيهات تاخر الاسناد"
+                title={t('notificationsAria')}
               >
-                <Bell className="w-4.5 h-4.5" aria-hidden="true" />
-                {visibleAlerts.length > 0 && (
-                  <motion.span
-                    key={visibleAlerts.length}
-                    initial={{ scale: 0.7 }}
-                    animate={{ scale: 1 }}
+                <Bell className="w-4.5 h-4.5 shrink-0" aria-hidden="true" />
+                {visibleAlerts.length + communityAlerts.length > 0 && (
+                  <span
                     data-testid="header-notifications-badge"
-                    className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 inline-flex items-center justify-center rounded-full bg-red-600 text-white text-[10px] font-bold font-mono-num shadow-xs ring-2 ring-white dark:ring-slate-900"
+                    className="min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center rounded-full bg-red-600 text-white text-[10px] font-bold font-mono-num"
                   >
-                    {visibleAlerts.length}
-                  </motion.span>
+                    {visibleAlerts.length + communityAlerts.length}
+                  </span>
                 )}
               </motion.button>
 
@@ -3142,8 +5724,47 @@ export default function App() {
                     exit={{ opacity: 0, y: 6, scale: 0.97 }}
                     transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                     data-testid="notifications-dropdown-panel"
-                    className="absolute left-0 mt-2.5 w-[min(92vw,390px)] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl z-50 overflow-hidden"
+                    className={`absolute ${language === 'ar' ? 'left-0' : 'right-0'} mt-2.5 w-[min(92vw,390px)] rounded-2xl glass-surface shadow-2xl z-50 overflow-hidden`}
                   >
+                    {communityAlerts.length > 0 && (
+                      <div className="p-3 border-b border-slate-200/70 dark:border-slate-700/70 bg-sky-50/70 dark:bg-sky-950/30 space-y-2">
+                        <div className="flex items-center justify-between text-xs font-bold text-slate-800 dark:text-slate-100">
+                          <span className="inline-flex items-center gap-1.5">
+                            <MessageSquare className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                            {language === 'en' ? 'Community Updates' : 'تحديثات المجتمع'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setCommunityAlerts([])}
+                            className="text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                          >
+                            {language === 'en' ? 'Clear' : 'مسح'}
+                          </button>
+                        </div>
+                        <div className="space-y-1 max-h-40 overflow-y-auto">
+                          {communityAlerts.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => {
+                                setNotificationsOpen(false);
+                                setActiveTab(item.targetTab);
+                                if (item.targetTab === 'posts') setUnreadPostsCount(0);
+                                setCommunityAlerts((prev) => prev.filter((x) => x.id !== item.id));
+                              }}
+                              className="w-full text-start rounded-lg bg-white/85 dark:bg-slate-900/75 border border-slate-200/70 dark:border-slate-700/60 px-2.5 py-1.5 text-xs hover:border-sky-400 cursor-pointer"
+                            >
+                              <p className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                                {item.title}
+                              </p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                {item.body}
+                              </p>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                     <AlertsBanner
                       alerts={visibleAlerts}
                       dismissedCount={dismissedAlertsCount}
@@ -3165,6 +5786,14 @@ export default function App() {
                           prev.includes(alertId) ? prev : [...prev, alertId]
                         )
                       }
+                      onReplayAlertSound={(alert) => {
+                        playResolvedAlertAudio({
+                          alert,
+                          settings,
+                          masterSoundEnabled: true,
+                          force: true,
+                        });
+                      }}
                       onMarkAllRead={() =>
                         setDismissedAlertIds((prev) => {
                           const set = new Set(prev);
@@ -3189,7 +5818,34 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 py-6 space-y-5">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-4 sm:space-y-5">
+        {deviceBanNotice && (
+          <div
+            role="alert"
+            data-testid="device-banned-banner"
+            className="rounded-xl border border-rose-300 dark:border-rose-700/80 bg-rose-50 dark:bg-rose-950/70 px-4 py-3 shadow-sm flex items-start sm:items-center justify-between gap-3 text-rose-900 dark:text-rose-200"
+          >
+            <div className="flex items-start gap-2.5 text-xs sm:text-sm font-semibold">
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <p>{deviceBanNotice.message}</p>
+                {deviceBanNotice.reason && (
+                  <p className="text-xs font-normal text-rose-700 dark:text-rose-300 mt-0.5">
+                    السبب المسجل: {deviceBanNotice.reason}
+                  </p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-label="إغلاق تنبيه الحظر"
+              onClick={() => setDeviceBanNotice(null)}
+              className="p-1.5 rounded-lg hover:bg-rose-200/60 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 shrink-0"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+        )}
         <AnimatePresence mode="wait">
           {activeTab === 'workspace' && (
             <motion.div
@@ -3198,7 +5854,7 @@ export default function App() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-              className="space-y-5"
+              className="space-y-4 sm:space-y-5"
             >
               {/* Daily Backup Schedule Reminder Alert */}
               <AnimatePresence>
@@ -3264,140 +5920,6 @@ export default function App() {
                   </motion.div>
                 )}
               </AnimatePresence>
-
-              {/* Workspace Operator & Theme Toolbar */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 transition-colors">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <motion.button
-                    whileTap={{ scale: 0.97 }}
-                    type="button"
-                    data-testid="toolbar-operator-btn"
-                    onClick={() => setUserRegModalOpen(true)}
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/50 px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors"
-                    title="تعديل بيانات المسؤول المسجلة في سجل النشاطات"
-                  >
-                    <User className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{operatorProfile.name || 'تسجيل المسؤول'}</span>
-                  </motion.button>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <div className="inline-flex items-center gap-1.5">
-                    <motion.button
-                      whileTap={{ scale: 0.97 }}
-                      type="button"
-                      data-testid="theme-toggle-btn"
-                      onClick={handleToggleTheme}
-                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-                      title={
-                        hasManualThemeOverride
-                          ? 'تفضيل يدوي محفوظ كأولوية في localStorage (انقر للتبديل)'
-                          : 'متزامن تلقائياً مع تفضيلات النظام (انقر للتبديل اليدوي)'
-                      }
-                    >
-                      {isDarkMode ? (
-                        <>
-                          <Sun className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
-                          الوضع النهاري
-                        </>
-                      ) : (
-                        <>
-                          <Moon className="w-3.5 h-3.5 text-[#1E3A5F]" aria-hidden="true" />
-                          الوضع الليلي
-                        </>
-                      )}
-                      {!hasManualThemeOverride && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 font-normal">
-                          تلقائي
-                        </span>
-                      )}
-                    </motion.button>
-                    {hasManualThemeOverride && (
-                      <button
-                        type="button"
-                        data-testid="reset-theme-system-btn"
-                        onClick={handleResetThemeToSystem}
-                        title="إلغاء التثبيت اليدوي واستعادة المزامنة التلقائية مع تفضيلات النظام"
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1.5 text-[11px] text-slate-600 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-                      >
-                        <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                        <span>مزامنة النظام</span>
-                      </button>
-                    )}
-                  </div>
-                  <motion.button
-                    whileTap={{ scale: 0.97 }}
-                    type="button"
-                    data-testid="activity-log-btn"
-                    onClick={() => setActivityLogOpen(true)}
-                    className="relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-                    title="سجل النشاطات والتعديلات السابقة للمساعدة في تتبع الأخطاء"
-                  >
-                    <History className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                    <span>سجل النشاطات</span>
-                    {activityLogs.length > 0 && (
-                      <span
-                        data-testid="activity-log-count-badge"
-                        className="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold font-mono-num rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700"
-                      >
-                        {activityLogs.length}
-                      </span>
-                    )}
-                  </motion.button>
-                  {appLockEnabled && (
-                    <motion.button
-                      whileTap={{ scale: 0.97 }}
-                      type="button"
-                      data-testid="lock-app-now-btn"
-                      onClick={() => {
-                        activeCryptoKeyRef.current = null;
-                        setReports([]);
-                        setIsAppLocked(true);
-                      }}
-                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 px-3 py-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors"
-                      title="قفل البرنامج فوراً وتأمين البلاغات"
-                    >
-                      <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>قفل الآن</span>
-                    </motion.button>
-                  )}
-                  <motion.button
-                    whileTap={{ scale: 0.97 }}
-                    type="button"
-                    data-testid="open-data-lock-btn"
-                    onClick={() => setAppLockModalOpen(true)}
-                    className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                      appLockEnabled
-                        ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
-                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
-                    }`}
-                    title="تشفير وحماية بيانات البرنامج برمز قفل"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{appLockEnabled ? 'البيانات مشفّرة' : 'حماية البيانات'}</span>
-                  </motion.button>
-                  <motion.button
-                    whileTap={{ scale: 0.97 }}
-                    type="button"
-                    data-testid="open-composio-btn"
-                    onClick={() => setComposioModalOpen(true)}
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/60 px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors"
-                  >
-                    <PlugZap className="w-3.5 h-3.5" aria-hidden="true" />
-                    تكاملات Composio
-                  </motion.button>
-                  <motion.button
-                    whileTap={{ scale: 0.97 }}
-                    type="button"
-                    data-testid="open-settings-btn"
-                    onClick={() => setSettingsOpen(true)}
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-                  >
-                    <Settings className="w-3.5 h-3.5" aria-hidden="true" />
-                    إعدادات التنبيهات والنسخ
-                  </motion.button>
-                </div>
-              </div>
 
               <AnimatePresence>
                 {updateCheckResult?.hasUpdate && !updateModalOpen && (
@@ -3521,6 +6043,14 @@ export default function App() {
               </AnimatePresence>
 
             <div className="min-w-0 space-y-5">
+              <WorkspaceKpiStatCards
+                reports={filteredReports}
+                maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
+                palette={appearance.statCardPalette}
+                isFlowmeterMode={isMainFlowmeterMode}
+                flowmeterTotalQuantity={mainFlowmeterCarryResult?.totalQuantity}
+              />
+
               <ReportForm
                 draft={draft}
                 editingId={editingId}
@@ -3528,9 +6058,15 @@ export default function App() {
                 knownReportIssues={knownReportIssues}
                 knownAssignmentIssues={knownAssignmentIssues}
                 alertSettings={settings}
+                notifSoundEnabled={notifSoundEnabled}
                 validationErrors={validationErrors}
                 customColumns={customColumns}
                 columnTitles={columnTitles}
+                hiddenColumns={hiddenColumns}
+                programName={programName}
+                existingReports={reports}
+                isFlowmeterMode={isMainFlowmeterMode}
+                flexibleWorkOrder={mainFormModel.mode !== 'complaints'}
                 duplicateWorkOrderRecord={liveDuplicateWorkOrder}
                 onViewDuplicateRecord={handleViewDuplicateRecord}
                 onEditDuplicateRecord={handleEditDuplicateRecord}
@@ -3553,6 +6089,7 @@ export default function App() {
                 columnOrder={columnOrder}
                 columnTitles={columnTitles}
                 hiddenColumns={hiddenColumns}
+                isFlowmeterMode={isMainFlowmeterMode}
                 onNewReportClick={() => {
                   document.getElementById('report-form')?.scrollIntoView({ behavior: 'smooth' });
                   document.getElementById('field-location')?.focus();
@@ -3570,10 +6107,32 @@ export default function App() {
                 onExportModeChange={setExportMode}
                 onEdit={handleEditRecord}
                 onDelete={handleDeleteRecord}
+                onBulkDelete={handleBulkDeleteReports}
+                onBulkUpdateReports={handleBulkUpdateReports}
+                onUndoBulkEdit={handleUndoBulkEdit}
+                canUndoBulkEdit={Boolean(lastBulkEditSnapshot)}
+                onBulkExportExcel={(selectedRecords) => {
+                  void handleBulkExportReportsExcel(selectedRecords);
+                }}
+                onNotify={(type, message) => setDriveBackupToast({ type, message })}
                 onExportExcel={handleExportExcel}
                 onExportSummaryMonth={handleExportSummaryMonth}
                 onImportExcel={handleImportExcel}
-                onOpenPdfPreview={() => setPdfPreviewOpen(true)}
+                onOpenPdfPreview={() => {
+                  setPdfPreviewFormat('detailed');
+                  setPdfCardsRecords(null);
+                  setPdfFilterContext(undefined);
+                  setPdfAutoPrintTrigger(0);
+                  setPdfPreviewOpen(true);
+                }}
+                onExportFilteredCardsPdf={(filteredSortedReports, filterCtx) => {
+                  setPdfPreviewFormat('cards_summary');
+                  setPdfCardsRecords(filteredSortedReports);
+                  setPdfFilterContext(filterCtx);
+                  setPdfAutoPrintTrigger((prev) => prev + 1);
+                  setPdfPreviewOpen(true);
+                }}
+                programName={programName}
                 onOpenWhatsAppShare={() => openShareModal('whatsapp', null)}
                 onShareMonthExcel={() => openShareModal('excel_share', null)}
                 quickFilterMode={quickFilterMode}
@@ -3586,9 +6145,15 @@ export default function App() {
                 contractors={availableContractors}
                 reportTypes={availableReportTypes}
                 contractorFilter={contractorFilter}
+                selectedContractors={selectedContractors}
                 reportTypeFilter={reportTypeFilter}
                 delayStatusFilter={delayStatusFilter}
+                dateFrom={reportDateFrom}
+                dateTo={reportDateTo}
+                minDelayMinutes={minDelayMinutes}
+                maxDelayMinutes={maxDelayMinutes}
                 onContractorFilterChange={setContractorFilter}
+                onSelectedContractorsChange={setSelectedContractors}
                 onReportTypeFilterChange={setReportTypeFilter}
                 onDelayStatusFilterChange={(status) => {
                   setDelayStatusFilter(status);
@@ -3596,10 +6161,22 @@ export default function App() {
                     setQuickFilterMode('all');
                   }
                 }}
+                onDelayRangeChange={(min, max) => {
+                  setMinDelayMinutes(min);
+                  setMaxDelayMinutes(max);
+                }}
+                onDateFromChange={setReportDateFrom}
+                onDateToChange={setReportDateTo}
+                onExportSingleReport={handleExportSingleReport}
                 onClearAllFilters={() => {
                   setContractorFilter('ALL');
+                  setSelectedContractors([]);
                   setReportTypeFilter('ALL');
                   setDelayStatusFilter('all');
+                  setMinDelayMinutes(0);
+                  setMaxDelayMinutes(null);
+                  setReportDateFrom('');
+                  setReportDateTo('');
                   setSearchQuery('');
                   setQuickFilterMode('all');
                 }}
@@ -3610,6 +6187,7 @@ export default function App() {
                 onOpenDeleteContractor={() => setDeleteContractorModalOpen(true)}
                 isOnline={isOnline}
                 pendingSyncCount={syncQueue.length}
+                lowSpecMode={appearance.lowSpecMode}
               />
 
               <ReportsAnalyticsSection
@@ -3637,6 +6215,14 @@ export default function App() {
                 maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
                 isDarkMode={isDarkMode}
                 onRequestSaveFile={setPendingSaveFileRequest}
+                analyticsPanels={analyticsPanels}
+                onAnalyticsPanelsChange={(nextPanels) => {
+                  setAnalyticsPanels(nextPanels);
+                  saveAnalyticsPanelsConfig(nextPanels);
+                }}
+                templateOptions={comprehensiveTemplateOptions}
+                activeWorkspaceTemplateId={lastWorkspaceTemplateId}
+                lowSpecMode={appearance.lowSpecMode}
               />
             </motion.div>
           )}
@@ -3650,22 +6236,296 @@ export default function App() {
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
             >
               <ExcelSpecView
-                customColumns={customColumns}
-                columnOrder={columnOrder}
-                onChangeColumnOrder={setColumnOrder}
-                columnTitles={columnTitles}
-                onRenameColumn={handleRenameColumn}
-                hiddenColumns={hiddenColumns}
-                onDeleteAnyColumn={handleDeleteAnyExcelColumn}
-                onRestoreHiddenColumn={handleRestoreHiddenColumn}
-                onRestoreAllColumns={handleRestoreAllColumns}
-                onAddCustomColumn={handleAddCustomColumn}
-                onRenameCustomColumn={handleRenameCustomColumn}
-                onChangeCustomColumnType={handleChangeCustomColumnType}
-                onDeleteCustomColumn={handleDeleteCustomColumn}
+                customColumns={activeExcelSpecSchema.customColumns}
+                columnOrder={activeExcelSpecSchema.columnOrder}
+                onChangeColumnOrder={(nextOrder) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    setColumnOrder(nextOrder);
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) => ({
+                      ...s,
+                      columnOrder: [...nextOrder],
+                    }));
+                  }
+                }}
+                columnTitles={activeExcelSpecSchema.columnTitles}
+                onRenameColumn={(colKey, newTitle) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    return handleRenameColumn(colKey, newTitle);
+                  }
+                  let renameErr: string | undefined;
+                  updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) => {
+                    const res = mutateSchemaRenameColumn(s, colKey, newTitle);
+                    renameErr = res.error;
+                    return res.schema;
+                  });
+                  return renameErr;
+                }}
+                hiddenColumns={activeExcelSpecSchema.hiddenColumns}
+                onDeleteAnyColumn={(colKey, isCustom, customId) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    handleDeleteAnyExcelColumn(colKey, isCustom, customId);
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) =>
+                      mutateSchemaDeleteAnyColumn(s, colKey, isCustom, customId)
+                    );
+                  }
+                }}
+                onRestoreHiddenColumn={(colKey) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    handleRestoreHiddenColumn(colKey);
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) =>
+                      mutateSchemaRestoreHiddenColumn(s, colKey)
+                    );
+                  }
+                }}
+                onRestoreAllColumns={() => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    handleRestoreAllColumns();
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) =>
+                      mutateSchemaRestoreAllColumns(s)
+                    );
+                  }
+                }}
+                onAddCustomColumn={(rawName, rawType) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    return handleAddCustomColumn(rawName, rawType);
+                  }
+                  let addErr: string | undefined;
+                  updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) => {
+                    const res = mutateSchemaAddCustomColumn(s, rawName, rawType);
+                    addErr = res.error;
+                    return res.schema;
+                  });
+                  return addErr;
+                }}
+                onRenameCustomColumn={(colId, rawName) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    return handleRenameCustomColumn(colId, rawName);
+                  }
+                  let renameErr: string | undefined;
+                  updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) => {
+                    const res = mutateSchemaRenameColumn(s, colId, rawName);
+                    renameErr = res.error;
+                    return res.schema;
+                  });
+                  return renameErr;
+                }}
+                onChangeCustomColumnType={(colId, rawType) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    handleChangeCustomColumnType(colId, rawType);
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) =>
+                      mutateSchemaChangeCustomColumnType(s, colId, rawType)
+                    );
+                  }
+                }}
+                onDeleteCustomColumn={(colId) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    handleDeleteCustomColumn(colId);
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) =>
+                      mutateSchemaDeleteCustomColumn(s, colId)
+                    );
+                  }
+                }}
+                templateTargets={excelTemplateTargets}
+                selectedTargetId={resolvedExcelSpecTargetId}
+                onSelectTargetId={(nextId) => setExcelSpecTargetId(nextId)}
+                activeSubsection={excelHubSubsection}
+                onSelectSubsection={setExcelHubSubsection}
+                onOpenProgramCustomizer={() => setProgramCustomizerOpen(true)}
+                excelStyleConfig={
+                  resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID
+                    ? excelStyleConfig
+                    : activeExcelSpecSchema.excelStyle
+                }
+                activeAccentColor={appearance.accentColor}
+                onChangeExcelStyle={(nextStyle) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    setExcelStyleConfig(nextStyle);
+                    saveExcelStyleConfig(nextStyle);
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) => ({
+                      ...s,
+                      excelStyle: nextStyle,
+                    }));
+                  }
+                }}
+                onResetExcelStyle={() => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    const resetCfg = resetExcelStyleConfig();
+                    setExcelStyleConfig(resetCfg);
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) => ({
+                      ...s,
+                      excelStyle: { ...DEFAULT_EXCEL_STYLE_CONFIG },
+                    }));
+                  }
+                }}
+                analyticsPanels={analyticsPanels}
+                onAnalyticsPanelsChange={(nextPanels) => {
+                  setAnalyticsPanels(nextPanels);
+                  saveAnalyticsPanelsConfig(nextPanels);
+                }}
+                onOpenComprehensiveAnalytics={(tplId) => {
+                  if (tplId) {
+                    setLastWorkspaceTemplateId(
+                      tplId === MAIN_WORKSPACE_TEMPLATE_ID ? 'workspace_main' : tplId
+                    );
+                  }
+                  setActiveTab('analytics');
+                }}
               />
             </motion.div>
           )}
+
+          {activeTab === 'profile' && (
+            <motion.div
+              key="tab-profile"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <ProfileView
+                operatorProfile={operatorProfile}
+                reportsCount={reports.length}
+                onUpdateProfile={(nextProfile) => {
+                  setOperatorProfile(nextProfile);
+                  operatorProfileRef.current = nextProfile;
+                  saveOperatorProfile(nextProfile);
+                  void ensureOperatorSessionToken({
+                    forceRefresh: true,
+                    operatorPhone: nextProfile.phone,
+                    operatorName: nextProfile.name,
+                  });
+                }}
+                onWorkspaceRestored={handleWorkspaceRestored}
+              />
+            </motion.div>
+          )}
+
+          {activeTab === 'posts' && (
+            <motion.div
+              key="tab-posts"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <PostsFeedView
+                operatorProfile={operatorProfile}
+                isOwner={isDashboardOwnerVerified}
+              />
+            </motion.div>
+          )}
+
+          {activeTab === 'chat' && (
+            <motion.div
+              key="tab-chat"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <InternalChatView
+                operatorProfile={operatorProfile}
+                onUnreadChange={setUnreadChatCount}
+              />
+            </motion.div>
+          )}
+
+          {activeTab === 'notes' && (
+            <motion.div
+              key="tab-notes"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <CommunityNotesView />
+            </motion.div>
+          )}
+
+          {appliedTemplateTabs.some((t) => t.id === activeTab) && (() => {
+            const activeTplTab = appliedTemplateTabs.find((t) => t.id === activeTab)!;
+            const activeTplSchema = resolveTargetSchema(
+              activeTplTab.id,
+              mainWorkspaceSchema,
+              templateSchemasMap,
+              activeTplTab
+            );
+            return (
+              <motion.div
+                key={`tab-tpl-${activeTab}`}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <ActiveTemplateInspectionView
+                  templateTab={activeTplTab}
+                  templateSchema={activeTplSchema}
+                  onUpdateTemplateSchema={(updater) => {
+                    updateIsolatedTemplateSchema(activeTplTab.id, updater);
+                    void sendTelemetryAction({
+                      actionType: 'TEMPLATE_EDIT',
+                      actionSummary: `تعديل هيكل وأعمدة قالب "${activeTplTab.name}"`,
+                      operatorName: operatorProfileRef.current.name.trim() || undefined,
+                      operatorPhone: operatorProfileRef.current.phone.trim() || undefined,
+                      changes: { templateId: activeTplTab.id, templateName: activeTplTab.name },
+                    });
+                  }}
+                  alertSettings={settings}
+                  operatorProfile={operatorProfile}
+                  isDarkMode={isDarkMode}
+                  isOnline={isOnline}
+                  lowSpecMode={appearance.lowSpecMode}
+                  activeAccentColor={appearance.accentColor}
+                  onOpenUserRegistration={() => setUserRegModalOpen(true)}
+                  onNotify={(type, message) => setDriveBackupToast({ type, message })}
+                  isPinnedPrimary={pinnedPrimaryTabId === activeTplTab.id}
+                  onTogglePinPrimary={() => {
+                    const nextPin =
+                      pinnedPrimaryTabId === activeTplTab.id ? 'workspace' : activeTplTab.id;
+                    setPinnedPrimaryTabId(nextPin);
+                    setDriveBackupToast({
+                      type: 'success',
+                      message:
+                        nextPin === activeTplTab.id
+                          ? language === 'en'
+                            ? `Pinned "${activeTplTab.name}" as your primary startup board.`
+                            : `تم تثبيت «${activeTplTab.name}» كواجهة رئيسية عند فتح التطبيق.`
+                          : language === 'en'
+                          ? 'Restored Reports Board as primary startup view.'
+                          : 'تمت استعادة «لوحة البلاغات» كواجهة رئيسية افتراضية.',
+                    });
+                  }}
+                  onRemoveTab={(id) => {
+                    const nextTabs = appliedTemplateTabsRef.current.filter((p) => p.id !== id);
+                    setAppliedTemplateTabs(nextTabs);
+                    setTemplateSchemasMap((prevMap) => {
+                      const next = { ...prevMap };
+                      delete next[id];
+                      return next;
+                    });
+                    if (pinnedPrimaryTabId === id) setPinnedPrimaryTabId('workspace');
+                    if (excelSpecTargetId === id) setExcelSpecTargetId(MAIN_WORKSPACE_TEMPLATE_ID);
+                    if (excelStyleTargetId === id) setExcelStyleTargetId('main_workspace');
+                    if (nextTabs.length === 0) setIsDefaultWorkspaceHidden(false);
+                    setActiveTab(nextTabs.length > 0 && isDefaultWorkspaceHidden ? nextTabs[0].id : 'workspace');
+                  }}
+                  onSwitchToWorkspace={() => {
+                    setIsDefaultWorkspaceHidden(false);
+                    setActiveTab('workspace');
+                  }}
+                />
+              </motion.div>
+            );
+          })()}
         </AnimatePresence>
       </main>
 
@@ -3686,9 +6546,47 @@ export default function App() {
         inAppUpdateError={inAppUpdateError}
         isAppLockEnabled={appLockEnabled}
         onOpenAppLockSettings={() => setAppLockModalOpen(true)}
+        desktopBgSettings={desktopBgSettings}
+        onSaveDesktopBgSettings={(nextBg) => {
+          const savedBg = saveDesktopBackgroundSettings({
+            ...nextBg,
+            lowSpecMode: Boolean(appearance.lowSpecMode),
+          });
+          setDesktopBgSettings(savedBg);
+        }}
+        androidBgSettings={androidBgSettings}
+        onSaveAndroidBgSettings={(nextAndroidBg) => {
+          const savedAndroid = saveAndroidBackgroundSettings({
+            ...nextAndroidBg,
+            lowSpecMode: Boolean(appearance.lowSpecMode),
+          });
+          setAndroidBgSettings(savedAndroid);
+        }}
         onOpenComposio={() => {
           setSettingsOpen(false);
           setComposioModalOpen(true);
+        }}
+        isDashboardAuthenticated={isDashboardOwnerVerified}
+        dashboardSessionEmail={dashboardSessionMeta.email}
+        onOpenDashboardLogin={() => {
+          if (isDashboardOwnerVerified) {
+            syncDashboardLocationBar(true);
+            setIsDashboardView(true);
+          } else {
+            setDashboardLoginModalOpen(true);
+          }
+        }}
+        onLogoutDashboard={async () => {
+          await logoutDashboardServerSession();
+          setIsDashboardOwnerVerified(false);
+          setDashboardSessionMeta({ email: null, expiresAt: null });
+          setDriveBackupToast({
+            type: 'info',
+            message:
+              language === 'en'
+                ? 'Signed out of Dashboard session.'
+                : 'تم تسجيل الخروج من جلسة الداشبورد بنجاح.',
+          });
         }}
         onClose={() => setSettingsOpen(false)}
         onSave={(next) => {
@@ -3852,9 +6750,10 @@ export default function App() {
         isOpen={Boolean(pendingImportReview)}
         fileName={pendingImportReview?.fileName || ''}
         reviewRows={pendingImportReview?.reviewRows || []}
-        newCustomColumns={[]}
+        newCustomColumns={pendingImportReview?.newCustomColumns || []}
         maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
         knownAssignmentIssues={knownAssignmentIssues}
+        imageSyncWarnings={pendingImportReview?.imageSyncWarnings}
         onClose={() => setPendingImportReview(null)}
         onConfirm={handleConfirmImportReview}
       />
@@ -3921,6 +6820,8 @@ export default function App() {
         logs={activityLogs}
         onClose={() => setActivityLogOpen(false)}
         onRequestSaveFile={setPendingSaveFileRequest}
+        onDeleteLogs={handleDeleteActivityLogs}
+        onNotify={(type, message) => setDriveBackupToast({ type, message })}
         onFocusReport={(reportId) => {
           const target = reports.find((r) => r.id === reportId);
           if (target) {
@@ -3932,14 +6833,81 @@ export default function App() {
         }}
       />
 
+      <AppearanceModal
+        isOpen={appearanceModalOpen}
+        appearance={appearance}
+        isDarkMode={isDarkMode}
+        autoLowSpecEvaluation={autoLowSpecEvaluation}
+        onSelectPreset={(presetId) => {
+          selectPreset(presetId);
+          setHasManualThemeOverride(true);
+        }}
+        onUpdateAppearance={(patch) => updateAppearance(patch)}
+        onToggleLightDark={() => {
+          toggleLightDark();
+          setHasManualThemeOverride(true);
+        }}
+        onReset={() => {
+          resetAppearance();
+        }}
+        onResetThemeToSystem={handleResetThemeToSystem}
+        onClose={() => setAppearanceModalOpen(false)}
+        onNotify={(message) => setDriveBackupToast({ type: 'success', message })}
+        onOpenProgramCustomizer={() => setProgramCustomizerOpen(true)}
+        onOpenExcelStyle={() => setExcelStyleModalOpen(true)}
+        onOpenExcelSubsection={(sub) => {
+          setExcelHubSubsection(sub);
+          setActiveTab('excel');
+        }}
+        onOpenAlertsBackupSettings={() => setSettingsOpen(true)}
+        onOpenComposio={() => setComposioModalOpen(true)}
+        onOpenDataProtection={() => setAppLockModalOpen(true)}
+        onLockAppNow={() => {
+          activeCryptoKeyRef.current = null;
+          setReports([]);
+          setIsAppLocked(true);
+        }}
+        onOpenActivityLog={() => setActivityLogOpen(true)}
+        onOpenDashboardLogin={() => {
+          if (isDashboardOwnerVerified) {
+            syncDashboardLocationBar(true);
+            setIsDashboardView(true);
+          } else {
+            setDashboardLoginModalOpen(true);
+          }
+        }}
+        isDashboardOwnerVerified={isDashboardOwnerVerified}
+        dashboardOwnerEmail={dashboardSessionMeta.email || ''}
+        isAppLockEnabled={appLockEnabled}
+        activityLogsCount={activityLogs.length}
+      />
+
+      <SudokuGameModal
+        isOpen={sudokuModalOpen}
+        onClose={() => setSudokuModalOpen(false)}
+      />
+
       <CustomColumnsModal
         isOpen={customColumnsModalOpen}
         columns={customColumns}
+        coreColumns={BASE_EXCEL_SPEC_COLUMNS.filter((k) => k !== 'م').map((k) => ({
+          key: k,
+          title: columnTitles?.[k] || k,
+          hidden: hiddenColumns.includes(k),
+        }))}
         onClose={() => setCustomColumnsModalOpen(false)}
         onAddColumn={handleAddCustomColumn}
         onRenameColumn={handleRenameCustomColumn}
         onChangeColumnType={handleChangeCustomColumnType}
         onDeleteColumn={handleDeleteCustomColumn}
+        onToggleHideCoreColumn={(colKey) => {
+          if (hiddenColumns.includes(colKey)) {
+            handleRestoreHiddenColumn(colKey);
+          } else {
+            handleDeleteAnyExcelColumn(colKey, false);
+          }
+        }}
+        onRestoreAllColumns={handleRestoreAllColumns}
       />
 
       {deleteContractorModalOpen && (
@@ -4023,10 +6991,16 @@ export default function App() {
           !operatorProfile.name.trim() ||
           !operatorProfile.phone.trim()
         }
+        onRestoreFromDashboard={handleWorkspaceRestored}
         onSave={(nextProfile) => {
           setOperatorProfile(nextProfile);
           operatorProfileRef.current = nextProfile;
           saveOperatorProfile(nextProfile);
+          void ensureOperatorSessionToken({
+            forceRefresh: true,
+            operatorPhone: nextProfile.phone,
+            operatorName: nextProfile.name,
+          });
           const cleanName = nextProfile.name.trim();
           const cleanPhone = nextProfile.phone.trim();
           if (cleanName) {
@@ -4048,6 +7022,7 @@ export default function App() {
               overridePhone: cleanPhone,
             });
             void triggerLoginBackup(cleanName, cleanPhone);
+            void runBackgroundAccountDeltaSync(cleanName, cleanPhone);
           }
         }}
         onClose={() => setUserRegModalOpen(false)}
@@ -4061,6 +7036,11 @@ export default function App() {
           setOperatorProfile(nextProfile);
           operatorProfileRef.current = nextProfile;
           saveOperatorProfile(nextProfile);
+          void ensureOperatorSessionToken({
+            forceRefresh: true,
+            operatorPhone: nextProfile.phone,
+            operatorName: nextProfile.name,
+          });
           const cleanName = nextProfile.name.trim();
           const cleanPhone = nextProfile.phone.trim();
           if (cleanName) {
@@ -4082,6 +7062,7 @@ export default function App() {
               overridePhone: cleanPhone,
             });
             void triggerLoginBackup(cleanName, cleanPhone);
+            void runBackgroundAccountDeltaSync(cleanName, cleanPhone);
           }
         }}
         onClose={() => setSplashWelcomeGuideOpen(false)}
@@ -4090,11 +7071,188 @@ export default function App() {
       <AppUpdateModal
         isOpen={updateModalOpen}
         updateInfo={updateCheckResult}
+        isChecking={updateChecking}
         onClose={() => setUpdateModalOpen(false)}
+        onCheckAgain={() =>
+          runVersionUpdateCheck(false, true, { silentBackground: false })
+        }
         onRunInAppUpdate={handleInstallInAppUpdate}
+        onCancelInAppUpdate={() => {
+          updateAbortControllerRef.current?.abort();
+          setInAppUpdating(false);
+        }}
         updatingInApp={inAppUpdating}
         updateProgress={inAppUpdateProgress}
         updateError={inAppUpdateError}
+      />
+
+      <ExcelStyleCustomizerModal
+        isOpen={excelStyleModalOpen}
+        config={activeExcelStyleSchema.excelStyle}
+        activeAccentColor={appearance.accentColor}
+        programName={
+          resolvedExcelStyleTargetId === 'main_workspace'
+            ? programName
+            : activeExcelStyleTab?.name || programName
+        }
+        columnTitles={activeExcelStyleSchema.columnTitles}
+        customColumns={activeExcelStyleSchema.customColumns}
+        analyticsPanels={analyticsPanels}
+        appliedTemplates={appliedTemplateTabs.map((t) => ({ id: t.id, name: t.name }))}
+        selectedTargetTemplateId={resolvedExcelStyleTargetId}
+        onSelectTargetTemplateId={(targetId) => setExcelStyleTargetId(targetId)}
+        onChange={(nextStyle) => {
+          if (resolvedExcelStyleTargetId === 'main_workspace') {
+            setExcelStyleConfig(nextStyle);
+            saveExcelStyleConfig(nextStyle);
+          } else {
+            updateIsolatedTemplateSchema(resolvedExcelStyleTargetId, (s) => ({
+              ...s,
+              excelStyle: nextStyle,
+            }));
+          }
+        }}
+        onReset={() => {
+          if (resolvedExcelStyleTargetId === 'main_workspace') {
+            const resetConfig = resetExcelStyleConfig();
+            setExcelStyleConfig(resetConfig);
+          } else {
+            updateIsolatedTemplateSchema(resolvedExcelStyleTargetId, (s) => ({
+              ...s,
+              excelStyle: { ...DEFAULT_EXCEL_STYLE_CONFIG },
+            }));
+          }
+        }}
+        onClose={() => setExcelStyleModalOpen(false)}
+      />
+
+      <ProgramCustomizerModal
+        isOpen={programCustomizerOpen}
+        programName={programName}
+        columnTitles={columnTitles}
+        customColumns={customColumns}
+        excelStyle={excelStyleConfig}
+        analyticsPanels={analyticsPanels}
+        hasTemplateTabs={appliedTemplateTabs.length > 0}
+        isDefaultWorkspaceHidden={isDefaultWorkspaceHidden}
+        onToggleDefaultWorkspaceHidden={(hide) => {
+          if (hide && appliedTemplateTabs.length === 0) return;
+          setIsDefaultWorkspaceHidden(hide);
+          if (hide && activeTab === 'workspace' && appliedTemplateTabs.length > 0) {
+            const target =
+              pinnedPrimaryTabId !== 'workspace' &&
+              appliedTemplateTabs.some((t) => t.id === pinnedPrimaryTabId)
+                ? pinnedPrimaryTabId
+                : appliedTemplateTabs[0].id;
+            setActiveTab(target);
+          } else if (!hide) {
+            setActiveTab('workspace');
+          }
+        }}
+        pinnedPrimaryTabId={pinnedPrimaryTabId}
+        onPinPrimaryTab={(tabId) => setPinnedPrimaryTabId(tabId)}
+        onSaveProgramConfig={({ programName: nextName, columnTitles: nextTitles }) => {
+          const cleanName =
+            nextName.trim() ||
+            (language === 'en' ? DEFAULT_PROGRAM_NAME_EN : DEFAULT_PROGRAM_NAME_AR);
+          const mergedTitles =
+            Object.keys(nextTitles).length === 0
+              ? {}
+              : { ...columnTitlesRef.current, ...nextTitles };
+
+          const isMainDefaultName =
+            cleanName === DEFAULT_PROGRAM_NAME_AR ||
+            cleanName === DEFAULT_PROGRAM_NAME_EN ||
+            cleanName === FIXED_SYSTEM_BRAND_AR ||
+            cleanName === FIXED_SYSTEM_BRAND_EN;
+
+          if (isMainDefaultName) {
+            setProgramName(cleanName);
+            setStoredProgramName(cleanName);
+            setColumnTitles(mergedTitles);
+            setStoredColumnTitles(mergedTitles);
+            setDriveBackupToast({
+              type: 'success',
+              message:
+                language === 'en'
+                  ? 'Saved workspace column labels.'
+                  : 'تم حفظ تسميات «لوحة البلاغات» بنجاح.',
+            });
+            return;
+          }
+
+          // Isolate custom / domain-preset template into its own side tab & schema without mutating لوحة البلاغات globals
+          const generatedTpl: PublicSharedTemplate = {
+            id: `custom_preset_${cleanName.slice(0, 24)}`,
+            name: cleanName,
+            description:
+              language === 'en'
+                ? `Workspace template for ${cleanName}`
+                : `قالب مخصص لبيئة ${cleanName}`,
+            category: 'custom',
+            programName: cleanName,
+            columnTitles: nextTitles,
+            customColumns: customColumns.map((c) => ({
+              id: c.id,
+              name: c.name,
+              type: c.type ?? 'text',
+            })),
+            excelStyle: excelStyleConfig,
+            analyticsLayout: { panels: analyticsPanels },
+            createdByName: operatorProfile.name || (language === 'en' ? 'Local' : 'محلي'),
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            isActive: true,
+            trialsCount: 1,
+          };
+          const { tabs, targetTabId } = upsertAppliedTemplateTab(
+            appliedTemplateTabsRef.current,
+            generatedTpl
+          );
+          appliedTemplateTabsRef.current = tabs;
+          setAppliedTemplateTabs(tabs);
+          setTemplateSchemasMap((prevMap) => ({
+            ...prevMap,
+            [targetTabId]: createSchemaFromTemplate(targetTabId, generatedTpl, excelStyleConfig),
+          }));
+          setExcelSpecTargetId(targetTabId);
+          setActiveTab(targetTabId);
+
+          // Immediately register created template in Dashboard (تتبع القوالب) under operator identity
+          void publishUiTemplate({
+            name: generatedTpl.name,
+            description: generatedTpl.description,
+            category: generatedTpl.category,
+            programName: generatedTpl.programName,
+            columnTitles: generatedTpl.columnTitles,
+            customColumns,
+            excelStyle: excelStyleConfig,
+            analyticsLayout: { panels: analyticsPanels },
+          });
+          void sendTelemetryAction({
+            actionType: 'TEMPLATE_CREATE',
+            actionSummary: `إنشاء وإدراج قالب جديد: "${cleanName}"`,
+            operatorName: operatorProfileRef.current.name.trim() || undefined,
+            operatorPhone: operatorProfileRef.current.phone.trim() || undefined,
+            changes: {
+              templateId: targetTabId,
+              templateName: cleanName,
+              programName: cleanName,
+              columnTitlesCount: Object.keys(nextTitles).length,
+            },
+          });
+
+          setDriveBackupToast({
+            type: 'success',
+            message:
+              language === 'en'
+                ? `Added "${cleanName}" as a dedicated tab next to Reports Board without altering existing labels.`
+                : `تمت إضافة «${cleanName}» كقالب مستقل في الشريط بجانب «لوحة البلاغات» مع الحفاظ التام على لوحة البلاغات دون تغيير.`,
+          });
+        }}
+        onApplySharedTemplate={handleApplySharedTemplate}
+        onRestorePreviousTemplate={handleRestorePreviousTemplate}
+        onClose={() => setProgramCustomizerOpen(false)}
       />
 
       <ComposioModal
@@ -4213,7 +7371,7 @@ export default function App() {
             ) : driveBackupToast.type === 'error' ? (
               <AlertTriangle className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400" />
             ) : (
-              <CloudUpload className="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-400 animate-pulse" />
+              <CloudUpload className="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-400" />
             )}
             <span className="leading-relaxed">{driveBackupToast.message}</span>
             <button
@@ -4226,13 +7384,58 @@ export default function App() {
             </button>
           </motion.div>
         )}
+
+        {communityToast && (
+          <motion.div
+            key={communityToast.id}
+            data-testid="community-live-toast"
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 12 }}
+            className="fixed bottom-20 left-4 right-4 sm:left-auto sm:right-6 sm:w-[340px] z-40 rounded-2xl glass-surface border border-sky-300/80 dark:border-sky-700/70 p-3 shadow-xl flex items-start gap-2.5"
+          >
+            <span className="w-8 h-8 rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-300 inline-flex items-center justify-center shrink-0">
+              {communityToast.kind === 'message' ? (
+                <MessageSquare className="w-4 h-4" />
+              ) : (
+                <StickyNote className="w-4 h-4" />
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab(communityToast.targetTab);
+                if (communityToast.targetTab === 'posts') setUnreadPostsCount(0);
+                setCommunityToast(null);
+              }}
+              className="flex-1 text-start min-w-0 cursor-pointer"
+            >
+              <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                {communityToast.title}
+              </p>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                {communityToast.body}
+              </p>
+            </button>
+            <button
+              type="button"
+              aria-label="Dismiss community alert"
+              onClick={() => setCommunityToast(null)}
+              className="p-1 rounded-md hover:bg-black/10 dark:hover:bg-white/10 text-slate-400 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </motion.div>
+        )}
       </AnimatePresence>
       </div>
 
       <PrintPdfReport
         isOpen={pdfPreviewOpen}
         reports={
-          exportMode === 'selected_month'
+          pdfPreviewFormat === 'cards_summary' && pdfCardsRecords
+            ? pdfCardsRecords
+            : exportMode === 'selected_month'
             ? showAllMonths
               ? reports.filter((r) => r.monthYear === selectedMonth)
               : filteredReports
@@ -4243,33 +7446,89 @@ export default function App() {
         columnTitles={columnTitles}
         hiddenColumns={hiddenColumns}
         selectedMonth={
-          exportMode === 'selected_month' ? selectedMonth : 'جميع السجلات'
+          pdfPreviewFormat === 'cards_summary' && pdfFilterContext?.scopeLabel
+            ? pdfFilterContext.scopeLabel
+            : exportMode === 'selected_month'
+            ? selectedMonth
+            : 'جميع السجلات'
         }
         maxDelayThreshold={settings.maxDelayMinutesThreshold}
-        exportFormat="detailed"
+        exportFormat={pdfPreviewFormat}
+        filterContext={pdfFilterContext}
+        programName={programName}
+        isFlowmeterMode={isMainFlowmeterMode}
+        autoPrintTrigger={pdfAutoPrintTrigger}
+        alwaysMountPrintSheet={!pdfPreviewOpen && activeTab === 'workspace'}
         onPrintPdf={() => {
+          const isCardsExport = pdfPreviewFormat === 'cards_summary';
+          const activePdfReports =
+            isCardsExport && pdfCardsRecords
+              ? pdfCardsRecords
+              : exportMode === 'selected_month'
+              ? showAllMonths
+                ? reports.filter((r) => r.monthYear === selectedMonth)
+                : filteredReports
+              : reports;
           const pdfScopeLabel =
-            exportMode === 'selected_month' ? selectedMonth : 'جميع_السجلات';
-          const pdfReportsCount =
-            exportMode === 'selected_month'
-              ? (showAllMonths
-                  ? reports.filter((r) => r.monthYear === selectedMonth)
-                  : filteredReports
-                ).length
-              : reports.length;
+            isCardsExport && pdfFilterContext?.scopeLabel
+              ? pdfFilterContext.scopeLabel
+              : exportMode === 'selected_month'
+              ? selectedMonth
+              : 'جميع_السجلات';
+          const pdfReportsCount = activePdfReports.length;
           trackExportActivity({
             format: 'pdf',
-            filename: `تقرير_البلاغات_${pdfScopeLabel}.pdf`,
-            details: `بطباعة / تصدير تقرير PDF (${pdfScopeLabel}) - عدد السجلات: ${pdfReportsCount}`,
+            filename: isCardsExport
+              ? `ملخص_بطاقات_البلاغات_${pdfScopeLabel}.pdf`
+              : `تقرير_البلاغات_${pdfScopeLabel}.pdf`,
+            details: isCardsExport
+              ? `بتصدير ملخص بطاقات البلاغات PDF (${pdfScopeLabel}) - عدد البطاقات: ${pdfReportsCount}`
+              : `بطباعة / تصدير تقرير PDF (${pdfScopeLabel}) - عدد السجلات: ${pdfReportsCount}`,
             recordsCount: pdfReportsCount,
           });
         }}
-        onClose={() => setPdfPreviewOpen(false)}
+        onClose={() => {
+          setPdfPreviewOpen(false);
+          setPdfCardsRecords(null);
+          setPdfAutoPrintTrigger(0);
+        }}
       />
 
       <SaveFileAsModal
         request={pendingSaveFileRequest}
         onClose={() => setPendingSaveFileRequest(null)}
+      />
+
+      <DashboardLoginModal
+        isOpen={dashboardLoginModalOpen}
+        isAlreadyAuthenticated={isDashboardOwnerVerified}
+        authenticatedEmail={dashboardSessionMeta.email}
+        sessionExpiresAt={dashboardSessionMeta.expiresAt}
+        onClose={() => setDashboardLoginModalOpen(false)}
+        onOpenDashboard={() => {
+          syncDashboardLocationBar(true);
+          setIsDashboardView(true);
+        }}
+        onLogout={async () => {
+          await logoutDashboardServerSession();
+          setIsDashboardOwnerVerified(false);
+          setDashboardSessionMeta({ email: null, expiresAt: null });
+        }}
+      />
+
+      <InAppAssistant
+        reports={reports}
+        isOwner={isDashboardOwnerVerified}
+        currentVersion={CURRENT_APP_VERSION}
+        accentColor={appearance.accentColor}
+        isDark={isDarkMode}
+        isOnline={isOnline}
+        lowSpecMode={appearance.lowSpecMode}
+        language={language}
+        programName={programName}
+        columnTitles={columnTitles}
+        onOpenReportDetails={(rep) => handleEditRecord(rep)}
+        onTriggerAction={handleAssistantAction}
       />
     </MotionConfig>
   );

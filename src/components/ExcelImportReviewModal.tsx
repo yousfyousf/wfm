@@ -38,6 +38,7 @@ interface ExcelImportReviewModalProps {
   newCustomColumns: CustomColumn[];
   maxDelayThreshold?: number;
   knownAssignmentIssues?: string[];
+  imageSyncWarnings?: string[];
   onClose: () => void;
   onConfirm: (payload: ExcelImportResolutionPayload) => void;
 }
@@ -80,6 +81,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
   newCustomColumns,
   maxDelayThreshold = 15,
   knownAssignmentIssues = [],
+  imageSyncWarnings = [],
   onClose,
   onConfirm,
 }) => {
@@ -319,6 +321,16 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {imageSyncWarnings.length > 0 && (
+            <div
+              role="status"
+              data-testid="excel-import-image-warning"
+              className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-2.5 text-xs font-semibold text-amber-900 dark:text-amber-200"
+            >
+              {imageSyncWarnings.join(' · ')}
+            </div>
+          )}
+
           {submitError && (
             <div
               role="alert"
@@ -383,6 +395,19 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                         يحتاج تصحيح أو موافقة
                       </span>
                     )}
+                    {(() => {
+                      const imgCount =
+                        (edited.beforeImageDataUrl ? 1 : 0) +
+                        (edited.afterImageDataUrl ? 1 : 0) +
+                        Object.values(edited.customValues || {}).filter(
+                          (v) => typeof v === 'string' && v.startsWith('data:image/')
+                        ).length;
+                      return imgCount > 0 ? (
+                        <span className="font-mono-num text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                          · {imgCount} صورة مدمجة
+                        </span>
+                      ) : null;
+                    })()}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">

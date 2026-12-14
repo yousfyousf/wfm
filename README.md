@@ -1,4 +1,4 @@
-# نظام إدارة ومتابعة البلاغات — Web + Windows EXE + Android APK
+# نظام متابعة  — Web + Windows EXE + Android APK
 
 تطبيق متكامل باللغة العربية (`RTL`) لإدارة ومتابعة البلاغات الميدانية مع **محرر إكسيل تفاعلي كامل داخل التطبيق**، رسوم بيانية، تنبيهات تأخير الإسناد، تصدير واستيراد Excel وPDF، ودعم العمل على:
 - **الويب** (`Vite + React + Express`)
@@ -9,7 +9,7 @@
 
 ## التثبيت على ويندوز
 
-1. افتح صفحة **[Releases](https://github.com/yousfyousf/wfm/releases/latest)** في المستودع (وأنت مسجّل دخول في GitHub لأن المستودع خاص).
+1. افتح صفحة **[Releases](https://github.com/yousfyousf/wfm/releases/latest)** في المستودع
 2. من قائمة **Assets** نزّل الملف **`BalaghatTracker-Setup-x64.exe`**.
 3. افتح الملف. إذا ظهرت رسالة **"Windows protected your PC"** اضغط **More info** ثم **Run anyway** — تظهر لأن البرنامج غير موقّع رقمياً فقط.
 4. اختر مكان التثبيت واضغط **Install**. سيظهر اختصار **نظام متابعة البلاغات** على سطح المكتب وفي قائمة ابدأ.

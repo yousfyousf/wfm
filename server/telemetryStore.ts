@@ -1,6 +1,8 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
+import {
+  atomicWriteJsonSync,
+  readJsonWithBackupFallback,
+} from './persistentJsonStore.js';
 import { sanitizePhoneField, sanitizeTextField } from './securityUtils.js';
 
 export interface TelemetryFieldChange {
@@ -81,7 +83,7 @@ const MAX_DELETED_TOMBSTONES = 500;
 export function sanitizeChangesList(raw: unknown): TelemetryFieldChange[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const cleaned: TelemetryFieldChange[] = [];
-  for (const item of raw.slice(0, 30)) {
+  for (const item of raw.slice(0, 50)) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const rec = item as Record<string, unknown>;
     const field = sanitizeTextField(rec.field, 64);
@@ -185,12 +187,10 @@ export function createTelemetryStore(options?: { persistFilePath?: string }) {
   const loadFromDisk = () => {
     if (!persistFilePath) return;
     try {
-      if (!fs.existsSync(persistFilePath)) return;
-      const raw = fs.readFileSync(persistFilePath, 'utf-8');
-      if (!raw) return;
-      const parsed = JSON.parse(raw, (key, value) =>
-        DISALLOWED_OBJECT_KEYS.has(key) ? undefined : value
-      ) as { events?: unknown; deletedIds?: unknown };
+      const { data: parsed } = readJsonWithBackupFallback<{ events?: unknown; deletedIds?: unknown }>(
+        persistFilePath
+      );
+      if (!parsed || typeof parsed !== 'object') return;
 
       if (Array.isArray(parsed.events)) {
         events = parsed.events
@@ -235,16 +235,10 @@ export function createTelemetryStore(options?: { persistFilePath?: string }) {
   const saveToDisk = () => {
     if (!persistFilePath) return;
     try {
-      fs.mkdirSync(path.dirname(persistFilePath), { recursive: true });
-      const payload = JSON.stringify(
-        {
-          events: events.slice(0, MAX_STORED_EVENTS).map(toPublicTelemetryEvent),
-          deletedIds: deletedIds.slice(-MAX_DELETED_TOMBSTONES),
-        },
-        null,
-        2
-      );
-      fs.writeFileSync(persistFilePath, payload, 'utf-8');
+      atomicWriteJsonSync(persistFilePath, {
+        events: events.slice(0, MAX_STORED_EVENTS).map(toPublicTelemetryEvent),
+        deletedIds: deletedIds.slice(-MAX_DELETED_TOMBSTONES),
+      });
     } catch {
       // ignore disk persistence failures
     }
@@ -273,6 +267,19 @@ export function createTelemetryStore(options?: { persistFilePath?: string }) {
         ? new Date(params.timestamp).toISOString()
         : new Date().toISOString();
     const cleanEventId = params.eventId ? sanitizeTextField(params.eventId, 90) : undefined;
+    if (cleanEventId && deletedIds.includes(cleanEventId)) {
+      return {
+        id: cleanEventId,
+        eventId: cleanEventId,
+        deviceId: sanitizeTextField(params.deviceId, 64) || 'unknown_device',
+        operatorName: sanitizeTextField(params.operatorName, 100) || 'مستخدم_عام',
+        operatorPhone: sanitizePhoneField(params.operatorPhone, 30),
+        actionSummary: sanitizeTextField(params.actionSummary, 400) || 'نشاط ميداني جديد',
+        actionType: sanitizeTextField(params.actionType, 50) || 'general',
+        version: sanitizeTextField(params.version, 24) || '1.0.0',
+        timestamp: nowIso,
+      };
+    }
     const cleanWorkOrder = params.workOrder ? sanitizeTextField(params.workOrder, 100) : undefined;
     const cleanReportId = params.reportId ? sanitizeTextField(params.reportId, 80) : undefined;
     const cleanChanges = sanitizeChangesList(params.changes);
@@ -429,6 +436,30 @@ export function createTelemetryStore(options?: { persistFilePath?: string }) {
 
     if (!target) return null;
 
+    const prevSnapshot: Record<string, string> = {
+      operatorName: target.operatorName || '',
+      operatorPhone: target.operatorPhone || '',
+      actionSummary: target.actionSummary || '',
+      actionType: target.actionType || '',
+      workOrder: target.workOrder || '',
+      ownerNotes: target.ownerNotes || '',
+      contractor: target.report?.contractor || '',
+      reportType: target.report?.reportType || '',
+      location: target.report?.location || '',
+      reportWorkOrder: target.report?.workOrder || '',
+      operationDate: target.report?.operationDate || '',
+      operationStartTime: target.report?.operationStartTime || '',
+      whatsappReceivedTime: target.report?.whatsappReceivedTime || '',
+      assignmentDate: target.report?.assignmentDate || '',
+      assignmentTime: target.report?.assignmentTime || '',
+      assignmentDelayMinutes:
+        typeof target.report?.assignmentDelayMinutes === 'number'
+          ? String(target.report.assignmentDelayMinutes)
+          : '',
+      reportIssue: target.report?.reportIssue || '',
+      assignmentIssue: target.report?.assignmentIssue || '',
+    };
+
     if (patch.operatorName !== undefined) {
       const nextName = sanitizeTextField(patch.operatorName, 100);
       if (nextName) target.operatorName = nextName;
@@ -494,6 +525,68 @@ export function createTelemetryStore(options?: { persistFilePath?: string }) {
       target.report = Object.keys(mergedReport).length > 0 ? mergedReport : undefined;
     }
 
+    const nextSnapshot: Record<string, string> = {
+      operatorName: target.operatorName || '',
+      operatorPhone: target.operatorPhone || '',
+      actionSummary: target.actionSummary || '',
+      actionType: target.actionType || '',
+      workOrder: target.workOrder || '',
+      ownerNotes: target.ownerNotes || '',
+      contractor: target.report?.contractor || '',
+      reportType: target.report?.reportType || '',
+      location: target.report?.location || '',
+      reportWorkOrder: target.report?.workOrder || '',
+      operationDate: target.report?.operationDate || '',
+      operationStartTime: target.report?.operationStartTime || '',
+      whatsappReceivedTime: target.report?.whatsappReceivedTime || '',
+      assignmentDate: target.report?.assignmentDate || '',
+      assignmentTime: target.report?.assignmentTime || '',
+      assignmentDelayMinutes:
+        typeof target.report?.assignmentDelayMinutes === 'number'
+          ? String(target.report.assignmentDelayMinutes)
+          : '',
+      reportIssue: target.report?.reportIssue || '',
+      assignmentIssue: target.report?.assignmentIssue || '',
+    };
+
+    const diffFields: Array<[keyof typeof prevSnapshot, string, string]> = [
+      ['operatorName', 'operatorName', 'اسم المشغل'],
+      ['operatorPhone', 'operatorPhone', 'رقم الجوال'],
+      ['actionType', 'actionType', 'نوع الإجراء'],
+      ['actionSummary', 'actionSummary', 'ملخص الحركة'],
+      ['workOrder', 'workOrder', 'رقم أمر العمل'],
+      ['ownerNotes', 'ownerNotes', 'ملاحظات المالك'],
+      ['contractor', 'report.contractor', 'المقاول'],
+      ['reportType', 'report.reportType', 'نوع البلاغ'],
+      ['location', 'report.location', 'الموقع'],
+      ['operationDate', 'report.operationDate', 'تاريخ العملية'],
+      ['operationStartTime', 'report.operationStartTime', 'وقت بدء العملية'],
+      ['whatsappReceivedTime', 'report.whatsappReceivedTime', 'وقت الاستلام بالواتساب'],
+      ['assignmentDate', 'report.assignmentDate', 'تاريخ الإسناد'],
+      ['assignmentTime', 'report.assignmentTime', 'وقت الإسناد'],
+      ['assignmentDelayMinutes', 'report.assignmentDelayMinutes', 'مدة التأخير'],
+      ['reportIssue', 'report.reportIssue', 'مشكلة البلاغ'],
+      ['assignmentIssue', 'report.assignmentIssue', 'مشكلة الإسناد'],
+    ];
+
+    const autoDiffs: TelemetryFieldChange[] = [];
+    for (const [snapKey, fieldName, label] of diffFields) {
+      const oldVal = prevSnapshot[snapKey];
+      const newVal = nextSnapshot[snapKey];
+      if (oldVal !== newVal) {
+        autoDiffs.push({
+          field: fieldName,
+          label,
+          oldValue: oldVal || '—',
+          newValue: newVal || '—',
+        });
+      }
+    }
+
+    if (autoDiffs.length > 0) {
+      target.changes = [...(target.changes || []), ...autoDiffs].slice(-50);
+    }
+
     target.editedAt = new Date().toISOString();
     saveToDisk();
     return toPublicTelemetryEvent(target);
@@ -539,6 +632,67 @@ export function createTelemetryStore(options?: { persistFilePath?: string }) {
     return { deleted: removed, sqlRowId };
   };
 
+  const deleteEvents = (
+    rawTargetIds: unknown[]
+  ): { deletedCount: number; deletedIds: string[]; sqlRowIds: number[] } => {
+    const cleanTargets = Array.from(
+      new Set(
+        (Array.isArray(rawTargetIds) ? rawTargetIds : [])
+          .map((id) => sanitizeTextField(id, 90))
+          .filter(Boolean)
+      )
+    ).slice(0, 500);
+
+    if (cleanTargets.length === 0) {
+      return { deletedCount: 0, deletedIds: [], sqlRowIds: [] };
+    }
+
+    const removedIds: string[] = [];
+    const sqlRowIdsSet = new Set<number>();
+
+    for (const targetId of cleanTargets) {
+      let matchedSqlId: number | undefined;
+      if (targetId.startsWith('sql_')) {
+        const n = Number(targetId.slice(4));
+        if (Number.isInteger(n) && n > 0) matchedSqlId = n;
+      }
+
+      const idx = events.findIndex(
+        (ev) =>
+          ev.id === targetId ||
+          ev.eventId === targetId ||
+          (typeof ev.sqlRowId === 'number' && `sql_${ev.sqlRowId}` === targetId)
+      );
+
+      if (idx !== -1) {
+        const [item] = events.splice(idx, 1);
+        if (item.sqlRowId) matchedSqlId = item.sqlRowId;
+        deletedIds.push(item.id);
+        if (item.eventId) deletedIds.push(item.eventId);
+        if (item.sqlRowId) deletedIds.push(`sql_${item.sqlRowId}`);
+        removedIds.push(item.id);
+      } else if (matchedSqlId !== undefined) {
+        deletedIds.push(`sql_${matchedSqlId}`);
+        removedIds.push(targetId);
+      }
+
+      if (matchedSqlId !== undefined) {
+        sqlRowIdsSet.add(matchedSqlId);
+      }
+    }
+
+    if (removedIds.length > 0) {
+      deletedIds = [...new Set(deletedIds)].slice(-MAX_DELETED_TOMBSTONES);
+      saveToDisk();
+    }
+
+    return {
+      deletedCount: removedIds.length,
+      deletedIds: removedIds,
+      sqlRowIds: Array.from(sqlRowIdsSet),
+    };
+  };
+
   const listAll = () => events.map(toPublicTelemetryEvent);
 
   return {
@@ -546,6 +700,7 @@ export function createTelemetryStore(options?: { persistFilePath?: string }) {
     mergeWithSqlEvents,
     updateEvent,
     deleteEvent,
+    deleteEvents,
     listAll,
   };
 }
@@ -571,10 +726,13 @@ export interface StoredWorkspaceReport {
   customValues?: Record<string, string>;
   monthYear: string;
   createdAt: string;
+  updatedAt?: string;
   operatorName?: string;
   operatorPhone?: string;
   updatedByName?: string;
   updatedByPhone?: string;
+  programName?: string;
+  columnTitles?: Record<string, string>;
 }
 
 export interface StoredWorkspaceCustomColumn {
@@ -602,16 +760,77 @@ export interface StoredWorkspaceActivityLog {
   operatorPhone?: string;
 }
 
+export interface StoredAppearanceSnapshot {
+  preset?: string;
+  accentColor?: string;
+  brandIcon?: string;
+  glassIntensity?: string;
+  lowSpecMode?: boolean;
+  lowSpecModeSource?: 'auto' | 'manual';
+  cursorStyle?: string;
+  cursorEnabled?: boolean;
+  updatedAt?: string;
+}
+
+export interface StoredCompanionPrefsSnapshot {
+  isVisible?: boolean;
+  selectedCharacterId?: string;
+  avatarShape?: string;
+  avatarPresetId?: string;
+  companionName?: string;
+  userNickname?: string;
+  colorMode?: 'theme' | 'preset' | 'custom';
+  presetColor?: string;
+  customColor?: string;
+  interactionWay?: 'friendly_fun' | 'practical_ops' | 'quiet_edge';
+  autonomousMove?: boolean;
+  speaks?: boolean;
+  soundEnabled?: boolean;
+  typingSoundEnabled?: boolean;
+  showNameTag?: boolean;
+  updatedAt?: string;
+}
+
+export interface StoredCompanionPositionSnapshot {
+  side: 'left' | 'right';
+  x: number;
+  y: number;
+  yRatio?: number;
+  viewportWidth?: number;
+  updatedAt?: string;
+}
+
+export interface StoredAnalyticsPanelSnapshot {
+  id: string;
+  visible: boolean;
+  order: number;
+}
+
 export interface StoredUserWorkspace {
   userKey: string;
   deviceId: string;
   operatorName: string;
   operatorPhone: string;
   version: string;
+  programName?: string;
+  columnTitles?: Record<string, string>;
+  columnOrder?: string[];
+  hiddenColumns?: string[];
+  analyticsPanels?: StoredAnalyticsPanelSnapshot[];
+  appearance?: StoredAppearanceSnapshot;
+  companionPrefs?: StoredCompanionPrefsSnapshot;
+  companionPosition?: StoredCompanionPositionSnapshot;
+  preferencesUpdatedAt?: string;
   lastSyncedAt: string;
   reports: StoredWorkspaceReport[];
   customColumns: StoredWorkspaceCustomColumn[];
   activityLogs: StoredWorkspaceActivityLog[];
+  ownerDeletedReportIds?: string[];
+  pendingDualDeleteIds?: string[];
+  templateSchemas?: Record<string, unknown> | unknown[];
+  customTemplates?: unknown[];
+  templateReports?: Record<string, StoredWorkspaceReport[]>;
+  notes?: unknown[];
 }
 
 export interface PublicUserWorkspaceSummary {
@@ -620,6 +839,8 @@ export interface PublicUserWorkspaceSummary {
   operatorName: string;
   operatorPhone: string;
   version: string;
+  programName?: string;
+  columnTitles?: Record<string, string>;
   lastSyncedAt: string;
   reportsCount: number;
   customColumnsCount: number;
@@ -630,7 +851,7 @@ const MAX_USER_WORKSPACES = 100;
 const MAX_REPORTS_PER_WORKSPACE = 10_000;
 const MAX_CUSTOM_COLS_PER_WORKSPACE = 60;
 const MAX_ACTIVITY_LOGS_PER_WORKSPACE = 500;
-const MAX_INLINE_IMAGE_LEN = 32_768;
+const MAX_INLINE_IMAGE_LEN = 260_000;
 
 function sanitizeWorkspaceReport(raw: unknown): StoredWorkspaceReport | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -676,6 +897,25 @@ function sanitizeWorkspaceReport(raw: unknown): StoredWorkspaceReport | null {
   const opPhone = sanitizePhoneField(r.operatorPhone, 30);
   const updName = sanitizeTextField(r.updatedByName, 100);
   const updPhone = sanitizePhoneField(r.updatedByPhone, 30);
+  const progName = sanitizeTextField(r.programName, 80);
+
+  let colTitles: Record<string, string> | undefined;
+  if (r.columnTitles && typeof r.columnTitles === 'object' && !Array.isArray(r.columnTitles)) {
+    const titlesMap: Record<string, string> = {};
+    for (const [k, v] of Object.entries(r.columnTitles as Record<string, unknown>)) {
+      if (typeof v === 'string') {
+        const cleanT = sanitizeTextField(v, 60);
+        if (cleanT) titlesMap[k] = cleanT;
+      }
+    }
+    if (Object.keys(titlesMap).length > 0) colTitles = titlesMap;
+  }
+
+  const safeCreatedAt = sanitizeTextField(r.createdAt, 40) || new Date().toISOString();
+  const safeUpdatedAt =
+    typeof r.updatedAt === 'string' && !Number.isNaN(Date.parse(r.updatedAt))
+      ? new Date(r.updatedAt).toISOString()
+      : undefined;
 
   return {
     id,
@@ -699,11 +939,14 @@ function sanitizeWorkspaceReport(raw: unknown): StoredWorkspaceReport | null {
     afterImageName: sanitizeTextField(r.afterImageName, 120),
     ...(customValues ? { customValues } : {}),
     monthYear: sanitizeTextField(r.monthYear, 24),
-    createdAt: sanitizeTextField(r.createdAt, 40) || new Date().toISOString(),
+    createdAt: safeCreatedAt,
+    ...(safeUpdatedAt ? { updatedAt: safeUpdatedAt } : {}),
     ...(opName ? { operatorName: opName } : {}),
     ...(opPhone ? { operatorPhone: opPhone } : {}),
     ...(updName ? { updatedByName: updName } : {}),
     ...(updPhone ? { updatedByPhone: updPhone } : {}),
+    ...(progName ? { programName: progName } : {}),
+    ...(colTitles ? { columnTitles: colTitles } : {}),
   };
 }
 
@@ -766,6 +1009,399 @@ function sanitizeWorkspaceActivityLogs(raw: unknown): StoredWorkspaceActivityLog
   return logs;
 }
 
+function sanitizeIdList(raw: unknown, limit = 1000): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw.slice(0, limit)) {
+    const clean = sanitizeTextField(item, 80);
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function sanitizeColumnTitlesMap(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const titlesMap: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (DISALLOWED_OBJECT_KEYS.has(k)) continue;
+    if (typeof v === 'string') {
+      const cleanK = sanitizeTextField(k, 60);
+      const cleanT = sanitizeTextField(v, 60);
+      if (cleanK && cleanT) titlesMap[cleanK] = cleanT;
+    }
+  }
+  return Object.keys(titlesMap).length > 0 ? titlesMap : undefined;
+}
+
+function sanitizeTemplatePayloadList(raw: unknown, limit = 50): unknown[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, limit).filter((item) => item && typeof item === 'object');
+}
+
+function sanitizeNotesPayloadList(raw: unknown, limit = 100): unknown[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, limit).filter((item) => item && typeof item === 'object');
+}
+
+export function normalizeIdentityName(raw?: unknown): string {
+  return sanitizeTextField(raw, 100).replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function normalizeDigitScript(value: string): string {
+  return value
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+}
+
+export function normalizeCanonicalPhoneForMatch(raw?: unknown): string {
+  const preNormalized = typeof raw === 'string' ? normalizeDigitScript(raw) : raw;
+  const digits = sanitizePhoneField(preNormalized, 30).replace(/\D/g, '');
+  if (digits.length < 7) return '';
+  if (digits.startsWith('00966') && digits.length >= 14) {
+    return `966${digits.slice(5)}`;
+  }
+  if (digits.startsWith('05') && digits.length === 10) {
+    return `966${digits.slice(1)}`;
+  }
+  if (digits.startsWith('5') && digits.length === 9) {
+    return `966${digits}`;
+  }
+  return digits;
+}
+
+function sanitizeTemplateSchemasPayload(raw: unknown): Record<string, unknown> | unknown[] | undefined {
+  if (Array.isArray(raw)) {
+    const arr = raw.slice(0, 60).filter((item) => item && typeof item === 'object');
+    return arr.length > 0 ? arr : undefined;
+  }
+  if (raw && typeof raw === 'object') {
+    const out: Record<string, unknown> = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (count >= 60 || DISALLOWED_OBJECT_KEYS.has(k)) continue;
+      const cleanK = sanitizeTextField(k, 80);
+      if (!cleanK || !v || typeof v !== 'object' || Array.isArray(v)) continue;
+      out[cleanK] = v;
+      count += 1;
+    }
+    return count > 0 ? out : undefined;
+  }
+  return undefined;
+}
+
+function sanitizeTemplateReportsPayload(
+  raw: unknown
+): Record<string, StoredWorkspaceReport[]> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, StoredWorkspaceReport[]> = {};
+  let tabCount = 0;
+  for (const [tabId, list] of Object.entries(raw as Record<string, unknown>)) {
+    if (tabCount >= 40 || DISALLOWED_OBJECT_KEYS.has(tabId)) continue;
+    const cleanTabId = sanitizeTextField(tabId, 80);
+    if (!cleanTabId || !Array.isArray(list)) continue;
+    out[cleanTabId] = list
+      .slice(0, 2000)
+      .map(sanitizeWorkspaceReport)
+      .filter((item): item is StoredWorkspaceReport => item !== null);
+    tabCount += 1;
+  }
+  return tabCount > 0 ? out : undefined;
+}
+
+function parseIsoTimestampMs(raw?: unknown): number {
+  if (typeof raw !== 'string' || !raw.trim()) return 0;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function getWorkspaceReportTimestampMs(rep: { updatedAt?: string; createdAt?: string }): number {
+  return parseIsoTimestampMs(rep.updatedAt) || parseIsoTimestampMs(rep.createdAt) || 0;
+}
+
+function buildServerReportContentDateKey(rep: StoredWorkspaceReport): string {
+  const wo = (rep.workOrder || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const opDate = (rep.operationDate || '').trim();
+  if (wo && wo !== '—' && opDate) {
+    return `wod::${wo}::${opDate}`;
+  }
+  return [
+    (rep.contractor || '').trim().toLowerCase(),
+    (rep.reportType || '').trim().toLowerCase(),
+    (rep.location || '').trim().toLowerCase(),
+    wo,
+    opDate,
+    (rep.operationStartTime || '').trim(),
+    (rep.assignmentDate || '').trim(),
+    (rep.assignmentTime || '').trim(),
+  ].join('§');
+}
+
+function enrichReportImagesIfMissing(
+  winner: StoredWorkspaceReport,
+  loser: StoredWorkspaceReport
+): StoredWorkspaceReport {
+  const merged = { ...winner };
+  if (!merged.beforeImageDataUrl && loser.beforeImageDataUrl) {
+    merged.beforeImageDataUrl = loser.beforeImageDataUrl;
+    if (!merged.beforeImageName && loser.beforeImageName) {
+      merged.beforeImageName = loser.beforeImageName;
+    }
+  }
+  if (!merged.afterImageDataUrl && loser.afterImageDataUrl) {
+    merged.afterImageDataUrl = loser.afterImageDataUrl;
+    if (!merged.afterImageName && loser.afterImageName) {
+      merged.afterImageName = loser.afterImageName;
+    }
+  }
+  if (loser.customValues) {
+    const cv = { ...(merged.customValues || {}) };
+    for (const [k, v] of Object.entries(loser.customValues)) {
+      if (typeof v === 'string' && v.startsWith('data:image/') && !cv[k]) {
+        cv[k] = v;
+      }
+    }
+    if (Object.keys(cv).length > 0) merged.customValues = cv;
+  }
+  return merged;
+}
+
+function pickNewerWorkspaceReport(
+  current: StoredWorkspaceReport | undefined,
+  candidate: StoredWorkspaceReport
+): StoredWorkspaceReport {
+  if (!current) return candidate;
+  const currentTs = getWorkspaceReportTimestampMs(current);
+  const candidateTs = getWorkspaceReportTimestampMs(candidate);
+  const winner = candidateTs > currentTs ? candidate : current;
+  const loser = winner === candidate ? current : candidate;
+  return enrichReportImagesIfMissing(winner, loser);
+}
+
+function foldDeduplicatedWorkspaceReports(
+  targetList: StoredWorkspaceReport[],
+  ownerDeletedSet: Set<string>,
+  identity: { operatorName: string; operatorPhone: string },
+  limit = MAX_REPORTS_PER_WORKSPACE
+): StoredWorkspaceReport[] {
+  const byId = new Map<string, StoredWorkspaceReport>();
+  const idByContentKey = new Map<string, string>();
+
+  for (const rawRep of targetList) {
+    if (!rawRep || !rawRep.id || ownerDeletedSet.has(rawRep.id)) continue;
+    const stamped: StoredWorkspaceReport = {
+      ...rawRep,
+      operatorName: rawRep.operatorName || identity.operatorName || undefined,
+      operatorPhone: rawRep.operatorPhone || identity.operatorPhone || undefined,
+    };
+    const contentKey = buildServerReportContentDateKey(stamped);
+    const existingByContentId = contentKey ? idByContentKey.get(contentKey) : undefined;
+    const canonicalId = byId.has(stamped.id)
+      ? stamped.id
+      : existingByContentId || stamped.id;
+
+    const merged = pickNewerWorkspaceReport(byId.get(canonicalId), {
+      ...stamped,
+      id: canonicalId,
+    });
+    byId.set(canonicalId, merged);
+    if (contentKey) {
+      idByContentKey.set(contentKey, canonicalId);
+    }
+  }
+
+  return Array.from(byId.values()).slice(0, limit);
+}
+
+function sanitizeSafeIsoTimestamp(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+}
+
+function sanitizeStringArrayList(raw: unknown, maxItems = 120, maxLen = 80): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw.slice(0, maxItems)) {
+    if (typeof item !== 'string') continue;
+    const clean = sanitizeTextField(item, maxLen);
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function sanitizeAnalyticsPanelsSnapshot(
+  raw: unknown
+): StoredAnalyticsPanelSnapshot[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const allowedIds = new Set(['contractor_inspector', 'by_type', 'by_contractor', 'yearly_sla']);
+  const out: StoredAnalyticsPanelSnapshot[] = [];
+  for (const item of raw.slice(0, 12)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const id = sanitizeTextField(rec.id, 48);
+    if (!id || !allowedIds.has(id)) continue;
+    out.push({
+      id,
+      visible: typeof rec.visible === 'boolean' ? rec.visible : true,
+      order:
+        typeof rec.order === 'number' && Number.isFinite(rec.order)
+          ? Math.max(0, Math.min(20, Math.round(rec.order)))
+          : out.length,
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function sanitizeAppearanceSnapshot(raw: unknown): StoredAppearanceSnapshot | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const out: StoredAppearanceSnapshot = {};
+
+  const allowedPresets = new Set([
+    'dark-glass',
+    'light-glass',
+    'royal-blue',
+    'emerald-glass',
+    'violet-glass',
+    'amber-glass',
+  ]);
+  const allowedIcons = new Set(['shield']);
+  const allowedGlass = new Set(['subtle', 'balanced', 'vivid']);
+  const allowedCursors = new Set([
+    'ethereal-orb',
+    'precision-dot',
+    'soft-ring',
+    'wameed-mini',
+    'system',
+  ]);
+
+  if (typeof rec.preset === 'string' && allowedPresets.has(rec.preset)) {
+    out.preset = rec.preset;
+  }
+  if (typeof rec.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(rec.accentColor.trim())) {
+    out.accentColor = rec.accentColor.trim();
+  }
+  if (typeof rec.brandIcon === 'string' && allowedIcons.has(rec.brandIcon)) {
+    out.brandIcon = 'shield';
+  }
+  if (typeof rec.glassIntensity === 'string' && allowedGlass.has(rec.glassIntensity)) {
+    out.glassIntensity = rec.glassIntensity;
+  }
+  if (typeof rec.lowSpecMode === 'boolean') {
+    out.lowSpecMode = rec.lowSpecMode;
+  }
+  if (rec.lowSpecModeSource === 'auto' || rec.lowSpecModeSource === 'manual') {
+    out.lowSpecModeSource = rec.lowSpecModeSource;
+  }
+  if (typeof rec.cursorStyle === 'string' && allowedCursors.has(rec.cursorStyle)) {
+    out.cursorStyle = rec.cursorStyle;
+  }
+  if (typeof rec.cursorEnabled === 'boolean') {
+    out.cursorEnabled = rec.cursorEnabled;
+  }
+  const updatedAt = sanitizeSafeIsoTimestamp(rec.updatedAt);
+  if (updatedAt) out.updatedAt = updatedAt;
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeCompanionPrefsSnapshot(
+  raw: unknown
+): StoredCompanionPrefsSnapshot | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const out: StoredCompanionPrefsSnapshot = {};
+
+  if (typeof rec.isVisible === 'boolean') out.isVisible = rec.isVisible;
+  if (typeof rec.selectedCharacterId === 'string') {
+    const clean = sanitizeTextField(rec.selectedCharacterId, 60);
+    if (clean) out.selectedCharacterId = clean;
+  }
+  if (typeof rec.avatarShape === 'string') {
+    const clean = sanitizeTextField(rec.avatarShape, 32);
+    if (clean) out.avatarShape = clean;
+  }
+  if (typeof rec.avatarPresetId === 'string') {
+    const clean = sanitizeTextField(rec.avatarPresetId, 60);
+    if (clean) out.avatarPresetId = clean;
+  }
+  if (typeof rec.companionName === 'string') {
+    out.companionName = sanitizeTextField(rec.companionName, 30);
+  }
+  if (typeof rec.userNickname === 'string') {
+    out.userNickname = sanitizeTextField(rec.userNickname, 30);
+  }
+  if (rec.colorMode === 'theme' || rec.colorMode === 'preset' || rec.colorMode === 'custom') {
+    out.colorMode = rec.colorMode;
+  }
+  if (typeof rec.presetColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(rec.presetColor.trim())) {
+    out.presetColor = rec.presetColor.trim();
+  }
+  if (typeof rec.customColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(rec.customColor.trim())) {
+    out.customColor = rec.customColor.trim();
+  }
+  if (
+    rec.interactionWay === 'friendly_fun' ||
+    rec.interactionWay === 'practical_ops' ||
+    rec.interactionWay === 'quiet_edge'
+  ) {
+    out.interactionWay = rec.interactionWay;
+  }
+  if (typeof rec.autonomousMove === 'boolean') out.autonomousMove = rec.autonomousMove;
+  if (typeof rec.speaks === 'boolean') out.speaks = rec.speaks;
+  if (typeof rec.soundEnabled === 'boolean') out.soundEnabled = rec.soundEnabled;
+  if (typeof rec.typingSoundEnabled === 'boolean') out.typingSoundEnabled = rec.typingSoundEnabled;
+  if (typeof rec.showNameTag === 'boolean') out.showNameTag = rec.showNameTag;
+  const updatedAt = sanitizeSafeIsoTimestamp(rec.updatedAt);
+  if (updatedAt) out.updatedAt = updatedAt;
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeCompanionPositionSnapshot(
+  raw: unknown
+): StoredCompanionPositionSnapshot | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const side: 'left' | 'right' = rec.side === 'left' ? 'left' : rec.side === 'right' ? 'right' : 'left';
+  const x = typeof rec.x === 'number' && Number.isFinite(rec.x) ? Math.max(0, Math.min(8000, Math.round(rec.x))) : 18;
+  const y = typeof rec.y === 'number' && Number.isFinite(rec.y) ? Math.max(0, Math.min(8000, Math.round(rec.y))) : 400;
+  const out: StoredCompanionPositionSnapshot = { side, x, y };
+  if (typeof rec.yRatio === 'number' && Number.isFinite(rec.yRatio)) {
+    out.yRatio = Math.max(0, Math.min(1, Number(rec.yRatio.toFixed(4))));
+  }
+  if (typeof rec.viewportWidth === 'number' && Number.isFinite(rec.viewportWidth)) {
+    out.viewportWidth = Math.max(240, Math.min(8000, Math.round(rec.viewportWidth)));
+  }
+  const updatedAt = sanitizeSafeIsoTimestamp(rec.updatedAt);
+  if (updatedAt) out.updatedAt = updatedAt;
+  return out;
+}
+
+function pickNewerSection<T extends { updatedAt?: string }>(
+  candidates: Array<T | undefined>
+): T | undefined {
+  let best: T | undefined;
+  let bestTs = -1;
+  for (const item of candidates) {
+    if (!item) continue;
+    const ts = parseIsoTimestampMs(item.updatedAt);
+    if (!best || ts > bestTs) {
+      best = item;
+      bestTs = ts;
+    }
+  }
+  return best;
+}
+
 export function createUserWorkspacesStore(options?: { persistFilePath?: string }) {
   const persistFilePath = options?.persistFilePath;
   const workspaces = new Map<string, StoredUserWorkspace>();
@@ -773,12 +1409,7 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
   const loadFromDisk = () => {
     if (!persistFilePath) return;
     try {
-      if (!fs.existsSync(persistFilePath)) return;
-      const raw = fs.readFileSync(persistFilePath, 'utf-8');
-      if (!raw) return;
-      const parsed = JSON.parse(raw, (key, value) =>
-        DISALLOWED_OBJECT_KEYS.has(key) ? undefined : value
-      ) as unknown;
+      const { data: parsed } = readJsonWithBackupFallback<unknown>(persistFilePath);
       if (Array.isArray(parsed)) {
         for (const entry of parsed.slice(0, MAX_USER_WORKSPACES)) {
           if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
@@ -792,16 +1423,46 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
                 .map(sanitizeWorkspaceReport)
                 .filter((item): item is StoredWorkspaceReport => item !== null)
             : [];
+          const cleanProgramName = sanitizeTextField(w.programName, 80);
+          const cleanColumnTitles = sanitizeColumnTitlesMap(w.columnTitles);
+          const cleanColumnOrder = sanitizeStringArrayList(w.columnOrder, 100, 80);
+          const cleanHiddenColumns = sanitizeStringArrayList(w.hiddenColumns, 100, 80);
+          const cleanAnalyticsPanels = sanitizeAnalyticsPanelsSnapshot(w.analyticsPanels);
+          const cleanAppearance = sanitizeAppearanceSnapshot(w.appearance);
+          const cleanCompanionPrefs = sanitizeCompanionPrefsSnapshot(w.companionPrefs);
+          const cleanCompanionPosition = sanitizeCompanionPositionSnapshot(w.companionPosition);
+          const cleanPrefsUpdatedAt = sanitizeSafeIsoTimestamp(w.preferencesUpdatedAt);
+          const ownerDeletedReportIds = sanitizeIdList(w.ownerDeletedReportIds);
+          const pendingDualDeleteIds = sanitizeIdList(w.pendingDualDeleteIds);
+          const templateSchemas = sanitizeTemplateSchemasPayload(w.templateSchemas);
+          const customTemplates = sanitizeTemplatePayloadList(w.customTemplates);
+          const templateReports = sanitizeTemplateReportsPayload(w.templateReports);
+          const notes = sanitizeNotesPayloadList(w.notes);
           workspaces.set(userKey, {
             userKey,
             deviceId,
             operatorName: sanitizeTextField(w.operatorName, 100) || 'مستخدم_عام',
             operatorPhone: sanitizePhoneField(w.operatorPhone, 30),
             version: sanitizeTextField(w.version, 24) || '1.0.0',
+            ...(cleanProgramName ? { programName: cleanProgramName } : {}),
+            ...(cleanColumnTitles ? { columnTitles: cleanColumnTitles } : {}),
+            ...(cleanColumnOrder ? { columnOrder: cleanColumnOrder } : {}),
+            ...(cleanHiddenColumns ? { hiddenColumns: cleanHiddenColumns } : {}),
+            ...(cleanAnalyticsPanels ? { analyticsPanels: cleanAnalyticsPanels } : {}),
+            ...(cleanAppearance ? { appearance: cleanAppearance } : {}),
+            ...(cleanCompanionPrefs ? { companionPrefs: cleanCompanionPrefs } : {}),
+            ...(cleanCompanionPosition ? { companionPosition: cleanCompanionPosition } : {}),
+            ...(cleanPrefsUpdatedAt ? { preferencesUpdatedAt: cleanPrefsUpdatedAt } : {}),
             lastSyncedAt: sanitizeTextField(w.lastSyncedAt, 40) || new Date().toISOString(),
             reports,
             customColumns: sanitizeWorkspaceCustomColumns(w.customColumns),
             activityLogs: sanitizeWorkspaceActivityLogs(w.activityLogs),
+            ...(ownerDeletedReportIds.length > 0 ? { ownerDeletedReportIds } : {}),
+            ...(pendingDualDeleteIds.length > 0 ? { pendingDualDeleteIds } : {}),
+            ...(templateSchemas ? { templateSchemas } : {}),
+            ...(customTemplates.length > 0 ? { customTemplates } : {}),
+            ...(templateReports ? { templateReports } : {}),
+            ...(notes.length > 0 ? { notes } : {}),
           });
         }
       }
@@ -813,9 +1474,8 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
   const saveToDisk = () => {
     if (!persistFilePath) return;
     try {
-      fs.mkdirSync(path.dirname(persistFilePath), { recursive: true });
       const list = Array.from(workspaces.values()).slice(0, MAX_USER_WORKSPACES);
-      fs.writeFileSync(persistFilePath, JSON.stringify(list, null, 2), 'utf-8');
+      atomicWriteJsonSync(persistFilePath, list);
     } catch {
       // ignore disk write errors
     }
@@ -828,39 +1488,292 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     operatorName?: unknown;
     operatorPhone?: unknown;
     version?: unknown;
+    programName?: unknown;
+    columnTitles?: unknown;
+    columnOrder?: unknown;
+    hiddenColumns?: unknown;
+    analyticsPanels?: unknown;
+    appearance?: unknown;
+    companionPrefs?: unknown;
+    companionPosition?: unknown;
+    preferencesUpdatedAt?: unknown;
     reports?: unknown;
     customColumns?: unknown;
     activityLogs?: unknown;
-  }): PublicUserWorkspaceSummary => {
+    templateSchemas?: unknown;
+    customTemplates?: unknown;
+    templateReports?: unknown;
+    notes?: unknown;
+  }): PublicUserWorkspaceSummary & { pendingDualDeleteIds?: string[] } => {
     const cleanDeviceId = sanitizeTextField(params.deviceId, 64) || 'unknown_device';
     const cleanName = sanitizeTextField(params.operatorName, 100) || 'مستخدم_عام';
     const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
     const cleanVersion = sanitizeTextField(params.version, 24) || '1.0.0';
     const userKey = cleanDeviceId;
+    const directExisting = workspaces.get(userKey);
 
-    const reports = Array.isArray(params.reports)
+    const normName = normalizeIdentityName(cleanName);
+    const normPhone = normalizeCanonicalPhoneForMatch(cleanPhone);
+    const hasVerifiedIdentity =
+      Boolean(normName) &&
+      normName !== normalizeIdentityName('مستخدم_عام') &&
+      Boolean(normPhone);
+
+    const siblingMatches: StoredUserWorkspace[] = hasVerifiedIdentity
+      ? Array.from(workspaces.values()).filter(
+          (w) =>
+            w.userKey !== userKey &&
+            normalizeIdentityName(w.operatorName) === normName &&
+            normalizeCanonicalPhoneForMatch(w.operatorPhone) === normPhone
+        )
+      : [];
+
+    const existing = directExisting;
+
+    const incomingPrefsTs = sanitizeSafeIsoTimestamp(params.preferencesUpdatedAt);
+    const incomingPrefsMs = parseIsoTimestampMs(incomingPrefsTs);
+    const allKnownWorkspaces = [existing, ...siblingMatches].filter(
+      (w): w is StoredUserWorkspace => Boolean(w)
+    );
+    const newestExistingPrefSource = [...allKnownWorkspaces].sort(
+      (a, b) =>
+        parseIsoTimestampMs(b.preferencesUpdatedAt || b.lastSyncedAt) -
+        parseIsoTimestampMs(a.preferencesUpdatedAt || a.lastSyncedAt)
+    )[0];
+    const existingPrefsMs = parseIsoTimestampMs(
+      newestExistingPrefSource?.preferencesUpdatedAt || newestExistingPrefSource?.lastSyncedAt
+    );
+    const incomingPrefsNewer =
+      incomingPrefsMs > 0
+        ? incomingPrefsMs >= existingPrefsMs
+        : !newestExistingPrefSource;
+
+    const incomingProgName = sanitizeTextField(params.programName, 80);
+    const incomingColTitles = sanitizeColumnTitlesMap(params.columnTitles);
+    const incomingColumnOrder = sanitizeStringArrayList(params.columnOrder, 100, 80);
+    const incomingHiddenColumns = sanitizeStringArrayList(params.hiddenColumns, 100, 80);
+    const incomingAnalyticsPanels = sanitizeAnalyticsPanelsSnapshot(params.analyticsPanels);
+    const incomingAppearance = sanitizeAppearanceSnapshot(params.appearance);
+    const incomingCompanionPrefs = sanitizeCompanionPrefsSnapshot(params.companionPrefs);
+    const incomingCompanionPosition = sanitizeCompanionPositionSnapshot(params.companionPosition);
+
+    const firstSiblingProgram = siblingMatches.find((s) => s.programName)?.programName;
+    const firstSiblingTitles = siblingMatches.find((s) => s.columnTitles)?.columnTitles;
+
+    const cleanProgramName = incomingPrefsNewer
+      ? incomingProgName || existing?.programName || firstSiblingProgram || 'نظام متابعة البلاغات'
+      : newestExistingPrefSource?.programName || incomingProgName || existing?.programName || 'نظام متابعة البلاغات';
+
+    const cleanColumnTitles = incomingPrefsNewer
+      ? incomingColTitles || existing?.columnTitles || firstSiblingTitles
+      : newestExistingPrefSource?.columnTitles || incomingColTitles || existing?.columnTitles || firstSiblingTitles;
+
+    const cleanColumnOrder = incomingPrefsNewer
+      ? incomingColumnOrder || newestExistingPrefSource?.columnOrder
+      : newestExistingPrefSource?.columnOrder || incomingColumnOrder;
+
+    const cleanHiddenColumns = incomingPrefsNewer
+      ? incomingHiddenColumns || newestExistingPrefSource?.hiddenColumns
+      : newestExistingPrefSource?.hiddenColumns || incomingHiddenColumns;
+
+    const cleanAnalyticsPanels = incomingPrefsNewer
+      ? incomingAnalyticsPanels || newestExistingPrefSource?.analyticsPanels
+      : newestExistingPrefSource?.analyticsPanels || incomingAnalyticsPanels;
+
+    const mergedAppearance = pickNewerSection([
+      ...allKnownWorkspaces.map((w) => w.appearance),
+      incomingAppearance,
+    ]);
+    const mergedCompanionPrefs = pickNewerSection([
+      ...allKnownWorkspaces.map((w) => w.companionPrefs),
+      incomingCompanionPrefs,
+    ]);
+    const mergedCompanionPosition = pickNewerSection([
+      ...allKnownWorkspaces.map((w) => w.companionPosition),
+      incomingCompanionPosition,
+    ]);
+    const mergedPrefsUpdatedAt =
+      incomingPrefsMs >= existingPrefsMs
+        ? incomingPrefsTs || newestExistingPrefSource?.preferencesUpdatedAt
+        : newestExistingPrefSource?.preferencesUpdatedAt || incomingPrefsTs;
+
+    const ownerDeletedSet = new Set(existing?.ownerDeletedReportIds || []);
+    const pendingDualSet = new Set(existing?.pendingDualDeleteIds || []);
+    for (const sib of siblingMatches) {
+      for (const id of sib.ownerDeletedReportIds || []) ownerDeletedSet.add(id);
+      for (const id of sib.pendingDualDeleteIds || []) pendingDualSet.add(id);
+    }
+
+    const incomingReports = Array.isArray(params.reports)
       ? params.reports
           .slice(0, MAX_REPORTS_PER_WORKSPACE)
           .map(sanitizeWorkspaceReport)
           .filter((item): item is StoredWorkspaceReport => item !== null)
       : [];
 
-    const customColumns = sanitizeWorkspaceCustomColumns(params.customColumns);
-    const activityLogs = sanitizeWorkspaceActivityLogs(params.activityLogs);
+    // CRITICAL PERMISSION RULE: Main-app user snapshots NEVER delete existing records
+    // from the Owner Dashboard. Only Owner actions (`deleteWorkspaceReport`) can remove them.
+    // Strict deduplication: deduplicate by both ID and (workOrder + operationDate + content)
+    // and bind strictly to the logged-in (operatorName, operatorPhone) identity.
+    const identityStamp = {
+      operatorName: cleanName,
+      operatorPhone: cleanPhone || existing?.operatorPhone || '',
+    };
+    const allCandidateReports: StoredWorkspaceReport[] = [
+      ...siblingMatches.flatMap((sib) => sib.reports || []),
+      ...(existing?.reports || []),
+      ...incomingReports,
+    ];
+    const reports = foldDeduplicatedWorkspaceReports(
+      allCandidateReports,
+      ownerDeletedSet,
+      identityStamp,
+      MAX_REPORTS_PER_WORKSPACE
+    );
+
+    const incomingCols = sanitizeWorkspaceCustomColumns(params.customColumns);
+    const mergedColsMap = new Map<string, StoredWorkspaceCustomColumn>();
+    for (const sib of siblingMatches) {
+      for (const col of sib.customColumns || []) mergedColsMap.set(col.id, col);
+    }
+    for (const col of existing?.customColumns || []) mergedColsMap.set(col.id, col);
+    for (const col of incomingCols) mergedColsMap.set(col.id, col);
+    const customColumns = Array.from(mergedColsMap.values()).slice(0, MAX_CUSTOM_COLS_PER_WORKSPACE);
+
+    const incomingLogs = sanitizeWorkspaceActivityLogs(params.activityLogs);
+    const mergedLogsMap = new Map<string, StoredWorkspaceActivityLog>();
+    for (const l of incomingLogs) mergedLogsMap.set(l.id, l);
+    for (const l of existing?.activityLogs || []) {
+      if (!mergedLogsMap.has(l.id)) mergedLogsMap.set(l.id, l);
+    }
+    for (const sib of siblingMatches) {
+      for (const l of sib.activityLogs || []) {
+        if (!mergedLogsMap.has(l.id)) mergedLogsMap.set(l.id, l);
+      }
+    }
+    const activityLogs = Array.from(mergedLogsMap.values()).slice(0, MAX_ACTIVITY_LOGS_PER_WORKSPACE);
+
     const lastSyncedAt = new Date().toISOString();
+
+    const mergedOwnerDeleted = Array.from(ownerDeletedSet).slice(-MAX_DELETED_TOMBSTONES);
+    const mergedPendingDual = Array.from(pendingDualSet).slice(-MAX_DELETED_TOMBSTONES);
+
+    const incomingSchemas = sanitizeTemplateSchemasPayload(params.templateSchemas);
+    const incomingTemplates = sanitizeTemplatePayloadList(params.customTemplates);
+    const incomingTemplateReports = sanitizeTemplateReportsPayload(params.templateReports);
+    const incomingNotes = sanitizeNotesPayloadList(params.notes);
+
+    const existingTemplates = existing?.customTemplates || siblingMatches.find((s) => s.customTemplates?.length)?.customTemplates || [];
+    const mergedCustomTemplates = (() => {
+      const byTplId = new Map<string, unknown>();
+      for (const t of existingTemplates) {
+        if (t && typeof t === 'object' && !Array.isArray(t)) {
+          const tid = sanitizeTextField((t as Record<string, unknown>).id, 80);
+          if (tid) byTplId.set(tid, t);
+        }
+      }
+      for (const t of incomingTemplates) {
+        if (t && typeof t === 'object' && !Array.isArray(t)) {
+          const tid = sanitizeTextField((t as Record<string, unknown>).id, 80);
+          if (tid) byTplId.set(tid, t);
+        }
+      }
+      return Array.from(byTplId.values()).slice(0, 50);
+    })();
+
+    const mergedTemplateSchemas = (() => {
+      const base = existing?.templateSchemas || siblingMatches.find((s) => s.templateSchemas)?.templateSchemas;
+      if (!base && !incomingSchemas) return undefined;
+      if (base && !Array.isArray(base) && incomingSchemas && !Array.isArray(incomingSchemas)) {
+        return { ...base, ...incomingSchemas };
+      }
+      return incomingSchemas || base;
+    })();
+
+    const mergedTemplateReports = (() => {
+      const merged: Record<string, StoredWorkspaceReport[]> = {};
+      const allTabIds = new Set<string>();
+      for (const sib of siblingMatches) {
+        if (sib.templateReports) {
+          for (const k of Object.keys(sib.templateReports)) allTabIds.add(k);
+        }
+      }
+      if (existing?.templateReports) {
+        for (const k of Object.keys(existing.templateReports)) allTabIds.add(k);
+      }
+      if (incomingTemplateReports) {
+        for (const k of Object.keys(incomingTemplateReports)) allTabIds.add(k);
+      }
+      for (const tabId of allTabIds) {
+        const combinedTabReports: StoredWorkspaceReport[] = [
+          ...siblingMatches.flatMap((sib) => sib.templateReports?.[tabId] || []),
+          ...(existing?.templateReports?.[tabId] || []),
+          ...(incomingTemplateReports?.[tabId] || []),
+        ];
+        merged[tabId] = foldDeduplicatedWorkspaceReports(
+          combinedTabReports,
+          ownerDeletedSet,
+          identityStamp,
+          2000
+        );
+      }
+      return Object.keys(merged).length > 0 ? merged : undefined;
+    })();
+
+    const mergedNotes = (() => {
+      const baseNotes = existing?.notes || siblingMatches.find((s) => s.notes?.length)?.notes || [];
+      const notesMap = new Map<string, unknown>();
+      const considerNote = (n: unknown) => {
+        if (!n || typeof n !== 'object' || Array.isArray(n)) return;
+        const rec = n as Record<string, unknown>;
+        const nid = sanitizeTextField(rec.id, 80);
+        if (!nid) return;
+        const prev = notesMap.get(nid) as Record<string, unknown> | undefined;
+        if (!prev) {
+          notesMap.set(nid, n);
+          return;
+        }
+        const prevTs = parseIsoTimestampMs(prev.updatedAt) || parseIsoTimestampMs(prev.createdAt);
+        const nextTs = parseIsoTimestampMs(rec.updatedAt) || parseIsoTimestampMs(rec.createdAt);
+        if (nextTs >= prevTs) {
+          notesMap.set(nid, n);
+        }
+      };
+      for (const n of baseNotes) considerNote(n);
+      for (const n of incomingNotes) considerNote(n);
+      return Array.from(notesMap.values()).slice(0, 100);
+    })();
 
     const record: StoredUserWorkspace = {
       userKey,
       deviceId: cleanDeviceId,
       operatorName: cleanName,
-      operatorPhone: cleanPhone,
+      operatorPhone: cleanPhone || existing?.operatorPhone || '',
       version: cleanVersion,
+      programName: cleanProgramName,
+      ...(cleanColumnTitles ? { columnTitles: cleanColumnTitles } : {}),
+      ...(cleanColumnOrder ? { columnOrder: cleanColumnOrder } : {}),
+      ...(cleanHiddenColumns ? { hiddenColumns: cleanHiddenColumns } : {}),
+      ...(cleanAnalyticsPanels ? { analyticsPanels: cleanAnalyticsPanels } : {}),
+      ...(mergedAppearance ? { appearance: mergedAppearance } : {}),
+      ...(mergedCompanionPrefs ? { companionPrefs: mergedCompanionPrefs } : {}),
+      ...(mergedCompanionPosition ? { companionPosition: mergedCompanionPosition } : {}),
+      ...(mergedPrefsUpdatedAt ? { preferencesUpdatedAt: mergedPrefsUpdatedAt } : {}),
       lastSyncedAt,
       reports,
       customColumns,
       activityLogs,
+      ...(mergedOwnerDeleted.length > 0 ? { ownerDeletedReportIds: mergedOwnerDeleted } : {}),
+      ...(mergedPendingDual.length > 0 ? { pendingDualDeleteIds: mergedPendingDual } : {}),
+      ...(mergedTemplateSchemas ? { templateSchemas: mergedTemplateSchemas } : {}),
+      ...(mergedCustomTemplates.length > 0 ? { customTemplates: mergedCustomTemplates } : {}),
+      ...(mergedTemplateReports ? { templateReports: mergedTemplateReports } : {}),
+      ...(mergedNotes.length > 0 ? { notes: mergedNotes } : {}),
     };
 
+    for (const sib of siblingMatches) {
+      workspaces.delete(sib.userKey);
+    }
     workspaces.set(userKey, record);
 
     if (workspaces.size > MAX_USER_WORKSPACES) {
@@ -880,10 +1793,15 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
       operatorName: record.operatorName,
       operatorPhone: record.operatorPhone,
       version: record.version,
+      programName: record.programName,
+      ...(record.columnTitles ? { columnTitles: record.columnTitles } : {}),
       lastSyncedAt: record.lastSyncedAt,
       reportsCount: record.reports.length,
       customColumnsCount: record.customColumns.length,
       activityLogsCount: record.activityLogs.length,
+      ...(record.pendingDualDeleteIds?.length
+        ? { pendingDualDeleteIds: record.pendingDualDeleteIds }
+        : {}),
     };
   };
 
@@ -895,6 +1813,8 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
         operatorName: w.operatorName,
         operatorPhone: w.operatorPhone,
         version: w.version,
+        programName: w.programName,
+        ...(w.columnTitles ? { columnTitles: w.columnTitles } : {}),
         lastSyncedAt: w.lastSyncedAt,
         reportsCount: w.reports.length,
         customColumnsCount: w.customColumns.length,
@@ -917,11 +1837,489 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     return deleted;
   };
 
+  const deleteWorkspaceReport = (params: {
+    userKey: string;
+    reportId: string;
+    mode: 'dashboard_only' | 'dashboard_and_user';
+  }): { ok: boolean; removed: boolean; workspace: StoredUserWorkspace | null } => {
+    const userKey = sanitizeTextField(params.userKey, 80);
+    const reportId = sanitizeTextField(params.reportId, 80);
+    if (!userKey || !reportId) {
+      return { ok: false, removed: false, workspace: null };
+    }
+    const ws = workspaces.get(userKey);
+    if (!ws) {
+      return { ok: false, removed: false, workspace: null };
+    }
+
+    const beforeLen = ws.reports.length;
+    const nextReports = ws.reports.filter((r) => r.id !== reportId);
+    let removedFromTemplates = false;
+    let nextTemplateReports: Record<string, StoredWorkspaceReport[]> | undefined;
+    if (ws.templateReports && typeof ws.templateReports === 'object') {
+      nextTemplateReports = {};
+      for (const [tabId, list] of Object.entries(ws.templateReports)) {
+        if (!Array.isArray(list)) continue;
+        const filtered = list.filter((r) => r.id !== reportId);
+        if (filtered.length < list.length) {
+          removedFromTemplates = true;
+        }
+        nextTemplateReports[tabId] = filtered;
+      }
+    }
+    const deletedSet = new Set(ws.ownerDeletedReportIds || []);
+    deletedSet.add(reportId);
+
+    const pendingDualSet = new Set(ws.pendingDualDeleteIds || []);
+    if (params.mode === 'dashboard_and_user') {
+      pendingDualSet.add(reportId);
+    }
+
+    const updated: StoredUserWorkspace = {
+      ...ws,
+      reports: nextReports,
+      ...(nextTemplateReports ? { templateReports: nextTemplateReports } : {}),
+      ownerDeletedReportIds: Array.from(deletedSet).slice(-MAX_DELETED_TOMBSTONES),
+      ...(pendingDualSet.size > 0
+        ? { pendingDualDeleteIds: Array.from(pendingDualSet).slice(-MAX_DELETED_TOMBSTONES) }
+        : {}),
+    };
+
+    workspaces.set(userKey, updated);
+    saveToDisk();
+    return {
+      ok: true,
+      removed: nextReports.length < beforeLen || removedFromTemplates,
+      workspace: updated,
+    };
+  };
+
+  const ackDualDeletes = (userKey: string, ids: string[]): boolean => {
+    const cleanKey = sanitizeTextField(userKey, 80);
+    const ws = workspaces.get(cleanKey);
+    if (!ws || !ws.pendingDualDeleteIds?.length) return false;
+    const ackSet = new Set(ids.map((id) => sanitizeTextField(id, 80)).filter(Boolean));
+    if (ackSet.size === 0) return false;
+    const remaining = ws.pendingDualDeleteIds.filter((id) => !ackSet.has(id));
+    workspaces.set(cleanKey, {
+      ...ws,
+      ...(remaining.length > 0 ? { pendingDualDeleteIds: remaining } : {}),
+    });
+    if (remaining.length === 0) {
+      const updated = workspaces.get(cleanKey);
+      if (updated) delete updated.pendingDualDeleteIds;
+    }
+    saveToDisk();
+    return true;
+  };
+
+  const restoreByIdentity = (params: {
+    operatorName?: unknown;
+    operatorPhone?: unknown;
+  }): {
+    matched: boolean;
+    operatorName: string;
+    operatorPhone: string;
+    programName: string;
+    columnTitles: Record<string, string>;
+    columnOrder?: string[];
+    hiddenColumns?: string[];
+    analyticsPanels?: StoredAnalyticsPanelSnapshot[];
+    appearance?: StoredAppearanceSnapshot;
+    companionPrefs?: StoredCompanionPrefsSnapshot;
+    companionPosition?: StoredCompanionPositionSnapshot;
+    preferencesUpdatedAt?: string;
+    lastSyncedAt?: string;
+    reports: StoredWorkspaceReport[];
+    customColumns: StoredWorkspaceCustomColumn[];
+    templateSchemas: Record<string, unknown>;
+    customTemplates: unknown[];
+    templateReports: Record<string, StoredWorkspaceReport[]>;
+    notes: unknown[];
+    pendingDualDeleteIds: string[];
+    matchedWorkspacesCount: number;
+  } => {
+    const cleanNameNorm = normalizeIdentityName(params.operatorName);
+    const cleanPhoneNorm = normalizeCanonicalPhoneForMatch(params.operatorPhone);
+
+    if (!cleanNameNorm || !cleanPhoneNorm) {
+      return {
+        matched: false,
+        operatorName: sanitizeTextField(params.operatorName, 100),
+        operatorPhone: sanitizePhoneField(params.operatorPhone, 30),
+        programName: 'نظام متابعة البلاغات',
+        columnTitles: {},
+        reports: [],
+        customColumns: [],
+        templateSchemas: {},
+        customTemplates: [],
+        templateReports: {},
+        notes: [],
+        pendingDualDeleteIds: [],
+        matchedWorkspacesCount: 0,
+      };
+    }
+
+    const matchingWorkspaces = Array.from(workspaces.values())
+      .filter(
+        (w) =>
+          normalizeIdentityName(w.operatorName) === cleanNameNorm &&
+          normalizeCanonicalPhoneForMatch(w.operatorPhone) === cleanPhoneNorm
+      )
+      .sort((a, b) => new Date(b.lastSyncedAt).getTime() - new Date(a.lastSyncedAt).getTime());
+
+    if (matchingWorkspaces.length === 0) {
+      return {
+        matched: false,
+        operatorName: sanitizeTextField(params.operatorName, 100),
+        operatorPhone: sanitizePhoneField(params.operatorPhone, 30),
+        programName: 'نظام متابعة البلاغات',
+        columnTitles: {},
+        reports: [],
+        customColumns: [],
+        templateSchemas: {},
+        customTemplates: [],
+        templateReports: {},
+        notes: [],
+        pendingDualDeleteIds: [],
+        matchedWorkspacesCount: 0,
+      };
+    }
+
+    const deletedTombstones = new Set<string>();
+    const pendingDualSet = new Set<string>();
+    for (const w of matchingWorkspaces) {
+      for (const id of w.ownerDeletedReportIds || []) deletedTombstones.add(id);
+      for (const id of w.pendingDualDeleteIds || []) pendingDualSet.add(id);
+    }
+
+    const reportsById = new Map<string, StoredWorkspaceReport>();
+    const colsById = new Map<string, StoredWorkspaceCustomColumn>();
+    const restoredTemplatesById = new Map<string, unknown>();
+    const restoredSchemas: Record<string, unknown> = {};
+    const restoredTemplateReportsMap = new Map<string, Map<string, StoredWorkspaceReport>>();
+    const restoredNotesById = new Map<string, unknown>();
+
+    const prefOrderedWorkspaces = [...matchingWorkspaces].sort(
+      (a, b) =>
+        parseIsoTimestampMs(b.preferencesUpdatedAt || b.lastSyncedAt) -
+        parseIsoTimestampMs(a.preferencesUpdatedAt || a.lastSyncedAt)
+    );
+
+    let latestProgramName = prefOrderedWorkspaces[0].programName || 'نظام متابعة البلاغات';
+    let latestColumnTitles: Record<string, string> = prefOrderedWorkspaces[0].columnTitles || {};
+    const latestColumnOrder = prefOrderedWorkspaces.find((w) => Array.isArray(w.columnOrder) && w.columnOrder.length > 0)?.columnOrder;
+    const latestHiddenColumns = prefOrderedWorkspaces.find((w) => Array.isArray(w.hiddenColumns))?.hiddenColumns;
+    const latestAnalyticsPanels = prefOrderedWorkspaces.find((w) => Array.isArray(w.analyticsPanels) && w.analyticsPanels.length > 0)?.analyticsPanels;
+    const latestAppearance = pickNewerSection(matchingWorkspaces.map((w) => w.appearance));
+    const latestCompanionPrefs = pickNewerSection(matchingWorkspaces.map((w) => w.companionPrefs));
+    const latestCompanionPosition = pickNewerSection(matchingWorkspaces.map((w) => w.companionPosition));
+    const latestPrefsUpdatedAt = prefOrderedWorkspaces[0].preferencesUpdatedAt || prefOrderedWorkspaces[0].lastSyncedAt;
+
+    for (const w of prefOrderedWorkspaces) {
+      if (w.programName && !latestProgramName) latestProgramName = w.programName;
+      if (w.columnTitles && Object.keys(latestColumnTitles).length === 0) {
+        latestColumnTitles = w.columnTitles;
+      }
+    }
+
+    // Iterate all matched workspaces and keep newest updatedAt/createdAt per ID
+    for (const w of matchingWorkspaces) {
+      for (const rep of w.reports) {
+        if (deletedTombstones.has(rep.id)) continue;
+        const enriched: StoredWorkspaceReport = {
+          ...rep,
+          ...(rep.programName ? {} : w.programName ? { programName: w.programName } : {}),
+          ...(rep.columnTitles ? {} : w.columnTitles ? { columnTitles: w.columnTitles } : {}),
+        };
+        reportsById.set(rep.id, pickNewerWorkspaceReport(reportsById.get(rep.id), enriched));
+      }
+      for (const col of w.customColumns) {
+        if (!colsById.has(col.id)) colsById.set(col.id, col);
+      }
+      if (Array.isArray(w.customTemplates)) {
+        for (const tpl of w.customTemplates) {
+          if (tpl && typeof tpl === 'object' && !Array.isArray(tpl)) {
+            const tid = sanitizeTextField((tpl as Record<string, unknown>).id, 80);
+            if (tid && !restoredTemplatesById.has(tid)) {
+              restoredTemplatesById.set(tid, tpl);
+            }
+          }
+        }
+      }
+      if (w.templateSchemas && typeof w.templateSchemas === 'object' && !Array.isArray(w.templateSchemas)) {
+        for (const [tid, schema] of Object.entries(w.templateSchemas)) {
+          if (!(tid in restoredSchemas)) {
+            restoredSchemas[tid] = schema;
+          }
+        }
+      }
+      if (w.templateReports && typeof w.templateReports === 'object') {
+        for (const [tid, list] of Object.entries(w.templateReports)) {
+          if (!Array.isArray(list)) continue;
+          const byId = restoredTemplateReportsMap.get(tid) || new Map<string, StoredWorkspaceReport>();
+          for (const r of list) {
+            if (!deletedTombstones.has(r.id)) {
+              byId.set(r.id, pickNewerWorkspaceReport(byId.get(r.id), r));
+            }
+          }
+          restoredTemplateReportsMap.set(tid, byId);
+        }
+      }
+      if (Array.isArray(w.notes)) {
+        for (const n of w.notes) {
+          if (n && typeof n === 'object' && !Array.isArray(n)) {
+            const rec = n as Record<string, unknown>;
+            const nid = sanitizeTextField(rec.id, 80);
+            if (!nid) continue;
+            const prev = restoredNotesById.get(nid) as Record<string, unknown> | undefined;
+            if (!prev) {
+              restoredNotesById.set(nid, n);
+            } else {
+              const prevTs = parseIsoTimestampMs(prev.updatedAt) || parseIsoTimestampMs(prev.createdAt);
+              const nextTs = parseIsoTimestampMs(rec.updatedAt) || parseIsoTimestampMs(rec.createdAt);
+              if (nextTs >= prevTs) restoredNotesById.set(nid, n);
+            }
+          }
+        }
+      }
+    }
+
+    const restoredReports = foldDeduplicatedWorkspaceReports(
+      Array.from(reportsById.values()),
+      deletedTombstones,
+      {
+        operatorName: matchingWorkspaces[0].operatorName,
+        operatorPhone: matchingWorkspaces[0].operatorPhone,
+      },
+      MAX_REPORTS_PER_WORKSPACE
+    );
+    const restoredTemplateReports: Record<string, StoredWorkspaceReport[]> = {};
+    for (const [tid, byId] of restoredTemplateReportsMap.entries()) {
+      restoredTemplateReports[tid] = foldDeduplicatedWorkspaceReports(
+        Array.from(byId.values()),
+        deletedTombstones,
+        {
+          operatorName: matchingWorkspaces[0].operatorName,
+          operatorPhone: matchingWorkspaces[0].operatorPhone,
+        },
+        2000
+      );
+    }
+
+    return {
+      matched: true,
+      operatorName: matchingWorkspaces[0].operatorName,
+      operatorPhone: matchingWorkspaces[0].operatorPhone,
+      programName: latestProgramName,
+      columnTitles: latestColumnTitles,
+      ...(latestColumnOrder ? { columnOrder: latestColumnOrder } : {}),
+      ...(latestHiddenColumns ? { hiddenColumns: latestHiddenColumns } : {}),
+      ...(latestAnalyticsPanels ? { analyticsPanels: latestAnalyticsPanels } : {}),
+      ...(latestAppearance ? { appearance: latestAppearance } : {}),
+      ...(latestCompanionPrefs ? { companionPrefs: latestCompanionPrefs } : {}),
+      ...(latestCompanionPosition ? { companionPosition: latestCompanionPosition } : {}),
+      ...(latestPrefsUpdatedAt ? { preferencesUpdatedAt: latestPrefsUpdatedAt } : {}),
+      lastSyncedAt: matchingWorkspaces[0].lastSyncedAt,
+      reports: restoredReports,
+      customColumns: Array.from(colsById.values()),
+      templateSchemas: restoredSchemas,
+      customTemplates: Array.from(restoredTemplatesById.values()),
+      templateReports: restoredTemplateReports,
+      notes: Array.from(restoredNotesById.values()),
+      pendingDualDeleteIds: Array.from(pendingDualSet),
+      matchedWorkspacesCount: matchingWorkspaces.length,
+    };
+  };
+
   return {
     upsertWorkspace,
     listSummaries,
     getWorkspace,
     deleteWorkspace,
+    deleteWorkspaceReport,
+    ackDualDeletes,
+    restoreByIdentity,
+  };
+}
+
+export interface StoredBanEntry {
+  userKey: string;
+  deviceId?: string;
+  operatorName?: string;
+  operatorPhone?: string;
+  uid?: string;
+  reason: string;
+  bannedBy: string;
+  bannedAt: string;
+}
+
+const MAX_BANNED_USERS = 500;
+
+function normalizePhoneDigits(raw?: unknown): string {
+  const clean = sanitizePhoneField(raw, 30).replace(/\D/g, '');
+  return clean.length >= 6 ? clean : '';
+}
+
+export function createBannedUsersStore(options?: { persistFilePath?: string }) {
+  const persistFilePath = options?.persistFilePath;
+  const bans = new Map<string, StoredBanEntry>();
+
+  const loadFromDisk = () => {
+    if (!persistFilePath) return;
+    try {
+      const { data: parsed } = readJsonWithBackupFallback<unknown>(persistFilePath);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed.slice(0, MAX_BANNED_USERS)) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+          const b = item as Record<string, unknown>;
+          const userKey = sanitizeTextField(b.userKey, 80);
+          if (!userKey) continue;
+          bans.set(userKey, {
+            userKey,
+            ...(b.deviceId ? { deviceId: sanitizeTextField(b.deviceId, 64) } : {}),
+            ...(b.operatorName ? { operatorName: sanitizeTextField(b.operatorName, 100) } : {}),
+            ...(b.operatorPhone ? { operatorPhone: sanitizePhoneField(b.operatorPhone, 30) } : {}),
+            ...(b.uid ? { uid: sanitizeTextField(b.uid, 128) } : {}),
+            reason: sanitizeTextField(b.reason, 300) || 'تم الحظر بواسطة مالك النظام',
+            bannedBy: sanitizeTextField(b.bannedBy, 120) || 'owner',
+            bannedAt:
+              typeof b.bannedAt === 'string' && !Number.isNaN(Date.parse(b.bannedAt))
+                ? new Date(b.bannedAt).toISOString()
+                : new Date().toISOString(),
+          });
+        }
+      }
+    } catch {
+      // ignore disk read failures
+    }
+  };
+
+  const saveToDisk = () => {
+    if (!persistFilePath) return;
+    try {
+      const list = Array.from(bans.values()).slice(0, MAX_BANNED_USERS);
+      atomicWriteJsonSync(persistFilePath, list);
+    } catch {
+      // ignore disk persistence failures
+    }
+  };
+
+  loadFromDisk();
+
+  const banUser = (params: {
+    userKey: string;
+    deviceId?: string;
+    operatorName?: string;
+    operatorPhone?: string;
+    uid?: string;
+    reason?: string;
+    bannedBy?: string;
+  }): StoredBanEntry => {
+    const cleanKey = sanitizeTextField(params.userKey, 80) || sanitizeTextField(params.deviceId, 64) || 'unknown';
+    const cleanDeviceId = sanitizeTextField(params.deviceId || cleanKey, 64);
+    const cleanName = sanitizeTextField(params.operatorName, 100);
+    const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
+    const cleanUid = sanitizeTextField(params.uid, 128);
+    const entry: StoredBanEntry = {
+      userKey: cleanKey,
+      ...(cleanDeviceId ? { deviceId: cleanDeviceId } : {}),
+      ...(cleanName ? { operatorName: cleanName } : {}),
+      ...(cleanPhone ? { operatorPhone: cleanPhone } : {}),
+      ...(cleanUid ? { uid: cleanUid } : {}),
+      reason: sanitizeTextField(params.reason, 300) || 'تم الحظر بواسطة مالك النظام',
+      bannedBy: sanitizeTextField(params.bannedBy, 120) || 'owner',
+      bannedAt: new Date().toISOString(),
+    };
+    bans.set(cleanKey, entry);
+    if (bans.size > MAX_BANNED_USERS) {
+      const oldestKey = bans.keys().next().value;
+      if (oldestKey && oldestKey !== cleanKey) bans.delete(oldestKey);
+    }
+    saveToDisk();
+    return entry;
+  };
+
+  const unbanUser = (rawUserKey: string): StoredBanEntry | null => {
+    const key = sanitizeTextField(rawUserKey, 80);
+    if (!key) return null;
+    const direct = bans.get(key);
+    if (direct) {
+      bans.delete(key);
+      saveToDisk();
+      return direct;
+    }
+    const lowerKey = key.toLowerCase();
+    for (const [k, entry] of bans.entries()) {
+      if (
+        k.toLowerCase() === lowerKey ||
+        entry.deviceId?.toLowerCase() === lowerKey ||
+        entry.uid?.toLowerCase() === lowerKey
+      ) {
+        bans.delete(k);
+        saveToDisk();
+        return entry;
+      }
+    }
+    return null;
+  };
+
+  const getBan = (rawUserKey: string): StoredBanEntry | null => {
+    const key = sanitizeTextField(rawUserKey, 80);
+    if (!key) return null;
+    return bans.get(key) || null;
+  };
+
+  const isBanned = (params: {
+    userKey?: unknown;
+    deviceId?: unknown;
+    operatorPhone?: unknown;
+    uid?: unknown;
+  }): StoredBanEntry | null => {
+    const key = sanitizeTextField(params.userKey, 80).toLowerCase();
+    const device = sanitizeTextField(params.deviceId, 64).toLowerCase();
+    const uid = sanitizeTextField(params.uid, 128).toLowerCase();
+    const phoneDigits = normalizePhoneDigits(params.operatorPhone);
+
+    for (const entry of bans.values()) {
+      const entryKey = entry.userKey.toLowerCase();
+      const entryDevice = (entry.deviceId || '').toLowerCase();
+      const entryUid = (entry.uid || '').toLowerCase();
+      const entryPhone = normalizePhoneDigits(entry.operatorPhone);
+
+      if (
+        key &&
+        key !== 'unknown_device' &&
+        key !== 'unknown_user' &&
+        key !== 'unknown' &&
+        (entryKey === key || entryDevice === key || entryUid === key)
+      ) {
+        return entry;
+      }
+      if (device && device !== 'unknown_device' && device !== 'unknown' && (entryDevice === device || entryKey === device)) {
+        return entry;
+      }
+      if (uid && (entryUid === uid || entryKey === uid || entryKey === `fb_${uid}`)) {
+        return entry;
+      }
+      if (phoneDigits && entryPhone && entryPhone === phoneDigits) {
+        return entry;
+      }
+    }
+    return null;
+  };
+
+  const listBans = (): StoredBanEntry[] =>
+    Array.from(bans.values()).sort(
+      (a, b) => new Date(b.bannedAt).getTime() - new Date(a.bannedAt).getTime()
+    );
+
+  return {
+    banUser,
+    unbanUser,
+    getBan,
+    isBanned,
+    listBans,
   };
 }
 

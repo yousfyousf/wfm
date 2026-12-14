@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   X,
@@ -16,13 +16,27 @@ import {
   Download,
   AlertCircle,
   ExternalLink,
+  FileSpreadsheet,
+  ArrowUpDown,
+  CheckSquare,
+  Square,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   formatLogsForTextExport,
   type ActivityActionType,
   type ActivityLogEntry,
 } from '../utils/activityLog';
+import {
+  copyTextToClipboard,
+  createActivityLogsCsvBlob,
+  createActivityLogsExcelBlob,
+  triggerDownloadFromBlob,
+} from '../utils/bulkExport';
+import { formatArabicRelativeTime } from '../utils/relativeTime';
 import type { PendingSaveFileRequest } from './SaveFileAsModal';
+
+type ActivitySortOption = 'newest' | 'oldest' | 'action';
 
 interface ActivityLogModalProps {
   isOpen: boolean;
@@ -30,6 +44,8 @@ interface ActivityLogModalProps {
   onClose: () => void;
   onFocusReport?: (workOrder: string) => void;
   onRequestSaveFile?: (request: PendingSaveFileRequest) => void;
+  onDeleteLogs?: (ids: string[]) => void;
+  onNotify?: (type: 'success' | 'info' | 'error', message: string) => void;
 }
 
 export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
@@ -38,11 +54,40 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
   onClose,
   onFocusReport,
   onRequestSaveFile,
+  onDeleteLogs,
+  onNotify,
 }) => {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedAction, setSelectedAction] = useState<ActivityActionType | 'all'>('all');
+  const [sortBy, setSortBy] = useState<ActivitySortOption>('newest');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState<boolean>(false);
+
+  const showNotice = (msg: string, toastType: 'success' | 'info' | 'error' = 'success') => {
+    setExportNotice(msg);
+    onNotify?.(toastType, msg);
+    window.setTimeout(() => {
+      setExportNotice((prev) => (prev === msg ? null : prev));
+    }, 3200);
+  };
+
+  useEffect(() => {
+    const existingIds = new Set(logs.map((l) => l.id));
+    setSelectedIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (existingIds.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [logs]);
 
   const filteredLogs = useMemo(() => {
     let result = [...logs];
@@ -64,8 +109,26 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
           l.displayDate.includes(q)
       );
     }
+
+    result.sort((a, b) => {
+      if (sortBy === 'action') {
+        return a.action.localeCompare(b.action);
+      }
+      const ta = new Date(a.timestamp).getTime() || 0;
+      const tb = new Date(b.timestamp).getTime() || 0;
+      return sortBy === 'oldest' ? ta - tb : tb - ta;
+    });
+
     return result;
-  }, [logs, selectedAction, searchQuery]);
+  }, [logs, selectedAction, searchQuery, sortBy]);
+
+  const selectedLogs = useMemo(
+    () => filteredLogs.filter((l) => selectedIds.has(l.id)),
+    [filteredLogs, selectedIds]
+  );
+
+  const allFilteredSelected =
+    filteredLogs.length > 0 && filteredLogs.every((l) => selectedIds.has(l.id));
 
   const counts = useMemo(() => {
     return {
@@ -77,34 +140,54 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
     };
   }, [logs]);
 
+  const toggleSelectOne = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const l of filteredLogs) next.delete(l.id);
+        return next;
+      });
+    } else {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const l of filteredLogs) next.add(l.id);
+        return next;
+      });
+    }
+  };
+
   const handleCopyText = async () => {
-    const text = formatLogsForTextExport(filteredLogs);
-    try {
-      await navigator.clipboard.writeText(text);
-      setExportNotice('تم نسخ سجل النشاطات إلى الحافظة بنجاح.');
-      setTimeout(() => setExportNotice(null), 3000);
-    } catch {
-      // Fallback
-      setExportNotice('يرجى استخدام زر التحميل لتنزيل الملف.');
-      setTimeout(() => setExportNotice(null), 3000);
+    const target = selectedLogs.length > 0 ? selectedLogs : filteredLogs;
+    const text = formatLogsForTextExport(target);
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      showNotice(
+        selectedLogs.length > 0
+          ? `تم نسخ ${selectedLogs.length} نشاطات محددة إلى الحافظة.`
+          : 'تم نسخ سجل النشاطات إلى الحافظة بنجاح.'
+      );
+    } else {
+      showNotice('تعذر النسخ التلقائي — استخدم أزرار التصدير.', 'error');
     }
   };
 
   const handleDownloadTextFile = () => {
-    const text = formatLogsForTextExport(filteredLogs);
+    const target = selectedLogs.length > 0 ? selectedLogs : filteredLogs;
+    if (target.length === 0) return;
+    const text = formatLogsForTextExport(target);
     const defaultFilename = `سجل_النشاطات_${new Date().toISOString().slice(0, 10)}.txt`;
     const downloadBlob = (filename: string) => {
-      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      setExportNotice(`تم تنزيل ملف "${filename}" بنجاح.`);
-      setTimeout(() => setExportNotice(null), 3000);
+      triggerDownloadFromBlob(new Blob([text], { type: 'text/plain;charset=utf-8' }), filename);
+      showNotice(`تم تنزيل ملف "${filename}" (${target.length} سجل).`);
     };
 
     if (onRequestSaveFile) {
@@ -112,21 +195,66 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
         title: 'حفظ سجل النشاطات (.txt)',
         defaultFilename,
         extension: 'txt',
+        onConfirm: downloadBlob,
+      });
+      return;
+    }
+    downloadBlob(defaultFilename);
+  };
+
+  const handleExportExcel = async (targetLogs: ActivityLogEntry[]) => {
+    if (targetLogs.length === 0) return;
+    const defaultFilename = `سجل_النشاطات_${new Date().toISOString().slice(0, 10)}.xlsx`;
+    const run = async (filename: string) => {
+      const blob = await createActivityLogsExcelBlob(targetLogs);
+      triggerDownloadFromBlob(blob, filename);
+      showNotice(`تم تصدير ${targetLogs.length} سجل إلى ملف Excel.`);
+    };
+
+    if (onRequestSaveFile) {
+      onRequestSaveFile({
+        title: 'تصدير سجل النشاطات إلى Excel (.xlsx)',
+        defaultFilename,
+        extension: 'xlsx',
         onConfirm: (finalFilename) => {
-          downloadBlob(finalFilename);
+          void run(finalFilename);
         },
       });
       return;
     }
-
-    downloadBlob(defaultFilename);
+    await run(defaultFilename);
   };
 
-  const copyWorkOrder = (wo: string, id: string) => {
-    navigator.clipboard.writeText(wo);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1800);
+  const handleExportCsv = (targetLogs: ActivityLogEntry[]) => {
+    if (targetLogs.length === 0) return;
+    const defaultFilename = `سجل_النشاطات_${new Date().toISOString().slice(0, 10)}.csv`;
+    const blob = createActivityLogsCsvBlob(targetLogs);
+    triggerDownloadFromBlob(blob, defaultFilename);
+    showNotice(`تم تصدير ${targetLogs.length} سجل إلى ملف CSV.`);
   };
+
+  const handleConfirmBulkDelete = () => {
+    const idsToDelete = Array.from(selectedIds);
+    if (idsToDelete.length === 0 || !onDeleteLogs) {
+      setConfirmDeleteOpen(false);
+      return;
+    }
+    onDeleteLogs(idsToDelete);
+    setSelectedIds(new Set());
+    setConfirmDeleteOpen(false);
+    showNotice(`تم حذف ${idsToDelete.length} سجلات نشاط محددة.`);
+  };
+
+  const copyWorkOrder = async (wo: string, id: string) => {
+    const ok = await copyTextToClipboard(wo);
+    if (ok) {
+      setCopiedId(id);
+      showNotice(`تم نسخ رقم أمر العمل: ${wo}`);
+      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
+    }
+  };
+
+  const hasActiveFilter = Boolean(searchQuery.trim()) || selectedAction !== 'all' || sortBy !== 'newest';
 
   return (
     <AnimatePresence>
@@ -140,368 +268,505 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
           role="dialog"
           aria-modal="true"
           aria-labelledby="activity-log-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-2.5 sm:p-4"
           onClick={onClose}
         >
           <motion.div
-            initial={{ opacity: 0, scale: 0.95, y: 14 }}
+            initial={{ opacity: 0, scale: 0.96, y: 14 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+            className="glass-surface w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100"
             onClick={(e) => e.stopPropagation()}
           >
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-[#1E3A5F] text-white shadow-sm">
-              <History className="w-5 h-5" aria-hidden="true" />
-            </div>
-            <div>
-              <h2
-                id="activity-log-title"
-                className="text-base font-bold text-slate-900 dark:text-slate-100"
-              >
-                سجل النشاطات وتتبع التعديلات
-              </h2>
-              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                قائمة مفصلة بآخر العمليات (إضافة، تعديل، حذف، استيراد) بالتاريخ والوقت للمساعدة في تتبع الأخطاء.
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            aria-label="إغلاق نافذة سجل النشاطات"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Notice */}
-        {exportNotice && (
-          <div className="px-6 py-2 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-semibold flex items-center gap-2 border-b border-emerald-200 dark:border-emerald-900">
-            <Check className="w-4 h-4 text-emerald-600" />
-            <span>{exportNotice}</span>
-          </div>
-        )}
-
-        {/* Filter bar */}
-        <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3">
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-            <div className="relative flex-1">
-              <Search
-                className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="بحث برقم أمر العمل، الموقع، المقاول، أو التفاصيل..."
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 pr-9 pl-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleCopyText}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-              >
-                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                نسخ السجل
-              </button>
-              <button
-                type="button"
-                onClick={handleDownloadTextFile}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-              >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                تصدير .txt
-              </button>
-            </div>
-          </div>
-
-          {/* Action filters */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <div className="flex items-center gap-2">
-              <label htmlFor="activity-action-select" className="text-xs font-semibold text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                تصفية العمليات:
-              </label>
-              <select
-                id="activity-action-select"
-                data-testid="activity-action-filter"
-                value={selectedAction}
-                onChange={(e) =>
-                  setSelectedAction(e.target.value as ActivityActionType | 'all')
-                }
-                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
-                aria-label="تصفية حسب نوع العملية"
-              >
-                <option value="all">كل العمليات ({counts.all})</option>
-                <option value="create">إضافة فقط ({counts.create})</option>
-                <option value="update">تعديل فقط ({counts.update})</option>
-                <option value="delete">حذف فقط ({counts.delete})</option>
-                <option value="import">استيراد فقط ({counts.import})</option>
-              </select>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setSelectedAction('all')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  selectedAction === 'all'
-                    ? 'bg-[#1E3A5F] text-white shadow-xs'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                }`}
-              >
-                الكل ({counts.all})
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSelectedAction('create')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  selectedAction === 'create'
-                    ? 'bg-emerald-700 text-white shadow-xs'
-                    : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/60 hover:bg-emerald-100 dark:hover:bg-emerald-950/70'
-                }`}
-              >
-                <PlusCircle className="w-3.5 h-3.5" />
-                إضافة ({counts.create})
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSelectedAction('update')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  selectedAction === 'update'
-                    ? 'bg-sky-700 text-white shadow-xs'
-                    : 'bg-sky-50 dark:bg-sky-950/40 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-900/60 hover:bg-sky-100 dark:hover:bg-sky-950/70'
-                }`}
-              >
-                <Edit3 className="w-3.5 h-3.5" />
-                تعديل ({counts.update})
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSelectedAction('delete')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  selectedAction === 'delete'
-                    ? 'bg-rose-700 text-white shadow-xs'
-                    : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-100 dark:hover:bg-rose-950/70'
-                }`}
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                حذف ({counts.delete})
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSelectedAction('import')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  selectedAction === 'import'
-                    ? 'bg-amber-700 text-white shadow-xs'
-                    : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60 hover:bg-amber-100 dark:hover:bg-amber-950/70'
-                }`}
-              >
-                <Upload className="w-3.5 h-3.5" />
-                استيراد ({counts.import})
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Activity list */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40">
-          {filteredLogs.length === 0 ? (
-            <div className="py-16 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900">
-              <AlertCircle className="w-8 h-8 text-slate-400 dark:text-slate-500 mx-auto mb-2" />
-              <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
-                لا توجد نشاطات مسجلة مطابقة للبحث أو التصفية
-              </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                سيتم توثيق أي عملية جديدة (إضافة، تعديل، حذف، استيراد) تلقائياً هنا مع الطابع الزمني.
-              </p>
-            </div>
-          ) : (
-            filteredLogs.map((item) => {
-              const isCreate = item.action === 'create';
-              const isUpdate = item.action === 'update';
-              const isDelete = item.action === 'delete';
-              const isImport = item.action === 'import';
-
-              const badgeColor = isCreate
-                ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
-                : isUpdate
-                ? 'bg-sky-100 dark:bg-sky-950/80 text-sky-800 dark:text-sky-300 border-sky-300 dark:border-sky-800'
-                : isDelete
-                ? 'bg-rose-100 dark:bg-rose-950/80 text-rose-800 dark:text-rose-300 border-rose-300 dark:border-rose-800'
-                : 'bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800';
-
-              const actionText = isCreate
-                ? 'إضافة'
-                : isUpdate
-                ? 'تعديل'
-                : isDelete
-                ? 'حذف'
-                : 'استيراد';
-
-              return (
-                <div
-                  key={item.id}
-                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-2xs hover:border-slate-300 dark:hover:border-slate-700 transition-colors space-y-2.5"
-                >
-                  {/* Top row */}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${badgeColor}`}
-                      >
-                        {isCreate && <PlusCircle className="w-3 h-3" />}
-                        {isUpdate && <Edit3 className="w-3 h-3" />}
-                        {isDelete && <Trash2 className="w-3 h-3" />}
-                        {isImport && <Upload className="w-3 h-3" />}
-                        {actionText}
-                      </span>
-
-                      <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                        {item.title}
-                      </h3>
-                    </div>
-
-                    <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
-                      <span className="flex items-center gap-1">
-                        <Calendar className="w-3 h-3" />
-                        {item.displayDate}
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <Clock className="w-3 h-3" />
-                        {item.displayTime}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Summary */}
-                  <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                    {item.summary}
+            {/* Header */}
+            <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-4 border-b border-slate-200/70 dark:border-white/10">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex items-center justify-center w-9 h-9 rounded-xl accent-btn text-white shadow-sm shrink-0">
+                  <History className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <h2
+                    id="activity-log-title"
+                    className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 truncate"
+                  >
+                    سجل النشاطات وتتبع التعديلات
+                  </h2>
+                  <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 mt-0.5 truncate">
+                    إدارة السجلات مع التحديد المتعدد والتصدير الجماعي والحذف والبحث الفوري
                   </p>
+                </div>
+              </div>
 
-                  {/* Badges metadata */}
-                  <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
-                    <span className="inline-flex items-center gap-1 rounded bg-slate-100 dark:bg-slate-800 px-2 py-0.5 font-mono-num font-semibold text-slate-700 dark:text-slate-300">
-                      أمر العمل: {item.workOrder}
-                      <button
-                        type="button"
-                        onClick={() => copyWorkOrder(item.workOrder, item.id)}
-                        className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 ml-1"
-                        title="نسخ رقم أمر العمل"
-                      >
-                        {copiedId === item.id ? (
-                          <Check className="w-3 h-3 text-emerald-500" />
-                        ) : (
-                          <Copy className="w-3 h-3" />
-                        )}
-                      </button>
-                    </span>
+              <button
+                type="button"
+                aria-label="إغلاق نافذة سجل النشاطات"
+                onClick={onClose}
+                className="p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
 
-                    {item.location && (
-                      <span className="rounded bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-slate-600 dark:text-slate-400">
-                        الموقع: {item.location}
-                      </span>
+            {/* Inline Feedback Notice */}
+            {exportNotice && (
+              <div className="px-4 sm:px-6 py-2 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2 border-b border-emerald-500/25">
+                <Check className="w-4 h-4 text-emerald-500 shrink-0" />
+                <span className="truncate">{exportNotice}</span>
+              </div>
+            )}
+
+            {/* Filter & Export Bar */}
+            <div className="p-3.5 sm:p-4 border-b border-slate-200/70 dark:border-white/10 space-y-3">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+                <div className="relative flex-1 min-w-0">
+                  <Search
+                    className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    data-testid="activity-search-input"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="بحث برقم أمر العمل، الموقع، المقاول، أو المسؤول..."
+                    className="glass-subtle w-full min-h-[40px] rounded-xl pr-9 pl-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyText()}
+                    className="glass-subtle inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 min-h-[40px] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:opacity-90 transition-opacity"
+                  >
+                    <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>نسخ</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="activity-export-excel-btn"
+                    onClick={() => void handleExportExcel(selectedLogs.length > 0 ? selectedLogs : filteredLogs)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-600/40 bg-emerald-600/15 px-3 py-2 min-h-[40px] text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-600/25 transition-colors"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Excel</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="activity-export-csv-btn"
+                    onClick={() => handleExportCsv(selectedLogs.length > 0 ? selectedLogs : filteredLogs)}
+                    className="glass-subtle inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 min-h-[40px] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:opacity-90 transition-opacity"
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadTextFile}
+                    className="glass-subtle inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 min-h-[40px] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:opacity-90 transition-opacity"
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>.txt</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Action Filters + Sort + Select All */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    data-testid="activity-select-all-btn"
+                    onClick={toggleSelectAllFiltered}
+                    disabled={filteredLogs.length === 0}
+                    className="glass-subtle inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 min-h-[36px] text-xs font-semibold text-slate-700 dark:text-slate-200 disabled:opacity-45 cursor-pointer"
+                  >
+                    {allFilteredSelected ? (
+                      <CheckSquare className="w-3.5 h-3.5 text-emerald-500" />
+                    ) : (
+                      <Square className="w-3.5 h-3.5" />
                     )}
+                    <span>{allFilteredSelected ? 'إلغاء تحديد الكل' : 'تحديد الكل المعروض'}</span>
+                  </button>
 
-                    {item.contractor && (
-                      <span className="rounded bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-slate-600 dark:text-slate-400">
-                        المقاول: {item.contractor}
-                      </span>
-                    )}
+                  <select
+                    id="activity-action-select"
+                    data-testid="activity-action-filter"
+                    value={selectedAction}
+                    onChange={(e) =>
+                      setSelectedAction(e.target.value as ActivityActionType | 'all')
+                    }
+                    className="glass-subtle rounded-xl px-2.5 py-1.5 min-h-[36px] text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none"
+                    aria-label="تصفية حسب نوع العملية"
+                  >
+                    <option value="all">كل العمليات ({counts.all})</option>
+                    <option value="create">إضافة فقط ({counts.create})</option>
+                    <option value="update">تعديل فقط ({counts.update})</option>
+                    <option value="delete">حذف فقط ({counts.delete})</option>
+                    <option value="import">استيراد فقط ({counts.import})</option>
+                  </select>
 
-                    {item.reportType && (
-                      <span className="rounded bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-slate-600 dark:text-slate-400">
-                        النوع: {item.reportType}
-                      </span>
-                    )}
-
-                    {item.operatorName && (
-                      <span
-                        data-testid="activity-operator-badge"
-                        className="rounded bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-900/60 px-2 py-0.5 text-[11px] font-semibold text-sky-800 dark:text-sky-300"
-                      >
-                        بواسطة: {item.operatorName} {item.operatorPhone ? `(${item.operatorPhone})` : ''}
-                      </span>
-                    )}
-
-                    {!isDelete && onFocusReport && item.workOrder && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onFocusReport(item.workOrder);
-                          onClose();
-                        }}
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1E3A5F] dark:text-sky-400 hover:underline mr-auto"
-                      >
-                        <ExternalLink className="w-3 h-3" />
-                        عرض البلاغ في الجدول
-                      </button>
-                    )}
+                  <div className="inline-flex items-center gap-1.5">
+                    <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                    <select
+                      data-testid="activity-sort-select"
+                      aria-label="ترتيب سجل النشاطات"
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value as ActivitySortOption)}
+                      className="glass-subtle rounded-xl px-2.5 py-1.5 min-h-[36px] text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none"
+                    >
+                      <option value="newest">الأحدث أولاً</option>
+                      <option value="oldest">الأقدم أولاً</option>
+                      <option value="action">حسب نوع الإجراء</option>
+                    </select>
                   </div>
 
-                  {/* Field diffs if any */}
-                  {item.changes && item.changes.length > 0 && (
-                    <div className="mt-2 rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2.5 space-y-1.5">
-                      <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                        تفاصيل الحقول المعدّلة:
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
-                        {item.changes.map((ch, idx) => (
-                          <div
-                            key={idx}
-                            className="flex items-center gap-1.5 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-1 text-slate-700 dark:text-slate-300"
-                          >
-                            <span className="font-semibold text-slate-900 dark:text-slate-100 min-w-[70px]">
-                              {ch.label}:
-                            </span>
-                            <span className="line-through text-slate-400 dark:text-slate-500 font-mono-num truncate max-w-[90px]">
-                              {ch.oldValue}
-                            </span>
-                            <ArrowLeft className="w-3 h-3 text-sky-500 shrink-0" />
-                            <span className="font-semibold text-emerald-700 dark:text-emerald-400 font-mono-num truncate">
-                              {ch.newValue}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
+                  {hasActiveFilter && (
+                    <button
+                      type="button"
+                      data-testid="activity-reset-filters-btn"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setSelectedAction('all');
+                        setSortBy('newest');
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl border border-slate-300/60 dark:border-white/15 px-2.5 py-1.5 min-h-[36px] text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/10"
+                    >
+                      <X className="w-3 h-3" />
+                      <span>مسح الفلاتر</span>
+                    </button>
                   )}
                 </div>
-              );
-            })
-          )}
-        </div>
 
-        {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50">
-          <div className="text-xs text-slate-600 dark:text-slate-400 font-mono-num">
-            العمليات المعروضة: <strong>{filteredLogs.length}</strong> من أصل{' '}
-            <strong>{logs.length}</strong>
-          </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAction('all')}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      selectedAction === 'all'
+                        ? 'accent-btn text-white'
+                        : 'glass-subtle text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    الكل ({counts.all})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAction('create')}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      selectedAction === 'create'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25'
+                    }`}
+                  >
+                    إضافة ({counts.create})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAction('update')}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      selectedAction === 'update'
+                        ? 'bg-sky-600 text-white'
+                        : 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border border-sky-500/25'
+                    }`}
+                  >
+                    تعديل ({counts.update})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAction('delete')}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      selectedAction === 'delete'
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border border-rose-500/25'
+                    }`}
+                  >
+                    حذف ({counts.delete})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAction('import')}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      selectedAction === 'import'
+                        ? 'bg-amber-600 text-white'
+                        : 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25'
+                    }`}
+                  >
+                    استيراد ({counts.import})
+                  </button>
+                </div>
+              </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-[#1E3A5F] bg-[#1E3A5F] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#162D4A] transition-colors"
-            >
-              إغلاق
-            </button>
-          </div>
-        </div>
+              {/* Bulk Selection Floating Bar */}
+              {selectedIds.size > 0 && (
+                <div
+                  data-testid="activity-bulk-action-bar"
+                  className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 accent-pill"
+                >
+                  <div className="flex items-center gap-2 text-xs font-bold">
+                    <CheckSquare className="w-4 h-4 shrink-0" />
+                    <span className="font-mono-num">تم تحديد {selectedIds.size} سجل</span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedIds(new Set())}
+                      className="text-[11px] underline opacity-85 hover:opacity-100 mr-1 cursor-pointer"
+                    >
+                      إلغاء التحديد
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="activity-bulk-export-excel-btn"
+                      onClick={() => void handleExportExcel(selectedLogs)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 min-h-[34px] text-xs font-bold shadow-xs cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      <span>تصدير المحدد Excel</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="activity-bulk-export-csv-btn"
+                      onClick={() => handleExportCsv(selectedLogs)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 text-white px-3 py-1.5 min-h-[34px] text-xs font-bold shadow-xs cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>CSV المحدد</span>
+                    </button>
+                    {onDeleteLogs && (
+                      <button
+                        type="button"
+                        data-testid="activity-bulk-delete-btn"
+                        onClick={() => setConfirmDeleteOpen(true)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 min-h-[34px] text-xs font-bold shadow-xs cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>حذف المحدد ({selectedIds.size})</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Bulk Delete Confirmation Box */}
+              {confirmDeleteOpen && (
+                <div
+                  data-testid="activity-bulk-delete-confirm"
+                  className="rounded-xl border border-rose-500/40 bg-rose-500/12 p-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+                >
+                  <div className="flex items-center gap-2 font-bold text-rose-800 dark:text-rose-200">
+                    <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                    <span>
+                      تأكيد حذف {selectedIds.size} سجل نشاط نهائياً من السجل المحلي؟ لا يمكن التراجع.
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteOpen(false)}
+                      className="glass-subtle rounded-lg px-3 py-1.5 font-semibold"
+                    >
+                      إلغاء
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="activity-bulk-delete-confirm-btn"
+                      onClick={handleConfirmBulkDelete}
+                      className="rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-3.5 py-1.5 font-bold"
+                    >
+                      تأكيد الحذف ({selectedIds.size})
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Activity list */}
+            <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-3">
+              {filteredLogs.length === 0 ? (
+                <div className="glass-subtle py-16 text-center rounded-xl">
+                  <AlertCircle className="w-8 h-8 text-slate-400 dark:text-slate-500 mx-auto mb-2" />
+                  <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                    لا توجد نشاطات مسجلة مطابقة للبحث أو التصفية
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    سيتم توثيق أي عملية جديدة (إضافة، تعديل، حذف، استيراد) تلقائياً هنا مع الطابع الزمني.
+                  </p>
+                </div>
+              ) : (
+                filteredLogs.map((item) => {
+                  const isCreate = item.action === 'create';
+                  const isUpdate = item.action === 'update';
+                  const isDelete = item.action === 'delete';
+                  const isSelected = selectedIds.has(item.id);
+                  const relativeTime = formatArabicRelativeTime(item.timestamp);
+
+                  const badgeColor = isCreate
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                    : isUpdate
+                    ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30'
+                    : isDelete
+                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                    : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30';
+
+                  const actionText = isCreate
+                    ? 'إضافة'
+                    : isUpdate
+                    ? 'تعديل'
+                    : isDelete
+                    ? 'حذف'
+                    : 'استيراد';
+
+                  return (
+                    <div
+                      key={item.id}
+                      data-testid={`activity-item-${item.id}`}
+                      className={`glass-subtle rounded-xl p-3.5 sm:p-4 transition-all space-y-2.5 ${
+                        isSelected ? 'ring-2 ring-sky-500/60 border-sky-500/50' : ''
+                      }`}
+                    >
+                      {/* Top row */}
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <label className="pt-0.5 flex items-center justify-center min-w-[24px] min-h-[24px] cursor-pointer shrink-0">
+                            <input
+                              type="checkbox"
+                              data-testid={`activity-checkbox-${item.id}`}
+                              aria-label={`تحديد النشاط ${item.title}`}
+                              checked={isSelected}
+                              onChange={() => toggleSelectOne(item.id)}
+                              className="w-4 h-4 rounded border-slate-400 text-sky-600 focus:ring-sky-500 cursor-pointer"
+                            />
+                          </label>
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold border ${badgeColor}`}
+                              >
+                                {isCreate && <PlusCircle className="w-3 h-3" />}
+                                {isUpdate && <Edit3 className="w-3 h-3" />}
+                                {isDelete && <Trash2 className="w-3 h-3" />}
+                                {!isCreate && !isUpdate && !isDelete && <Upload className="w-3 h-3" />}
+                                {actionText}
+                              </span>
+                              <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100 break-words">
+                                {item.title}
+                              </h3>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                          <span className="font-sans font-semibold text-sky-700 dark:text-sky-300">
+                            {relativeTime}
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <Calendar className="w-3 h-3" />
+                            {item.displayDate}
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <Clock className="w-3 h-3" />
+                            {item.displayTime}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Summary */}
+                      <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                        {item.summary}
+                      </p>
+
+                      {/* Clean metadata row (no decorative rounded-full badge clutter) */}
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-[11px] text-slate-600 dark:text-slate-300 border-t border-slate-200/50 dark:border-white/10">
+                        <span className="inline-flex items-center gap-1.5 font-mono-num font-semibold text-slate-800 dark:text-slate-100">
+                          أمر العمل: {item.workOrder}
+                          <button
+                            type="button"
+                            data-testid={`activity-copy-wo-${item.id}`}
+                            onClick={() => void copyWorkOrder(item.workOrder, item.id)}
+                            className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10 text-slate-400 hover:text-sky-500 transition-colors"
+                            title="نسخ رقم أمر العمل"
+                          >
+                            {copiedId === item.id ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-500" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </span>
+
+                        {item.location && <span>الموقع: {item.location}</span>}
+                        {item.contractor && <span>المقاول: {item.contractor}</span>}
+                        {item.reportType && <span>النوع: {item.reportType}</span>}
+                        {item.operatorName && (
+                          <span data-testid="activity-operator-badge" className="font-semibold text-sky-700 dark:text-sky-300">
+                            بواسطة: {item.operatorName} {item.operatorPhone ? `(${item.operatorPhone})` : ''}
+                          </span>
+                        )}
+
+                        {!isDelete && onFocusReport && item.workOrder && item.workOrder !== '—' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onFocusReport(item.workOrder);
+                              onClose();
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-700 dark:text-sky-400 hover:underline mr-auto"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            عرض البلاغ
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Field diffs */}
+                      {item.changes && item.changes.length > 0 && (
+                        <div className="mt-2 rounded-lg border border-slate-200/70 dark:border-white/10 bg-black/5 dark:bg-black/25 p-2.5 space-y-1.5">
+                          <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                            تفاصيل الحقول المعدّلة:
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                            {item.changes.map((ch, idx) => (
+                              <div
+                                key={idx}
+                                className="flex items-center gap-1.5 rounded-lg border border-slate-200/60 dark:border-white/10 bg-white/60 dark:bg-slate-900/60 px-2 py-1 text-slate-700 dark:text-slate-300 min-w-0"
+                              >
+                                <span className="font-semibold text-slate-900 dark:text-slate-100 shrink-0">
+                                  {ch.label}:
+                                </span>
+                                <span className="line-through text-slate-400 dark:text-slate-500 font-mono-num truncate">
+                                  {ch.oldValue}
+                                </span>
+                                <ArrowLeft className="w-3 h-3 text-sky-500 shrink-0" />
+                                <span className="font-semibold text-emerald-700 dark:text-emerald-400 font-mono-num truncate">
+                                  {ch.newValue}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5 border-t border-slate-200/70 dark:border-white/10">
+              <div className="text-xs text-slate-600 dark:text-slate-400 font-mono-num">
+                المعروض: <strong>{filteredLogs.length}</strong> من أصل <strong>{logs.length}</strong>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="accent-btn rounded-xl px-4 py-2 min-h-[38px] text-xs font-semibold text-white cursor-pointer"
+              >
+                إغلاق
+              </button>
+            </div>
           </motion.div>
         </motion.div>
       )}

@@ -360,5 +360,124 @@ test('imports numbered monthly sheets including headerless follow-up sheets clea
   assert.equal(editorSheets[1].headerRowIndex, -1);
 });
 
+test('extracts WPS DISPIMG cell images, floating custom-column images, and reports embeddedImagesCount + oversized warnings safely', async () => {
+  const ExcelJS = (await import('exceljs')).default;
+  const JSZip = (await import('jszip')).default;
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('12-2026');
 
+  const customCols: CustomColumn[] = [{ id: 'col_site_photo', name: 'صورة الموقع', type: 'image' }];
 
+  ws.addRow([
+    'م',
+    'المقاول',
+    'نوع البلاغ',
+    'الموقع',
+    'أمر العمل \\ العملية',
+    'تاريخ العملية',
+    'وقت بدء العملية',
+    'تاريخ الإسناد',
+    'وقت إسناد العملية',
+    'صورة قبل',
+    'صورة الموقع',
+  ]);
+  ws.addRow([
+    1,
+    'الخريف',
+    'تسرب عداد',
+    'حائل',
+    '15027062030001',
+    '15-12-2026',
+    '08:00',
+    '15-12-2026',
+    '08:10',
+    '=DISPIMG("ID_WPS_BEFORE_1",1)',
+    '',
+  ]);
+
+  const samplePngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64'
+  );
+  const customImgId = wb.addImage({
+    buffer: samplePngBytes as unknown as Parameters<typeof wb.addImage>[0]['buffer'],
+    extension: 'png',
+  });
+  // Row index 1 (0-based) => Excel row 2, Column index 10 (0-based) => Col K ('صورة الموقع')
+  ws.addImage(customImgId, {
+    tl: { col: 10, row: 1 } as unknown as NonNullable<Parameters<typeof ws.addImage>[1] extends { tl: infer A } ? A : never>,
+    br: { col: 11, row: 2 } as unknown as NonNullable<Parameters<typeof ws.addImage>[1] extends { br?: infer B } ? B : never>,
+  });
+
+  const rawBuf = await wb.xlsx.writeBuffer();
+  const zip = await JSZip.loadAsync(rawBuf);
+  zip.file('xl/media/wps_before.png', samplePngBytes);
+  zip.file(
+    'xl/cellimages.xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <etc:cellImages xmlns:etc="http://www.wps.cn/officeDocument/2017/etCustomData" xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+      <etc:cellImage>
+        <xdr:pic>
+          <xdr:nvPicPr><xdr:cNvPr id="1" name="ID_WPS_BEFORE_1"/><xdr:cNvPicPr/></xdr:nvPicPr>
+          <xdr:blipFill><a:blip r:embed="rIdWps1"/></xdr:blipFill>
+        </xdr:pic>
+      </etc:cellImage>
+    </etc:cellImages>`
+  );
+  zip.file(
+    'xl/_rels/cellimages.xml.rels',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rIdWps1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/wps_before.png"/>
+    </Relationships>`
+  );
+
+  const patchedBuf = await zip.generateAsync({ type: 'uint8array' });
+  const parsed = await parseExcelWorkbookBuffer(patchedBuf, customCols);
+
+  assert.equal(parsed.records.length, 1);
+  assert.ok(
+    parsed.records[0].beforeImageDataUrl.startsWith('data:image/png;base64,'),
+    'WPS DISPIMG image should be extracted to beforeImageDataUrl'
+  );
+  assert.ok(
+    parsed.records[0].customValues?.col_site_photo?.startsWith('data:image/png;base64,'),
+    'Floating image inside custom column should attach to customValues[col_site_photo]'
+  );
+  assert.equal(parsed.embeddedImagesCount, 2);
+  assert.equal(parsed.imageSyncWarnings.length, 0);
+});
+
+test('imports flowmeter workbook cleanly in flowmeter mode without CCB errors and computes carry-forward TOTAL', async () => {
+  const ExcelJS = (await import('exceljs')).default;
+  const { applyFlowmeterCarryForward, FLOWMETER_READING_CUSTOM_KEY } = await import('./flowmeterLogic');
+
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('كمية المياه الموزعة بالغزالة');
+  ws.addRow(['التاريخ', 'المدينة / القرية', 'قراءة العداد', 'ملاحظات']);
+  ws.addRow(['01-12-2026', 'الغزالة', 1000, 'قراءة أولية']);
+  ws.addRow(['02-12-2026', 'الغزالة', '', 'تعذر القراءة']);
+  ws.addRow(['03-12-2026', 'الغزالة', 1500, 'قراءة لاحقة']);
+
+  const buf = new Uint8Array(await wb.xlsx.writeBuffer());
+  const parsed = await parseExcelWorkbookBuffer(buf, [], [], {
+    templateMode: 'flowmeter',
+    programNameHint: 'كمية المياه الموزعة بالغزالة',
+    requireDelayReason: false,
+  });
+
+  assert.equal(parsed.hasIssues, false);
+  assert.equal(parsed.records.length, 3);
+  assert.ok(
+    parsed.newCustomColumns.some((c) => c.id === FLOWMETER_READING_CUSTOM_KEY),
+    'Expected auto-discovered flowmeter reading custom column'
+  );
+
+  const carry = applyFlowmeterCarryForward(parsed.records, parsed.newCustomColumns);
+  assert.equal(carry.byRecordId[parsed.records[0].id]?.dailyQuantity, 0);
+  assert.equal(carry.byRecordId[parsed.records[1].id]?.isCarriedForward, true);
+  assert.equal(carry.byRecordId[parsed.records[1].id]?.effectiveReading, 1000);
+  assert.equal(carry.byRecordId[parsed.records[1].id]?.dailyQuantity, 0);
+  assert.equal(carry.byRecordId[parsed.records[2].id]?.dailyQuantity, 500);
+  assert.equal(carry.totalQuantity, 500);
+});

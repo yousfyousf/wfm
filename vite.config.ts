@@ -29,6 +29,18 @@ export default defineConfig(({mode}) => {
             if (id.includes('node_modules/lucide-react')) {
               return 'icons-vendor';
             }
+            if (
+              id.includes('node_modules/firebase') ||
+              id.includes('node_modules/@firebase')
+            ) {
+              return 'firebase-vendor';
+            }
+            if (id.includes('node_modules/motion')) {
+              return 'motion-vendor';
+            }
+            if (id.includes('node_modules/@google/genai')) {
+              return 'genai-vendor';
+            }
           },
         },
       },
@@ -70,6 +82,9 @@ export default defineConfig(({mode}) => {
       include: ['react', 'react-dom', 'motion/react'],
     },
     server: {
+      host: '0.0.0.0',
+      port: 3000,
+      allowedHosts: true,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

@@ -113,8 +113,39 @@ test('dispatches silent background POST to /api/sync-webhook with { appName, use
   }
 });
 
-test('omits oversized base64 images from sync queue payloads and drops permanently failing events', async () => {
-  const hugeImg = 'data:image/jpeg;base64,' + 'A'.repeat(40_000);
+test('preserves normal embedded Excel images (<250KB), omits oversized (>250KB) images, and drops permanently failing events', async () => {
+  const embeddedImg = 'data:image/jpeg;base64,' + 'B'.repeat(40_000);
+  const embeddedEv = createRealtimeSyncEvent({
+    actionType: 'report_create',
+    username: 'أحمد',
+    workOrder: '15027062015551',
+    summary: 'بلاغ مع صورة مدمجة متوسطة',
+    report: {
+      id: 'rep-img-ok',
+      contractor: 'الخريف',
+      reportType: 'تسرب عداد',
+      location: 'الخبر',
+      workOrder: '15027062015551',
+      operationDate: '01-12-2026',
+      operationStartTime: '08:00',
+      whatsappReceivedTime: '',
+      assignmentDate: '01-12-2026',
+      assignmentTime: '08:10',
+      reportIssue: '',
+      assignmentDelayMinutes: 10,
+      assignmentIssue: '',
+      beforeImageDataUrl: embeddedImg,
+      beforeImageName: 'embedded.jpg',
+      afterImageDataUrl: '',
+      afterImageName: '',
+      customValues: {},
+      monthYear: '12-2026',
+      createdAt: '2026-12-01T08:00:00.000Z',
+    },
+  });
+  assert.equal(embeddedEv.report?.beforeImageDataUrl, embeddedImg);
+
+  const hugeImg = 'data:image/jpeg;base64,' + 'A'.repeat(260_000);
   const ev = createRealtimeSyncEvent({
     actionType: 'report_create',
     username: 'أحمد',

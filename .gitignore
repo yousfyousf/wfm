@@ -22,4 +22,14 @@ backups/
 *.exe
 *.apk
 mobile-android/.gradle/
-
+.data/
+.aistudio/
+*.mp4
+*.webm
+release/
+*.tsbuildinfo
+.vite/
+public/assets/aistudio/
+rust-core/target/
+rust-github-updates/target/
+rust-backend/target/

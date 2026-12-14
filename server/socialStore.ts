@@ -1,0 +1,748 @@
+import crypto from 'node:crypto';
+import { sanitizePhoneField, sanitizeTextField } from './securityUtils.js';
+import { containsProfanity } from '../src/utils/profanityFilter.ts';
+import {
+  atomicWriteJsonSync,
+  readJsonWithBackupFallback,
+} from './persistentJsonStore.js';
+
+const MAX_PROFILES = 600;
+const MAX_POSTS = 300;
+const MAX_CHAT_MESSAGES = 2000;
+const MAX_AVATAR_DATA_URL_LEN = 140_000;
+const MAX_POST_IMAGE_DATA_URL_LEN = 260_000;
+const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i;
+
+export function normalizeCanonicalPhoneDigits(raw?: unknown): string {
+  const preNormalized =
+    typeof raw === 'string'
+      ? raw
+          .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+          .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+      : raw;
+  const digits = sanitizePhoneField(preNormalized, 30).replace(/\D/g, '');
+  if (digits.length < 7) return '';
+  if (digits.startsWith('00966') && digits.length >= 14) {
+    return `966${digits.slice(5)}`;
+  }
+  if (digits.startsWith('05') && digits.length === 10) {
+    return `966${digits.slice(1)}`;
+  }
+  if (digits.startsWith('5') && digits.length === 9) {
+    return `966${digits}`;
+  }
+  return digits;
+}
+
+export function resolveCanonicalUserKey(params: {
+  operatorPhone?: unknown;
+  deviceId?: unknown;
+}): string {
+  const canonicalPhone = normalizeCanonicalPhoneDigits(params.operatorPhone);
+  if (canonicalPhone) return `phone_${canonicalPhone}`;
+  const cleanDevice = sanitizeTextField(params.deviceId, 64);
+  if (cleanDevice) return `dev_${cleanDevice}`;
+  return 'unknown_user';
+}
+
+export function sanitizeImageDataUrl(raw: unknown, maxLen: number): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > maxLen) return undefined;
+  if (!SAFE_DATA_IMAGE_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+export interface StoredUserProfile {
+  userKey: string;
+  deviceId: string;
+  operatorName: string;
+  operatorPhone: string;
+  bio: string;
+  avatarDataUrl?: string;
+  updatedAt: string;
+}
+
+export const WELCOME_PINNED_POST_ID = 'post_system_welcome_pinned_v1';
+export const WELCOME_PINNED_POST_TEXT =
+  'أهلاً بكم من إدارة نظام المتابعة! صُمّم البرنامج بواجهة احترافية مستوحاة من أسلوب Excel لتسهيل استعراض وإدخال البيانات بسرعة عالية، مع ضمان سرعة التقارير اليومية ودقة متابعة البلاغات والأعمال الميدانية أولاً بأول.';
+
+export interface StoredPost {
+  id: string;
+  clientTempId?: string;
+  authorKey: string;
+  authorDeviceId: string;
+  authorName: string;
+  authorPhone: string;
+  authorBio?: string;
+  authorAvatarDataUrl?: string;
+  title?: string;
+  text: string;
+  imageDataUrl?: string;
+  isPinned?: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type PublicPost = Omit<StoredPost, 'authorPhone'>;
+
+export interface StoredChatMessage {
+  id: string;
+  clientTempId?: string;
+  senderKey: string;
+  senderName: string;
+  recipientKey: string;
+  recipientName: string;
+  text: string;
+  createdAt: string;
+  status: 'delivered' | 'read';
+  readAt?: string;
+}
+
+export interface ChatThreadSummary {
+  peerKey: string;
+  peerName: string;
+  peerBio?: string;
+  peerAvatarDataUrl?: string;
+  lastMessageText: string;
+  lastMessageAt: string;
+  unreadCount: number;
+}
+
+export function toPublicPost(post: StoredPost): PublicPost {
+  const { authorPhone: _omitPhone, ...rest } = post;
+  return rest;
+}
+
+export function createSocialStore(options?: {
+  profilesFilePath?: string;
+  postsFilePath?: string;
+  chatsFilePath?: string;
+}) {
+  const profilesFilePath = options?.profilesFilePath;
+  const postsFilePath = options?.postsFilePath;
+  const chatsFilePath = options?.chatsFilePath;
+
+  const profiles = new Map<string, StoredUserProfile>();
+  let posts: StoredPost[] = [];
+  let chatMessages: StoredChatMessage[] = [];
+
+  const readJsonArray = (filePath?: string): unknown[] => {
+    if (!filePath) return [];
+    const { data: parsed } = readJsonWithBackupFallback<unknown>(filePath);
+    return Array.isArray(parsed) ? parsed : [];
+  };
+
+  const writeJsonArray = (filePath: string | undefined, data: unknown[]) => {
+    if (!filePath) return;
+    try {
+      atomicWriteJsonSync(filePath, data);
+    } catch {
+      // ignore write errors
+    }
+  };
+
+  const loadFromDisk = () => {
+    for (const item of readJsonArray(profilesFilePath).slice(0, MAX_PROFILES)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const p = item as Record<string, unknown>;
+      const userKey = sanitizeTextField(p.userKey, 80);
+      if (!userKey) continue;
+      const avatarDataUrl = sanitizeImageDataUrl(p.avatarDataUrl, MAX_AVATAR_DATA_URL_LEN);
+      profiles.set(userKey, {
+        userKey,
+        deviceId: sanitizeTextField(p.deviceId, 64) || 'unknown_device',
+        operatorName: sanitizeTextField(p.operatorName, 100) || 'مستخدم_عام',
+        operatorPhone: sanitizePhoneField(p.operatorPhone, 30),
+        bio: sanitizeTextField(p.bio, 300),
+        ...(avatarDataUrl ? { avatarDataUrl } : {}),
+        updatedAt:
+          typeof p.updatedAt === 'string' && !Number.isNaN(Date.parse(p.updatedAt))
+            ? new Date(p.updatedAt).toISOString()
+            : new Date().toISOString(),
+      });
+    }
+
+    posts = readJsonArray(postsFilePath)
+      .slice(0, MAX_POSTS)
+      .filter((item): item is Record<string, unknown> =>
+        Boolean(item && typeof item === 'object' && !Array.isArray(item))
+      )
+      .map((p) => {
+        const imageDataUrl = sanitizeImageDataUrl(p.imageDataUrl, MAX_POST_IMAGE_DATA_URL_LEN);
+        const authorAvatarDataUrl = sanitizeImageDataUrl(
+          p.authorAvatarDataUrl,
+          MAX_AVATAR_DATA_URL_LEN
+        );
+        const idVal =
+          sanitizeTextField(p.id, 64) || `post_${crypto.randomBytes(4).toString('hex')}`;
+        const isPinned = Boolean(p.isPinned) || idVal === WELCOME_PINNED_POST_ID;
+        return {
+          id: idVal,
+          ...(p.clientTempId ? { clientTempId: sanitizeTextField(p.clientTempId, 64) } : {}),
+          authorKey: sanitizeTextField(p.authorKey, 80) || 'unknown_user',
+          authorDeviceId: sanitizeTextField(p.authorDeviceId, 64) || 'unknown_device',
+          authorName: sanitizeTextField(p.authorName, 100) || 'مستخدم_عام',
+          authorPhone: sanitizePhoneField(p.authorPhone, 30),
+          ...(p.authorBio ? { authorBio: sanitizeTextField(p.authorBio, 300) } : {}),
+          ...(authorAvatarDataUrl ? { authorAvatarDataUrl } : {}),
+          text: sanitizeTextField(p.text, 1500),
+          ...(imageDataUrl ? { imageDataUrl } : {}),
+          ...(isPinned ? { isPinned: true } : {}),
+          createdAt:
+            typeof p.createdAt === 'string' && !Number.isNaN(Date.parse(p.createdAt))
+              ? new Date(p.createdAt).toISOString()
+              : new Date().toISOString(),
+          ...(typeof p.updatedAt === 'string' && !Number.isNaN(Date.parse(p.updatedAt))
+            ? { updatedAt: new Date(p.updatedAt).toISOString() }
+            : {}),
+        };
+      })
+      .filter((p) => Boolean(p.text || p.imageDataUrl));
+
+    chatMessages = readJsonArray(chatsFilePath)
+      .slice(0, MAX_CHAT_MESSAGES)
+      .filter((item): item is Record<string, unknown> =>
+        Boolean(item && typeof item === 'object' && !Array.isArray(item))
+      )
+      .map((m) => ({
+        id: sanitizeTextField(m.id, 64) || `msg_${crypto.randomBytes(4).toString('hex')}`,
+        ...(m.clientTempId ? { clientTempId: sanitizeTextField(m.clientTempId, 64) } : {}),
+        senderKey: sanitizeTextField(m.senderKey, 80),
+        senderName: sanitizeTextField(m.senderName, 100) || 'مستخدم',
+        recipientKey: sanitizeTextField(m.recipientKey, 80),
+        recipientName: sanitizeTextField(m.recipientName, 100) || 'مستخدم',
+        text: sanitizeTextField(m.text, 1200),
+        createdAt:
+          typeof m.createdAt === 'string' && !Number.isNaN(Date.parse(m.createdAt))
+            ? new Date(m.createdAt).toISOString()
+            : new Date().toISOString(),
+        status: m.status === 'read' ? ('read' as const) : ('delivered' as const),
+        ...(typeof m.readAt === 'string' && !Number.isNaN(Date.parse(m.readAt))
+          ? { readAt: new Date(m.readAt).toISOString() }
+          : {}),
+      }))
+      .filter((m) => Boolean(m.senderKey && m.recipientKey && m.text));
+  };
+
+  loadFromDisk();
+
+  // ---------------- Profiles ----------------
+  const upsertProfile = (params: {
+    deviceId?: unknown;
+    operatorName?: unknown;
+    operatorPhone?: unknown;
+    bio?: unknown;
+    avatarDataUrl?: unknown;
+    removeAvatar?: boolean;
+  }): StoredUserProfile => {
+    const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
+    const cleanDeviceId = sanitizeTextField(params.deviceId, 64) || 'unknown_device';
+    const cleanName = sanitizeTextField(params.operatorName, 100) || 'مستخدم_عام';
+    const userKey = resolveCanonicalUserKey({
+      operatorPhone: cleanPhone,
+      deviceId: cleanDeviceId,
+    });
+    const existing = profiles.get(userKey);
+    const nextAvatar = params.removeAvatar
+      ? undefined
+      : params.avatarDataUrl !== undefined
+      ? sanitizeImageDataUrl(params.avatarDataUrl, MAX_AVATAR_DATA_URL_LEN)
+      : existing?.avatarDataUrl;
+
+    const cleanBio =
+      params.bio !== undefined ? sanitizeTextField(params.bio, 300) : existing?.bio || '';
+
+    const saved: StoredUserProfile = {
+      userKey,
+      deviceId: cleanDeviceId,
+      operatorName: cleanName,
+      operatorPhone: cleanPhone || existing?.operatorPhone || '',
+      bio: cleanBio,
+      ...(nextAvatar ? { avatarDataUrl: nextAvatar } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    profiles.set(userKey, saved);
+    writeJsonArray(profilesFilePath, Array.from(profiles.values()).slice(0, MAX_PROFILES));
+    return saved;
+  };
+
+  const getProfile = (params: {
+    userKey?: unknown;
+    operatorPhone?: unknown;
+    deviceId?: unknown;
+  }): StoredUserProfile | null => {
+    const directKey = sanitizeTextField(params.userKey, 80);
+    if (directKey && profiles.has(directKey)) {
+      return profiles.get(directKey) || null;
+    }
+    const resolved = resolveCanonicalUserKey({
+      operatorPhone: params.operatorPhone,
+      deviceId: params.deviceId,
+    });
+    return profiles.get(resolved) || null;
+  };
+
+  const listDirectoryProfiles = (): Array<{
+    userKey: string;
+    operatorName: string;
+    bio: string;
+    avatarDataUrl?: string;
+    updatedAt: string;
+  }> => {
+    return Array.from(profiles.values())
+      .map((p) => ({
+        userKey: p.userKey,
+        operatorName: p.operatorName,
+        bio: p.bio,
+        ...(p.avatarDataUrl ? { avatarDataUrl: p.avatarDataUrl } : {}),
+        updatedAt: p.updatedAt,
+      }))
+      .sort((a, b) => a.operatorName.localeCompare(b.operatorName, 'ar'));
+  };
+
+  // ---------------- Posts Feed ----------------
+  const sortPostsWithPinnedFirst = (list: StoredPost[]): StoredPost[] => {
+    return [...list].sort((a, b) => {
+      const aPinned = Boolean(a.isPinned);
+      const bPinned = Boolean(b.isPinned);
+      if (aPinned !== bPinned) return aPinned ? -1 : 1;
+      return Date.parse(b.createdAt) - Date.parse(a.createdAt);
+    });
+  };
+
+  const ensureWelcomePost = (): StoredPost => {
+    const existingIdx = posts.findIndex((p) => p.id === WELCOME_PINNED_POST_ID);
+    if (existingIdx >= 0) {
+      const existing = posts[existingIdx];
+      let dirty = false;
+      const isSystemWelcome = existing.authorKey === 'system_admin' || existing.id === WELCOME_PINNED_POST_ID;
+      const nextAuthorName = isSystemWelcome ? 'إدارة نظام المتابعة' : existing.authorName;
+      const nextText = isSystemWelcome
+        ? WELCOME_PINNED_POST_TEXT
+        : existing.text?.trim()
+        ? existing.text
+        : WELCOME_PINNED_POST_TEXT;
+      const nextBio = isSystemWelcome ? 'إعلان ترحيبي مثبت' : existing.authorBio;
+      const updated: StoredPost = {
+        ...existing,
+        authorName: nextAuthorName,
+        authorBio: nextBio,
+        isPinned: true,
+        text: nextText,
+      };
+      if (
+        !existing.isPinned ||
+        existing.authorName !== nextAuthorName ||
+        existing.text !== nextText ||
+        existing.authorBio !== nextBio
+      ) {
+        dirty = true;
+      }
+      if (dirty) {
+        posts[existingIdx] = updated;
+        posts = sortPostsWithPinnedFirst(posts);
+        writeJsonArray(postsFilePath, posts);
+      }
+      return updated;
+    }
+
+    const welcomePost: StoredPost = {
+      id: WELCOME_PINNED_POST_ID,
+      authorKey: 'system_admin',
+      authorDeviceId: 'system_admin',
+      authorName: 'إدارة نظام المتابعة',
+      authorPhone: '',
+      authorBio: 'إعلان ترحيبي مثبت',
+      text: WELCOME_PINNED_POST_TEXT,
+      isPinned: true,
+      createdAt: new Date().toISOString(),
+    };
+    posts = sortPostsWithPinnedFirst([welcomePost, ...posts]);
+    writeJsonArray(postsFilePath, posts);
+    return welcomePost;
+  };
+
+  const listPosts = (): PublicPost[] => {
+    return sortPostsWithPinnedFirst(posts).map((post) => {
+      const latestAuthorProfile = profiles.get(post.authorKey);
+      const enriched: StoredPost = {
+        ...post,
+        ...(latestAuthorProfile?.avatarDataUrl
+          ? { authorAvatarDataUrl: latestAuthorProfile.avatarDataUrl }
+          : {}),
+        ...(latestAuthorProfile?.bio ? { authorBio: latestAuthorProfile.bio } : {}),
+      };
+      return toPublicPost(enriched);
+    });
+  };
+
+  const createPost = (params: {
+    deviceId?: unknown;
+    operatorName?: unknown;
+    operatorPhone?: unknown;
+    title?: unknown;
+    text?: unknown;
+    imageDataUrl?: unknown;
+    isPinned?: unknown;
+    isOwner?: boolean;
+    clientTempId?: unknown;
+  }): StoredPost => {
+    const cleanTitle = sanitizeTextField(params.title, 120);
+    const cleanText = sanitizeTextField(params.text, 1500);
+    const cleanImage = sanitizeImageDataUrl(params.imageDataUrl, MAX_POST_IMAGE_DATA_URL_LEN);
+    if (!cleanTitle && !cleanText && !cleanImage) {
+      throw new Error('لا يمكن نشر بوست فارغ. أضف عنواناً أو نصاً أو صورة.');
+    }
+    if (!params.isOwner && cleanText && containsProfanity(cleanText, 'posts')) {
+      throw new Error('تم رفض المنشور لاحتوائه على ألفاظ محظورة أو غير لائقة وفق فلتر البوستات.');
+    }
+    if (!params.isOwner && cleanTitle && containsProfanity(cleanTitle, 'posts')) {
+      throw new Error('تم رفض عنوان المنشور لاحتوائه على ألفاظ محظورة وفق فلتر البوستات.');
+    }
+    const cleanDeviceId = params.isOwner
+      ? 'system_admin'
+      : sanitizeTextField(params.deviceId, 64) || 'unknown_device';
+    const cleanPhone = params.isOwner ? '' : sanitizePhoneField(params.operatorPhone, 30);
+    const cleanName = sanitizeTextField(params.operatorName, 100) || (params.isOwner ? 'إدارة نظام المتابعة' : 'مستخدم_عام');
+    const authorKey = params.isOwner
+      ? 'system_admin'
+      : resolveCanonicalUserKey({
+          operatorPhone: cleanPhone,
+          deviceId: cleanDeviceId,
+        });
+    const cleanTempId = sanitizeTextField(params.clientTempId, 64);
+    if (cleanTempId) {
+      const existingDup = posts.find(
+        (p) => p.authorKey === authorKey && p.clientTempId === cleanTempId
+      );
+      if (existingDup) return existingDup;
+    }
+    const existingProfile = params.isOwner ? undefined : profiles.get(authorKey);
+
+    const post: StoredPost = {
+      id: `post_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
+      ...(cleanTempId ? { clientTempId: cleanTempId } : {}),
+      authorKey,
+      authorDeviceId: cleanDeviceId,
+      authorName: existingProfile?.operatorName || cleanName,
+      authorPhone: cleanPhone || existingProfile?.operatorPhone || '',
+      ...(params.isOwner
+        ? { authorBio: params.isPinned ? 'منشور إداري مثبت' : 'منشور إداري من الداشبورد' }
+        : existingProfile?.bio
+        ? { authorBio: existingProfile.bio }
+        : {}),
+      ...(existingProfile?.avatarDataUrl
+        ? { authorAvatarDataUrl: existingProfile.avatarDataUrl }
+        : {}),
+      ...(cleanTitle ? { title: cleanTitle } : {}),
+      text: cleanText,
+      ...(cleanImage ? { imageDataUrl: cleanImage } : {}),
+      ...(params.isPinned === true ? { isPinned: true } : {}),
+      createdAt: new Date().toISOString(),
+    };
+    posts.unshift(post);
+    if (posts.length > MAX_POSTS) {
+      const pinned = posts.filter((p) => p.isPinned || p.id === WELCOME_PINNED_POST_ID);
+      const regular = posts
+        .filter((p) => !p.isPinned && p.id !== WELCOME_PINNED_POST_ID)
+        .slice(0, Math.max(0, MAX_POSTS - pinned.length));
+      posts = [...pinned, ...regular];
+    }
+    posts = sortPostsWithPinnedFirst(posts);
+    writeJsonArray(postsFilePath, posts);
+    return post;
+  };
+
+  const isMatchingPostAuthor = (
+    target: StoredPost,
+    params: { callerKey: string; callerDeviceId?: string; callerPhone?: string }
+  ): boolean => {
+    if (target.authorKey === params.callerKey) return true;
+    if (params.callerDeviceId && target.authorDeviceId === params.callerDeviceId) return true;
+    const callerCanonicalPhone = normalizeCanonicalPhoneDigits(params.callerPhone);
+    const targetCanonicalPhone = normalizeCanonicalPhoneDigits(target.authorPhone);
+    if (callerCanonicalPhone && targetCanonicalPhone && callerCanonicalPhone === targetCanonicalPhone) {
+      return true;
+    }
+    return false;
+  };
+
+  const updatePost = (params: {
+    postId: string;
+    callerKey: string;
+    callerDeviceId?: string;
+    callerPhone?: string;
+    isOwner?: boolean;
+    title?: unknown;
+    authorName?: unknown;
+    isPinned?: unknown;
+    text?: unknown;
+    imageDataUrl?: unknown;
+    removeImage?: boolean;
+  }): { ok: boolean; status: 200 | 400 | 403 | 404; post?: StoredPost; error?: string } => {
+    const cleanId = sanitizeTextField(params.postId, 64);
+    const idx = posts.findIndex((p) => p.id === cleanId);
+    if (idx < 0) return { ok: false, status: 404, error: 'البوست غير موجود.' };
+
+    const target = posts[idx];
+    const isAuthor = isMatchingPostAuthor(target, params);
+    if (!isAuthor && !params.isOwner) {
+      return { ok: false, status: 403, error: 'لا تملك صلاحية تعديل بوست لمستخدم آخر.' };
+    }
+
+    const nextTitle =
+      params.title !== undefined ? sanitizeTextField(params.title, 120) : target.title || '';
+    const nextText =
+      params.text !== undefined ? sanitizeTextField(params.text, 1500) : target.text;
+    if (!params.isOwner && nextText && containsProfanity(nextText, 'posts')) {
+      return { ok: false, status: 400, error: 'تم رفض التعديل لاحتوائه على ألفاظ محظورة وفق فلتر البوستات.' };
+    }
+    if (!params.isOwner && nextTitle && containsProfanity(nextTitle, 'posts')) {
+      return { ok: false, status: 400, error: 'تم رفض تعديل العنوان لاحتوائه على ألفاظ محظورة وفق فلتر البوستات.' };
+    }
+    const nextImage = params.removeImage
+      ? undefined
+      : params.imageDataUrl !== undefined
+      ? sanitizeImageDataUrl(params.imageDataUrl, MAX_POST_IMAGE_DATA_URL_LEN)
+      : target.imageDataUrl;
+
+    if (!nextTitle && !nextText && !nextImage) {
+      return { ok: false, status: 400, error: 'يجب أن يحتوي البوست على عنوان أو نص أو صورة.' };
+    }
+
+    const nextAuthorName =
+      params.isOwner && params.authorName !== undefined
+        ? sanitizeTextField(params.authorName, 100) || target.authorName
+        : target.authorName;
+
+    const nextPinned =
+      params.isOwner && params.isPinned !== undefined
+        ? Boolean(params.isPinned)
+        : target.isPinned;
+
+    const updated: StoredPost = {
+      ...target,
+      authorName: nextAuthorName,
+      ...(nextTitle ? { title: nextTitle } : {}),
+      text: nextText,
+      ...(nextImage ? { imageDataUrl: nextImage } : {}),
+      ...(nextPinned ? { isPinned: true } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    if (!nextImage) delete updated.imageDataUrl;
+    if (!nextTitle) delete updated.title;
+    if (!nextPinned) delete updated.isPinned;
+
+    posts[idx] = updated;
+    posts = sortPostsWithPinnedFirst(posts);
+    writeJsonArray(postsFilePath, posts);
+    return { ok: true, status: 200, post: updated };
+  };
+
+  const deletePost = (params: {
+    postId: string;
+    callerKey: string;
+    callerDeviceId?: string;
+    callerPhone?: string;
+    isOwner?: boolean;
+  }): { ok: boolean; status: 200 | 403 | 404; error?: string } => {
+    const cleanId = sanitizeTextField(params.postId, 64);
+    const idx = posts.findIndex((p) => p.id === cleanId);
+    if (idx < 0) return { ok: false, status: 404, error: 'البوست غير موجود.' };
+
+    const target = posts[idx];
+    if ((target.isPinned || target.id === WELCOME_PINNED_POST_ID) && !params.isOwner) {
+      return { ok: false, status: 403, error: 'لا يمكن حذف المنشور الترحيبي المثبت.' };
+    }
+    const isAuthor = isMatchingPostAuthor(target, params);
+    if (!isAuthor && !params.isOwner) {
+      return { ok: false, status: 403, error: 'لا تملك صلاحية حذف بوست لمستخدم آخر.' };
+    }
+
+    posts.splice(idx, 1);
+    writeJsonArray(postsFilePath, posts);
+    return { ok: true, status: 200 };
+  };
+
+  // ---------------- Internal Participant-Isolated Chat ----------------
+  const listThreadsForCaller = (callerKey: string): ChatThreadSummary[] => {
+    const threadMap = new Map<string, ChatThreadSummary>();
+    for (const msg of chatMessages) {
+      if (msg.senderKey !== callerKey && msg.recipientKey !== callerKey) continue;
+      const isOutgoing = msg.senderKey === callerKey;
+      const peerKey = isOutgoing ? msg.recipientKey : msg.senderKey;
+      const peerNameRaw = isOutgoing ? msg.recipientName : msg.senderName;
+      const peerProf = profiles.get(peerKey);
+
+      const existing = threadMap.get(peerKey);
+      const isUnread = !isOutgoing && msg.status !== 'read';
+      if (!existing) {
+        threadMap.set(peerKey, {
+          peerKey,
+          peerName: peerProf?.operatorName || peerNameRaw,
+          ...(peerProf?.bio ? { peerBio: peerProf.bio } : {}),
+          ...(peerProf?.avatarDataUrl ? { peerAvatarDataUrl: peerProf.avatarDataUrl } : {}),
+          lastMessageText: msg.text,
+          lastMessageAt: msg.createdAt,
+          unreadCount: isUnread ? 1 : 0,
+        });
+      } else {
+        if (new Date(msg.createdAt).getTime() >= new Date(existing.lastMessageAt).getTime()) {
+          existing.lastMessageText = msg.text;
+          existing.lastMessageAt = msg.createdAt;
+        }
+        if (isUnread) existing.unreadCount += 1;
+      }
+    }
+
+    return Array.from(threadMap.values()).sort(
+      (a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime()
+    );
+  };
+
+  const getThreadMessages = (params: {
+    callerKey: string;
+    peerKey: string;
+  }): StoredChatMessage[] => {
+    const caller = sanitizeTextField(params.callerKey, 80);
+    const peer = sanitizeTextField(params.peerKey, 80);
+    if (!caller || !peer) return [];
+    // Strict participant-only filter: messages MUST involve BOTH caller and peer
+    return chatMessages
+      .filter(
+        (m) =>
+          (m.senderKey === caller && m.recipientKey === peer) ||
+          (m.senderKey === peer && m.recipientKey === caller)
+      )
+      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+  };
+
+  const sendMessage = (params: {
+    callerKey: string;
+    senderName?: unknown;
+    recipientKey?: unknown;
+    recipientName?: unknown;
+    text?: unknown;
+    clientTempId?: unknown;
+  }): StoredChatMessage => {
+    const senderKey = sanitizeTextField(params.callerKey, 80);
+    const recipientKey = sanitizeTextField(params.recipientKey, 80);
+    const text = sanitizeTextField(params.text, 1200);
+    if (!senderKey || !recipientKey || !text) {
+      throw new Error('بيانات الرسالة غير مكتملة.');
+    }
+    if (senderKey === recipientKey) {
+      throw new Error('لا يمكن إرسال رسالة لنفس الحساب.');
+    }
+    if (containsProfanity(text, 'chat')) {
+      throw new Error('تعذر إرسال الرسالة لاحتوائها على ألفاظ محظورة وفق فلتر المحادثات.');
+    }
+
+    const cleanTempId = sanitizeTextField(params.clientTempId, 64);
+    if (cleanTempId) {
+      const existingDup = chatMessages.find(
+        (m) => m.senderKey === senderKey && m.clientTempId === cleanTempId
+      );
+      if (existingDup) return existingDup;
+    }
+
+    const senderProfile = profiles.get(senderKey);
+    const recipientProfile = profiles.get(recipientKey);
+    const msg: StoredChatMessage = {
+      id: `msg_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
+      ...(cleanTempId ? { clientTempId: cleanTempId } : {}),
+      senderKey,
+      senderName:
+        senderProfile?.operatorName || sanitizeTextField(params.senderName, 100) || 'مستخدم',
+      recipientKey,
+      recipientName:
+        recipientProfile?.operatorName ||
+        sanitizeTextField(params.recipientName, 100) ||
+        recipientKey,
+      text,
+      createdAt: new Date().toISOString(),
+      status: 'delivered',
+    };
+
+    chatMessages.push(msg);
+    if (chatMessages.length > MAX_CHAT_MESSAGES) {
+      chatMessages = chatMessages.slice(-MAX_CHAT_MESSAGES);
+    }
+    writeJsonArray(chatsFilePath, chatMessages);
+    return msg;
+  };
+
+  const listAllChatMessages = (): StoredChatMessage[] => {
+    return [...chatMessages].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  };
+
+  const updateChatMessage = (params: {
+    messageId: string;
+    text?: unknown;
+  }): { ok: boolean; status: 200 | 400 | 404; message?: StoredChatMessage; error?: string } => {
+    const cleanId = sanitizeTextField(params.messageId, 80);
+    const idx = chatMessages.findIndex((m) => m.id === cleanId);
+    if (idx < 0) return { ok: false, status: 404, error: 'الرسالة غير موجودة.' };
+
+    const nextText = sanitizeTextField(params.text, 1200);
+    if (!nextText) return { ok: false, status: 400, error: 'نص الرسالة مطلوب.' };
+    if (containsProfanity(nextText, 'chat')) {
+      return { ok: false, status: 400, error: 'تعذر حفظ التعديل لاحتوائه على ألفاظ محظورة وفق فلتر المحادثات.' };
+    }
+
+    const updated: StoredChatMessage = {
+      ...chatMessages[idx],
+      text: nextText,
+    };
+    chatMessages[idx] = updated;
+    writeJsonArray(chatsFilePath, chatMessages);
+    return { ok: true, status: 200, message: updated };
+  };
+
+  const deleteChatMessage = (messageId: string): boolean => {
+    const cleanId = sanitizeTextField(messageId, 80);
+    const beforeLen = chatMessages.length;
+    chatMessages = chatMessages.filter((m) => m.id !== cleanId);
+    if (chatMessages.length !== beforeLen) {
+      writeJsonArray(chatsFilePath, chatMessages);
+      return true;
+    }
+    return false;
+  };
+
+  const markThreadRead = (callerKey: string, peerKey: string): number => {
+    const now = new Date().toISOString();
+    let count = 0;
+    chatMessages = chatMessages.map((m) => {
+      if (m.recipientKey === callerKey && m.senderKey === peerKey && m.status !== 'read') {
+        count += 1;
+        return { ...m, status: 'read', readAt: now };
+      }
+      return m;
+    });
+    if (count > 0) writeJsonArray(chatsFilePath, chatMessages);
+    return count;
+  };
+
+  return {
+    upsertProfile,
+    getProfile,
+    listDirectoryProfiles,
+    ensureWelcomePost,
+    listPosts,
+    createPost,
+    updatePost,
+    deletePost,
+    listThreadsForCaller,
+    getThreadMessages,
+    listAllChatMessages,
+    updateChatMessage,
+    deleteChatMessage,
+    sendMessage,
+    markThreadRead,
+  };
+}
