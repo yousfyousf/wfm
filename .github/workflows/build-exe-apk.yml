@@ -240,9 +240,15 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
-      # The ubuntu-latest image already ships the Android SDK (ANDROID_HOME) with
-      # licenses accepted; android-actions/setup-android@v3 now fails because it
-      # asks for the removed legacy "tools" package.
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Accept Android SDK licenses
+        run: |
+          echo "Accepting Android SDK licenses..."
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses 2>/dev/null || true
+
+      # The ubuntu-latest image already ships the Android SDK (ANDROID_HOME)
       - name: Check preinstalled Android SDK
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
@@ -274,10 +280,12 @@ jobs:
       - name: Compile Android APK
         working-directory: mobile-android/android
         run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace --max-workers=2
           mkdir -p ../out
-          cp app/build/outputs/apk/debug/app-debug.apk ../out/BalaghatTracker-Android.apk
+          APK_PATH=$(find app/build/outputs/apk/debug -type f -name "*.apk" | head -n 1)
+          cp "${APK_PATH:-app/build/outputs/apk/debug/app-debug.apk}" ../out/BalaghatTracker-Android.apk
           test -s ../out/BalaghatTracker-Android.apk
 
       - name: Upload APK to the release

@@ -23,7 +23,13 @@ npx cap sync android
 echo "3) Building Android Debug APK..."
 cd android
 chmod +x gradlew
-./gradlew assembleDebug
+./gradlew assembleDebug --no-daemon --stacktrace --max-workers=2
 
-APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-echo "Done! APK built at: $SCRIPT_DIR/android/$APK_PATH"
+mkdir -p ../out
+APK_PATH=$(find app/build/outputs/apk/debug -type f -name "*.apk" | head -n 1 || true)
+if [ -n "$APK_PATH" ] && [ -f "$APK_PATH" ]; then
+  cp "$APK_PATH" ../out/BalaghatTracker-Android.apk
+else
+  cp app/build/outputs/apk/debug/app-debug.apk ../out/BalaghatTracker-Android.apk
+fi
+echo "Done! APK built at: $SCRIPT_DIR/out/BalaghatTracker-Android.apk"

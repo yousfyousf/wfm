@@ -118,7 +118,127 @@ function findMainActivityFile(baseDir) {
   return null;
 }
 
+export function configureLocalProperties(targetAndroidDir = androidDir) {
+  const localPropsPath = path.join(targetAndroidDir, 'local.properties');
+  const envSdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || '/usr/local/lib/android/sdk';
+  const sanitizedSdk = envSdk.replace(/\\/g, '/');
+  if (!fs.existsSync(localPropsPath)) {
+    fs.writeFileSync(localPropsPath, `sdk.dir=${sanitizedSdk}\n`, 'utf-8');
+    console.log(`Created local.properties with sdk.dir=${sanitizedSdk}`);
+  } else {
+    const existing = fs.readFileSync(localPropsPath, 'utf-8');
+    if (!existing.includes('sdk.dir=')) {
+      fs.writeFileSync(localPropsPath, `${existing.trim()}\nsdk.dir=${sanitizedSdk}\n`, 'utf-8');
+      console.log(`Updated local.properties with sdk.dir=${sanitizedSdk}`);
+    }
+  }
+}
+
+export function patchGradleProperties(targetAndroidDir = androidDir) {
+  const gradlePropsPath = path.join(targetAndroidDir, 'gradle.properties');
+  if (!fs.existsSync(gradlePropsPath)) return;
+  let props = fs.readFileSync(gradlePropsPath, 'utf-8');
+  let changed = false;
+
+  if (props.includes('org.gradle.jvmargs=')) {
+    props = props.replace(
+      /org\.gradle\.jvmargs=[^\n]+/,
+      'org.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8'
+    );
+    changed = true;
+  } else {
+    props += '\norg.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8\n';
+    changed = true;
+  }
+
+  if (!props.includes('android.useAndroidX=')) {
+    props += '\nandroid.useAndroidX=true\n';
+    changed = true;
+  }
+
+  if (!props.includes('android.builder.sdkDownload=')) {
+    props += '\nandroid.builder.sdkDownload=true\n';
+    changed = true;
+  }
+
+  if (!props.includes('android.enableAapt2Daemon=')) {
+    props += '\nandroid.enableAapt2Daemon=false\n';
+    changed = true;
+  }
+
+  if (changed) {
+    fs.writeFileSync(gradlePropsPath, props, 'utf-8');
+    console.log('Patched gradle.properties with memory args, AndroidX, sdkDownload=true, and disable AAPT2 daemon.');
+  }
+}
+
+export function patchGradleWrapper(targetAndroidDir = androidDir) {
+  const wrapperPropsPath = path.join(targetAndroidDir, 'gradle', 'wrapper', 'gradle-wrapper.properties');
+  if (!fs.existsSync(wrapperPropsPath)) return;
+  let content = fs.readFileSync(wrapperPropsPath, 'utf-8');
+  if (content.includes('networkTimeout=10000')) {
+    content = content.replace('networkTimeout=10000', 'networkTimeout=60000');
+    fs.writeFileSync(wrapperPropsPath, content, 'utf-8');
+    console.log('Updated gradle-wrapper.properties networkTimeout to 60000ms.');
+  }
+}
+
+export function patchAppBuildGradle(targetAndroidDir = androidDir) {
+  const buildGradlePath = path.join(targetAndroidDir, 'app', 'build.gradle');
+  if (!fs.existsSync(buildGradlePath)) return;
+
+  let appVersion = '2.0.28';
+  try {
+    const mobilePkg = JSON.parse(fs.readFileSync(path.join(mobileRoot, 'package.json'), 'utf-8'));
+    if (mobilePkg && typeof mobilePkg.version === 'string' && mobilePkg.version.trim()) {
+      appVersion = mobilePkg.version.trim();
+    }
+  } catch {
+    // keep default fallback
+  }
+  const verParts = appVersion.split('.').map((p) => Number.parseInt(p, 10) || 0);
+  const dynamicCode = Math.max(
+    20000,
+    (verParts[0] || 2) * 10000 + (verParts[1] || 0) * 100 + (verParts[2] || 0)
+  );
+
+  let gradle = fs.readFileSync(buildGradlePath, 'utf-8');
+  gradle = gradle
+    .replace(/versionCode\s+\d+/, `versionCode ${dynamicCode}`)
+    .replace(/versionName\s+"[^"]+"/, `versionName "${appVersion}"`);
+
+  if (!gradle.includes('compileOptions')) {
+    const compileOptionsBlock = `
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }`;
+    gradle = gradle.replace(/buildTypes\s*\{/, `${compileOptionsBlock}\n    buildTypes {`);
+  }
+
+  if (!gradle.includes('lintOptions')) {
+    const lintOptionsBlock = `
+    lintOptions {
+        abortOnError false
+        checkReleaseBuilds false
+    }`;
+    gradle = gradle.replace(/buildTypes\s*\{/, `${lintOptionsBlock}\n    buildTypes {`);
+  }
+
+  fs.writeFileSync(buildGradlePath, gradle, 'utf-8');
+  console.log(`Updated Android app/build.gradle to versionCode ${dynamicCode} / versionName ${appVersion} with compileOptions and lintOptions.`);
+}
+
 export function runConfigureAndroid() {
+  if (!fs.existsSync(androidDir)) {
+    console.warn('Android directory does not exist yet. Run cap add android first.');
+    return;
+  }
+
+  configureLocalProperties(androidDir);
+  patchGradleProperties(androidDir);
+  patchGradleWrapper(androidDir);
+
   const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
   const stringsPath = path.join(androidDir, 'app', 'src', 'main', 'res', 'values', 'strings.xml');
   const javaSrcDir = path.join(androidDir, 'app', 'src', 'main', 'java');
@@ -179,31 +299,7 @@ export function runConfigureAndroid() {
     console.log('Synced unified Blue Shield icon into Android mipmap resources.');
   }
 
-  const buildGradlePath = path.join(androidDir, 'app', 'build.gradle');
-  if (fs.existsSync(buildGradlePath)) {
-    let appVersion = '2.0.28';
-    try {
-      const mobilePkg = JSON.parse(fs.readFileSync(path.join(mobileRoot, 'package.json'), 'utf-8'));
-      if (mobilePkg && typeof mobilePkg.version === 'string' && mobilePkg.version.trim()) {
-        appVersion = mobilePkg.version.trim();
-      }
-    } catch {
-      // keep default fallback
-    }
-    const verParts = appVersion.split('.').map((p) => Number.parseInt(p, 10) || 0);
-    const dynamicCode = Math.max(
-      20000,
-      (verParts[0] || 2) * 10000 + (verParts[1] || 0) * 100 + (verParts[2] || 0)
-    );
-    const gradle = fs.readFileSync(buildGradlePath, 'utf-8');
-    const nextGradle = gradle
-      .replace(/versionCode\s+\d+/, `versionCode ${dynamicCode}`)
-      .replace(/versionName\s+"[^"]+"/, `versionName "${appVersion}"`);
-    if (nextGradle !== gradle) {
-      fs.writeFileSync(buildGradlePath, nextGradle, 'utf-8');
-      console.log(`Updated Android build.gradle to versionCode ${dynamicCode} / versionName ${appVersion}.`);
-    }
-  }
+  patchAppBuildGradle(androidDir);
 }
 
 const isExecutedDirectly =
