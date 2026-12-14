@@ -20,6 +20,7 @@ import {
   FLOWMETER_PHOTO_CUSTOM_KEY,
   FLOWMETER_READING_CUSTOM_KEY,
   isFlowmeterTemplate,
+  GAZALA_WATER_LOCATIONS,
 } from './flowmeterLogic';
 
 export const EXPORTED_TEMPLATE_SCHEMA_VERSION = 'balaghat-template-v1' as const;
@@ -67,6 +68,7 @@ export interface PortableTemplateSchema {
   analyticsLayout?: {
     panels: AnalyticsPanelConfigItem[];
   };
+  sampleRows?: Array<Record<string, unknown>>;
 }
 
 export interface ImportedTemplateSummary {
@@ -465,6 +467,9 @@ export function toApplicableSharedTemplate(
       : {}),
     ...(normalized.excelStyle ? { excelStyle: normalized.excelStyle } : {}),
     ...(normalized.analyticsLayout ? { analyticsLayout: normalized.analyticsLayout } : {}),
+    ...(normalized.sampleRows && normalized.sampleRows.length > 0
+      ? { sampleRows: normalized.sampleRows }
+      : {}),
     createdByName: 'قالب مستورد',
     createdAt: normalized.exportedAt,
     updatedAt: normalized.exportedAt,
@@ -495,9 +500,20 @@ export function parseAndValidateTemplateJson(
     };
   }
 
+  let textToParse = rawText.trim();
+  const codeBlockMatch = textToParse.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (codeBlockMatch) {
+    textToParse = codeBlockMatch[1].trim();
+  } else if (!textToParse.startsWith('{')) {
+    const extracted = extractJsonCandidateFromText(textToParse);
+    if (extracted) {
+      textToParse = extracted;
+    }
+  }
+
   let parsedUnknown: unknown;
   try {
-    parsedUnknown = JSON.parse(rawText, (key, value) => {
+    parsedUnknown = JSON.parse(textToParse, (key, value) => {
       if (DISALLOWED_OBJECT_KEYS.has(key) || FORBIDDEN_PERSONAL_DATA_KEYS.has(key)) {
         return undefined;
       }
@@ -529,7 +545,9 @@ export function parseAndValidateTemplateJson(
     obj.schemaVersion.trim() &&
     obj.schemaVersion !== EXPORTED_TEMPLATE_SCHEMA_VERSION &&
     obj.schemaVersion !== '1' &&
-    obj.schemaVersion !== '1.0'
+    obj.schemaVersion !== '1.0' &&
+    obj.schemaVersion !== '2.0' &&
+    obj.schemaVersion !== '2'
   ) {
     return {
       ok: false,
@@ -539,10 +557,100 @@ export function parseAndValidateTemplateJson(
     };
   }
 
-  const rawName = sanitizeLabel(obj.name, 90);
-  const rawProgramName = sanitizeLabel(obj.programName, 80);
+  const rawName = sanitizeLabel(obj.name || obj.templateName || obj.programName, 90);
+  const rawProgramName = sanitizeLabel(obj.programName || obj.templateName || obj.name, 80);
   const columnTitles = sanitizeColumnTitlesRecord(obj.columnTitles);
-  const customColumns = sanitizeCustomColumnsArray(obj.customColumns);
+  let customColumns = sanitizeCustomColumnsArray(obj.customColumns);
+
+  if (customColumns.length === 0 && Array.isArray(obj.columns)) {
+    customColumns = sanitizeCustomColumnsArray(
+      obj.columns.map((c, i) => {
+        if (typeof c === 'string') {
+          return { id: `col_${i + 1}`, name: c, type: inferCustomColumnTypeFromHeader(c) };
+        }
+        if (c && typeof c === 'object') {
+          const rec = c as Record<string, unknown>;
+          const colName = String(rec.name || rec.title || rec.label || `عمود ${i + 1}`);
+          return {
+            id: String(rec.id || `col_${i + 1}`),
+            name: colName,
+            type: sanitizeColumnType(rec.type as CustomColumnType),
+          };
+        }
+        return { id: `col_${i + 1}`, name: `عمود ${i + 1}`, type: 'text' };
+      })
+    );
+  }
+
+  // Support dateBlockSubColumns (e.g. from flowmeter/Gazala JSON)
+  if (Array.isArray(obj.dateBlockSubColumns)) {
+    const hasReadingSubCol = obj.dateBlockSubColumns.some((c: unknown) =>
+      /قراءة|قرائة|فولوميتر|فولمياتر|فلومياتر|عداد|reading/i.test(String(c))
+    );
+    if (hasReadingSubCol && !customColumns.some((c) => c.id === FLOWMETER_READING_CUSTOM_KEY)) {
+      customColumns.push({
+        id: FLOWMETER_READING_CUSTOM_KEY,
+        name: 'قراءة الفلوميتر',
+        type: 'number',
+      });
+    }
+
+    const hasPhotoSubCol = obj.dateBlockSubColumns.some((c: unknown) =>
+      /صورة|صوره|photo|image|img/i.test(String(c))
+    );
+    if (hasPhotoSubCol && !customColumns.some((c) => c.id === FLOWMETER_PHOTO_CUSTOM_KEY)) {
+      customColumns.push({
+        id: FLOWMETER_PHOTO_CUSTOM_KEY,
+        name: 'صورة الفلوميتر',
+        type: 'image',
+      });
+    }
+  }
+
+  const isFlowmeter =
+    isFlowmeterTemplate({
+      programName: rawProgramName,
+      templateName: rawName,
+      category: sanitizeCategory(obj.category),
+    }) ||
+    Array.isArray(obj.dateBlockSubColumns) ||
+    /غزالة|غزاله|مياه|فولوميتر|فولمياتر|فلومياتر/i.test(rawProgramName || rawName);
+
+  if (isFlowmeter) {
+    if (!columnTitles['الموقع']) {
+      columnTitles['الموقع'] = 'اسم المدينة/ قرية';
+    }
+    if (!columnTitles['تاريخ العملية']) {
+      columnTitles['تاريخ العملية'] = 'التاريخ';
+    }
+  }
+
+  // Extract sampleRows/locations if provided without making them columns
+  let sampleRows: Array<Record<string, unknown>> | undefined;
+  if (Array.isArray(obj.sampleRows) && obj.sampleRows.length > 0) {
+    sampleRows = obj.sampleRows
+      .filter((r) => r && typeof r === 'object')
+      .slice(0, 150) as Array<Record<string, unknown>>;
+  } else if (Array.isArray(obj.locations) && obj.locations.length > 0) {
+    sampleRows = obj.locations
+      .map((loc) => ({
+        'اسم المدينة/ قرية': sanitizeLabel(String(loc), 80),
+        الموقع: sanitizeLabel(String(loc), 80),
+      }))
+      .filter((r) => Boolean(r.الموقع));
+  } else if (Array.isArray(obj.defaultCitiesAndVillages) && obj.defaultCitiesAndVillages.length > 0) {
+    sampleRows = obj.defaultCitiesAndVillages
+      .map((loc) => ({
+        'اسم المدينة/ قرية': sanitizeLabel(String(loc), 80),
+        الموقع: sanitizeLabel(String(loc), 80),
+      }))
+      .filter((r) => Boolean(r.الموقع));
+  }
+
+  // Filter customColumns to strictly remove any location/site names and JSON artifacts
+  const cleanedCustomColumns = customColumns.filter(
+    (c) => !isSiteOrLocationValue(c.name) && !isJsonOrCommentArtifact(c.name)
+  );
 
   const hasExcelStyleKey =
     Boolean(obj.excelStyle && typeof obj.excelStyle === 'object' && !Array.isArray(obj.excelStyle));
@@ -570,9 +678,10 @@ export function parseAndValidateTemplateJson(
   const hasAnySchemaContent =
     Boolean(rawProgramName) ||
     Object.keys(columnTitles).length > 0 ||
-    customColumns.length > 0 ||
+    cleanedCustomColumns.length > 0 ||
     Boolean(excelStyle) ||
-    Boolean(analyticsPanels);
+    Boolean(analyticsPanels) ||
+    (sampleRows && sampleRows.length > 0);
 
   if (!hasAnySchemaContent) {
     return {
@@ -605,15 +714,16 @@ export function parseAndValidateTemplateJson(
     category: sanitizeCategory(obj.category),
     programName: resolvedProgram,
     columnTitles,
-    customColumns,
+    customColumns: cleanedCustomColumns,
     ...(hiddenColumns && hiddenColumns.length > 0 ? { hiddenColumns } : {}),
     ...(excelStyle ? { excelStyle } : {}),
     ...(analyticsPanels ? { analyticsLayout: { panels: analyticsPanels } } : {}),
+    ...(sampleRows && sampleRows.length > 0 ? { sampleRows } : {}),
   };
 
   const detectedHeaders = [
     ...Object.values(columnTitles),
-    ...customColumns.map((c) => c.name),
+    ...cleanedCustomColumns.map((c) => c.name),
   ];
 
   return {
@@ -622,7 +732,7 @@ export function parseAndValidateTemplateJson(
     summary: {
       sourceFormat: 'json',
       coreTitlesCount: Object.keys(columnTitles).length,
-      customColumnsCount: customColumns.length,
+      customColumnsCount: cleanedCustomColumns.length,
       hasExcelStyle: Boolean(excelStyle),
       hasAnalyticsLayout: Boolean(analyticsPanels),
       detectedHeaders,
