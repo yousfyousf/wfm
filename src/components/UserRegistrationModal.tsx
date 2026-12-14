@@ -31,6 +31,7 @@ interface UserRegistrationModalProps {
   profile: OperatorProfile;
   isFirstTime?: boolean;
   onSave: (nextProfile: OperatorProfile) => void;
+  onSaved?: (nextProfile: OperatorProfile) => void | Promise<void>;
   onRestoreFromDashboard?: (
     result: WorkspaceRestoreResult
   ) => { addedCount: number; totalCount: number };
@@ -42,6 +43,7 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
   profile,
   isFirstTime = false,
   onSave,
+  onSaved,
   onRestoreFromDashboard,
   onClose,
 }) => {
@@ -78,13 +80,15 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
       return;
     }
 
-    onSave({
+    const nextProfile = {
       name: name.trim(),
       phone: phone.trim(),
       hasCompletedOnboarding: true,
       autoCheckUpdates,
       hideSplashOnStartup: profile.hideSplashOnStartup ?? false,
-    });
+    };
+    onSave(nextProfile);
+    void onSaved?.(nextProfile);
     onClose();
   };
 

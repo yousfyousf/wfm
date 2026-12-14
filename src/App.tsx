@@ -196,6 +196,7 @@ import {
 } from './utils/browserNotification';
 import { SplashScreen } from './components/SplashScreen';
 import { UserRegistrationModal } from './components/UserRegistrationModal';
+import { UserApprovalGate } from './components/UserApprovalGate';
 import { WelcomeSplashScreenModal } from './components/WelcomeSplashScreenModal';
 import { AppUpdateModal } from './components/AppUpdateModal';
 import { ComposioModal } from './components/ComposioModal';
@@ -221,6 +222,7 @@ import {
   type InAppUpdateProgress,
   type OperatorProfile,
 } from './utils/operatorProfile';
+import { fetchUserApprovalStatus, requestUserAccess } from './utils/userApproval';
 import {
   createRealtimeSyncEvent,
   enqueueSyncEvent,
@@ -1024,6 +1026,12 @@ export default function App() {
     return !op.hasCompletedOnboarding || !op.name.trim() || !op.phone.trim();
   });
   const [splashWelcomeGuideOpen, setSplashWelcomeGuideOpen] = useState<boolean>(false);
+  // Owner access-approval gate: after onboarding the device must be approved
+  // by the owner before the workspace opens. Returning devices are checked
+  // once at startup; only a definitive 'pending'/'suspended' backend verdict
+  // opens the gate (network errors fail open so offline work is never bricked).
+  const [approvalGateOpen, setApprovalGateOpen] = useState<boolean>(false);
+  const approvalCheckedRef = useRef<boolean>(false);
   const [updateCheckResult, setUpdateCheckResult] = useState<AppUpdateCheckResult | null>(
     null
   );
@@ -2142,6 +2150,38 @@ export default function App() {
     }
     void saveIdbValue(IDB_REPORTS_KEY, reports);
   }, [reports, storageHydrated, appLockEnabled, isAppLocked]);
+
+  // Owner approval: check a returning device once at startup. Fail-open on
+  // network errors (offline work must never be bricked); only a definitive
+  // 'pending'/'suspended' verdict blocks the workspace.
+  useEffect(() => {
+    if (approvalCheckedRef.current || !storageHydrated || isAppLocked) return;
+    const op = operatorProfileRef.current;
+    if (!op.hasCompletedOnboarding || !op.name.trim() || !op.phone.trim()) return;
+    approvalCheckedRef.current = true;
+    let cancelled = false;
+    void fetchUserApprovalStatus()
+      .then((res) => {
+        if (cancelled) return;
+        if (res.status === 'pending' || res.status === 'suspended') {
+          setApprovalGateOpen(true);
+        } else if (res.status === null) {
+          // Network error: fail open and submit the request in the background
+          // so the owner still sees the device in the dashboard.
+          void requestUserAccess({ operatorName: op.name, operatorPhone: op.phone });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          void requestUserAccess({ operatorName: op.name, operatorPhone: op.phone });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Run once per session after profile hydration.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storageHydrated, isAppLocked]);
 
   useEffect(() => {
     if (!storageHydrated || isAppLocked) return;
@@ -7028,7 +7068,33 @@ export default function App() {
           }
         }}
         onClose={() => setUserRegModalOpen(false)}
+        onSaved={async (nextProfile) => {
+          if (approvalCheckedRef.current) return;
+          approvalCheckedRef.current = true;
+          try {
+            const existing = await fetchUserApprovalStatus();
+            if (existing.status === 'approved') return; // trusted device: open directly
+            const submitted = await requestUserAccess({
+              operatorName: nextProfile.name,
+              operatorPhone: nextProfile.phone,
+            });
+            const verdict = submitted.status ?? existing.status;
+            if (verdict === 'approved') return; // auto-approved (should not block here)
+            if (verdict === null) return; // offline: fail open, gate re-checks next launch
+            setUserRegModalOpen(false);
+            setApprovalGateOpen(true);
+          } catch {
+            // Offline during onboarding: fail open.
+          }
+        }}
       />
+      {approvalGateOpen && !isDashboardView && !userRegModalOpen && (
+        <UserApprovalGate
+          operatorName={operatorProfile.name}
+          operatorPhone={operatorProfile.phone}
+          onApproved={() => setApprovalGateOpen(false)}
+        />
+      )}
 
       <WelcomeSplashScreenModal
         isOpen={splashWelcomeGuideOpen}

@@ -46,6 +46,7 @@ import {
   SlidersHorizontal,
   Edit3,
   UserPlus,
+  UserCheck,
   Plus,
   MessageSquare,
   Volume2,
@@ -471,6 +472,19 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   >([]);
   const [joinRequestBusyId, setJoinRequestBusyId] = useState<string | null>(null);
 
+  const [userApprovals, setUserApprovals] = useState<
+    Array<{
+      userKey: string;
+      deviceId: string;
+      operatorName: string;
+      operatorPhone: string;
+      status: 'pending' | 'approved' | 'suspended';
+      createdAt: string;
+      updatedAt?: string;
+    }>
+  >([]);
+  const [userApprovalBusyId, setUserApprovalBusyId] = useState<string | null>(null);
+
   const [emailInput, setEmailInput] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [busy, setBusy] = useState(false);
@@ -479,9 +493,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [resendCooldownSec, setResendCooldownSec] = useState(0);
 
   // Dashboard navigation & live data state
-  const [activeView, setActiveView] = useState<
-    'events' | 'users' | 'templates' | 'analytics' | 'posts' | 'chats' | 'profanity' | 'requests'
-  >('events');
+    const [activeView, setActiveView] = useState<
+      'events' | 'users' | 'templates' | 'analytics' | 'posts' | 'chats' | 'profanity' | 'requests' | 'userApprovals'
+    >('events');
   const [activeEventSubView, setActiveEventSubView] = useState<'all_events' | 'report_actions_table'>('all_events');
   const [events, setEvents] = useState<TelemetryEventItem[]>([]);
   const [totalActions, setTotalActions] = useState(0);
@@ -1010,6 +1024,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         postsOutcome,
         chatsOutcome,
         joinRequestsOutcome,
+        userApprovalsOutcome,
         profanityOutcome,
       ] = await Promise.all([
         getJsonFromBackendEndpoints<{
@@ -1051,6 +1066,21 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           ok?: boolean;
           requests?: any[];
         }>('/api/dashboard/join-requests', {
+          headers: authHeaders,
+          timeoutMs: 15_000,
+        }),
+        getJsonFromBackendEndpoints<{
+          ok?: boolean;
+          requests?: Array<{
+            userKey: string;
+            deviceId: string;
+            operatorName: string;
+            operatorPhone: string;
+            status: 'pending' | 'approved' | 'suspended';
+            createdAt: string;
+            updatedAt?: string;
+          }>;
+        }>('/api/dashboard/user-requests', {
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
@@ -1132,6 +1162,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       }
       if (joinRequestsOutcome?.ok && Array.isArray(joinRequestsOutcome.data?.requests)) {
         setJoinRequests(joinRequestsOutcome.data!.requests);
+      }
+      if (userApprovalsOutcome?.ok && Array.isArray(userApprovalsOutcome.data?.requests)) {
+        setUserApprovals(userApprovalsOutcome.data!.requests);
       }
       if (profanityOutcome?.ok && profanityOutcome.data) {
         if (profanityOutcome.data.posts || profanityOutcome.data.chat) {
@@ -1791,6 +1824,62 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       }
     } finally {
       setJoinRequestBusyId(null);
+    }
+  };
+
+  const handleApproveUserApproval = async (userKey: string) => {
+    if (!isAuthenticated || userApprovalBusyId) return;
+    setUserApprovalBusyId(userKey);
+    try {
+      const res = await postJsonToBackendEndpoints<{ ok?: boolean; userKey?: string; status?: string; error?: string }>(
+        `/api/dashboard/users/${encodeURIComponent(userKey)}/approve`,
+        {},
+        { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+      );
+      if (res.statusCode === 401) {
+        resetAuthToLoginGuard(
+          isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.'
+        );
+        return;
+      }
+      if (res.ok && res.data?.userKey) {
+        setUserApprovals((prev) =>
+          prev.map((r) => (r.userKey === userKey ? { ...r, status: res.data!.status as 'approved' | 'suspended' | 'pending', updatedAt: new Date().toISOString() } : r))
+        );
+        showToast('success', isEn ? 'User approved.' : 'تم اعتماد المستخدم بنجاح.');
+      } else {
+        showToast('error', res.error || (isEn ? 'Could not approve user.' : 'تعذر اعتماد المستخدم.'));
+      }
+    } finally {
+      setUserApprovalBusyId(null);
+    }
+  };
+
+  const handleSuspendUserApproval = async (userKey: string) => {
+    if (!isAuthenticated || userApprovalBusyId) return;
+    setUserApprovalBusyId(userKey);
+    try {
+      const res = await postJsonToBackendEndpoints<{ ok?: boolean; userKey?: string; status?: string; error?: string }>(
+        `/api/dashboard/users/${encodeURIComponent(userKey)}/suspend`,
+        {},
+        { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+      );
+      if (res.statusCode === 401) {
+        resetAuthToLoginGuard(
+          isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.'
+        );
+        return;
+      }
+      if (res.ok && res.data?.userKey) {
+        setUserApprovals((prev) =>
+          prev.map((r) => (r.userKey === userKey ? { ...r, status: res.data!.status as 'approved' | 'suspended' | 'pending', updatedAt: new Date().toISOString() } : r))
+        );
+        showToast('info', isEn ? 'User suspended.' : 'تم إيقاف المستخدم.');
+      } else {
+        showToast('error', res.error || (isEn ? 'Could not suspend user.' : 'تعذر إيقاف المستخدم.'));
+      }
+    } finally {
+      setUserApprovalBusyId(null);
     }
   };
 
@@ -3427,6 +3516,23 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               {joinRequests.filter((r) => r.status === 'pending').length}
             </span>
           </button>
+
+          <button
+            type="button"
+            data-testid="dashboard-tab-user-approvals"
+            onClick={() => setActiveView('userApprovals')}
+            className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
+              activeView === 'userApprovals'
+                ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 shadow-sm'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
+            }`}
+          >
+            <UserCheck className="w-4 h-4 shrink-0" />
+            <span>{isEn ? 'User Approvals' : 'موافقة المستخدمين'}</span>
+            <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
+              {userApprovals.filter((r) => r.status === 'pending').length}
+            </span>
+          </button>
         </div>
 
         {activeView === 'requests' ? (
@@ -3517,6 +3623,106 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
                       >
                         {isEn ? 'Reject' : 'رفض'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        ) : activeView === 'userApprovals' ? (
+          <section data-testid="dashboard-user-approvals-section" className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <UserCheck className="w-4.5 h-4.5 text-sky-500" />
+                  <span>
+                    {isEn
+                      ? 'User Approvals by Name & Phone (Operator Identity)'
+                      : 'موافقة المستخدمين بالاسم ورقم التليفون (هوية المشغل)'}
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {isEn
+                    ? 'Approve or suspend any pending user so they can access the app upon status check.'
+                    : 'يمكنك قبول أو إيقاف أي مستخدم قيد الانتظار ليتمكن من الدخول عند فحص الحالة.'}
+                </p>
+              </div>
+              <span className="text-xs font-mono font-bold text-slate-600 dark:text-slate-300">
+                {isEn
+                  ? `Total: ${userApprovals.length} | Pending: ${userApprovals.filter((r) => r.status === 'pending').length}`
+                  : `الإجمالي: ${userApprovals.length} | قيد الانتظار: ${userApprovals.filter((r) => r.status === 'pending').length}`}
+              </span>
+            </div>
+
+            {userApprovals.length === 0 ? (
+              <p className="text-xs text-slate-500 italic py-8 text-center">
+                {isEn ? 'No user approval requests found right now.' : 'لا توجد طلبات موافقة مستخدمين مسجلة حالياً.'}
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {userApprovals.map((reqItem) => (
+                  <div
+                    key={reqItem.userKey}
+                    data-testid={`user-approval-row-${reqItem.userKey}`}
+                    className="glass-subtle rounded-xl p-3.5 border border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-sm text-slate-900 dark:text-white">{reqItem.operatorName}</span>
+                        <span className="font-mono text-xs text-sky-700 dark:text-sky-300" dir="ltr">
+                          {reqItem.operatorPhone}
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400" dir="ltr">
+                          {reqItem.userKey.slice(0, 12)}…
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                            reqItem.status === 'approved'
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : reqItem.status === 'suspended'
+                              ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                              : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {reqItem.status === 'approved'
+                            ? isEn
+                              ? 'Approved'
+                              : 'مقبول'
+                            : reqItem.status === 'suspended'
+                            ? isEn
+                              ? 'Suspended'
+                              : 'موقوف'
+                            : isEn
+                            ? 'Pending Review'
+                            : 'قيد المراجعة'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500">
+                        {isEn ? 'Device:' : 'الجهاز:'}{' '}
+                        {reqItem.deviceId.slice(0, 16)}…
+                        {' '}{isEn ? 'Requested at:' : 'تاريخ الطلب:'}{' '}
+                        {new Date(reqItem.createdAt).toLocaleString(dateLocale)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={userApprovalBusyId === reqItem.userKey || reqItem.status === 'approved'}
+                        data-testid={`approve-user-approval-${reqItem.userKey}`}
+                        onClick={() => void handleApproveUserApproval(reqItem.userKey)}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
+                      >
+                        {isEn ? 'Approve' : 'موافقة'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={userApprovalBusyId === reqItem.userKey || reqItem.status === 'suspended'}
+                        data-testid={`suspend-user-approval-${reqItem.userKey}`}
+                        onClick={() => void handleSuspendUserApproval(reqItem.userKey)}
+                        className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
+                      >
+                        {isEn ? 'Suspend' : 'إيقاف'}
                       </button>
                     </div>
                   </div>
