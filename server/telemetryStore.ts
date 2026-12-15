@@ -2337,6 +2337,125 @@ export interface StoredUserApproval {
   decidedBy?: string;
 }
 
+export interface RegisteredUser {
+  userKey: string;
+  email: string;
+  name: string;
+  status: 'active' | 'suspended';
+  createdAt: string;
+  addedBy: string;
+}
+
+const MAX_REGISTERED_USERS = 200;
+
+export function createUserRegistrationStore(options?: { persistFilePath?: string }) {
+  const persistFilePath = options?.persistFilePath;
+  const users = new Map<string, RegisteredUser>();
+
+  const loadFromDisk = () => {
+    if (!persistFilePath) return;
+    try {
+      const { data: parsed } = readJsonWithBackupFallback<unknown>(persistFilePath);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed.slice(0, MAX_REGISTERED_USERS)) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+          const u = item as Record<string, unknown>;
+          const email = typeof u.email === 'string' ? u.email.trim().toLowerCase() : '';
+          if (!email) continue;
+          users.set(email, {
+            userKey: sanitizeTextField(u.userKey, 80) || `email_${email}`,
+            email,
+            name: sanitizeTextField(u.name, 100),
+            status: u.status === 'suspended' ? 'suspended' : 'active',
+            createdAt: typeof u.createdAt === 'string' ? u.createdAt : new Date().toISOString(),
+            addedBy: sanitizeTextField(u.addedBy, 120),
+          });
+        }
+      }
+    } catch {
+      // ignore disk read failures
+    }
+  };
+
+  const saveToDisk = () => {
+    if (!persistFilePath) return;
+    try {
+      const list = Array.from(users.values()).slice(0, MAX_REGISTERED_USERS);
+      atomicWriteJsonSync(persistFilePath, list);
+    } catch {
+      // ignore disk persistence failures
+    }
+  };
+
+  loadFromDisk();
+
+  const addUser = (params: { email: string; name: string; addedBy: string }): RegisteredUser => {
+    const email = params.email.trim().toLowerCase();
+    const userKey = `email_${email}`;
+    const entry: RegisteredUser = {
+      userKey,
+      email,
+      name: sanitizeTextField(params.name, 100),
+      status: 'active',
+      createdAt: new Date().toISOString(),
+      addedBy: sanitizeTextField(params.addedBy, 120),
+    };
+    users.set(email, entry);
+    if (users.size > MAX_REGISTERED_USERS) {
+      const oldestKey = users.keys().next().value;
+      if (oldestKey && oldestKey !== email) users.delete(oldestKey);
+    }
+    saveToDisk();
+    return entry;
+  };
+
+  const removeUser = (rawEmail: string): RegisteredUser | null => {
+    const email = rawEmail.trim().toLowerCase();
+    const entry = users.get(email);
+    if (!entry) return null;
+    users.delete(email);
+    saveToDisk();
+    return entry;
+  };
+
+  const suspendUser = (rawEmail: string): RegisteredUser | null => {
+    const email = rawEmail.trim().toLowerCase();
+    const entry = users.get(email);
+    if (!entry) return null;
+    entry.status = 'suspended';
+    users.set(email, entry);
+    saveToDisk();
+    return entry;
+  };
+
+  const activateUser = (rawEmail: string): RegisteredUser | null => {
+    const email = rawEmail.trim().toLowerCase();
+    const entry = users.get(email);
+    if (!entry) return null;
+    entry.status = 'active';
+    users.set(email, entry);
+    saveToDisk();
+    return entry;
+  };
+
+  const getByEmail = (rawEmail: string): RegisteredUser | null => {
+    const email = rawEmail.trim().toLowerCase();
+    return users.get(email) || null;
+  };
+
+  const listUsers = (): RegisteredUser[] =>
+    Array.from(users.values()).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  return {
+    addUser,
+    removeUser,
+    suspendUser,
+    activateUser,
+    getByEmail,
+    listUsers,
+  };
+}
+
 export function createUserApprovalStore(options?: { persistFilePath?: string }) {
   const persistFilePath = options?.persistFilePath;
   const approvals = new Map<string, StoredUserApproval>();

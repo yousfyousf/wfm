@@ -543,6 +543,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [userSearchFilter, setUserSearchFilter] = useState('');
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'banned'>('all');
   const [userProgramFilter, setUserProgramFilter] = useState<string>('ALL');
+  
+  // User management states
+  const [registeredUsers, setRegisteredUsers] = useState<Array<{ userKey: string; email: string; name: string; status: 'active' | 'suspended'; createdAt: string; addedBy: string }>>([]);
+  const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserName, setNewUserName] = useState('');
+  const [isAddingUser, setIsAddingUser] = useState(false);
+  
   const [templates, setTemplates] = useState<OwnerManagedTemplate[]>([]);
   const [templateSearch, setTemplateSearch] = useState('');
   const [editingTemplate, setEditingTemplate] = useState<OwnerManagedTemplate | null>(null);
@@ -2209,6 +2216,97 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       }
     } finally {
       setIsPushingSnapshot(false);
+    }
+  };
+
+  // User management handlers
+  const fetchRegisteredUsers = async () => {
+    const token = sessionTokenRef.current;
+    if (!token) return;
+    try {
+      const res = await fetch('/api/dashboard/registered-users', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setRegisteredUsers(data.users || []);
+      }
+    } catch (err) {
+      console.error('Failed to fetch registered users:', err);
+    }
+  };
+
+  useEffect(() => {
+    fetchRegisteredUsers();
+  }, [sessionToken]);
+
+  const handleAddUser = async () => {
+    const token = sessionTokenRef.current;
+    if (!newUserEmail.trim() || !token) return;
+    setIsAddingUser(true);
+    try {
+      const res = await fetch('/api/dashboard/registered-users', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ email: newUserEmail.trim(), name: newUserName.trim() }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setNewUserEmail('');
+        setNewUserName('');
+        fetchRegisteredUsers();
+      } else {
+        alert(data.error || (isEn ? 'Failed to add user' : 'تعذر إضافة المستخدم'));
+      }
+    } catch (err) {
+      alert(isEn ? 'Network error' : 'خطأ في الشبكة');
+    } finally {
+      setIsAddingUser(false);
+    }
+  };
+
+  const handleRemoveUser = async (email: string) => {
+    const token = sessionTokenRef.current;
+    if (!token) return;
+    if (!confirm(isEn ? 'Remove this user?' : 'حذف هذا المستخدم؟')) return;
+    try {
+      const res = await fetch(`/api/dashboard/registered-users/${encodeURIComponent(email)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        fetchRegisteredUsers();
+      } else {
+        const data = await res.json();
+        alert(data.error || (isEn ? 'Failed to remove user' : 'تعذر حذف المستخدم'));
+      }
+    } catch (err) {
+      alert(isEn ? 'Network error' : 'خطأ في الشبكة');
+    }
+  };
+
+  const handleToggleUserStatus = async (email: string) => {
+    const token = sessionTokenRef.current;
+    if (!token) return;
+    const user = registeredUsers.find((u) => u.email === email);
+    if (!user) return;
+    const action = user.status === 'active' ? 'suspend' : 'activate';
+    try {
+      const res = await fetch(`/api/dashboard/registered-users/${encodeURIComponent(email)}/${action}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        fetchRegisteredUsers();
+      } else {
+        const data = await res.json();
+        alert(data.error || (isEn ? 'Failed to update user status' : 'تعذر تحديث حالة المستخدم'));
+      }
+    } catch (err) {
+      alert(isEn ? 'Network error' : 'خطأ في الشبكة');
     }
   };
 
@@ -4918,6 +5016,86 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             data-testid="dashboard-users-section"
             className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4"
           >
+            {/* User Management Section */}
+            <div data-testid="user-management-section" className="rounded-xl glass-subtle p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <UserPlus className="w-4 h-4 text-sky-500 shrink-0" />
+                  <span>{isEn ? 'User Access Management' : 'إدارة صلاحيات المستخدمين'}</span>
+                </h3>
+                <span className="text-xs text-slate-600 dark:text-slate-400">
+                  {isEn ? 'Add users who can log in to the dashboard' : 'أضف مستخدمين يمكنهم تسجيل الدخول للوحة التحكم'}
+                </span>
+              </div>
+              
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="email"
+                  value={newUserEmail}
+                  onChange={(e) => setNewUserEmail(e.target.value)}
+                  placeholder={isEn ? 'user@example.com' : 'user@example.com'}
+                  className="flex-1 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400"
+                />
+                <input
+                  type="text"
+                  value={newUserName}
+                  onChange={(e) => setNewUserName(e.target.value)}
+                  placeholder={isEn ? 'Name (optional)' : 'الاسم (اختياري)'}
+                  className="sm:w-48 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleAddUser()}
+                  disabled={isAddingUser || !newUserEmail.trim()}
+                  data-testid="add-registered-user"
+                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white px-4 py-2 text-xs font-bold shadow-sm transition-colors disabled:opacity-50"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{isAddingUser ? (isEn ? 'Adding...' : 'جارِ الإضافة...') : (isEn ? 'Add User' : 'إضافة مستخدم')}</span>
+                </button>
+              </div>
+              
+              {registeredUsers.length > 0 ? (
+                <div className="space-y-2 max-h-64 overflow-y-auto">
+                  {registeredUsers.map((user) => (
+                    <div key={user.email} className="flex items-center justify-between rounded-lg glass-subtle px-3 py-2">
+                      <div className="flex-1">
+                        <p className="text-xs font-semibold text-slate-900 dark:text-white">{user.email}</p>
+                        {user.name && <p className="text-[10px] text-slate-600 dark:text-slate-400">{user.name}</p>}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className={`text-[10px] font-mono px-2 py-0.5 rounded ${
+                          user.status === 'active' 
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-400' 
+                            : 'bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-400'
+                        }`}>
+                          {user.status === 'active' ? (isEn ? 'Active' : 'نشط') : (isEn ? 'Suspended' : 'موقوف')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleUserStatus(user.email)}
+                          className="min-h-[28px] px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-600"
+                        >
+                          {user.status === 'active' ? (isEn ? 'Suspend' : 'إيقاف') : (isEn ? 'Activate' : 'تفعيل')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveUser(user.email)}
+                          className="min-h-[28px] px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 dark:bg-rose-900/50 text-rose-700 dark:text-rose-400 hover:bg-rose-200 dark:hover:bg-rose-900"
+                        >
+                          {isEn ? 'Remove' : 'حذف'}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  {isEn ? 'No registered users yet. Add users above to grant them dashboard access.' : 'لا يوجد مستخدمين مسجلين بعد. أضف مستخدمين بالأعلى لمنحهم صلاحية الوصول للوحة التحكم.'}
+                </p>
+              )}
+            </div>
+
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
