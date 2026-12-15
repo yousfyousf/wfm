@@ -37,7 +37,11 @@ jobs:
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Security audit (block high-severity vulnerabilities)
-        run: npm audit --audit-level=high
+        run: |
+          if [ ! -f package-lock.json ]; then
+            npm install --package-lock-only --ignore-scripts --legacy-peer-deps
+          fi
+          npm audit --audit-level=high
 
       - name: Run unit tests
         run: |

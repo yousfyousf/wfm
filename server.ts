@@ -82,7 +82,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.28';
+const APP_VERSION = '2.0.30';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -445,14 +445,26 @@ async function startServer() {
   };
 
   const resolveOwnerAuth = (req: express.Request, opts?: { touch?: boolean }) => {
+    const validateActiveSession = (
+      session: ReturnType<typeof ownerSessionStore.getSession>
+    ) => {
+      if (!session) return null;
+      if (!session.isOwner) {
+        const regUser = userRegistrationStore.getByEmail(session.email);
+        if (!regUser || regUser.status === 'suspended') {
+          return null;
+        }
+      }
+      return session;
+    };
     const bearer = extractBearerToken(req.headers.authorization);
     if (bearer) {
-      const session = ownerSessionStore.getSession(bearer, opts);
+      const session = validateActiveSession(ownerSessionStore.getSession(bearer, opts));
       return { token: bearer, authSource: 'bearer' as const, session };
     }
     const cookieToken = parseCookieValue(req.headers.cookie, OWNER_SESSION_COOKIE_NAME);
     if (cookieToken) {
-      const session = ownerSessionStore.getSession(cookieToken, opts);
+      const session = validateActiveSession(ownerSessionStore.getSession(cookieToken, opts));
       return { token: cookieToken, authSource: 'cookie' as const, session };
     }
     return { token: '', authSource: 'none' as const, session: null };
@@ -517,10 +529,33 @@ async function startServer() {
         res.status(403).json({ ok: false, error: 'تعذر التحقق من مصدر الطلب للجلسة.' });
         return null;
       }
-      const cleanRequested = requestedUserId
-        ? sanitizeTextField(requestedUserId, 80)
-        : undefined;
-      return { isOwner: true, scopedUserId: cleanRequested || undefined };
+      if (auth.session.isOwner) {
+        const cleanRequested = requestedUserId
+          ? sanitizeTextField(requestedUserId, 80)
+          : undefined;
+        return { isOwner: true, scopedUserId: cleanRequested || undefined };
+      }
+      const regScopedKey = `email_${auth.session.email}`;
+      const deviceIdHeader =
+        typeof req.headers['x-device-id'] === 'string'
+          ? req.headers['x-device-id']
+          : typeof req.query.deviceId === 'string'
+          ? req.query.deviceId
+          : undefined;
+      const activeBan = bannedUsersStore.isBanned({
+        userKey: regScopedKey,
+        deviceId: deviceIdHeader,
+      });
+      if (activeBan) {
+        res.status(403).json({
+          ok: false,
+          banned: true,
+          reason: activeBan.reason,
+          error: 'تم حظر هذا الحساب من الوصول إلى خدمات الربط السحابي.',
+        });
+        return null;
+      }
+      return { isOwner: false, scopedUserId: regScopedKey };
     }
 
     const bearer = extractBearerToken(req.headers.authorization);
@@ -1049,7 +1084,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       // Check if user is the owner or a registered user
       const isOwner = email === OWNER_EMAIL;
       const registeredUser = userRegistrationStore.getByEmail(email);
-      if (!isOwner && !registeredUser) {
+      if (!isOwner && (!registeredUser || registeredUser.status === 'suspended')) {
         res.json({
           ok: true,
           message: 'إذا كان البريد مسجلاً كمالك أو مستخدم معتمد للنظام، تم إرسال كود التحقق بنجاح.',
@@ -1177,7 +1212,16 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
       const isOwner = email === OWNER_EMAIL;
       const registeredUser = userRegistrationStore.getByEmail(email);
-      
+
+      if (!isOwner && registeredUser?.status === 'suspended') {
+        userOtpStore.delete(email);
+        res.status(403).json({
+          ok: false,
+          error: 'تم إيقاف صلاحية هذا الحساب. يرجى التواصل مع الإدارة.',
+        });
+        return;
+      }
+
       if (isOwner) {
         if (!activeOwnerOtp || activeOwnerOtp.expiresAt < Date.now()) {
           activeOwnerOtp = null;
@@ -1203,7 +1247,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         }
 
         activeOwnerOtp = null;
-      } else if (registeredUser) {
+      } else if (registeredUser && registeredUser.status !== 'suspended') {
         const userOtp = userOtpStore.get(email);
         if (!userOtp || userOtp.expiresAt < Date.now()) {
           userOtpStore.delete(email);
@@ -1354,8 +1398,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     target.reviewedAt = new Date().toISOString();
     saveJoinRequests();
 
-    const sessionToken = ownerSessionStore.createSession(OWNER_EMAIL);
-    res.json({ ok: true, request: target, sessionToken });
+    res.json({ ok: true, request: target });
   });
 
   app.post('/api/dashboard/join-requests/:id/reject', (req, res) => {
@@ -1391,22 +1434,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         return;
       }
       if (target.status === 'approved') {
-        const requestedTtlMs = resolveRequestedTtlMs((req.body as { stayDays?: unknown } | undefined)?.stayDays);
-        const sessionToken = ownerSessionStore.createSession(OWNER_EMAIL, { ttlMs: requestedTtlMs });
-        const createdInfo = ownerSessionStore.getSession(sessionToken);
-        setOwnerSessionCookie(req, res, sessionToken, resolveCookieMaxAgeSeconds(createdInfo));
         res.json({
           ok: true,
           found: true,
           status: 'approved',
-          sessionToken,
-          email: OWNER_EMAIL,
-          expiresAt: createdInfo?.expiresAt,
-          isContinuous: Boolean(createdInfo?.isContinuous),
-          sessionTtlDays: createdInfo?.isContinuous
-            ? 0
-            : Math.max(1, Math.round((createdInfo?.ttlMs || 0) / 86_400_000)),
-          message: 'تمت الموافقة على طلبك بنجاح!',
+          message: 'تمت الموافقة على طلبك بنجاح! يرجى تسجيل الدخول بالبريد الإلكتروني وكود التحقق (OTP).',
         });
         return;
       }
@@ -1552,7 +1584,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       ) || '';
 
     const ownerAuth = resolveOwnerAuth(req);
-    if (ownerAuth.session) {
+    if (ownerAuth.session?.isOwner) {
       const csrfValid = hasValidCsrfGuard({
         method: req.method,
         authSource: ownerAuth.authSource,
@@ -2232,8 +2264,17 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   app.post('/api/dashboard/user-requests', (req, res) => {
+    const ip = getRequestIp(req);
+    if (!takeRateLimitSlot(`dashboard-user-req-ip:${ip}`, 12, 15 * 60 * 1000)) {
+      res.status(429).json({ ok: false, error: 'تم إرسال عدة طلبات مؤخراً. يرجى الانتظار قليلاً.' });
+      return;
+    }
     const body = (req.body || {}) as Record<string, unknown>;
     const userKey = sanitizeTextField(body.userKey, 80) || sanitizeTextField(body.deviceId, 64) || 'unknown';
+    if (!takeRateLimitSlot(`dashboard-user-req-key:${userKey}`, 6, 15 * 60 * 1000)) {
+      res.status(429).json({ ok: false, error: 'تم تجاوز حد طلبات الموافقة لهذا الحساب. يرجى الانتظار قليلاً.' });
+      return;
+    }
     const entry = userApprovalStore.requestAccess({
       userKey,
       deviceId: typeof body.deviceId === 'string' ? body.deviceId : undefined,
@@ -2294,6 +2335,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(404).json({ ok: false, error: 'المستخدم غير موجود.' });
       return;
     }
+    userOtpStore.delete(email);
     res.json({ ok: true, removed: removed.email });
   });
 
@@ -2306,6 +2348,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(404).json({ ok: false, error: 'المستخدم غير موجود.' });
       return;
     }
+    userOtpStore.delete(email);
     res.json({ ok: true, user: entry });
   });
 
@@ -2384,7 +2427,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     params: { deviceId?: unknown; operatorPhone?: unknown }
   ): boolean => {
     const ownerAuth = resolveOwnerAuth(req);
-    if (ownerAuth.session) return true;
+    if (ownerAuth.session?.isOwner) return true;
     const cleanDevice = sanitizeTextField(params.deviceId, 64);
     const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
     if (!cleanDevice && !cleanPhone) return true;

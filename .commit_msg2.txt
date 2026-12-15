@@ -1,9 +1,0 @@
-chore: sync v2.0.30 across all manifests
-
-- src/utils/versionTracker.ts: CURRENT_APP_VERSION = 2.0.30
-- public/version.json: version 2.0.30 with new release title/notes
-- desktop-electron/package.json: 2.0.30
-- mobile-android/package.json: 2.0.30
-- src/utils/versionTracker.test.ts: updated expected version
-
-All 330 tests pass.

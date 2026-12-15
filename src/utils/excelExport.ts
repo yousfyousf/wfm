@@ -136,14 +136,14 @@ function appendFlowmeterMatrixWorksheet(params: {
       ? matrix.isoDates
       : dates.map((d) => formatDateToIsoYmd(d));
 
-  const totalColIdx = leadingCols + dates.length * subCols;
+  const totalColIdx = leadingCols + 1 + dates.length * subCols;
   const totalColLetter = getExcelColumnLetter(totalColIdx);
 
   const ws = workbook.addWorksheet(safeName, {
     views: [
       {
         rightToLeft,
-        ...(effStyle.freezeHeader ? { state: 'frozen', xSplit: 1, ySplit: 2 } : {}),
+        ...(effStyle.freezeHeader ? { state: 'frozen', xSplit: leadingCols, ySplit: 2 } : {}),
         showGridLines: effStyle.showGridlines,
       },
     ],
@@ -183,7 +183,7 @@ function appendFlowmeterMatrixWorksheet(params: {
     }
   }
   dates.forEach((_d, dIdx) => {
-    const startCol = leadingCols + dIdx * subCols;
+    const startCol = leadingCols + 1 + dIdx * subCols;
     if (!ws.getCell(1, startCol).master && !ws.getCell(1, startCol + subCols - 1).master) {
       ws.mergeCells(1, startCol, 1, startCol + subCols - 1);
     }
@@ -234,7 +234,7 @@ function appendFlowmeterMatrixWorksheet(params: {
     ws.getColumn(2).width = 34;
   }
   dates.forEach((_d, dIdx) => {
-    const startCol = leadingCols + dIdx * subCols;
+    const startCol = leadingCols + 1 + dIdx * subCols;
     if (isDailyPumping) {
       ws.getColumn(startCol).width = 14; // قبل
       ws.getColumn(startCol + 1).width = 14; // بعد
@@ -259,7 +259,7 @@ function appendFlowmeterMatrixWorksheet(params: {
     const negativeDeltaCols = new Set<number>();
 
     dates.forEach((dateStr, dIdx) => {
-      const startCol = leadingCols + dIdx * subCols;
+      const startCol = leadingCols + 1 + dIdx * subCols;
       const cellData = matrix.cells[loc]?.[dateStr] ?? {
         reading: null,
         dailyQuantity: 0,
@@ -279,7 +279,7 @@ function appendFlowmeterMatrixWorksheet(params: {
         rowValues.push(''); // صورة الفلوميتر (خانة الصورة العائمة)
         if (cellData.photoUrl && cellData.photoUrl.startsWith('data:image/')) {
           pendingImages.push({
-            colIdxZeroBased: startCol + 2, // عمود الصورة الفرعي (الرابع)
+            colIdxZeroBased: startCol + 2, // عمود الصورة الفرعي الرابع (startCol + 3 - 1)
             dataUrl: cellData.photoUrl,
           });
         }
@@ -325,7 +325,7 @@ function appendFlowmeterMatrixWorksheet(params: {
 
     for (let c = 1; c <= totalColIdx; c += 1) {
       const cell = row.getCell(c);
-      const isLocCol = c === 1;
+      const isLocCol = c <= leadingCols;
       const isTotalCol = c === totalColIdx;
       const isCarriedCell = carriedReadingCols.has(c);
       const isNegativeCell = negativeDeltaCols.has(c);
@@ -345,6 +345,12 @@ function appendFlowmeterMatrixWorksheet(params: {
             : 'FF0F172A',
         },
       };
+      cell.alignment = {
+        horizontal: isLocCol ? (rightToLeft ? 'right' : 'left') : 'center',
+        vertical: 'middle',
+        wrapText: true,
+      };
+      cell.border = cellBorders;
       if (isNegativeCell) {
         // تنبيه واضح: القراءة بعد < قبل
         cell.fill = {
@@ -352,15 +358,7 @@ function appendFlowmeterMatrixWorksheet(params: {
           pattern: 'solid',
           fgColor: { argb: 'FFFEE2E2' },
         };
-        continue;
-      }
-      cell.alignment = {
-        horizontal: isLocCol ? (rightToLeft ? 'right' : 'left') : 'center',
-        vertical: 'middle',
-        wrapText: true,
-      };
-      cell.border = cellBorders;
-      if (effStyle.zebraStriping && idx % 2 === 1) {
+      } else if (effStyle.zebraStriping && idx % 2 === 1) {
         cell.fill = {
           type: 'pattern',
           pattern: 'solid',
@@ -393,7 +391,7 @@ function appendFlowmeterMatrixWorksheet(params: {
     const totalsValues: Array<string | number | { formula: string; result: number }> =
       isDailyPumping ? ['TOTAL', ''] : ['TOTAL'];
     dates.forEach((dateStr, dIdx) => {
-      const startCol = leadingCols + dIdx * subCols;
+      const startCol = leadingCols + 1 + dIdx * subCols;
       const consumedColLetter = getExcelColumnLetter(startCol + 2);
       if (isDailyPumping) {
         totalsValues.push(''); // قبل
@@ -445,10 +443,8 @@ function appendFlowmeterMatrixWorksheet(params: {
     }
   }
 
-  const firstDataColLetter =
-    leadingCols === 1 ? 'A' : getExcelColumnLetter(leadingCols + 1);
   const lastFilterRow = Math.max(2, 2 + matrix.locations.length);
-  ws.autoFilter = `${firstDataColLetter}2:${totalColLetter}${lastFilterRow}`;
+  ws.autoFilter = `A2:${totalColLetter}${lastFilterRow}`;
 }
 
 export async function exportReportsToExcelBlob(

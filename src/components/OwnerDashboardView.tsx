@@ -476,11 +476,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [userApprovals, setUserApprovals] = useState<
     Array<{
       userKey: string;
-      deviceId: string;
-      operatorName: string;
-      operatorPhone: string;
+      deviceId?: string;
+      operatorName?: string;
+      operatorPhone?: string;
       status: 'pending' | 'approved' | 'suspended';
-      createdAt: string;
+      requestedAt?: string;
+      createdAt?: string;
+      decidedAt?: string;
       updatedAt?: string;
     }>
   >([]);
@@ -1089,11 +1091,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           ok?: boolean;
           requests?: Array<{
             userKey: string;
-            deviceId: string;
-            operatorName: string;
-            operatorPhone: string;
+            deviceId?: string;
+            operatorName?: string;
+            operatorPhone?: string;
             status: 'pending' | 'approved' | 'suspended';
-            createdAt: string;
+            requestedAt?: string;
+            createdAt?: string;
+            decidedAt?: string;
             updatedAt?: string;
           }>;
         }>('/api/dashboard/user-requests', {
@@ -3814,12 +3818,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   >
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-bold text-sm text-slate-900 dark:text-white">{reqItem.operatorName}</span>
-                        <span className="font-mono text-xs text-sky-700 dark:text-sky-300" dir="ltr">
-                          {reqItem.operatorPhone}
+                        <span className="font-bold text-sm text-slate-900 dark:text-white">
+                          {reqItem.operatorName || (isEn ? 'Unnamed user' : 'مستخدم بدون اسم')}
                         </span>
+                        {reqItem.operatorPhone && (
+                          <span className="font-mono text-xs text-sky-700 dark:text-sky-300" dir="ltr">
+                            {reqItem.operatorPhone}
+                          </span>
+                        )}
                         <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400" dir="ltr">
-                          {reqItem.userKey.slice(0, 12)}…
+                          {String(reqItem.userKey || '').slice(0, 12)}…
                         </span>
                         <span
                           className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
@@ -3845,9 +3853,20 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       </div>
                       <div className="text-[11px] font-mono text-slate-500">
                         {isEn ? 'Device:' : 'الجهاز:'}{' '}
-                        {reqItem.deviceId.slice(0, 16)}…
+                        {reqItem.deviceId ? `${reqItem.deviceId.slice(0, 16)}…` : '—'}
                         {' '}{isEn ? 'Requested at:' : 'تاريخ الطلب:'}{' '}
-                        {new Date(reqItem.createdAt).toLocaleString(dateLocale)}
+                        {(() => {
+                          const rawTs =
+                            reqItem.requestedAt ||
+                            reqItem.createdAt ||
+                            reqItem.decidedAt ||
+                            reqItem.updatedAt;
+                          if (!rawTs) return '—';
+                          const parsed = new Date(rawTs);
+                          return Number.isNaN(parsed.getTime())
+                            ? '—'
+                            : parsed.toLocaleString(dateLocale);
+                        })()}
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">

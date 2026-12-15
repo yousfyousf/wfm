@@ -77,6 +77,22 @@ jobs:
           ALLOWED_SUMMARY_RECIPIENTS: ${{ secrets.ALLOWED_SUMMARY_RECIPIENTS }}
           DASHBOARD_SESSION_TTL_DAYS: ${{ secrets.DASHBOARD_SESSION_TTL_DAYS }}
         run: |
+          ENV_ARG=$(node -e '
+            const keys = [
+              "DASHBOARD_SECRET_KEY","RESEND_API_KEY","SMTP_HOST","SMTP_USER","SMTP_PASS",
+              "COMPOSIO_API_KEY","SQL_HOST","SQL_PORT","SQL_USER","SQL_PASSWORD","SQL_DATABASE",
+              "GEMINI_API_KEY","GITHUB_TOKEN","SYNC_WEBHOOK_URL","SYNC_APP_NAME",
+              "ALLOWED_SUMMARY_RECIPIENTS","DASHBOARD_SESSION_TTL_DAYS"
+            ];
+            const pairs = ["NODE_ENV=production"];
+            for (const k of keys) {
+              const v = process.env[k];
+              if (v && v.trim() !== "") pairs.push(`${k}=${v}`);
+            }
+            const joinedValues = pairs.join("");
+            const sep = ["|", "~", "^", "#", ";"].find((c) => !joinedValues.includes(c)) || "@";
+            process.stdout.write(`^${sep}^` + pairs.join(sep));
+          ')
           gcloud run deploy service-99999999999999999 \
             --region asia-southeast1 \
             --project utilitarian-dolphin-7xjsq \
@@ -89,5 +105,4 @@ jobs:
             --min-instances 0 \
             --max-instances 10 \
             --port 8080 \
-            --set-env-vars="NODE_ENV=production" \
-            --update-env-vars="DASHBOARD_SECRET_KEY=${DASHBOARD_SECRET_KEY},RESEND_API_KEY=${RESEND_API_KEY},SMTP_HOST=${SMTP_HOST},SMTP_USER=${SMTP_USER},SMTP_PASS=${SMTP_PASS},COMPOSIO_API_KEY=${COMPOSIO_API_KEY},SQL_HOST=${SQL_HOST},SQL_PORT=${SQL_PORT},SQL_USER=${SQL_USER},SQL_PASSWORD=${SQL_PASSWORD},SQL_DATABASE=${SQL_DATABASE},GEMINI_API_KEY=${GEMINI_API_KEY},GITHUB_TOKEN=${GITHUB_TOKEN},SYNC_WEBHOOK_URL=${SYNC_WEBHOOK_URL},SYNC_APP_NAME=${SYNC_APP_NAME},ALLOWED_SUMMARY_RECIPIENTS=${ALLOWED_SUMMARY_RECIPIENTS},DASHBOARD_SESSION_TTL_DAYS=${DASHBOARD_SESSION_TTL_DAYS}"
+            --update-env-vars="$ENV_ARG"

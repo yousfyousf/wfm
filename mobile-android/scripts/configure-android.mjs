@@ -187,7 +187,7 @@ export function patchAppBuildGradle(targetAndroidDir = androidDir) {
   const buildGradlePath = path.join(targetAndroidDir, 'app', 'build.gradle');
   if (!fs.existsSync(buildGradlePath)) return;
 
-  let appVersion = '2.0.28';
+  let appVersion = '2.0.30';
   try {
     const mobilePkg = JSON.parse(fs.readFileSync(path.join(mobileRoot, 'package.json'), 'utf-8'));
     if (mobilePkg && typeof mobilePkg.version === 'string' && mobilePkg.version.trim()) {
