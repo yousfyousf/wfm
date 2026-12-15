@@ -1236,7 +1236,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
       const bodyWithTtl = req.body as { stayDays?: unknown } | undefined;
       const requestedTtlMs = resolveRequestedTtlMs(bodyWithTtl?.stayDays);
-      const sessionToken = ownerSessionStore.createSession(email, { ttlMs: requestedTtlMs, isOwner: true });
+      const isOwnerSession = email === OWNER_EMAIL;
+      const sessionToken = ownerSessionStore.createSession(email, { ttlMs: requestedTtlMs, isOwner: isOwnerSession });
       const createdInfo = ownerSessionStore.getSession(sessionToken);
       setOwnerSessionCookie(
         req,
