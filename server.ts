@@ -36,6 +36,7 @@ import {
   createTelemetryStore,
   createUserWorkspacesStore,
   createUserApprovalStore,
+  createUserRegistrationStore,
   toPublicTelemetryEvent,
 } from './server/telemetryStore.js';
 import {
@@ -357,6 +358,9 @@ async function startServer() {
   });
   const userApprovalStore = createUserApprovalStore({
     persistFilePath: path.join(serverDataDir, 'user-approvals.json'),
+  });
+  const userRegistrationStore = createUserRegistrationStore({
+    persistFilePath: path.join(serverDataDir, 'registered-users.json'),
   });
   const templatesStore = createTemplatesStore({
     persistFilePath: path.join(serverDataDir, 'templates.json'),
@@ -1009,6 +1013,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   let activeOwnerOtp: { code: string; expiresAt: number; attempts: number } | null = null;
   let lastOwnerOtpSentAt = 0;
+  const userOtpStore = new Map<string, { code: string; expiresAt: number; attempts: number; lastSentAt: number }>();
 
   app.post('/api/dashboard/request-otp', async (req, res) => {
     try {
@@ -1033,13 +1038,18 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         return;
       }
 
-      if (email !== OWNER_EMAIL) {
+      // Check if user is the owner or a registered user
+      const isOwner = email === OWNER_EMAIL;
+      const registeredUser = userRegistrationStore.getByEmail(email);
+      if (!isOwner && !registeredUser) {
         res.json({
           ok: true,
-          message: 'إذا كان البريد مسجلاً كمالك للنظام، تم إرسال كود التحقق بنجاح.',
+          message: 'إذا كان البريد مسجلاً كمالك أو مستخدم معتمد للنظام، تم إرسال كود التحقق بنجاح.',
         });
         return;
       }
+
+      if (isOwner) {
 
       const now = Date.now();
       if (now - lastOwnerOtpSentAt < 30_000) {
@@ -1083,6 +1093,51 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         ok: true,
         message: 'إذا كان البريد مسجلاً كمالك للنظام، تم إرسال كود التحقق بنجاح.',
       });
+      } else {
+        // For registered users
+        const now = Date.now();
+        let userOtp = userOtpStore.get(email);
+        if (!userOtp) {
+          userOtp = { code: '', expiresAt: 0, attempts: 0, lastSentAt: 0 };
+        }
+        if (now - userOtp.lastSentAt < 30_000) {
+          res.status(429).json({
+            ok: false,
+            error: 'يرجى الانتظار 30 ثانية قبل إعادة إرسال كود التحقق.',
+          });
+          return;
+        }
+
+        if (!takeRateLimitSlot(`dashboard-otp-user-hourly:${email}`, 10, 60 * 60 * 1000)) {
+          res.status(429).json({ ok: false, error: 'تم تجاوز الحد الأقصى لكودات هذا المستخدم خلال هذه الساعة.' });
+          return;
+        }
+
+        const code = String(crypto.randomInt(100000, 900000)).padStart(6, '0');
+        userOtp.code = code;
+        userOtp.expiresAt = now + 15 * 60 * 1000;
+        userOtp.attempts = 0;
+        userOtp.lastSentAt = now;
+        userOtpStore.set(email, userOtp);
+
+        try {
+          const outcome = await emailSummarySender.sendSummaryEmail({
+            recipient: email,
+            subject: 'كود التحقق الآمن — نظام البلاغات',
+            body: `أهلاً بك.\n\nكود التحقق الخاص بك للوصول إلى لوحة التحكم هو:\n${code}\n\nصالح لمدة 15 دقيقة.`,
+          });
+          if (!outcome.ok) {
+            console.warn(`User OTP email not delivered: ${outcome.message}`);
+          }
+        } catch (err) {
+          console.warn('Email dispatch warning:', err);
+        }
+
+        res.json({
+          ok: true,
+          message: 'تم إرسال كود التحقق إلى بريدك. الكود صالح لمدة 15 دقيقة.',
+        });
+      }
     } catch (err) {
       console.error('OTP request error:', err);
       res.status(500).json({ ok: false, error: 'تعذر إرسال كود التحقق.' });
@@ -1112,35 +1167,65 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         return;
       }
 
-      if (email !== OWNER_EMAIL) {
-        res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
-        return;
-      }
-
-      if (!activeOwnerOtp || activeOwnerOtp.expiresAt < Date.now()) {
-        activeOwnerOtp = null;
-        res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
-        return;
-      }
-
-      const provided = Buffer.from(code, 'utf8');
-      const expected = Buffer.from(activeOwnerOtp.code, 'utf8');
-      const codeMatches =
-        provided.length === expected.length &&
-        crypto.timingSafeEqual(provided, expected);
-
-      if (!codeMatches) {
-        activeOwnerOtp.attempts += 1;
-        if (activeOwnerOtp.attempts >= 5) {
+      const isOwner = email === OWNER_EMAIL;
+      const registeredUser = userRegistrationStore.getByEmail(email);
+      
+      if (isOwner) {
+        if (!activeOwnerOtp || activeOwnerOtp.expiresAt < Date.now()) {
           activeOwnerOtp = null;
-          res.status(429).json({ ok: false, error: 'تم إدخال كود غير صحيح عدة مرات. اطلب كوداً جديداً.' });
+          res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
           return;
         }
+
+        const provided = Buffer.from(code, 'utf8');
+        const expected = Buffer.from(activeOwnerOtp.code, 'utf8');
+        const codeMatches =
+          provided.length === expected.length &&
+          crypto.timingSafeEqual(provided, expected);
+
+        if (!codeMatches) {
+          activeOwnerOtp.attempts += 1;
+          if (activeOwnerOtp.attempts >= 5) {
+            activeOwnerOtp = null;
+            res.status(429).json({ ok: false, error: 'تم إدخال كود غير صحيح عدة مرات. اطلب كوداً جديداً.' });
+            return;
+          }
+          res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
+          return;
+        }
+
+        activeOwnerOtp = null;
+      } else if (registeredUser) {
+        const userOtp = userOtpStore.get(email);
+        if (!userOtp || userOtp.expiresAt < Date.now()) {
+          userOtpStore.delete(email);
+          res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
+          return;
+        }
+
+        const provided = Buffer.from(code, 'utf8');
+        const expected = Buffer.from(userOtp.code, 'utf8');
+        const codeMatches =
+          provided.length === expected.length &&
+          crypto.timingSafeEqual(provided, expected);
+
+        if (!codeMatches) {
+          userOtp.attempts += 1;
+          if (userOtp.attempts >= 5) {
+            userOtpStore.delete(email);
+            res.status(429).json({ ok: false, error: 'تم إدخال كود غير صحيح عدة مرات. اطلب كوداً جديداً.' });
+            return;
+          }
+          res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
+          return;
+        }
+
+        userOtpStore.delete(email);
+      } else {
         res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
         return;
       }
 
-      activeOwnerOtp = null;
       const bodyWithTtl = req.body as { stayDays?: unknown } | undefined;
       const requestedTtlMs = resolveRequestedTtlMs(bodyWithTtl?.stayDays);
       const sessionToken = ownerSessionStore.createSession(email, { ttlMs: requestedTtlMs });
@@ -2163,6 +2248,70 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true, status: entry.status, approved: entry.status === 'approved' });
   });
 
+  // User registration endpoints
+  app.get('/api/dashboard/registered-users', (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const users = userRegistrationStore.listUsers();
+    res.json({ ok: true, users });
+  });
+
+  app.post('/api/dashboard/registered-users', (req, res) => {
+    const owner = requireOwnerSession(req, res);
+    if (!owner) return;
+    const body = (req.body || {}) as { email?: string; name?: string };
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ ok: false, error: 'بريد إلكتروني غير صالح.' });
+      return;
+    }
+    if (userRegistrationStore.getByEmail(email)) {
+      res.status(409).json({ ok: false, error: 'هذا البريد مسجل مسبقاً.' });
+      return;
+    }
+    const user = userRegistrationStore.addUser({ email, name, addedBy: owner.email });
+    res.json({ ok: true, user });
+  });
+
+  app.delete('/api/dashboard/registered-users/:email', (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const email = req.params.email?.trim().toLowerCase() || '';
+    if (!email) {
+      res.status(400).json({ ok: false, error: 'بريد غير صالح.' });
+      return;
+    }
+    const removed = userRegistrationStore.removeUser(email);
+    if (!removed) {
+      res.status(404).json({ ok: false, error: 'المستخدم غير موجود.' });
+      return;
+    }
+    res.json({ ok: true, removed: removed.email });
+  });
+
+  app.post('/api/dashboard/registered-users/:email/suspend', (req, res) => {
+    const owner = requireOwnerSession(req, res);
+    if (!owner) return;
+    const email = req.params.email?.trim().toLowerCase() || '';
+    const entry = userRegistrationStore.suspendUser(email);
+    if (!entry) {
+      res.status(404).json({ ok: false, error: 'المستخدم غير موجود.' });
+      return;
+    }
+    res.json({ ok: true, user: entry });
+  });
+
+  app.post('/api/dashboard/registered-users/:email/activate', (req, res) => {
+    const owner = requireOwnerSession(req, res);
+    if (!owner) return;
+    const email = req.params.email?.trim().toLowerCase() || '';
+    const entry = userRegistrationStore.activateUser(email);
+    if (!entry) {
+      res.status(404).json({ ok: false, error: 'المستخدم غير موجود.' });
+      return;
+    }
+    res.json({ ok: true, user: entry });
+  });
+
   app.delete('/api/dashboard/users/:userKey', (req, res) => {
     if (!requireOwnerSession(req, res)) return;
     const deleted = userWorkspacesStore.deleteWorkspace(req.params.userKey);
@@ -2406,6 +2555,28 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       ok: true,
       templates: templatesStore.listOwnerTemplates(),
     });
+  });
+
+  app.post('/api/dashboard/templates', (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const created = templatesStore.createTemplate({
+      name: body.name,
+      description: body.description,
+      category: body.category,
+      programName: body.programName,
+      columnTitles: body.columnTitles,
+      customColumns: body.customColumns,
+      excelStyle: body.excelStyle,
+      analyticsLayout: body.analyticsLayout,
+      // Explicit owner add: still opt-in — starts inactive unless the owner
+      // deliberately enables it, and users must apply it themselves.
+      isActive: body.isActive === true,
+      createdByName: body.createdByName,
+      createdByPhone: body.createdByPhone,
+      createdByDeviceId: body.createdByDeviceId,
+    });
+    res.status(201).json({ ok: true, template: created });
   });
 
   app.patch('/api/dashboard/templates/:id', (req, res) => {

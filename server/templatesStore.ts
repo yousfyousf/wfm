@@ -279,7 +279,13 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
             typeof t.updatedAt === 'string' && !Number.isNaN(Date.parse(t.updatedAt))
               ? new Date(t.updatedAt).toISOString()
               : new Date().toISOString(),
-          isActive: typeof t.isActive === 'boolean' ? t.isActive : true,
+          // Legacy records without an explicit flag: only the built-in
+          // official template stays visible; everything else defaults to
+          // inactive so a shared template never force-activates on load.
+          isActive:
+            typeof t.isActive === 'boolean'
+              ? t.isActive
+              : id === 'builtin_al_ghazalah_water_distribution',
           trialsCount:
             typeof t.trialsCount === 'number' && Number.isFinite(t.trialsCount)
               ? Math.max(triedBy.length, Math.round(t.trialsCount))
@@ -313,6 +319,7 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
     customColumns?: unknown;
     excelStyle?: unknown;
     analyticsLayout?: unknown;
+    isActive?: unknown;
     createdByName?: unknown;
     createdByPhone?: unknown;
     createdByDeviceId?: unknown;
@@ -342,7 +349,11 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
       createdByDeviceId: sanitizeTextField(params.createdByDeviceId, 64) || 'unknown_device',
       createdAt: now,
       updatedAt: now,
-      isActive: true,
+      // «كل قالب على روحه» — a newly shared template is NOT force-activated.
+      // It stays inactive (invisible to users' public gallery) until the owner
+      // explicitly enables it in the dashboard, and even then each user must
+      // choose to apply it themselves — sharing never applies it for them.
+      isActive: params.isActive === true,
       trialsCount: 0,
       triedBy: [],
     };

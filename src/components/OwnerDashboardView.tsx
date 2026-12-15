@@ -94,6 +94,7 @@ import {
   fetchOwnerDashboardTemplates,
   updateOwnerDashboardTemplate,
   deleteOwnerDashboardTemplate,
+  createOwnerDashboardTemplate,
   type OwnerManagedTemplate,
   type SharedTemplateCategory,
 } from '../utils/templatesClient';
@@ -542,6 +543,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [userSearchFilter, setUserSearchFilter] = useState('');
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'banned'>('all');
   const [userProgramFilter, setUserProgramFilter] = useState<string>('ALL');
+  
+  // User management states
+  const [registeredUsers, setRegisteredUsers] = useState<Array<{ userKey: string; email: string; name: string; status: 'active' | 'suspended'; createdAt: string; addedBy: string }>>([]);
+  const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserName, setNewUserName] = useState('');
+  const [isAddingUser, setIsAddingUser] = useState(false);
+  
   const [templates, setTemplates] = useState<OwnerManagedTemplate[]>([]);
   const [templateSearch, setTemplateSearch] = useState('');
   const [editingTemplate, setEditingTemplate] = useState<OwnerManagedTemplate | null>(null);
@@ -553,6 +561,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     isActive: boolean;
   } | null>(null);
   const [savingTemplate, setSavingTemplate] = useState(false);
+  const [showAddTemplate, setShowAddTemplate] = useState(false);
+  const [savingNewTemplate, setSavingNewTemplate] = useState(false);
+  const [newTemplateDraft, setNewTemplateDraft] = useState<{
+    name: string;
+    description: string;
+    programName: string;
+    category: SharedTemplateCategory;
+  }>({ name: '', description: '', programName: '', category: 'custom' });
   const [confirmDeleteTplId, setConfirmDeleteTplId] = useState<string | null>(null);
   const [expandedTriedById, setExpandedTriedById] = useState<string | null>(null);
   const [pendingReportDelete, setPendingReportDelete] = useState<{
@@ -1463,6 +1479,44 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     }
   };
 
+  const handleSaveNewTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newTemplateDraft.name.trim();
+    if (!name || savingNewTemplate) return;
+    setSavingNewTemplate(true);
+    try {
+      // Always created INACTIVE — adding a template never force-activates it
+      // for anyone. The owner enables it explicitly; each user still applies
+      // it themselves («كل قالب على روحه»). راجع الثبات: «كل قالب على روحه».
+      const res = await createOwnerDashboardTemplate(
+        {
+          name,
+          description: newTemplateDraft.description.trim(),
+          programName:
+            newTemplateDraft.programName.trim() ||
+            (isEn ? 'Reports System' : 'نظام متابعة البلاغات'),
+          category: newTemplateDraft.category,
+        },
+        buildAuthHeaders() || {}
+      );
+      if (res.ok && res.template) {
+        setTemplates((prev) => [res.template!, ...prev]);
+        setShowAddTemplate(false);
+        setNewTemplateDraft({ name: '', description: '', programName: '', category: 'custom' });
+        showToast(
+          'success',
+          isEn
+            ? `Template "${name}" added (inactive — enable it when ready).`
+            : `تمت إضافة القالب "${name}" (غير مفعّل — فعّله عندما تريد).`
+        );
+      } else {
+        showToast('error', res.error || (isEn ? 'Could not add template.' : 'تعذر إضافة القالب.'));
+      }
+    } finally {
+      setSavingNewTemplate(false);
+    }
+  };
+
   const handleConfirmDeleteTemplate = async (tplId: string) => {
     const res = await deleteOwnerDashboardTemplate(tplId, buildAuthHeaders() || {});
     if (res.ok) {
@@ -2162,6 +2216,97 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       }
     } finally {
       setIsPushingSnapshot(false);
+    }
+  };
+
+  // User management handlers
+  const fetchRegisteredUsers = async () => {
+    const token = sessionTokenRef.current;
+    if (!token) return;
+    try {
+      const res = await fetch('/api/dashboard/registered-users', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setRegisteredUsers(data.users || []);
+      }
+    } catch (err) {
+      console.error('Failed to fetch registered users:', err);
+    }
+  };
+
+  useEffect(() => {
+    fetchRegisteredUsers();
+  }, [sessionToken]);
+
+  const handleAddUser = async () => {
+    const token = sessionTokenRef.current;
+    if (!newUserEmail.trim() || !token) return;
+    setIsAddingUser(true);
+    try {
+      const res = await fetch('/api/dashboard/registered-users', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ email: newUserEmail.trim(), name: newUserName.trim() }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setNewUserEmail('');
+        setNewUserName('');
+        fetchRegisteredUsers();
+      } else {
+        alert(data.error || (isEn ? 'Failed to add user' : 'تعذر إضافة المستخدم'));
+      }
+    } catch (err) {
+      alert(isEn ? 'Network error' : 'خطأ في الشبكة');
+    } finally {
+      setIsAddingUser(false);
+    }
+  };
+
+  const handleRemoveUser = async (email: string) => {
+    const token = sessionTokenRef.current;
+    if (!token) return;
+    if (!confirm(isEn ? 'Remove this user?' : 'حذف هذا المستخدم؟')) return;
+    try {
+      const res = await fetch(`/api/dashboard/registered-users/${encodeURIComponent(email)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        fetchRegisteredUsers();
+      } else {
+        const data = await res.json();
+        alert(data.error || (isEn ? 'Failed to remove user' : 'تعذر حذف المستخدم'));
+      }
+    } catch (err) {
+      alert(isEn ? 'Network error' : 'خطأ في الشبكة');
+    }
+  };
+
+  const handleToggleUserStatus = async (email: string) => {
+    const token = sessionTokenRef.current;
+    if (!token) return;
+    const user = registeredUsers.find((u) => u.email === email);
+    if (!user) return;
+    const action = user.status === 'active' ? 'suspend' : 'activate';
+    try {
+      const res = await fetch(`/api/dashboard/registered-users/${encodeURIComponent(email)}/${action}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        fetchRegisteredUsers();
+      } else {
+        const data = await res.json();
+        alert(data.error || (isEn ? 'Failed to update user status' : 'تعذر تحديث حالة المستخدم'));
+      }
+    } catch (err) {
+      alert(isEn ? 'Network error' : 'خطأ في الشبكة');
     }
   };
 
@@ -4569,7 +4714,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </p>
               </div>
 
-              <div className="relative sm:min-w-[260px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="dashboard-add-template-button"
+                  onClick={() => setShowAddTemplate((v) => !v)}
+                  className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white px-3.5 py-2 text-xs font-bold"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{isEn ? 'Add template' : 'إضافة قالب'}</span>
+                </button>
+                <div className="relative sm:min-w-[260px] flex-1">
                 <Search
                   className={`w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 pointer-events-none ${
                     isRtl ? 'right-3' : 'left-3'
@@ -4584,8 +4739,106 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3'
                   }`}
                 />
+                </div>
               </div>
             </div>
+
+            {showAddTemplate && (
+              <form
+                onSubmit={handleSaveNewTemplate}
+                className="rounded-2xl glass-subtle p-4 space-y-3 border border-sky-300/50 dark:border-sky-700/40"
+              >
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <LayoutTemplate className="w-4 h-4 text-sky-500 shrink-0" />
+                  <span>{isEn ? 'New shared template' : 'قالب مشاركة جديد'}</span>
+                </h3>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                  {isEn
+                    ? 'Added inactive: nobody\'s app changes. Enable it explicitly when ready, and each user still applies it themselves.'
+                    : 'يُضاف غير مفعّل: لا تتغير شاشة أي مستخدم. فعّله أنت صراحةً عندما تريد، وكل مستخدم يطبّقه بنفسه («كل قالب على روحه»).'}
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold mb-1">{isEn ? 'Template name *' : 'اسم القالب *'}</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={90}
+                      value={newTemplateDraft.name}
+                      onChange={(e) => setNewTemplateDraft({ ...newTemplateDraft, name: e.target.value })}
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                      placeholder={isEn ? 'e.g. Pump quantities template' : 'مثال: قالب كميات الضخ'}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">{isEn ? 'Category' : 'التصنيف'}</label>
+                    <select
+                      value={newTemplateDraft.category}
+                      onChange={(e) =>
+                        setNewTemplateDraft({
+                          ...newTemplateDraft,
+                          category: e.target.value as SharedTemplateCategory,
+                        })
+                      }
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                    >
+                      <option value="custom">{isEn ? 'Custom' : 'مخصص'}</option>
+                      <option value="complaints">{isEn ? 'Complaints' : 'بلاغات'}</option>
+                      <option value="pumping">{isEn ? 'Pumping' : 'ضخ'}</option>
+                      <option value="levels">{isEn ? 'Levels' : 'مناسيب'}</option>
+                      <option value="excel_style">{isEn ? 'Excel style' : 'تنسيق إكسيل'}</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">{isEn ? 'Program name' : 'اسم البرنامج'}</label>
+                    <input
+                      type="text"
+                      maxLength={90}
+                      value={newTemplateDraft.programName}
+                      onChange={(e) =>
+                        setNewTemplateDraft({ ...newTemplateDraft, programName: e.target.value })
+                      }
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                      placeholder={isEn ? 'Default: Reports System' : 'الافتراضي: نظام متابعة البلاغات'}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">{isEn ? 'Description' : 'الوصف'}</label>
+                    <textarea
+                      rows={2}
+                      maxLength={300}
+                      value={newTemplateDraft.description}
+                      onChange={(e) =>
+                        setNewTemplateDraft({ ...newTemplateDraft, description: e.target.value })
+                      }
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 text-xs resize-none"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setShowAddTemplate(false)}
+                    className="px-4 py-2 rounded-xl glass-subtle text-xs font-semibold"
+                  >
+                    {isEn ? 'Cancel' : 'إلغاء'}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingNewTemplate || !newTemplateDraft.name.trim()}
+                    className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold disabled:opacity-50"
+                  >
+                    {savingNewTemplate
+                      ? isEn
+                        ? 'Adding...'
+                        : 'جاري الإضافة...'
+                      : isEn
+                      ? 'Add (inactive)'
+                      : 'إضافة (غير مفعّل)'}
+                  </button>
+                </div>
+              </form>
+            )}
 
             {filteredTemplates.length === 0 ? (
               <div className="py-12 px-4 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-800 text-slate-500 dark:text-slate-400 space-y-1.5">
@@ -4763,6 +5016,86 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             data-testid="dashboard-users-section"
             className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4"
           >
+            {/* User Management Section */}
+            <div data-testid="user-management-section" className="rounded-xl glass-subtle p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <UserPlus className="w-4 h-4 text-sky-500 shrink-0" />
+                  <span>{isEn ? 'User Access Management' : 'إدارة صلاحيات المستخدمين'}</span>
+                </h3>
+                <span className="text-xs text-slate-600 dark:text-slate-400">
+                  {isEn ? 'Add users who can log in to the dashboard' : 'أضف مستخدمين يمكنهم تسجيل الدخول للوحة التحكم'}
+                </span>
+              </div>
+              
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="email"
+                  value={newUserEmail}
+                  onChange={(e) => setNewUserEmail(e.target.value)}
+                  placeholder={isEn ? 'user@example.com' : 'user@example.com'}
+                  className="flex-1 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400"
+                />
+                <input
+                  type="text"
+                  value={newUserName}
+                  onChange={(e) => setNewUserName(e.target.value)}
+                  placeholder={isEn ? 'Name (optional)' : 'الاسم (اختياري)'}
+                  className="sm:w-48 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleAddUser()}
+                  disabled={isAddingUser || !newUserEmail.trim()}
+                  data-testid="add-registered-user"
+                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white px-4 py-2 text-xs font-bold shadow-sm transition-colors disabled:opacity-50"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{isAddingUser ? (isEn ? 'Adding...' : 'جارِ الإضافة...') : (isEn ? 'Add User' : 'إضافة مستخدم')}</span>
+                </button>
+              </div>
+              
+              {registeredUsers.length > 0 ? (
+                <div className="space-y-2 max-h-64 overflow-y-auto">
+                  {registeredUsers.map((user) => (
+                    <div key={user.email} className="flex items-center justify-between rounded-lg glass-subtle px-3 py-2">
+                      <div className="flex-1">
+                        <p className="text-xs font-semibold text-slate-900 dark:text-white">{user.email}</p>
+                        {user.name && <p className="text-[10px] text-slate-600 dark:text-slate-400">{user.name}</p>}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className={`text-[10px] font-mono px-2 py-0.5 rounded ${
+                          user.status === 'active' 
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-400' 
+                            : 'bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-400'
+                        }`}>
+                          {user.status === 'active' ? (isEn ? 'Active' : 'نشط') : (isEn ? 'Suspended' : 'موقوف')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleUserStatus(user.email)}
+                          className="min-h-[28px] px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-600"
+                        >
+                          {user.status === 'active' ? (isEn ? 'Suspend' : 'إيقاف') : (isEn ? 'Activate' : 'تفعيل')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveUser(user.email)}
+                          className="min-h-[28px] px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 dark:bg-rose-900/50 text-rose-700 dark:text-rose-400 hover:bg-rose-200 dark:hover:bg-rose-900"
+                        >
+                          {isEn ? 'Remove' : 'حذف'}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  {isEn ? 'No registered users yet. Add users above to grant them dashboard access.' : 'لا يوجد مستخدمين مسجلين بعد. أضف مستخدمين بالأعلى لمنحهم صلاحية الوصول للوحة التحكم.'}
+                </p>
+              )}
+            </div>
+
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">

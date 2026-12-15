@@ -155,7 +155,25 @@ test('templatesStore isolates operational data, manages active visibility, and t
   assert.equal((created as unknown as Record<string, unknown>).bio, undefined);
   assert.equal((created as unknown as Record<string, unknown>).avatarDataUrl, undefined);
 
-  // Trial tracking
+    // A newly shared template must NOT be force-activated for anyone:
+    // it starts inactive (hidden from the public gallery) until the owner
+    // explicitly enables it in the dashboard, and each user then chooses
+    // whether to apply it («كل قالب على روحه»).
+    assert.equal(created.isActive, false);
+    assert.equal(
+      store.listPublicTemplates().some((t) => t.id === created.id),
+      false
+    );
+
+    // Owner explicitly enables it → becomes visible in the public gallery.
+    const activated = store.updateTemplate(created.id, { isActive: true });
+    assert.equal(activated?.isActive, true);
+    assert.equal(
+      store.listPublicTemplates().some((t) => t.id === created.id),
+      true
+    );
+
+    // Trial tracking (only possible once a user chooses to try/apply it)
   const tried = store.recordTrial(created.id, {
     deviceId: 'dev_u9',
     operatorName: 'محمد',
