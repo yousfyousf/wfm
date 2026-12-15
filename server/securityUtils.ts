@@ -144,6 +144,7 @@ interface StoredOwnerSessionHash {
   expiresAt: string;
   lastSeenAt?: string;
   ttlMs?: number;
+  isOwner?: boolean;
 }
 
 export interface OwnerSessionInfo {
@@ -152,6 +153,7 @@ export interface OwnerSessionInfo {
   expiresAt: string;
   ttlMs: number;
   isContinuous: boolean;
+  isOwner: boolean;
 }
 
 const NON_EXPIRING_SESSION_ISO = '2099-12-31T23:59:59.000Z';
@@ -238,6 +240,7 @@ export function createOwnerSessionStore(options?: {
               expiresAt: expiresIso,
               lastSeenAt: lastSeenIso,
               ttlMs: explicitEntryTtl,
+              isOwner: item.isOwner === true,
             };
           })
           .filter((entry) => isEntryContinuous(entry) || Date.parse(entry.expiresAt) > nowMs)
@@ -259,13 +262,14 @@ export function createOwnerSessionStore(options?: {
 
   loadFromDisk();
 
-  const createSession = (email: string, createOpts?: { ttlMs?: number }): string => {
+  const createSession = (email: string, createOpts?: { ttlMs?: number; isOwner?: boolean }): string => {
     const nowMs = Date.now();
     pruneExpired(nowMs);
     const effectiveTtl =
       typeof createOpts?.ttlMs === 'number' && Number.isFinite(createOpts.ttlMs) && createOpts.ttlMs >= 0
         ? Math.trunc(createOpts.ttlMs)
         : defaultTtlMs;
+    const isOwner = email === 'youssef.i.ahmed.dev@gmail.com' || createOpts?.isOwner === true;
     const token = `sess_${crypto.randomBytes(32).toString('hex')}`;
     const hash = hashSessionToken(token, signingSecret);
     const nowIso = new Date(nowMs).toISOString();
@@ -280,6 +284,7 @@ export function createOwnerSessionStore(options?: {
       expiresAt,
       lastSeenAt: nowIso,
       ttlMs: effectiveTtl,
+      isOwner,
     });
     if (sessions.length > maxSessions) {
       sessions = sessions.slice(-maxSessions);
@@ -322,6 +327,7 @@ export function createOwnerSessionStore(options?: {
       expiresAt: continuous ? NON_EXPIRING_SESSION_ISO : entry.expiresAt,
       ttlMs: effectiveTtl,
       isContinuous: continuous,
+      isOwner: entry.isOwner === true,
     };
   };
 

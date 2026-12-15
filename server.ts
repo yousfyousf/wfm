@@ -461,13 +461,21 @@ async function startServer() {
   const requireOwnerSession = (
     req: express.Request,
     res: express.Response
-  ): { email: string; createdAt: string; expiresAt: string } | null => {
+  ): { email: string; createdAt: string; expiresAt: string; isOwner: boolean } | null => {
     res.setHeader('Cache-Control', 'no-store');
     const auth = resolveOwnerAuth(req);
     if (!auth.session) {
       res.status(401).json({
         ok: false,
         error: 'غير مصرح بالوصول. يرجى إدخال البريد الإلكتروني وكود التحقق أولاً.',
+      });
+      return null;
+    }
+
+    if (!auth.session.isOwner) {
+      res.status(403).json({
+        ok: false,
+        error: 'غير مصرح بالوصول. هذه الوظيفة متاحة للمالك فقط.',
       });
       return null;
     }
@@ -1228,7 +1236,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
       const bodyWithTtl = req.body as { stayDays?: unknown } | undefined;
       const requestedTtlMs = resolveRequestedTtlMs(bodyWithTtl?.stayDays);
-      const sessionToken = ownerSessionStore.createSession(email, { ttlMs: requestedTtlMs });
+      const sessionToken = ownerSessionStore.createSession(email, { ttlMs: requestedTtlMs, isOwner: true });
       const createdInfo = ownerSessionStore.getSession(sessionToken);
       setOwnerSessionCookie(
         req,
