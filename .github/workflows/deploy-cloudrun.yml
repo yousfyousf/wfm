@@ -44,5 +44,23 @@ jobs:
           version: '>= 480.0.0'
 
       - name: Deploy to Cloud Run
+        env:
+          DASHBOARD_SECRET_KEY: ${{ secrets.DASHBOARD_SECRET_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
+          SQL_HOST: ${{ secrets.SQL_HOST }}
+          SQL_PORT: ${{ secrets.SQL_PORT }}
+          SQL_USER: ${{ secrets.SQL_USER }}
+          SQL_PASSWORD: ${{ secrets.SQL_PASSWORD }}
+          SQL_DATABASE: ${{ secrets.SQL_DATABASE }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SYNC_WEBHOOK_URL: ${{ secrets.SYNC_WEBHOOK_URL }}
+          SYNC_APP_NAME: ${{ secrets.SYNC_APP_NAME }}
+          ALLOWED_SUMMARY_RECIPIENTS: ${{ secrets.ALLOWED_SUMMARY_RECIPIENTS }}
+          DASHBOARD_SESSION_TTL_DAYS: ${{ secrets.DASHBOARD_SESSION_TTL_DAYS }}
         run: |
-          gcloud run deploy service-99999999999999999             --region asia-southeast1             --project utilitarian-dolphin-7xjsq             --source .             --no-iap             --platform managed             --allow-unauthenticated             --cpu 1             --memory 512Mi             --min-instances 0             --max-instances 10             --port 8080             --set-env-vars="NODE_ENV=production"
+          gcloud run deploy service-99999999999999999             --region asia-southeast1             --project utilitarian-dolphin-7xjsq             --source .             --no-iap             --platform managed             --allow-unauthenticated             --cpu 1             --memory 512Mi             --min-instances 0             --max-instances 10             --port 8080             --set-env-vars="NODE_ENV=production"             --update-env-vars="DASHBOARD_SECRET_KEY=${DASHBOARD_SECRET_KEY},RESEND_API_KEY=${RESEND_API_KEY},SMTP_HOST=${SMTP_HOST},SMTP_USER=${SMTP_USER},SMTP_PASS=${SMTP_PASS},COMPOSIO_API_KEY=${COMPOSIO_API_KEY},SQL_HOST=${SQL_HOST},SQL_PORT=${SQL_PORT},SQL_USER=${SQL_USER},SQL_PASSWORD=${SQL_PASSWORD},SQL_DATABASE=${SQL_DATABASE},GEMINI_API_KEY=${GEMINI_API_KEY},GITHUB_TOKEN=${GITHUB_TOKEN},SYNC_WEBHOOK_URL=${SYNC_WEBHOOK_URL},SYNC_APP_NAME=${SYNC_APP_NAME},ALLOWED_SUMMARY_RECIPIENTS=${ALLOWED_SUMMARY_RECIPIENTS},DASHBOARD_SESSION_TTL_DAYS=${DASHBOARD_SESSION_TTL_DAYS}"
