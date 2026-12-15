@@ -18,32 +18,46 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      - name: Check WIF Secrets
+        id: check-wif
+        run: |
+          if [ -z "${{ secrets.WIF_PROVIDER }}" ]; then
+            echo "WIF_PROVIDER is not set. Skipping Cloud Run deployment."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Setup Node.js
+        if: steps.check-wif.outputs.skip != 'true'
         uses: actions/setup-node@v5
         with:
           node-version: "22"
 
       - name: Install dependencies
+        if: steps.check-wif.outputs.skip != 'true'
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Build production web bundle
+        if: steps.check-wif.outputs.skip != 'true'
         run: npm run build
         env:
           VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL || 'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
           VITE_SHARED_CLOUD_BACKEND: ${{ vars.VITE_SHARED_CLOUD_BACKEND || 'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
 
       - name: Authenticate to Google Cloud
+        if: steps.check-wif.outputs.skip != 'true'
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
 
       - name: Set up Cloud SDK
+        if: steps.check-wif.outputs.skip != 'true'
         uses: google-github-actions/setup-gcloud@v2
         with:
           version: '>= 480.0.0'
 
       - name: Deploy to Cloud Run
+        if: steps.check-wif.outputs.skip != 'true'
         env:
           DASHBOARD_SECRET_KEY: ${{ secrets.DASHBOARD_SECRET_KEY }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
@@ -63,4 +77,17 @@ jobs:
           ALLOWED_SUMMARY_RECIPIENTS: ${{ secrets.ALLOWED_SUMMARY_RECIPIENTS }}
           DASHBOARD_SESSION_TTL_DAYS: ${{ secrets.DASHBOARD_SESSION_TTL_DAYS }}
         run: |
-          gcloud run deploy service-99999999999999999             --region asia-southeast1             --project utilitarian-dolphin-7xjsq             --source .             --no-iap             --platform managed             --allow-unauthenticated             --cpu 1             --memory 512Mi             --min-instances 0             --max-instances 10             --port 8080             --set-env-vars="NODE_ENV=production"             --update-env-vars="DASHBOARD_SECRET_KEY=${DASHBOARD_SECRET_KEY},RESEND_API_KEY=${RESEND_API_KEY},SMTP_HOST=${SMTP_HOST},SMTP_USER=${SMTP_USER},SMTP_PASS=${SMTP_PASS},COMPOSIO_API_KEY=${COMPOSIO_API_KEY},SQL_HOST=${SQL_HOST},SQL_PORT=${SQL_PORT},SQL_USER=${SQL_USER},SQL_PASSWORD=${SQL_PASSWORD},SQL_DATABASE=${SQL_DATABASE},GEMINI_API_KEY=${GEMINI_API_KEY},GITHUB_TOKEN=${GITHUB_TOKEN},SYNC_WEBHOOK_URL=${SYNC_WEBHOOK_URL},SYNC_APP_NAME=${SYNC_APP_NAME},ALLOWED_SUMMARY_RECIPIENTS=${ALLOWED_SUMMARY_RECIPIENTS},DASHBOARD_SESSION_TTL_DAYS=${DASHBOARD_SESSION_TTL_DAYS}"
+          gcloud run deploy service-99999999999999999 \
+            --region asia-southeast1 \
+            --project utilitarian-dolphin-7xjsq \
+            --source . \
+            --no-iap \
+            --platform managed \
+            --allow-unauthenticated \
+            --cpu 1 \
+            --memory 512Mi \
+            --min-instances 0 \
+            --max-instances 10 \
+            --port 8080 \
+            --set-env-vars="NODE_ENV=production" \
+            --update-env-vars="DASHBOARD_SECRET_KEY=${DASHBOARD_SECRET_KEY},RESEND_API_KEY=${RESEND_API_KEY},SMTP_HOST=${SMTP_HOST},SMTP_USER=${SMTP_USER},SMTP_PASS=${SMTP_PASS},COMPOSIO_API_KEY=${COMPOSIO_API_KEY},SQL_HOST=${SQL_HOST},SQL_PORT=${SQL_PORT},SQL_USER=${SQL_USER},SQL_PASSWORD=${SQL_PASSWORD},SQL_DATABASE=${SQL_DATABASE},GEMINI_API_KEY=${GEMINI_API_KEY},GITHUB_TOKEN=${GITHUB_TOKEN},SYNC_WEBHOOK_URL=${SYNC_WEBHOOK_URL},SYNC_APP_NAME=${SYNC_APP_NAME},ALLOWED_SUMMARY_RECIPIENTS=${ALLOWED_SUMMARY_RECIPIENTS},DASHBOARD_SESSION_TTL_DAYS=${DASHBOARD_SESSION_TTL_DAYS}"
