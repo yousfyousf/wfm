@@ -132,7 +132,13 @@ export async function normalizeFloatingCellAnchors(
   );
 
   if (drawingPaths.length === 0) {
-    return rawBuffer instanceof Uint8Array ? rawBuffer.slice().buffer : rawBuffer;
+    // ExcelJS writeBuffer() returns a Node Buffer backed by a shared 64KB
+    // pool: Buffer.slice() is a view into that pool, so .buffer would emit
+    // the whole pool (garbage prefix/suffix around the ZIP) and real Excel
+    // rejects the file. Copy exactly the view's bytes into a fresh buffer.
+    return rawBuffer instanceof Uint8Array
+      ? new Uint8Array(rawBuffer).buffer
+      : rawBuffer;
   }
 
   // أبعاد خلية الصورة الافتراضية: عرض ~19 حرفاً وارتفاع صف 68pt، بهامش صغير.

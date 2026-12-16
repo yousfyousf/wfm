@@ -130,6 +130,36 @@ test('normalizeFloatingCellAnchors converts fixed oneCellAnchor to twoCell', asy
   assert.equal(anchor.fromRow, 4);
 });
 
+test('no-drawing export returns exactly the ZIP bytes, not the Node Buffer pool', async () => {
+  // Simulate ExcelJS writeBuffer() on Node: a Buffer view into a shared
+  // 64KB pool with garbage around the actual ZIP bytes.
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', '<?xml version="1.0"?><Types/>');
+  const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+  const pool = new Uint8Array(65536).fill(0x58);
+  pool.set(zipBytes, 4096);
+  const pooledView = pool.subarray(4096, 4096 + zipBytes.length);
+  const out = new Uint8Array(await normalizeFloatingCellAnchors(pooledView));
+  assert.equal(out.length, zipBytes.length);
+  assert.deepEqual([...out.slice(0, 4)], [0x50, 0x4b, 0x03, 0x04]); // PK\x03\x04 at offset 0
+  assert.deepEqual(out, zipBytes);
+});
+
+test('summary export without images is a strict ZIP from byte 0 to EOF', async () => {
+  const blob = await exportReportsToExcelBlob([makeReport({})], [], {
+    mode: 'selected_month',
+    selectedMonth: '12-2026',
+    exportFormat: 'summary',
+    language: 'ar',
+  });
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  assert.deepEqual([...bytes.slice(0, 4)], [0x50, 0x4b, 0x03, 0x04]);
+  // End-of-central-directory record must end exactly at EOF (no pool padding).
+  const eocd = bytes.length - 22;
+  assert.deepEqual([...bytes.slice(eocd, eocd + 4)], [0x50, 0x4b, 0x05, 0x06]);
+  assert.equal(bytes[eocd + 20] | (bytes[eocd + 21] << 8), 0); // comment length
+});
+
 test('exported file uses only old-Excel-compatible image parts', async () => {
   const blob = await exportReportsToExcelBlob(
     [makeReport({ beforeImageDataUrl: PNG, afterImageDataUrl: PNG })],

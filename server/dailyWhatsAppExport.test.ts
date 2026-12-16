@@ -170,6 +170,12 @@ test('scheduled daily/monthly exports: dd-mm-yyyy + ISO mixed, assignment ascend
     return orders;
   };
   const daily = await buildDailySummaryExcel(rows, '2026-12-14');
+  // Strict OOXML/ZIP framing: real Excel rejects pool garbage around the ZIP.
+  assert.deepEqual([...daily.buffer.subarray(0, 4)], [0x50, 0x4b, 0x03, 0x04]);
+  assert.deepEqual(
+    [...daily.buffer.subarray(daily.buffer.length - 22, daily.buffer.length - 18)],
+    [0x50, 0x4b, 0x05, 0x06]
+  );
   assert.deepEqual(await readOrders(daily.buffer), ['WO-01', 'WO-02a', 'WO-02b', 'WO-03', 'WO-14']);
   const monthly = await buildFullMonthExcel(rows, '12-2026');
   assert.deepEqual(await readOrders(monthly.buffer), ['WO-01', 'WO-02a', 'WO-02b', 'WO-03', 'WO-14']);
