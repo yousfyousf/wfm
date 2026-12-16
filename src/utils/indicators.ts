@@ -26,6 +26,9 @@ export type IndicatorPeriod = 7 | 30 | 90 | 0; // days; 0 = all data
 
 export interface IndicatorFilters {
   periodDays: IndicatorPeriod;
+  /** Custom period by calendar date (ISO yyyy-mm-dd); both set = custom range wins over periodDays. */
+  dateFrom: string;
+  dateTo: string;
   location: string;
   status: IndicatorStatus;
   reportType: string;
@@ -34,6 +37,8 @@ export interface IndicatorFilters {
 
 export const DEFAULT_INDICATOR_FILTERS: IndicatorFilters = {
   periodDays: 30,
+  dateFrom: '',
+  dateTo: '',
   location: '',
   status: 'all',
   reportType: '',
@@ -409,6 +414,59 @@ export function periodWindow(reports: ReportRecord[], periodDays: IndicatorPerio
   };
 }
 
+/** Parse an ISO yyyy-mm-dd picker value to local midnight; null if invalid. */
+export function parseIsoDay(raw: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((raw || '').trim());
+  if (!m) return null;
+  const date = gregorianDate(Number(m[1]), Number(m[2]), Number(m[3]));
+  return date ? date.getTime() : null;
+}
+
+export interface CustomDateRange {
+  from: string;
+  to: string;
+  days: number;
+  window: PeriodWindow;
+}
+
+/**
+ * Custom from/to calendar range (inclusive both ends). Reversed input is
+ * swapped rather than yielding an empty period. The previous window is the
+ * same number of days immediately before, so KPI deltas stay comparable.
+ * Returns null until both dates are valid.
+ */
+export function customDateRange(dateFrom: string, dateTo: string): CustomDateRange | null {
+  let fromMs = parseIsoDay(dateFrom);
+  let toMs = parseIsoDay(dateTo);
+  if (fromMs === null || toMs === null) return null;
+  let from = dateFrom.trim();
+  let to = dateTo.trim();
+  if (fromMs > toMs) {
+    [fromMs, toMs] = [toMs, fromMs];
+    [from, to] = [to, from];
+  }
+  const days = Math.round((toMs - fromMs) / DAY_MS) + 1;
+  const start = fromMs;
+  const end = toMs + DAY_MS - 1;
+  return {
+    from,
+    to,
+    days,
+    window: {
+      start,
+      end,
+      prevStart: start - days * DAY_MS,
+      prevEnd: start - 1,
+      hasPrevious: true,
+    },
+  };
+}
+
+/** Effective window: custom date range when set, else the preset period. */
+export function indicatorWindow(reports: ReportRecord[], filters: IndicatorFilters): PeriodWindow {
+  return customDateRange(filters.dateFrom, filters.dateTo)?.window ?? periodWindow(reports, filters.periodDays);
+}
+
 function matchesDimensions(
   report: ReportRecord,
   filters: IndicatorFilters,
@@ -439,7 +497,7 @@ export function filterReports(
   const end = which === 'current' ? window.end : window.prevEnd;
   return reports.filter((report) => {
     if (!matchesDimensions(report, filters, thresholdMinutes)) return false;
-    if (filters.periodDays === 0 && which === 'current') return true;
+    if (filters.periodDays === 0 && !customDateRange(filters.dateFrom, filters.dateTo) && which === 'current') return true;
     const date = reportDate(report);
     if (!date) return false;
     const time = date.getTime();
@@ -505,7 +563,7 @@ export interface SeriesPoint {
 export function buildSeries(
   reports: ReportRecord[],
   window: PeriodWindow,
-  periodDays: IndicatorPeriod,
+  periodDays: number,
   thresholdMinutes: number,
   isEn: boolean
 ): SeriesPoint[] {
@@ -525,7 +583,7 @@ export function buildSeries(
     bucketDays =
       spanDays <= 31 ? 1 : spanDays <= 186 ? 7 : Math.max(30, Math.ceil(spanDays / 120));
   } else {
-    bucketDays = periodDays === 90 ? 7 : 1;
+    bucketDays = periodDays <= 31 ? 1 : periodDays <= 186 ? 7 : Math.max(30, Math.ceil(periodDays / 120));
     start = startOfDay(new Date(window.start));
     end = window.end;
   }

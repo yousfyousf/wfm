@@ -15,10 +15,8 @@ import {
 } from 'lucide-react';
 import {
   OWNER_EMAIL,
-  checkDashboardAccessRequestStatus,
   requestDashboardOtpCode,
   sanitizeOtpDigits,
-  submitDashboardAccessRequest,
   verifyDashboardOtpCode,
   loadOwnerCredential,
   loginDashboardWithPassword,
@@ -49,7 +47,7 @@ export const DashboardLoginModal: React.FC<DashboardLoginModalProps> = ({
   const { language, isRtl } = useLanguage();
   const isEn = language === 'en';
 
-  const [loginMode, setLoginMode] = useState<'password' | 'otp' | 'request'>(() => (loadOwnerCredential() ? 'password' : 'otp'));
+  const [loginMode, setLoginMode] = useState<'password' | 'otp'>(() => (loadOwnerCredential() ? 'password' : 'otp'));
   const [step, setStep] = useState<'email' | 'otp' | 'set-password'>('email');
   const [emailInput, setEmailInput] = useState('');
   const [otpCode, setOtpCode] = useState('');
@@ -59,14 +57,6 @@ export const DashboardLoginModal: React.FC<DashboardLoginModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [resendCooldownSec, setResendCooldownSec] = useState(0);
-
-  const [reqName, setReqName] = useState('');
-  const [reqPhone, setReqPhone] = useState('');
-  const [reqBusy, setReqBusy] = useState(false);
-  const [reqStatusInfo, setReqStatusInfo] = useState<{
-    status: string;
-    message: string;
-  } | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -165,59 +155,6 @@ export const DashboardLoginModal: React.FC<DashboardLoginModalProps> = ({
       setPasswordInput(''); onClose(); onOpenDashboard();
     } finally { setBusy(false); }
   };
-  const handleSubmitJoinRequest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (reqBusy) return;
-    setReqBusy(true);
-    setErrorMsg(null);
-    setReqStatusInfo(null);
-    try {
-      const res = await submitDashboardAccessRequest({
-        name: reqName,
-        phone: reqPhone,
-        isEn,
-      });
-      if (!res.ok) {
-        setErrorMsg(res.error || (isEn ? 'Could not submit request.' : 'تعذر إرسال طلب الدخول.'));
-        return;
-      }
-      setReqStatusInfo({
-        status: res.status || 'pending',
-        message: res.message,
-      });
-    } finally {
-      setReqBusy(false);
-    }
-  };
-
-  const handleCheckRequestStatus = async () => {
-    if (reqBusy) return;
-    setReqBusy(true);
-    setErrorMsg(null);
-    try {
-      const res = await checkDashboardAccessRequestStatus({
-        phone: reqPhone,
-        stayDays: sessionStayDays,
-        isEn,
-      });
-      if (!res.ok) {
-        setErrorMsg(res.error || (isEn ? 'Could not check status.' : 'تعذر فحص حالة الطلب.'));
-        return;
-      }
-      if (res.status === 'approved' && res.token) {
-        onClose();
-        onOpenDashboard();
-        return;
-      }
-      setReqStatusInfo({
-        status: res.status || 'pending',
-        message: res.message,
-      });
-    } finally {
-      setReqBusy(false);
-    }
-  };
-
   return (
     <div
       className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto"
@@ -322,7 +259,7 @@ export const DashboardLoginModal: React.FC<DashboardLoginModalProps> = ({
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-3 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
                 <button
                   type="button"
                   data-testid="direct-login-mode-password"
@@ -345,22 +282,6 @@ export const DashboardLoginModal: React.FC<DashboardLoginModalProps> = ({
                   }`}
                 >
                   {isEn ? 'OTP (first / recovery)' : 'OTP (أول مرة / استرجاع)'}
-                </button>
-                <button
-                  type="button"
-                  data-testid="direct-login-mode-request"
-                  onClick={() => {
-                    setLoginMode('request');
-                    setErrorMsg(null);
-                    setInfoMsg(null);
-                  }}
-                  className={`min-h-[38px] rounded-lg px-2.5 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
-                    loginMode === 'request'
-                      ? 'bg-[#1E3A5F] text-white shadow-2xs dark:bg-emerald-600'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {isEn ? 'Access Request' : 'طلب صلاحية دخول'}
                 </button>
               </div>
 
@@ -398,89 +319,6 @@ export const DashboardLoginModal: React.FC<DashboardLoginModalProps> = ({
                   {step === 'set-password' && (
                     <button type="button" onClick={() => { onClose(); onOpenDashboard(); }} className="w-full text-[11px] font-semibold text-slate-500 hover:underline cursor-pointer">{isEn ? 'Skip for now' : 'تخطي الآن'}</button>
                   )}
-                </form>
-              ) : loginMode === 'request' ? (
-                <form
-                  onSubmit={handleSubmitJoinRequest}
-                  className="space-y-3"
-                  data-testid="direct-login-request-form"
-                >
-                  <div>
-                    <label
-                      htmlFor="direct-join-name"
-                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                    >
-                      {isEn ? 'Full Name *' : 'الاسم الكامل *'}
-                    </label>
-                    <input
-                      id="direct-join-name"
-                      type="text"
-                      required
-                      data-testid="direct-join-name-input"
-                      value={reqName}
-                      onChange={(e) => setReqName(e.target.value)}
-                      placeholder={isEn ? 'e.g. Ahmed Mohamed' : 'مثال: أحمد محمد'}
-                      className="w-full min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="direct-join-phone"
-                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                    >
-                      {isEn ? 'Phone Number *' : 'رقم الهاتف *'}
-                    </label>
-                    <input
-                      id="direct-join-phone"
-                      type="tel"
-                      required
-                      dir="ltr"
-                      data-testid="direct-join-phone-input"
-                      value={reqPhone}
-                      onChange={(e) => setReqPhone(e.target.value)}
-                      placeholder="05xxxxxxxx"
-                      className="w-full min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-left font-mono text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
-                    />
-                  </div>
-
-                  {reqStatusInfo && (
-                    <div
-                      data-testid="direct-join-status-banner"
-                      className={`rounded-xl border px-3 py-2 text-xs leading-relaxed ${
-                        reqStatusInfo.status === 'rejected'
-                          ? 'border-rose-400/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-                          : 'border-emerald-400/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
-                      }`}
-                    >
-                      {reqStatusInfo.message}
-                    </div>
-                  )}
-
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <button
-                      type="submit"
-                      disabled={reqBusy}
-                      data-testid="direct-join-submit-btn"
-                      className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#1E3A5F] hover:bg-[#162D4A] text-white font-bold px-4 py-2 text-xs disabled:opacity-50 cursor-pointer"
-                    >
-                      <UserPlus className="w-4 h-4" />
-                      <span>
-                        {reqBusy
-                          ? isEn ? 'Submitting...' : 'جاري الإرسال...'
-                          : isEn ? 'Submit Access Request' : 'إرسال طلب الدخول'}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={reqBusy}
-                      data-testid="direct-join-check-btn"
-                      onClick={() => void handleCheckRequestStatus()}
-                      className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${reqBusy ? 'animate-spin' : ''}`} />
-                      <span>{isEn ? 'Check Status' : 'تحقق من الحالة'}</span>
-                    </button>
-                  </div>
                 </form>
               ) : step === 'email' ? (
                 <form

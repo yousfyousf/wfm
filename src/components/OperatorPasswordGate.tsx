@@ -14,18 +14,21 @@ interface OperatorPasswordGateProps {
   operatorPhone?: string;
   initialMode: OperatorPasswordGateMode;
   onDone: () => void;
+  /** Continue using the app without synchronization. */
+  onSkip?: () => void;
 }
 
 /**
- * Password step for an already-approved identity: normal login, first-time
- * setup for legacy users, or an owner-forced change. Approval is never
- * re-requested here — the bound device secret plus password prove identity.
+ * Sync password step for an already sync-approved identity. Entering the
+ * app never needs this — it only unlocks synchronization, and the user
+ * may skip it and keep working locally without sync.
  */
 export const OperatorPasswordGate: React.FC<OperatorPasswordGateProps> = ({
   operatorName,
   operatorPhone,
   initialMode,
   onDone,
+  onSkip,
 }) => {
   const { language } = useLanguage();
   const isEn = language === 'en';
@@ -84,27 +87,27 @@ export const OperatorPasswordGate: React.FC<OperatorPasswordGateProps> = ({
   const title =
     mode === 'setup'
       ? isEn
-        ? 'Set Your Password'
-        : 'تعيين كلمة السر'
+        ? 'Set Your Sync Password'
+        : 'تعيين كلمة سر المزامنة'
       : mode === 'change'
         ? isEn
-          ? 'Change Your Password'
-          : 'تغيير كلمة السر'
+          ? 'Change Your Sync Password'
+          : 'تغيير كلمة سر المزامنة'
         : isEn
-          ? 'Enter Your Password'
-          : 'أدخل كلمة السر';
+          ? 'Enter Your Sync Password'
+          : 'أدخل كلمة سر المزامنة';
   const hint =
     mode === 'setup'
       ? isEn
-        ? 'Your account is already approved. Set a password once to complete login — no new owner approval is needed.'
-        : 'حسابك معتمد بالفعل. عيّن كلمة سر مرة واحدة لإكمال الدخول — دون أي موافقة جديدة من المالك.'
+        ? 'Your sync is already approved. Set a password once to activate synchronization — no new owner approval is needed.'
+        : 'مزامنتك معتمدة بالفعل. عيّن كلمة سر مرة واحدة لتفعيل المزامنة — دون أي موافقة جديدة من المالك.'
       : mode === 'change'
         ? isEn
-          ? 'You must change your password before continuing.'
-          : 'يلزم تغيير كلمة السر قبل المتابعة.'
+          ? 'Change your sync password to keep synchronization active, or continue without sync.'
+          : 'غيّر كلمة سر المزامنة لاستمرار المزامنة، أو تابع بدون مزامنة.'
         : isEn
-          ? 'Your device is approved. Enter your password to continue.'
-          : 'جهازك معتمد. أدخل كلمة السر للمتابعة.';
+          ? 'Sync is approved for this device. Enter your password to activate synchronization, or continue without sync.'
+          : 'المزامنة معتمدة لهذا الجهاز. أدخل كلمة سر المزامنة لتفعيلها، أو تابع بدون مزامنة.';
 
   const inputClass =
     'w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-base sm:text-sm text-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none';
@@ -218,13 +221,23 @@ export const OperatorPasswordGate: React.FC<OperatorPasswordGateProps> = ({
                 : 'جاري التحقق...'
               : mode === 'login'
                 ? isEn
-                  ? 'Log In'
-                  : 'تسجيل الدخول'
+                  ? 'Activate Sync'
+                  : 'تفعيل المزامنة'
                 : isEn
                   ? 'Save & Continue'
                   : 'حفظ والمتابعة'}
           </span>
         </button>
+        {onSkip && (
+          <button
+            type="button"
+            onClick={onSkip}
+            data-testid="operator-password-skip-btn"
+            className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+          >
+            {isEn ? 'Continue without synchronization' : 'المتابعة بدون مزامنة'}
+          </button>
+        )}
       </form>
     </div>
   );

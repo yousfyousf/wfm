@@ -55,3 +55,16 @@ test('detail page size choice persists and invalid values fall back to 5', () =>
     delete (globalThis as Record<string, unknown>).localStorage;
   }
 });
+
+test('indicators offer a custom from/to date range', async () => {
+  const React = (await import('react')).default;
+  const { renderToString } = await import('react-dom/server');
+  const { InteractiveIndicators } = await import('./InteractiveIndicators');
+  const html = renderToString(
+    React.createElement(InteractiveIndicators, { reports: [], thresholdMinutes: 15, isEn: false })
+  );
+  assert.match(html, /data-testid="indicators-date-from"/);
+  assert.match(html, /data-testid="indicators-date-to"/);
+  assert.match(html, /من يوم/);
+  assert.match(html, /إلى يوم/);
+});

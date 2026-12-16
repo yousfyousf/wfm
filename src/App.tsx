@@ -225,7 +225,6 @@ import {
 } from './utils/browserNotification';
 import { SplashScreen } from './components/SplashScreen';
 import { UserRegistrationModal } from './components/UserRegistrationModal';
-import { UserApprovalGate } from './components/UserApprovalGate';
 import {
   OperatorPasswordGate,
   type OperatorPasswordGateMode,
@@ -256,9 +255,9 @@ import {
   type OperatorProfile,
 } from './utils/operatorProfile';
 import {
-  fetchUserApprovalStatus,
+  fetchSyncApprovalStatus,
   loginWithCredentials,
-  requestUserAccess,
+  requestSyncAccess,
   type UserApprovalStatusResult,
 } from './utils/userApproval';
 import {
@@ -1104,11 +1103,11 @@ export default function App() {
     return !op.hasCompletedOnboarding || !op.name.trim() || !op.phone.trim();
   });
   const [splashWelcomeGuideOpen, setSplashWelcomeGuideOpen] = useState<boolean>(false);
-  // Owner access-approval gate: after onboarding the device must be approved
-  // by the owner before the workspace opens. Returning devices are checked
-  // once at startup; only a definitive 'pending'/'suspended' backend verdict
-  // opens the gate (network errors fail open so offline work is never bricked).
-  const [approvalGateOpen, setApprovalGateOpen] = useState<boolean>(false);
+  // Sync approval only: entering the app needs just name + phone. The owner
+  // approves synchronization (password request); until then the app works
+  // locally and nothing syncs. A dismissible notice explains the state.
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const syncPromptDismissedRef = useRef<boolean>(false);
   const [passwordGateMode, setPasswordGateMode] =
     useState<OperatorPasswordGateMode | null>(null);
   // Bumped after a password-gate login so community/chat remount and refetch
@@ -1117,10 +1116,10 @@ export default function App() {
   const [communitySection, setCommunitySection] = useState<
     'posts' | 'shorts' | 'chat' | 'notes' | 'games'
   >('posts');
-  const approvalCheckedRef = useRef<boolean>(false);
-  // Approved identity: legacy users set a password once, forced changes run
-  // next, and a missing/expired session token asks for the password. A valid
-  // token enters directly — approval is never requested again.
+  const syncCheckedRef = useRef<boolean>(false);
+  // Sync-approved identity: legacy users set a password once, forced changes
+  // run next, and a missing/expired token asks for the sync password (always
+  // skippable — the app itself never requires it).
   const decidePasswordGate = (res: UserApprovalStatusResult) => {
     if (res.status !== 'approved') return;
     if (res.hasPassword === false) setPasswordGateMode('setup');
@@ -1137,6 +1136,7 @@ export default function App() {
     return subscribeOperatorPasswordGateRequest((mode) => {
       const op = loadOperatorProfile();
       if (!op.hasCompletedOnboarding || !op.name.trim() || !op.phone.trim()) return;
+      if (syncPromptDismissedRef.current) return;
       setPasswordGateMode((prev) => prev ?? mode);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2359,35 +2359,38 @@ export default function App() {
     void saveIdbValue(IDB_REPORTS_KEY, reports);
   }, [reports, storageHydrated, appLockEnabled, isAppLocked]);
 
-  // Owner approval: check a returning device once at startup. Fail-open on
-  // network errors (offline work must never be bricked); only a definitive
-  // 'pending'/'suspended' verdict blocks the workspace.
+  // Sync status: check once at startup. Entry is never blocked — a pending
+  // or suspended sync only shows a dismissible notice, and an approved sync
+  // may ask for its password (skippable). No request is auto-created: sync
+  // starts only when the user opts in with a password.
   useEffect(() => {
-    if (approvalCheckedRef.current || !storageHydrated || isAppLocked) return;
+    if (syncCheckedRef.current || !storageHydrated || isAppLocked) return;
     const op = operatorProfileRef.current;
     if (!op.hasCompletedOnboarding || !op.name.trim() || !op.phone.trim()) return;
-    approvalCheckedRef.current = true;
+    syncCheckedRef.current = true;
     let cancelled = false;
     void hydrateSecureTokenStorage([OPERATOR_SESSION_STORAGE_KEY, DEVICE_SECRET_STORAGE_KEY])
       .catch(() => undefined)
-      .then(() => fetchUserApprovalStatus())
+      .then(() => fetchSyncApprovalStatus())
       .then((res) => {
         if (cancelled) return;
-        if (res.status === 'pending' || res.status === 'suspended') {
-          setApprovalGateOpen(true);
-        } else if (res.status === 'approved') {
-          if (!isDashboardView) decidePasswordGate(res);
-        } else if (res.status === null) {
-          // Network error: fail open and submit the request in the background
-          // so the owner still sees the device in the dashboard.
-          void requestUserAccess({ operatorName: op.name, operatorPhone: op.phone });
+        if (res.status === 'pending') {
+          setSyncNotice(
+            language === 'en'
+              ? 'Your sync request is awaiting owner approval. You can use the app normally; synchronization starts after approval.'
+              : 'طلب المزامنة بانتظار موافقة المالك. تقدر تستخدم البرنامج عادياً، وتبدأ المزامنة بعد الموافقة.'
+          );
+        } else if (res.status === 'suspended') {
+          setSyncNotice(
+            language === 'en'
+              ? 'Synchronization is suspended by the owner. You can keep using the app locally without sync.'
+              : 'المزامنة موقوفة من المالك. تقدر تكمل استخدام البرنامج محلياً بدون مزامنة.'
+          );
+        } else if (res.status === 'approved' && !isDashboardView) {
+          decidePasswordGate(res);
         }
       })
-      .catch(() => {
-        if (!cancelled) {
-          void requestUserAccess({ operatorName: op.name, operatorPhone: op.phone });
-        }
-      });
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
@@ -7211,100 +7214,92 @@ export default function App() {
         }}
         onClose={() => setUserRegModalOpen(false)}
         onSaved={async (nextProfile, credentials) => {
-          // New-device login: correct name + phone + password binds this
-          // device to the approved identity with no owner approval. Wrong
-          // data keeps the form open with one generic error.
-          if (credentials?.mode === 'login') {
-            try {
-              const login = await loginWithCredentials({
-                operatorName: nextProfile.name,
-                operatorPhone: nextProfile.phone,
-                password: credentials.password,
-              });
-              if (!login.ok) {
-                if (login.code === 'password_change_required') {
-                  approvalCheckedRef.current = true;
-                  setPasswordGateMode('change');
-                  return { ok: true };
-                }
-                return { ok: false, error: login.error };
-              }
-              approvalCheckedRef.current = true;
-              return { ok: true };
-            } catch {
-              return { ok: false, error: 'تعذر الاتصال بالخادم. حاول مرة أخرى.' };
-            }
-          }
-          if (approvalCheckedRef.current) return { ok: true };
-          approvalCheckedRef.current = true;
+          // Entry is already done with name + phone. Only an explicit sync
+          // opt-in (password) touches the server: an already sync-approved
+          // identity activates directly; otherwise a sync request goes to
+          // the owner. Failure never blocks using the app.
+          if (!credentials) return { ok: true };
+          syncCheckedRef.current = true;
           try {
-            const existing = await fetchUserApprovalStatus();
-            if (existing.status === 'approved') {
-              decidePasswordGate(existing);
-              return { ok: true };
-            }
-            const submitted = await requestUserAccess({
+            const login = await loginWithCredentials({
               operatorName: nextProfile.name,
               operatorPhone: nextProfile.phone,
-              password: credentials?.password,
+              password: credentials.password,
             });
-            if (submitted.error && submitted.status === null) {
-              approvalCheckedRef.current = false;
-              return { ok: false, error: submitted.error };
+            if (login.ok) {
+              setSyncNotice(
+                language === 'en'
+                  ? 'Synchronization is active on this device.'
+                  : 'المزامنة مفعّلة على هذا الجهاز.'
+              );
+              setCommunityRefreshKey((k) => k + 1);
+              return { ok: true };
             }
-            const verdict = submitted.status ?? existing.status;
-            if (verdict === 'approved') {
-              const res = await fetchUserApprovalStatus();
+            if (login.code === 'password_change_required') {
+              setPasswordGateMode('change');
+              return { ok: true };
+            }
+            const submitted = await requestSyncAccess({
+              operatorName: nextProfile.name,
+              operatorPhone: nextProfile.phone,
+              password: credentials.password,
+            });
+            if (submitted.status === 'approved') {
+              const res = await fetchSyncApprovalStatus();
               decidePasswordGate(res);
               return { ok: true };
             }
-            if (verdict === null) return { ok: true }; // offline: fail open
-            setUserRegModalOpen(false);
-            setApprovalGateOpen(true);
+            if (submitted.status === 'pending') {
+              setSyncNotice(
+                language === 'en'
+                  ? 'Sync request sent to the owner. You can use the app normally; synchronization starts after approval.'
+                  : 'تم إرسال طلب المزامنة للمالك. تقدر تستخدم البرنامج عادياً، وتبدأ المزامنة بعد الموافقة.'
+              );
+              return { ok: true };
+            }
+            if (submitted.status === 'suspended') {
+              setSyncNotice(
+                language === 'en'
+                  ? 'Synchronization is suspended by the owner. You can keep using the app locally without sync.'
+                  : 'المزامنة موقوفة من المالك. تقدر تكمل استخدام البرنامج محلياً بدون مزامنة.'
+              );
+              return { ok: true };
+            }
+            setSyncNotice(
+              submitted.error ||
+                (language === 'en'
+                  ? 'Could not send the sync request. You can retry from your profile; the app works normally without sync.'
+                  : 'تعذر إرسال طلب المزامنة. تقدر تعيد المحاولة من بياناتك، والبرنامج يعمل عادياً بدون مزامنة.')
+            );
             return { ok: true };
           } catch {
-            // Offline during onboarding: fail open.
+            setSyncNotice(
+              language === 'en'
+                ? 'Could not reach the server for the sync request. The app works normally without sync.'
+                : 'تعذر الوصول للخادم لإرسال طلب المزامنة. البرنامج يعمل عادياً بدون مزامنة.'
+            );
             return { ok: true };
           }
         }}
       />
-      {approvalGateOpen && !isDashboardView && !userRegModalOpen && (
-        <UserApprovalGate
-          operatorName={operatorProfile.name}
-          operatorPhone={operatorProfile.phone}
-          onOpenDashboard={() => {
-            syncDashboardLocationBar(true);
-            setIsDashboardView(true);
-          }}
-          onIdentityChanged={(name, phone) => {
-            const nextProfile = { ...operatorProfileRef.current, name, phone };
-            setOperatorProfile(nextProfile);
-            operatorProfileRef.current = nextProfile;
-            saveOperatorProfile(nextProfile);
-          }}
-          onApproved={() => {
-            setApprovalGateOpen(false);
-            if (isAndroidLocalNotificationsAvailable()) {
-              void notifyAndroidLocal({
-                title:
-                  language === 'en'
-                    ? 'Access approved'
-                    : 'تمت الموافقة على دخولك',
-                body:
-                  language === 'en'
-                    ? 'The owner approved this device. Welcome to نظام المتابعة.'
-                    : 'وافق المالك على هذا الجهاز. أهلاً بك في نظام المتابعة.',
-                key: `approval_granted_${operatorProfile.phone || 'device'}`,
-                language,
-              });
-            }
-            void fetchUserApprovalStatus()
-              .then((res) => decidePasswordGate(res))
-              .catch(() => undefined);
-          }}
-        />
+      {syncNotice && !isDashboardView && !userRegModalOpen && (
+        <div
+          role="status"
+          data-testid="sync-notice"
+          className="fixed bottom-4 inset-x-4 sm:inset-x-auto sm:max-w-md z-[110] rounded-2xl border border-sky-500/30 bg-sky-50 dark:bg-slate-900 px-4 py-3 shadow-2xl flex items-start gap-3"
+        >
+          <p className="flex-1 text-xs leading-relaxed text-slate-800 dark:text-slate-100">{syncNotice}</p>
+          <button
+            type="button"
+            data-testid="sync-notice-close-btn"
+            onClick={() => setSyncNotice(null)}
+            className="min-h-[32px] rounded-lg px-2 text-xs font-bold text-sky-700 dark:text-sky-300 cursor-pointer"
+          >
+            {language === 'en' ? 'OK' : 'تمام'}
+          </button>
+        </div>
       )}
-      {passwordGateMode && !isDashboardView && !userRegModalOpen && !approvalGateOpen && (
+      {passwordGateMode && !isDashboardView && !userRegModalOpen && (
         <OperatorPasswordGate
           operatorName={operatorProfile.name}
           operatorPhone={operatorProfile.phone}
@@ -7313,6 +7308,11 @@ export default function App() {
             clearOperatorPasswordGateRequest();
             setPasswordGateMode(null);
             setCommunityRefreshKey((k) => k + 1);
+          }}
+          onSkip={() => {
+            syncPromptDismissedRef.current = true;
+            clearOperatorPasswordGateRequest();
+            setPasswordGateMode(null);
           }}
         />
       )}

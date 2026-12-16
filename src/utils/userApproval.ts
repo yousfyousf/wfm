@@ -7,7 +7,14 @@ import {
   saveOperatorSessionToken,
 } from './telemetrySync';
 
-export type UserApprovalStatus = 'pending' | 'approved' | 'suspended';
+/**
+ * Sync approval only (v2.0.41): entering the app needs just name + phone.
+ * A record here exists only when the user opts into synchronization with a
+ * password; the owner approves that sync request in the dashboard. Until
+ * then no operator token is issued and no workspace/community data syncs.
+ */
+export type UserApprovalStatus = 'none' | 'pending' | 'approved' | 'suspended';
+export type SyncApprovalStatus = UserApprovalStatus;
 
 export interface UserApprovalRequest {
   userKey: string;
@@ -27,15 +34,15 @@ export interface UserApprovalRequest {
 }
 
 /**
- * Stable per-device approval key. The backend `userApprovalStore` keys
- * approvals by this value, so the same device keeps the same identity
+ * Stable per-device sync-approval key. The backend `userApprovalStore` keys
+ * sync approvals by this value, so the same device keeps the same identity
  * across app restarts and updates.
  */
 export function getUserApprovalKey(): string {
   return getOrCreateDeviceId();
 }
 
-export async function requestUserAccess(params: {
+export async function requestSyncAccess(params: {
   operatorName?: string;
   operatorPhone?: string;
   /** First-registration password; sent once over HTTPS, hashed server-side. */
@@ -56,12 +63,12 @@ export async function requestUserAccess(params: {
     hasPassword?: boolean;
     code?: string;
     error?: string;
-  }>('/api/dashboard/user-requests', payload, { timeoutMs: 15000 });
+  }>('/api/sync-requests', payload, { timeoutMs: 15000 });
   if (!outcome.ok || !outcome.data) {
     return {
       status: null,
       code: outcome.data?.code,
-      error: outcome.error || 'تعذر إرسال طلب الموافقة.',
+      error: outcome.error || 'تعذر إرسال طلب المزامنة.',
     };
   }
   return { status: outcome.data.status ?? null, hasPassword: outcome.data.hasPassword };
@@ -75,7 +82,7 @@ export interface UserApprovalStatusResult {
   error?: string;
 }
 
-export async function fetchUserApprovalStatus(): Promise<UserApprovalStatusResult> {
+export async function fetchSyncApprovalStatus(): Promise<UserApprovalStatusResult> {
   const key = encodeURIComponent(getUserApprovalKey());
   const outcome = await getJsonFromBackendEndpoints<{
     ok?: boolean;
@@ -84,15 +91,15 @@ export async function fetchUserApprovalStatus(): Promise<UserApprovalStatusResul
     hasPassword?: boolean;
     passwordResetRequired?: boolean;
     error?: string;
-  }>(`/api/user-approval/status?userKey=${key}`, {
+  }>(`/api/sync-request/status?userKey=${key}`, {
     timeoutMs: 15000,
     headers: await getDeviceSecretHeaderAsync(),
   });
   if (!outcome.ok || !outcome.data) {
-    return { status: null, approved: false, error: outcome.error || 'تعذر التحقق من حالة الموافقة.' };
+    return { status: null, approved: false, error: outcome.error || 'تعذر التحقق من حالة المزامنة.' };
   }
   return {
-    status: outcome.data.status ?? 'pending',
+    status: outcome.data.status ?? 'none',
     approved: Boolean(outcome.data.approved),
     hasPassword: outcome.data.hasPassword,
     passwordResetRequired: outcome.data.passwordResetRequired,
@@ -136,9 +143,9 @@ function acceptOperatorToken(
 }
 
 /**
- * Login from any device with name + phone + password. On correct data the
- * server binds this device to the already-approved identity — no new owner
- * approval. Wrong data gets one generic error.
+ * Sync login from any device with name + phone + password. On correct data
+ * the server binds this device to the already sync-approved identity — no
+ * new owner approval. Wrong data gets one generic error.
  */
 export async function loginWithCredentials(params: {
   operatorName: string;
@@ -167,7 +174,7 @@ export async function loginWithCredentials(params: {
   return acceptOperatorToken(outcome.data, params.operatorPhone);
 }
 
-/** Password login on an already-bound approved device. */
+/** Password sync-login on an already-bound sync-approved device. */
 export async function loginBoundDeviceWithPassword(params: {
   operatorPhone?: string;
   password: string;
@@ -191,7 +198,7 @@ export async function loginBoundDeviceWithPassword(params: {
   return acceptOperatorToken(outcome.data, params.operatorPhone);
 }
 
-/** Legacy approved user sets their first password on the bound device. */
+/** Legacy sync-approved user sets their first password on the bound device. */
 export async function setupOperatorPassword(params: {
   operatorPhone?: string;
   password: string;
@@ -241,18 +248,18 @@ export async function changeOperatorPassword(params: {
 }
 
 /**
- * Owner-only: list every access request (pending / approved / suspended).
+ * Owner-only: list every sync request (pending / approved / suspended).
  */
-export async function fetchUserApprovalRequests(headers?: Record<string, string>): Promise<UserApprovalRequest[]> {
+export async function fetchSyncApprovalRequests(headers?: Record<string, string>): Promise<UserApprovalRequest[]> {
   const outcome = await getJsonFromBackendEndpoints<{ ok?: boolean; requests?: UserApprovalRequest[] }>(
-    '/api/dashboard/user-requests',
+    '/api/dashboard/sync-requests',
     { headers: headers || {}, timeoutMs: 15000 }
   );
   const requests = outcome.data?.requests;
   return Array.isArray(requests) ? requests : [];
 }
 
-export async function approveUserAccess(
+export async function approveSyncAccess(
   userKey: string,
   headers?: Record<string, string>,
   opts?: { transfer?: boolean }
@@ -267,7 +274,7 @@ export async function approveUserAccess(
     : { ok: false, error: outcome.error || 'تعذر اعتماد الطلب.', code: outcome.data?.code };
 }
 
-export async function suspendUserAccess(
+export async function suspendSyncAccess(
   userKey: string,
   headers?: Record<string, string>
 ): Promise<{ ok: boolean; error?: string }> {
@@ -297,3 +304,10 @@ export async function resetUserPassword(
     ? { ok: true, user: outcome.data?.user }
     : { ok: false, error: outcome.error || 'تعذر إعادة تعيين كلمة السر.' };
 }
+
+// Back-compat aliases for older call sites; semantics are sync-only now.
+export const requestUserAccess = requestSyncAccess;
+export const fetchUserApprovalStatus = fetchSyncApprovalStatus;
+export const fetchUserApprovalRequests = fetchSyncApprovalRequests;
+export const approveUserAccess = approveSyncAccess;
+export const suspendUserAccess = suspendSyncAccess;

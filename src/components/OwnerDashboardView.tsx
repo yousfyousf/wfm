@@ -160,7 +160,6 @@ import { UserExcelSheetPanel } from './UserExcelSheetPanel';
 import {
   OWNER_EMAIL,
   buildDashboardAuthHeaders,
-  checkDashboardAccessRequestStatus,
   checkDashboardServerSession,
   clearDashboardSessionStorage,
   emitDashboardSessionChanged,
@@ -171,7 +170,6 @@ import {
   purgeLegacyDashboardV1SessionOnly,
   requestDashboardOtpCode,
   savePersistedDashboardSession,
-  submitDashboardAccessRequest,
   subscribeDashboardSessionChanged,
   verifyDashboardOtpCode,
   type DashboardSessionStayDays,
@@ -512,27 +510,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
   // Login form state
   const [step, setStep] = useState<'email' | 'otp'>('email');
-  const [loginMode, setLoginMode] = useState<'otp' | 'request'>('otp');
-  const [reqName, setReqName] = useState('');
-  const [reqPhone, setReqPhone] = useState('');
-  const [reqBusy, setReqBusy] = useState(false);
-  const [reqStatusInfo, setReqStatusInfo] = useState<{
-    status: string;
-    message: string;
-  } | null>(null);
-  const [joinRequests, setJoinRequests] = useState<
-    Array<{
-      id: string;
-      name: string;
-      phone: string;
-      status: 'pending' | 'approved' | 'rejected';
-      createdAt: string;
-      reviewedAt?: string;
-    }>
-  >([]);
-  const [joinRequestBusyId, setJoinRequestBusyId] = useState<string | null>(null);
-
-  const [userApprovals, setUserApprovals] = useState<
+  const [syncRequests, setSyncRequests] = useState<
     Array<{
       userKey: string;
       deviceId?: string;
@@ -550,7 +528,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       deviceCount?: number;
     }>
   >([]);
-  const [userApprovalBusyId, setUserApprovalBusyId] = useState<string | null>(null);
+  const [syncRequestBusyId, setSyncRequestBusyId] = useState<string | null>(null);
 
   const [emailInput, setEmailInput] = useState('');
   const [otpCode, setOtpCode] = useState('');
@@ -561,7 +539,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
   // Dashboard navigation & live data state
     const [activeView, setActiveView] = useState<
-      'events' | 'users' | 'templates' | 'analytics' | 'posts' | 'chats' | 'profanity' | 'requests' | 'userApprovals' | 'backup'
+      'events' | 'users' | 'templates' | 'analytics' | 'posts' | 'chats' | 'profanity' | 'syncRequests' | 'backup'
     >('events');
   const [activeEventSubView, setActiveEventSubView] = useState<'all_events' | 'report_actions_table'>('all_events');
   const [events, setEvents] = useState<TelemetryEventItem[]>([]);
@@ -597,7 +575,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             reportsCount: u.reportsCount,
             lastSyncedAt: u.lastSyncedAt,
           })),
-          ...userApprovals.map((u) => ({
+          ...syncRequests.map((u) => ({
             operatorName: u.operatorName,
             operatorPhone: u.operatorPhone,
             lastLoginAt: u.lastLoginAt,
@@ -605,7 +583,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         ],
         isEn
       ),
-    [events, userWorkspaces, userApprovals, isEn]
+    [events, userWorkspaces, syncRequests, isEn]
   );
   const [selectedEmployeeKey, setSelectedEmployeeKey] = useState('');
   const selectedEmployee =
@@ -1034,71 +1012,6 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     }
   };
 
-  const handleSubmitJoinRequest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setReqBusy(true);
-    setErrorMsg(null);
-    setInfoMsg(null);
-    setReqStatusInfo(null);
-    try {
-      const outcome = await submitDashboardAccessRequest({
-        name: reqName,
-        phone: reqPhone,
-        isEn,
-      });
-      if (!outcome.ok) {
-        throw new Error(outcome.error || (isEn ? 'Could not submit access request.' : 'تعذر إرسال طلب الدخول.'));
-      }
-      setReqStatusInfo({
-        status: outcome.status || 'pending',
-        message: outcome.message,
-      });
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : isEn ? 'Could not submit access request.' : 'تعذر إرسال طلب الدخول.'
-      );
-    } finally {
-      setReqBusy(false);
-    }
-  };
-
-  const handleCheckJoinRequestStatus = async () => {
-    setReqBusy(true);
-    setErrorMsg(null);
-    try {
-      const outcome = await checkDashboardAccessRequestStatus({
-        phone: reqPhone,
-        stayDays: sessionStayDays,
-        isEn,
-      });
-      if (!outcome.ok) {
-        throw new Error(outcome.error || (isEn ? 'Could not check request status.' : 'تعذر فحص حالة الطلب.'));
-      }
-      if (outcome.status === 'approved' && outcome.token) {
-        setSessionExpiresAt(outcome.expiresAt || null);
-        sessionTokenRef.current = outcome.token;
-        isAuthenticatedRef.current = true;
-        setSessionToken(outcome.token);
-        setIsAuthenticated(true);
-        return;
-      }
-      setReqStatusInfo({
-        status: outcome.status || 'pending',
-        message: outcome.message,
-      });
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : isEn
-          ? 'Could not verify request status.'
-          : 'تعذر التحقق من حالة الطلب.'
-      );
-    } finally {
-      setReqBusy(false);
-    }
-  };
-
   const buildAuthHeaders = (tokenOverride?: string | null): Record<string, string> | undefined => {
     const activeToken = tokenOverride !== undefined ? tokenOverride : sessionTokenRef.current;
     return buildDashboardAuthHeaders(activeToken);
@@ -1116,8 +1029,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     setPosts([]);
     setChats([]);
     setPostComments([]);
-    setJoinRequests([]);
-    setUserApprovals([]);
+    setSyncRequests([]);
     setTemplates([]);
     setRegisteredUsers([]);
     setSelectedUserWorkspace(null);
@@ -1196,8 +1108,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       const c = res.data.counts || {};
       setBackupResult(
         isEn
-          ? `Backup downloaded: ${c.userApprovals ?? 0} approvals, ${c.posts ?? 0} posts, ${c.chats ?? 0} messages, ${c.templates ?? 0} templates. Keep the file private — it contains credential hashes.`
-          : `تم تنزيل النسخة الاحتياطية: ${c.userApprovals ?? 0} موافقة مستخدم، ${c.posts ?? 0} منشور، ${c.chats ?? 0} رسالة، ${c.templates ?? 0} قالب. احفظ الملف في مكان آمن ولا تشاركه — يحتوي على هاشات الاعتمادات.`
+          ? `Backup downloaded: ${c.userApprovals ?? 0} sync approvals, ${c.posts ?? 0} posts, ${c.chats ?? 0} messages, ${c.templates ?? 0} templates. Keep the file private — it contains credential hashes.`
+          : `تم تنزيل النسخة الاحتياطية: ${c.userApprovals ?? 0} موافقة مزامنة، ${c.posts ?? 0} منشور، ${c.chats ?? 0} رسالة، ${c.templates ?? 0} قالب. احفظ الملف في مكان آمن ولا تشاركه — يحتوي على هاشات الاعتمادات.`
       );
     } finally {
       setBackupBusy(null);
@@ -1240,8 +1152,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         const c = res.data.counts || {};
         setBackupResult(
           (isEn
-            ? `Restore merged: ${c.userApprovals ?? 0} approvals, ${c.posts ?? 0} posts, ${c.comments ?? 0} comments, ${c.chats ?? 0} messages, ${c.templates ?? 0} templates now on the server.`
-            : `تم الدمج بنجاح: أصبح على الخادم ${c.userApprovals ?? 0} موافقة مستخدم، ${c.posts ?? 0} منشور، ${c.comments ?? 0} تعليق، ${c.chats ?? 0} رسالة، ${c.templates ?? 0} قالب.`) +
+            ? `Restore merged: ${c.userApprovals ?? 0} sync approvals, ${c.posts ?? 0} posts, ${c.comments ?? 0} comments, ${c.chats ?? 0} messages, ${c.templates ?? 0} templates now on the server.`
+            : `تم الدمج بنجاح: أصبح على الخادم ${c.userApprovals ?? 0} موافقة مزامنة، ${c.posts ?? 0} منشور، ${c.comments ?? 0} تعليق، ${c.chats ?? 0} رسالة، ${c.templates ?? 0} قالب.`) +
             (res.data.persistenceWarning ? ` ⚠ ${res.data.persistenceWarning}` : '')
         );
         void fetchDashboardData(sessionTokenRef.current, { forceAuth: true });
@@ -1290,8 +1202,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         postsOutcome,
         chatsOutcome,
         commentsOutcome,
-        joinRequestsOutcome,
-        userApprovalsOutcome,
+        syncRequestsOutcome,
         profanityOutcome,
         systemStatusOutcome,
       ] = await Promise.all([
@@ -1340,13 +1251,6 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         }),
         getJsonFromBackendEndpoints<{
           ok?: boolean;
-          requests?: any[];
-        }>('/api/dashboard/join-requests', {
-          headers: authHeaders,
-          timeoutMs: 15_000,
-        }),
-        getJsonFromBackendEndpoints<{
-          ok?: boolean;
           requests?: Array<{
             userKey: string;
             deviceId?: string;
@@ -1363,7 +1267,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             passwordResetRequired?: boolean;
             deviceCount?: number;
           }>;
-        }>('/api/dashboard/user-requests', {
+        }>('/api/dashboard/sync-requests', {
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
@@ -1454,11 +1358,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       if (commentsOutcome?.ok && Array.isArray(commentsOutcome.data?.comments)) {
         setPostComments(commentsOutcome.data.comments);
       }
-      if (joinRequestsOutcome?.ok && Array.isArray(joinRequestsOutcome.data?.requests)) {
-        setJoinRequests(joinRequestsOutcome.data!.requests);
-      }
-      if (userApprovalsOutcome?.ok && Array.isArray(userApprovalsOutcome.data?.requests)) {
-        setUserApprovals(userApprovalsOutcome.data!.requests);
+      if (syncRequestsOutcome?.ok && Array.isArray(syncRequestsOutcome.data?.requests)) {
+        setSyncRequests(syncRequestsOutcome.data!.requests);
       }
       if (profanityOutcome?.ok && profanityOutcome.data) {
         if (profanityOutcome.data.posts || profanityOutcome.data.chat) {
@@ -1647,8 +1548,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     setPosts([]);
     setChats([]);
     setPostComments([]);
-    setJoinRequests([]);
-    setUserApprovals([]);
+    setSyncRequests([]);
     setTemplates([]);
     setRegisteredUsers([]);
     setSelectedUserWorkspace(null);
@@ -2147,61 +2047,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     }
   };
 
-  const handleApproveJoinRequest = async (id: string) => {
-    if (!isAuthenticated || joinRequestBusyId) return;
-    setJoinRequestBusyId(id);
-    try {
-      const res = await postJsonToBackendEndpoints<{ ok?: boolean; request?: any; error?: string }>(
-        `/api/dashboard/join-requests/${encodeURIComponent(id)}/approve`,
-        {},
-        { headers: buildAuthHeaders(), timeoutMs: 15_000 }
-      );
-      if (res.statusCode === 401) {
-        resetAuthToLoginGuard(
-          isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.'
-        );
-        return;
-      }
-      if (res.ok && res.data?.request) {
-        setJoinRequests((prev) => prev.map((r) => (r.id === id ? res.data!.request : r)));
-        showToast('success', isEn ? 'Access request approved.' : 'تم اعتماد طلب الدخول بنجاح.');
-      } else {
-        showToast('error', res.error || (isEn ? 'Could not approve request.' : 'تعذر اعتماد الطلب.'));
-      }
-    } finally {
-      setJoinRequestBusyId(null);
-    }
-  };
-
-  const handleRejectJoinRequest = async (id: string) => {
-    if (!isAuthenticated || joinRequestBusyId) return;
-    setJoinRequestBusyId(id);
-    try {
-      const res = await postJsonToBackendEndpoints<{ ok?: boolean; request?: any; error?: string }>(
-        `/api/dashboard/join-requests/${encodeURIComponent(id)}/reject`,
-        {},
-        { headers: buildAuthHeaders(), timeoutMs: 15_000 }
-      );
-      if (res.statusCode === 401) {
-        resetAuthToLoginGuard(
-          isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.'
-        );
-        return;
-      }
-      if (res.ok && res.data?.request) {
-        setJoinRequests((prev) => prev.map((r) => (r.id === id ? res.data!.request : r)));
-        showToast('info', isEn ? 'Access request rejected.' : 'تم رفض طلب الدخول.');
-      } else {
-        showToast('error', res.error || (isEn ? 'Could not reject request.' : 'تعذر رفض الطلب.'));
-      }
-    } finally {
-      setJoinRequestBusyId(null);
-    }
-  };
-
-  const handleApproveUserApproval = async (userKey: string) => {
-    if (!isAuthenticated || userApprovalBusyId) return;
-    setUserApprovalBusyId(userKey);
+  const handleApproveSyncRequest = async (userKey: string) => {
+    if (!isAuthenticated || syncRequestBusyId) return;
+    setSyncRequestBusyId(userKey);
     try {
       let res = await postJsonToBackendEndpoints<{ ok?: boolean; userKey?: string; status?: string; error?: string; code?: string }>(
         `/api/dashboard/users/${encodeURIComponent(userKey)}/approve`,
@@ -2213,8 +2061,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         res.data?.code === 'duplicate_phone_transfer_required' &&
         window.confirm(
           isEn
-            ? 'Another approved device uses the same phone number. Transfer the identity to this device and suspend the old one?'
-            : 'يوجد جهاز معتمد آخر بنفس رقم الهاتف. هل تريد نقل الهوية إلى هذا الجهاز وإيقاف القديم؟'
+            ? 'Another sync-approved device uses the same phone number. Transfer sync to this device and suspend the old one?'
+            : 'يوجد جهاز آخر مزامنته معتمدة بنفس رقم الهاتف. هل تريد نقل المزامنة إلى هذا الجهاز وإيقاف القديم؟'
         )
       ) {
         res = await postJsonToBackendEndpoints<{ ok?: boolean; userKey?: string; status?: string; error?: string; code?: string }>(
@@ -2230,21 +2078,21 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         return;
       }
       if (res.ok && res.data?.userKey) {
-        setUserApprovals((prev) =>
+        setSyncRequests((prev) =>
           prev.map((r) => (r.userKey === userKey ? { ...r, status: res.data!.status as 'approved' | 'suspended' | 'pending', updatedAt: new Date().toISOString() } : r))
         );
-        showToast('success', isEn ? 'User approved.' : 'تم اعتماد المستخدم بنجاح.');
+        showToast('success', isEn ? 'Sync approved.' : 'تمت الموافقة على المزامنة بنجاح.');
       } else {
-        showToast('error', res.error || (isEn ? 'Could not approve user.' : 'تعذر اعتماد المستخدم.'));
+        showToast('error', res.error || (isEn ? 'Could not approve sync.' : 'تعذر اعتماد المزامنة.')); 
       }
     } finally {
-      setUserApprovalBusyId(null);
+      setSyncRequestBusyId(null);
     }
   };
 
-  const handleSuspendUserApproval = async (userKey: string) => {
-    if (!isAuthenticated || userApprovalBusyId) return;
-    setUserApprovalBusyId(userKey);
+  const handleSuspendSyncRequest = async (userKey: string) => {
+    if (!isAuthenticated || syncRequestBusyId) return;
+    setSyncRequestBusyId(userKey);
     try {
       const res = await postJsonToBackendEndpoints<{ ok?: boolean; userKey?: string; status?: string; error?: string }>(
         `/api/dashboard/users/${encodeURIComponent(userKey)}/suspend`,
@@ -2258,15 +2106,15 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         return;
       }
       if (res.ok && res.data?.userKey) {
-        setUserApprovals((prev) =>
+        setSyncRequests((prev) =>
           prev.map((r) => (r.userKey === userKey ? { ...r, status: res.data!.status as 'approved' | 'suspended' | 'pending', updatedAt: new Date().toISOString() } : r))
         );
-        showToast('info', isEn ? 'User suspended.' : 'تم إيقاف المستخدم.');
+        showToast('info', isEn ? 'Sync suspended.' : 'تم إيقاف المزامنة.');
       } else {
-        showToast('error', res.error || (isEn ? 'Could not suspend user.' : 'تعذر إيقاف المستخدم.'));
+        showToast('error', res.error || (isEn ? 'Could not suspend sync.' : 'تعذر إيقاف المزامنة.'));
       }
     } finally {
-      setUserApprovalBusyId(null);
+      setSyncRequestBusyId(null);
     }
   };
 
@@ -2274,18 +2122,18 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     userKey: string,
     mode: 'reset' | 'force-change'
   ) => {
-    if (!isAuthenticated || userApprovalBusyId) return;
+    if (!isAuthenticated || syncRequestBusyId) return;
     const confirmed = window.confirm(
       mode === 'reset'
         ? isEn
-          ? 'Reset this user password? They must set a new one on their approved device before logging in. The current password cannot be viewed.'
-          : 'إعادة تعيين كلمة سر هذا المستخدم؟ سيعيّن كلمة جديدة على جهازه المعتمد قبل الدخول. لا يمكن عرض كلمة السر الحالية.'
+          ? 'Reset this sync password? They must set a new one on their sync-approved device before syncing. The current password cannot be viewed.'
+          : 'إعادة تعيين كلمة سر المزامنة؟ سيعيّن كلمة جديدة على جهازه المعتمد للمزامنة قبل المزامنة. لا يمكن عرض كلمة السر الحالية.'
         : isEn
           ? 'Force this user to change their password at next login?'
           : 'إلزام هذا المستخدم بتغيير كلمة السر عند الدخول التالي؟'
     );
     if (!confirmed) return;
-    setUserApprovalBusyId(userKey);
+    setSyncRequestBusyId(userKey);
     try {
       const res = await postJsonToBackendEndpoints<{
         ok?: boolean;
@@ -2303,7 +2151,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         return;
       }
       if (res.ok) {
-        setUserApprovals((prev) =>
+        setSyncRequests((prev) =>
           prev.map((r) =>
             r.userKey === userKey
               ? {
@@ -2328,7 +2176,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         showToast('error', res.error || (isEn ? 'Could not reset password.' : 'تعذر إعادة تعيين كلمة السر.'));
       }
     } finally {
-      setUserApprovalBusyId(null);
+      setSyncRequestBusyId(null);
     }
   };
 
@@ -3322,49 +3170,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             {isEn ? 'Central Operations & Monitoring Dashboard' : 'لوحة المتابعة والتحكم المركزية'}
           </h1>
 
-          {/* Mode Toggle: Owner OTP vs User Join Request */}
-          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100/80 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 mb-4">
-            <button
-              type="button"
-              data-testid="login-mode-otp-btn"
-              onClick={() => {
-                setLoginMode('otp');
-                setErrorMsg(null);
-              }}
-              className={`min-h-[38px] rounded-lg px-2.5 py-1.5 text-xs font-bold transition-all cursor-pointer ${
-                loginMode === 'otp'
-                  ? 'bg-[#1E3A5F] text-white shadow-xs dark:bg-emerald-600'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              {isEn ? 'Owner Login (OTP)' : 'دخول المالك (OTP)'}
-            </button>
-            <button
-              type="button"
-              data-testid="login-mode-request-btn"
-              onClick={() => {
-                setLoginMode('request');
-                setErrorMsg(null);
-                setInfoMsg(null);
-              }}
-              className={`min-h-[38px] rounded-lg px-2.5 py-1.5 text-xs font-bold transition-all cursor-pointer ${
-                loginMode === 'request'
-                  ? 'bg-[#1E3A5F] text-white shadow-xs dark:bg-emerald-600'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              {isEn ? 'Access Request (Name & Phone)' : 'طلب دخول (الاسم والتليفون)'}
-            </button>
-          </div>
-
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 text-center mb-4 leading-relaxed">
-            {loginMode === 'otp'
-              ? isEn
-                ? 'Email verification is required before viewing operations data. Enter the authorized email to send an OTP.'
-                : 'التحقق عبر البريد الإلكتروني مطلوب قبل عرض أي بيانات أو حركات. أدخل البريد المعتمد لإرسال كود التفعيل (OTP).'
-              : isEn
-              ? 'Enter your name and phone number to request dashboard access; the owner reviews requests within 24 hours.'
-              : 'أدخل الاسم ورقم التليفون لتقديم طلب صلاحية الدخول؛ يراجع المالك الطلب خلال مدة أقصاها 24 ساعة.'}
+            {isEn
+              ? 'Email verification is required before viewing operations data. Enter the authorized email to send an OTP.'
+              : 'التحقق عبر البريد الإلكتروني مطلوب قبل عرض أي بيانات أو حركات. أدخل البريد المعتمد لإرسال كود التفعيل (OTP).'}
           </p>
 
           {errorMsg && (
@@ -3387,79 +3196,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             </div>
           )}
 
-          {loginMode === 'request' ? (
-            <form onSubmit={handleSubmitJoinRequest} className="space-y-3.5" data-testid="dashboard-join-request-form">
-              <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-[11px] font-semibold text-amber-800 dark:text-amber-200 leading-relaxed">
-                {isEn
-                  ? 'Review Notice: After submitting, please wait up to 24 hours for owner review and approval.'
-                  : 'تنبيه المراجعة: بعد إرسال الطلب يُرجى الانتظار حتى مراجعة المالك والموافقة خلال 24 ساعة.'}
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  {isEn ? 'Full Name *' : 'الاسم الكامل *'}
-                </label>
-                <input
-                  type="text"
-                  required
-                  data-testid="join-request-name-input"
-                  value={reqName}
-                  onChange={(e) => setReqName(e.target.value)}
-                  placeholder={isEn ? 'e.g. Ahmed Mohamed' : 'مثال: أحمد محمد'}
-                  className="w-full min-h-[42px] rounded-xl glass-subtle px-3 py-2 text-xs text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  {isEn ? 'Phone Number *' : 'رقم التليفون *'}
-                </label>
-                <input
-                  type="tel"
-                  required
-                  dir="ltr"
-                  data-testid="join-request-phone-input"
-                  value={reqPhone}
-                  onChange={(e) => setReqPhone(e.target.value)}
-                  placeholder="05xxxxxxxx"
-                  className="w-full min-h-[42px] rounded-xl glass-subtle px-3 py-2 text-xs text-left font-mono text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
-                />
-              </div>
-
-              {reqStatusInfo && (
-                <div
-                  data-testid="join-request-status-banner"
-                  className={`rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed ${
-                    reqStatusInfo.status === 'rejected'
-                      ? 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-                      : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
-                  }`}
-                >
-                  {reqStatusInfo.message}
-                </div>
-              )}
-
-              <div className="flex flex-col sm:flex-row gap-2">
-                <button
-                  type="submit"
-                  disabled={reqBusy}
-                  data-testid="join-request-submit-btn"
-                  className="accent-btn flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl text-white font-bold px-4 py-2 text-xs disabled:opacity-50 cursor-pointer"
-                >
-                  <UserPlus className="w-4 h-4" />
-                  <span>{reqBusy ? (isEn ? 'Submitting...' : 'جاري الإرسال...') : isEn ? 'Submit Request' : 'إرسال طلب الدخول'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={reqBusy}
-                  data-testid="join-request-check-btn"
-                  onClick={() => void handleCheckJoinRequestStatus()}
-                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl glass-subtle px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:opacity-90 cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${reqBusy ? 'animate-spin' : ''}`} />
-                  <span>{isEn ? 'Check Status' : 'تحقق من الحالة'}</span>
-                </button>
-              </div>
-            </form>
-          ) : step === 'email' ? (
+          {step === 'email' ? (
             <form onSubmit={handleRequestOtp} className="space-y-4">
               <div>
                 <label
@@ -3671,8 +3408,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       label: isEn ? 'Posts & Chat Filters' : 'فلاتر المحتوى',
       badge: `${scopedProfanity.posts.enabled ? '✓' : '×'} / ${scopedProfanity.chat.enabled ? '✓' : '×'}`,
     },
-    { key: 'requests', icon: UserPlus, label: isEn ? 'Access Requests' : 'طلبات الدخول', badge: String(joinRequests.filter((r) => r.status === 'pending').length) },
-    { key: 'userApprovals', icon: UserCheck, label: isEn ? 'User Approvals' : 'موافقة المستخدمين', badge: String(userApprovals.filter((r) => r.status === 'pending').length) },
+    { key: 'syncRequests', icon: UserCheck, label: isEn ? 'Sync Requests' : 'طلبات المزامنة', badge: String(syncRequests.filter((r) => r.status === 'pending').length) },
     {
       key: 'backup',
       icon: Database,
@@ -3933,7 +3669,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             <span className="min-w-0">
               <strong>{isEn ? 'No permanent database (DATABASE_URL).' : 'لا توجد قاعدة بيانات دائمة (DATABASE_URL).'}</strong>{' '}
               {isEn
-                ? 'User approvals, posts, messages, notes and templates may be lost on every update/republish. Download a backup before updating, or set up free Neon once.'
+                ? 'Sync approvals, posts, messages, notes and templates may be lost on every update/republish. Download a backup before updating, or set up free Neon once.'
                 : 'موافقات المستخدمين والمنشورات والرسائل والملاحظات والقوالب قد تُفقد عند كل تحديث/إعادة نشر. نزّل نسخة احتياطية قبل التحديث، أو فعّل Neon المجاني مرة واحدة.'}
             </span>
             <button
@@ -4274,35 +4010,18 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
           <button
             type="button"
-            data-testid="dashboard-tab-requests"
-            onClick={() => setActiveView('requests')}
+            data-testid="dashboard-tab-sync-requests"
+            onClick={() => setActiveView('syncRequests')}
             className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
-              activeView === 'requests'
-                ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 shadow-sm'
-                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
-            }`}
-          >
-            <UserPlus className="w-4 h-4 shrink-0" />
-            <span>{isEn ? 'Access Requests' : 'طلبات الدخول'}</span>
-            <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
-              {joinRequests.filter((r) => r.status === 'pending').length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="dashboard-tab-user-approvals"
-            onClick={() => setActiveView('userApprovals')}
-            className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
-              activeView === 'userApprovals'
+              activeView === 'syncRequests'
                 ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 shadow-sm'
                 : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
             }`}
           >
             <UserCheck className="w-4 h-4 shrink-0" />
-            <span>{isEn ? 'User Approvals' : 'موافقة المستخدمين'}</span>
+            <span>{isEn ? 'Sync Requests' : 'طلبات المزامنة'}</span>
             <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
-              {userApprovals.filter((r) => r.status === 'pending').length}
+              {syncRequests.filter((r) => r.status === 'pending').length}
             </span>
           </button>
         </div>
@@ -4317,15 +4036,15 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               {systemStatus?.durableStorageConfigured ? (
                 <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-xs sm:text-sm text-emerald-800 dark:text-emerald-200" data-testid="dashboard-persistence-ok">
                   {isEn
-                    ? 'Permanent database is active: approvals, community, notes and templates survive updates and republishes. A backup download is still a good habit before big changes.'
-                    : 'قاعدة البيانات الدائمة مفعّلة: الموافقات والمجتمع والملاحظات والقوالب تبقى بعد التحديثات وإعادة النشر. ومع ذلك يُفضّل تنزيل نسخة احتياطية قبل التغييرات الكبيرة.'}
+                    ? 'Permanent database is active: sync approvals, community, notes and templates survive updates and republishes. A backup download is still a good habit before big changes.'
+                    : 'قاعدة البيانات الدائمة مفعّلة: موافقات المزامنة والمجتمع والملاحظات والقوالب تبقى بعد التحديثات وإعادة النشر. ومع ذلك يُفضّل تنزيل نسخة احتياطية قبل التغييرات الكبيرة.'}
                 </div>
               ) : (
                 <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs sm:text-sm text-amber-900 dark:text-amber-200" data-testid="dashboard-persistence-missing">
                   <strong>{isEn ? 'Warning: no DATABASE_URL.' : 'تحذير: لا يوجد DATABASE_URL.'}</strong>{' '}
                   {isEn
-                    ? 'Right now data lives in temporary server storage and may be lost on every update: users would need approval again and the pinned post would reset (your device now restores the pinned edit automatically, but approvals need the backup below or Neon).'
-                    : 'البيانات الآن في تخزين خادم مؤقت وقد تُفقد عند كل تحديث: سيحتاج المستخدمون موافقة من جديد ويرجع المنشور المثبت للافتراضي (جهازك يستعيد تعديل المثبت تلقائياً الآن، لكن الموافقات تحتاج النسخة الاحتياطية بالأسفل أو Neon).'}
+                    ? 'Right now data lives in temporary server storage and may be lost on every update: users would need sync approval again and the pinned post would reset (your device now restores the pinned edit automatically, but sync approvals need the backup below or Neon).'
+                    : 'البيانات الآن في تخزين خادم مؤقت وقد تُفقد عند كل تحديث: سيحتاج المستخدمون موافقة مزامنة من جديد ويرجع المنشور المثبت للافتراضي (جهازك يستعيد تعديل المثبت تلقائياً الآن، لكن موافقات المزامنة تحتاج النسخة الاحتياطية بالأسفل أو Neon).'}
                 </div>
               )}
 
@@ -4336,8 +4055,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   </h3>
                   <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
                     {isEn
-                      ? 'One file with approvals (incl. credential hashes), bans, posts, comments, messages, notes and templates. Restore merges safely and never deletes current data.'
-                      : 'ملف واحد فيه الموافقات (مع هاشات الاعتمادات) والحظر والمنشورات والتعليقات والرسائل والملاحظات والقوالب. الاستعادة تدمج بأمان ولا تحذف البيانات الحالية.'}
+                      ? 'One file with sync approvals (incl. credential hashes), bans, posts, comments, messages, notes and templates. Restore merges safely and never deletes current data.'
+                      : 'ملف واحد فيه موافقات المزامنة (مع هاشات الاعتمادات) والحظر والمنشورات والتعليقات والرسائل والملاحظات والقوالب. الاستعادة تدمج بأمان ولا تحذف البيانات الحالية.'}
                   </p>
                   <p className="text-[11px] font-bold text-rose-700 dark:text-rose-300">
                     {isEn
@@ -4398,7 +4117,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     </li>
                     <li>{isEn ? 'Copy the connection string that starts with postgresql:// (the pooled one is fine).' : 'انسخ رابط الاتصال الذي يبدأ بـ postgresql:// (الرابط المجمّع pooled مناسب).'}</li>
                     <li>{isEn ? 'In the publish settings (AI Studio / Cloud Run environment variables) add a variable named DATABASE_URL and paste the link as its value. Do not put it in code or chat.' : 'في إعدادات النشر (متغيرات البيئة في AI Studio / Cloud Run) أضف متغيراً اسمه DATABASE_URL والصق الرابط قيمةً له. لا تضعه في الكود أو المحادثة.'}</li>
-                    <li>{isEn ? 'Republish, then open this page: the warning should turn green. If approvals were already lost, restore the backup file here once.' : 'أعد النشر ثم افتح هذه الصفحة: يجب أن يتحول التحذير للأخضر. ولو كانت الموافقات فُقدت بالفعل، استعد ملف النسخة الاحتياطية هنا مرة واحدة.'}</li>
+                    <li>{isEn ? 'Republish, then open this page: the warning should turn green. If sync approvals were already lost, restore the backup file here once.' : 'أعد النشر ثم افتح هذه الصفحة: يجب أن يتحول التحذير للأخضر. ولو كانت موافقات المزامنة فُقدت بالفعل، استعد ملف النسخة الاحتياطية هنا مرة واحدة.'}</li>
                   </ol>
                   <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
                     {isEn
@@ -4409,136 +4128,41 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               </div>
             </div>
           </section>
-        ) : activeView === 'requests' ? (
-          <section data-testid="dashboard-requests-section" className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <UserPlus className="w-4.5 h-4.5 text-sky-500" />
-                  <span>
-                    {isEn
-                      ? 'User Access Requests by Name & Phone (Up to 24h Review)'
-                      : 'طلبات دخول المستخدمين بالاسم ورقم التليفون (مراجعة حتى 24 ساعة)'}
-                  </span>
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  {isEn
-                    ? 'Approve or reject any pending access request so the user can enter upon status check.'
-                    : 'يمكنك قبول أو رفض أي طلب دخول قيد الانتظار ليتمكن صاحبه من الدخول عند فحص الحالة.'}
-                </p>
-              </div>
-              <span className="text-xs font-mono font-bold text-slate-600 dark:text-slate-300">
-                {isEn
-                  ? `Total: ${joinRequests.length} | Pending: ${joinRequests.filter((r) => r.status === 'pending').length}`
-                  : `الإجمالي: ${joinRequests.length} | قيد الانتظار: ${joinRequests.filter((r) => r.status === 'pending').length}`}
-              </span>
-            </div>
-
-            {joinRequests.length === 0 ? (
-              <p className="text-xs text-slate-500 italic py-8 text-center">
-                {isEn ? 'No access requests found right now.' : 'لا توجد طلبات دخول مسجلة حالياً.'}
-              </p>
-            ) : (
-              <div className="space-y-2.5">
-                {joinRequests.map((reqItem) => (
-                  <div
-                    key={reqItem.id}
-                    data-testid={`join-request-row-${reqItem.id}`}
-                    className="glass-subtle rounded-xl p-3.5 border border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-bold text-sm text-slate-900 dark:text-white">{reqItem.name}</span>
-                        <span className="font-mono text-xs text-sky-700 dark:text-sky-300" dir="ltr">
-                          {reqItem.phone}
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                            reqItem.status === 'approved'
-                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                              : reqItem.status === 'rejected'
-                              ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                              : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                          }`}
-                        >
-                          {reqItem.status === 'approved'
-                            ? isEn
-                              ? 'Approved'
-                              : 'مقبول'
-                            : reqItem.status === 'rejected'
-                            ? isEn
-                              ? 'Rejected'
-                              : 'مرفوض'
-                            : isEn
-                            ? 'Pending Review (24h)'
-                            : 'قيد المراجعة (24س)'}
-                        </span>
-                      </div>
-                      <div className="text-[11px] font-mono text-slate-500">
-                        {isEn ? 'Requested at:' : 'تاريخ الطلب:'}{' '}
-                        {new Date(reqItem.createdAt).toLocaleString(dateLocale)}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={joinRequestBusyId === reqItem.id || reqItem.status === 'approved'}
-                        data-testid={`approve-join-request-${reqItem.id}`}
-                        onClick={() => void handleApproveJoinRequest(reqItem.id)}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
-                      >
-                        {isEn ? 'Approve' : 'موافقة'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={joinRequestBusyId === reqItem.id || reqItem.status === 'rejected'}
-                        data-testid={`reject-join-request-${reqItem.id}`}
-                        onClick={() => void handleRejectJoinRequest(reqItem.id)}
-                        className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
-                      >
-                        {isEn ? 'Reject' : 'رفض'}
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        ) : activeView === 'userApprovals' ? (
-          <section data-testid="dashboard-user-approvals-section" className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
+        ) : activeView === 'syncRequests' ? (
+          <section data-testid="dashboard-sync-requests-section" className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <UserCheck className="w-4.5 h-4.5 text-sky-500" />
                   <span>
                     {isEn
-                      ? 'User Approvals by Name & Phone (Operator Identity)'
-                      : 'موافقة المستخدمين بالاسم ورقم التليفون (هوية المشغل)'}
+                      ? 'Sync Requests (name, phone & password)'
+                      : 'طلبات المزامنة (الاسم والجوال وكلمة السر)'}
                   </span>
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   {isEn
-                    ? 'Approve or suspend any pending user so they can access the app upon status check.'
-                    : 'يمكنك قبول أو إيقاف أي مستخدم قيد الانتظار ليتمكن من الدخول عند فحص الحالة.'}
+                    ? 'Anyone can enter the app with name and phone. Approve a request here only to enable that user synchronization; suspending stops sync, not app entry.'
+                    : 'الدخول للبرنامج بالاسم والجوال للجميع. وافق هنا فقط لتفعيل مزامنة المستخدم، والإيقاف يوقف المزامنة لا الدخول.'}
                 </p>
               </div>
               <span className="text-xs font-mono font-bold text-slate-600 dark:text-slate-300">
                 {isEn
-                  ? `Total: ${userApprovals.length} | Pending: ${userApprovals.filter((r) => r.status === 'pending').length}`
-                  : `الإجمالي: ${userApprovals.length} | قيد الانتظار: ${userApprovals.filter((r) => r.status === 'pending').length}`}
+                  ? `Total: ${syncRequests.length} | Pending: ${syncRequests.filter((r) => r.status === 'pending').length}`
+                  : `الإجمالي: ${syncRequests.length} | قيد الانتظار: ${syncRequests.filter((r) => r.status === 'pending').length}`}
               </span>
             </div>
 
-            {userApprovals.length === 0 ? (
+            {syncRequests.length === 0 ? (
               <p className="text-xs text-slate-500 italic py-8 text-center">
-                {isEn ? 'No user approval requests found right now.' : 'لا توجد طلبات موافقة مستخدمين مسجلة حالياً.'}
+                {isEn ? 'No sync requests right now.' : 'لا توجد طلبات مزامنة حالياً.'}
               </p>
             ) : (
               <div className="space-y-2.5">
-                {userApprovals.map((reqItem) => (
+                {syncRequests.map((reqItem) => (
                   <div
                     key={reqItem.userKey}
-                    data-testid={`user-approval-row-${reqItem.userKey}`}
+                    data-testid={`sync-request-row-${reqItem.userKey}`}
                     className="glass-subtle rounded-xl p-3.5 border border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
                   >
                     <div className="space-y-1">
@@ -4631,25 +4255,25 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        disabled={userApprovalBusyId === reqItem.userKey || reqItem.status === 'approved'}
-                        data-testid={`approve-user-approval-${reqItem.userKey}`}
-                        onClick={() => void handleApproveUserApproval(reqItem.userKey)}
+                        disabled={syncRequestBusyId === reqItem.userKey || reqItem.status === 'approved'}
+                        data-testid={`approve-sync-request-${reqItem.userKey}`}
+                        onClick={() => void handleApproveSyncRequest(reqItem.userKey)}
                         className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
                       >
-                        {isEn ? 'Approve' : 'موافقة'}
+                        {isEn ? 'Approve sync' : 'موافقة على المزامنة'}
                       </button>
                       <button
                         type="button"
-                        disabled={userApprovalBusyId === reqItem.userKey || reqItem.status === 'suspended'}
-                        data-testid={`suspend-user-approval-${reqItem.userKey}`}
-                        onClick={() => void handleSuspendUserApproval(reqItem.userKey)}
+                        disabled={syncRequestBusyId === reqItem.userKey || reqItem.status === 'suspended'}
+                        data-testid={`suspend-sync-request-${reqItem.userKey}`}
+                        onClick={() => void handleSuspendSyncRequest(reqItem.userKey)}
                         className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
                       >
-                        {isEn ? 'Suspend' : 'إيقاف'}
+                        {isEn ? 'Suspend sync' : 'إيقاف المزامنة'}
                       </button>
                       <button
                         type="button"
-                        disabled={userApprovalBusyId === reqItem.userKey || !reqItem.hasPassword}
+                        disabled={syncRequestBusyId === reqItem.userKey || !reqItem.hasPassword}
                         data-testid={`force-password-change-${reqItem.userKey}`}
                         onClick={() => void handleResetUserPassword(reqItem.userKey, 'force-change')}
                         className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
@@ -4658,7 +4282,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        disabled={userApprovalBusyId === reqItem.userKey || !reqItem.hasPassword}
+                        disabled={syncRequestBusyId === reqItem.userKey || !reqItem.hasPassword}
                         data-testid={`reset-user-password-${reqItem.userKey}`}
                         onClick={() => void handleResetUserPassword(reqItem.userKey, 'reset')}
                         className="px-3 py-1.5 rounded-lg bg-slate-600 hover:bg-slate-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"

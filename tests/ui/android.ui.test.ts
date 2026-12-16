@@ -333,7 +333,7 @@ describe('UI Environment [Android Mobile Touch / Capacitor APK WebView — 390x8
       expect(loginModalHtml).toContain('data-testid="dashboard-direct-login-modal"');
       expect(loginModalHtml).toContain('data-testid="dashboard-role-separation-notice"');
       expect(loginModalHtml).toContain('data-testid="direct-login-mode-otp"');
-      expect(loginModalHtml).toContain('data-testid="direct-login-mode-request"');
+      expect(loginModalHtml).not.toContain('data-testid="direct-login-mode-request"');
 
       const settingsWithDashboardHtml = renderToString(
         React.createElement(OneDriveSettingsModal, {

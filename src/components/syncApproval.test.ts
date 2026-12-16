@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const read = (rel: string) => readFileSync(path.join(root, rel), 'utf8');
+
+test('entry needs only name + phone; sync is an optional password opt-in', async () => {
+  const React = (await import('react')).default;
+  const { renderToString } = await import('react-dom/server');
+  const { UserRegistrationModal } = await import('./UserRegistrationModal');
+  const html = renderToString(
+    React.createElement(UserRegistrationModal, {
+      isOpen: true,
+      isFirstTime: true,
+      profile: { name: '', phone: '', hasCompletedOnboarding: false, autoCheckUpdates: true, hideSplashOnStartup: false },
+      onSave: () => undefined,
+      onClose: () => undefined,
+    })
+  );
+  assert.match(html, /data-testid="user-reg-name-input"/);
+  assert.match(html, /data-testid="user-reg-phone-input"/);
+  assert.match(html, /data-testid="user-reg-sync-toggle"/);
+  assert.match(html, /تفعيل المزامنة \(اختياري\)/);
+  // No password field until sync is enabled, and no approval-to-enter copy.
+  assert.doesNotMatch(html, /data-testid="user-reg-password-input"/);
+  assert.doesNotMatch(html, /يوافق المالك مرة واحدة فقط/);
+  assert.doesNotMatch(html, /user-reg-mode-register|user-reg-mode-login/);
+});
+
+test('sync password prompt is skippable (app entry never blocked)', async () => {
+  const React = (await import('react')).default;
+  const { renderToString } = await import('react-dom/server');
+  const { OperatorPasswordGate } = await import('./OperatorPasswordGate');
+  const html = renderToString(
+    React.createElement(OperatorPasswordGate, {
+      operatorName: 'Test',
+      operatorPhone: '0500000000',
+      initialMode: 'login',
+      onDone: () => undefined,
+      onSkip: () => undefined,
+    })
+  );
+  assert.match(html, /data-testid="operator-password-skip-btn"/);
+  assert.match(html, /المتابعة بدون مزامنة/);
+  assert.match(html, /كلمة سر المزامنة/);
+});
+
+test('dashboard has one sync-requests section and no access/user approval UI', () => {
+  const dash = read('src/components/OwnerDashboardView.tsx');
+  assert.match(dash, /طلبات المزامنة/);
+  assert.match(dash, /dashboard-tab-sync-requests/);
+  assert.match(dash, /dashboard-sync-requests-section/);
+  assert.doesNotMatch(dash, /طلبات الدخول|موافقة المستخدمين/);
+  assert.doesNotMatch(dash, /join-request|joinRequests|loginMode/);
+  const modal = read('src/components/DashboardLoginModal.tsx');
+  assert.doesNotMatch(modal, /طلب صلاحية دخول|direct-login-mode-request|join-request/);
+});
+
+test('server: sync request needs password, join-request endpoints are gone', () => {
+  const server = read('server.ts');
+  assert.match(server, /'\/api\/sync-requests'/);
+  assert.match(server, /'\/api\/sync-request\/status'/);
+  assert.match(server, /'\/api\/dashboard\/sync-requests'/);
+  assert.doesNotMatch(server, /\/api\/dashboard\/join-requests|\/api\/dashboard\/check-request-status/);
+  // Password is mandatory for a first sync request.
+  assert.match(server, /يلزم تعيين كلمة سر .* لطلب المزامنة/);
+  // Operator (sync) routes still require an approved record server-side.
+  assert.match(server, /approval\.status !== 'approved'/);
+});
+
+test('app no longer renders an approval gate blocking entry', () => {
+  const app = read('src/App.tsx');
+  assert.doesNotMatch(app, /UserApprovalGate|approvalGateOpen/);
+  assert.match(app, /data-testid="sync-notice"/);
+  assert.match(app, /requestSyncAccess/);
+});

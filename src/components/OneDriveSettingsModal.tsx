@@ -306,7 +306,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
       if (androidPerm === 'granted') {
         setExceededPushStatusMsg(
           isEn
-            ? 'Android notification permission granted. New posts/messages/approvals discovered while the app runs or resumes will notify you (push to a closed app needs Firebase setup).'
+            ? 'Android notification permission granted. New posts/messages/sync approvals discovered while the app runs or resumes will notify you (push to a closed app needs Firebase setup).'
             : 'تم منح إذن إشعارات أندرويد. ستصلك إشعارات بالمنشورات/الرسائل/الموافقات الجديدة التي يكتشفها التطبيق أثناء التشغيل أو الاستئناف (الإشعار والتطبيق مغلق تماماً يحتاج إعداد Firebase).'
         );
       } else if (androidPerm === 'denied') {
@@ -757,7 +757,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                       ? `Signed in as (${dashboardSessionEmail || 'Owner'}). Separate from operator profile & personal Google Drive.`
                       : `مسجل الدخول بصلاحية المالك (${dashboardSessionEmail || 'المالك'}) بشكل مستقل عن ملف المشغل وDrive.`
                     : isEn
-                    ? 'Sign in with owner credentials (OTP or approved request) to open the Central Dashboard directly from inside the app.'
+                    ? 'Sign in with owner credentials (email + password or OTP) to open the Central Dashboard directly from inside the app.'
                     : 'سجل الدخول بصلاحية المالك لفتح لوحة التحكم المركزية مباشرة من داخل البرنامج بشكل مستقل عن هوية المشغل.'}
                 </p>
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">

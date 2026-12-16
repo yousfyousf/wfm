@@ -17,13 +17,14 @@ import {
   buildSeries,
   computeKpis,
   countUndated,
+  customDateRange,
   defaultPeriodForReports,
   deltaPercent,
   distinctValues,
   filterReports,
   groupBy,
+  indicatorWindow,
   isDelayed,
-  periodWindow,
   reportDate,
   sparklinePoints,
   DEFAULT_INDICATOR_FILTERS,
@@ -119,10 +120,13 @@ export const InteractiveIndicators: React.FC<Props> = ({
     [filters, periodChoice, smartPeriod]
   );
   const periodDays = effectiveFilters.periodDays;
-
+  const customRange = useMemo(
+    () => customDateRange(filters.dateFrom, filters.dateTo),
+    [filters.dateFrom, filters.dateTo]
+  );
   const window_ = useMemo(
-    () => periodWindow(reports, periodDays),
-    [reports, periodDays]
+    () => indicatorWindow(reports, effectiveFilters),
+    [reports, effectiveFilters]
   );
   const current = useMemo(
     () => filterReports(reports, effectiveFilters, thresholdMinutes, window_, 'current'),
@@ -147,8 +151,8 @@ export const InteractiveIndicators: React.FC<Props> = ({
     [previous, thresholdMinutes, window_.hasPrevious]
   );
   const series = useMemo(
-    () => buildSeries(current, window_, periodDays, thresholdMinutes, isEn),
-    [current, window_, periodDays, thresholdMinutes, isEn]
+    () => buildSeries(current, window_, customRange ? customRange.days : periodDays, thresholdMinutes, isEn),
+    [current, window_, customRange, periodDays, thresholdMinutes, isEn]
   );
   const byLocation = useMemo(
     () => groupBy(current, 'location', thresholdMinutes),
@@ -163,7 +167,11 @@ export const InteractiveIndicators: React.FC<Props> = ({
   const contractors = useMemo(() => distinctValues(reports, 'contractor'), [reports]);
 
   const set = (patch: Partial<IndicatorFilters>) => {
-    if (patch.periodDays !== undefined) setPeriodChoice(patch.periodDays);
+    if (patch.periodDays !== undefined) {
+      setPeriodChoice(patch.periodDays);
+      // Picking a preset period leaves the custom date range.
+      patch = { ...patch, dateFrom: '', dateTo: '' };
+    }
     setFilters((prev) => ({ ...prev, ...patch }));
   };
   const resetFilters = () => {
@@ -184,6 +192,11 @@ export const InteractiveIndicators: React.FC<Props> = ({
   };
 
   const activeChips: Array<{ label: string; clear: () => void }> = [];
+  if (customRange)
+    activeChips.push({
+      label: `${isEn ? 'From' : 'من'} ${formatDay(customRange.window.start)} ${isEn ? 'to' : 'إلى'} ${formatDay(customRange.window.end)}`,
+      clear: () => set({ dateFrom: '', dateTo: '' }),
+    });
   if (filters.location)
     activeChips.push({ label: filters.location, clear: () => set({ location: '' }) });
   if (filters.reportType)
@@ -320,7 +333,7 @@ export const InteractiveIndicators: React.FC<Props> = ({
               data-testid={`indicators-period-${days}`}
               onClick={() => set({ periodDays: days })}
               className={`rounded-lg px-2.5 py-1.5 text-[11px] font-extrabold ${
-                periodDays === days
+                !customRange && periodDays === days
                   ? 'bg-gradient-to-l from-sky-500 to-violet-500 text-white shadow'
                   : 'text-slate-600 dark:text-slate-300'
               }`}
@@ -328,6 +341,53 @@ export const InteractiveIndicators: React.FC<Props> = ({
               {days === 0 ? (isEn ? 'All' : 'الكل') : `${days} ${isEn ? 'days' : 'يوم'}`}
             </button>
           ))}
+        </div>
+        <div
+          className="glass-subtle inline-flex flex-wrap items-center gap-1.5 rounded-xl px-2 py-1"
+          data-testid="indicators-custom-range"
+          role="group"
+          aria-label={isEn ? 'Custom date range' : 'فترة مخصصة بالتاريخ'}
+        >
+          <label className="inline-flex items-center gap-1 text-[11px] font-extrabold text-slate-600 dark:text-slate-300">
+            {isEn ? 'From' : 'من يوم'}
+            <input
+              type="date"
+              data-testid="indicators-date-from"
+              aria-label={isEn ? 'From date' : 'من تاريخ'}
+              value={filters.dateFrom}
+              max={filters.dateTo || undefined}
+              onChange={(e) => set({ dateFrom: e.target.value })}
+              className="min-h-[32px] rounded-lg border border-slate-300/70 dark:border-slate-600 bg-transparent px-1.5 py-1 text-[11px] font-bold text-slate-800 dark:text-slate-100"
+            />
+          </label>
+          <label className="inline-flex items-center gap-1 text-[11px] font-extrabold text-slate-600 dark:text-slate-300">
+            {isEn ? 'To' : 'إلى يوم'}
+            <input
+              type="date"
+              data-testid="indicators-date-to"
+              aria-label={isEn ? 'To date' : 'إلى تاريخ'}
+              value={filters.dateTo}
+              min={filters.dateFrom || undefined}
+              onChange={(e) => set({ dateTo: e.target.value })}
+              className="min-h-[32px] rounded-lg border border-slate-300/70 dark:border-slate-600 bg-transparent px-1.5 py-1 text-[11px] font-bold text-slate-800 dark:text-slate-100"
+            />
+          </label>
+          {(filters.dateFrom || filters.dateTo) && (
+            <button
+              type="button"
+              data-testid="indicators-date-clear"
+              onClick={() => set({ dateFrom: '', dateTo: '' })}
+              className="inline-flex items-center gap-0.5 rounded-lg px-1.5 py-1 text-[11px] font-extrabold text-violet-700 dark:text-violet-300"
+            >
+              <X className="h-3 w-3" />
+              {isEn ? 'Clear' : 'مسح'}
+            </button>
+          )}
+          {Boolean(filters.dateFrom) !== Boolean(filters.dateTo) && (
+            <span className="text-[10px] font-bold text-amber-700 dark:text-amber-300" data-testid="indicators-date-hint">
+              {isEn ? 'Pick both dates to apply' : 'اختر التاريخين للتطبيق'}
+            </span>
+          )}
         </div>
         <select
           data-testid="indicators-location-filter"
@@ -402,11 +462,13 @@ export const InteractiveIndicators: React.FC<Props> = ({
           data-testid="indicators-period-range"
           className="rounded-full bg-sky-500/10 px-2.5 py-1 text-sky-700 dark:text-sky-300"
         >
-          {periodDays === 0
-            ? isEn
-              ? 'Showing all periods'
-              : 'عرض كل الفترات'
-            : `${isEn ? 'Period' : 'الفترة'}: ${formatDay(window_.start)} ← ${formatDay(window_.end)} (${isEn ? `last ${periodDays} days up to the newest report` : `آخر ${periodDays} يوماً حتى أحدث بلاغ`})`}
+          {customRange
+            ? `${isEn ? 'Period' : 'الفترة'}: ${isEn ? 'from' : 'من'} ${formatDay(window_.start)} ${isEn ? 'to' : 'إلى'} ${formatDay(window_.end)} (${customRange.days} ${isEn ? 'days' : 'يوم'})`
+            : periodDays === 0
+              ? isEn
+                ? 'Showing all periods'
+                : 'عرض كل الفترات'
+              : `${isEn ? 'Period' : 'الفترة'}: ${formatDay(window_.start)} ← ${formatDay(window_.end)} (${isEn ? `last ${periodDays} days up to the newest report` : `آخر ${periodDays} يوماً حتى أحدث بلاغ`})`}
         </span>
         {undatedCount > 0 && (
           <span
@@ -416,7 +478,7 @@ export const InteractiveIndicators: React.FC<Props> = ({
             {isEn
               ? `${undatedCount} reports have no valid date`
               : `${undatedCount} بلاغ بلا تاريخ صالح`}
-            {periodDays !== 0 ? (
+            {customRange || periodDays !== 0 ? (
               <>
                 <span className="font-semibold opacity-80">
                   {isEn ? '(not counted in this period)' : '(غير محسوب في هذه الفترة)'}
@@ -456,7 +518,7 @@ export const InteractiveIndicators: React.FC<Props> = ({
           >
             {isEn ? 'Reset filters' : 'إعادة تعيين الفلاتر'}
           </button>
-          {periodDays !== 0 && (
+          {(customRange || periodDays !== 0) && (
             <button
               type="button"
               onClick={() => set({ periodDays: 0 })}

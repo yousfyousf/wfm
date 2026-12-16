@@ -34,7 +34,7 @@ interface UserRegistrationModalProps {
   onSave: (nextProfile: OperatorProfile) => void;
   onSaved?: (
     nextProfile: OperatorProfile,
-    credentials?: { password: string; mode: 'register' | 'login' }
+    credentials?: { password: string; mode: 'sync' }
   ) => void | Promise<{ ok: boolean; error?: string } | void>;
   onRestoreFromDashboard?: (
     result: WorkspaceRestoreResult
@@ -60,7 +60,7 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
   );
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [authMode, setAuthMode] = useState<'register' | 'login'>('register');
+  const [syncEnabled, setSyncEnabled] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [isRestoring, setIsRestoring] = useState(false);
   const [restoreStatus, setRestoreStatus] = useState<string | null>(null);
@@ -72,7 +72,7 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
       setAutoCheckUpdates(profile.autoCheckUpdates ?? true);
       setPassword('');
       setConfirmPassword('');
-      setAuthMode('register');
+      setSyncEnabled(false);
       setErrorMessage('');
       setRestoreStatus(null);
     }
@@ -92,16 +92,18 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
       return;
     }
 
-    if (isFirstTime) {
+    // Entry needs only name + phone. A password is asked solely when the
+    // user opts into synchronization (owner-approved in the dashboard).
+    if (syncEnabled) {
       if (password.length < 6) {
         setErrorMessage(
           isEn
-            ? 'Password must be at least 6 characters.'
-            : 'يلزم أن تكون كلمة السر 6 أحرف على الأقل.'
+            ? 'Sync password must be at least 6 characters.'
+            : 'يلزم أن تكون كلمة سر المزامنة 6 أحرف على الأقل.'
         );
         return;
       }
-      if (authMode === 'register' && password !== confirmPassword) {
+      if (password !== confirmPassword) {
         setErrorMessage(isEn ? 'Passwords do not match.' : 'كلمتا السر غير متطابقتين.');
         return;
       }
@@ -118,7 +120,7 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
     try {
       const outcome = await onSaved?.(
         nextProfile,
-        isFirstTime ? { password, mode: authMode } : undefined
+        syncEnabled ? { password, mode: 'sync' as const } : undefined
       );
       if (outcome && !outcome.ok) {
         // Wrong credentials etc.: stay open so the user can correct them.
@@ -273,8 +275,8 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                 </div>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
                   {isEn
-                    ? 'Whenever you add or update a record, your identity is logged and synced safely so you can restore your workspace anytime using the same name and phone.'
-                    : 'عند إضافة أي بلاغ جديد أو تعديل سجل قائم، يُوثّق اسمك ورقم هاتفك تلقائياً وتُزامَن بياناتك بأمان بحيث يمكنك استرجاعها لاحقاً بنفس الاسم والرقم.'}
+                    ? 'Enter with just your name and phone — no approval needed. Synchronization is optional: enable it below with a password and the owner approves the sync request.'
+                    : 'ادخل بالاسم ورقم الجوال فقط — دون أي موافقة. المزامنة اختيارية: فعّلها بالأسفل بكلمة سر ويوافق المالك على طلب المزامنة.'}
                 </p>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
@@ -345,109 +347,60 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                   </div>
                 </div>
 
-                {isFirstTime && (
-                  <>
-                    <div
-                      className="grid grid-cols-2 gap-2 pt-1"
-                      role="tablist"
-                      aria-label={isEn ? 'Registration or login' : 'تسجيل أو دخول'}
-                    >
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={authMode === 'register'}
-                        data-testid="user-reg-mode-register"
-                        onClick={() => setAuthMode('register')}
-                        className={`min-h-[44px] rounded-lg px-3 py-2 text-xs font-bold border transition-colors cursor-pointer ${
-                          authMode === 'register'
-                            ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]'
-                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
-                        }`}
-                      >
-                        {isEn ? 'First-time registration' : 'تسجيل أول مرة'}
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={authMode === 'login'}
-                        data-testid="user-reg-mode-login"
-                        onClick={() => setAuthMode('login')}
-                        className={`min-h-[44px] rounded-lg px-3 py-2 text-xs font-bold border transition-colors cursor-pointer ${
-                          authMode === 'login'
-                            ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]'
-                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
-                        }`}
-                      >
-                        {isEn ? 'Login (new device)' : 'دخول ببياناتي (جهاز جديد)'}
-                      </button>
-                    </div>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                      {authMode === 'register'
-                        ? isEn
-                          ? 'Register once with name, phone and password. The owner approves you once; later logins need no new approval.'
-                          : 'سجّل مرة واحدة بالاسم والجوال وكلمة السر. يوافق المالك مرة واحدة فقط، والدخول بعدها دون موافقة جديدة.'
-                        : isEn
-                          ? 'Already approved? Enter the same name, phone and password to log in from this device directly — no new owner approval.'
-                          : 'معتمد من قبل؟ أدخل نفس الاسم والجوال وكلمة السر للدخول من هذا الجهاز مباشرة — دون موافقة جديدة من المالك.'}
-                    </p>
-                    <div className={`grid grid-cols-1 ${authMode === 'register' ? 'sm:grid-cols-2' : ''} gap-3`}>
+                <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white/60 dark:bg-slate-900/50 p-3 space-y-3" data-testid="user-reg-sync-section">
+                  <label className="flex items-center gap-2.5 text-xs font-bold text-slate-800 dark:text-slate-100 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      data-testid="user-reg-sync-toggle"
+                      checked={syncEnabled}
+                      onChange={(e) => setSyncEnabled(e.target.checked)}
+                      className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1E3A5F]"
+                    />
+                    {isEn ? 'Enable synchronization (optional)' : 'تفعيل المزامنة (اختياري)'}
+                  </label>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {isEn
+                      ? 'Without sync you can use the app normally with name and phone only. To sync your data, set a password: a sync request goes to the owner, and sync starts after approval. If your sync was already approved, the same password activates it on this device directly.'
+                      : 'بدون مزامنة تقدر تستخدم البرنامج عادياً بالاسم والجوال فقط. للمزامنة عيّن كلمة سر: يصل طلب مزامنة للمالك، وتبدأ المزامنة بعد موافقته. ولو مزامنتك معتمدة من قبل، نفس كلمة السر تفعّلها على هذا الجهاز مباشرة.'}
+                  </p>
+                  {syncEnabled && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <label
-                          htmlFor="user-reg-password-input"
-                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                        >
-                          {isEn ? 'Password' : 'كلمة السر'} <span className="text-rose-500">*</span>
+                        <label htmlFor="user-reg-password-input" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          {isEn ? 'Sync password' : 'كلمة سر المزامنة'} <span className="text-rose-500">*</span>
                         </label>
                         <div className="relative">
-                          <KeyRound
-                            className={`w-4 h-4 text-slate-400 absolute ${
-                              isRtl ? 'right-3' : 'left-3'
-                            } top-1/2 -translate-y-1/2 pointer-events-none`}
-                          />
+                          <KeyRound className={`w-4 h-4 text-slate-400 absolute ${isRtl ? 'right-3' : 'left-3'} top-1/2 -translate-y-1/2 pointer-events-none`} />
                           <input
                             id="user-reg-password-input"
                             data-testid="user-reg-password-input"
                             type="password"
-                            autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
+                            autoComplete="new-password"
                             value={password}
-                            onChange={(e) => {
-                              setPassword(e.target.value);
-                              if (errorMessage) setErrorMessage('');
-                            }}
-                            className={`w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 ${
-                              isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3'
-                            } py-2 text-base sm:text-xs text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none`}
+                            onChange={(e) => { setPassword(e.target.value); if (errorMessage) setErrorMessage(''); }}
+                            className={`w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 ${isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3'} py-2 text-base sm:text-xs text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none`}
                             required
                           />
                         </div>
                       </div>
-                      {authMode === 'register' && (
-                        <div>
-                          <label
-                            htmlFor="user-reg-confirm-password-input"
-                            className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                          >
-                            {isEn ? 'Confirm password' : 'تأكيد كلمة السر'}{' '}
-                            <span className="text-rose-500">*</span>
-                          </label>
-                          <input
-                            id="user-reg-confirm-password-input"
-                            data-testid="user-reg-confirm-password-input"
-                            type="password"
-                            autoComplete="new-password"
-                            value={confirmPassword}
-                            onChange={(e) => {
-                              setConfirmPassword(e.target.value);
-                              if (errorMessage) setErrorMessage('');
-                            }}
-                            className="w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-base sm:text-xs text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
-                            required
-                          />
-                        </div>
-                      )}
+                      <div>
+                        <label htmlFor="user-reg-confirm-password-input" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          {isEn ? 'Confirm sync password' : 'تأكيد كلمة سر المزامنة'} <span className="text-rose-500">*</span>
+                        </label>
+                        <input
+                          id="user-reg-confirm-password-input"
+                          data-testid="user-reg-confirm-password-input"
+                          type="password"
+                          autoComplete="new-password"
+                          value={confirmPassword}
+                          onChange={(e) => { setConfirmPassword(e.target.value); if (errorMessage) setErrorMessage(''); }}
+                          className="w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-base sm:text-xs text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
+                          required
+                        />
+                      </div>
                     </div>
-                  </>
-                )}
+                  )}
+                </div>
 
                 {errorMessage && (
                   <p
@@ -566,11 +519,7 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                   className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#1E3A5F] px-5 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] transition-colors shadow-xs"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  {isFirstTime && authMode === 'login'
-                    ? isEn
-                      ? 'Log In'
-                      : 'تسجيل الدخول'
-                    : isFirstTime
+                  {isFirstTime
                     ? isEn
                       ? 'Save & Start Using System'
                       : 'حفظ والبدء في استخدام النظام'

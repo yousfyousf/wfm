@@ -342,7 +342,7 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
       expect(unauthModalHtml).toContain('data-testid="dashboard-direct-login-modal"');
       expect(unauthModalHtml).toContain('data-testid="dashboard-role-separation-notice"');
       expect(unauthModalHtml).toContain('data-testid="direct-login-mode-otp"');
-      expect(unauthModalHtml).toContain('data-testid="direct-login-mode-request"');
+      expect(unauthModalHtml).not.toContain('data-testid="direct-login-mode-request"');
       expect(unauthModalHtml).toContain('data-testid="direct-dashboard-email-input"');
       expect(unauthModalHtml).toContain('data-testid="dashboard-modal-open-full-guard-btn"');
 

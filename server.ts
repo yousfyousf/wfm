@@ -153,7 +153,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.40';
+const APP_VERSION = '2.0.41';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -1000,7 +1000,7 @@ async function startServer() {
         ok: false,
         code:
           approval?.status === 'suspended' ? 'approval_suspended' : 'approval_required',
-        error: 'يلزم اعتماد المالك لهذا الجهاز قبل استخدام خدمات المزامنة.',
+        error: 'المزامنة غير مفعّلة لهذا الجهاز: يلزم إرسال طلب مزامنة بكلمة السر وموافقة المالك عليه.',
       });
       return null;
     }
@@ -1847,231 +1847,6 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   // Join Requests Store & Endpoints
-  const joinRequestsFilePath = path.join(serverDataDir, 'join-requests.json');
-  let joinRequests: Array<{
-    id: string;
-    name: string;
-    phone: string;
-    status: 'pending' | 'approved' | 'rejected';
-    createdAt: string;
-    reviewedAt?: string;
-  }> = [];
-
-  const loadJoinRequests = () => {
-    try {
-      const { data: parsed } = readJsonWithBackupFallback<unknown>(joinRequestsFilePath);
-      if (Array.isArray(parsed)) joinRequests = parsed;
-    } catch {
-      // ignore
-    }
-  };
-  const saveJoinRequests = () => {
-    if (approvalDurableAdapter) {
-      void approvalDurableAdapter
-        .save('joinRequests', JSON.parse(JSON.stringify(joinRequests)))
-        .catch(() => undefined);
-    }
-    try {
-      atomicWriteJsonSync(joinRequestsFilePath, joinRequests);
-    } catch {
-      // ignore
-    }
-  };
-  loadJoinRequests();
-
-  type JoinRequestRecord = (typeof joinRequests)[number];
-  const sanitizeJoinRequest = (raw: unknown): JoinRequestRecord | null => {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-    const r = raw as Record<string, unknown>;
-    const id = sanitizeTextField(r.id, 64);
-    const phone = sanitizePhoneField(r.phone, 30);
-    if (!id || !phone) return null;
-    return {
-      id,
-      name: sanitizeTextField(r.name, 100),
-      phone,
-      status: r.status === 'approved' || r.status === 'rejected' ? r.status : 'pending',
-      createdAt:
-        typeof r.createdAt === 'string' && !Number.isNaN(Date.parse(r.createdAt))
-          ? new Date(r.createdAt).toISOString()
-          : new Date().toISOString(),
-      ...(typeof r.reviewedAt === 'string' && !Number.isNaN(Date.parse(r.reviewedAt))
-        ? { reviewedAt: new Date(r.reviewedAt).toISOString() }
-        : {}),
-    };
-  };
-  /** Union merge by id; a decided status beats pending, later review wins. */
-  const mergeJoinRequests = (raw: unknown): number => {
-    const incoming = (Array.isArray(raw) ? raw : [])
-      .map(sanitizeJoinRequest)
-      .filter((r): r is JoinRequestRecord => Boolean(r))
-      .slice(0, 500);
-    const byId = new Map(joinRequests.map((r) => [r.id, r]));
-    for (const entry of incoming) {
-      const existing = byId.get(entry.id);
-      if (!existing) {
-        byId.set(entry.id, entry);
-        continue;
-      }
-      const existingDecided = existing.status !== 'pending';
-      const entryDecided = entry.status !== 'pending';
-      if (entryDecided && !existingDecided) byId.set(entry.id, entry);
-      else if (
-        entryDecided === existingDecided &&
-        Date.parse(entry.reviewedAt || entry.createdAt) >=
-          Date.parse(existing.reviewedAt || existing.createdAt)
-      ) {
-        byId.set(entry.id, entry);
-      }
-    }
-    joinRequests = [...byId.values()].slice(0, 500);
-    return joinRequests.length;
-  };
-  if (approvalDurableAdapter) {
-    try {
-      mergeJoinRequests(await approvalDurableAdapter.loadCollection('joinRequests'));
-      saveJoinRequests();
-    } catch {
-      // durable load failure: local file remains available, next save retries
-    }
-  }
-
-  app.post('/api/dashboard/join-requests', (req, res) => {
-    try {
-      res.setHeader('Cache-Control', 'no-store');
-      if (!takeRateLimitSlot(`dashboard-join-req:${getRequestIp(req)}`, 8, 15 * 60 * 1000)) {
-        res.status(429).json({ ok: false, error: 'تم إرسال عدة طلبات مؤخراً. يرجى الانتظار قليلاً.' });
-        return;
-      }
-      const body = (req.body || {}) as Record<string, unknown>;
-      const name = sanitizeTextField(body.name, 100);
-      const phone = sanitizePhoneField(body.phone, 30);
-      if (!name || !phone) {
-        res.status(400).json({ ok: false, error: 'يرجى إدخال الاسم ورقم التليفون بدقة.' });
-        return;
-      }
-
-      let existing = joinRequests.find((r) => r.phone === phone);
-      if (existing) {
-        existing.name = name;
-        existing.createdAt = new Date().toISOString();
-        if (existing.status === 'rejected') {
-          existing.status = 'pending';
-          existing.reviewedAt = undefined;
-        }
-      } else {
-        existing = {
-          id: `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-          name,
-          phone,
-          status: 'pending',
-          createdAt: new Date().toISOString(),
-        };
-        if (joinRequests.length >= 500) {
-          const reviewedIdx = joinRequests.findIndex((r) => r.status !== 'pending');
-          if (reviewedIdx >= 0) joinRequests.splice(reviewedIdx, 1);
-          else {
-            res.status(507).json({ ok: false, error: 'بلغت طلبات الانضمام حدها الأقصى مؤقتاً.' });
-            return;
-          }
-        }
-        joinRequests.push(existing);
-      }
-      saveJoinRequests();
-
-      res.json({
-        ok: true,
-        requestId: existing.id,
-        status: existing.status,
-        message: 'تم إرسال طلب الدخول بنجاح. طلبك قيد المراجعة وعليه الانتظار لمدة تصل إلى 24 ساعة حتى يتم اعتماد الموافقة من المالك.',
-      });
-    } catch {
-      res.status(500).json({ ok: false, error: 'تعذر إرسال طلب الدخول.' });
-    }
-  });
-
-  app.get('/api/dashboard/join-requests', (req, res) => {
-    if (!requireOwnerSession(req, res)) return;
-    res.json({ ok: true, requests: joinRequests });
-  });
-
-  app.post('/api/dashboard/join-requests/:id/approve', (req, res) => {
-    if (!requireOwnerSession(req, res)) return;
-    const reqId = req.params.id;
-    const target = joinRequests.find((r) => r.id === reqId);
-    if (!target) {
-      res.status(404).json({ ok: false, error: 'الطلب غير موجود.' });
-      return;
-    }
-    target.status = 'approved';
-    target.reviewedAt = new Date().toISOString();
-    saveJoinRequests();
-
-    res.json({ ok: true, request: target });
-  });
-
-  app.post('/api/dashboard/join-requests/:id/reject', (req, res) => {
-    if (!requireOwnerSession(req, res)) return;
-    const reqId = req.params.id;
-    const target = joinRequests.find((r) => r.id === reqId);
-    if (!target) {
-      res.status(404).json({ ok: false, error: 'الطلب غير موجود.' });
-      return;
-    }
-    target.status = 'rejected';
-    target.reviewedAt = new Date().toISOString();
-    saveJoinRequests();
-    res.json({ ok: true, request: target });
-  });
-
-  app.post('/api/dashboard/check-request-status', (req, res) => {
-    try {
-      res.setHeader('Cache-Control', 'no-store');
-      const body = (req.body || {}) as Record<string, unknown>;
-      const phone = sanitizePhoneField(body.phone, 30);
-      if (!phone) {
-        res.status(400).json({ ok: false, error: 'يرجى إدخال رقم التليفون للتحقق.' });
-        return;
-      }
-      if (!takeRateLimitSlot(`dashboard-check-req:${getRequestIp(req)}:${phone}`, 12, 10 * 60 * 1000)) {
-        res.status(429).json({ ok: false, error: 'تم تجاوز عدد محاولات فحص الطلب. يرجى الانتظار قليلاً.' });
-        return;
-      }
-      const target = joinRequests.find((r) => r.phone === phone);
-      if (!target) {
-        res.json({ ok: true, found: false, status: 'not_found', message: 'لم يتم العثور على طلب دخول بهذا الرقم. يرجى تقديم طلب جديد.' });
-        return;
-      }
-      if (target.status === 'approved') {
-        res.json({
-          ok: true,
-          found: true,
-          status: 'approved',
-          message: 'تمت الموافقة على طلبك بنجاح! يرجى تسجيل الدخول بالبريد الإلكتروني وكود التحقق (OTP).',
-        });
-        return;
-      }
-      if (target.status === 'rejected') {
-        res.json({
-          ok: true,
-          found: true,
-          status: 'rejected',
-          message: 'عذراً، تم رفض طلب الدخول من قبل الإدارة.',
-        });
-        return;
-      }
-      res.json({
-        ok: true,
-        found: true,
-        status: 'pending',
-        createdAt: target.createdAt,
-        message: 'طلبك قيد المراجعة حالياً. يرجى الانتظار لمدة تصل إلى 24 ساعة حتى يتم اعتماد الموافقة.',
-      });
-    } catch {
-      res.status(500).json({ ok: false, error: 'تعذر التحقق من حالة الطلب.' });
-    }
-  });
-
   app.get('/api/dashboard/system-status', (req, res) => {
     const auth = requireOwnerSession(req, res);
     if (!auth) return;
@@ -2087,7 +1862,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       durableStorageConfigured: Boolean(socialDurableAdapter),
       persistenceWarning: socialDurableAdapter
         ? null
-        : 'لا توجد قاعدة بيانات دائمة (DATABASE_URL): الموافقات والمنشورات والرسائل والملاحظات والقوالب قد تُفقد عند كل تحديث/إعادة نشر.',
+        : 'لا توجد قاعدة بيانات دائمة (DATABASE_URL): طلبات المزامنة والمنشورات والرسائل والملاحظات والقوالب قد تُفقد عند كل تحديث/إعادة نشر.',
       emailConfigured: serverEnv.emailConfigured,
       geminiConfigured: serverEnv.geminiConfigured,
       dataDirWritable: (() => { try { fs.accessSync(serverDataDir, fs.constants.W_OK); return true; } catch { return false; } })(),
@@ -2256,21 +2031,21 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       return {
         errorStatus: 403,
         errorCode: 'approval_required',
-        errorMessage: 'طلب الوصول لهذا الجهاز ما زال بانتظار اعتماد المالك.',
+        errorMessage: 'طلب المزامنة لهذا الجهاز ما زال بانتظار موافقة المالك.',
       };
     }
     if (approval.status === 'suspended') {
       return {
         errorStatus: 403,
         errorCode: 'approval_suspended',
-        errorMessage: 'تم إيقاف وصول هذا المستخدم من المالك.',
+        errorMessage: 'تم إيقاف مزامنة هذا المستخدم من المالك.',
       };
     }
     if (!approval.publicId) {
       return {
         errorStatus: 403,
         errorCode: 'approval_required',
-        errorMessage: 'طلب الوصول لهذا الجهاز ما زال بانتظار اعتماد المالك.',
+        errorMessage: 'طلب المزامنة لهذا الجهاز ما زال بانتظار موافقة المالك.',
       };
     }
     const rawSecret = req.headers['x-device-secret'];
@@ -3119,7 +2894,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true, userKey: cleanKey, unbanned: Boolean(removed) });
   });
 
-  app.get('/api/dashboard/user-requests', (req, res) => {
+  app.get(['/api/dashboard/sync-requests', '/api/dashboard/user-requests'], (req, res) => {
     if (!requireOwnerSession(req, res)) return;
     const requests = userApprovalStore.listRequests();
     res.json({ ok: true, requests });
@@ -3144,7 +2919,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
     const entry = result.entry;
     if (!entry) {
-      res.status(404).json({ ok: false, error: 'طلب الموافقة غير موجود.' });
+      res.status(404).json({ ok: false, error: 'طلب المزامنة غير موجود.' });
       return;
     }
     res.json({ ok: true, userKey: entry.userKey, status: entry.status });
@@ -3155,7 +2930,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     if (!owner) return;
     const entry = userApprovalStore.suspendUser(req.params.userKey, owner.email);
     if (!entry) {
-      res.status(404).json({ ok: false, error: 'طلب الموافقة غير موجود.' });
+      res.status(404).json({ ok: false, error: 'طلب المزامنة غير موجود.' });
       return;
     }
     res.json({ ok: true, userKey: entry.userKey, status: entry.status });
@@ -3168,14 +2943,14 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     const mode = body.mode === 'force-change' ? 'force-change' : 'reset';
     const entry = userApprovalStore.ownerResetPassword(req.params.userKey, mode);
     if (!entry) {
-      res.status(404).json({ ok: false, error: 'طلب الموافقة غير موجود.' });
+      res.status(404).json({ ok: false, error: 'طلب المزامنة غير موجود.' });
       return;
     }
     // Only the public projection leaves the server: never password or hash.
     res.json({ ok: true, user: userApprovalStore.toPublicApproval(entry) });
   });
 
-  app.post('/api/dashboard/user-requests', (req, res) => {
+  app.post(['/api/sync-requests', '/api/dashboard/user-requests'], (req, res) => {
     const ip = getRequestIp(req);
     if (!takeRateLimitSlot(`dashboard-user-req-ip:${ip}`, 12, 15 * 60 * 1000)) {
       res.status(429).json({ ok: false, error: 'تم إرسال عدة طلبات مؤخراً. يرجى الانتظار قليلاً.' });
@@ -3184,7 +2959,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     const body = (req.body || {}) as Record<string, unknown>;
     const userKey = sanitizeTextField(body.userKey, 80) || sanitizeTextField(body.deviceId, 64) || 'unknown';
     if (!takeRateLimitSlot(`dashboard-user-req-key:${userKey}`, 6, 15 * 60 * 1000)) {
-      res.status(429).json({ ok: false, error: 'تم تجاوز حد طلبات الموافقة لهذا الحساب. يرجى الانتظار قليلاً.' });
+      res.status(429).json({ ok: false, error: 'تم تجاوز حد طلبات المزامنة لهذا الحساب. يرجى الانتظار قليلاً.' });
       return;
     }
     const deviceSecretHash =
@@ -3193,7 +2968,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(400).json({
         ok: false,
         code: 'device_secret_hash_required',
-        error: 'يلزم تحديث التطبيق لإرسال طلب الوصول بصورة آمنة.',
+        error: 'يلزم تحديث التطبيق لإرسال طلب المزامنة بصورة آمنة.',
       });
       return;
     }
@@ -3217,7 +2992,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         res.status(400).json({
           ok: false,
           code: 'registration_fields_required',
-          error: 'يلزم إدخال الاسم ورقم الجوال وكلمة السر للتسجيل أول مرة.',
+          error: 'يلزم إدخال الاسم ورقم الجوال وكلمة السر لطلب المزامنة.',
         });
         return;
       }
@@ -3225,7 +3000,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         res.status(400).json({
           ok: false,
           code: 'password_required',
-          error: `يلزم تعيين كلمة سر (${OPERATOR_PASSWORD_MIN_LENGTH} أحرف على الأقل) للتسجيل أول مرة.`,
+          error: `يلزم تعيين كلمة سر (${OPERATOR_PASSWORD_MIN_LENGTH} أحرف على الأقل) لطلب المزامنة.`,
         });
         return;
       }
@@ -3251,7 +3026,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
   });
 
-  app.get('/api/user-approval/status', (req, res) => {
+  app.get(['/api/sync-request/status', '/api/user-approval/status'], (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const userKey = sanitizeTextField(req.query.userKey, 80);
     if (!userKey) {
@@ -3260,7 +3035,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
     const entry = userApprovalStore.getByDeviceId(userKey);
     if (!entry) {
-      res.json({ ok: true, status: 'pending', approved: false });
+      res.json({ ok: true, status: 'none', approved: false });
       return;
     }
     const rawSecret = req.headers['x-device-secret'];
@@ -5504,7 +5279,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       userApprovals: userApprovalStore.exportRaw(),
       bannedUsers: bannedUsersStore.exportRaw(),
       registeredUsers: userRegistrationStore.exportRaw(),
-      joinRequests: JSON.parse(JSON.stringify(joinRequests)) as unknown[],
+      joinRequests: [] as unknown[], // legacy field: access requests were removed (sync approval only)
       profiles: (social.profiles as unknown[]) || [],
       posts: (social.posts as unknown[]) || [],
       comments: (social.comments as unknown[]) || [],
@@ -5566,7 +5341,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       userApprovals: userApprovalStore.importMerge(data.userApprovals),
       bannedUsers: bannedUsersStore.importMerge(data.bannedUsers),
       registeredUsers: userRegistrationStore.importMerge(data.registeredUsers),
-      joinRequests: mergeJoinRequests(data.joinRequests),
+      joinRequests: 0, // legacy backup field ignored
       templates: templatesStore.importMerge(data.templates),
       ...socialStore.importSnapshotMerge({
         profiles: data.profiles,
@@ -5576,7 +5351,6 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         tombstones: data.tombstones,
       }),
     };
-    saveJoinRequests();
     // Notes: merge per user/note id, newer updatedAt wins (same rule as PUT).
     const allNotes = await loadNotesCache();
     for (const [userKey, rawNotes] of Object.entries(data.notes)) {
@@ -5743,7 +5517,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       bannedUsers: bannedUsersStore.listBans(),
       posts: socialStore.listPosts(),
       profiles: socialStore.listDirectoryProfiles(),
-      joinRequests,
+      joinRequests: [],
       userNotes: readUserNotesMap(),
     }),
   });

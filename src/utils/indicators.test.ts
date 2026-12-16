@@ -4,6 +4,8 @@ import {
   buildSeries,
   computeKpis,
   countUndated,
+  customDateRange,
+  indicatorWindow,
   defaultPeriodForReports,
   deltaPercent,
   filterReports,
@@ -332,4 +334,29 @@ test('"all" series covers the full span, not just the last 365 days', () => {
   // Every dated report is bucketed; the undated one is not invented into a day.
   assert.equal(series.reduce((sum, p) => sum + p.total, 0), 3);
   assert.equal(buildSeries([longRange[3]], window, 0, 15, false).length, 0);
+});
+
+test('custom date range: from/to inclusive, reversed swapped, previous = same length before', () => {
+  const range = customDateRange('2026-12-10', '2026-12-05');
+  assert.ok(range);
+  assert.equal(range.from, '2026-12-05');
+  assert.equal(range.to, '2026-12-10');
+  assert.equal(range.days, 6);
+  assert.equal(customDateRange('2026-12-05', ''), null);
+  assert.equal(customDateRange('2026-02-30', '2026-12-05'), null);
+
+  const rows = [
+    report({ assignmentDate: '04-12-2026', operationDate: '04-12-2026' }), // previous window
+    report({ assignmentDate: '05-12-2026', operationDate: '05-12-2026' }), // first day
+    report({ assignmentDate: '10-12-2026', operationDate: '10-12-2026' }), // last day
+    report({ assignmentDate: '11-12-2026', operationDate: '11-12-2026' }), // after
+    report({ assignmentDate: '', operationDate: '', monthYear: '', createdAt: '' }),
+  ];
+  const filters = { ...DEFAULT_INDICATOR_FILTERS, periodDays: 0 as const, dateFrom: '2026-12-05', dateTo: '2026-12-10' };
+  const window = indicatorWindow(rows, filters);
+  assert.equal(filterReports(rows, filters, 15, window, 'current').length, 2);
+  assert.equal(filterReports(rows, filters, 15, window, 'previous').length, 1);
+  const series = buildSeries(filterReports(rows, filters, 15, window), window, range.days, 15, false);
+  assert.equal(series.length, 6);
+  assert.equal(series.reduce((sum, p) => sum + p.total, 0), 2);
 });
