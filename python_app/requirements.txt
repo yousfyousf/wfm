@@ -1,5 +1,5 @@
 PyQt6>=6.7.0,<7
 openpyxl>=3.1.2,<4
-Pillow>=10.3.0,<12
+Pillow>=13.0.0,<14
 msal>=1.28.0,<2
 requests>=2.31.0,<3
