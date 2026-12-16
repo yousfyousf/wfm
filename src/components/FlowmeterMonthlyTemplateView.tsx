@@ -3,8 +3,11 @@ import { AlertTriangle, BarChart3, Camera, Download, Droplets, Eraser, FileSprea
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
   FLOWMETER_MONTHLY_REGIONS,
+  bulkEditFlowmeterReadings,
   computeRegionIndicators,
   deleteFlowmeterReading,
+  deleteFlowmeterReadings,
+  flowmeterReadingKey,
   flowmeterQuantity,
   listFlowmeterReadings,
   mergeFlowmeterTemplateReports,
@@ -12,6 +15,7 @@ import {
   monthDayDates,
   upsertFlowmeterReading,
   validateFlowmeterReadingForm,
+  type FlowmeterBulkEditPatch,
   type FlowmeterMonthData,
 } from '../utils/flowmeterMonthlyTemplate';
 import { exportFlowmeterMonthlyToExcelBlob } from '../utils/flowmeterMonthlyExcel';
@@ -92,6 +96,17 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [readingsSearch, setReadingsSearch] = useState('');
   const [showAllReadings, setShowAllReadings] = useState(false);
+  // تحديد متعدد لقراءات القائمة: مفاتيح «منطقة|تاريخ» لشهر العرض الحالي
+  const [selectedReadingKeys, setSelectedReadingKeys] = useState<Set<string>>(new Set());
+  const lastSelectedReadingIndexRef = useRef<number | null>(null);
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
+  const [bulkBeforeMode, setBulkBeforeMode] = useState<'keep' | 'set' | 'delta'>('keep');
+  const [bulkBeforeValue, setBulkBeforeValue] = useState('');
+  const [bulkAfterMode, setBulkAfterMode] = useState<'keep' | 'set' | 'delta'>('keep');
+  const [bulkAfterValue, setBulkAfterValue] = useState('');
+  const [bulkQuantityMode, setBulkQuantityMode] = useState<'keep' | 'set' | 'delta'>('keep');
+  const [bulkQuantityValue, setBulkQuantityValue] = useState('');
+  const [bulkEditErrors, setBulkEditErrors] = useState<string[]>([]);
   const [showMonthlyTable, setShowMonthlyTable] = useState(false);
   const [showAllRegionsChart, setShowAllRegionsChart] = useState(false);
   const importFileInput = useRef<HTMLInputElement | null>(null);
@@ -405,6 +420,112 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   });
   // افتراضياً آخر 5 قراءات مضافة فقط؛ البحث يعمل على الكل ويعرض كل المطابقات، وزر «إظهار الكل» يعرض القائمة كاملة.
   const readings = readingsSearch.trim() || showAllReadings ? searchedReadings : searchedReadings.slice(0, 5);
+
+  // التحديد يخص شهر العرض؛ تغيير الشهر يلغيه حتى لا يُحذف/يُعدَّل شهر آخر
+  useEffect(() => {
+    setSelectedReadingKeys(new Set());
+    lastSelectedReadingIndexRef.current = null;
+    setBulkEditOpen(false);
+  }, [monthKey]);
+
+  const selectedReadings = allReadings.filter((r) =>
+    selectedReadingKeys.has(flowmeterReadingKey(r.region, r.date))
+  );
+  const selectedQuantityTotal = selectedReadings.reduce(
+    (sum, r) => sum + (r.quantity ?? 0),
+    0
+  );
+  const allVisibleSelected =
+    readings.length > 0 &&
+    readings.every((r) => selectedReadingKeys.has(flowmeterReadingKey(r.region, r.date)));
+
+  const toggleReadingSelection = (index: number, shiftKey: boolean) => {
+    const target = readings[index];
+    if (!target) return;
+    setSelectedReadingKeys((prev) => {
+      const next = new Set(prev);
+      const key = flowmeterReadingKey(target.region, target.date);
+      const selecting = !next.has(key);
+      const anchorIndex = lastSelectedReadingIndexRef.current;
+      if (shiftKey && anchorIndex !== null && anchorIndex !== index) {
+        const [from, to] = anchorIndex < index ? [anchorIndex, index] : [index, anchorIndex];
+        for (let i = from; i <= to; i += 1) {
+          const r = readings[i];
+          if (!r) continue;
+          const k = flowmeterReadingKey(r.region, r.date);
+          if (selecting) next.add(k);
+          else next.delete(k);
+        }
+      } else if (selecting) {
+        next.add(key);
+      } else {
+        next.delete(key);
+      }
+      return next;
+    });
+    lastSelectedReadingIndexRef.current = index;
+  };
+
+  const selectReadings = (list: typeof allReadings) =>
+    setSelectedReadingKeys(
+      new Set(list.map((r) => flowmeterReadingKey(r.region, r.date)))
+    );
+
+  const deleteSelectedReadings = () => {
+    if (selectedReadings.length === 0) return;
+    const ok = window.confirm(
+      `حذف ${selectedReadings.length} قراءة محددة من شهر ${monthKey} نهائياً؟\n` +
+        `إجمالي كمياتها ${selectedQuantityTotal.toLocaleString('en-US')}. ` +
+        'ستُحذف من الجدول الشهري والمؤشرات والتصدير، وتبقى صور المناطق كما هي.'
+    );
+    if (!ok) return;
+    const targets = selectedReadings.map((r) => ({ region: r.region, date: r.date }));
+    setStored((prev) => ({
+      ...prev,
+      data: {
+        ...prev.data,
+        [monthKey]: deleteFlowmeterReadings(prev.data[monthKey] || {}, targets).data,
+      },
+    }));
+    if (editingKey && selectedReadingKeys.has(editingKey)) clearForm();
+    setSelectedReadingKeys(new Set());
+    setBulkEditOpen(false);
+    onNotify?.('success', `تم حذف ${targets.length} قراءة محددة من شهر ${monthKey}.`);
+  };
+
+  const applyBulkEdit = () => {
+    const field = (
+      mode: 'keep' | 'set' | 'delta',
+      raw: string
+    ): FlowmeterBulkEditPatch['before'] =>
+      mode === 'keep' ? { mode: 'keep' } : { mode, value: Number(raw) };
+    const patch: FlowmeterBulkEditPatch = {
+      before: field(bulkBeforeMode, bulkBeforeValue),
+      after: field(bulkAfterMode, bulkAfterValue),
+      ...(bulkQuantityMode === 'keep'
+        ? {}
+        : { quantity: { mode: bulkQuantityMode, value: Number(bulkQuantityValue) } }),
+    };
+    const targets = selectedReadings.map((r) => ({ region: r.region, date: r.date }));
+    const result = bulkEditFlowmeterReadings(data, targets, patch);
+    if (result.errors.length > 0) {
+      setBulkEditErrors(result.errors.slice(0, 5));
+      return;
+    }
+    setStored((prev) => {
+      // إعادة الحساب على أحدث حالة حتى لا يضيع تعديل متزامن
+      const fresh = bulkEditFlowmeterReadings(prev.data[monthKey] || {}, targets, patch);
+      return fresh.errors.length > 0
+        ? prev
+        : { ...prev, data: { ...prev.data, [monthKey]: fresh.data } };
+    });
+    setBulkEditErrors([]);
+    setBulkEditOpen(false);
+    onNotify?.(
+      'success',
+      `تم تعديل ${result.updated} قراءة محددة في شهر ${monthKey} وتحديث الكميات والمؤشرات والتصدير.`
+    );
+  };
 
   const handleImportFile = async (file: File | undefined) => {
     if (!file) return;
@@ -871,6 +992,114 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
             </button>
           )}
         </div>
+        {allReadings.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="text-slate-500 dark:text-slate-400">
+              حدّد قراءات بمربع الاختيار (Shift+نقرة لنطاق) ثم احذفها أو عدّلها معاً.
+            </span>
+            <button
+              type="button"
+              data-testid="flowmeter-readings-select-all"
+              onClick={() => selectReadings(searchedReadings)}
+              className="rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 font-bold"
+            >
+              تحديد الكل{readingsSearch.trim() ? ' (نتائج البحث)' : ''} ({searchedReadings.length})
+            </button>
+            {selectedReadings.length > 0 && (
+              <>
+                <span data-testid="flowmeter-readings-selected-count" className="font-bold text-sky-700 dark:text-sky-300">
+                  محدد: {selectedReadings.length} قراءة · إجمالي الكمية {selectedQuantityTotal.toLocaleString('en-US')}
+                </span>
+                <button
+                  type="button"
+                  data-testid="flowmeter-readings-bulk-edit-btn"
+                  onClick={() => { setBulkEditOpen((v) => !v); setBulkEditErrors([]); }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 font-bold text-sky-700 dark:text-sky-300"
+                >
+                  <Pencil className="w-3 h-3" /> تعديل المحدد معاً
+                </button>
+                <button
+                  type="button"
+                  data-testid="flowmeter-readings-bulk-delete-btn"
+                  onClick={deleteSelectedReadings}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-400/50 bg-rose-500/10 px-2.5 py-1 font-bold text-rose-700 dark:text-rose-300"
+                >
+                  <Trash2 className="w-3 h-3" /> حذف المحدد ({selectedReadings.length})
+                </button>
+                <button
+                  type="button"
+                  data-testid="flowmeter-readings-clear-selection"
+                  onClick={() => { setSelectedReadingKeys(new Set()); setBulkEditOpen(false); }}
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 font-bold"
+                >
+                  إلغاء التحديد
+                </button>
+              </>
+            )}
+          </div>
+        )}
+        {bulkEditOpen && selectedReadings.length > 0 && (
+          <div data-testid="flowmeter-bulk-edit-panel" className="rounded-xl border border-sky-500/40 bg-sky-500/5 p-3 space-y-3">
+            <div className="text-xs font-bold">
+              تعديل {selectedReadings.length} قراءة محددة معاً — اختر لكل حقل: بدون تغيير، أو تعيين قيمة للكل، أو زيادة/نقصان بمقدار (رقم سالب للنقصان)
+            </div>
+            <div className="grid gap-2 sm:grid-cols-3">
+              {([
+                { label: 'قبل', mode: bulkBeforeMode, setMode: setBulkBeforeMode, value: bulkBeforeValue, setValue: setBulkBeforeValue, testId: 'before' },
+                { label: 'بعد', mode: bulkAfterMode, setMode: setBulkAfterMode, value: bulkAfterValue, setValue: setBulkAfterValue, testId: 'after' },
+                { label: 'الكمية (يُضبط «بعد» عليها)', mode: bulkQuantityMode, setMode: setBulkQuantityMode, value: bulkQuantityValue, setValue: setBulkQuantityValue, testId: 'quantity' },
+              ] as const).map((f) => (
+                <label key={f.testId} className="space-y-1 text-[11px] font-bold">
+                  <span>{f.label}</span>
+                  <span className="flex gap-1">
+                    <select
+                      data-testid={`flowmeter-bulk-${f.testId}-mode`}
+                      value={f.mode}
+                      onChange={(e) => f.setMode(e.target.value as 'keep' | 'set' | 'delta')}
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5"
+                    >
+                      <option value="keep">بدون تغيير</option>
+                      <option value="set">تعيين قيمة للكل</option>
+                      <option value="delta">زيادة / نقصان بمقدار</option>
+                    </select>
+                    <input
+                      data-testid={`flowmeter-bulk-${f.testId}-value`}
+                      type="number"
+                      inputMode="decimal"
+                      disabled={f.mode === 'keep'}
+                      value={f.value}
+                      onChange={(e) => f.setValue(e.target.value)}
+                      placeholder="القيمة"
+                      className="w-24 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 disabled:opacity-40"
+                    />
+                  </span>
+                </label>
+              ))}
+            </div>
+            {bulkEditErrors.length > 0 && (
+              <ul className="space-y-1 text-[11px] font-bold text-rose-600 dark:text-rose-300">
+                {bulkEditErrors.map((err) => <li key={err}>{err}</li>)}
+              </ul>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                data-testid="flowmeter-bulk-edit-apply"
+                onClick={applyBulkEdit}
+                className="accent-btn inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white"
+              >
+                <Save className="w-3.5 h-3.5" /> تطبيق على {selectedReadings.length} قراءة
+              </button>
+              <button
+                type="button"
+                onClick={() => setBulkEditOpen(false)}
+                className="rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-bold"
+              >
+                إلغاء
+              </button>
+            </div>
+          </div>
+        )}
         {readings.length === 0 ? (
           <p className="text-xs text-slate-500 dark:text-slate-400">
             لا توجد قراءات مسجلة في هذا الشهر بعد. سجّل أول قراءة من النموذج بالأعلى.
@@ -880,14 +1109,51 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
             <table className="w-full text-[11px] border-collapse">
               <thead className="bg-slate-800 text-white">
                 <tr>
+                  <th className="px-3 py-2 border border-slate-700 text-center">
+                    <input
+                      type="checkbox"
+                      data-testid="flowmeter-readings-select-visible"
+                      aria-label="تحديد كل القراءات المعروضة"
+                      checked={allVisibleSelected}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setSelectedReadingKeys((prev) => new Set([
+                            ...prev,
+                            ...readings.map((r) => flowmeterReadingKey(r.region, r.date)),
+                          ]));
+                        } else {
+                          setSelectedReadingKeys((prev) => {
+                            const next = new Set(prev);
+                            for (const r of readings) next.delete(flowmeterReadingKey(r.region, r.date));
+                            return next;
+                          });
+                        }
+                      }}
+                      className="h-4 w-4 accent-sky-600"
+                    />
+                  </th>
                   {['المنطقة', 'التاريخ', 'قبل', 'بعد', 'الكمية', 'صورة القراءة', 'إجراءات'].map((h) => (
                     <th key={h} className="px-3 py-2 border border-slate-700 text-start whitespace-nowrap">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody className="bg-white dark:bg-slate-900">
-                {readings.map((r) => (
-                  <tr key={`${r.region}|${r.date}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                {readings.map((r, readingIndex) => {
+                  const readingKey = flowmeterReadingKey(r.region, r.date);
+                  const isSelected = selectedReadingKeys.has(readingKey);
+                  return (
+                  <tr key={readingKey} className={isSelected ? 'bg-sky-500/10' : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'}>
+                    <td className="px-3 py-1.5 border border-slate-200 dark:border-slate-800 text-center">
+                      <input
+                        type="checkbox"
+                        data-testid={`flowmeter-reading-select-${r.region}-${r.date}`}
+                        aria-label={`تحديد قراءة ${r.region} بتاريخ ${r.date}`}
+                        checked={isSelected}
+                        onClick={(e) => toggleReadingSelection(readingIndex, e.shiftKey)}
+                        onChange={() => undefined}
+                        className="h-4 w-4 accent-sky-600"
+                      />
+                    </td>
                     <td className="px-3 py-1.5 border border-slate-200 dark:border-slate-800 font-semibold whitespace-nowrap">{r.region}</td>
                     <td className="px-3 py-1.5 border border-slate-200 dark:border-slate-800 font-mono-num whitespace-nowrap">{r.date}</td>
                     <td className="px-3 py-1.5 border border-slate-200 dark:border-slate-800 font-mono-num">{r.before ?? '—'}</td>
@@ -917,7 +1183,8 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

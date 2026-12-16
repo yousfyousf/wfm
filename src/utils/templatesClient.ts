@@ -99,15 +99,23 @@ function buildCallerHeaders(): Record<string, string> {
 export async function fetchPublicTemplates(): Promise<{
   ok: boolean;
   templates: PublicSharedTemplate[];
+  /** Owner permanently deleted these ids — hide them everywhere in the gallery. */
+  deletedTemplateIds: string[];
   error?: string;
 }> {
   const outcome = await getJsonFromBackendEndpoints<{
     ok: boolean;
     templates?: PublicSharedTemplate[];
+    deletedTemplateIds?: string[];
   }>('/api/templates', { headers: buildCallerHeaders() });
+  const deletedTemplateIds = Array.isArray(outcome.data?.deletedTemplateIds)
+    ? outcome.data.deletedTemplateIds.filter((id) => typeof id === 'string')
+    : [];
+  const deleted = new Set(deletedTemplateIds);
   return {
     ok: outcome.ok,
-    templates: outcome.data?.templates || [],
+    templates: (outcome.data?.templates || []).filter((t) => !deleted.has(t.id)),
+    deletedTemplateIds,
     error: outcome.error,
   };
 }
@@ -191,15 +199,27 @@ export async function recordTemplateTrial(
 
 export async function fetchOwnerDashboardTemplates(
   ownerHeaders: Record<string, string>
-): Promise<{ ok: boolean; statusCode?: number; templates: OwnerManagedTemplate[]; error?: string }> {
+): Promise<{
+  ok: boolean;
+  statusCode?: number;
+  templates: OwnerManagedTemplate[];
+  deletedTemplateIds: string[];
+  error?: string;
+}> {
   const outcome = await getJsonFromBackendEndpoints<{
     ok: boolean;
     templates?: OwnerManagedTemplate[];
+    deletedTemplateIds?: string[];
   }>('/api/dashboard/templates', { headers: ownerHeaders });
+  const deletedTemplateIds = Array.isArray(outcome.data?.deletedTemplateIds)
+    ? outcome.data.deletedTemplateIds.filter((id) => typeof id === 'string')
+    : [];
+  const deleted = new Set(deletedTemplateIds);
   return {
     ok: outcome.ok,
     statusCode: outcome.statusCode,
-    templates: outcome.data?.templates || [],
+    templates: (outcome.data?.templates || []).filter((t) => !deleted.has(t.id)),
+    deletedTemplateIds,
     error: outcome.error,
   };
 }

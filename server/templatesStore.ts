@@ -405,6 +405,8 @@ export function createTemplatesStore(options?: {
   const deletedTemplateIds = new Set<string>();
   let pendingDurable: Promise<void> = Promise.resolve();
   let durableError: Error | null = null;
+  let lastDurableLoadAt = 0;
+  let durableLoadInFlight: Promise<void> | null = null;
   const scheduleDurableSave = (payload: unknown) => {
     if (!options?.durableAdapter) return;
     const snapshot = JSON.parse(JSON.stringify(payload)) as unknown;
@@ -610,6 +612,41 @@ export function createTemplatesStore(options?: {
     return { durable: true };
   };
 
+  /**
+   * Pull the durable snapshot again and union-merge it. Another instance may
+   * have deleted a template (tombstone) or added/edited one after this
+   * instance started; without this refresh a stale instance keeps listing
+   * the deleted template in the dashboard and its next save resurrects it.
+   * Tombstones always win in the merge, so a permanent owner deletion never
+   * comes back. Locally applied copies on users' devices are untouched —
+   * this only governs the shared gallery/dashboard listing.
+   */
+  const refreshFromDurable = async (force = false): Promise<void> => {
+    if (!options?.durableAdapter) return;
+    const now = Date.now();
+    if (!force && now - lastDurableLoadAt < 5000) return;
+    if (durableLoadInFlight) return durableLoadInFlight;
+    lastDurableLoadAt = now;
+    durableLoadInFlight = (async () => {
+      try {
+        await pendingDurable.catch(() => undefined);
+        const before = JSON.stringify(snapshotPayload());
+        mergeSnapshot(await options.durableAdapter!.loadCollection('templates'));
+        // Propagate the union (incl. learned tombstones) so no stale
+        // snapshot can overwrite the deletion later.
+        if (JSON.stringify(snapshotPayload()) !== before) saveToDisk();
+      } catch {
+        // Local state remains usable; next refresh retries.
+        lastDurableLoadAt = 0;
+      } finally {
+        durableLoadInFlight = null;
+      }
+    })();
+    return durableLoadInFlight;
+  };
+
+  const listDeletedTemplateIds = (): string[] => [...deletedTemplateIds];
+
   const flushPersistence = async (): Promise<void> => {
     await pendingDurable;
     if (durableError) {
@@ -802,13 +839,23 @@ export function createTemplatesStore(options?: {
     return next;
   };
 
-  const deleteTemplate = (templateId: string): boolean => {
+  /**
+   * Permanent owner deletion: removes the template from the dashboard and
+   * the public gallery and records a tombstone so it never resurrects from
+   * built-in seeding, durable merges or backup restores. Idempotent —
+   * deleting an already-deleted id succeeds. Users who already applied the
+   * template keep their local copy and data; nothing here touches them.
+   */
+  const deleteTemplate = (
+    templateId: string
+  ): { deleted: boolean; alreadyDeleted: boolean } => {
     const cleanId = sanitizeTextField(templateId, 64);
-    if (!cleanId) return false;
+    if (!cleanId) return { deleted: false, alreadyDeleted: false };
+    const alreadyDeleted = deletedTemplateIds.has(cleanId) && !templates.has(cleanId);
     const deleted = templates.delete(cleanId);
     deletedTemplateIds.add(cleanId);
     saveToDisk();
-    return deleted;
+    return { deleted, alreadyDeleted };
   };
 
   /** Owner-only full-backup support. */
@@ -833,6 +880,8 @@ export function createTemplatesStore(options?: {
     deleteTemplate,
     exportSnapshot,
     importMerge,
+    listDeletedTemplateIds,
+    refreshFromDurable,
     initDurable,
     flushPersistence,
   };

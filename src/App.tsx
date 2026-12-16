@@ -328,6 +328,12 @@ import {
   applyFlowmeterCarryForward,
   isFlowmeterTemplate,
 } from './utils/flowmeterLogic';
+import { loadFlowmeterStored } from './utils/flowmeterStorage';
+import {
+  codeTemplateAnalyticsRecords,
+  flowmeterMonthlyAnalyticsRecords,
+  parseCodeTemplateValues,
+} from './utils/templateAnalyticsData';
 import {
   prepareDraftForDynamicSubmit,
   resolveDynamicFormModel,
@@ -649,6 +655,10 @@ export default function App() {
   const templateSchemasMapRef = useRef(templateSchemasMap);
   templateSchemasMapRef.current = templateSchemasMap;
   const [templateReportsVersion, setTemplateReportsVersion] = useState(0);
+  // قراءات قالب الفلوميتر الشهري للتحليل الشامل (مخزنها IndexedDB)
+  const [flowmeterAnalyticsReports, setFlowmeterAnalyticsReports] = useState<
+    Record<string, ReportRecord[]>
+  >({});
   const [excelSpecTargetId, setExcelSpecTargetId] = useState<string>(MAIN_WORKSPACE_TEMPLATE_ID);
   const [excelHubSubsection, setExcelHubSubsection] = useState<ExcelHubSubsectionId>('editor');
   const [excelStyleTargetId, setExcelStyleTargetId] = useState<string>('main_workspace');
@@ -2757,14 +2767,9 @@ export default function App() {
     return Array.from(set);
   }, [reports]);
 
-  const availableReportTypes = useMemo(() => {
-    const set = new Set<string>(DEFAULT_REPORT_TYPES);
-    for (const r of reports) {
-      const rt = r.reportType?.trim();
-      if (rt) set.add(rt);
-    }
-    return Array.from(set);
-  }, [reports]);
+  // نوع البلاغ: الخمسة الثابتة فقط في كل قائمة، لا تُستخرج أنواع إضافية
+  // من البلاغات المسجلة.
+  const availableReportTypes = useMemo(() => [...DEFAULT_REPORT_TYPES], []);
 
   const deferredSearchQuery = useDeferredValue(searchQuery);
 
@@ -3450,6 +3455,31 @@ export default function App() {
     [resolvedExcelStyleTargetId, mainWorkspaceSchema, templateSchemasMap, activeExcelStyleTab]
   );
 
+  // حمّل قراءات قوالب الفلوميتر الشهري حتى يعرض التحليل الشامل تحليلها
+  // الصحيح عند اختيارها، لا تحليل بلاغات فارغاً.
+  useEffect(() => {
+    const flowmeterTabs = appliedTemplateTabs.filter(
+      (tab) => tab.template.kind === 'flowmeter_monthly'
+    );
+    if (flowmeterTabs.length === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      flowmeterTabs.map(async (tab) => {
+        try {
+          const result = await loadFlowmeterStored(tab.id);
+          return [tab.id, flowmeterMonthlyAnalyticsRecords(result.state, tab.id)] as const;
+        } catch {
+          return [tab.id, []] as const;
+        }
+      })
+    ).then((entries) => {
+      if (!cancelled) setFlowmeterAnalyticsReports(Object.fromEntries(entries));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [appliedTemplateTabs, templateReportsVersion, activeTab]);
+
   const comprehensiveTemplateOptions = useMemo(() => {
     const list: Array<{
       id: string;
@@ -3457,6 +3487,7 @@ export default function App() {
       reports: ReportRecord[];
       programName?: string;
       category?: string;
+      kind?: 'flowmeter_monthly' | 'code';
       columnTitles?: Record<string, string>;
       customColumns?: CustomColumn[];
       hiddenColumns?: string[];
@@ -3475,19 +3506,37 @@ export default function App() {
     ];
     for (const tab of appliedTemplateTabs) {
       let tplReports: ReportRecord[] = [];
-      try {
-        const raw = typeof window !== 'undefined' ? localStorage.getItem(`balaghat_tpl_workspace_${tab.id}_reports`) : null;
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) tplReports = parsed;
+      if (tab.template.kind === 'flowmeter_monthly') {
+        tplReports = flowmeterAnalyticsReports[tab.id] || [];
+      } else if (tab.template.kind === 'code' && tab.template.codeDefinition) {
+        try {
+          const raw =
+            typeof window !== 'undefined'
+              ? localStorage.getItem(`balaghat_code_template_${tab.id}_v1`)
+              : null;
+          tplReports = codeTemplateAnalyticsRecords(
+            tab.template.codeDefinition,
+            parseCodeTemplateValues(raw),
+            tab.id
+          );
+        } catch {
+          tplReports = [];
         }
-      } catch {
-        // ignore
+      } else {
+        try {
+          const raw = typeof window !== 'undefined' ? localStorage.getItem(`balaghat_tpl_workspace_${tab.id}_reports`) : null;
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) tplReports = parsed;
+          }
+        } catch {
+          // ignore
+        }
       }
       const schema = templateSchemasMap[tab.id];
       const tplCustomCols = schema?.customColumns ?? tab.template.customColumns ?? [];
       const tplTitles = schema?.columnTitles ?? tab.template.columnTitles ?? {};
-      const tplHidden = schema?.hiddenColumns ?? [];
+      const tplHidden = schema?.hiddenColumns ?? tab.template.hiddenColumns ?? [];
       const tplProgramName = tab.template.programName || tab.name || tab.template.name;
       list.push({
         id: tab.id,
@@ -3495,16 +3544,19 @@ export default function App() {
         reports: tplReports,
         programName: tplProgramName,
         category: tab.template.category,
+        kind: tab.template.kind,
         columnTitles: tplTitles,
         customColumns: tplCustomCols,
         hiddenColumns: tplHidden,
-        isFlowmeterMode: isFlowmeterTemplate({
-          programName: tplProgramName,
-          templateName: tab.name || tab.template.name,
-          category: tab.template.category,
-          columnTitles: tplTitles,
-          customColumns: tplCustomCols,
-        }),
+        isFlowmeterMode:
+          tab.template.kind === 'flowmeter_monthly' ||
+          isFlowmeterTemplate({
+            programName: tplProgramName,
+            templateName: tab.name || tab.template.name,
+            category: tab.template.category,
+            columnTitles: tplTitles,
+            customColumns: tplCustomCols,
+          }),
       });
     }
     return list;
@@ -3512,6 +3564,7 @@ export default function App() {
     reports,
     appliedTemplateTabs,
     templateReportsVersion,
+    flowmeterAnalyticsReports,
     language,
     programName,
     columnTitles,

@@ -1549,7 +1549,15 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               <option value="">
                 {isEn ? 'All Column Values' : 'كل قيم العمود'}
               </option>
-              {existingFilterColValues.map((item) => (
+              {(activeFilterColumn?.key === 'نوع البلاغ'
+                ? DEFAULT_REPORT_TYPES.map((value) => ({
+                    value,
+                    count:
+                      existingFilterColValues.find((item) => item.value === value)
+                        ?.count ?? 0,
+                  }))
+                : existingFilterColValues
+              ).map((item) => (
                 <option key={item.value} value={item.value}>
                   {item.value} ({item.count})
                 </option>

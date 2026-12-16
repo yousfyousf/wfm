@@ -494,6 +494,151 @@ export function deleteFlowmeterReading(
   return { ...data, [region]: regionData };
 }
 
+/** مفتاح قراءة واحدة في قائمة القراءات (منطقة + تاريخ) للتحديد المتعدد. */
+export function flowmeterReadingKey(region: string, date: string): string {
+  return `${region}|${date}`;
+}
+
+export interface FlowmeterReadingTarget {
+  region: string;
+  date: string;
+}
+
+/**
+ * حذف جماعي لقراءات محددة في شهر واحد. لا يمسّ صور المناطق ولا أي قراءة
+ * غير محددة، ويعيد عدد المحذوف فعلياً (المفاتيح غير الموجودة تُتخطى).
+ */
+export function deleteFlowmeterReadings(
+  data: FlowmeterMonthData,
+  targets: readonly FlowmeterReadingTarget[]
+): { data: FlowmeterMonthData; deleted: number } {
+  let next = data;
+  let deleted = 0;
+  const seen = new Set<string>();
+  for (const t of targets) {
+    const key = flowmeterReadingKey(t.region, t.date);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!next[t.region]?.[t.date]) continue;
+    next = deleteFlowmeterReading(next, t.region, t.date);
+    deleted += 1;
+  }
+  return { data: next, deleted };
+}
+
+export type FlowmeterBulkFieldEdit =
+  | { mode: 'keep' }
+  | { mode: 'set'; value: number }
+  | { mode: 'delta'; value: number };
+
+export interface FlowmeterBulkEditPatch {
+  before?: FlowmeterBulkFieldEdit;
+  after?: FlowmeterBulkFieldEdit;
+  /**
+   * تعيين الكمية لكل المحدد: يُضبط «بعد» = «قبل» + الكمية.
+   * يُطبَّق بعد تعديل قبل/بعد، ويتطلب «قبل» موجوداً.
+   */
+  quantity?: { mode: 'set'; value: number } | { mode: 'delta'; value: number };
+}
+
+export interface FlowmeterBulkEditResult {
+  data: FlowmeterMonthData;
+  updated: number;
+  /** أخطاء عربية؛ عند وجودها لا يُطبَّق أي تعديل (الكل أو لا شيء). */
+  errors: string[];
+}
+
+function applyBulkField(
+  current: number | null,
+  edit: FlowmeterBulkFieldEdit | undefined
+): number | null {
+  if (!edit || edit.mode === 'keep') return current;
+  if (edit.mode === 'set') return edit.value;
+  return current === null ? null : current + edit.value;
+}
+
+/**
+ * تعديل جماعي لقراءات محددة: تعيين/زيادة/نقصان «قبل» و«بعد» و/أو تعيين
+ * الكمية. التحقق كامل قبل التطبيق: أي قيمة غير رقمية أو نتيجة سالبة أو
+ * كمية بلا «قبل» توقف العملية كلها دون تغيير أي قراءة.
+ */
+export function bulkEditFlowmeterReadings(
+  data: FlowmeterMonthData,
+  targets: readonly FlowmeterReadingTarget[],
+  patch: FlowmeterBulkEditPatch,
+  now: number = Date.now()
+): FlowmeterBulkEditResult {
+  const errors: string[] = [];
+  const edits: Array<[string, FlowmeterBulkFieldEdit | { mode: string; value: number } | undefined]> = [
+    ['قبل', patch.before],
+    ['بعد', patch.after],
+    ['الكمية', patch.quantity],
+  ];
+  let hasEdit = false;
+  for (const [label, edit] of edits) {
+    if (!edit || edit.mode === 'keep') continue;
+    hasEdit = true;
+    const value = (edit as { value?: number }).value;
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      errors.push(`قيمة «${label}» يجب أن تكون رقماً.`);
+    } else if (edit.mode === 'set' && label !== 'الكمية' && value < 0) {
+      errors.push(`قيمة «${label}» لا يمكن أن تكون سالبة.`);
+    }
+  }
+  if (!hasEdit) errors.push('اختر تعديلاً واحداً على الأقل (قبل أو بعد أو الكمية).');
+
+  const seen = new Set<string>();
+  const existing: FlowmeterReadingTarget[] = [];
+  for (const t of targets) {
+    const key = flowmeterReadingKey(t.region, t.date);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (data[t.region]?.[t.date]) existing.push(t);
+  }
+  if (existing.length === 0) errors.push('لا توجد قراءات محددة موجودة للتعديل.');
+  if (errors.length > 0) return { data, updated: 0, errors };
+
+  const planned: Array<{ region: string; date: string; entry: FlowmeterDayEntry }> = [];
+  for (const t of existing) {
+    const entry = data[t.region][t.date];
+    let before = applyBulkField(entry.before, patch.before);
+    let after = applyBulkField(entry.after, patch.after);
+    if (patch.quantity) {
+      if (before === null) {
+        errors.push(`قراءة «${t.region}» بتاريخ ${t.date} بلا «قبل» فلا يمكن ضبط كميتها.`);
+        continue;
+      }
+      const currentQty = after === null ? null : after - before;
+      const qty =
+        patch.quantity.mode === 'set'
+          ? patch.quantity.value
+          : currentQty === null
+            ? null
+            : currentQty + patch.quantity.value;
+      if (qty === null) {
+        errors.push(`قراءة «${t.region}» بتاريخ ${t.date} بلا «بعد» فلا يمكن زيادة كميتها أو إنقاصها.`);
+        continue;
+      }
+      after = before + qty;
+    }
+    if ((before !== null && before < 0) || (after !== null && after < 0)) {
+      errors.push(`تعديل «${t.region}» بتاريخ ${t.date} يجعل القراءة سالبة.`);
+      continue;
+    }
+    planned.push({ region: t.region, date: t.date, entry: { before, after, updatedAt: now } });
+  }
+  if (errors.length > 0) return { data, updated: 0, errors };
+
+  let next = data;
+  for (const p of planned) {
+    next = {
+      ...next,
+      [p.region]: { ...(next[p.region] || {}), [p.date]: p.entry },
+    };
+  }
+  return { data: next, updated: planned.length, errors: [] };
+}
+
 export function listFlowmeterReadings(data: FlowmeterMonthData): FlowmeterReadingRecord[] {
   const records: FlowmeterReadingRecord[] = [];
   for (const [region, byDate] of Object.entries(data)) {

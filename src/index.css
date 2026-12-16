@@ -710,3 +710,47 @@ textarea:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .suggestion-option { transition: none; }
 }
+
+/* ---- Dropdowns in dark mode: every list dark & readable ----
+   Native <select> popups follow color-scheme; without it on the root they
+   render white with faint text over the navy UI (Windows/Android/Electron).
+   Explicit option colors cover Chromium builds that style options directly. */
+html { color-scheme: light; }
+html.dark { color-scheme: dark; }
+html.dark select,
+html.dark input,
+html.dark textarea {
+  color-scheme: dark;
+}
+html.dark select option,
+html.dark select optgroup {
+  background-color: #0c1d38;
+  color: #e8f2fd;
+}
+html.dark select option:checked {
+  background-color: #155e9c;
+  color: #ffffff;
+}
+html.dark select option:disabled {
+  background-color: #0a1830;
+  color: #7d93b2;
+}
+html:not(.dark) select option,
+html:not(.dark) select optgroup {
+  background-color: #ffffff;
+  color: #0f172a;
+}
+/* Custom dropdown/listbox panels always use the dark navy list look,
+   in both themes, with fully opaque readable text. */
+.suggestion-listbox {
+  color-scheme: dark;
+  forced-color-adjust: none;
+}
+.suggestion-option {
+  font-family: inherit;
+  opacity: 1;
+}
+html.dark [role="listbox"],
+html.dark [role="menu"] {
+  color-scheme: dark;
+}

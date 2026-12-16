@@ -163,3 +163,75 @@ test('code template page layout: strict chart/section validation', () => {
   assert.equal(ok.ok, true);
   assert.equal(ok.definition?.page?.theme, 'violet');
 });
+
+test('bulk delete removes only selected readings and reports the count', async () => {
+  const { deleteFlowmeterReadings, listFlowmeterReadings } =
+    await import('./flowmeterMonthlyTemplate');
+  const data = {
+    'الروضة FS': {
+      '2026-12-01': { before: 100, after: 130 },
+      '2026-12-02': { before: 130, after: 175 },
+    },
+    'الغزالة FS': { '2026-12-01': { before: 500, after: 560 } },
+  };
+  const result = deleteFlowmeterReadings(data, [
+    { region: 'الروضة FS', date: '2026-12-01' },
+    { region: 'الغزالة FS', date: '2026-12-01' },
+    { region: 'الغزالة FS', date: '2026-12-01' },
+    { region: 'غير موجودة', date: '2026-12-01' },
+  ]);
+  assert.equal(result.deleted, 2);
+  const remaining = listFlowmeterReadings(result.data);
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0].date, '2026-12-02');
+  assert.equal(data['الروضة FS']['2026-12-01'].after, 130); // original untouched
+});
+
+test('bulk edit sets/deltas before, after and quantity atomically', async () => {
+  const { bulkEditFlowmeterReadings, listFlowmeterReadings } =
+    await import('./flowmeterMonthlyTemplate');
+  const data = {
+    'الروضة FS': {
+      '2026-12-01': { before: 100, after: 130 },
+      '2026-12-02': { before: 130, after: 175 },
+    },
+    'الغزالة FS': { '2026-12-01': { before: 500, after: null } },
+  };
+  const targets = [
+    { region: 'الروضة FS', date: '2026-12-01' },
+    { region: 'الروضة FS', date: '2026-12-02' },
+  ];
+  const setQty = bulkEditFlowmeterReadings(data, targets, {
+    quantity: { mode: 'set', value: 50 },
+  }, 999);
+  assert.deepEqual(setQty.errors, []);
+  assert.equal(setQty.updated, 2);
+  assert.deepEqual(
+    listFlowmeterReadings(setQty.data).filter((r) => r.region === 'الروضة FS').map((r) => r.quantity),
+    [50, 50]
+  );
+  const delta = bulkEditFlowmeterReadings(data, targets, {
+    before: { mode: 'delta', value: -10 },
+    after: { mode: 'set', value: 200 },
+  });
+  assert.deepEqual(delta.errors, []);
+  assert.equal(delta.data['الروضة FS']['2026-12-01'].before, 90);
+  assert.equal(delta.data['الروضة FS']['2026-12-02'].after, 200);
+  // Negative result aborts everything, original data returned unchanged
+  const bad = bulkEditFlowmeterReadings(data, targets, {
+    before: { mode: 'delta', value: -1000 },
+  });
+  assert.ok(bad.errors.length >= 1);
+  assert.equal(bad.updated, 0);
+  assert.equal(bad.data, data);
+  // Quantity delta needs an existing after value
+  const partial = bulkEditFlowmeterReadings(
+    data,
+    [{ region: 'الغزالة FS', date: '2026-12-01' }],
+    { quantity: { mode: 'delta', value: 5 } }
+  );
+  assert.ok(partial.errors.length >= 1);
+  assert.equal(partial.data, data);
+  // No edit chosen is an error, not a silent no-op
+  assert.ok(bulkEditFlowmeterReadings(data, targets, {}).errors.length >= 1);
+});

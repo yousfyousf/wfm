@@ -534,14 +534,9 @@ export const ActiveTemplateInspectionView: React.FC<
     return Array.from(set);
   }, [reports]);
 
-  const availableReportTypes = useMemo(() => {
-    const set = new Set<string>(DEFAULT_REPORT_TYPES);
-    for (const r of reports) {
-      const rt = r.reportType?.trim();
-      if (rt) set.add(rt);
-    }
-    return Array.from(set);
-  }, [reports]);
+  // نوع البلاغ: الخمسة الثابتة فقط في كل قائمة، لا تُستخرج أنواع إضافية
+  // من البلاغات المسجلة.
+  const availableReportTypes = useMemo(() => [...DEFAULT_REPORT_TYPES], []);
 
   const todayDDMMYYYY = getTodayDDMMYYYY();
   const todayISO = new Date().toISOString().slice(0, 10);

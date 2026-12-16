@@ -641,6 +641,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [isAddingUser, setIsAddingUser] = useState(false);
   
   const [templates, setTemplates] = useState<OwnerManagedTemplate[]>([]);
+  // Permanently deleted template ids: never show them again in the dashboard,
+  // even if a stale server instance briefly lists them.
+  const deletedTemplateIdsRef = useRef<Set<string>>(new Set());
   const [templateSearch, setTemplateSearch] = useState('');
   const [editingTemplate, setEditingTemplate] = useState<OwnerManagedTemplate | null>(null);
   const [editTemplateDraft, setEditTemplateDraft] = useState<{
@@ -1324,7 +1327,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         setUserWorkspaces(usersOutcome.data.users);
       }
       if (templatesOutcome.ok) {
-        setTemplates(templatesOutcome.templates);
+        for (const id of templatesOutcome.deletedTemplateIds || []) {
+          deletedTemplateIdsRef.current.add(id);
+        }
+        setTemplates(
+          templatesOutcome.templates.filter(
+            (t) => !deletedTemplateIdsRef.current.has(t.id)
+          )
+        );
       }
       if (postsOutcome?.ok && postsOutcome?.data && Array.isArray(postsOutcome.data.posts)) {
         const nextPosts = postsOutcome.data.posts;
@@ -1738,9 +1748,15 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const handleConfirmDeleteTemplate = async (tplId: string) => {
     const res = await deleteOwnerDashboardTemplate(tplId, buildAuthHeaders() || {});
     if (res.ok) {
+      deletedTemplateIdsRef.current.add(tplId);
       setTemplates((prev) => prev.filter((t) => t.id !== tplId));
       setConfirmDeleteTplId(null);
-      showToast('success', isEn ? 'Template deleted from system.' : 'تم حذف القالب من النظام.');
+      showToast(
+        'success',
+        isEn
+          ? 'Template permanently deleted — it will not return to the dashboard or gallery. Users who already applied it keep their copy and data.'
+          : 'تم حذف القالب نهائياً ولن يرجع في الداشبورد أو المعرض. من طبّقه بالفعل يبقى عنده ببياناته.'
+      );
     } else {
       showToast('error', res.error || (isEn ? 'Could not delete template.' : 'تعذر حذف القالب.'));
     }
@@ -5232,8 +5248,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
                   {isEn
-                    ? 'Review, edit, enable/disable shared templates created by users and inspect trial counts.'
-                    : 'استعراض وتعديل وتفعيل/تعطيل القوالب التي أنشأها المستخدمون ومتابعة عدد ومن قام بتجربتها (بدون أي سجلات تشغيلية أو بيانات شخصية).'}
+                    ? 'Review, edit, enable/disable shared templates and inspect trial counts. Permanent deletion removes a template from the dashboard and gallery for good; users who already applied it keep their copy and data.'
+                    : 'استعراض وتعديل وتفعيل/تعطيل القوالب ومتابعة من جرّبها. الحذف النهائي يشيل القالب من الداشبورد والمعرض ولا يرجع تلقائياً، ومن طبّقه بالفعل يبقى عنده ببياناته دون حذف.'}
                 </p>
               </div>
 
@@ -5517,7 +5533,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       </div>
 
                       {confirmDeleteTplId === tpl.id ? (
-                        <div className="inline-flex items-center gap-1 text-[11px] bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-700 px-2 py-1 rounded-lg">
+                        <div className="inline-flex flex-wrap items-center gap-1 text-[11px] bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-700 px-2 py-1 rounded-lg">
+                          <span className="font-semibold text-rose-700 dark:text-rose-300">
+                            {isEn
+                              ? 'Delete permanently? It will not return; users who applied it keep their data.'
+                              : 'حذف نهائي؟ لن يرجع تلقائياً، ومن طبّقه يبقى عنده ببياناته.'}
+                          </span>
                           <button
                             type="button"
                             onClick={() => void handleConfirmDeleteTemplate(tpl.id)}

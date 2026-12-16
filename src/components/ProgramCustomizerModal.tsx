@@ -110,6 +110,9 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
   const [draftName, setDraftName] = useState(programName);
   const [draftTitles, setDraftTitles] = useState<Record<string, string>>(columnTitles);
   const [publicTemplates, setPublicTemplates] = useState<PublicSharedTemplate[]>([]);
+  // Owner permanently deleted these from the dashboard: hide even the
+  // hard-coded built-in cards. Already-applied tabs/data stay untouched.
+  const [deletedTemplateIds, setDeletedTemplateIds] = useState<Set<string>>(new Set());
   const [loadingTemplates, setLoadingTemplates] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
@@ -165,7 +168,10 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
     setLoadingTemplates(true);
     fetchPublicTemplates()
       .then((res) => {
-        if (active && res.ok) setPublicTemplates(res.templates);
+        if (active && res.ok) {
+          setPublicTemplates(res.templates);
+          setDeletedTemplateIds(new Set(res.deletedTemplateIds || []));
+        }
       })
       .finally(() => {
         if (active) setLoadingTemplates(false);
@@ -1088,6 +1094,7 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
               </div>
 
               {/* Built-in Official Al-Ghazalah Template Card */}
+              {!deletedTemplateIds.has('builtin_al_ghazalah_water_distribution') && (
               <div
                 data-testid="builtin-al-ghazalah-card"
                 className="glass-subtle rounded-2xl p-4 space-y-3 border border-sky-500/40 bg-sky-500/10"
@@ -1167,7 +1174,9 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
                 </button>
               </div>
 
+              )}
               {/* Optional Flowmeter Monthly Template (قراءة الفلوميتر + الكمية) */}
+              {!deletedTemplateIds.has(FLOWMETER_MONTHLY_BUILTIN_TEMPLATE.id) && (
               <div
                 data-testid="builtin-flowmeter-monthly-card"
                 className="glass-subtle rounded-2xl p-4 space-y-3 border border-emerald-500/40 bg-emerald-500/10"
@@ -1205,6 +1214,7 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
                   <span>{isEn ? 'Add Flowmeter Monthly Template' : 'إضافة قالب قراءة الفلوميتر الشهري'}</span>
                 </button>
               </div>
+              )}
 
               {/* Design a template with code (safe declarative JSON) */}
               <CodeTemplateDesigner

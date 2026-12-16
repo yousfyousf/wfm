@@ -153,7 +153,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.41';
+const APP_VERSION = '2.0.42';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -3266,13 +3266,18 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   // ---------------- Shared Templates (Owner-managed, strictly UI/style schema) ----------------
-  app.get('/api/templates', (req, res) => {
+  app.get('/api/templates', async (req, res) => {
     const actor = requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
+    await templatesStore.refreshFromDurable();
 
     res.json({
       ok: true,
       templates: templatesStore.listPublicTemplates(),
+      // Permanently deleted by the owner: clients hide even hard-coded
+      // built-in gallery cards with these ids. Already-applied local
+      // copies and user data are not affected.
+      deletedTemplateIds: templatesStore.listDeletedTemplateIds(),
     });
   });
 
@@ -3337,11 +3342,13 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
   });
 
-  app.get('/api/dashboard/templates', (req, res) => {
+  app.get('/api/dashboard/templates', async (req, res) => {
     if (!requireOwnerSession(req, res)) return;
+    await templatesStore.refreshFromDurable(true);
     res.json({
       ok: true,
       templates: templatesStore.listOwnerTemplates(),
+      deletedTemplateIds: templatesStore.listDeletedTemplateIds(),
     });
   });
 
@@ -3391,14 +3398,17 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true, template: updated });
   });
 
-  app.delete('/api/dashboard/templates/:id', (req, res) => {
+  app.delete('/api/dashboard/templates/:id', async (req, res) => {
     if (!requireOwnerSession(req, res)) return;
-    const deleted = templatesStore.deleteTemplate(req.params.id);
-    if (!deleted) {
-      res.status(404).json({ ok: false, error: 'القالب غير موجود.' });
+    await templatesStore.refreshFromDurable(true);
+    const { deleted, alreadyDeleted } = templatesStore.deleteTemplate(req.params.id);
+    if (!deleted && !alreadyDeleted) {
+      // Unknown id: still tombstoned above so it can never appear later.
+      res.json({ ok: true, deletedId: req.params.id, alreadyDeleted: true });
       return;
     }
-    res.json({ ok: true, deletedId: req.params.id });
+    await templatesStore.flushPersistence().catch(() => undefined);
+    res.json({ ok: true, deletedId: req.params.id, alreadyDeleted });
   });
 
   // ---------------- User Profiles, Posts Feed, & Participant-Isolated Chat ----------------
