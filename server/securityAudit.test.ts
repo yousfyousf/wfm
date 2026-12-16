@@ -100,7 +100,8 @@ test('isStrictSixDigitOtp, extractBearerToken, and bounded createRateLimiter enf
   assert.equal(limiter.takeSlot('k1', 2, 1000, 101), true);
   assert.equal(limiter.takeSlot('k1', 2, 1000, 102), false);
   assert.equal(limiter.takeSlot('k2', 2, 1000, 102), true);
-  assert.equal(limiter.takeSlot('k3', 2, 1000, 102), true);
+  // Fail closed for new keys when full instead of evicting an active bucket.
+  assert.equal(limiter.takeSlot('k3', 2, 1000, 102), false);
   assert.equal(limiter.size(), 2);
 });
 
@@ -252,9 +253,9 @@ test('issueOperatorSessionToken and verifyOperatorSessionToken bind identity and
   const secret = 'test-signing-secret-0123456789abcdef';
   const now = 1_700_000_000_000;
   const issued = issueOperatorSessionToken({
-    canonicalKey: '966551234567',
+    canonicalKey: 'usr_0123456789abcdef0123456789abcdef',
     deviceId: 'dev_win_1',
-    canonicalPhone: '966551234567',
+    approvalEpoch: 3,
     signingSecret: secret,
     ttlMs: 60_000,
     nowMs: now,
@@ -263,9 +264,10 @@ test('issueOperatorSessionToken and verifyOperatorSessionToken bind identity and
   assert.ok(issued.token.startsWith('op1.'));
   const verified = verifyOperatorSessionToken(issued.token, secret, now + 10_000);
   assert.ok(verified);
-  assert.equal(verified.sub, '966551234567');
+  assert.equal(verified.sub, 'usr_0123456789abcdef0123456789abcdef');
   assert.equal(verified.dev, 'dev_win_1');
-  assert.equal(verified.ph, '966551234567');
+  assert.equal(verified.av, 3);
+  assert.equal(verified.v, 2);
 
   // Expired token rejected
   assert.equal(verifyOperatorSessionToken(issued.token, secret, now + 65_000), null);
@@ -285,7 +287,7 @@ test('issueOperatorSessionToken and verifyOperatorSessionToken bind identity and
 test('buildContentSecurityPolicy restricts unsafe-eval in production while preserving AI Studio framing', () => {
   const prodCsp = buildContentSecurityPolicy({ isProduction: true });
   assert.ok(!prodCsp.includes("'unsafe-eval'"));
-  assert.ok(prodCsp.includes("frame-ancestors 'self' https://aistudio.google.com https://*.google.com"));
+  assert.ok(prodCsp.includes("frame-ancestors 'self' https://aistudio.google.com"));
   assert.ok(prodCsp.includes("object-src 'none'"));
 
   const devCsp = buildContentSecurityPolicy({ isProduction: false });

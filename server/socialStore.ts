@@ -87,7 +87,22 @@ export interface StoredPost {
   updatedAt?: string;
 }
 
-export type PublicPost = Omit<StoredPost, 'authorPhone'>;
+export type PublicPost = Omit<StoredPost, 'authorPhone' | 'authorDeviceId'>;
+
+export type PublicPostComment = Omit<StoredPostComment, 'authorPhone'>;
+
+/** Legacy keys embed phone/device; never expose them in public payloads. */
+export function pseudonymizeLegacyKey(key: string): string {
+  if (!key || key.startsWith('usr_') || key === 'system_admin' || key.startsWith('legacy_')) {
+    return key;
+  }
+  return `legacy_${crypto.createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 24)}`;
+}
+
+export function toPublicComment(comment: StoredPostComment): PublicPostComment {
+  const { authorPhone: _omitPhone, ...rest } = comment;
+  return { ...rest, authorKey: pseudonymizeLegacyKey(rest.authorKey) };
+}
 
 export interface StoredChatMessage {
   id: string;
@@ -124,8 +139,8 @@ export interface ChatThreadSummary {
 }
 
 export function toPublicPost(post: StoredPost): PublicPost {
-  const { authorPhone: _omitPhone, ...rest } = post;
-  return rest;
+  const { authorPhone: _omitPhone, authorDeviceId: _omitDevice, ...rest } = post;
+  return { ...rest, authorKey: pseudonymizeLegacyKey(rest.authorKey) };
 }
 
 export function createSocialStore(options?: {
@@ -266,6 +281,7 @@ export function createSocialStore(options?: {
 
   // ---------------- Profiles ----------------
   const upsertProfile = (params: {
+    callerKey?: unknown;
     deviceId?: unknown;
     operatorName?: unknown;
     operatorPhone?: unknown;
@@ -276,11 +292,27 @@ export function createSocialStore(options?: {
     const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
     const cleanDeviceId = sanitizeTextField(params.deviceId, 64) || 'unknown_device';
     const cleanName = sanitizeTextField(params.operatorName, 100) || 'مستخدم_عام';
-    const userKey = resolveCanonicalUserKey({
+    const callerKey = sanitizeTextField(params.callerKey, 80);
+    const userKey =
+      callerKey && (callerKey.startsWith('usr_') || callerKey === 'system_admin')
+        ? callerKey
+        : resolveCanonicalUserKey({
+            operatorPhone: cleanPhone,
+            deviceId: cleanDeviceId,
+          });
+    const legacyKey = resolveCanonicalUserKey({
       operatorPhone: cleanPhone,
       deviceId: cleanDeviceId,
     });
-    const existing = profiles.get(userKey);
+    const legacyProfile = legacyKey !== userKey ? profiles.get(legacyKey) : undefined;
+    const existing =
+      profiles.get(userKey) ||
+      (legacyProfile &&
+      legacyProfile.deviceId === cleanDeviceId &&
+      normalizeCanonicalPhoneDigits(legacyProfile.operatorPhone) ===
+        normalizeCanonicalPhoneDigits(cleanPhone)
+        ? legacyProfile
+        : undefined);
     const nextAvatar = params.removeAvatar
       ? undefined
       : params.avatarDataUrl !== undefined
@@ -299,16 +331,27 @@ export function createSocialStore(options?: {
       ...(nextAvatar ? { avatarDataUrl: nextAvatar } : {}),
       updatedAt: new Date().toISOString(),
     };
+    if (!profiles.has(userKey) && profiles.size >= MAX_PROFILES) {
+      const oldestLegacy = Array.from(profiles.values())
+        .filter((pr) => !pr.userKey.startsWith('usr_'))
+        .sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))[0];
+      if (!oldestLegacy) throw new Error('profile_capacity_reached');
+      profiles.delete(oldestLegacy.userKey);
+    }
+    if (existing && existing.userKey !== userKey) profiles.delete(existing.userKey);
     profiles.set(userKey, saved);
-    writeJsonArray(profilesFilePath, Array.from(profiles.values()).slice(0, MAX_PROFILES));
+    writeJsonArray(profilesFilePath, Array.from(profiles.values()));
     return saved;
   };
 
   const getProfile = (params: {
     userKey?: unknown;
+    callerKey?: unknown;
     operatorPhone?: unknown;
     deviceId?: unknown;
   }): StoredUserProfile | null => {
+    const callerKey = sanitizeTextField(params.callerKey, 80);
+    if (callerKey) return profiles.get(callerKey) || null;
     const directKey = sanitizeTextField(params.userKey, 80);
     if (directKey && profiles.has(directKey)) {
       return profiles.get(directKey) || null;
@@ -328,6 +371,7 @@ export function createSocialStore(options?: {
     updatedAt: string;
   }> => {
     return Array.from(profiles.values())
+      .filter((p) => p.userKey.startsWith('usr_') || p.userKey === 'system_admin')
       .map((p) => ({
         userKey: p.userKey,
         operatorName: p.operatorName,
@@ -415,6 +459,7 @@ export function createSocialStore(options?: {
   };
 
   const createPost = (params: {
+    callerKey?: unknown;
     deviceId?: unknown;
     operatorName?: unknown;
     operatorPhone?: unknown;
@@ -442,12 +487,15 @@ export function createSocialStore(options?: {
       : sanitizeTextField(params.deviceId, 64) || 'unknown_device';
     const cleanPhone = params.isOwner ? '' : sanitizePhoneField(params.operatorPhone, 30);
     const cleanName = sanitizeTextField(params.operatorName, 100) || (params.isOwner ? 'إدارة نظام المتابعة' : 'مستخدم_عام');
+    const callerKey = sanitizeTextField(params.callerKey, 80);
     const authorKey = params.isOwner
       ? 'system_admin'
-      : resolveCanonicalUserKey({
-          operatorPhone: cleanPhone,
-          deviceId: cleanDeviceId,
-        });
+      : callerKey && callerKey.startsWith('usr_')
+        ? callerKey
+        : resolveCanonicalUserKey({
+            operatorPhone: cleanPhone,
+            deviceId: cleanDeviceId,
+          });
     const cleanTempId = sanitizeTextField(params.clientTempId, 64);
     if (cleanTempId) {
       const existingDup = posts.find(
@@ -479,6 +527,13 @@ export function createSocialStore(options?: {
       createdAt: new Date().toISOString(),
     };
     posts.unshift(post);
+    const ownPosts = posts.filter(
+      (p) => p.authorKey === authorKey && !p.isPinned && p.id !== WELCOME_PINNED_POST_ID
+    );
+    if (ownPosts.length > 60) {
+      const overflowIds = new Set(ownPosts.slice(60).map((p) => p.id));
+      posts = posts.filter((p) => !overflowIds.has(p.id));
+    }
     if (posts.length > MAX_POSTS) {
       const pinned = posts.filter((p) => p.isPinned || p.id === WELCOME_PINNED_POST_ID);
       const regular = posts
@@ -627,12 +682,13 @@ export function createSocialStore(options?: {
     return false;
   };
 
-  const listCommentsForPost = (postId: string): StoredPostComment[] => {
+  const listCommentsForPost = (postId: string): PublicPostComment[] => {
     const cleanId = sanitizeTextField(postId, 64);
     if (!cleanId) return [];
     return postComments
       .filter((c) => c.postId === cleanId)
-      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+      .map(toPublicComment);
   };
 
   const addComment = (params: {
@@ -643,7 +699,8 @@ export function createSocialStore(options?: {
     text?: unknown;
     isOwner?: boolean;
     clientTempId?: unknown;
-  }): StoredPostComment => {
+    callerName?: unknown;
+  }): PublicPostComment => {
     const cleanPostId = sanitizeTextField(params.postId, 64);
     const postIdx = posts.findIndex((p) => p.id === cleanPostId);
     if (postIdx < 0) throw new Error('تعذر إضافة التعليق: البوست غير موجود.');
@@ -657,8 +714,8 @@ export function createSocialStore(options?: {
     const cleanCallerName =
       params.isOwner
         ? 'إدارة نظام المتابعة'
-        : profiles.get(cleanCallerKey)?.operatorName ||
-          sanitizeTextField(params.callerKey, 80) ||
+        : sanitizeTextField(params.callerName, 100) ||
+          profiles.get(cleanCallerKey)?.operatorName ||
           'مستخدم_عام';
 
     const cleanTempId = sanitizeTextField(params.clientTempId, 64);
@@ -666,7 +723,7 @@ export function createSocialStore(options?: {
       const existingDup = postComments.find(
         (c) => c.postId === cleanPostId && c.authorKey === cleanCallerKey && c.clientTempId === cleanTempId
       );
-      if (existingDup) return existingDup;
+      if (existingDup) return toPublicComment(existingDup);
     }
 
     const comment: StoredPostComment = {
@@ -681,6 +738,11 @@ export function createSocialStore(options?: {
     };
 
     postComments.push(comment);
+    const ownComments = postComments.filter((c) => c.authorKey === cleanCallerKey);
+    if (ownComments.length > 200) {
+      const overflowIds = new Set(ownComments.slice(0, ownComments.length - 200).map((c) => c.id));
+      postComments = postComments.filter((c) => !overflowIds.has(c.id));
+    }
     // الحد الأقصى لكل بوست: أقدم التعليقات تُحذف مع الحفاظ على الباقي
     const perPost = postComments.filter((c) => c.postId === cleanPostId);
     if (perPost.length > MAX_COMMENTS_PER_POST) {
@@ -693,7 +755,7 @@ export function createSocialStore(options?: {
       postComments = kept.slice(-MAX_POST_COMMENTS);
     }
     writeCommentsToDisk();
-    return comment;
+    return toPublicComment(comment);
   };
 
   const deleteComment = (params: {
@@ -821,6 +883,11 @@ export function createSocialStore(options?: {
     };
 
     chatMessages.push(msg);
+    const ownMessages = chatMessages.filter((m) => m.senderKey === senderKey);
+    if (ownMessages.length > 400) {
+      const overflowIds = new Set(ownMessages.slice(0, ownMessages.length - 400).map((m) => m.id));
+      chatMessages = chatMessages.filter((m) => !overflowIds.has(m.id));
+    }
     if (chatMessages.length > MAX_CHAT_MESSAGES) {
       chatMessages = chatMessages.slice(-MAX_CHAT_MESSAGES);
     }

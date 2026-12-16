@@ -1,4 +1,4 @@
-import { getJsonFromBackendEndpoints, getOrCreateDeviceId, postJsonToBackendEndpoints } from './telemetrySync';
+import { getDeviceSecretHash, getDeviceSecretHeader, getJsonFromBackendEndpoints, getOrCreateDeviceId, postJsonToBackendEndpoints } from './telemetrySync';
 
 export type UserApprovalStatus = 'pending' | 'approved' | 'suspended';
 
@@ -33,6 +33,7 @@ export async function requestUserAccess(params: {
   };
   if (params.operatorName?.trim()) payload.operatorName = params.operatorName.trim();
   if (params.operatorPhone?.trim()) payload.operatorPhone = params.operatorPhone.trim();
+  payload.deviceSecretHash = await getDeviceSecretHash();
   const outcome = await postJsonToBackendEndpoints<{ ok?: boolean; status?: UserApprovalStatus; error?: string }>(
     '/api/dashboard/user-requests',
     payload,
@@ -55,7 +56,7 @@ export async function fetchUserApprovalStatus(): Promise<{
     status?: UserApprovalStatus;
     approved?: boolean;
     error?: string;
-  }>(`/api/user-approval/status?userKey=${key}`, { timeoutMs: 15000 });
+  }>(`/api/user-approval/status?userKey=${key}`, { timeoutMs: 15000, headers: getDeviceSecretHeader() });
   if (!outcome.ok || !outcome.data) {
     return { status: null, approved: false, error: outcome.error || 'تعذر التحقق من حالة الموافقة.' };
   }
@@ -76,14 +77,17 @@ export async function fetchUserApprovalRequests(headers?: Record<string, string>
 
 export async function approveUserAccess(
   userKey: string,
-  headers?: Record<string, string>
-): Promise<{ ok: boolean; error?: string }> {
-  const outcome = await postJsonToBackendEndpoints<{ ok?: boolean; error?: string }>(
+  headers?: Record<string, string>,
+  opts?: { transfer?: boolean }
+): Promise<{ ok: boolean; error?: string; code?: string }> {
+  const outcome = await postJsonToBackendEndpoints<{ ok?: boolean; error?: string; code?: string }>(
     `/api/dashboard/users/${encodeURIComponent(userKey)}/approve`,
-    {},
+    opts?.transfer ? { transfer: true } : {},
     { headers: headers || {}, timeoutMs: 15000 }
   );
-  return outcome.ok ? { ok: true } : { ok: false, error: outcome.error || 'تعذر اعتماد الطلب.' };
+  return outcome.ok
+    ? { ok: true }
+    : { ok: false, error: outcome.error || 'تعذر اعتماد الطلب.', code: outcome.data?.code };
 }
 
 export async function suspendUserAccess(

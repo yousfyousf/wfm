@@ -133,7 +133,6 @@ function buildActorQuery(): string {
   const deviceId = getOrCreateDeviceId();
   const params = new URLSearchParams();
   if (deviceId) params.set('deviceId', deviceId);
-  if (profile.phone) params.set('operatorPhone', profile.phone);
   if (profile.name) params.set('operatorName', profile.name);
   return params.toString();
 }
@@ -141,11 +140,8 @@ function buildActorQuery(): string {
 function buildActorHeaders(): Record<string, string> {
   const profile = loadOperatorProfile();
   const deviceId = getOrCreateDeviceId().replace(/[^\x20-\x7E]/g, '');
-  const cleanPhone = (profile.phone || '').replace(/[^\x20-\x7E]/g, '').trim();
-  return {
-    'X-Device-Id': deviceId,
-    ...(cleanPhone ? { 'X-Operator-Phone': cleanPhone } : {}),
-  };
+  void profile;
+  return { 'X-Device-Id': deviceId };
 }
 
 export async function compressImageFileToDataUrl(

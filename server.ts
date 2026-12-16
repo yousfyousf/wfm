@@ -179,17 +179,9 @@ async function startServer() {
   ]);
 
   const isAllowedOrigin = (origin: string, req: express.Request): boolean => {
-    if (!origin || origin === 'null') return true;
-    if (
-      origin.startsWith('file:') ||
-      origin.startsWith('capacitor:') ||
-      origin.startsWith('ionic:') ||
-      origin.startsWith('app:')
-    ) {
-      return true;
-    }
+    if (!origin || origin === 'null') return false;
     if (staticAllowedOrigins.has(origin)) return true;
-
+    if (serverEnv.appUrl && origin === serverEnv.appUrl) return true;
     try {
       const parsed = new URL(origin);
       if (
@@ -199,19 +191,14 @@ async function startServer() {
         return true;
       }
       if (
-        parsed.protocol === 'capacitor:' ||
-        parsed.protocol === 'ionic:' ||
-        parsed.protocol === 'file:' ||
-        parsed.protocol === 'app:'
+        (parsed.protocol === 'capacitor:' || parsed.protocol === 'ionic:') &&
+        parsed.hostname === 'localhost'
       ) {
         return true;
       }
     } catch {
-      return true;
+      return false;
     }
-
-    if (serverEnv.appUrl && origin === serverEnv.appUrl) return true;
-
     const rawHost = (
       typeof req.headers['x-forwarded-host'] === 'string'
         ? req.headers['x-forwarded-host']
@@ -226,18 +213,10 @@ async function startServer() {
     )
       .split(',')[0]
       .trim();
-
-    if (
-      rawHost &&
-      (rawHost.endsWith('.run.app') ||
-        rawHost.startsWith('localhost') ||
-        rawHost.startsWith('127.0.0.1'))
-    ) {
-      const selfOrigin = `${rawProto || 'https'}://${rawHost}`;
-      if (origin === selfOrigin) return true;
+    if (rawHost && (rawHost.endsWith('.run.app') || rawHost.startsWith('localhost'))) {
+      return origin === `${rawProto || 'https'}://${rawHost}`;
     }
-
-    return true;
+    return false;
   };
 
   const isLoopbackRequest = (req: express.Request): boolean => {
@@ -255,6 +234,9 @@ async function startServer() {
 
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (serverEnv.isProduction) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Content-Security-Policy', serverCspHeader);
     if (req.path.startsWith('/api')) {
@@ -272,7 +254,7 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, X-Requested-With, X-Device-Id, X-Operator-Phone, X-Operator-Token, Cache-Control'
+        'Content-Type, Authorization, X-Requested-With, X-Device-Id, X-Device-Secret, X-Operator-Token, Cache-Control'
       );
       res.setHeader('Access-Control-Max-Age', '600');
     } else if (isAllowedOrigin(origin, req)) {
@@ -281,7 +263,7 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, X-Requested-With, X-Device-Id, X-Operator-Phone, X-Operator-Token, Cache-Control'
+        'Content-Type, Authorization, X-Requested-With, X-Device-Id, X-Device-Secret, X-Operator-Token, Cache-Control'
       );
       res.setHeader('Access-Control-Max-Age', '600');
     }
@@ -292,25 +274,33 @@ async function startServer() {
     next();
   });
 
-  const LARGE_PAYLOAD_ROUTES = [
-    '/api/telemetry/snapshot',
-    '/api/auto-backup',
-    '/api/users/sync',
-    '/api/posts',
-    '/api/profile',
-    '/api/workspace/restore',
-    '/api/composio/sync-reports',
-    '/api/flowmeter/extract-reading',
+  const PAYLOAD_LIMIT_ROUTES: Array<{ prefix: string; limit: string }> = [
+    { prefix: '/api/telemetry/snapshot', limit: '25mb' },
+    { prefix: '/api/auto-backup', limit: '25mb' },
+    { prefix: '/api/users/sync', limit: '10mb' },
+    { prefix: '/api/composio/sync-reports', limit: '10mb' },
+    { prefix: '/api/flowmeter/extract-reading', limit: '12mb' },
+    { prefix: '/api/posts', limit: '2mb' },
+    { prefix: '/api/profile', limit: '1mb' },
+    { prefix: '/api/workspace/restore', limit: '1mb' },
   ];
-  const largeJsonParser = express.json({ limit: '50mb' });
-  const standardJsonParser = express.json({ limit: '1mb' });
+  const parserByLimit = new Map<string, ReturnType<typeof express.json>>();
+  const parserForLimit = (limit: string) => {
+    let parser = parserByLimit.get(limit);
+    if (!parser) {
+      parser = express.json({ limit });
+      parserByLimit.set(limit, parser);
+    }
+    return parser;
+  };
+  const standardJsonParser = parserForLimit('1mb');
 
   app.use((req, res, next) => {
     const reqPath = (req.path || '').toLowerCase();
-    const isLargeRoute = LARGE_PAYLOAD_ROUTES.some(
-      (prefix) => reqPath === prefix || reqPath.startsWith(`${prefix}/`)
+    const matched = PAYLOAD_LIMIT_ROUTES.find(
+      (route) => reqPath === route.prefix || reqPath.startsWith(`${route.prefix}/`)
     );
-    const parser = isLargeRoute ? largeJsonParser : standardJsonParser;
+    const parser = matched ? parserForLimit(matched.limit) : standardJsonParser;
     parser(req, res, (err: unknown) => {
       if (err) {
         const status =
@@ -601,6 +591,158 @@ async function startServer() {
     }
   };
 
+  interface VerifiedOperatorActor {
+    isOwner: boolean;
+    callerKey: string;
+    deviceId: string;
+    operatorPhone: string;
+    operatorName: string;
+    body: Record<string, unknown>;
+  }
+
+  const requireOperatorOrOwnerSession = (
+    req: express.Request,
+    res: express.Response,
+    opts?: { nestedBody?: Record<string, unknown> }
+  ): VerifiedOperatorActor | null => {
+    const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+      ? req.body
+      : {}) as Record<string, unknown>;
+    const nested = opts?.nestedBody;
+    const claimedDeviceId = sanitizeTextField(
+      body.deviceId ||
+        nested?.deviceId ||
+        body.createdByDeviceId ||
+        req.headers['x-device-id'] ||
+        (typeof req.query.deviceId === 'string' ? req.query.deviceId : ''),
+      64
+    );
+    const claimedPhoneRaw =
+      body.operatorPhone ||
+      body.phone ||
+      body.userPhone ||
+      nested?.operatorPhone ||
+      body.createdByPhone ||
+      (typeof req.query.operatorPhone === 'string' ? req.query.operatorPhone : '');
+    const claimedPhone = sanitizePhoneField(claimedPhoneRaw, 30);
+    const claimedOperatorName =
+      sanitizeTextField(
+        body.operatorName ||
+          body.username ||
+          nested?.operatorName ||
+          body.createdByName ||
+          (typeof req.query.operatorName === 'string' ? req.query.operatorName : ''),
+        100
+      ) || '';
+
+    const ownerAuth = resolveOwnerAuth(req);
+    if (ownerAuth.session?.isOwner) {
+      const csrfValid = hasValidCsrfGuard({
+        method: req.method,
+        authSource: ownerAuth.authSource,
+        xRequestedWith: req.headers['x-requested-with'],
+        origin: getRequestOrigin(req),
+        isAllowedOrigin: (o) => isAllowedOrigin(o, req),
+      });
+      if (!csrfValid) {
+        res.status(403).json({ ok: false, error: 'تعذر التحقق من أمان الجلسة.' });
+        return null;
+      }
+      return {
+        isOwner: true,
+        callerKey: 'system_admin',
+        deviceId: claimedDeviceId || 'owner_dashboard',
+        operatorPhone: claimedPhone,
+        operatorName: claimedOperatorName || 'مالك النظام',
+        body,
+      };
+    }
+
+    const rawOpToken = req.headers['x-operator-token'];
+    const tokenStr = Array.isArray(rawOpToken) ? rawOpToken[0] : rawOpToken;
+    const claims = verifyOperatorSessionToken(tokenStr, serverEnv.dashboardSigningSecret);
+    if (!claims) {
+      res.status(401).json({
+        ok: false,
+        code: 'operator_token_required',
+        error: 'يلزم توثيق جلسة المستخدم عبر رمز الجلسة الموقع.',
+      });
+      return null;
+    }
+
+    // Approval is enforced server-side on every operator route: the token
+    // must still match an approved record, its public identity and epoch.
+    const approval = userApprovalStore.getByDeviceId(claims.dev);
+    if (
+      !approval ||
+      approval.status !== 'approved' ||
+      !approval.publicId ||
+      approval.publicId !== claims.sub ||
+      (approval.epoch || 0) !== claims.av
+    ) {
+      res.status(403).json({
+        ok: false,
+        code:
+          approval?.status === 'suspended' ? 'approval_suspended' : 'approval_required',
+        error: 'يلزم اعتماد المالك لهذا الجهاز قبل استخدام خدمات المزامنة.',
+      });
+      return null;
+    }
+
+    const activeBan = bannedUsersStore.isBanned({
+      userKey: approval.publicId,
+      deviceId: claims.dev,
+      operatorPhone: approval.operatorPhone,
+    });
+    if (activeBan) {
+      res.status(403).json({
+        ok: false,
+        banned: true,
+        reason: activeBan.reason,
+        error: 'تم حظر هذا الحساب أو الجهاز من المزامنة والخدمات.',
+      });
+      return null;
+    }
+
+    if (
+      claimedDeviceId &&
+      claimedDeviceId !== 'unknown_device' &&
+      claimedDeviceId !== 'unknown' &&
+      claimedDeviceId !== claims.dev
+    ) {
+      res.status(403).json({
+        ok: false,
+        code: 'operator_identity_mismatch',
+        error: 'تم رفض الطلب: معرف الجهاز المرسل لا يطابق هوية الجلسة الموقعة.',
+      });
+      return null;
+    }
+
+    const claimedCanonicalPhone = normalizeCanonicalPhoneDigits(claimedPhoneRaw);
+    const approvalCanonicalPhone = normalizeCanonicalPhoneDigits(approval.operatorPhone || '');
+    if (
+      claimedCanonicalPhone &&
+      approvalCanonicalPhone &&
+      claimedCanonicalPhone !== approvalCanonicalPhone
+    ) {
+      res.status(403).json({
+        ok: false,
+        code: 'operator_identity_mismatch',
+        error: 'تم رفض الطلب: رقم الهاتف المرسل لا يطابق هوية الجلسة الموقعة.',
+      });
+      return null;
+    }
+
+    return {
+      isOwner: false,
+      callerKey: approval.publicId,
+      deviceId: approval.deviceId || claims.dev,
+      operatorPhone: approval.operatorPhone || '',
+      operatorName: approval.operatorName || claimedOperatorName,
+      body,
+    };
+  };
+
   app.get('/api/version', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
@@ -610,12 +752,20 @@ async function startServer() {
     });
   });
 
-  app.get('/api/python-files', (_req, res) => {
+  app.get('/api/python-files', (req, res) => {
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
     const files = collectPythonFiles(PYTHON_APP_DIR);
     res.json({ files });
   });
 
-  app.get('/api/python-zip', async (_req, res) => {
+  app.get('/api/python-zip', async (req, res) => {
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
+    if (!takeRateLimitSlot(`python-zip:${actor.callerKey}`, 10, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'تم تجاوز حد تنزيل الحزمة مؤقتاً.' });
+      return;
+    }
     try {
       const files = collectPythonFiles(PYTHON_APP_DIR);
       const zip = new JSZip();
@@ -838,7 +988,12 @@ async function startServer() {
     res: express.Response
   ) => {
     try {
-      if (!takeRateLimitSlot(`sync-webhook:${getRequestIp(req)}`, 180, 5 * 60 * 1000)) {
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      if (
+        !takeRateLimitSlot(`sync-webhook:${actor.callerKey}`, 60, 5 * 60 * 1000) ||
+        !takeRateLimitSlot('sync-webhook:global', 600, 5 * 60 * 1000)
+      ) {
         res.status(429).json({ ok: false, error: 'تم تجاوز عدد محاولات المزامنة المؤقتة.' });
         return;
       }
@@ -1096,23 +1251,23 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
       const now = Date.now();
       if (now - lastOwnerOtpSentAt < 30_000) {
-        res.status(429).json({
-          ok: false,
-          error: 'يرجى الانتظار 30 ثانية قبل إعادة إرسال كود التحقق.',
+        res.json({
+          ok: true,
+          message: 'إذا كان البريد مسجلاً كمالك أو مستخدم معتمد للنظام، تم إرسال كود التحقق بنجاح.',
         });
         return;
       }
 
       if (!takeRateLimitSlot('dashboard-otp-owner-hourly-global', 15, 60 * 60 * 1000, )) {
-        res.status(429).json({
-          ok: false,
-          error: 'تم بلوغ الحد الأقصى لطلبات الكود خلال هذه الساعة.',
+        res.json({
+          ok: true,
+          message: 'إذا كان البريد مسجلاً كمالك أو مستخدم معتمد للنظام، تم إرسال كود التحقق بنجاح.',
         });
         return;
       }
 
       lastOwnerOtpSentAt = now;
-      const code = String(crypto.randomInt(100000, 900000)).padStart(6, '0');
+      const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
       activeOwnerOtp = {
         code,
         expiresAt: now + 15 * 60 * 1000,
@@ -1134,7 +1289,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
       res.json({
         ok: true,
-        message: 'إذا كان البريد مسجلاً كمالك للنظام، تم إرسال كود التحقق بنجاح.',
+        message: 'إذا كان البريد مسجلاً كمالك أو مستخدم معتمد للنظام، تم إرسال كود التحقق بنجاح.',
       });
       } else {
         // For registered users
@@ -1152,11 +1307,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         }
 
         if (!takeRateLimitSlot(`dashboard-otp-user-hourly:${email}`, 10, 60 * 60 * 1000)) {
-          res.status(429).json({ ok: false, error: 'تم تجاوز الحد الأقصى لكودات هذا المستخدم خلال هذه الساعة.' });
+          res.json({ ok: true, message: 'إذا كان البريد مسجلاً كمالك أو مستخدم معتمد للنظام، تم إرسال كود التحقق بنجاح.' });
           return;
         }
 
-        const code = String(crypto.randomInt(100000, 900000)).padStart(6, '0');
+        const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
         userOtp.code = code;
         userOtp.expiresAt = now + 15 * 60 * 1000;
         userOtp.attempts = 0;
@@ -1178,7 +1333,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
         res.json({
           ok: true,
-          message: 'تم إرسال كود التحقق إلى بريدك. الكود صالح لمدة 15 دقيقة.',
+          message: 'إذا كان البريد مسجلاً كمالك أو مستخدم معتمد للنظام، تم إرسال كود التحقق بنجاح.',
         });
       }
     } catch (err) {
@@ -1200,8 +1355,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       }
 
       if (
-        !takeRateLimitSlot(`dashboard-otp-verify:${getRequestIp(req)}:${email}`, 10, 10 * 60 * 1000) ||
-        !takeRateLimitSlot('dashboard-otp-verify-global', 25, 10 * 60 * 1000)
+        !takeRateLimitSlot(`dashboard-otp-verify:${getRequestIp(req)}:${email}`, 10, 10 * 60 * 1000)
       ) {
         res.status(429).json({
           ok: false,
@@ -1215,10 +1369,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
       if (!isOwner && registeredUser?.status === 'suspended') {
         userOtpStore.delete(email);
-        res.status(403).json({
-          ok: false,
-          error: 'تم إيقاف صلاحية هذا الحساب. يرجى التواصل مع الإدارة.',
-        });
+        res.status(401).json({ ok: false, error: 'كود التحقق غير صحيح أو انتهت صلاحيته.' });
         return;
       }
 
@@ -1366,6 +1517,14 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
           status: 'pending',
           createdAt: new Date().toISOString(),
         };
+        if (joinRequests.length >= 500) {
+          const reviewedIdx = joinRequests.findIndex((r) => r.status !== 'pending');
+          if (reviewedIdx >= 0) joinRequests.splice(reviewedIdx, 1);
+          else {
+            res.status(507).json({ ok: false, error: 'بلغت طلبات الانضمام حدها الأقصى مؤقتاً.' });
+            return;
+          }
+        }
         joinRequests.push(existing);
       }
       saveJoinRequests();
@@ -1537,141 +1696,6 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true });
   });
 
-  interface VerifiedOperatorActor {
-    isOwner: boolean;
-    callerKey: string;
-    deviceId: string;
-    operatorPhone: string;
-    operatorName: string;
-    body: Record<string, unknown>;
-  }
-
-  const requireOperatorOrOwnerSession = (
-    req: express.Request,
-    res: express.Response,
-    opts?: { nestedBody?: Record<string, unknown> }
-  ): VerifiedOperatorActor | null => {
-    const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
-      ? req.body
-      : {}) as Record<string, unknown>;
-    const nested = opts?.nestedBody;
-
-    const claimedDeviceId = sanitizeTextField(
-      body.deviceId ||
-        nested?.deviceId ||
-        body.createdByDeviceId ||
-        req.headers['x-device-id'] ||
-        (typeof req.query.deviceId === 'string' ? req.query.deviceId : ''),
-      64
-    );
-    const claimedPhoneRaw =
-      body.operatorPhone ||
-      body.phone ||
-      body.userPhone ||
-      nested?.operatorPhone ||
-      body.createdByPhone ||
-      req.headers['x-operator-phone'] ||
-      (typeof req.query.operatorPhone === 'string' ? req.query.operatorPhone : '');
-    const claimedPhone = sanitizePhoneField(claimedPhoneRaw, 30);
-    const claimedOperatorName =
-      sanitizeTextField(
-        body.operatorName ||
-          body.username ||
-          nested?.operatorName ||
-          body.createdByName ||
-          (typeof req.query.operatorName === 'string' ? req.query.operatorName : ''),
-        100
-      ) || '';
-
-    const ownerAuth = resolveOwnerAuth(req);
-    if (ownerAuth.session?.isOwner) {
-      const csrfValid = hasValidCsrfGuard({
-        method: req.method,
-        authSource: ownerAuth.authSource,
-        xRequestedWith: req.headers['x-requested-with'],
-        origin: getRequestOrigin(req),
-        isAllowedOrigin: (o) => isAllowedOrigin(o, req),
-      });
-      if (!csrfValid) {
-        res.status(403).json({ ok: false, error: 'تعذر التحقق من أمان الجلسة.' });
-        return null;
-      }
-      const ownerDevice = claimedDeviceId || 'owner_dashboard';
-      return {
-        isOwner: true,
-        callerKey: resolveCanonicalUserKey({
-          operatorPhone: claimedPhone,
-          deviceId: ownerDevice,
-        }),
-        deviceId: ownerDevice,
-        operatorPhone: claimedPhone,
-        operatorName: claimedOperatorName || 'مالك النظام',
-        body,
-      };
-    }
-
-    const rawOpToken = req.headers['x-operator-token'];
-    const tokenStr = Array.isArray(rawOpToken) ? rawOpToken[0] : rawOpToken;
-    const claims = verifyOperatorSessionToken(tokenStr, serverEnv.dashboardSigningSecret);
-    if (!claims) {
-      res.status(401).json({
-        ok: false,
-        code: 'operator_token_required',
-        error: 'يلزم توثيق جلسة المستخدم عبر رمز الجلسة الموقع.',
-      });
-      return null;
-    }
-
-    const activeBan = bannedUsersStore.isBanned({
-      userKey: claims.sub,
-      deviceId: claims.dev,
-      operatorPhone: claims.ph,
-    });
-    if (activeBan) {
-      res.status(403).json({
-        ok: false,
-        banned: true,
-        reason: activeBan.reason,
-        error: 'تم حظر هذا الحساب أو الجهاز من المزامنة والخدمات.',
-      });
-      return null;
-    }
-
-    if (
-      claimedDeviceId &&
-      claimedDeviceId !== 'unknown_device' &&
-      claimedDeviceId !== 'unknown' &&
-      claims.dev !== 'unknown_device' &&
-      claimedDeviceId !== claims.dev
-    ) {
-      res.status(403).json({
-        ok: false,
-        code: 'operator_identity_mismatch',
-        error: 'تم رفض الطلب: معرف الجهاز المرسل لا يطابق هوية الجلسة الموقعة.',
-      });
-      return null;
-    }
-
-    const claimedCanonicalPhone = normalizeCanonicalPhoneDigits(claimedPhoneRaw);
-    if (claimedCanonicalPhone && claimedCanonicalPhone !== claims.ph) {
-      res.status(403).json({
-        ok: false,
-        code: 'operator_identity_mismatch',
-        error: 'تم رفض الطلب: رقم الهاتف المرسل لا يطابق هوية الجلسة الموقعة.',
-      });
-      return null;
-    }
-
-    return {
-      isOwner: false,
-      callerKey: claims.sub,
-      deviceId: claims.dev,
-      operatorPhone: claimedPhone || claims.ph,
-      operatorName: claimedOperatorName,
-      body,
-    };
-  };
-
   app.post('/api/operator/session', (req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
@@ -1679,36 +1703,67 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         res.status(429).json({ ok: false, error: 'تم تجاوز عدد محاولات توثيق الجلسة مؤقتاً.' });
         return;
       }
-
       const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
         ? req.body
         : {}) as Record<string, unknown>;
-      const rawDeviceId = sanitizeTextField(body.deviceId || req.headers['x-device-id'], 64);
-      const rawPhone = body.operatorPhone ?? body.phone ?? req.headers['x-operator-phone'];
-      const cleanPhone = sanitizePhoneField(rawPhone, 30);
-      const canonicalPhone = normalizeCanonicalPhoneDigits(cleanPhone);
-
-      const hasValidDevice = Boolean(
-        rawDeviceId && rawDeviceId !== 'unknown_device' && rawDeviceId !== 'unknown'
-      );
-      if (!hasValidDevice && !canonicalPhone) {
-        res.status(400).json({
+      const deviceId = sanitizeTextField(body.deviceId || req.headers['x-device-id'], 64);
+      if (!deviceId || deviceId === 'unknown_device' || deviceId === 'unknown') {
+        res.status(400).json({ ok: false, error: 'معرف الجهاز مطلوب لإصدار رمز الجلسة.' });
+        return;
+      }
+      const approval = userApprovalStore.getByDeviceId(deviceId);
+      if (!approval) {
+        res.status(403).json({
           ok: false,
-          error: 'معرف الجهاز أو رقم الهاتف مطلوبان لإصدار رمز جلسة المستخدم.',
+          code: 'approval_required',
+          error: 'يلزم إرسال طلب وصول واعتماد المالك لهذا الجهاز أولاً.',
         });
         return;
       }
-
-      const deviceId = hasValidDevice ? rawDeviceId : `phone_${canonicalPhone}`;
-      const canonicalKey = resolveCanonicalUserKey({
-        operatorPhone: cleanPhone,
-        deviceId,
-      });
-
+      if (approval.status === 'suspended') {
+        res.status(403).json({
+          ok: false,
+          code: 'approval_suspended',
+          error: 'تم إيقاف وصول هذا الجهاز من المالك.',
+        });
+        return;
+      }
+      if (approval.status !== 'approved' || !approval.publicId || !approval.deviceSecretHash) {
+        res.status(403).json({
+          ok: false,
+          code: 'approval_required',
+          error: 'طلب الوصول لهذا الجهاز ما زال بانتظار اعتماد المالك.',
+        });
+        return;
+      }
+      const rawSecret = req.headers['x-device-secret'];
+      const deviceSecret =
+        (Array.isArray(rawSecret) ? rawSecret[0] : rawSecret) ||
+        (typeof body.deviceSecret === 'string' ? body.deviceSecret : '');
+      if (!userApprovalStore.verifyDeviceSecret(approval, deviceSecret)) {
+        res.status(401).json({
+          ok: false,
+          code: 'device_secret_invalid',
+          error: 'تعذر التحقق من هوية هذا الجهاز.',
+        });
+        return;
+      }
+      const claimedPhone = normalizeCanonicalPhoneDigits(
+        body.operatorPhone ?? body.phone ?? ''
+      );
+      const approvalPhone = normalizeCanonicalPhoneDigits(approval.operatorPhone || '');
+      if (claimedPhone && approvalPhone && claimedPhone !== approvalPhone) {
+        res.status(403).json({
+          ok: false,
+          code: 'operator_identity_mismatch',
+          error: 'رقم الهاتف لا يطابق هوية الجهاز المعتمدة.',
+        });
+        return;
+      }
       const activeBan = bannedUsersStore.isBanned({
-        userKey: canonicalKey,
+        userKey: approval.publicId,
         deviceId,
-        operatorPhone: cleanPhone,
+        operatorPhone: approval.operatorPhone,
       });
       if (activeBan) {
         res.status(403).json({
@@ -1719,18 +1774,16 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         });
         return;
       }
-
       const issued = issueOperatorSessionToken({
-        canonicalKey,
+        canonicalKey: approval.publicId,
         deviceId,
-        canonicalPhone,
+        approvalEpoch: approval.epoch || 0,
         signingSecret: serverEnv.dashboardSigningSecret,
       });
-
       res.json({
         ok: true,
         operatorToken: issued.token,
-        canonicalKey,
+        canonicalKey: approval.publicId,
         deviceId: issued.claims.dev,
         expiresAt: issued.expiresAt,
       });
@@ -1844,6 +1897,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
       const summary = userWorkspacesStore.upsertWorkspace({
         deviceId,
+        ownerKey: verifiedActor.isOwner ? undefined : verifiedActor.callerKey,
         operatorName: verifiedActor.operatorName || body.operatorName,
         operatorPhone: verifiedActor.operatorPhone || body.operatorPhone,
         version: body.version || APP_VERSION,
@@ -1871,6 +1925,14 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         pendingDualDeleteIds: summary.pendingDualDeleteIds || [],
       });
     } catch (err) {
+      if ((err as { code?: string })?.code === 'workspace_capacity_reached') {
+        res.status(507).json({
+          ok: false,
+          code: 'workspace_capacity_reached',
+          error: 'بلغت مساحات العمل المحفوظة حدها الأقصى؛ يرجى مراجعة المالك.',
+        });
+        return;
+      }
       console.error('Telemetry snapshot error:', err);
       res.status(500).json({ ok: false, error: 'تعذر حفظ لقطة بيانات المستخدم.' });
     }
@@ -2244,7 +2306,21 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   app.post('/api/dashboard/users/:userKey/approve', (req, res) => {
     const owner = requireOwnerSession(req, res);
     if (!owner) return;
-    const entry = userApprovalStore.approveUser(req.params.userKey, owner.email);
+    const body = (req.body || {}) as { transfer?: unknown };
+    const result = userApprovalStore.approveUserResult(req.params.userKey, owner.email, {
+      transfer: body.transfer === true,
+    });
+    if (result.conflict) {
+      res.status(409).json({
+        ok: false,
+        code: 'duplicate_phone_transfer_required',
+        error:
+          'يوجد جهاز معتمد آخر بنفس رقم الهاتف. أعد الاعتماد مع تأكيد النقل لإيقاف الجهاز القديم ونقل الهوية.',
+        conflictUserKey: result.conflict.userKey,
+      });
+      return;
+    }
+    const entry = result.entry;
     if (!entry) {
       res.status(404).json({ ok: false, error: 'طلب الموافقة غير موجود.' });
       return;
@@ -2275,11 +2351,22 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(429).json({ ok: false, error: 'تم تجاوز حد طلبات الموافقة لهذا الحساب. يرجى الانتظار قليلاً.' });
       return;
     }
+    const deviceSecretHash =
+      typeof body.deviceSecretHash === 'string' ? body.deviceSecretHash.trim().toLowerCase() : '';
+    if (!/^[a-f0-9]{64}$/.test(deviceSecretHash)) {
+      res.status(400).json({
+        ok: false,
+        code: 'device_secret_hash_required',
+        error: 'يلزم تحديث التطبيق لإرسال طلب الوصول بصورة آمنة.',
+      });
+      return;
+    }
     const entry = userApprovalStore.requestAccess({
       userKey,
       deviceId: typeof body.deviceId === 'string' ? body.deviceId : undefined,
       operatorName: typeof body.operatorName === 'string' ? body.operatorName : undefined,
       operatorPhone: typeof body.operatorPhone === 'string' ? body.operatorPhone : undefined,
+      deviceSecretHash,
     });
     res.json({ ok: true, userKey: entry.userKey, status: entry.status });
   });
@@ -2290,12 +2377,24 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(400).json({ ok: false, error: 'userKey مطلوب.' });
       return;
     }
-    const entry = userApprovalStore.getStatus(userKey);
+    const entry = userApprovalStore.getByDeviceId(userKey);
     if (!entry) {
       res.json({ ok: true, status: 'pending', approved: false });
       return;
     }
-    res.json({ ok: true, status: entry.status, approved: entry.status === 'approved' });
+    if (entry.status === 'approved') {
+      const rawSecret = req.headers['x-device-secret'];
+      const deviceSecret = Array.isArray(rawSecret) ? rawSecret[0] : rawSecret;
+      const verified = userApprovalStore.verifyDeviceSecret(entry, deviceSecret);
+      res.json({
+        ok: true,
+        status: verified ? 'approved' : 'pending',
+        approved: verified,
+        ...(verified ? {} : { code: 'approval_required' }),
+      });
+      return;
+    }
+    res.json({ ok: true, status: entry.status, approved: false });
   });
 
   // User registration endpoints
@@ -2421,46 +2520,16 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
   });
 
-  const enforceBanForDeviceOrPhone = (
-    req: express.Request,
-    res: express.Response,
-    params: { deviceId?: unknown; operatorPhone?: unknown }
-  ): boolean => {
-    const ownerAuth = resolveOwnerAuth(req);
-    if (ownerAuth.session?.isOwner) return true;
-    const cleanDevice = sanitizeTextField(params.deviceId, 64);
-    const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
-    if (!cleanDevice && !cleanPhone) return true;
-    if ((!cleanDevice || cleanDevice === 'unknown_device' || cleanDevice === 'unknown') && !cleanPhone) {
-      return true;
-    }
-    const ban = bannedUsersStore.isBanned({
-      userKey: cleanDevice && cleanDevice !== 'unknown_device' && cleanDevice !== 'unknown' ? cleanDevice : undefined,
-      deviceId: cleanDevice && cleanDevice !== 'unknown_device' && cleanDevice !== 'unknown' ? cleanDevice : undefined,
-      operatorPhone: cleanPhone || undefined,
-    });
-    if (ban) {
-      res.status(403).json({
-        ok: false,
-        banned: true,
-        reason: ban.reason,
-        error: 'تم حظر هذا الحساب أو الجهاز من المزامنة والخدمات.',
-      });
-      return false;
-    }
-    return true;
-  };
-
   app.post('/api/workspace/restore', (req, res) => {
     try {
-      const body = (req.body || {}) as Record<string, unknown>;
-      const operatorName = sanitizeTextField(body.operatorName, 100);
-      const operatorPhone = sanitizePhoneField(body.operatorPhone, 30);
-      const deviceId = sanitizeTextField(body.deviceId, 64) || 'unknown_device';
-
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      const body = actor.body;
+      const operatorName = sanitizeTextField(body.operatorName, 100) || actor.operatorName;
+      const operatorPhone = sanitizePhoneField(body.operatorPhone, 30) || actor.operatorPhone;
       if (
         !takeRateLimitSlot(
-          `workspace-restore:${getRequestIp(req)}:${deviceId}`,
+          `workspace-restore:${getRequestIp(req)}:${actor.callerKey}`,
           20,
           10 * 60 * 1000
         )
@@ -2471,37 +2540,34 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         });
         return;
       }
-
-      if (!operatorName || !operatorPhone) {
-        res.status(400).json({
-          ok: false,
-          error: 'يرجى إدخال اسم المستخدم ورقم التليفون بدقة للاسترجاع.',
-        });
-        return;
+      if (!actor.isOwner) {
+        const claimedPhone = normalizeCanonicalPhoneDigits(operatorPhone);
+        const actorPhone = normalizeCanonicalPhoneDigits(actor.operatorPhone);
+        if (claimedPhone && actorPhone && claimedPhone !== actorPhone) {
+          res.status(403).json({
+            ok: false,
+            code: 'operator_identity_mismatch',
+            error: 'بيانات الاسترجاع لا تطابق هوية الجهاز المعتمدة.',
+          });
+          return;
+        }
       }
-
-      if (!enforceBanForDeviceOrPhone(req, res, { deviceId, operatorPhone })) {
-        return;
-      }
-
       const restored = userWorkspacesStore.restoreByIdentity({
-        operatorName,
-        operatorPhone,
+        operatorName: actor.isOwner ? operatorName : actor.operatorName || operatorName,
+        operatorPhone: actor.isOwner ? operatorPhone : actor.operatorPhone || operatorPhone,
+        ownerKey: actor.isOwner ? undefined : actor.callerKey,
+        deviceId: actor.deviceId,
       });
-
       if (!restored.matched) {
         res.status(404).json({
           ok: false,
           matched: false,
-          error: 'لم يتم العثور على بيانات متطابقة لهذا الاسم ورقم التليفون في الداش بورد.',
+          error:
+            'لم يتم العثور على بيانات لهذا الجهاز المعتمد. على جهاز جديد يلزم اعتماد المالك ونقل الهوية أولاً.',
         });
         return;
       }
-
-      res.json({
-        ok: true,
-        ...restored,
-      });
+      res.json({ ok: true, ...restored });
     } catch (err) {
       console.error('Workspace restore error:', err);
       res.status(500).json({ ok: false, error: 'تعذر استرجاع بيانات الحساب من الداش بورد.' });
@@ -2518,7 +2584,9 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         res.status(400).json({ ok: false });
         return;
       }
-      const acknowledged = userWorkspacesStore.ackDualDeletes(actor.deviceId, ids);
+      const acknowledged =
+        userWorkspacesStore.ackDualDeletes(actor.callerKey, ids) ||
+        userWorkspacesStore.ackDualDeletes(actor.deviceId, ids);
       res.json({ ok: true, acknowledged });
     } catch {
       res.status(500).json({ ok: false });
@@ -2527,12 +2595,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   // ---------------- Shared Templates (Owner-managed, strictly UI/style schema) ----------------
   app.get('/api/templates', (req, res) => {
-    const deviceId =
-      req.headers['x-device-id'] || (typeof req.query.deviceId === 'string' ? req.query.deviceId : undefined);
-    const operatorPhone =
-      req.headers['x-operator-phone'] ||
-      (typeof req.query.operatorPhone === 'string' ? req.query.operatorPhone : undefined);
-    if (!enforceBanForDeviceOrPhone(req, res, { deviceId, operatorPhone })) return;
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
 
     res.json({
       ok: true,
@@ -2663,31 +2727,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   // ---------------- User Profiles, Posts Feed, & Participant-Isolated Chat ----------------
-  const extractSocialActor = (req: express.Request) => {
-    const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
-      ? req.body
-      : {}) as Record<string, unknown>;
-    const deviceId =
-      body.deviceId ||
-      req.headers['x-device-id'] ||
-      (typeof req.query.deviceId === 'string' ? req.query.deviceId : '');
-    const operatorPhone =
-      body.operatorPhone ||
-      req.headers['x-operator-phone'] ||
-      (typeof req.query.operatorPhone === 'string' ? req.query.operatorPhone : '');
-    const operatorName =
-      body.operatorName ||
-      (typeof req.query.operatorName === 'string' ? req.query.operatorName : '');
-    const callerKey = resolveCanonicalUserKey({ operatorPhone, deviceId });
-    return { body, deviceId, operatorPhone, operatorName, callerKey };
-  };
-
   app.get('/api/profile', (req, res) => {
-    const actor = extractSocialActor(req);
-    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
-    const targetKey = typeof req.query.userKey === 'string' ? req.query.userKey : undefined;
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
     const profile = socialStore.getProfile({
-      userKey: targetKey,
+      callerKey: actor.callerKey,
       operatorPhone: actor.operatorPhone,
       deviceId: actor.deviceId,
     });
@@ -2696,15 +2740,17 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         ok: true,
         profile: {
           userKey: actor.callerKey,
-          deviceId: sanitizeTextField(actor.deviceId, 64) || 'unknown_device',
-          operatorName: sanitizeTextField(actor.operatorName, 100) || '',
-          operatorPhone: sanitizePhoneField(actor.operatorPhone, 30),
+          deviceId: actor.deviceId,
+          operatorName: actor.operatorName || '',
           bio: '',
         },
       });
       return;
     }
-    res.json({ ok: true, profile });
+    const { operatorPhone: _phone, ...publicProfile } = profile as typeof profile & {
+      operatorPhone?: string;
+    };
+    res.json({ ok: true, profile: publicProfile });
   });
 
   app.put('/api/profile', (req, res) => {
@@ -2723,6 +2769,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       }
 
       const saved = socialStore.upsertProfile({
+        callerKey: actor.callerKey,
         deviceId: actor.deviceId,
         operatorName: actor.operatorName,
         operatorPhone: actor.operatorPhone,
@@ -2730,39 +2777,28 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         avatarDataUrl: actor.body.avatarDataUrl,
         removeAvatar: actor.body.removeAvatar === true,
       });
-      res.json({ ok: true, profile: saved });
-    } catch {
+      const { operatorPhone: _phone, ...publicProfile } = saved as typeof saved & {
+        operatorPhone?: string;
+      };
+      res.json({ ok: true, profile: publicProfile });
+    } catch (err) {
+      if ((err as { code?: string })?.code === 'profile_capacity_reached') {
+        res.status(507).json({ ok: false, error: 'بلغت الملفات الشخصية حدها الأقصى.' });
+        return;
+      }
       res.status(500).json({ ok: false, error: 'تعذر حفظ الملف الشخصي.' });
     }
   });
 
   app.get('/api/directory/profiles', (req, res) => {
-    const actor = extractSocialActor(req);
-    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
-    // Also merge known workspace names as reachable directory entries without exposing private reports/phones
-    const dir = socialStore.listDirectoryProfiles();
-    const seen = new Set(dir.map((d) => d.userKey));
-    for (const ws of userWorkspacesStore.listSummaries()) {
-      const wsKey = resolveCanonicalUserKey({
-        operatorPhone: ws.operatorPhone,
-        deviceId: ws.deviceId,
-      });
-      if (!seen.has(wsKey) && ws.operatorName) {
-        seen.add(wsKey);
-        dir.push({
-          userKey: wsKey,
-          operatorName: ws.operatorName,
-          bio: '',
-          updatedAt: ws.lastSyncedAt,
-        });
-      }
-    }
-    res.json({ ok: true, profiles: dir });
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
+    res.json({ ok: true, profiles: socialStore.listDirectoryProfiles() });
   });
 
   app.get('/api/posts', (req, res) => {
-    const actor = extractSocialActor(req);
-    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
     res.json({ ok: true, posts: socialStore.listPosts() });
   });
 
@@ -2782,6 +2818,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       }
 
       const created = socialStore.createPost({
+        callerKey: actor.callerKey,
         deviceId: actor.deviceId,
         operatorName: actor.operatorName,
         operatorPhone: actor.operatorPhone,
@@ -2837,8 +2874,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   // ---------------- Post Comments (تعليقات البوستات) ----------------
   app.get('/api/posts/:id/comments', (req, res) => {
-    const actor = extractSocialActor(req);
-    if (!enforceBanForDeviceOrPhone(req, res, actor)) return;
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
     const cleanId = sanitizeTextField(req.params.id, 64);
     if (!cleanId) {
       res.status(400).json({ ok: false, error: 'معرّف البوست غير صالح.' });
@@ -2864,6 +2901,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       const created = socialStore.addComment({
         postId: req.params.id,
         callerKey: actor.callerKey,
+        callerName: actor.operatorName,
         callerDeviceId: actor.deviceId,
         callerPhone: actor.operatorPhone,
         isOwner: actor.isOwner,
@@ -2950,6 +2988,18 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         return;
       }
 
+      const recipientKey = sanitizeTextField(actor.body.recipientKey, 80);
+      const recipientApproval =
+        recipientKey && recipientKey !== 'system_admin'
+          ? userApprovalStore.getByPublicId(recipientKey)
+          : null;
+      if (
+        recipientKey !== 'system_admin' &&
+        (!recipientApproval || recipientApproval.status !== 'approved')
+      ) {
+        res.status(400).json({ ok: false, error: 'المستلم غير موجود أو غير معتمد.' });
+        return;
+      }
       const message = socialStore.sendMessage({
         callerKey: actor.callerKey,
         senderName: actor.operatorName,
@@ -3091,6 +3141,10 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       }
       const nextNotes = sanitizeStoredNotesArray(actor.body.notes);
       const allNotes = readUserNotesMap();
+      if (!(actor.callerKey in allNotes) && Object.keys(allNotes).length >= 1000) {
+        res.status(507).json({ ok: false, error: 'بلغت مزامنة الملاحظات حدها الأقصى.' });
+        return;
+      }
       allNotes[actor.callerKey] = nextNotes;
       writeUserNotesMap(allNotes);
       res.json({
@@ -3120,6 +3174,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       const { title, authorName, operatorName, text, imageDataUrl, isPinned } = req.body || {};
       const post = socialStore.createPost({
         isOwner: true,
+        callerKey: 'system_admin',
         deviceId: 'system_admin',
         operatorName: authorName || operatorName || 'إدارة نظام المتابعة',
         title,
@@ -3792,6 +3847,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.post('/api/flowmeter/extract-reading', async (req, res) => {
     try {
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
       const body = req.body as {
         imageDataUrl?: unknown;
         hintLocation?: unknown;
@@ -3806,11 +3863,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       }
 
       if (
-        !takeRateLimitSlot(
-          `flowmeter-ocr:${getRequestIp(req)}`,
-          40,
-          5 * 60 * 1000
-        )
+        !takeRateLimitSlot(`flowmeter-ocr:${actor.callerKey}`, 20, 5 * 60 * 1000) ||
+        !takeRateLimitSlot('flowmeter-ocr:global', 200, 5 * 60 * 1000)
       ) {
         res.status(429).json({
           ok: false,

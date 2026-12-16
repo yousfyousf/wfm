@@ -1,4 +1,4 @@
-import { resolveApiEndpoints } from './telemetrySync';
+import { ensureOperatorSessionToken, getCachedOperatorTokenHeader, resolveApiEndpoints } from './telemetrySync';
 
 export interface FlowmeterVisionExtractionClient {
   reading: number | null;
@@ -22,6 +22,7 @@ export async function extractFlowmeterReadingFromImage(params: {
   imageDataUrl: string;
   hintLocation?: string;
 }): Promise<FlowmeterOcrResponse> {
+  await ensureOperatorSessionToken().catch(() => null);
   const endpoints = resolveApiEndpoints('/api/flowmeter/extract-reading');
   const bodyPayload = JSON.stringify({
     imageDataUrl: params.imageDataUrl,
@@ -36,6 +37,7 @@ export async function extractFlowmeterReadingFromImage(params: {
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
+          ...getCachedOperatorTokenHeader(),
         },
         body: bodyPayload,
       });

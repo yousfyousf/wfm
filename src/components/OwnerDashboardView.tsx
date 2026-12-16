@@ -1889,11 +1889,26 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     if (!isAuthenticated || userApprovalBusyId) return;
     setUserApprovalBusyId(userKey);
     try {
-      const res = await postJsonToBackendEndpoints<{ ok?: boolean; userKey?: string; status?: string; error?: string }>(
+      let res = await postJsonToBackendEndpoints<{ ok?: boolean; userKey?: string; status?: string; error?: string; code?: string }>(
         `/api/dashboard/users/${encodeURIComponent(userKey)}/approve`,
         {},
         { headers: buildAuthHeaders(), timeoutMs: 15_000 }
       );
+      if (
+        res.statusCode === 409 &&
+        res.data?.code === 'duplicate_phone_transfer_required' &&
+        window.confirm(
+          isEn
+            ? 'Another approved device uses the same phone number. Transfer the identity to this device and suspend the old one?'
+            : 'يوجد جهاز معتمد آخر بنفس رقم الهاتف. هل تريد نقل الهوية إلى هذا الجهاز وإيقاف القديم؟'
+        )
+      ) {
+        res = await postJsonToBackendEndpoints<{ ok?: boolean; userKey?: string; status?: string; error?: string; code?: string }>(
+          `/api/dashboard/users/${encodeURIComponent(userKey)}/approve`,
+          { transfer: true },
+          { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+        );
+      }
       if (res.statusCode === 401) {
         resetAuthToLoginGuard(
           isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.'

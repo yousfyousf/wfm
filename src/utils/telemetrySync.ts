@@ -30,7 +30,8 @@ import {
   setSecureToken,
 } from './secureTokenStorage.ts';
 
-export const OPERATOR_SESSION_STORAGE_KEY = 'balaghat_operator_session_token_v1';
+export const OPERATOR_SESSION_STORAGE_KEY = 'balaghat_operator_session_token_v2';
+export const DEVICE_SECRET_STORAGE_KEY = 'balaghat_device_secret_v1';
 
 export const PRIMARY_CLOUD_BACKEND =
   'https://service-99999999999999999-171805764837.asia-southeast1.run.app';
@@ -412,6 +413,35 @@ function loadMatchingOperatorToken(): string | null {
   }
 }
 
+export function getOrCreateDeviceSecret(): string {
+  if (typeof window === 'undefined') return '';
+  const existing = getSecureTokenSync(DEVICE_SECRET_STORAGE_KEY);
+  if (existing && existing.trim().length >= 32) return existing.trim();
+  const bytes = new Uint8Array(32);
+  const cryptoObj = globalThis.crypto;
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    cryptoObj.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  const secret = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  setSecureToken(DEVICE_SECRET_STORAGE_KEY, secret);
+  return secret;
+}
+
+export async function getDeviceSecretHash(): Promise<string> {
+  const secret = getOrCreateDeviceSecret();
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) throw new Error('WebCrypto unavailable');
+  const digest = await subtle.digest('SHA-256', new TextEncoder().encode(secret));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function getDeviceSecretHeader(): Record<string, string> {
+  const secret = getOrCreateDeviceSecret();
+  return secret ? { 'X-Device-Secret': secret } : {};
+}
+
 export function getCachedOperatorTokenHeader(): Record<string, string> {
   const token = loadMatchingOperatorToken();
   return token ? { 'X-Operator-Token': token } : {};
@@ -451,7 +481,7 @@ export async function ensureOperatorSessionToken(opts?: {
         'POST',
         '/api/operator/session',
         { deviceId, operatorPhone, operatorName },
-        { timeoutMs: 8_000, skipOperatorTokenRetry: true }
+        { timeoutMs: 8_000, skipOperatorTokenRetry: true, headers: getDeviceSecretHeader() }
       );
       const token =
         outcome.ok && typeof outcome.data?.operatorToken === 'string'
