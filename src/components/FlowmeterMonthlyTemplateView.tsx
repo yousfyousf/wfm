@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, BarChart3, Camera, Download, Droplets, Eraser, Lightbulb, Pencil, Save, Search, Trash2, TrendingDown, TrendingUp } from 'lucide-react';
+import { AlertTriangle, BarChart3, Camera, Download, Droplets, Eraser, FileSpreadsheet, Lightbulb, Pencil, Save, Search, Trash2, TrendingDown, TrendingUp, Upload, X } from 'lucide-react';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
   FLOWMETER_MONTHLY_REGIONS,
@@ -13,6 +13,12 @@ import {
   type FlowmeterMonthData,
 } from '../utils/flowmeterMonthlyTemplate';
 import { exportFlowmeterMonthlyToExcelBlob } from '../utils/flowmeterMonthlyExcel';
+import {
+  applyFlowmeterImport,
+  parseFlowmeterExcelFile,
+  type FlowmeterImportMode,
+  type FlowmeterImportPreview,
+} from '../utils/flowmeterExcelImport';
 import { buildFlowmeterInsights, computeFlowmeterAnalysis, previousMonthKey } from '../utils/flowmeterAnalysis';
 import { triggerBlobDownload } from '../utils/whatsappShare';
 
@@ -83,6 +89,11 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   const [readingsSearch, setReadingsSearch] = useState('');
   const [showMonthlyTable, setShowMonthlyTable] = useState(false);
   const [showAllRegionsChart, setShowAllRegionsChart] = useState(false);
+  const importFileInput = useRef<HTMLInputElement | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [importPreview, setImportPreview] = useState<FlowmeterImportPreview | null>(null);
+  const [importFileName, setImportFileName] = useState('');
+  const [importMode, setImportMode] = useState<FlowmeterImportMode>('merge');
 
   const monthKey = `${year}-${String(month).padStart(2, '0')}`;
   const dates = useMemo(() => monthDayDates(year, month), [year, month]);
@@ -229,6 +240,55 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     return !q || r.region.includes(q) || r.date.includes(q);
   });
 
+  const handleImportFile = async (file: File | undefined) => {
+    if (!file) return;
+    setImporting(true);
+    setImportPreview(null);
+    try {
+      const result = await parseFlowmeterExcelFile(file);
+      if (!result.ok) {
+        onNotify?.('error', result.error);
+        return;
+      }
+      setImportFileName(file.name);
+      setImportMode('merge');
+      setImportPreview(result.preview);
+    } catch {
+      onNotify?.('error', 'تعذر استيراد ملف Excel؛ تأكد أنه من نفس نوع ملف قراءة الفلوميتر + الكمية.');
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const importExistingCount = importPreview
+    ? listFlowmeterReadings(stored.data[importPreview.monthKey] || {}).length
+    : 0;
+
+  const confirmImport = () => {
+    if (!importPreview) return;
+    if (importMode === 'replace' && importExistingCount > 0) {
+      const ok = window.confirm(
+        `استبدال شهر ${importPreview.monthKey} بالكامل سيحذف ${importExistingCount} قراءة مسجلة حالياً ويضع قراءات الملف مكانها. هل أنت متأكد؟`
+      );
+      if (!ok) return;
+    }
+    const preview = importPreview;
+    setStored((prev) => ({
+      ...prev,
+      data: {
+        ...prev.data,
+        [preview.monthKey]: applyFlowmeterImport(prev.data[preview.monthKey] || {}, preview.data, importMode),
+      },
+    }));
+    setYear(preview.year);
+    setMonth(preview.month);
+    setImportPreview(null);
+    onNotify?.(
+      'success',
+      `تم الاستيراد الذكي من «${importFileName}»: ${preview.readingsCount} قراءة كاملة${preview.partialCount ? ` و${preview.partialCount} ناقصة` : ''} لـ${preview.matchedRegions.length} منطقة في شهر ${preview.monthKey}، إجمالي الكمية ${preview.totalQuantity.toLocaleString('en-US')}.`
+    );
+  };
+
   const handleExport = async () => {
     setExporting(true);
     try {
@@ -331,20 +391,117 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           {dates.length} يوم · {FLOWMETER_MONTHLY_REGIONS.length} منطقة · TOTAL:{' '}
           <span className="font-mono-num text-emerald-700 dark:text-emerald-300">{grandTotal.toLocaleString('en-US')}</span>
         </div>
+        <input
+          ref={importFileInput}
+          type="file"
+          accept=".xlsx,.xls"
+          className="hidden"
+          aria-label="ملف Excel للاستيراد الذكي"
+          onChange={(e) => { void handleImportFile(e.target.files?.[0]); e.target.value = ''; }}
+        />
+        <button
+          type="button"
+          data-testid="flowmeter-import-excel-btn"
+          disabled={importing}
+          onClick={() => importFileInput.current?.click()}
+          className="ms-auto inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/50 bg-emerald-500/10 px-4 py-2 text-xs font-bold text-emerald-700 dark:text-emerald-300 disabled:opacity-50"
+        >
+          <Upload className="w-3.5 h-3.5" />
+          <span>{importing ? 'جاري قراءة الملف…' : 'استيراد ذكي من Excel'}</span>
+        </button>
         <button
           type="button"
           data-testid="flowmeter-export-excel-btn"
           disabled={exporting}
           onClick={() => void handleExport()}
-          className="accent-btn ms-auto inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
+          className="accent-btn inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
         >
           <Download className="w-3.5 h-3.5" />
           <span>{exporting ? 'جاري التصدير…' : 'تصدير Excel'}</span>
         </button>
         <p className="w-full text-[11px] text-slate-500 dark:text-slate-400">
-          سجّل القراءة من النموذج بالأسفل مثل البلاغات، أو من الجدول الشهري الواسع. الكمية تُحسب تلقائياً (بعد − قبل)، وصورة القراءة تُضغط وتُحفظ محلياً وتُضمّن في Excel.
+          سجّل القراءة من النموذج بالأسفل مثل البلاغات، أو من الجدول الشهري الواسع، أو ارفع ملف Excel قراءة من نفس نوع الملف المرجعي وسيستورده «الاستيراد الذكي» بعد معاينة. الكمية تُحسب تلقائياً (بعد − قبل)، وصورة القراءة تُضغط وتُحفظ محلياً وتُضمّن في Excel.
         </p>
       </div>
+
+
+      {/* معاينة الاستيراد الذكي قبل الحفظ */}
+      {importPreview && (
+        <div data-testid="flowmeter-import-preview" className="glass-surface rounded-2xl p-4 space-y-3 border border-emerald-500/40">
+          <div className="flex flex-wrap items-center gap-2">
+            <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+            <div className="text-sm font-bold">معاينة الاستيراد الذكي — {importFileName}</div>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">ورقة «{importPreview.sheetName}» · لم يُحفظ شيء بعد</span>
+            <button
+              type="button"
+              data-testid="flowmeter-import-cancel-btn"
+              onClick={() => setImportPreview(null)}
+              className="ms-auto inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-[11px] font-bold"
+            >
+              <X className="w-3.5 h-3.5" /> إلغاء دون تغيير
+            </button>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 text-center">
+            {[
+              ['الشهر المكتشف', importPreview.monthKey],
+              ['المناطق المطابقة', `${importPreview.matchedRegions.length}/${FLOWMETER_MONTHLY_REGIONS.length}`],
+              ['أيام القراءات', String(importPreview.daysCount)],
+              ['قراءات كاملة', String(importPreview.readingsCount)],
+              ['قراءات ناقصة / سالبة', `${importPreview.partialCount} / ${importPreview.negativeCount}`],
+              ['إجمالي الكمية', importPreview.totalQuantity.toLocaleString('en-US')],
+            ].map(([label, value]) => (
+              <div key={label} className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white/60 dark:bg-slate-900/60 p-3 space-y-1">
+                <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">{label}</div>
+                <div className="text-base font-black font-mono-num">{value}</div>
+              </div>
+            ))}
+          </div>
+          {importPreview.unmatchedRegions.length > 0 && (
+            <p className="text-xs text-amber-700 dark:text-amber-300">
+              مناطق في الملف لم تطابق مناطق القالب ولن تُستورد ({importPreview.unmatchedRegions.length}): {importPreview.unmatchedRegions.join('، ')}
+            </p>
+          )}
+          {importPreview.warnings.map((warning) => (
+            <p key={warning} className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300">
+              <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" aria-hidden="true" /> {warning}
+            </p>
+          ))}
+          {importExistingCount > 0 ? (
+            <fieldset className="space-y-2">
+              <legend className="text-xs font-bold">
+                توجد {importExistingCount} قراءة مسجلة حالياً في شهر {importPreview.monthKey}؛ اختر طريقة الاستيراد:
+              </legend>
+              <label className="flex items-start gap-2 text-xs cursor-pointer">
+                <input type="radio" name="flowmeter-import-mode" value="merge" checked={importMode === 'merge'} onChange={() => setImportMode('merge')} className="mt-0.5" />
+                <span><b>دمج (موصى به):</b> قراءات الملف تحدّث نفس المنطقة/اليوم، وباقي قراءاتك الحالية تبقى كما هي.</span>
+              </label>
+              <label className="flex items-start gap-2 text-xs cursor-pointer">
+                <input type="radio" name="flowmeter-import-mode" value="replace" checked={importMode === 'replace'} onChange={() => setImportMode('replace')} className="mt-0.5" />
+                <span><b>استبدال الشهر كله:</b> حذف قراءات الشهر الحالية ووضع قراءات الملف مكانها (سيُطلب تأكيد إضافي).</span>
+              </label>
+            </fieldset>
+          ) : (
+            <p className="text-xs text-slate-500 dark:text-slate-400">لا توجد قراءات حالية في شهر {importPreview.monthKey}؛ ستُضاف قراءات الملف مباشرة عند التأكيد.</p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              data-testid="flowmeter-import-confirm-btn"
+              onClick={confirmImport}
+              className="accent-btn inline-flex items-center gap-1.5 rounded-xl px-5 py-2.5 text-xs font-bold text-white"
+            >
+              <Upload className="w-4 h-4" /> تأكيد الاستيراد
+            </button>
+            <button
+              type="button"
+              onClick={() => setImportPreview(null)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2.5 text-xs font-bold"
+            >
+              إلغاء
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* نموذج تسجيل قراءة جديدة — مشابه لنموذج تسجيل بلاغ جديد */}
       <form
