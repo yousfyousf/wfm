@@ -120,8 +120,9 @@ export function createRateLimiter(maxKeys: number = 10_000) {
           if (v.resetAt <= now) buckets.delete(k);
         }
         if (buckets.size >= maxKeys) {
-          const oldestKey = buckets.keys().next().value;
-          if (oldestKey !== undefined) buckets.delete(oldestKey);
+          // Fail closed for new keys rather than evicting an active bucket,
+          // which would let an attacker reset another identity's limit.
+          return false;
         }
       }
       buckets.set(key, { count: 1, resetAt: now + windowMs });
@@ -243,24 +244,58 @@ export function createOwnerSessionStore(options?: {
               isOwner: item.isOwner === true,
             };
           })
-          .filter((entry) => isEntryContinuous(entry) || Date.parse(entry.expiresAt) > nowMs)
-          .slice(-maxSessions);
+          .filter((entry) => isEntryContinuous(entry) || Date.parse(entry.expiresAt) > nowMs);
       }
     } catch {
       // ignore read failures
     }
   };
 
+  // Per-email quotas protect the owner's continuous dashboard session from
+  // being evicted by other accounts' logins. Continuous (stayDays=0)
+  // sessions are never given a TTL here.
+  const enforceSessionCaps = (protectedHash?: string) => {
+    const quotaFor = (entry: StoredOwnerSessionHash) => (entry.isOwner ? 10 : 3);
+    const byEmail = new Map<string, StoredOwnerSessionHash[]>();
+    for (const entry of sessions) {
+      const list = byEmail.get(entry.email) || [];
+      list.push(entry);
+      byEmail.set(entry.email, list);
+    }
+    const drop = new Set<string>();
+    for (const list of byEmail.values()) {
+      const quota = Math.max(...list.map(quotaFor));
+      const excess = list.length - quota;
+      if (excess > 0) {
+        const sorted = [...list].sort(
+          (a, b) =>
+            Date.parse(a.lastSeenAt || a.createdAt) - Date.parse(b.lastSeenAt || b.createdAt)
+        );
+        for (const entry of sorted.slice(0, excess)) {
+          if (entry.hash !== protectedHash) drop.add(entry.hash);
+        }
+      }
+    }
+    if (drop.size > 0) sessions = sessions.filter((e) => !drop.has(e.hash));
+    while (sessions.length > maxSessions) {
+      const idx = sessions.findIndex((e) => !e.isOwner && e.hash !== protectedHash);
+      if (idx === -1) break;
+      sessions.splice(idx, 1);
+    }
+  };
+
   const saveToDisk = () => {
     if (!persistFilePath) return;
     try {
-      atomicWriteJsonSync(persistFilePath, sessions.slice(-maxSessions), { mode: 0o600 });
+      enforceSessionCaps();
+      atomicWriteJsonSync(persistFilePath, sessions, { mode: 0o600 });
     } catch {
       // ignore persistence failures
     }
   };
 
   loadFromDisk();
+  enforceSessionCaps();
 
   const createSession = (email: string, createOpts?: { ttlMs?: number; isOwner?: boolean }): string => {
     const nowMs = Date.now();
@@ -286,9 +321,7 @@ export function createOwnerSessionStore(options?: {
       ttlMs: effectiveTtl,
       isOwner,
     });
-    if (sessions.length > maxSessions) {
-      sessions = sessions.slice(-maxSessions);
-    }
+    enforceSessionCaps(hash);
     saveToDisk();
     return token;
   };
@@ -435,10 +468,11 @@ export function createOwnerSessionStore(options?: {
 }
 
 export interface OperatorSessionClaims {
-  v: 1;
+  v: 2;
   sub: string;
   dev: string;
-  ph: string;
+  /** Approval epoch at issuance; suspension/rebind bumps it and revokes. */
+  av: number;
   iat: number;
   exp: number;
 }
@@ -448,7 +482,7 @@ const DEFAULT_OPERATOR_TOKEN_TTL_MS = 30 * 86_400_000;
 export function issueOperatorSessionToken(params: {
   canonicalKey: string;
   deviceId: string;
-  canonicalPhone?: string;
+  approvalEpoch?: number;
   signingSecret: string;
   ttlMs?: number;
   nowMs?: number;
@@ -459,10 +493,13 @@ export function issueOperatorSessionToken(params: {
       ? Math.trunc(params.ttlMs)
       : DEFAULT_OPERATOR_TOKEN_TTL_MS;
   const claims: OperatorSessionClaims = {
-    v: 1,
+    v: 2,
     sub: sanitizeTextField(params.canonicalKey, 80) || 'unknown_user',
     dev: sanitizeTextField(params.deviceId, 64) || 'unknown_device',
-    ph: sanitizeTextField(params.canonicalPhone || '', 30),
+    av:
+      typeof params.approvalEpoch === 'number' && Number.isFinite(params.approvalEpoch)
+        ? Math.max(0, Math.trunc(params.approvalEpoch))
+        : 0,
     iat: nowMs,
     exp: nowMs + ttlMs,
   };
@@ -504,7 +541,7 @@ export function verifyOperatorSessionToken(
     const parsed = JSON.parse(rawJson) as Partial<OperatorSessionClaims>;
     if (
       !parsed ||
-      parsed.v !== 1 ||
+      parsed.v !== 2 ||
       typeof parsed.sub !== 'string' ||
       !parsed.sub ||
       parsed.sub === 'unknown_user' ||
@@ -517,10 +554,13 @@ export function verifyOperatorSessionToken(
       return null;
     }
     return {
-      v: 1,
+      v: 2,
       sub: sanitizeTextField(parsed.sub, 80),
       dev: sanitizeTextField(parsed.dev, 64),
-      ph: sanitizeTextField(parsed.ph || '', 30),
+      av:
+        typeof parsed.av === 'number' && Number.isFinite(parsed.av)
+          ? Math.max(0, Math.trunc(parsed.av))
+          : -1,
       iat: typeof parsed.iat === 'number' && Number.isFinite(parsed.iat) ? parsed.iat : 0,
       exp: parsed.exp,
     };
@@ -532,7 +572,7 @@ export function verifyOperatorSessionToken(
 export function buildContentSecurityPolicy(options?: { isProduction?: boolean }): string {
   const isProd = Boolean(options?.isProduction);
   const scriptSrc = isProd
-    ? "script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com"
+    ? "script-src 'self' https://apis.google.com https://www.gstatic.com"
     : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://www.gstatic.com";
 
   return [
@@ -542,7 +582,8 @@ export function buildContentSecurityPolicy(options?: { isProduction?: boolean })
     "font-src 'self' data: https://fonts.gstatic.com",
     "img-src 'self' data: blob: https:",
     "connect-src 'self' https://*.run.app https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.github.com https://raw.githubusercontent.com https://backend.composio.dev ws: wss:",
-    "frame-ancestors 'self' https://aistudio.google.com https://*.google.com",
+    "frame-ancestors 'self' https://aistudio.google.com",
+    "worker-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",

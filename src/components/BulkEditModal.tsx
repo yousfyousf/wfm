@@ -8,6 +8,8 @@ import {
   type BulkEditSnapshot,
 } from '../utils/bulkEditLogic';
 import { useLanguage } from '../utils/i18n';
+import { filterRankedSuggestions } from '../utils/cellSuggestions';
+import { resolveTemplateLabels, type TemplateKind } from '../utils/templateLabels';
 
 interface BulkEditModalProps {
   isOpen: boolean;
@@ -16,6 +18,7 @@ interface BulkEditModalProps {
   customColumns?: CustomColumn[];
   hiddenColumns?: string[];
   isFlowmeterMode?: boolean;
+  templateKind?: TemplateKind;
   maxDelayThreshold?: number;
   templateSampleRows?: Array<Record<string, unknown>>;
   allReferenceRecords?: ReportRecord[];
@@ -30,6 +33,7 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
   customColumns,
   hiddenColumns,
   isFlowmeterMode = false,
+  templateKind,
   maxDelayThreshold = 15,
   templateSampleRows,
   allReferenceRecords,
@@ -38,6 +42,10 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
 }) => {
   const { language, isRtl } = useLanguage();
   const isEn = language === 'en';
+  const tplLabels = resolveTemplateLabels(
+    isFlowmeterMode ? 'flowmeter' : templateKind || 'reports',
+    isEn
+  );
 
   const editableColumns = useMemo(
     () =>
@@ -88,6 +96,11 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
     });
   }, [activeColumn, allReferenceRecords, targetRecords, templateSampleRows]);
 
+  // أثناء الكتابة تُرشَّح القيم الفعلية الموجودة لنفس العمود (البادئة أولاً)
+  const typedValueSuggestions = newValue.trim()
+    ? filterRankedSuggestions(existingValueSuggestions, newValue, 24)
+    : existingValueSuggestions;
+
   if (!isOpen) return null;
 
   const handleApply = (e: React.FormEvent) => {
@@ -137,10 +150,12 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 id="bulk-edit-modal-title" className="text-sm sm:text-base font-bold truncate">
-                {isEn ? 'Bulk Edit Selected Rows' : 'التعديل الجماعي للصفوف المحددة'}
+                {isEn
+                  ? `Bulk Edit Selected ${tplLabels.nounPlural}`
+                  : `التعديل الجماعي لـ${tplLabels.nounPlural} المحددة`}
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {isEn ? 'Affected rows count:' : 'عدد الصفوف المتأثرة:'}{' '}
+                {isEn ? `Affected ${tplLabels.nounPlural} count:` : `عدد ${tplLabels.nounPlural} المتأثرة:`}{' '}
                 <strong
                   data-testid="bulk-edit-affected-count"
                   className="font-mono-num text-sky-600 dark:text-sky-400"
@@ -214,6 +229,7 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
             <input
               id="bulk-edit-value-input"
               data-testid="bulk-edit-value-input"
+              list="bulk-edit-existing-values-list"
               type={activeColumn?.type === 'number' ? 'text' : 'text'}
               inputMode={activeColumn?.type === 'number' ? 'decimal' : 'text'}
               disabled={allowEmpty}
@@ -235,7 +251,12 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
             />
           </div>
 
-          {existingValueSuggestions.length > 0 && !allowEmpty && (
+          <datalist id="bulk-edit-existing-values-list">
+            {typedValueSuggestions.map((val) => (
+              <option key={val} value={val} />
+            ))}
+          </datalist>
+          {typedValueSuggestions.length > 0 && !allowEmpty && (
             <div className="space-y-1.5" data-testid="bulk-edit-existing-values-box">
               <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 dark:text-slate-300">
                 <Sparkles className="w-3.5 h-3.5 text-sky-500 shrink-0" />
@@ -303,8 +324,8 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>
               {isEn
-                ? `Apply to ${targetRecords.length} Rows`
-                : `تطبيق التعديل على ${targetRecords.length} صف`}
+                ? `Apply to ${targetRecords.length} ${tplLabels.nounPlural}`
+                : `تطبيق التعديل على ${targetRecords.length} ${tplLabels.noun}`}
             </span>
           </button>
         </div>

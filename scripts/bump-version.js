@@ -156,6 +156,7 @@ function main() {
       pv.releaseNotes = releaseNotesArg;
     }
     pv.publishedDate = new Date().toISOString().slice(0, 10);
+    pv.publishedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
     writeJson(publicVersionPath, pv);
     console.log(`[bump-version] UPDATED  ${path.relative(rootDir, publicVersionPath)} -> ${nextVersion}`);
   }

@@ -1,3 +1,4 @@
+import { ExcelStyleControls } from './ExcelStyleControls';
 import React, { useState } from 'react';
 import {
   DndContext,
@@ -853,6 +854,8 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
                       onChangeExcelStyle?.({
                         ...preset.config,
                         syncHeaderWithTheme: effectiveStyleConfig.syncHeaderWithTheme,
+                        printTitle: effectiveStyleConfig.printTitle,
+                        printFooter: effectiveStyleConfig.printFooter,
                       })
                     }
                     className={`text-start rounded-xl p-3 border transition-all cursor-pointer ${
@@ -933,73 +936,13 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
-            {(
-              [
-                { key: 'showGridlines', ar: 'إظهار حدود الشبكة للخلايا', en: 'Show cell gridlines & borders' },
-                { key: 'zebraStriping', ar: 'تظليل الصفوف المتناوبة (Zebra)', en: 'Alternating row shading' },
-                { key: 'freezeHeader', ar: 'تجميد صف الترويسة عند التمرير', en: 'Freeze top header row' },
-                { key: 'autoColumnWidth', ar: 'توسيع عرض الأعمدة تلقائياً', en: 'Auto-fit column widths' },
-                { key: 'includeSummaryRow', ar: 'إضافة صف الإجمالي والمتوسط بالأسفل', en: 'Append Summary & Totals row' },
-              ] as const
-            ).map((opt) => (
-              <label
-                key={opt.key}
-                className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-700 px-3.5 py-2.5 cursor-pointer"
-              >
-                <span className="font-semibold text-slate-800 dark:text-slate-200">
-                  {isEn ? opt.en : opt.ar}
-                </span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(effectiveStyleConfig[opt.key])}
-                  onChange={(e) =>
-                    onChangeExcelStyle?.({
-                      ...effectiveStyleConfig,
-                      [opt.key]: e.target.checked,
-                    })
-                  }
-                  className="w-4 h-4 accent-sky-600 rounded"
-                />
-              </label>
-            ))}
-          </div>
-
-          <div className="rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 bg-white text-slate-900 text-[11px]">
-            <table className="w-full border-collapse">
-              <thead>
-                <tr style={{ backgroundColor: effectiveHeaderColor, color: '#ffffff' }}>
-                  {resolvedColumns.slice(0, 5).map((col) => (
-                    <th key={col.key} className="py-2 px-2 text-center font-bold">
-                      {col.title}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {[1, 2].map((rowIdx) => (
-                  <tr
-                    key={rowIdx}
-                    style={{
-                      backgroundColor:
-                        effectiveStyleConfig.zebraStriping && rowIdx % 2 === 0
-                          ? '#F8FAFC'
-                          : '#FFFFFF',
-                      borderBottom: effectiveStyleConfig.showGridlines
-                        ? '1px solid #CBD5E1'
-                        : '1px solid #F1F5F9',
-                    }}
-                  >
-                    {resolvedColumns.slice(0, 5).map((col, colIdx) => (
-                      <td key={col.key} className="py-1.5 px-2 text-center">
-                        {colIdx === 0 ? rowIdx : `${col.title} ${rowIdx}`}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <ExcelStyleControls
+            config={effectiveStyleConfig}
+            effectiveHeaderColor={effectiveHeaderColor}
+            isEn={isEn}
+            onChange={(next) => onChangeExcelStyle?.(next)}
+            previewHeaders={resolvedColumns.slice(0, 4).map((col) => col.title)}
+          />
 
           {onResetExcelStyle && (
             <div className="flex justify-end">

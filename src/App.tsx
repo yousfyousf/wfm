@@ -80,12 +80,15 @@ import { WhatsAppShareModal } from './components/WhatsAppShareModal';
 import { ActivityLogModal } from './components/ActivityLogModal';
 import { DelayReasonPromptModal } from './components/DelayReasonPromptModal';
 import {
+  DEVICE_SECRET_STORAGE_KEY,
   OPERATOR_SESSION_STORAGE_KEY,
   ackPendingDualDeletes,
+  areAllBackendEndpointsCoolingDown,
   ensureOperatorSessionToken,
   flushTelemetryQueue,
   formatSyncDiagnosticSummary,
   getLastSyncDiagnostic,
+  hasCachedOperatorToken,
   hasDirtyWorkspaceSnapshot,
   hydrateTelemetryQueueFromIdb,
   mergeRestoredReportsSafely,
@@ -161,6 +164,15 @@ import {
   saveReports,
 } from './utils/appStorage';
 import {
+  addTombstone,
+  clearTombstone,
+  filterTombstoned,
+  filterTombstonedSchemas,
+  tombstoneIdSet,
+  DELETED_CUSTOM_COLUMNS_KEY,
+  DELETED_TEMPLATE_TABS_KEY,
+} from './utils/deletionTombstones';
+import {
   buildMonthExcelFilename,
   buildWhatsAppProtocolUrl,
   buildWhatsAppSummaryMessage,
@@ -197,6 +209,10 @@ import {
 import { SplashScreen } from './components/SplashScreen';
 import { UserRegistrationModal } from './components/UserRegistrationModal';
 import { UserApprovalGate } from './components/UserApprovalGate';
+import {
+  OperatorPasswordGate,
+  type OperatorPasswordGateMode,
+} from './components/OperatorPasswordGate';
 import { WelcomeSplashScreenModal } from './components/WelcomeSplashScreenModal';
 import { AppUpdateModal } from './components/AppUpdateModal';
 import { ComposioModal } from './components/ComposioModal';
@@ -222,7 +238,12 @@ import {
   type InAppUpdateProgress,
   type OperatorProfile,
 } from './utils/operatorProfile';
-import { fetchUserApprovalStatus, requestUserAccess } from './utils/userApproval';
+import {
+  fetchUserApprovalStatus,
+  loginWithCredentials,
+  requestUserAccess,
+  type UserApprovalStatusResult,
+} from './utils/userApproval';
 import {
   createRealtimeSyncEvent,
   enqueueSyncEvent,
@@ -483,10 +504,8 @@ export default function App() {
       const tabsRaw = localStorage.getItem('balaghat_applied_template_tabs_v1');
       const tabs = tabsRaw ? (JSON.parse(tabsRaw) as Array<{ id: string }>) : [];
       const hidden = localStorage.getItem(HIDE_DEFAULT_WORKSPACE_KEY) === 'true';
-      const pinned = localStorage.getItem(PINNED_PRIMARY_TAB_KEY) || 'workspace';
-      if (pinned && pinned !== 'workspace' && Array.isArray(tabs) && tabs.some((t) => t.id === pinned)) {
-        return pinned;
-      }
+      // لوحة البلاغات هي اللوحة الأساسية عند الفتح دائماً، إلا إذا حذفها
+      // المستخدم بعد إضافة قالب آخر (عندها تُفتح أول لوحة قالب).
       if (hidden && Array.isArray(tabs) && tabs.length > 0) {
         return tabs[0].id;
       }
@@ -802,6 +821,9 @@ export default function App() {
     }, 2400);
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
+      // Skip ticks while every backend origin is in failure cooldown;
+      // the first tick after cooldown expiry probes again.
+      if (areAllBackendEndpointsCoolingDown()) return;
       void pollCommunityUpdates();
     }, 25_000);
     const onFocusOrOnline = () => {
@@ -830,7 +852,7 @@ export default function App() {
       const res = await checkDashboardServerSession({ timeoutMs: 8_000 });
       if (cancelled) return;
       if (res.authenticated) {
-        setIsDashboardOwnerVerified(true);
+        setIsDashboardOwnerVerified(Boolean(res.isOwner));
         setDashboardSessionMeta({
           email: res.email || null,
           expiresAt: res.expiresAt || null,
@@ -1031,7 +1053,18 @@ export default function App() {
   // once at startup; only a definitive 'pending'/'suspended' backend verdict
   // opens the gate (network errors fail open so offline work is never bricked).
   const [approvalGateOpen, setApprovalGateOpen] = useState<boolean>(false);
+  const [passwordGateMode, setPasswordGateMode] =
+    useState<OperatorPasswordGateMode | null>(null);
   const approvalCheckedRef = useRef<boolean>(false);
+  // Approved identity: legacy users set a password once, forced changes run
+  // next, and a missing/expired session token asks for the password. A valid
+  // token enters directly — approval is never requested again.
+  const decidePasswordGate = (res: UserApprovalStatusResult) => {
+    if (res.status !== 'approved') return;
+    if (res.hasPassword === false) setPasswordGateMode('setup');
+    else if (res.passwordResetRequired) setPasswordGateMode('change');
+    else if (!hasCachedOperatorToken()) setPasswordGateMode('login');
+  };
   const [updateCheckResult, setUpdateCheckResult] = useState<AppUpdateCheckResult | null>(
     null
   );
@@ -1927,6 +1960,8 @@ export default function App() {
     if (res.column) {
       const addedCol = res.column;
       const typeLabel = CUSTOM_COLUMN_TYPE_LABELS[colType];
+      clearTombstone(DELETED_CUSTOM_COLUMNS_KEY, addedCol.id);
+      clearTombstone(DELETED_CUSTOM_COLUMNS_KEY, addedCol.name);
       setCustomColumns([...customColumns, addedCol]);
       setColumnOrder((prev) => [...prev, addedCol.id]);
       const storedProfile = loadOperatorProfile();
@@ -2014,6 +2049,7 @@ export default function App() {
 
   const handleDeleteCustomColumn = (columnId: string) => {
     const prevCol = customColumns.find((c) => c.id === columnId);
+    addTombstone(DELETED_CUSTOM_COLUMNS_KEY, columnId, prevCol?.name);
     setCustomColumns(removeCustomColumn(columnId, customColumns));
     setColumnOrder((prev) => prev.filter((k) => k !== columnId && k !== prevCol?.name));
     setColumnTitles((prev) => {
@@ -2086,22 +2122,67 @@ export default function App() {
         if (Array.isArray(idbActivityLogs) && idbActivityLogs.length > 0) {
           setActivityLogs((prev) => mergePreservedActivityLogs(prev, idbActivityLogs));
         }
+        // شواهد الحذف: المحذوف لا يرجع من نسخة IDB أقدم من الحذف
         if (Array.isArray(idbCustomCols) && idbCustomCols.length > 0) {
-          setCustomColumns((prev) => mergePreservedCustomColumns(prev, idbCustomCols));
+          const aliveCols = filterTombstoned(idbCustomCols, DELETED_CUSTOM_COLUMNS_KEY);
+          if (aliveCols.length > 0) {
+            setCustomColumns((prev) =>
+              filterTombstoned(
+                mergePreservedCustomColumns(prev, aliveCols),
+                DELETED_CUSTOM_COLUMNS_KEY
+              )
+            );
+          }
         }
         if (Array.isArray(idbTemplates) && idbTemplates.length > 0) {
-          setAppliedTemplateTabs((prev) => (prev.length > 0 ? prev : idbTemplates));
+          const aliveTemplates = filterTombstoned(idbTemplates, DELETED_TEMPLATE_TABS_KEY);
+          // localStorage هو المرجع إن وُجدت قائمته (حتى لو فارغة بعد حذف الكل)
+          const lsTabsRaw = (() => {
+            try {
+              return window.localStorage.getItem('balaghat_applied_template_tabs_v1');
+            } catch {
+              return null;
+            }
+          })();
+          if (lsTabsRaw === null && aliveTemplates.length > 0) {
+            setAppliedTemplateTabs((prev) => (prev.length > 0 ? prev : aliveTemplates));
+          }
         }
         if (idbSchemas && typeof idbSchemas === 'object' && Object.keys(idbSchemas).length > 0) {
-          setTemplateSchemasMap((prev) => ({ ...idbSchemas, ...prev }));
+          setTemplateSchemasMap((prev) => ({
+            ...filterTombstonedSchemas(idbSchemas),
+            ...prev,
+          }));
         }
-        if (Array.isArray(idbOrder) && idbOrder.length > 0) {
+        // ترتيب/عناوين/إخفاء الأعمدة: تعديل المستخدم في localStorage هو المرجع،
+        // وIDB للاسترداد فقط عند غياب القيمة المحلية (حتى لا يرجع تعديل محذوف)
+        const lsHas = (key: string) => {
+          try {
+            return window.localStorage.getItem(key) !== null;
+          } catch {
+            return false;
+          }
+        };
+        if (
+          Array.isArray(idbOrder) &&
+          idbOrder.length > 0 &&
+          !lsHas(STORAGE_CUSTOM_EXCEL_ORDER_KEY)
+        ) {
           setColumnOrder(idbOrder);
         }
-        if (idbTitles && typeof idbTitles === 'object' && Object.keys(idbTitles).length > 0) {
+        if (
+          idbTitles &&
+          typeof idbTitles === 'object' &&
+          Object.keys(idbTitles).length > 0 &&
+          !lsHas(STORAGE_COLUMN_TITLES_KEY)
+        ) {
           setColumnTitles((prev) => ({ ...idbTitles, ...prev }));
         }
-        if (Array.isArray(idbHiddenCols) && idbHiddenCols.length > 0) {
+        if (
+          Array.isArray(idbHiddenCols) &&
+          idbHiddenCols.length > 0 &&
+          !lsHas(STORAGE_HIDDEN_EXCEL_COLUMNS_KEY)
+        ) {
           setHiddenColumns((prev) => (prev.length > 0 ? prev : idbHiddenCols));
         }
         if (Array.isArray(idbSyncQueue) && idbSyncQueue.length > 0) {
@@ -2160,11 +2241,15 @@ export default function App() {
     if (!op.hasCompletedOnboarding || !op.name.trim() || !op.phone.trim()) return;
     approvalCheckedRef.current = true;
     let cancelled = false;
-    void fetchUserApprovalStatus()
+    void hydrateSecureTokenStorage([OPERATOR_SESSION_STORAGE_KEY, DEVICE_SECRET_STORAGE_KEY])
+      .catch(() => undefined)
+      .then(() => fetchUserApprovalStatus())
       .then((res) => {
         if (cancelled) return;
         if (res.status === 'pending' || res.status === 'suspended') {
           setApprovalGateOpen(true);
+        } else if (res.status === 'approved') {
+          if (!isDashboardView) decidePasswordGate(res);
         } else if (res.status === null) {
           // Network error: fail open and submit the request in the background
           // so the owner still sees the device in the dashboard.
@@ -2687,13 +2772,11 @@ export default function App() {
 
   const allAlerts = useMemo(
     () =>
-      evaluateReportAlerts(
-        reports,
-        settings,
-        nowTick,
-        alertsTargetMonth
-      ),
-    [reports, settings, nowTick, alertsTargetMonth]
+      // تنبيهات تأخير الإسناد خاصة بالبلاغات؛ لا تظهر في قالب القراءة
+      isMainFlowmeterMode
+        ? []
+        : evaluateReportAlerts(reports, settings, nowTick, alertsTargetMonth),
+    [reports, settings, nowTick, alertsTargetMonth, isMainFlowmeterMode]
   );
 
   const visibleAlerts = useMemo(() => {
@@ -2826,13 +2909,23 @@ export default function App() {
         }
       }
 
-      if (normalizedTemplates.length > 0 || mode === 'replace') {
+      const aliveTemplates =
+        mode === 'merge'
+          ? filterTombstoned(normalizedTemplates, DELETED_TEMPLATE_TABS_KEY)
+          : normalizedTemplates;
+      if (mode === 'replace') {
+        // استبدال صريح: القوالب المستعادة تعود بقرار المستخدم
+        for (const t of normalizedTemplates) {
+          clearTombstone(DELETED_TEMPLATE_TABS_KEY, t.id);
+        }
+      }
+      if (aliveTemplates.length > 0 || mode === 'replace') {
         setAppliedTemplateTabs((prev) => {
           if (mode === 'replace') {
-            return normalizedTemplates;
+            return aliveTemplates;
           }
           const byId = new Map(prev.map((t) => [t.id, t]));
-          for (const t of normalizedTemplates) {
+          for (const t of aliveTemplates) {
             if (!byId.has(t.id)) {
               byId.set(t.id, t);
             }
@@ -2844,14 +2937,19 @@ export default function App() {
       if (payload.templateSchemas && typeof payload.templateSchemas === 'object') {
         const incomingSchemas = payload.templateSchemas as Record<string, TemplateWorkspaceSchema>;
         setTemplateSchemasMap((prev) =>
-          mode === 'replace' ? incomingSchemas : { ...incomingSchemas, ...prev }
+          mode === 'replace'
+            ? incomingSchemas
+            : { ...filterTombstonedSchemas(incomingSchemas), ...prev }
         );
       }
 
       if (payload.templateReports && typeof payload.templateReports === 'object' && typeof window !== 'undefined') {
         const blocked = new Set(blockedIds);
+        const deletedTabIds =
+          mode === 'merge' ? tombstoneIdSet(DELETED_TEMPLATE_TABS_KEY) : new Set<string>();
         for (const [tabId, rawList] of Object.entries(payload.templateReports)) {
           if (!Array.isArray(rawList)) continue;
+          if (deletedTabIds.has(tabId)) continue;
           const incomingList = (rawList as unknown as ReportRecord[]).filter(
             (r) => r && typeof r.id === 'string' && !blocked.has(r.id)
           );
@@ -2959,7 +3057,12 @@ export default function App() {
           name: c.name,
           type: normalizeCustomColumnType(c.type),
         }));
-        setCustomColumns((prev) => mergePreservedCustomColumns(prev, normalizedCols));
+        setCustomColumns((prev) =>
+          filterTombstoned(
+            mergePreservedCustomColumns(prev, normalizedCols),
+            DELETED_CUSTOM_COLUMNS_KEY
+          )
+        );
       }
       if (
         result.programName &&
@@ -3312,6 +3415,8 @@ export default function App() {
       const normalized = normalizeAndEnsureTemplateCompatibility(rawTpl);
       const tpl = toApplicableSharedTemplate(normalized, rawTpl.id);
       const { tabs, targetTabId } = upsertAppliedTemplateTab(appliedTemplateTabsRef.current, tpl);
+      clearTombstone(DELETED_TEMPLATE_TABS_KEY, targetTabId);
+      clearTombstone(DELETED_TEMPLATE_TABS_KEY, tpl.id);
       appliedTemplateTabsRef.current = tabs;
       setAppliedTemplateTabs(tabs);
       setTemplateSchemasMap((prevMap) => ({
@@ -3859,9 +3964,12 @@ export default function App() {
   useEffect(() => {
     if (syncQueue.length === 0) return;
     const retryTimer = window.setInterval(() => {
-      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-        void flushSyncQueue();
-      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      // Same cooldown gate as the community poller: don't hammer
+      // unreachable backends every 10s; retry resumes after cooldown
+      // expiry, on 'online' (backoff reset), or on user action.
+      if (areAllBackendEndpointsCoolingDown()) return;
+      void flushSyncQueue();
     }, 10000);
     return () => window.clearInterval(retryTimer);
   }, [syncQueue.length]);
@@ -4607,11 +4715,36 @@ export default function App() {
         case 'view_analytics':
           setActiveTab('analytics');
           break;
+        case 'show_delayed':
+          setActiveTab('workspace');
+          setQuickFilterMode('delayed');
+          setTimeout(() => {
+            document.getElementById('reports-table')?.scrollIntoView({ behavior: 'smooth' });
+          }, 120);
+          break;
+        case 'import_excel':
+          setActiveTab('workspace');
+          setTimeout(() => {
+            document
+              .querySelector<HTMLInputElement>('[data-testid="excel-import-input"]')
+              ?.click();
+          }, 160);
+          break;
+        case 'open_excel_tab':
+          setActiveTab('excel');
+          break;
+        case 'manage_users':
+          if (isDashboardOwnerVerified) {
+            setIsDashboardView(true);
+          } else {
+            setDashboardLoginModalOpen(true);
+          }
+          break;
         default:
           break;
       }
     },
-    [handleExportExcel]
+    [handleExportExcel, isDashboardOwnerVerified]
   );
 
 
@@ -5244,6 +5377,9 @@ export default function App() {
         language={language}
         programName={programName}
         columnTitles={columnTitles}
+        templateKind={isMainFlowmeterMode ? 'flowmeter' : 'reports'}
+        screenSection={activeTab}
+        selectedMonth={selectedMonth}
         onTriggerAction={handleAssistantAction}
       />
     </>
@@ -6230,6 +6366,8 @@ export default function App() {
                 isOnline={isOnline}
                 pendingSyncCount={syncQueue.length}
                 lowSpecMode={appearance.lowSpecMode}
+                excelStyle={excelStyleConfig}
+                activeAccentColor={appearance.accentColor}
               />
 
               <ReportsAnalyticsSection
@@ -6547,7 +6685,18 @@ export default function App() {
                     });
                   }}
                   onRemoveTab={(id) => {
+                    const removedTab = appliedTemplateTabsRef.current.find((p) => p.id === id);
+                    // شاهد حذف دائم: لا يرجع القالب من IDB أو مزامنة أقدم
+                    addTombstone(DELETED_TEMPLATE_TABS_KEY, id, removedTab?.name);
                     const nextTabs = appliedTemplateTabsRef.current.filter((p) => p.id !== id);
+                    appliedTemplateTabsRef.current = nextTabs;
+                    try {
+                      localStorage.setItem(
+                        'balaghat_applied_template_tabs_v1',
+                        JSON.stringify(nextTabs)
+                      );
+                    } catch {}
+                    void saveIdbValue(IDB_CUSTOM_TEMPLATES_KEY, nextTabs);
                     setAppliedTemplateTabs(nextTabs);
                     setTemplateSchemasMap((prevMap) => {
                       const next = { ...prevMap };
@@ -6789,6 +6938,7 @@ export default function App() {
       />
 
       <ExcelImportReviewModal
+        templateKind={isMainFlowmeterMode ? 'flowmeter' : 'reports'}
         isOpen={Boolean(pendingImportReview)}
         fileName={pendingImportReview?.fileName || ''}
         reviewRows={pendingImportReview?.reviewRows || []}
@@ -6828,6 +6978,7 @@ export default function App() {
       />
 
       <WhatsAppShareModal
+        templateKind={isMainFlowmeterMode ? 'flowmeter' : 'reports'}
         isOpen={whatsAppModalOpen}
         shareIntent={shareModalIntent}
         shareExportFormat={shareExportFormat}
@@ -7068,23 +7219,61 @@ export default function App() {
           }
         }}
         onClose={() => setUserRegModalOpen(false)}
-        onSaved={async (nextProfile) => {
-          if (approvalCheckedRef.current) return;
+        onSaved={async (nextProfile, credentials) => {
+          // New-device login: correct name + phone + password binds this
+          // device to the approved identity with no owner approval. Wrong
+          // data keeps the form open with one generic error.
+          if (credentials?.mode === 'login') {
+            try {
+              const login = await loginWithCredentials({
+                operatorName: nextProfile.name,
+                operatorPhone: nextProfile.phone,
+                password: credentials.password,
+              });
+              if (!login.ok) {
+                if (login.code === 'password_change_required') {
+                  approvalCheckedRef.current = true;
+                  setPasswordGateMode('change');
+                  return { ok: true };
+                }
+                return { ok: false, error: login.error };
+              }
+              approvalCheckedRef.current = true;
+              return { ok: true };
+            } catch {
+              return { ok: false, error: 'تعذر الاتصال بالخادم. حاول مرة أخرى.' };
+            }
+          }
+          if (approvalCheckedRef.current) return { ok: true };
           approvalCheckedRef.current = true;
           try {
             const existing = await fetchUserApprovalStatus();
-            if (existing.status === 'approved') return; // trusted device: open directly
+            if (existing.status === 'approved') {
+              decidePasswordGate(existing);
+              return { ok: true };
+            }
             const submitted = await requestUserAccess({
               operatorName: nextProfile.name,
               operatorPhone: nextProfile.phone,
+              password: credentials?.password,
             });
+            if (submitted.error && submitted.status === null) {
+              approvalCheckedRef.current = false;
+              return { ok: false, error: submitted.error };
+            }
             const verdict = submitted.status ?? existing.status;
-            if (verdict === 'approved') return; // auto-approved (should not block here)
-            if (verdict === null) return; // offline: fail open, gate re-checks next launch
+            if (verdict === 'approved') {
+              const res = await fetchUserApprovalStatus();
+              decidePasswordGate(res);
+              return { ok: true };
+            }
+            if (verdict === null) return { ok: true }; // offline: fail open
             setUserRegModalOpen(false);
             setApprovalGateOpen(true);
+            return { ok: true };
           } catch {
             // Offline during onboarding: fail open.
+            return { ok: true };
           }
         }}
       />
@@ -7092,7 +7281,20 @@ export default function App() {
         <UserApprovalGate
           operatorName={operatorProfile.name}
           operatorPhone={operatorProfile.phone}
-          onApproved={() => setApprovalGateOpen(false)}
+          onApproved={() => {
+            setApprovalGateOpen(false);
+            void fetchUserApprovalStatus()
+              .then((res) => decidePasswordGate(res))
+              .catch(() => undefined);
+          }}
+        />
+      )}
+      {passwordGateMode && !isDashboardView && !userRegModalOpen && !approvalGateOpen && (
+        <OperatorPasswordGate
+          operatorName={operatorProfile.name}
+          operatorPhone={operatorProfile.phone}
+          initialMode={passwordGateMode}
+          onDone={() => setPasswordGateMode(null)}
         />
       )}
 
@@ -7277,6 +7479,7 @@ export default function App() {
             appliedTemplateTabsRef.current,
             generatedTpl
           );
+          clearTombstone(DELETED_TEMPLATE_TABS_KEY, targetTabId);
           appliedTemplateTabsRef.current = tabs;
           setAppliedTemplateTabs(tabs);
           setTemplateSchemasMap((prevMap) => ({
@@ -7595,6 +7798,9 @@ export default function App() {
         language={language}
         programName={programName}
         columnTitles={columnTitles}
+        templateKind={isMainFlowmeterMode ? 'flowmeter' : 'reports'}
+        screenSection={activeTab}
+        selectedMonth={selectedMonth}
         onOpenReportDetails={(rep) => handleEditRecord(rep)}
         onTriggerAction={handleAssistantAction}
       />

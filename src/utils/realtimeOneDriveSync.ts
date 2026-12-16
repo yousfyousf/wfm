@@ -3,6 +3,8 @@ import { loadIdbValue, saveIdbValue } from './appStorage';
 import { loadOperatorProfile } from './operatorProfile';
 import type { CustomColumn, ReportRecord } from './reportLogic';
 import {
+  ensureOperatorSessionToken,
+  getCachedOperatorTokenHeader,
   getOrCreateDeviceId,
   postJsonToBackendEndpoints,
 } from './telemetrySync';
@@ -409,6 +411,7 @@ export async function dispatchRealtimeSyncEvent(
   const timeoutMs = options?.timeoutMs || SYNC_REQUEST_TIMEOUT_MS;
 
   const isPackaged = isPackagedStaticOrigin();
+  if (!isPackaged) await ensureOperatorSessionToken().catch(() => null);
   const endpoint = isPackaged ? targetWebhookUrl : '/api/sync-webhook';
 
   const payloadToSend = isPackaged
@@ -426,7 +429,11 @@ export async function dispatchRealtimeSyncEvent(
       method: 'POST',
       headers: isPackaged
         ? { 'Content-Type': 'text/plain;charset=utf-8' }
-        : { 'Content-Type': 'application/json' },
+        : {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            ...getCachedOperatorTokenHeader(),
+          },
       body: JSON.stringify(payloadToSend),
       signal: controller.signal,
     });

@@ -181,14 +181,22 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
             </p>
           )}
           <h1 className="text-lg font-bold text-[#1E3A5F]">
-            {isEn
-              ? `Filtered Report Cards PDF Summary — ${cardsSummary.scopeLabel}`
-              : `ملخص بطاقات البلاغات المصفاة (PDF) — ${cardsSummary.scopeLabel}`}
+            {isFlowmeterActive
+              ? isEn
+                ? `Filtered Reading Cards PDF Summary — ${cardsSummary.scopeLabel}`
+                : `ملخص بطاقات القراءات المصفاة (PDF) — ${cardsSummary.scopeLabel}`
+              : isEn
+                ? `Filtered Report Cards PDF Summary — ${cardsSummary.scopeLabel}`
+                : `ملخص بطاقات البلاغات المصفاة (PDF) — ${cardsSummary.scopeLabel}`}
           </h1>
           <p className="text-xs text-slate-600 mt-0.5">
-            {isEn
-              ? `Max allowed assignment: ${cardsSummary.maxDelayThreshold}m · Filtered Cards: ${cardsSummary.kpis.totalCount} · Exceeded: ${cardsSummary.kpis.exceededCount} · SLA Compliance: ${cardsSummary.kpis.slaComplianceRate}%`
-              : `الحد الأقصى للإسناد: ${cardsSummary.maxDelayThreshold} دقيقة · إجمالي البطاقات: ${cardsSummary.kpis.totalCount} · تجاوزات: ${cardsSummary.kpis.exceededCount} · نسبة الالتزام: ${cardsSummary.kpis.slaComplianceRate}%`}
+            {isFlowmeterActive
+              ? isEn
+                ? `Filtered reading cards: ${cardsSummary.kpis.totalCount} · Total quantity in table below`
+                : `بطاقات قراءات مصفاة: ${cardsSummary.kpis.totalCount} · الكمية اليومية موضحة في كل بطاقة`
+              : isEn
+                ? `Max allowed assignment: ${cardsSummary.maxDelayThreshold}m · Filtered Cards: ${cardsSummary.kpis.totalCount} · Exceeded: ${cardsSummary.kpis.exceededCount} · SLA Compliance: ${cardsSummary.kpis.slaComplianceRate}%`
+                : `الحد الأقصى للإسناد: ${cardsSummary.maxDelayThreshold} دقيقة · إجمالي البطاقات: ${cardsSummary.kpis.totalCount} · تجاوزات: ${cardsSummary.kpis.exceededCount} · نسبة الالتزام: ${cardsSummary.kpis.slaComplianceRate}%`}
           </p>
         </div>
         <div className="text-end text-[11px] text-slate-500 font-mono-num">
@@ -326,7 +334,13 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
       {/* Structured Report Cards Grid */}
       {cardsSummary.cards.length === 0 ? (
         <div className="rounded-lg border border-dashed border-slate-300 p-8 text-center text-xs text-slate-500">
-          {isEn ? 'No filtered report cards to export.' : 'لا توجد بطاقات بلاغات مطابقة للتصفية الحالية.'}
+          {isFlowmeterActive
+            ? isEn
+              ? 'No filtered reading cards to export.'
+              : 'لا توجد بطاقات قراءات مطابقة للتصفية الحالية.'
+            : isEn
+              ? 'No filtered report cards to export.'
+              : 'لا توجد بطاقات بلاغات مطابقة للتصفية الحالية.'}
         </div>
       ) : (
         <div
@@ -361,6 +375,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                     {card.workOrder}
                   </span>
                 </div>
+                {!isFlowmeterActive && (
                 <span
                   className={`shrink-0 rounded-md px-2 py-0.5 text-[10px] font-bold font-mono-num ${
                     card.isExceeded
@@ -377,15 +392,18 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                     ? 'On Time'
                     : 'ضمن المهلة'}
                 </span>
+                )}
               </div>
 
               <div className="text-[11px] space-y-0.5">
-                <div className="font-bold text-slate-900">
-                  {card.contractor} <span className="text-slate-400">·</span>{' '}
-                  <span className="font-semibold text-slate-700">{card.reportType}</span>
-                </div>
+                {!isFlowmeterActive && (
+                  <div className="font-bold text-slate-900">
+                    {card.contractor} <span className="text-slate-400">·</span>{' '}
+                    <span className="font-semibold text-slate-700">{card.reportType}</span>
+                  </div>
+                )}
                 <div className="text-slate-600">
-                  {isEn ? 'Location: ' : 'الموقع: '}
+                  {isFlowmeterActive ? (isEn ? 'Area: ' : 'المنطقة: ') : isEn ? 'Location: ' : 'الموقع: '}
                   <span className="font-medium text-slate-800">{card.location}</span>
                 </div>
               </div>
@@ -414,21 +432,27 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
 
               <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-50 border border-slate-200 p-2 text-[10px]">
                 <div>
-                  <span className="text-slate-500">{isEn ? 'Op Date: ' : 'تاريخ العملية: '}</span>
+                  <span className="text-slate-500">
+                    {isFlowmeterActive ? (isEn ? 'Reading Date: ' : 'تاريخ القراءة: ') : isEn ? 'Op Date: ' : 'تاريخ العملية: '}
+                  </span>
                   <span className="font-mono-num font-semibold">{card.operationDate}</span>
                 </div>
                 <div>
                   <span className="text-slate-500">{isEn ? 'Start: ' : 'البدء: '}</span>
                   <span className="font-mono-num font-semibold">{card.operationStartTime}</span>
                 </div>
-                <div>
-                  <span className="text-slate-500">{isEn ? 'Assign Date: ' : 'تاريخ الإسناد: '}</span>
-                  <span className="font-mono-num font-semibold">{card.assignmentDate}</span>
-                </div>
-                <div>
-                  <span className="text-slate-500">{isEn ? 'Assign Time: ' : 'وقت الإسناد: '}</span>
-                  <span className="font-mono-num font-semibold">{card.assignmentTime}</span>
-                </div>
+                {!isFlowmeterActive && (
+                  <>
+                    <div>
+                      <span className="text-slate-500">{isEn ? 'Assign Date: ' : 'تاريخ الإسناد: '}</span>
+                      <span className="font-mono-num font-semibold">{card.assignmentDate}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">{isEn ? 'Assign Time: ' : 'وقت الإسناد: '}</span>
+                      <span className="font-mono-num font-semibold">{card.assignmentTime}</span>
+                    </div>
+                  </>
+                )}
               </div>
 
               {(card.reportIssue || card.assignmentIssue) && (
@@ -436,12 +460,18 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                   {card.reportIssue && (
                     <div>
                       <span className="font-semibold text-slate-500">
-                        {isEn ? 'Report Issue: ' : 'مشكلة البلاغ: '}
+                        {isFlowmeterActive
+                          ? isEn
+                            ? 'Reading Notes: '
+                            : 'ملاحظات القراءة: '
+                          : isEn
+                            ? 'Report Issue: '
+                            : 'مشكلة البلاغ: '}
                       </span>
                       {card.reportIssue}
                     </div>
                   )}
-                  {card.assignmentIssue && (
+                  {!isFlowmeterActive && card.assignmentIssue && (
                     <div>
                       <span className="font-semibold text-slate-500">
                         {isEn ? 'Assignment Issue: ' : 'مشكلة الإسناد: '}
@@ -506,14 +536,22 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
       <div className="flex items-start justify-between border-b-2 border-[#1E3A5F] pb-3">
         <div>
           <h1 className="text-lg font-bold text-[#1E3A5F]">
-            {isEn
-              ? `Field Reports Follow-up Report — Month ${selectedMonth}${isSummary ? ' (Summary)' : ''}`
-              : `تقرير متابعة البلاغات الميدانية — شهر ${selectedMonth}${isSummary ? ' (المختصر)' : ''}`}
+            {isFlowmeterActive
+              ? isEn
+                ? `Flowmeter Readings Report — Month ${selectedMonth}${isSummary ? ' (Summary)' : ''}`
+                : `تقرير قراءات الفلوميتر — شهر ${selectedMonth}${isSummary ? ' (المختصر)' : ''}`
+              : isEn
+                ? `Field Reports Follow-up Report — Month ${selectedMonth}${isSummary ? ' (Summary)' : ''}`
+                : `تقرير متابعة البلاغات الميدانية — شهر ${selectedMonth}${isSummary ? ' (المختصر)' : ''}`}
           </h1>
           <p className="text-xs text-slate-600 mt-0.5">
-            {isEn
-              ? `Max allowed assignment: ${maxDelayThreshold}m · Total: ${reports.length} · Exceeded: ${exceededCount} · Avg Delay: ${avgDelay}m`
-              : `الحد الأقصى المسموح للإسناد: ${maxDelayThreshold} دقيقة · إجمالي البلاغات: ${reports.length} · تجاوزات الإسناد: ${exceededCount} · متوسط زمن الإسناد: ${avgDelay} دقيقة`}
+            {isFlowmeterActive
+              ? isEn
+                ? `Total readings: ${reports.length} · Quantity = after − before per area`
+                : `إجمالي القراءات: ${reports.length} · الكمية = بعد − قبل لكل منطقة`
+              : isEn
+                ? `Max allowed assignment: ${maxDelayThreshold}m · Total: ${reports.length} · Exceeded: ${exceededCount} · Avg Delay: ${avgDelay}m`
+                : `الحد الأقصى المسموح للإسناد: ${maxDelayThreshold} دقيقة · إجمالي البلاغات: ${reports.length} · تجاوزات الإسناد: ${exceededCount} · متوسط زمن الإسناد: ${avgDelay} دقيقة`}
           </p>
         </div>
         <div className="text-end text-[11px] text-slate-500 font-mono-num">
@@ -791,9 +829,13 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
               className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100"
             >
               {isCardsSummary
-                ? isEn
-                  ? 'Filtered Report Cards — Structured PDF Summary'
-                  : 'ملخص بطاقات البلاغات المصفاة (PDF منظم)'
+                ? isFlowmeterActive
+                  ? isEn
+                    ? 'Filtered Reading Cards — Structured PDF Summary'
+                    : 'ملخص بطاقات القراءات المصفاة (PDF منظم)'
+                  : isEn
+                    ? 'Filtered Report Cards — Structured PDF Summary'
+                    : 'ملخص بطاقات البلاغات المصفاة (PDF منظم)'
                 : isEn
                 ? 'Report Print Preview & PDF Export'
                 : 'معاينة التقرير وتصدير PDF'}

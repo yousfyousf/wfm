@@ -37,6 +37,7 @@ export interface DashboardSessionChangedDetail {
 
 export interface DashboardSessionCheckResult {
   authenticated: boolean;
+  isOwner?: boolean;
   offlineOrUnreachable: boolean;
   email?: string;
   expiresAt?: string;
@@ -48,6 +49,7 @@ export interface DashboardSessionCheckResult {
 
 export interface DashboardOtpVerifyResult {
   ok: boolean;
+  isOwner?: boolean;
   token: string | null;
   email?: string;
   expiresAt?: string;
@@ -276,6 +278,7 @@ export async function checkDashboardServerSession(options?: {
     const outcome = await getJsonFromBackendEndpoints<{
       ok?: boolean;
       authenticated?: boolean;
+      isOwner?: boolean;
       email?: string;
       expiresAt?: string;
       isContinuous?: boolean;
@@ -311,6 +314,7 @@ export async function checkDashboardServerSession(options?: {
       }
       return {
         authenticated: true,
+        isOwner: Boolean(outcome.data.isOwner),
         offlineOrUnreachable: false,
         email: outcome.data.email,
         expiresAt: outcome.data.expiresAt,
@@ -331,6 +335,7 @@ export async function checkDashboardServerSession(options?: {
       if (isContinuousSession && persisted?.token) {
         return {
           authenticated: true,
+          isOwner: persisted.email === OWNER_EMAIL,
           offlineOrUnreachable: true,
           email: persisted.email,
           expiresAt: persisted.expiresAt,
@@ -439,6 +444,7 @@ export async function verifyDashboardOtpCode(params: {
 
   const outcome = await postJsonToBackendEndpoints<{
     ok?: boolean;
+    isOwner?: boolean;
     email?: string;
     sessionToken?: string;
     token?: string;
@@ -493,6 +499,7 @@ export async function verifyDashboardOtpCode(params: {
 
   return {
     ok: true,
+    isOwner: Boolean(outcome.data?.isOwner),
     token,
     email: outcome.data?.email || cleanEmail,
     expiresAt: outcome.data?.expiresAt,

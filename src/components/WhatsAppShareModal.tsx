@@ -12,6 +12,7 @@ import {
   buildWhatsAppWebUrl,
   normalizeWhatsAppPhone,
 } from '../utils/whatsappShare';
+import type { TemplateKind } from '../utils/templateLabels';
 
 interface WhatsAppShareModalProps {
   isOpen: boolean;
@@ -34,6 +35,7 @@ interface WhatsAppShareModalProps {
   onShareFileNatively: () => Promise<void>;
   onDownloadExcelOnly: () => Promise<void>;
   onClose: () => void;
+  templateKind?: TemplateKind;
 }
 
 export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
@@ -57,7 +59,9 @@ export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
   onShareFileNatively,
   onDownloadExcelOnly,
   onClose,
+  templateKind = 'reports',
 }) => {
+  const isFlowmeter = templateKind === 'flowmeter';
   const [actionStatus, setActionStatus] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<boolean>(false);
 
@@ -254,7 +258,9 @@ export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
                   />
                 </div>
                 <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                  الجدول الكامل شاملاً نوع البلاغ والتأخير والمشكلات والصور
+                  {isFlowmeter
+                    ? 'الجدول الكامل شاملاً المنطقة والقراءة والكمية وصورة القراءة'
+                    : 'الجدول الكامل شاملاً نوع البلاغ والتأخير والمشكلات والصور'}
                 </p>
               </button>
 
@@ -283,7 +289,9 @@ export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
                   />
                 </div>
                 <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                  م، المقاول، الموقع، أمر العمل، تاريخ وبدء العملية، الواتساب، تاريخ ووقت الإسناد
+                  {isFlowmeter
+                    ? 'م، المنطقة، تاريخ القراءة، القراءة، الكمية اليومية، صورة القراءة'
+                    : 'م، المقاول، الموقع، أمر العمل، تاريخ وبدء العملية، الواتساب، تاريخ ووقت الإسناد'}
                 </p>
               </button>
             </div>
@@ -297,10 +305,10 @@ export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
               </strong>
             </div>
             <div>
-              <span className="text-slate-500 dark:text-slate-400 block">عدد البلاغات</span>
+              <span className="text-slate-500 dark:text-slate-400 block">{isFlowmeter ? 'عدد القراءات' : 'عدد البلاغات'}</span>
               <strong className="font-mono-num text-sm text-slate-900 dark:text-slate-100">
-                {monthReportsCount} بلاغ
-                {maxDelayThreshold > 0 && exceededCount > 0
+                {monthReportsCount} {isFlowmeter ? 'قراءة' : 'بلاغ'}
+                {!isFlowmeter && maxDelayThreshold > 0 && exceededCount > 0
                   ? ` (${exceededCount} متجاوز)`
                   : ''}
               </strong>

@@ -328,3 +328,121 @@ html.dark .glass-surface {
   }
 }
 
+
+/* تنسيق Excel على لوحة البلاغات: نفس خيارات التصدير (متغيرات من excelStyleCssVars) */
+table[data-xl-style="true"] {
+  font-size: var(--xl-body-size, 11.5px);
+}
+table[data-xl-style="true"] thead th {
+  background-color: var(--xl-header-bg, #1e3a5f);
+  color: var(--xl-header-color, #fff);
+  font-family: var(--xl-header-font, inherit);
+  font-size: var(--xl-header-size, 12px);
+  font-weight: var(--xl-header-weight, 700);
+  border: var(--xl-border-width, 1px) solid var(--xl-border-color, #cbd5e1);
+  min-width: calc(64px * var(--xl-col-scale, 1));
+}
+table[data-xl-style="true"] thead th:first-child,
+table[data-xl-style="true"] thead th:last-child {
+  min-width: 0;
+}
+table[data-xl-style="true"] tbody td,
+table[data-xl-style="true"] tfoot td {
+  border: var(--xl-border-width, 1px) solid var(--xl-border-color, #cbd5e1);
+  text-align: var(--xl-align, center);
+  white-space: var(--xl-wrap, normal);
+  height: var(--xl-row-height, auto);
+}
+table[data-xl-style="true"][data-xl-zebra="true"]
+  tbody
+  tr:nth-child(even):not([data-highlighted]):not([data-selected])
+  td {
+  background-color: color-mix(in srgb, var(--xl-zebra, #f8fafc) 72%, transparent);
+}
+.dark
+  table[data-xl-style="true"][data-xl-zebra="true"]
+  tbody
+  tr:nth-child(even):not([data-highlighted]):not([data-selected])
+  td {
+  background-color: color-mix(in srgb, var(--xl-zebra, #f8fafc) 16%, transparent);
+}
+table[data-xl-style="true"][data-xl-freeze-header="true"] thead th {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+}
+table[data-xl-style="true"]:not([data-xl-freeze-cols="0"]) thead th:nth-child(2),
+table[data-xl-style="true"]:not([data-xl-freeze-cols="0"]) tbody td:nth-child(2) {
+  position: sticky;
+  inset-inline-start: 2.5rem;
+  z-index: 5;
+}
+table[data-xl-style="true"]:not([data-xl-freeze-cols="0"]) tbody td:nth-child(2) {
+  background-color: var(--glass-bg, Canvas);
+}
+
+/* تحسين أنيميشن الواجهة: انتقالات ناعمة خفيفة دون إبطاء.
+   تُعطَّل تلقائياً مع prefers-reduced-motion (أعلاه) والوضع الخفيف. */
+html {
+  scroll-behavior: smooth;
+}
+button,
+a,
+[role="button"],
+select,
+input,
+textarea {
+  transition:
+    transform 0.15s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease,
+    opacity 0.15s ease;
+}
+button:not(:disabled):active,
+[role="button"]:active {
+  transform: scale(0.98);
+}
+button:focus-visible,
+a:focus-visible,
+[role="button"]:focus-visible {
+  outline: 2px solid var(--app-accent, #0ea5e9);
+  outline-offset: 2px;
+}
+.ui-card-hover {
+  transition:
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.22s ease;
+  will-change: transform;
+}
+@media (hover: hover) and (pointer: fine) {
+  .ui-card-hover:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
+  }
+}
+@keyframes uiFadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.ui-fade-slide-in {
+  animation: uiFadeSlideIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.low-spec-mode button,
+.low-spec-mode a,
+.low-spec-mode [role="button"],
+.low-spec-mode .ui-card-hover,
+.low-spec-mode .ui-fade-slide-in {
+  transition: none !important;
+  animation: none !important;
+}
+.low-spec-mode button:not(:disabled):active,
+.low-spec-mode .ui-card-hover:hover {
+  transform: none !important;
+}

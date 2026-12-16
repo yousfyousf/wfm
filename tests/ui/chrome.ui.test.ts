@@ -10,6 +10,7 @@ import { OneDriveSettingsModal } from '../../src/components/OneDriveSettingsModa
 import { ProgramCustomizerModal } from '../../src/components/ProgramCustomizerModal';
 import { ReportsTable } from '../../src/components/ReportsTable';
 import { DEFAULT_APPEARANCE } from '../../src/utils/appearance';
+import { DEFAULT_EXCEL_STYLE_CONFIG } from '../../src/utils/excelStyleConfig';
 import { AVATAR_PRESETS, resetCompanionPreferences } from '../../src/utils/companionConfig';
 import {
   CUSTOM_CURSOR_OPTIONS,
@@ -540,6 +541,7 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
           columnTitles: {},
           customColumns: [],
           excelStyle: {
+            ...DEFAULT_EXCEL_STYLE_CONFIG,
             presetId: 'formal',
             headerColor: '#1E3A5F',
             syncHeaderWithTheme: false,

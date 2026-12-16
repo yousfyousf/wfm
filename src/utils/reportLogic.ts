@@ -3,6 +3,7 @@ import {
   type AlertDelaySeverityTier,
   type CustomAlertSoundType,
 } from './alertAudio';
+import { collectSuggestions, filterRankedSuggestions } from './cellSuggestions';
 
 export type { AlertDelaySeverityTier, CustomAlertSoundType };
 
@@ -1798,41 +1799,27 @@ export function extractUniqueIssueSuggestions(
   field: 'reportIssue' | 'assignmentIssue',
   extraValues: string[] = []
 ): string[] {
-  const seen = new Set<string>();
-  const result: string[] = [];
-
-  const pushUnique = (raw: string | undefined) => {
-    const clean = (raw || '').trim();
-    if (!clean || seen.has(clean)) return;
-    seen.add(clean);
-    result.push(clean);
-  };
-
-  for (const r of reports) {
-    pushUnique(r[field]);
-  }
-  for (const val of extraValues) {
-    pushUnique(val);
-  }
-
-  return result;
+  // قيم فعلية مسجلة فقط، مرتبة بالأكثر تكراراً ثم الأحدث (تاريخ العملية/الإنشاء)
+  return collectSuggestions([
+    ...extraValues.map((value) => ({ value, timestamp: 0 })),
+    ...reports.map((r) => ({
+      value: r[field],
+      timestamp:
+        Date.parse(r.updatedAt || r.createdAt || '') ||
+        (() => {
+          const m = (r.operationDate || '').match(/^(\d{2})-(\d{2})-(\d{4})$/);
+          return m ? Date.parse(`${m[3]}-${m[2]}-${m[1]}`) || 0 : 0;
+        })(),
+    })),
+  ]);
 }
 
 export function filterIssueSuggestions(
   knownIssues: string[],
   query: string
 ): string[] {
-  const trimmed = (query || '').trim();
-  if (!trimmed || knownIssues.length === 0) return [];
-  const lower = trimmed.toLowerCase();
-  return knownIssues.filter((item) => {
-    const clean = (item || '').trim();
-    return (
-      clean.length > 0 &&
-      clean !== trimmed &&
-      clean.toLowerCase().includes(lower)
-    );
-  });
+  if (!(query || '').trim() || knownIssues.length === 0) return [];
+  return filterRankedSuggestions(knownIssues, query);
 }
 
 export interface ContractorProgressOverTimeItem {

@@ -68,6 +68,9 @@ export interface InAppAssistantProps {
   language?: SupportedLanguage;
   programName?: string;
   columnTitles?: Record<string, string>;
+  templateKind?: 'reports' | 'flowmeter' | 'custom';
+  screenSection?: string;
+  selectedMonth?: string;
   onOpenReportDetails?: (report: ReportRecord) => void;
   onTriggerAction?: (actionKey: string) => void;
   isVisible?: boolean;
@@ -201,6 +204,9 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
   language: propLanguage,
   programName,
   columnTitles,
+  templateKind,
+  screenSection,
+  selectedMonth,
   onOpenReportDetails,
   onTriggerAction,
   isVisible: propIsVisible,
@@ -866,6 +872,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
   ]);
   const [isTyping, setIsTyping] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const lastIntentRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     setMessages((prev) => [
@@ -1094,9 +1101,14 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
         language: activeLang,
         programName,
         columnTitles,
+        templateKind,
         turnCount: nextTurn,
+        screenSection,
+        selectedMonth,
+        lastIntentId: lastIntentRef.current,
       };
       const result = processAssistantQuery(trimmed, context);
+      if (result.intentId) lastIntentRef.current = result.intentId;
 
       const assistantMsg: AssistantMessage = {
         id: `assistant-${Date.now()}`,

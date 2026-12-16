@@ -6,6 +6,7 @@ import {
   buildWhatsAppSummaryMessage,
   buildWhatsAppWebUrl,
   normalizeWhatsAppPhone,
+  triggerBlobDownload,
 } from './whatsappShare';
 import { INITIAL_SEED_REPORTS } from './reportLogic';
 
@@ -52,4 +53,41 @@ test('builds month Excel filename and Arabic WhatsApp summary message', () => {
   assert.ok(msg.includes('إجمالي البلاغات: 2'));
   assert.ok(msg.includes('البلاغات المتجاوزة للحد (15 دقيقة): 2'));
   assert.ok(msg.includes('متابعة البلاغات_11-2026.xlsx'));
+});
+
+test('triggerBlobDownload uses Capacitor Filesystem + Share in the Android APK (no WebView blob downloads)', async () => {
+  const calls: Array<{ plugin: string; opts: Record<string, unknown> }> = [];
+  const g = globalThis as unknown as { window?: unknown };
+  const previousWindow = g.window;
+  g.window = {
+    Capacitor: {
+      Plugins: {
+        Filesystem: {
+          writeFile: async (opts: Record<string, unknown>) => {
+            calls.push({ plugin: 'Filesystem', opts });
+            return { uri: 'file:///cache/export.xlsx' };
+          },
+        },
+        Share: {
+          share: async (opts: Record<string, unknown>) => {
+            calls.push({ plugin: 'Share', opts });
+          },
+        },
+      },
+    },
+    setTimeout,
+  };
+  try {
+    triggerBlobDownload(new Blob(['xlsx-bytes']), 'export.xlsx');
+    // triggerBlobDownload is fire-and-forget; let the native path settle.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].plugin, 'Filesystem');
+    assert.equal(calls[0].opts.path, 'export.xlsx');
+    assert.equal(calls[0].opts.directory, 'CACHE');
+    assert.equal(calls[1].plugin, 'Share');
+    assert.equal(calls[1].opts.url, 'file:///cache/export.xlsx');
+  } finally {
+    g.window = previousWindow;
+  }
 });

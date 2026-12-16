@@ -1,6 +1,5 @@
 import {
   deleteJsonFromBackendEndpoints,
-  formatSyncDiagnosticSummary,
   getJsonFromBackendEndpoints,
   getOrCreateDeviceId,
   patchJsonToBackendEndpoints,
@@ -8,6 +7,7 @@ import {
   putJsonToBackendEndpoints,
 } from './telemetrySync';
 import { loadOperatorProfile } from './operatorProfile';
+import { toUserFacingError } from './userFacingError';
 import {
   getCustomProfanityRules,
   getScopedProfanityRules,
@@ -133,7 +133,6 @@ function buildActorQuery(): string {
   const deviceId = getOrCreateDeviceId();
   const params = new URLSearchParams();
   if (deviceId) params.set('deviceId', deviceId);
-  if (profile.phone) params.set('operatorPhone', profile.phone);
   if (profile.name) params.set('operatorName', profile.name);
   return params.toString();
 }
@@ -141,11 +140,8 @@ function buildActorQuery(): string {
 function buildActorHeaders(): Record<string, string> {
   const profile = loadOperatorProfile();
   const deviceId = getOrCreateDeviceId().replace(/[^\x20-\x7E]/g, '');
-  const cleanPhone = (profile.phone || '').replace(/[^\x20-\x7E]/g, '').trim();
-  return {
-    'X-Device-Id': deviceId,
-    ...(cleanPhone ? { 'X-Operator-Phone': cleanPhone } : {}),
-  };
+  void profile;
+  return { 'X-Device-Id': deviceId };
 }
 
 export async function compressImageFileToDataUrl(
@@ -418,9 +414,11 @@ export async function createSocialPost(params: {
   );
 
   if (!outcome.ok && outcome.retriable) {
-    const diag = formatSyncDiagnosticSummary();
-    const reasonText = [outcome.error, diag].filter(Boolean).join(' · ');
-    setLastSyncError(reasonText || 'تعذر الوصول للخادم أثناء نشر البوست');
+    // Raw diagnostics stay in the [SyncDiag] console log; users only see a
+    // short Arabic message without backend URLs or device ids.
+    setLastSyncError(
+      toUserFacingError(outcome.error, 'تعذر الوصول للخادم أثناء نشر البوست')
+    );
     enqueueOfflinePost({
       clientTempId,
       text: params.text,
@@ -430,16 +428,14 @@ export async function createSocialPost(params: {
     return {
       ok: false,
       queuedOffline: true,
-      error: reasonText
-        ? `تعذر الوصول للخادم (${reasonText}) — تم حفظ البوست في صندوق الانتظار وسيرفع تلقائياً.`
-        : 'تعذر الوصول للخادم حالياً — تم حفظ البوست في صندوق الانتظار وسيرفع تلقائياً.',
+      error: 'تعذر الاتصال بالخادم — تم حفظ البوست في صندوق الانتظار وسيرفع تلقائياً فور عودة الاتصال.',
     };
   }
 
   if (outcome.ok) {
     setLastSyncError(null);
   } else if (outcome.error) {
-    setLastSyncError(outcome.error);
+    setLastSyncError(toUserFacingError(outcome.error, 'تعذر الاتصال بالخادم، حاول لاحقاً.'));
   }
 
   return {
@@ -647,14 +643,14 @@ export async function createPostComment(
   );
 
   if (!outcome.ok && outcome.retriable) {
-    setLastSyncError(outcome.error || 'تعذر الوصول للخادم أثناء إرسال التعليق');
+    setLastSyncError(toUserFacingError(outcome.error, 'تعذر الوصول للخادم أثناء إرسال التعليق'));
     return enqueueAndQueue();
   }
 
   if (outcome.ok) {
     setLastSyncError(null);
   } else if (outcome.error) {
-    setLastSyncError(outcome.error);
+    setLastSyncError(toUserFacingError(outcome.error, 'تعذر الاتصال بالخادم، حاول لاحقاً.'));
   }
 
   return {
@@ -894,9 +890,9 @@ export async function sendChatMessage(params: {
   );
 
   if (!outcome.ok && outcome.retriable) {
-    const diag = formatSyncDiagnosticSummary();
-    const reasonText = [outcome.error, diag].filter(Boolean).join(' · ');
-    setLastSyncError(reasonText || 'تعذر الوصول للخادم أثناء إرسال الرسالة');
+    setLastSyncError(
+      toUserFacingError(outcome.error, 'تعذر الوصول للخادم أثناء إرسال الرسالة')
+    );
     enqueueOfflineChatMessage({
       clientTempId,
       recipientKey: params.recipientKey,
@@ -907,14 +903,14 @@ export async function sendChatMessage(params: {
     return {
       ok: false,
       queuedOffline: true,
-      error: reasonText || outcome.error,
+      error: 'تعذر الاتصال بالخادم — تم حفظ الرسالة في الانتظار وستُرسل فور عودة الاتصال.',
     };
   }
 
   if (outcome.ok) {
     setLastSyncError(null);
   } else if (outcome.error) {
-    setLastSyncError(outcome.error);
+    setLastSyncError(toUserFacingError(outcome.error, 'تعذر الاتصال بالخادم، حاول لاحقاً.'));
   }
 
   return {

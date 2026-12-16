@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
 import { exportReportsToExcelBlob } from './excelExport';
+import { DEFAULT_EXCEL_STYLE_CONFIG } from './excelStyleConfig';
 import { ReportRecord } from './reportLogic';
 import {
   formatReleaseAssetSize,
@@ -66,6 +67,7 @@ test('exportReportsToExcelBlob applies external Excel table style preset, header
     exportFormat: 'detailed',
     programName: 'نظام مراقبة كميات الضخ',
     styleConfig: {
+      ...DEFAULT_EXCEL_STYLE_CONFIG,
       presetId: 'summary_totals',
       headerColor: '#0F766E',
       syncHeaderWithTheme: false,
@@ -108,6 +110,7 @@ test('exportReportsToExcelBlob syncs Excel header color with active app theme ac
     exportFormat: 'summary',
     activeAccentColor: '#7C3AED',
     styleConfig: {
+      ...DEFAULT_EXCEL_STYLE_CONFIG,
       presetId: 'formal',
       headerColor: '#1E3A5F',
       syncHeaderWithTheme: true,

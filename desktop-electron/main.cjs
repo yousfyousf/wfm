@@ -679,6 +679,7 @@ function createMainWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
       backgroundThrottling: false,
     },
   });
@@ -764,6 +765,14 @@ function createMainWindow() {
 
   if (fs.existsSync(targetHtml)) {
     mainWindow.loadFile(targetHtml);
+  } else if (app.isPackaged) {
+    // A packaged build without dist/ is corrupt; never point the installed
+    // app at whatever happens to listen on localhost:3000.
+    dialog.showErrorBox(
+      'نظام المتابعة',
+      'ملفات البرنامج غير مكتملة (dist/index.html مفقود). أعد تثبيت البرنامج.'
+    );
+    performFinalQuit();
   } else {
     mainWindow.loadURL('http://localhost:3000');
   }
@@ -958,19 +967,35 @@ function isPinnedGitHubReleaseUrl(rawUrl) {
   try {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.toLowerCase();
-    if (host === 'github.com') {
-      return parsed.pathname.toLowerCase().startsWith('/yousfyousf/wfm/');
-    }
-    return host === 'objects.githubusercontent.com' || host === 'release-assets.githubusercontent.com';
+    if (parsed.hostname.toLowerCase() !== 'github.com') return false;
+    return /^\/yousfyousf\/wfm\/releases\/download\/[^/]+\/[^/]+\.exe$/i.test(
+      parsed.pathname
+    );
   } catch {
     return false;
   }
 }
 
-function downloadFileWithProgress(url, destPath, onProgress, redirectsLeft = 6) {
+// GitHub redirects release downloads to a signed githubusercontent URL.
+// Those hosts must never be accepted as a starting URL (anyone can host an
+// EXE there), only as a redirect hop from a pinned release URL above.
+function isGitHubReleaseRedirectUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'objects.githubusercontent.com' ||
+      host === 'release-assets.githubusercontent.com'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function downloadFileWithProgress(url, destPath, onProgress, redirectsLeft = 6, isRedirectHop = false) {
   return new Promise((resolve, reject) => {
-    if (!isPinnedGitHubReleaseUrl(url)) {
+    if (!isPinnedGitHubReleaseUrl(url) && !(isRedirectHop && isGitHubReleaseRedirectUrl(url))) {
       reject(new Error('رابط التحديث غير مصرح به — المستودع المثبت هو yousfyousf/wfm فقط.'));
       return;
     }
@@ -987,7 +1012,7 @@ function downloadFileWithProgress(url, destPath, onProgress, redirectsLeft = 6) 
         ) {
           res.resume();
           const nextUrl = new URL(res.headers.location, url).toString();
-          downloadFileWithProgress(nextUrl, destPath, onProgress, redirectsLeft - 1)
+          downloadFileWithProgress(nextUrl, destPath, onProgress, redirectsLeft - 1, true)
             .then(resolve)
             .catch(reject);
           return;
@@ -1004,6 +1029,10 @@ function downloadFileWithProgress(url, destPath, onProgress, redirectsLeft = 6) 
 
         res.on('data', (chunk) => {
           receivedBytes += chunk.length;
+          if (receivedBytes > 500 * 1024 * 1024) {
+            req.destroy(new Error('ملف التحديث أكبر من الحد المسموح.'));
+            return;
+          }
           if (onProgress) {
             const percent =
               totalBytes > 0 ? Math.min(99, Math.round((receivedBytes / totalBytes) * 100)) : 50;
@@ -1102,19 +1131,25 @@ async function fetchGitHubLatestExeAsset() {
   }
 
   const assets = Array.isArray(releaseData?.assets) ? releaseData.assets : [];
+  const wanted = isPortableRuntime() ? 'portable' : 'setup';
   const exeAsset =
     assets.find(
       (a) =>
         typeof a?.name === 'string' &&
-        a.name.toLowerCase().includes('setup') &&
+        a.name.toLowerCase().includes(wanted) &&
         a.name.toLowerCase().endsWith('.exe')
     ) ||
     assets.find(
       (a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.exe')
     );
 
-  if (exeAsset && exeAsset.browser_download_url) {
-    return exeAsset.browser_download_url;
+  if (exeAsset && isPinnedGitHubReleaseUrl(exeAsset.browser_download_url)) {
+    const digest =
+      typeof exeAsset.digest === 'string' &&
+      /^sha256:[0-9a-f]{64}$/i.test(exeAsset.digest)
+        ? exeAsset.digest.slice('sha256:'.length).toLowerCase()
+        : '';
+    return { url: exeAsset.browser_download_url, sha256: digest };
   }
   throw new Error('لم يتم العثور على ملف تثبيت EXE في الإصدار الأحدث.');
 }
@@ -1131,15 +1166,24 @@ ipcMain.handle('install-in-app-update', async (event, { downloadUrl } = {}) => {
   try {
     sendProgress(5, 'جاري تجهيز حزمة التحديث داخل البرنامج...');
     let resolvedUrl =
-      typeof downloadUrl === 'string' &&
-      isPinnedGitHubReleaseUrl(downloadUrl) &&
-      /\.exe(\?.*)?$/i.test(downloadUrl)
+      typeof downloadUrl === 'string' && isPinnedGitHubReleaseUrl(downloadUrl)
         ? downloadUrl
         : '';
+    // A portable copy must not "update" into the NSIS installer (its data
+    // lives beside the portable EXE), and vice versa.
+    if (
+      resolvedUrl &&
+      isPortableRuntime() !== /portable/i.test(new URL(resolvedUrl).pathname)
+    ) {
+      resolvedUrl = '';
+    }
+    let expectedSha256 = '';
 
     if (!resolvedUrl) {
       try {
-        resolvedUrl = await fetchGitHubLatestExeAsset();
+        const asset = await fetchGitHubLatestExeAsset();
+        resolvedUrl = asset.url;
+        expectedSha256 = asset.sha256;
       } catch {
         // fallback: clear HTTP cache and reload the app window in-place
         if (mainWindowRef && !mainWindowRef.isDestroyed()) {
@@ -1158,8 +1202,15 @@ ipcMain.handle('install-in-app-update', async (event, { downloadUrl } = {}) => {
     const safeFileName = safeBaseName.toLowerCase().endsWith('.exe')
       ? safeBaseName
       : `${safeBaseName}.exe`;
-    const tempRoot = path.resolve(app.getPath('temp'));
-    const tempInstallerPath = path.resolve(tempRoot, safeFileName);
+    const tempRoot = path.resolve(
+      isPortableRuntime() ? process.env.PORTABLE_EXECUTABLE_DIR : app.getPath('temp')
+    );
+    // Beside the running portable EXE the download needs a different name:
+    // Windows locks the running executable against overwriting.
+    const destFileName = isPortableRuntime()
+      ? safeFileName.replace(/\.exe$/i, '-update.exe')
+      : safeFileName;
+    const tempInstallerPath = path.resolve(tempRoot, destFileName);
     if (!tempInstallerPath.startsWith(tempRoot + path.sep)) {
       return { ok: false, error: 'مسار ملف التحديث غير آمن.' };
     }
@@ -1169,6 +1220,24 @@ ipcMain.handle('install-in-app-update', async (event, { downloadUrl } = {}) => {
       sendProgress(percent, typeof msg === 'string' ? msg : `جاري تنزيل التحديث (${percent}%)...`);
     });
 
+    // Verify the download is really a Windows PE executable before running
+    // it, and — when GitHub published a digest for the asset — that its
+    // SHA-256 matches. (The EXE itself is unsigned; see signExecutable.)
+    const downloaded = fs.readFileSync(tempInstallerPath);
+    if (downloaded[0] !== 0x4d || downloaded[1] !== 0x5a) {
+      try { fs.unlinkSync(tempInstallerPath); } catch { /* ignore */ }
+      return { ok: false, error: 'ملف التحديث المنزّل ليس ملفاً تنفيذياً صالحاً.' };
+    }
+    if (expectedSha256) {
+      const actualSha256 = crypto
+        .createHash('sha256')
+        .update(downloaded)
+        .digest('hex');
+      if (actualSha256 !== expectedSha256) {
+        try { fs.unlinkSync(tempInstallerPath); } catch { /* ignore */ }
+        return { ok: false, error: 'بصمة ملف التحديث لا تطابق البصمة المنشورة على GitHub.' };
+      }
+    }
     sendProgress(100, 'جاري تثبيت التحديث وإعادة تشغيل البرنامج...');
     const isSetupInstaller = /setup/i.test(safeFileName);
     const child = isSetupInstaller

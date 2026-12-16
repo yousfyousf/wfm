@@ -1484,6 +1484,7 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
   loadFromDisk();
 
   const upsertWorkspace = (params: {
+    ownerKey?: unknown;
     deviceId?: unknown;
     operatorName?: unknown;
     operatorPhone?: unknown;
@@ -1509,7 +1510,8 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     const cleanName = sanitizeTextField(params.operatorName, 100) || 'مستخدم_عام';
     const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
     const cleanVersion = sanitizeTextField(params.version, 24) || '1.0.0';
-    const userKey = cleanDeviceId;
+    const ownerKey = sanitizeTextField(params.ownerKey, 80);
+    const userKey = ownerKey || cleanDeviceId;
     const directExisting = workspaces.get(userKey);
 
     const normName = normalizeIdentityName(cleanName);
@@ -1519,16 +1521,37 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
       normName !== normalizeIdentityName('مستخدم_عام') &&
       Boolean(normPhone);
 
-    const siblingMatches: StoredUserWorkspace[] = hasVerifiedIdentity
-      ? Array.from(workspaces.values()).filter(
-          (w) =>
-            w.userKey !== userKey &&
-            normalizeIdentityName(w.operatorName) === normName &&
-            normalizeCanonicalPhoneForMatch(w.operatorPhone) === normPhone
-        )
-      : [];
+    // Authenticated snapshots are bound to the caller's public identity.
+    // A legacy device-keyed workspace is claimed only when device, name and
+    // phone all match the approved identity; name+phone alone never merges
+    // or deletes another workspace.
+    const legacyClaim =
+      ownerKey && cleanDeviceId !== userKey ? workspaces.get(cleanDeviceId) : undefined;
+    const legacyMatches =
+      legacyClaim &&
+      hasVerifiedIdentity &&
+      normalizeIdentityName(legacyClaim.operatorName) === normName &&
+      normalizeCanonicalPhoneForMatch(legacyClaim.operatorPhone) === normPhone
+        ? [legacyClaim]
+        : [];
+    const siblingMatches: StoredUserWorkspace[] = ownerKey
+      ? legacyMatches
+      : hasVerifiedIdentity
+        ? Array.from(workspaces.values()).filter(
+            (w) =>
+              w.userKey !== userKey &&
+              normalizeIdentityName(w.operatorName) === normName &&
+              normalizeCanonicalPhoneForMatch(w.operatorPhone) === normPhone
+          )
+        : [];
 
-    const existing = directExisting;
+    const existing = directExisting || legacyMatches[0];
+    if (!existing && workspaces.size >= MAX_USER_WORKSPACES) {
+      // Never evict another user's workspace to make room.
+      throw Object.assign(new Error('workspace_capacity_reached'), {
+        code: 'workspace_capacity_reached',
+      });
+    }
 
     const incomingPrefsTs = sanitizeSafeIsoTimestamp(params.preferencesUpdatedAt);
     const incomingPrefsMs = parseIsoTimestampMs(incomingPrefsTs);
@@ -1772,18 +1795,9 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     };
 
     for (const sib of siblingMatches) {
-      workspaces.delete(sib.userKey);
+      if (sib.userKey !== userKey) workspaces.delete(sib.userKey);
     }
     workspaces.set(userKey, record);
-
-    if (workspaces.size > MAX_USER_WORKSPACES) {
-      const oldest = Array.from(workspaces.values()).sort(
-        (a, b) => new Date(a.lastSyncedAt).getTime() - new Date(b.lastSyncedAt).getTime()
-      )[0];
-      if (oldest && oldest.userKey !== userKey) {
-        workspaces.delete(oldest.userKey);
-      }
-    }
 
     saveToDisk();
 
@@ -1916,6 +1930,8 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
   const restoreByIdentity = (params: {
     operatorName?: unknown;
     operatorPhone?: unknown;
+    ownerKey?: unknown;
+    deviceId?: unknown;
   }): {
     matched: boolean;
     operatorName: string;
@@ -1960,12 +1976,21 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
       };
     }
 
+    const ownerKey = sanitizeTextField(params.ownerKey, 80);
+    const deviceId = sanitizeTextField(params.deviceId, 64);
     const matchingWorkspaces = Array.from(workspaces.values())
-      .filter(
-        (w) =>
+      .filter((w) => {
+        const identityMatches =
           normalizeIdentityName(w.operatorName) === cleanNameNorm &&
-          normalizeCanonicalPhoneForMatch(w.operatorPhone) === cleanPhoneNorm
-      )
+          normalizeCanonicalPhoneForMatch(w.operatorPhone) === cleanPhoneNorm;
+        if (!ownerKey) return identityMatches;
+        // Authenticated restore: own workspace, plus a legacy device-keyed
+        // workspace only when device + name + phone all match.
+        return (
+          w.userKey === ownerKey ||
+          (identityMatches && Boolean(deviceId) && w.deviceId === deviceId && w.userKey === deviceId)
+        );
+      })
       .sort((a, b) => new Date(b.lastSyncedAt).getTime() - new Date(a.lastSyncedAt).getTime());
 
     if (matchingWorkspaces.length === 0) {
@@ -2325,6 +2350,15 @@ export function createBannedUsersStore(options?: { persistFilePath?: string }) {
 
 
 const MAX_USER_APPROVALS = 5000;
+const MAX_APPROVAL_DEVICES = 8;
+
+export interface StoredApprovalDevice {
+  deviceId: string;
+  /** SHA-256 hex of that device's secret. Never exposed via any API. */
+  deviceSecretHash: string;
+  addedAt: string;
+  lastLoginAt?: string;
+}
 
 export interface StoredUserApproval {
   userKey: string;
@@ -2333,8 +2367,147 @@ export interface StoredUserApproval {
   operatorPhone?: string;
   status: 'pending' | 'approved' | 'suspended';
   requestedAt: string;
+  /** First registration time (falls back to requestedAt for legacy rows). */
+  registeredAt?: string;
+  lastLoginAt?: string;
   decidedAt?: string;
   decidedBy?: string;
+  /** Opaque public identity (usr_…); never derived from the phone number. */
+  publicId?: string;
+  /** SHA-256 hex of the primary device secret. Never exposed via APIs. */
+  deviceSecretHash?: string;
+  /**
+   * Every device bound to this approved identity. A new device joins this
+   * list only after a correct name+phone+password login (or owner-approved
+   * rebind); approval itself is granted once per person, not per login.
+   */
+  devices?: StoredApprovalDevice[];
+  /** scrypt hash (salted). Never exposed via any API, dashboard included. */
+  passwordHash?: string;
+  passwordSetAt?: string;
+  /** Owner forced a password change at next login. */
+  passwordResetRequired?: boolean;
+  /** Bumped on suspend/rebind/transfer/password-reset to revoke tokens. */
+  epoch?: number;
+  /** Set on a pending rebind request targeting an existing approval key. */
+  rebindOf?: string;
+}
+
+/** Dashboard/status-safe projection: no secret or password hash, ever. */
+export type PublicUserApproval = Omit<
+  StoredUserApproval,
+  'deviceSecretHash' | 'passwordHash' | 'devices'
+> & {
+  hasPassword: boolean;
+  passwordResetRequired: boolean;
+  deviceCount: number;
+};
+
+export const OPERATOR_PASSWORD_MIN_LENGTH = 6;
+export const OPERATOR_PASSWORD_MAX_LENGTH = 128;
+
+export function isValidOperatorPassword(raw: unknown): raw is string {
+  return (
+    typeof raw === 'string' &&
+    raw.length >= OPERATOR_PASSWORD_MIN_LENGTH &&
+    raw.length <= OPERATOR_PASSWORD_MAX_LENGTH
+  );
+}
+
+const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1, keyLen: 64, maxmem: 64 * 1024 * 1024 };
+
+/** Salted scrypt hash: `scrypt$N$r$p$saltB64$hashB64`. Plaintext never stored. */
+export function hashOperatorPassword(password: string): string {
+  const salt = crypto.randomBytes(16);
+  const derived = crypto.scryptSync(String(password), salt, SCRYPT_PARAMS.keyLen, {
+    N: SCRYPT_PARAMS.N,
+    r: SCRYPT_PARAMS.r,
+    p: SCRYPT_PARAMS.p,
+    maxmem: SCRYPT_PARAMS.maxmem,
+  });
+  return [
+    'scrypt',
+    SCRYPT_PARAMS.N,
+    SCRYPT_PARAMS.r,
+    SCRYPT_PARAMS.p,
+    salt.toString('base64'),
+    derived.toString('base64'),
+  ].join('$');
+}
+
+export function isValidOperatorPasswordHash(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const parts = raw.split('$');
+  return (
+    parts.length === 6 &&
+    parts[0] === 'scrypt' &&
+    /^\d+$/.test(parts[1]) &&
+    /^\d+$/.test(parts[2]) &&
+    /^\d+$/.test(parts[3]) &&
+    parts[4].length >= 16 &&
+    parts[5].length >= 32
+  );
+}
+
+export function verifyOperatorPasswordHash(
+  storedHash: unknown,
+  password: unknown
+): boolean {
+  if (!isValidOperatorPasswordHash(storedHash) || typeof password !== 'string' || !password) {
+    return false;
+  }
+  try {
+    const [, nRaw, rRaw, pRaw, saltB64, hashB64] = storedHash.split('$');
+    const N = Number(nRaw);
+    const r = Number(rRaw);
+    const p = Number(pRaw);
+    // Bound parameters from disk so a corrupt row cannot DoS the process.
+    if (!Number.isInteger(N) || N < 1024 || N > 65536 || (N & (N - 1)) !== 0) return false;
+    if (!Number.isInteger(r) || r < 1 || r > 16 || !Number.isInteger(p) || p < 1 || p > 8) {
+      return false;
+    }
+    const expected = Buffer.from(hashB64, 'base64');
+    if (expected.length < 32 || expected.length > 128) return false;
+    const derived = crypto.scryptSync(password, Buffer.from(saltB64, 'base64'), expected.length, {
+      N,
+      r,
+      p,
+      maxmem: 128 * 1024 * 1024,
+    });
+    return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Name comparison for credential login: forgiving about Arabic letter forms
+ * and spacing, strict about the actual name. Used only together with the
+ * phone number and a correct password.
+ */
+export function normalizeOperatorNameForCredentialMatch(raw?: unknown): string {
+  return sanitizeTextField(raw, 100)
+    .replace(/[ً-ٰٟ]/g, '')
+    .replace(/[إأآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export function hashDeviceSecret(secret: string): string {
+  return crypto.createHash('sha256').update(String(secret || ''), 'utf8').digest('hex');
+}
+
+export function isValidDeviceSecretHash(raw: unknown): raw is string {
+  return typeof raw === 'string' && /^[0-9a-f]{64}$/i.test(raw.trim());
+}
+
+function generatePublicId(): string {
+  return `usr_${crypto.randomBytes(16).toString('hex')}`;
 }
 
 export interface RegisteredUser {
@@ -2468,10 +2641,14 @@ export function createUserApprovalStore(options?: { persistFilePath?: string }) 
         for (const item of parsed.slice(0, MAX_USER_APPROVALS)) {
           if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
           const a = item as Record<string, unknown>;
-          const userKey = sanitizeTextField(a.userKey, 80);
+          const userKey = sanitizeTextField(a.userKey, 120);
           if (!userKey) continue;
           const status =
             a.status === 'approved' || a.status === 'suspended' ? a.status : 'pending';
+          const publicId =
+            typeof a.publicId === 'string' && /^usr_[0-9a-f]{32}$/.test(a.publicId)
+              ? a.publicId
+              : undefined;
           approvals.set(userKey, {
             userKey,
             ...(a.deviceId ? { deviceId: sanitizeTextField(a.deviceId, 64) } : {}),
@@ -2486,6 +2663,53 @@ export function createUserApprovalStore(options?: { persistFilePath?: string }) 
               ? { decidedAt: new Date(a.decidedAt).toISOString() }
               : {}),
             ...(a.decidedBy ? { decidedBy: sanitizeTextField(a.decidedBy, 120) } : {}),
+            ...(publicId ? { publicId } : {}),
+            ...(isValidDeviceSecretHash(a.deviceSecretHash)
+              ? { deviceSecretHash: String(a.deviceSecretHash).toLowerCase() }
+              : {}),
+            ...(Array.isArray(a.devices)
+              ? {
+                  devices: a.devices
+                    .filter(
+                      (d): d is Record<string, unknown> =>
+                        Boolean(d) && typeof d === 'object' && !Array.isArray(d)
+                    )
+                    .map((d) => ({
+                      deviceId: sanitizeTextField(d.deviceId, 64),
+                      deviceSecretHash: isValidDeviceSecretHash(d.deviceSecretHash)
+                        ? String(d.deviceSecretHash).toLowerCase()
+                        : '',
+                      addedAt:
+                        typeof d.addedAt === 'string' && !Number.isNaN(Date.parse(d.addedAt))
+                          ? new Date(d.addedAt).toISOString()
+                          : new Date().toISOString(),
+                      ...(typeof d.lastLoginAt === 'string' &&
+                      !Number.isNaN(Date.parse(d.lastLoginAt))
+                        ? { lastLoginAt: new Date(d.lastLoginAt).toISOString() }
+                        : {}),
+                    }))
+                    .filter((d) => d.deviceId && d.deviceSecretHash)
+                    .slice(0, MAX_APPROVAL_DEVICES),
+                }
+              : {}),
+            ...(isValidOperatorPasswordHash(a.passwordHash)
+              ? { passwordHash: a.passwordHash }
+              : {}),
+            ...(typeof a.passwordSetAt === 'string' && !Number.isNaN(Date.parse(a.passwordSetAt))
+              ? { passwordSetAt: new Date(a.passwordSetAt).toISOString() }
+              : {}),
+            ...(a.passwordResetRequired === true ? { passwordResetRequired: true } : {}),
+            ...(typeof a.registeredAt === 'string' && !Number.isNaN(Date.parse(a.registeredAt))
+              ? { registeredAt: new Date(a.registeredAt).toISOString() }
+              : {}),
+            ...(typeof a.lastLoginAt === 'string' && !Number.isNaN(Date.parse(a.lastLoginAt))
+              ? { lastLoginAt: new Date(a.lastLoginAt).toISOString() }
+              : {}),
+            epoch:
+              typeof a.epoch === 'number' && Number.isFinite(a.epoch)
+                ? Math.max(0, Math.trunc(a.epoch))
+                : 0,
+            ...(a.rebindOf ? { rebindOf: sanitizeTextField(a.rebindOf, 120) } : {}),
           });
         }
       }
@@ -2497,8 +2721,7 @@ export function createUserApprovalStore(options?: { persistFilePath?: string }) 
   const saveToDisk = () => {
     if (!persistFilePath) return;
     try {
-      const list = Array.from(approvals.values()).slice(0, MAX_USER_APPROVALS);
-      atomicWriteJsonSync(persistFilePath, list);
+      atomicWriteJsonSync(persistFilePath, Array.from(approvals.values()), { mode: 0o600 });
     } catch {
       // ignore disk persistence failures
     }
@@ -2506,55 +2729,273 @@ export function createUserApprovalStore(options?: { persistFilePath?: string }) 
 
   loadFromDisk();
 
+  const evictOverflowPending = (protectedKey: string) => {
+    while (approvals.size > MAX_USER_APPROVALS) {
+      const oldestPending = Array.from(approvals.values())
+        .filter((e) => e.status === 'pending' && e.userKey !== protectedKey)
+        .sort((a, b) => Date.parse(a.requestedAt) - Date.parse(b.requestedAt))[0];
+      if (!oldestPending) break;
+      approvals.delete(oldestPending.userKey);
+    }
+  };
+
+  /** All devices bound to an entry, merging the legacy primary fields. */
+  const entryDevices = (entry: StoredUserApproval): StoredApprovalDevice[] => {
+    const byId = new Map<string, StoredApprovalDevice>();
+    for (const d of entry.devices || []) {
+      if (d.deviceId && d.deviceSecretHash) byId.set(d.deviceId, d);
+    }
+    if (entry.deviceId && entry.deviceSecretHash && !byId.has(entry.deviceId)) {
+      byId.set(entry.deviceId, {
+        deviceId: entry.deviceId,
+        deviceSecretHash: entry.deviceSecretHash,
+        addedAt: entry.registeredAt || entry.requestedAt,
+        ...(entry.lastLoginAt ? { lastLoginAt: entry.lastLoginAt } : {}),
+      });
+    }
+    return Array.from(byId.values());
+  };
+
+  const isSecretHashBound = (entry: StoredUserApproval, hash?: string): boolean =>
+    Boolean(hash) && entryDevices(entry).some((d) => d.deviceSecretHash === hash);
+
+  /** Bind (or refresh) a device on an entry. Caller must have proven identity. */
+  const bindDeviceToEntry = (
+    entry: StoredUserApproval,
+    deviceId: string,
+    deviceSecretHash: string
+  ): void => {
+    const now = new Date().toISOString();
+    const devices = entryDevices(entry).filter((d) => d.deviceId !== deviceId);
+    devices.push({ deviceId, deviceSecretHash, addedAt: now, lastLoginAt: now });
+    entry.devices = devices.slice(-MAX_APPROVAL_DEVICES);
+    entry.deviceId = deviceId;
+    entry.deviceSecretHash = deviceSecretHash;
+  };
+
   const requestAccess = (params: {
     userKey: string;
     deviceId?: string;
     operatorName?: string;
     operatorPhone?: string;
+    deviceSecretHash?: string;
+    /** Registration password; hashed with scrypt before storage, never kept raw. */
+    password?: string;
   }): StoredUserApproval => {
     const cleanKey = sanitizeTextField(params.userKey, 80) || sanitizeTextField(params.deviceId, 64) || 'unknown';
-    const existing = approvals.get(cleanKey);
-    if (existing && existing.status === 'approved') {
-      return existing;
+    const cleanDeviceId = sanitizeTextField(params.deviceId, 64) || cleanKey;
+    const cleanHash = isValidDeviceSecretHash(params.deviceSecretHash)
+      ? String(params.deviceSecretHash).toLowerCase()
+      : undefined;
+    // A device already bound to an approved identity (e.g. a second device
+    // linked by credential login) resolves to that identity, so re-requesting
+    // access never creates a duplicate pending row needing fresh approval.
+    const existing = approvals.get(cleanKey) || getByDeviceId(cleanDeviceId) || undefined;
+    const passwordFields = (): Partial<StoredUserApproval> =>
+      isValidOperatorPassword(params.password)
+        ? {
+            passwordHash: hashOperatorPassword(params.password),
+            passwordSetAt: new Date().toISOString(),
+            passwordResetRequired: false,
+          }
+        : {};
+
+    // An approved/suspended record is never silently overwritten, and its
+    // password is never changed by an access request. A request carrying a
+    // new device secret becomes a separate owner-visible rebind request; the
+    // original identity stays valid until the owner approves. (The normal
+    // new-device path is credential login, which needs no owner approval.)
+    if (existing && existing.status !== 'pending') {
+      if (!cleanHash || isSecretHashBound(existing, cleanHash)) {
+        return existing;
+      }
+      const rebindKey = `${existing.userKey}#rebind-${cleanHash.slice(0, 12)}`;
+      const priorRebind = approvals.get(rebindKey);
+      if (priorRebind) return priorRebind;
+      const rebind: StoredUserApproval = {
+        userKey: rebindKey,
+        deviceId: cleanDeviceId || existing.deviceId,
+        operatorName: sanitizeTextField(params.operatorName, 100) || existing.operatorName,
+        operatorPhone: sanitizePhoneField(params.operatorPhone, 30) || existing.operatorPhone,
+        status: 'pending',
+        requestedAt: new Date().toISOString(),
+        ...(existing.registeredAt ? { registeredAt: existing.registeredAt } : {}),
+        publicId: existing.publicId,
+        deviceSecretHash: cleanHash,
+        epoch: existing.epoch || 0,
+        rebindOf: existing.userKey,
+      };
+      approvals.set(rebindKey, rebind);
+      evictOverflowPending(rebindKey);
+      saveToDisk();
+      return rebind;
     }
+
+    if (existing?.deviceSecretHash && cleanHash && !isSecretHashBound(existing, cleanHash)) {
+      // Pending record already bound to another secret: keep both visible to
+      // the owner instead of silently swapping the secret under review.
+      const altKey = `${existing.userKey}#alt-${cleanHash.slice(0, 12)}`;
+      const priorAlt = approvals.get(altKey);
+      if (priorAlt) return priorAlt;
+      const now = new Date().toISOString();
+      const alt: StoredUserApproval = {
+        userKey: altKey,
+        deviceId: cleanDeviceId || existing.deviceId,
+        operatorName: sanitizeTextField(params.operatorName, 100) || existing.operatorName,
+        operatorPhone: sanitizePhoneField(params.operatorPhone, 30) || existing.operatorPhone,
+        status: 'pending',
+        requestedAt: now,
+        registeredAt: now,
+        publicId: generatePublicId(),
+        deviceSecretHash: cleanHash,
+        devices: [{ deviceId: cleanDeviceId, deviceSecretHash: cleanHash, addedAt: now }],
+        ...passwordFields(),
+        epoch: 0,
+      };
+      approvals.set(altKey, alt);
+      evictOverflowPending(altKey);
+      saveToDisk();
+      return alt;
+    }
+
+    const now = new Date().toISOString();
     const entry: StoredUserApproval = {
-      userKey: cleanKey,
-      ...(params.deviceId ? { deviceId: sanitizeTextField(params.deviceId, 64) } : {}),
-      ...(params.operatorName ? { operatorName: sanitizeTextField(params.operatorName, 100) } : {}),
-      ...(params.operatorPhone ? { operatorPhone: sanitizePhoneField(params.operatorPhone, 30) } : {}),
-      status: existing?.status === 'suspended' ? 'suspended' : 'pending',
-      requestedAt: existing?.requestedAt || new Date().toISOString(),
-      ...(existing?.decidedAt ? { decidedAt: existing.decidedAt } : {}),
-      ...(existing?.decidedBy ? { decidedBy: existing.decidedBy } : {}),
+      userKey: existing?.userKey || cleanKey,
+      ...(cleanDeviceId ? { deviceId: cleanDeviceId } : {}),
+      ...(params.operatorName
+        ? { operatorName: sanitizeTextField(params.operatorName, 100) }
+        : existing?.operatorName
+          ? { operatorName: existing.operatorName }
+          : {}),
+      ...(params.operatorPhone
+        ? { operatorPhone: sanitizePhoneField(params.operatorPhone, 30) }
+        : existing?.operatorPhone
+          ? { operatorPhone: existing.operatorPhone }
+          : {}),
+      status: 'pending',
+      requestedAt: existing?.requestedAt || now,
+      registeredAt: existing?.registeredAt || existing?.requestedAt || now,
+      ...(existing?.lastLoginAt ? { lastLoginAt: existing.lastLoginAt } : {}),
+      publicId: existing?.publicId || generatePublicId(),
+      ...(cleanHash || existing?.deviceSecretHash
+        ? { deviceSecretHash: cleanHash || existing?.deviceSecretHash }
+        : {}),
+      ...(existing?.passwordHash
+        ? {
+            passwordHash: existing.passwordHash,
+            ...(existing.passwordSetAt ? { passwordSetAt: existing.passwordSetAt } : {}),
+            ...(existing.passwordResetRequired ? { passwordResetRequired: true } : {}),
+          }
+        : {}),
+      // A still-pending registration may correct its password by re-submitting
+      // from the same bound device secret; approved records never reach here.
+      ...passwordFields(),
+      epoch: existing?.epoch || 0,
     };
-    approvals.set(cleanKey, entry);
-    if (approvals.size > MAX_USER_APPROVALS) {
-      const oldestKey = approvals.keys().next().value;
-      if (oldestKey && oldestKey !== cleanKey) approvals.delete(oldestKey);
+    if (cleanDeviceId && entry.deviceSecretHash) {
+      entry.devices = entryDevices(entry);
+      if (!entry.devices.some((d) => d.deviceId === cleanDeviceId)) {
+        entry.devices.push({
+          deviceId: cleanDeviceId,
+          deviceSecretHash: entry.deviceSecretHash,
+          addedAt: now,
+        });
+      }
     }
+    approvals.set(entry.userKey, entry);
+    evictOverflowPending(entry.userKey);
     saveToDisk();
     return entry;
   };
 
-  const approveUser = (rawUserKey: string, decidedBy?: string): StoredUserApproval | null => {
-    const key = sanitizeTextField(rawUserKey, 80);
-    if (!key) return null;
+  const approveUserResult = (
+    rawUserKey: string,
+    decidedBy?: string,
+    opts?: { transfer?: boolean }
+  ): { entry: StoredUserApproval | null; conflict?: StoredUserApproval } => {
+    const key = sanitizeTextField(rawUserKey, 120);
+    if (!key) return { entry: null };
     const entry = approvals.get(key);
-    if (!entry) return null;
+    if (!entry) return { entry: null };
+
+    if (entry.rebindOf) {
+      const original = approvals.get(entry.rebindOf);
+      approvals.delete(key);
+      if (!original) {
+        saveToDisk();
+        return { entry: null };
+      }
+      // Owner-approved rebind replaces that device's secret; the person's
+      // password, registration date and other bound devices are preserved.
+      if (entry.deviceId && entry.deviceSecretHash) {
+        bindDeviceToEntry(original, entry.deviceId, entry.deviceSecretHash);
+      }
+      if (entry.operatorName) original.operatorName = entry.operatorName;
+      if (entry.operatorPhone) original.operatorPhone = entry.operatorPhone;
+      original.publicId = original.publicId || entry.publicId || generatePublicId();
+      original.registeredAt = original.registeredAt || original.requestedAt;
+      original.status = 'approved';
+      original.epoch = (original.epoch || 0) + 1;
+      original.decidedAt = new Date().toISOString();
+      if (decidedBy) original.decidedBy = sanitizeTextField(decidedBy, 120);
+      approvals.set(original.userKey, original);
+      saveToDisk();
+      return { entry: original };
+    }
+
+    const canonicalPhone = normalizeCanonicalPhoneForMatch(entry.operatorPhone);
+    if (canonicalPhone) {
+      const other = Array.from(approvals.values()).find(
+        (e) =>
+          e.userKey !== key &&
+          !e.rebindOf &&
+          e.status === 'approved' &&
+          normalizeCanonicalPhoneForMatch(e.operatorPhone) === canonicalPhone
+      );
+      if (other) {
+        if (!opts?.transfer) return { entry: null, conflict: other };
+        // Explicit owner transfer: new device inherits the public identity,
+        // the old record is suspended and its tokens are revoked by epoch.
+        entry.publicId = other.publicId || entry.publicId || generatePublicId();
+        entry.registeredAt = other.registeredAt || other.requestedAt || entry.registeredAt;
+        if (!entry.passwordHash && other.passwordHash) {
+          entry.passwordHash = other.passwordHash;
+          entry.passwordSetAt = other.passwordSetAt;
+          entry.passwordResetRequired = other.passwordResetRequired;
+        }
+        other.status = 'suspended';
+        other.epoch = (other.epoch || 0) + 1;
+        other.decidedAt = new Date().toISOString();
+        if (decidedBy) other.decidedBy = sanitizeTextField(decidedBy, 120);
+        approvals.set(other.userKey, other);
+      }
+    }
+
     entry.status = 'approved';
+    entry.publicId = entry.publicId || generatePublicId();
+    entry.registeredAt = entry.registeredAt || entry.requestedAt;
+    entry.devices = entryDevices(entry);
+    entry.epoch = entry.epoch || 0;
     entry.decidedAt = new Date().toISOString();
     if (decidedBy) entry.decidedBy = sanitizeTextField(decidedBy, 120);
     approvals.set(key, entry);
     saveToDisk();
-    return entry;
+    return { entry };
   };
 
+  const approveUser = (
+    rawUserKey: string,
+    decidedBy?: string,
+    opts?: { transfer?: boolean }
+  ): StoredUserApproval | null => approveUserResult(rawUserKey, decidedBy, opts).entry;
+
   const suspendUser = (rawUserKey: string, decidedBy?: string): StoredUserApproval | null => {
-    const key = sanitizeTextField(rawUserKey, 80);
+    const key = sanitizeTextField(rawUserKey, 120);
     if (!key) return null;
     const entry = approvals.get(key);
     if (!entry) return null;
     entry.status = 'suspended';
+    entry.epoch = (entry.epoch || 0) + 1;
     entry.decidedAt = new Date().toISOString();
     if (decidedBy) entry.decidedBy = sanitizeTextField(decidedBy, 120);
     approvals.set(key, entry);
@@ -2562,22 +3003,219 @@ export function createUserApprovalStore(options?: { persistFilePath?: string }) 
     return entry;
   };
 
-  const getStatus = (rawUserKey: string): StoredUserApproval | null => {
-    const key = sanitizeTextField(rawUserKey, 80);
-    if (!key) return null;
-    return approvals.get(key) || null;
+  const toPublicApproval = (entry: StoredUserApproval): PublicUserApproval => {
+    const {
+      deviceSecretHash: _omitSecret,
+      passwordHash: _omitPassword,
+      devices: _omitDevices,
+      ...rest
+    } = entry;
+    return {
+      ...rest,
+      registeredAt: entry.registeredAt || entry.requestedAt,
+      hasPassword: Boolean(entry.passwordHash),
+      passwordResetRequired: Boolean(entry.passwordResetRequired),
+      deviceCount: entryDevices(entry).length,
+    };
   };
 
-  const listRequests = (): StoredUserApproval[] =>
-    Array.from(approvals.values()).sort(
-      (a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime()
+  const getStatus = (rawUserKey: string): PublicUserApproval | null => {
+    const key = sanitizeTextField(rawUserKey, 120);
+    if (!key) return null;
+    const entry = approvals.get(key) || getByDeviceId(key);
+    return entry ? toPublicApproval(entry) : null;
+  };
+
+  const getByDeviceId = (rawDeviceId: string): StoredUserApproval | null => {
+    const deviceId = sanitizeTextField(rawDeviceId, 64);
+    if (!deviceId) return null;
+    const direct = approvals.get(deviceId);
+    if (direct && !direct.rebindOf) return direct;
+    const matches = Array.from(approvals.values()).filter(
+      (e) =>
+        !e.rebindOf &&
+        (e.deviceId === deviceId || entryDevices(e).some((d) => d.deviceId === deviceId))
     );
+    // An approved identity wins over a suspended duplicate for the same device.
+    return matches.find((e) => e.status === 'approved') || matches[0] || null;
+  };
+
+  const getByPublicId = (rawPublicId: string): StoredUserApproval | null => {
+    const publicId = sanitizeTextField(rawPublicId, 80);
+    if (!publicId) return null;
+    return (
+      Array.from(approvals.values()).find((e) => !e.rebindOf && e.publicId === publicId) || null
+    );
+  };
+
+  const verifyDeviceSecret = (
+    entry: StoredUserApproval,
+    secret: unknown,
+    deviceId?: string
+  ): boolean => {
+    if (typeof secret !== 'string' || secret.length < 32) return false;
+    const devices = entryDevices(entry);
+    const candidates = deviceId
+      ? devices.filter((d) => d.deviceId === sanitizeTextField(deviceId, 64))
+      : devices;
+    if (candidates.length === 0) return false;
+    const actual = Buffer.from(hashDeviceSecret(secret), 'utf8');
+    return candidates.some((d) => {
+      const expected = Buffer.from(d.deviceSecretHash, 'utf8');
+      return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+    });
+  };
+
+  const verifyPassword = (entry: StoredUserApproval, password: unknown): boolean =>
+    verifyOperatorPasswordHash(entry.passwordHash, password);
+
+  let dummyPasswordHash: string | null = null;
+  /**
+   * Credential login lookup: approved person matching name + phone + password.
+   * Returns null for every mismatch (unknown, pending, suspended, wrong name,
+   * phone or password, or legacy account without a password) so callers can
+   * answer with one generic error that never reveals which field was wrong.
+   * A dummy scrypt verify keeps timing similar when no record matches.
+   */
+  const verifyCredentials = (params: {
+    operatorName?: unknown;
+    operatorPhone?: unknown;
+    password?: unknown;
+  }): StoredUserApproval | null => {
+    const canonicalPhone = normalizeCanonicalPhoneForMatch(
+      typeof params.operatorPhone === 'string' ? params.operatorPhone : ''
+    );
+    const nameKey = normalizeOperatorNameForCredentialMatch(
+      typeof params.operatorName === 'string' ? params.operatorName : ''
+    );
+    const entry =
+      canonicalPhone && nameKey
+        ? Array.from(approvals.values()).find(
+            (e) =>
+              !e.rebindOf &&
+              e.status === 'approved' &&
+              normalizeCanonicalPhoneForMatch(e.operatorPhone) === canonicalPhone &&
+              normalizeOperatorNameForCredentialMatch(e.operatorName) === nameKey
+          ) || null
+        : null;
+    if (!entry || !entry.passwordHash) {
+      if (!dummyPasswordHash) {
+        dummyPasswordHash = hashOperatorPassword(crypto.randomBytes(24).toString('hex'));
+      }
+      verifyOperatorPasswordHash(
+        dummyPasswordHash,
+        typeof params.password === 'string' ? params.password : 'invalid'
+      );
+      return null;
+    }
+    return verifyPassword(entry, params.password) ? entry : null;
+  };
+
+  /** Bind a new device after credential login proved the person's identity. */
+  const bindDevice = (
+    rawUserKey: string,
+    rawDeviceId: string,
+    rawDeviceSecretHash: string
+  ): StoredUserApproval | null => {
+    const entry = approvals.get(sanitizeTextField(rawUserKey, 120));
+    const deviceId = sanitizeTextField(rawDeviceId, 64);
+    if (!entry || entry.rebindOf || !deviceId || !isValidDeviceSecretHash(rawDeviceSecretHash)) {
+      return null;
+    }
+    // A physical device belongs to one identity at a time: a correct
+    // credential login by another approved person moves the binding.
+    for (const other of approvals.values()) {
+      if (other.userKey === entry.userKey || !other.devices) continue;
+      const kept = other.devices.filter((d) => d.deviceId !== deviceId);
+      if (kept.length !== other.devices.length) {
+        other.devices = kept;
+        approvals.set(other.userKey, other);
+      }
+    }
+    bindDeviceToEntry(entry, deviceId, String(rawDeviceSecretHash).toLowerCase());
+    approvals.set(entry.userKey, entry);
+    saveToDisk();
+    return entry;
+  };
+
+  /**
+   * Set/replace the password (legacy setup, forced change, voluntary change).
+   * Bumps epoch so tokens issued before the change stop working.
+   */
+  const setPassword = (
+    rawUserKey: string,
+    password: unknown
+  ): StoredUserApproval | null => {
+    const entry = approvals.get(sanitizeTextField(rawUserKey, 120));
+    if (!entry || entry.rebindOf || !isValidOperatorPassword(password)) return null;
+    entry.passwordHash = hashOperatorPassword(password);
+    entry.passwordSetAt = new Date().toISOString();
+    entry.passwordResetRequired = false;
+    entry.epoch = (entry.epoch || 0) + 1;
+    approvals.set(entry.userKey, entry);
+    saveToDisk();
+    return entry;
+  };
+
+  /**
+   * Owner action from the dashboard. 'reset' clears the password so the user
+   * must set a new one on an already-bound device; 'force-change' keeps the
+   * current password valid for one login that must then change it. The owner
+   * can never view the password or its hash.
+   */
+  const ownerResetPassword = (
+    rawUserKey: string,
+    mode: 'reset' | 'force-change'
+  ): StoredUserApproval | null => {
+    const entry = approvals.get(sanitizeTextField(rawUserKey, 120));
+    if (!entry || entry.rebindOf) return null;
+    if (mode === 'reset') {
+      delete entry.passwordHash;
+      delete entry.passwordSetAt;
+    }
+    entry.passwordResetRequired = true;
+    entry.epoch = (entry.epoch || 0) + 1;
+    approvals.set(entry.userKey, entry);
+    saveToDisk();
+    return entry;
+  };
+
+  const markLogin = (rawUserKey: string, rawDeviceId?: string): void => {
+    const entry = approvals.get(sanitizeTextField(rawUserKey, 120));
+    if (!entry) return;
+    const now = new Date().toISOString();
+    entry.lastLoginAt = now;
+    const deviceId = sanitizeTextField(rawDeviceId, 64);
+    if (deviceId) {
+      entry.devices = entryDevices(entry).map((d) =>
+        d.deviceId === deviceId ? { ...d, lastLoginAt: now } : d
+      );
+    }
+    approvals.set(entry.userKey, entry);
+    saveToDisk();
+  };
+
+  const listRequests = (): PublicUserApproval[] =>
+    Array.from(approvals.values())
+      .sort((a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime())
+      .map(toPublicApproval);
 
   return {
     requestAccess,
     approveUser,
+    approveUserResult,
     suspendUser,
     getStatus,
+    getByDeviceId,
+    getByPublicId,
+    verifyDeviceSecret,
+    verifyPassword,
+    verifyCredentials,
+    bindDevice,
+    setPassword,
+    ownerResetPassword,
+    markLogin,
+    toPublicApproval,
     listRequests,
   };
 }

@@ -1,6 +1,6 @@
 {
   "name": "balaghat-tracker-desktop",
-  "version": "2.0.30",
+  "version": "2.0.31",
   "description": "نظام المتابعة — نسخة سطح المكتب Windows EXE",
   "author": "Youssef Ahmed",
   "main": "main.cjs",
@@ -19,6 +19,11 @@
     "copyright": "© Youssef Ahmed",
     "forceCodeSigning": false,
     "publish": null,
+    "asar": true,
+    "electronLanguages": [
+      "ar",
+      "en-US"
+    ],
     "icon": "assets/icon.ico",
     "directories": {
       "output": "release",
@@ -56,5 +61,8 @@
     "portable": {
       "artifactName": "${productName}-Portable-${arch}.${ext}"
     }
+  },
+  "engines": {
+    "node": ">=22"
   }
 }
