@@ -7,18 +7,19 @@ import {
 } from '../utils/telemetrySync';
 
 /**
- * Dashboard WhatsApp two-number setup:
- *  - Receiver/business number (official API): report messages are sent or
- *    forwarded TO it 1:1; the webhook queues them for review. It cannot
- *    join/read a consumer WhatsApp group (Cloud API has no group access).
- *  - Supervisor number: receives a WhatsApp alert on registration/import
- *    failure (approved template outside the 24h window).
+ * Free group-capture + daily-report setup (v2.0.36).
+ *
+ * Everything here is free: a companion app on the second phone reads the
+ * WhatsApp group notifications that phone already receives, reports are
+ * registered automatically, and confirmations + the daily/monthly Excel go
+ * out over Telegram and/or email. The potentially-paid WhatsApp Business
+ * API path was removed from the UI/settings and from sending — no business
+ * number, no keys, no templates shown here. Paste/export import stays.
  */
 interface SettingsResponse {
   ok: boolean;
   settings?: {
     alertPhone: string;
-    receiverPhone: string;
     alertsEnabled: boolean;
     dailyExportEnabled?: boolean;
     dailyExportHour?: number;
@@ -40,9 +41,6 @@ interface SettingsResponse {
     lastAlertError?: string;
   };
   connection?: {
-    webhookConfigured: boolean;
-    alertSendingConfigured: boolean;
-    alertTemplateConfigured: boolean;
     companionConfigured?: boolean;
     telegramConfigured?: boolean;
     dailyEmailConfigured?: boolean;
@@ -59,7 +57,6 @@ interface SettingsResponse {
 export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
   const [data, setData] = useState<SettingsResponse | null>(null);
   const [alertPhone, setAlertPhone] = useState('');
-  const [receiverPhone, setReceiverPhone] = useState('');
   const [alertsEnabled, setAlertsEnabled] = useState(true);
   const [dailyExportEnabled, setDailyExportEnabled] = useState(false);
   const [dailyExportHour, setDailyExportHour] = useState(2);
@@ -77,7 +74,6 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
     if (outcome.ok && outcome.data) {
       setData(outcome.data);
       setAlertPhone(outcome.data.settings?.alertPhone || '');
-      setReceiverPhone(outcome.data.settings?.receiverPhone || '');
       setAlertsEnabled(outcome.data.settings?.alertsEnabled !== false);
       setDailyExportEnabled(outcome.data.settings?.dailyExportEnabled === true);
       setDailyExportHour(outcome.data.settings?.dailyExportHour === 3 ? 3 : 2);
@@ -98,13 +94,13 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
     try {
       const outcome = await patchJsonToBackendEndpoints<SettingsResponse>(
         '/api/dashboard/whatsapp-settings',
-        { alertPhone, receiverPhone, alertsEnabled, dailyExportEnabled, dailyExportHour, dailyExportMinute, monthlyExportEnabled, autoRegisterEnabled, confirmationsEnabled }
+        { alertPhone, alertsEnabled, dailyExportEnabled, dailyExportHour, dailyExportMinute, monthlyExportEnabled, autoRegisterEnabled, confirmationsEnabled }
       );
       setNotice(
         outcome.ok
           ? isEn
-            ? 'WhatsApp settings saved.'
-            : 'تم حفظ إعدادات واتساب.'
+            ? 'Settings saved.'
+            : 'تم حفظ الإعدادات.'
           : isEn
             ? 'Could not save settings.'
             : 'تعذر حفظ الإعدادات.'
@@ -126,8 +122,8 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
       setNotice(
         outcome.ok
           ? isEn
-            ? 'Test alert sent to the supervisor number.'
-            : 'تم إرسال تنبيه تجريبي إلى رقم المشرف.'
+            ? 'Test alert sent on Telegram.'
+            : 'تم إرسال تنبيه تجريبي على تيليجرام.'
           : outcome.data?.error ||
               (isEn ? 'Test alert failed.' : 'فشل إرسال التنبيه التجريبي.')
       );
@@ -184,9 +180,12 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
   };
 
   const connection = data?.connection;
+  const freeChannelReady = Boolean(
+    connection?.telegramConfigured || connection?.dailyEmailConfigured
+  );
   const inputClass =
     'w-full rounded-xl border border-slate-300/80 bg-white/85 px-3 py-2 text-sm text-slate-900 focus:border-emerald-400 focus:outline-none dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-100';
-  const statusRow = (label: string, ok: boolean, okText: string, badText: string) => (
+  const statusRow = (label: string, ok: boolean) => (
     <p className="flex items-center gap-1.5 text-xs font-bold">
       {ok ? (
         <CheckCircle2 className="h-4 w-4 text-emerald-500" />
@@ -195,7 +194,13 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
       )}
       <span className="text-slate-500 dark:text-slate-400">{label}:</span>
       <span className={ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}>
-        {ok ? okText : badText}
+        {ok
+          ? isEn
+            ? 'Ready'
+            : 'جاهز'
+          : isEn
+            ? 'Needs one-time activation in the publishing settings'
+            : 'يحتاج تفعيلاً مرة واحدة من إعدادات النشر'}
       </span>
     </p>
   );
@@ -204,55 +209,51 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
     <section
       data-testid="whatsapp-settings-card"
       className="glass-surface rounded-3xl p-4 sm:p-5 space-y-4"
-      aria-label={isEn ? 'WhatsApp import settings' : 'إعدادات استيراد واتساب'}
+      aria-label={isEn ? 'Free group capture and daily reports' : 'التقاط بلاغات الجروب والتقارير اليومية مجاناً'}
     >
       <h3 className="flex items-center gap-2 text-base font-extrabold text-slate-900 dark:text-white">
         <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white">
           <MessageCircle className="h-5 w-5" />
         </span>
-        {isEn ? 'WhatsApp import & supervisor alerts' : 'استيراد واتساب وتنبيهات المشرف'}
-      </h3>
-      <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
         {isEn
-          ? 'Receiver number = official business number that report messages are sent/forwarded to (1:1 webhook, reviewed before saving). Supervisor number = receives a WhatsApp alert when registration/import fails. Note: the official WhatsApp Business API cannot join or read consumer groups — forward or export group messages to the receiver number.'
-          : 'رقم المستقبِل = رقم الأعمال الرسمي الذي تُرسل/تُحوَّل إليه رسائل البلاغات (Webhook فردي، وتُراجع قبل الحفظ). رقم المشرف = يستقبل تنبيه واتساب عند فشل التسجيل/الاستيراد. ملحوظة: WhatsApp Business API الرسمي لا يستطيع الانضمام إلى جروبات المستهلكين أو قراءتها — حوّل رسائل الجروب أو صدّرها إلى رقم المستقبِل.'}
-      </p>
-
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="text-xs font-extrabold text-slate-600 dark:text-slate-300">
-          {isEn ? 'Supervisor alert number (international)' : 'رقم تنبيه المشرف (دولي)'}
-          <input
-            data-testid="whatsapp-alert-phone"
-            value={alertPhone}
-            onChange={(e) => setAlertPhone(e.target.value)}
-            placeholder="9665xxxxxxxx"
-            dir="ltr"
-            className={`${inputClass} mt-1.5 text-left`}
-          />
-        </label>
-        <label className="text-xs font-extrabold text-slate-600 dark:text-slate-300">
-          {isEn ? 'Receiver / business number' : 'رقم المستقبِل / الأعمال'}
-          <input
-            data-testid="whatsapp-receiver-phone"
-            value={receiverPhone}
-            onChange={(e) => setReceiverPhone(e.target.value)}
-            placeholder="9665xxxxxxxx"
-            dir="ltr"
-            className={`${inputClass} mt-1.5 text-left`}
-          />
-        </label>
+          ? 'Group reports & daily Excel — free'
+          : 'بلاغات الجروب وExcel اليومي — مجاناً'}
+      </h3>
+      <div className="space-y-1.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+        <p>
+          {isEn
+            ? 'How it works, with no paid service at all:'
+            : 'كيف يعمل، بدون أي خدمة مدفوعة:'}
+        </p>
+        <p>
+          {isEn
+            ? '1) A small companion app on the second phone reads only the WhatsApp group notifications that phone already receives, and sends report messages here. Nobody in the group changes anything, and there is no ban risk.'
+            : '١) تطبيق صغير مرافق على موبايل الرقم الثاني يقرأ فقط إشعارات جروب واتساب التي تصل الموبايل أصلاً، ويرسل رسائل البلاغات إلى هنا. لا أحد في الجروب يغيّر شيئاً، ولا خطر حظر.'}
+        </p>
+        <p>
+          {isEn
+            ? '2) Clear reports are registered automatically; unclear ones wait for your review and you get an alert.'
+            : '٢) البلاغ الواضح يُسجَّل تلقائياً، والبلاغ الناقص ينتظر مراجعتك ويصلك تنبيه به.'}
+        </p>
+        <p>
+          {isEn
+            ? '3) Confirmations and the daily/monthly Excel arrive on Telegram and/or email — both free. You can also paste or upload an exported chat any time from the import screen.'
+            : '٣) التأكيدات وملف Excel اليومي والشهري يصلان على تيليجرام و/أو البريد — وكلاهما مجاني. وتقدر أيضاً تلصق المحادثة أو ترفع ملفها المُصدَّر في أي وقت من شاشة الاستيراد.'}
+        </p>
       </div>
 
-      <label className="flex cursor-pointer items-center gap-2 text-sm font-bold text-slate-700 dark:text-slate-200">
-        <input
-          type="checkbox"
-          checked={alertsEnabled}
-          onChange={(e) => setAlertsEnabled(e.target.checked)}
-          className="h-4 w-4 accent-emerald-500"
-        />
+      <label className="block text-xs font-extrabold text-slate-600 dark:text-slate-300">
         {isEn
-          ? 'Alert the supervisor on WhatsApp when registration/import fails'
-          : 'تنبيه المشرف على واتساب عند فشل التسجيل/الاستيراد'}
+          ? 'Supervisor phone (links his reports to his account)'
+          : 'رقم موبايل المشرف (لربط بلاغاته بحسابه)'}
+        <input
+          data-testid="whatsapp-alert-phone"
+          value={alertPhone}
+          onChange={(e) => setAlertPhone(e.target.value)}
+          placeholder="9665xxxxxxxx"
+          dir="ltr"
+          className={`${inputClass} mt-1.5 text-left`}
+        />
       </label>
 
       <div className="space-y-2">
@@ -265,8 +266,8 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
             className="h-4 w-4 accent-emerald-500"
           />
           {isEn
-            ? 'Always-on cloud auto-registration (works even if your device is off)'
-            : 'تسجيل تلقائي سحابي دائماً (يعمل حتى لو جهازك متوقف)'}
+            ? 'Register clear group reports automatically (works even if your device is off)'
+            : 'تسجيل بلاغات الجروب الواضحة تلقائياً (يعمل حتى لو جهازك متوقف)'}
         </label>
         <label className="flex cursor-pointer items-center gap-2 text-sm font-bold text-slate-700 dark:text-slate-200">
           <input
@@ -277,55 +278,42 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
             className="h-4 w-4 accent-emerald-500"
           />
           {isEn
-            ? 'WhatsApp confirmation to supervisor after each registration'
-            : 'رسالة تأكيد واتساب للمشرف بعد كل تسجيل ناجح'}
+            ? 'Confirmation on Telegram/email after each registration'
+            : 'رسالة تأكيد على تيليجرام/البريد بعد كل تسجيل ناجح'}
+        </label>
+        <label className="flex cursor-pointer items-center gap-2 text-sm font-bold text-slate-700 dark:text-slate-200">
+          <input
+            type="checkbox"
+            checked={alertsEnabled}
+            onChange={(e) => setAlertsEnabled(e.target.checked)}
+            className="h-4 w-4 accent-emerald-500"
+          />
+          {isEn
+            ? 'Alert me on Telegram/email when a report needs review or something fails'
+            : 'تنبيهي على تيليجرام/البريد عند بلاغ يحتاج مراجعة أو حدوث مشكلة'}
         </label>
         <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
           {isEn
-            ? 'Confident messages are saved on the server immediately and confirmed with a summary. Doubtful/incomplete messages are NOT auto-saved: the supervisor gets a verify alert and the message waits in the import inbox.'
-            : 'الرسائل الواضحة تُحفظ على السيرفر فوراً ويصل تأكيد بملخصها. الرسائل المشكوك فيها/الناقصة لا تُسجَّل تلقائياً: يصل المشرف تنبيه للتأكد وتبقى الرسالة في صندوق وارد الاستيراد.'}
+            ? 'Clear messages are saved immediately and confirmed with a summary. Doubtful/incomplete messages are NOT auto-saved: you get an alert and the message waits in the import inbox.'
+            : 'الرسائل الواضحة تُحفظ فوراً ويصل تأكيد بملخصها. الرسائل المشكوك فيها/الناقصة لا تُسجَّل تلقائياً: يصلك تنبيه للتأكد وتبقى الرسالة في صندوق وارد الاستيراد.'}
         </p>
       </div>
 
       <div className="grid gap-1.5 rounded-2xl bg-slate-500/[0.07] p-3.5">
         {statusRow(
-          isEn ? 'Webhook receiver' : 'مستقبِل Webhook',
-          Boolean(connection?.webhookConfigured),
-          isEn ? 'Configured' : 'مُعدّ',
-          isEn ? 'Not configured (env token missing)' : 'غير مُعدّ (رمز البيئة مفقود)'
+          isEn ? 'Companion app (group notifications)' : 'التطبيق المرافق (إشعارات الجروب)',
+          Boolean(connection?.companionConfigured)
         )}
         {statusRow(
-          isEn ? 'Alert sending (Cloud API)' : 'إرسال التنبيهات (Cloud API)',
-          Boolean(connection?.alertSendingConfigured),
-          connection?.alertTemplateConfigured
-            ? isEn
-              ? 'Configured with template'
-              : 'مُعدّ مع قالب معتمد'
-            : isEn
-              ? 'Configured (text, 24h window)'
-              : 'مُعدّ (نص، نافذة 24 ساعة)',
-          isEn ? 'Not configured (token/phone id missing)' : 'غير مُعدّ (التوكن/معرف الرقم مفقود)'
+          isEn ? 'Telegram (confirmations + daily Excel, free)' : 'تيليجرام (التأكيدات وExcel اليومي، مجاناً)',
+          Boolean(connection?.telegramConfigured)
         )}
         {statusRow(
-          isEn ? 'Companion device (group notifications)' : 'الجهاز المرافق (إشعارات الجروب)',
-          Boolean(connection?.companionConfigured),
-          isEn ? 'Configured (device key set)' : 'مُعدّ (مفتاح الجهاز مضبوط)',
-          isEn ? 'Not configured (COMPANION_DEVICE_KEY missing)' : 'غير مُعدّ (COMPANION_DEVICE_KEY مفقود)'
-        )}
-        {statusRow(
-          isEn ? 'Telegram (free daily Excel + alerts)' : 'تيليجرام (Excel يومي وتنبيهات مجاناً)',
-          Boolean(connection?.telegramConfigured),
-          isEn ? 'Configured' : 'مُعدّ',
-          isEn ? 'Not configured (bot token/chat id missing)' : 'غير مُعدّ (توكن البوت/معرف المحادثة مفقود)'
-        )}
-        {statusRow(
-          isEn ? 'Daily Excel by email' : 'Excel اليومي بالبريد',
-          Boolean(connection?.dailyEmailConfigured),
-          isEn ? 'Configured' : 'مُعدّ',
-          isEn ? 'Not configured (DAILY_EXPORT_EMAIL missing)' : 'غير مُعدّ (DAILY_EXPORT_EMAIL مفقود)'
+          isEn ? 'Email (daily Excel attachment)' : 'البريد (Excel اليومي كمرفق)',
+          Boolean(connection?.dailyEmailConfigured)
         )}
         <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
-          {isEn ? 'Last import' : 'آخر استيراد'}:{' '}
+          {isEn ? 'Last report received' : 'آخر بلاغ وصل'}:{' '}
           <span className="text-slate-700 dark:text-slate-200">
             {connection?.health.lastReceivedAt
               ? new Date(connection.health.lastReceivedAt).toLocaleString(isEn ? 'en-US' : 'ar-SA')
@@ -334,20 +322,14 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
                 : 'لا يوجد بعد'}
           </span>
           {connection
-            ? ` · ${isEn ? 'Pending' : 'بانتظار المراجعة'}: ${connection.health.pending} · ${isEn ? 'Imported' : 'تم استيراده'}: ${connection.health.imported} · ${isEn ? 'Failed' : 'فشل'}: ${connection.health.failed}`
+            ? ` · ${isEn ? 'Waiting for review' : 'بانتظار المراجعة'}: ${connection.health.pending} · ${isEn ? 'Registered' : 'تم تسجيله'}: ${connection.health.imported} · ${isEn ? 'Failed' : 'فشل'}: ${connection.health.failed}`
             : ''}
         </p>
         {(connection?.lastError || data?.settings?.lastAlertError) && (
           <p className="flex items-start gap-1.5 text-xs font-bold text-rose-600 dark:text-rose-400">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            {isEn ? 'Last error' : 'آخر خطأ'}:{' '}
+            {isEn ? 'Last problem' : 'آخر مشكلة'}:{' '}
             {connection?.lastError || data?.settings?.lastAlertError}
-          </p>
-        )}
-        {data?.settings?.lastAlertAt && (
-          <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
-            {isEn ? 'Last supervisor alert' : 'آخر تنبيه للمشرف'}:{' '}
-            {new Date(data.settings.lastAlertAt).toLocaleString(isEn ? 'en-US' : 'ar-SA')}
           </p>
         )}
       </div>
@@ -355,13 +337,13 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
       <div className="space-y-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/[0.06] p-3.5">
         <h4 className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
           {isEn
-            ? 'Daily report «متابعة البلاغات اليومية» to supervisor WhatsApp'
-            : 'التقرير اليومي «متابعة البلاغات اليومية» إلى واتساب المشرف'}
+            ? 'Daily report «متابعة البلاغات اليومية» on Telegram/email'
+            : 'التقرير اليومي «متابعة البلاغات اليومية» على تيليجرام/البريد'}
         </h4>
         <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
           {isEn
-            ? 'Every day at the chosen Riyadh time, month-to-date reports (1st through the previous day) are exported with the usual 9 columns and sent as an Excel document. Actual WhatsApp delivery needs the Business API link and, outside the 24h window, an approved document template (WHATSAPP_EXPORT_TEMPLATE).'
-            : 'كل يوم في الوقت المختار بتوقيت الرياض تُصدَّر بلاغات الشهر من أوله حتى اليوم السابق بالأعمدة التسعة المعتادة وتُرسل ملف Excel. الإرسال الفعلي يحتاج ربط WhatsApp Business API، وخارج نافذة 24 ساعة قالب مستند معتمداً (WHATSAPP_EXPORT_TEMPLATE).'}
+            ? 'Every day at the chosen Riyadh time, the month\u2019s reports from the 1st through the previous day — sorted by assignment date, 1st first — are sent as an Excel file with the usual 9 columns, free on Telegram and/or email.'
+            : 'كل يوم في الوقت المختار بتوقيت الرياض تُرسل بلاغات الشهر من أوله حتى اليوم السابق — مرتبة بتاريخ الإسناد، يوم 1 أولاً — ملف Excel بالأعمدة التسعة المعتادة، مجاناً على تيليجرام و/أو البريد.'}
         </p>
         <div className="flex flex-wrap items-center gap-3">
           <label className="flex cursor-pointer items-center gap-2 text-sm font-bold text-slate-700 dark:text-slate-200">
@@ -372,7 +354,7 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
               onChange={(e) => setDailyExportEnabled(e.target.checked)}
               className="h-4 w-4 accent-emerald-500"
             />
-            {isEn ? 'Enable daily export' : 'تفعيل التصدير اليومي'}
+            {isEn ? 'Enable daily report' : 'تفعيل التقرير اليومي'}
           </label>
           <label className="flex items-center gap-1.5 text-xs font-extrabold text-slate-600 dark:text-slate-300">
             {isEn ? 'Time (Riyadh)' : 'الوقت (الرياض)'}
@@ -399,7 +381,7 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
             type="button"
             data-testid="whatsapp-daily-export-test-btn"
             onClick={() => void testDailyExport()}
-            disabled={busy || !alertPhone}
+            disabled={busy || !freeChannelReady}
             className="glass-subtle inline-flex items-center gap-1.5 rounded-2xl px-3.5 py-2 text-xs font-extrabold text-slate-700 dark:text-slate-200 disabled:opacity-50"
           >
             <Send className="h-3.5 w-3.5" />
@@ -439,7 +421,7 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
             type="button"
             data-testid="whatsapp-monthly-export-test-btn"
             onClick={() => void testMonthlyExport()}
-            disabled={busy || !alertPhone}
+            disabled={busy || !freeChannelReady}
             className="glass-subtle inline-flex items-center gap-1.5 rounded-2xl px-3.5 py-2 text-xs font-extrabold text-slate-700 dark:text-slate-200 disabled:opacity-50"
           >
             <Send className="h-3.5 w-3.5" />
@@ -497,11 +479,11 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
           type="button"
           data-testid="whatsapp-settings-test-btn"
           onClick={() => void testAlert()}
-          disabled={busy || !alertPhone}
+          disabled={busy || !connection?.telegramConfigured}
           className="glass-subtle inline-flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-sm font-extrabold text-slate-700 dark:text-slate-200 disabled:opacity-50"
         >
           <Send className="h-4 w-4" />
-          {isEn ? 'Send test alert' : 'إرسال تنبيه تجريبي'}
+          {isEn ? 'Send Telegram test alert' : 'إرسال تنبيه تجريبي على تيليجرام'}
         </button>
       </div>
     </section>

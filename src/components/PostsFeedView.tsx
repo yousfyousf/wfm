@@ -26,6 +26,7 @@ import {
   Gamepad2,
   Video,
   Film,
+  Heart,
 } from 'lucide-react';
 import './PostsFeedView.css';
 import { OperatorProfile } from '../utils/operatorProfile';
@@ -44,6 +45,7 @@ import {
   SocialPostComment,
   SocialPostItem,
   SocialPostVideo,
+  togglePostLike,
   updateSocialPost,
   uploadVideoRendition,
 } from '../utils/socialClient';
@@ -57,9 +59,16 @@ import type { TranscodeResult } from '../utils/videoTranscode';
 const CommunityVideoPlayer = lazy(() =>
   import('./CommunityVideoPlayer').then((m) => ({ default: m.CommunityVideoPlayer }))
 );
-const CommunityGamesPanel = lazy(() =>
-  import('./CommunityGames').then((m) => ({ default: m.CommunityGamesPanel }))
-);
+// Games are light and imported statically on purpose: the old lazy chunk
+// could fail/stall on weak networks, leaving only the Sudoku card visible.
+import { CommunityGamesPanel } from './CommunityGames';
+import { playInteractionSound } from '../utils/interactionSounds';
+import { createAdaptivePoller } from '../utils/adaptiveSync';
+import {
+  WELCOME_PINNED_POST_ID,
+  rememberPinnedPostDeletion,
+  rememberPinnedPostEdit,
+} from '../utils/pinnedPostGuard';
 const InternalChatView = lazy(() =>
   import('./InternalChatView').then((m) => ({ default: m.InternalChatView }))
 );
@@ -246,16 +255,46 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
   // Live sync: silently refresh the feed so other users' posts and owner
   // deletions appear without a manual reload/update.
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') return;
-      void fetchPostsPage({ limit: 10 }).then((res) => {
+    // Adaptive polling: 20s when healthy, exponential backoff to 2min on
+    // failures, paused while hidden/offline. Background failures stay
+    // silent — the calm badge says «سيُزامن لاحقاً» instead of an error.
+    const poller = createAdaptivePoller(20_000);
+    let timer = 0;
+    let cancelled = false;
+    const schedule = (delayMs: number) => {
+      timer = window.setTimeout(() => void tick(), delayMs);
+    };
+    const tick = async () => {
+      if (cancelled) return;
+      if (document.visibilityState !== 'visible' || navigator.onLine === false) {
+        schedule(20_000);
+        return;
+      }
+      let ok = false;
+      try {
+        const res = await fetchPostsPage({ limit: 10 });
+        ok = res.ok;
         if (res.ok) {
           setPosts((prev) => mergeFirstPage(prev, res.posts));
           setTotalPosts(res.total);
         }
-      }).catch(() => undefined);
-    }, 15_000);
-    return () => window.clearInterval(timer);
+      } catch {
+        ok = false;
+      }
+      if (!cancelled) schedule(poller.nextDelayMs(ok));
+    };
+    schedule(20_000);
+    const onOnline = () => {
+      poller.reset();
+      window.clearTimeout(timer);
+      schedule(500);
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener('online', onOnline);
+    };
   }, []);
 
   useEffect(() => {
@@ -500,7 +539,9 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
         setPostImage(undefined);
         setVideoDraft(null);
         setLastSyncError(null, true);
+        playInteractionSound('post');
       } else if (res.queuedOffline) {
+        playInteractionSound('pop');
         setPostText('');
         setPostImage(undefined);
         setOutboxVersion((v) => v + 1);
@@ -544,6 +585,9 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
     try {
       const res = await updateSocialPost(postId, { text: trimmed });
       if (res.ok && res.post) {
+        if (isOwner && postId === WELCOME_PINNED_POST_ID) {
+          void rememberPinnedPostEdit(res.post);
+        }
         setPosts((prev) => prev.map((p) => (p.id === postId ? res.post! : p)));
         setEditingPostId(null);
         setEditDraftText('');
@@ -565,6 +609,9 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
     try {
       const res = await deleteSocialPost(postId);
       if (res.ok) {
+        if (isOwner && postId === WELCOME_PINNED_POST_ID) {
+          void rememberPinnedPostDeletion();
+        }
         setPosts((prev) => prev.filter((p) => p.id !== postId));
         setCommentsByPost((prev) => {
           const next = { ...prev };
@@ -583,6 +630,49 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
       );
     } finally {
       setDeletingPostId(null);
+    }
+  };
+
+  const [likingPostId, setLikingPostId] = useState<string | null>(null);
+  const handleToggleLike = async (post: SocialPostItem) => {
+    if (likingPostId === post.id) return;
+    const myKey = isOwner ? 'system_admin' : myUserKey;
+    const wasLiked = Boolean(myKey && (post.likedBy || []).includes(myKey));
+    // Optimistic toggle + immediate pop sound (Facebook feel); reconciled
+    // with the server response, rolled back on failure.
+    playInteractionSound('like');
+    if (myKey) {
+      setPosts((prev) =>
+        prev.map((p) =>
+          p.id === post.id
+            ? {
+                ...p,
+                likedBy: wasLiked
+                  ? (p.likedBy || []).filter((k) => k !== myKey)
+                  : [...new Set([...(p.likedBy || []), myKey])],
+              }
+            : p
+        )
+      );
+    }
+    setLikingPostId(post.id);
+    try {
+      const res = await togglePostLike(post.id);
+      if (res.ok && res.post) {
+        setPosts((prev) => prev.map((p) => (p.id === post.id ? { ...p, likedBy: res.post!.likedBy } : p)));
+      } else if (myKey) {
+        setPosts((prev) =>
+          prev.map((p) => (p.id === post.id ? { ...p, likedBy: post.likedBy } : p))
+        );
+      }
+    } catch {
+      if (myKey) {
+        setPosts((prev) =>
+          prev.map((p) => (p.id === post.id ? { ...p, likedBy: post.likedBy } : p))
+        );
+      }
+    } finally {
+      setLikingPostId(null);
     }
   };
 
@@ -647,6 +737,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
           )
         );
       } else if (res.ok && res.comment) {
+        playInteractionSound('comment');
         const saved = res.comment;
         setCommentsByPost((prev) => ({
           ...prev,
@@ -890,24 +981,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
         </Suspense>
       ) : section === 'games' ? (
         <div className="mx-auto w-full max-w-2xl space-y-4" data-testid="community-games-section">
-          <Suspense fallback={<div className="glass-surface rounded-[1.75rem] p-8 text-center text-xs text-slate-500">{isEn ? 'Loading games…' : 'جاري تحميل الألعاب…'}</div>}>
-            <CommunityGamesPanel isEn={isEn} />
-          </Suspense>
-          <section className="glass-surface rounded-[1.75rem] p-4 flex items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">{isEn ? 'Sudoku' : 'سودوكو'}</h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">{isEn ? 'The classic number puzzle, inside the community games.' : 'لعبة الأرقام الكلاسيكية، داخل ألعاب المجتمع.'}</p>
-            </div>
-            <button
-              type="button"
-              data-action="community-sudoku"
-              data-testid="nav-sudoku-btn"
-              onClick={() => onOpenSudoku?.()}
-              className="community-publish-btn shrink-0 rounded-2xl px-4 py-2.5 text-sm font-extrabold text-white"
-            >
-              {isEn ? 'Play Sudoku' : 'العب سودوكو'}
-            </button>
-          </section>
+          <CommunityGamesPanel isEn={isEn} onOpenSudoku={onOpenSudoku} />
         </div>
       ) : (
       <>
@@ -984,7 +1058,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
               return (
                 <span
                   data-testid="posts-sync-status-badge"
-                  title={badgeError ? toUserFacingError(badgeError, isEn ? 'Sync error' : 'تعذرت المزامنة', isEn) : undefined}
+                  title={badgeError ? toUserFacingError(badgeError, isEn ? 'Weak connection — will sync later' : 'الاتصال ضعيف — سيُزامن لاحقاً', isEn) : undefined}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-semibold font-mono-num ${
                     !isOnlineNow
                       ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
@@ -1013,8 +1087,8 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
                   <span>
                     {!isOnlineNow
                       ? isEn
-                        ? 'Offline'
-                        : 'محلي'
+                        ? 'Offline — will sync later'
+                        : 'غير متصل — سيُزامن لاحقاً'
                       : postsQueued > 0
                       ? `${postsQueued} ${isEn ? 'queued' : 'بانتظار المزامنة'}`
                       : isSyncingNow
@@ -1023,8 +1097,8 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
                         : 'جاري المزامنة'
                       : hasSyncError
                       ? isEn
-                        ? 'Sync error'
-                        : 'تعذرت المزامنة'
+                        ? 'Will sync later'
+                        : 'سيُزامن لاحقاً'
                       : isEn
                       ? 'Synced'
                       : 'متزامن'}
@@ -1061,7 +1135,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
 
           {postImage && (
             <div className="relative inline-block">
-              <img
+              <img loading="lazy" decoding="async"
                 src={postImage}
                 alt="Preview"
                 className="max-h-56 rounded-2xl border border-slate-200 dark:border-slate-700 object-contain bg-slate-950/20"
@@ -1116,7 +1190,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
               className="flex items-center gap-3 rounded-2xl border border-violet-400/40 bg-violet-500/10 px-3.5 py-3"
             >
               {videoDraft.posterDataUrl ? (
-                <img
+                <img loading="lazy" decoding="async"
                   src={videoDraft.posterDataUrl}
                   alt=""
                   className="h-14 w-14 shrink-0 rounded-xl object-cover"
@@ -1329,7 +1403,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
                   </p>
                 )}
                 {qp.imageDataUrl && (
-                  <img
+                  <img loading="lazy" decoding="async"
                     src={qp.imageDataUrl}
                     alt="Queued post"
                     className="w-full max-h-72 object-cover rounded-2xl border border-amber-300/60"
@@ -1444,7 +1518,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
               <article
                 key={post.id}
                 data-testid={post.isPinned ? 'pinned-welcome-post-card' : 'community-post-card'}
-                className={`community-post-card glass-surface rounded-[1.75rem] p-4 sm:p-5 space-y-3 ${
+                className={`community-post-card wfm-offscreen-skip glass-surface rounded-[1.75rem] p-4 sm:p-5 space-y-3 ${
                   post.isPinned
                     ? 'border border-sky-400/60 dark:border-sky-500/45 bg-gradient-to-br from-sky-500/10 via-indigo-500/5 to-transparent shadow-sm'
                     : ''
@@ -1457,7 +1531,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
                         <BrandLogoIcon iconId="shield" size="md" className="!w-10 !h-10 !rounded-xl" />
                       </span>
                     ) : post.authorAvatarDataUrl ? (
-                      <img
+                      <img loading="lazy" decoding="async"
                         src={post.authorAvatarDataUrl}
                         alt={post.authorName}
                         className="w-10 h-10 rounded-xl object-cover border border-white/40 dark:border-slate-700 shrink-0"
@@ -1599,11 +1673,11 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
 
                 {post.imageDataUrl && (
                   <div className="pt-1">
-                    <img
+                    <img loading="lazy" decoding="async"
                       src={post.imageDataUrl}
                       alt={post.authorName}
                       onClick={() => setLightboxImage(post.imageDataUrl!)}
-                      loading="lazy" className="community-post-media border border-slate-200/70 dark:border-slate-700/70 cursor-pointer hover:opacity-95 transition-opacity"
+                      className="community-post-media border border-slate-200/70 dark:border-slate-700/70 cursor-pointer hover:opacity-95 transition-opacity"
                     />
                   </div>
                 )}
@@ -1626,6 +1700,38 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
 
                 {/* تعليقات البوست */}
                 <div className="community-action-bar" data-testid={`post-comments-section-${post.id}`}>
+                  {(() => {
+                    const myKey = isOwner ? 'system_admin' : myUserKey;
+                    const likedByMe = Boolean(myKey && (post.likedBy || []).includes(myKey));
+                    const likeCount = post.likedBy?.length || 0;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleLike(post)}
+                        data-testid={`post-like-btn-${post.id}`}
+                        aria-pressed={likedByMe}
+                        aria-label={isEn ? 'Like' : 'إعجاب'}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-bold transition active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/60 ${
+                          likedByMe
+                            ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                            : 'glass-subtle text-slate-600 dark:text-slate-300 hover:text-rose-500'
+                        }`}
+                      >
+                        <Heart
+                          key={likedByMe ? 'liked' : 'unliked'}
+                          className={`w-3.5 h-3.5 ${likedByMe ? 'wfm-like-pop' : ''}`}
+                          aria-hidden="true"
+                          fill={likedByMe ? 'currentColor' : 'none'}
+                        />
+                        <span>{isEn ? 'Like' : 'إعجاب'}</span>
+                        {likeCount > 0 && (
+                          <span data-testid={`post-like-count-${post.id}`} className="font-mono-num text-[10px]">
+                            {likeCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })()}
                   <button
                     type="button"
                     onClick={() => toggleComments(post.id)}
@@ -1853,7 +1959,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
                         className="flex w-full items-center gap-2.5 rounded-2xl px-2 py-2 text-start transition hover:bg-sky-500/10"
                       >
                         {author.avatar ? (
-                          <img src={author.avatar} alt="" className="h-9 w-9 rounded-xl object-cover" />
+                          <img loading="lazy" decoding="async" src={author.avatar} alt="" className="h-9 w-9 rounded-xl object-cover" />
                         ) : (
                           <span className="community-gradient flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[11px] font-extrabold text-white">
                             {getInitials(author.name)}
@@ -1966,7 +2072,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
           >
             <X className="w-5 h-5" />
           </button>
-          <img
+          <img loading="lazy" decoding="async"
             src={lightboxImage}
             alt="Full preview"
             className="max-w-full max-h-[88vh] rounded-2xl shadow-2xl object-contain"

@@ -11,7 +11,17 @@ import type { SocialCollectionName, SocialDurableAdapter } from './socialStore.j
  * survive updates; local JSON files remain only as a cache/fallback.
  * The same table also holds 'userApprovals'/'bannedUsers' (loaded only via
  * loadCollection, never in the social snapshot: they contain password and
- * device-secret hashes).
+ * device-secret hashes), plus 'templates'/'registeredUsers'/'joinRequests'
+ * (also loadCollection-only, so the social refresh never drags them along).
+ *
+ * Why not Composio Drive/Sheets as this store? Those integrations act through
+ * a per-user connected account with an API key: every read/write would depend
+ * on one person's OAuth connection staying alive, quota/rate limits of a
+ * consumer API, and spreadsheet/file semantics with no transactions. Parking
+ * credential hashes (password/device secrets) in a Drive file or Sheet tied
+ * to a personal account is also the wrong security boundary. A real Postgres
+ * (free Neon) via DATABASE_URL is the durable store; see
+ * docs/persistence-and-backup.md.
  */
 export function createPostgresSocialAdapter(): SocialDurableAdapter | null {
   if (!isSqlConfigured()) return null;
@@ -41,7 +51,7 @@ export function createPostgresSocialAdapter(): SocialDurableAdapter | null {
     async load() {
       await ensureTable();
       const res = await pool.query<{ collection: string; payload: unknown }>(
-        "SELECT collection, payload FROM wfm_social_store WHERE collection NOT IN ('media', 'whatsappImports', 'whatsappSettings', 'userApprovals', 'bannedUsers')"
+        "SELECT collection, payload FROM wfm_social_store WHERE collection NOT IN ('media', 'whatsappImports', 'whatsappSettings', 'userApprovals', 'bannedUsers', 'templates', 'registeredUsers', 'joinRequests')"
       );
       const out: Partial<Record<SocialCollectionName, unknown>> = {};
       for (const row of res.rows) {

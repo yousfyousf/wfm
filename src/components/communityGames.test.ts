@@ -52,3 +52,25 @@ test('evaluateGuess gives direction hints', () => {
   assert.equal(evaluateGuess(40, 50), 'higher');
   assert.equal(evaluateGuess(60, 50), 'lower');
 });
+
+test('games menu lists all five games clearly (memory, snake, guess number, guess word, sudoku)', async () => {
+  const React = (await import('react')).default;
+  const { renderToString } = await import('react-dom/server');
+  const { CommunityGamesPanel, COMMUNITY_GAMES_MENU } = await import('./CommunityGames');
+  assert.deepEqual(
+    COMMUNITY_GAMES_MENU.map((g) => g.id),
+    ['memory', 'snake', 'guess-number', 'guess-word', 'sudoku']
+  );
+  const html = renderToString(
+    React.createElement(CommunityGamesPanel, { isEn: false, onOpenSudoku: () => {} })
+  );
+  assert.ok(html.includes('data-testid="community-games-menu"'));
+  for (const id of ['memory', 'snake', 'guess-number', 'guess-word', 'sudoku']) {
+    assert.ok(html.includes(`data-testid="community-game-tab-${id}"`), id);
+  }
+  for (const label of ['ذاكرة البطاقات', 'الثعبان', 'تخمين رقم', 'تخمين كلمات', 'سودوكو']) {
+    assert.ok(html.includes(label), label);
+  }
+  // Default open game (memory) renders its board.
+  assert.ok(html.includes('data-testid="community-game-memory"'));
+});

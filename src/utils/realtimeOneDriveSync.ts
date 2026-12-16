@@ -10,6 +10,7 @@ import {
 } from './telemetrySync';
 import { CURRENT_APP_VERSION } from './versionTracker';
 import { notifyOutboxChanged, setMemoryPendingCount } from './outboxQueue';
+import { isDefinitiveRejection } from './adaptiveSync';
 
 export type RealtimeSyncActionType =
   | 'user_login'
@@ -193,13 +194,16 @@ export function markSyncEventFailed(
 }
 
 export function shouldDropFailedSyncEvent(
-  event: RealtimeSyncEvent,
-  outcome: { ok: boolean; retriable?: boolean },
-  maxRetries: number = MAX_SYNC_RETRIES
+  _event: RealtimeSyncEvent,
+  outcome: { ok: boolean; retriable?: boolean; statusCode?: number },
+  _maxRetries: number = MAX_SYNC_RETRIES
 ): boolean {
+  // v2.0.36 principle: a queued report action is never dropped for weak
+  // network, 401/403 (approvals wiped by a redeploy), 404 (old deployment),
+  // or retry count — backoff keeps retries gentle. Only a definitive
+  // content rejection (400/422) drops it.
   if (outcome.ok) return false;
-  if (outcome.retriable === false) return true;
-  return (event.retryCount || 0) + 1 >= maxRetries;
+  return isDefinitiveRejection(outcome.statusCode);
 }
 
 export function loadSyncQueue(

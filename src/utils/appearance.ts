@@ -633,13 +633,15 @@ export function applyAppearanceToDocument(prefs: AppearancePreferences): void {
       ? 0.44
       : 0.66;
 
+  // Lighter blur by default (v2.0.36): backdrop blur is the main scroll
+  // repaint cost on weak devices/networks.
   const blurPx = prefs.lowSpecMode
     ? '0px'
     : prefs.glassIntensity === 'vivid'
-    ? '24px'
+    ? '16px'
     : prefs.glassIntensity === 'subtle'
-    ? '10px'
-    : '18px';
+    ? '8px'
+    : '12px';
 
   root.style.setProperty('--app-accent', accent);
   root.style.setProperty('--app-accent-strong', darkenHex(accent, 0.18));

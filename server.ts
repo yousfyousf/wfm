@@ -50,18 +50,14 @@ import {
 } from './server/templatesStore.js';
 import {
   createSocialStore,
+  isDefaultWelcomePost,
   normalizeCanonicalPhoneDigits,
   resolveCanonicalUserKey,
   sanitizePostVideo,
   toPublicPost,
   type PublicPost,
 } from './server/socialStore.js';
-import {
-  createWhatsAppSettingsStore,
-  isWhatsAppAlertConfigured,
-  sendWhatsAppAlert,
-  whatsAppAlertEnv,
-} from './server/whatsappAlerts.js';
+import { createWhatsAppSettingsStore } from './server/whatsappAlerts.js';
 import {
   buildDailySummaryExcel,
   buildFullMonthExcel,
@@ -70,7 +66,6 @@ import {
   previousMonthYear,
   previousDayIso,
   riyadhParts,
-  sendWhatsAppDocument,
 } from './server/dailyWhatsAppExport.js';
 import {
   parseWhatsAppMessage,
@@ -114,6 +109,10 @@ import {
 } from './server/mediaStore.js';
 import { createPostgresSocialAdapter } from './server/socialDurableStore.js';
 import {
+  buildFullBackupEnvelope,
+  parseFullBackupEnvelope,
+} from './server/fullBackup.js';
+import {
   atomicWriteJsonSync,
   atomicWriteTextSync,
   createCloudBackupManager,
@@ -146,7 +145,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.35';
+const APP_VERSION = '2.0.36';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -341,6 +340,7 @@ async function startServer() {
   const PAYLOAD_LIMIT_ROUTES: Array<{ prefix: string; limit: string }> = [
     { prefix: '/api/telemetry/snapshot', limit: '25mb' },
     { prefix: '/api/auto-backup', limit: '25mb' },
+    { prefix: '/api/dashboard/full-backup', limit: '25mb' },
     { prefix: '/api/users/sync', limit: '10mb' },
     { prefix: '/api/composio/sync-reports', limit: '10mb' },
     { prefix: '/api/flowmeter/extract-reading', limit: '12mb' },
@@ -423,11 +423,21 @@ async function startServer() {
     ? {
         loadCollection: (collection: string) =>
           socialDurableAdapter.loadCollection!(
-            collection as 'userApprovals' | 'bannedUsers'
+            collection as
+              | 'userApprovals'
+              | 'bannedUsers'
+              | 'templates'
+              | 'registeredUsers'
+              | 'joinRequests'
           ),
         save: (collection: string, data: unknown) =>
           socialDurableAdapter.save(
-            collection as 'userApprovals' | 'bannedUsers',
+            collection as
+              | 'userApprovals'
+              | 'bannedUsers'
+              | 'templates'
+              | 'registeredUsers'
+              | 'joinRequests',
             data
           ),
       }
@@ -442,9 +452,11 @@ async function startServer() {
   });
   const userRegistrationStore = createUserRegistrationStore({
     persistFilePath: path.join(serverDataDir, 'registered-users.json'),
+    ...(approvalDurableAdapter ? { durableAdapter: approvalDurableAdapter } : {}),
   });
   const templatesStore = createTemplatesStore({
     persistFilePath: path.join(serverDataDir, 'templates.json'),
+    ...(approvalDurableAdapter ? { durableAdapter: approvalDurableAdapter } : {}),
   });
   const socialStore = createSocialStore({
     profilesFilePath: path.join(serverDataDir, 'social-profiles.json'),
@@ -458,6 +470,8 @@ async function startServer() {
     try {
       await userApprovalStore.initDurable();
       await bannedUsersStore.initDurable();
+      await userRegistrationStore.initDurable();
+      await templatesStore.initDurable();
       await socialStore.initDurable();
       console.log('Community store: durable Postgres storage active (survives deploys/restarts).');
     } catch (err) {
@@ -491,35 +505,30 @@ async function startServer() {
   });
   void whatsAppSettingsStore.refreshFromDurable().catch(() => undefined);
 
-  // Supervisor alert on registration/import failure (official Cloud API).
-  // Fire-and-forget with a small cooldown so failures cannot spam.
-  let lastWhatsAppAlertAt = 0;
+  // Supervisor alert on registration/import failure — free channels only
+  // (Telegram; v2.0.36 removed the potentially-paid WhatsApp Business API
+  // path from the UI/settings and from sending). Fire-and-forget with a
+  // small cooldown so failures cannot spam.
+  let lastSupervisorAlertAt = 0;
   const alertSupervisorOnFailure = (reason: string) => {
     const settings = whatsAppSettingsStore.get();
     if (!settings.alertsEnabled) return;
     const telegram = telegramEnv();
-    if (!settings.alertPhone && !isTelegramConfigured(telegram)) return;
-    if (Date.now() - lastWhatsAppAlertAt < 5 * 60 * 1000) return;
-    lastWhatsAppAlertAt = Date.now();
-    // Free channel first-class: Telegram needs no template/24h window.
-    if (isTelegramConfigured(telegram)) {
-      void sendTelegramMessage({
-        text: `تنبيه نظام المتابعة: حدثت مشكلة في تسجيل/استيراد البلاغات. ${reason}`,
-        env: telegram,
-      }).catch(() => undefined);
-    }
-    if (!settings.alertPhone) return;
-    void sendWhatsAppAlert({
-      toPhone: settings.alertPhone,
-      text: `تنبيه نظام المتابعة: حدثت مشكلة في تسجيل/استيراد بلاغات واتساب. ${reason}`,
-      env: whatsAppAlertEnv(),
-    }).then((outcome) => {
-      whatsAppSettingsStore.update(
-        outcome.ok
-          ? { lastAlertAt: new Date().toISOString(), lastAlertError: undefined }
-          : { lastAlertError: outcome.error || 'فشل إرسال تنبيه واتساب' }
-      );
-    }).catch(() => undefined);
+    if (!isTelegramConfigured(telegram)) return;
+    if (Date.now() - lastSupervisorAlertAt < 5 * 60 * 1000) return;
+    lastSupervisorAlertAt = Date.now();
+    void sendTelegramMessage({
+      text: `تنبيه نظام المتابعة: حدثت مشكلة في تسجيل/استيراد البلاغات. ${reason}`,
+      env: telegram,
+    })
+      .then((outcome) => {
+        whatsAppSettingsStore.update(
+          outcome.ok
+            ? { lastAlertAt: new Date().toISOString(), lastAlertError: undefined }
+            : { lastAlertError: outcome.error || 'فشل إرسال تنبيه تيليجرام' }
+        );
+      })
+      .catch(() => undefined);
   };
 
   // Signed, expiring media URLs: <video> cannot send auth headers, so the
@@ -1795,6 +1804,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
   };
   const saveJoinRequests = () => {
+    if (approvalDurableAdapter) {
+      void approvalDurableAdapter
+        .save('joinRequests', JSON.parse(JSON.stringify(joinRequests)))
+        .catch(() => undefined);
+    }
     try {
       atomicWriteJsonSync(joinRequestsFilePath, joinRequests);
     } catch {
@@ -1802,6 +1816,63 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
   };
   loadJoinRequests();
+
+  type JoinRequestRecord = (typeof joinRequests)[number];
+  const sanitizeJoinRequest = (raw: unknown): JoinRequestRecord | null => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const r = raw as Record<string, unknown>;
+    const id = sanitizeTextField(r.id, 64);
+    const phone = sanitizePhoneField(r.phone, 30);
+    if (!id || !phone) return null;
+    return {
+      id,
+      name: sanitizeTextField(r.name, 100),
+      phone,
+      status: r.status === 'approved' || r.status === 'rejected' ? r.status : 'pending',
+      createdAt:
+        typeof r.createdAt === 'string' && !Number.isNaN(Date.parse(r.createdAt))
+          ? new Date(r.createdAt).toISOString()
+          : new Date().toISOString(),
+      ...(typeof r.reviewedAt === 'string' && !Number.isNaN(Date.parse(r.reviewedAt))
+        ? { reviewedAt: new Date(r.reviewedAt).toISOString() }
+        : {}),
+    };
+  };
+  /** Union merge by id; a decided status beats pending, later review wins. */
+  const mergeJoinRequests = (raw: unknown): number => {
+    const incoming = (Array.isArray(raw) ? raw : [])
+      .map(sanitizeJoinRequest)
+      .filter((r): r is JoinRequestRecord => Boolean(r))
+      .slice(0, 500);
+    const byId = new Map(joinRequests.map((r) => [r.id, r]));
+    for (const entry of incoming) {
+      const existing = byId.get(entry.id);
+      if (!existing) {
+        byId.set(entry.id, entry);
+        continue;
+      }
+      const existingDecided = existing.status !== 'pending';
+      const entryDecided = entry.status !== 'pending';
+      if (entryDecided && !existingDecided) byId.set(entry.id, entry);
+      else if (
+        entryDecided === existingDecided &&
+        Date.parse(entry.reviewedAt || entry.createdAt) >=
+          Date.parse(existing.reviewedAt || existing.createdAt)
+      ) {
+        byId.set(entry.id, entry);
+      }
+    }
+    joinRequests = [...byId.values()].slice(0, 500);
+    return joinRequests.length;
+  };
+  if (approvalDurableAdapter) {
+    try {
+      mergeJoinRequests(await approvalDurableAdapter.loadCollection('joinRequests'));
+      saveJoinRequests();
+    } catch {
+      // durable load failure: local file remains available, next save retries
+    }
+  }
 
   app.post('/api/dashboard/join-requests', (req, res) => {
     try {
@@ -1949,6 +2020,12 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       uptimeSeconds: Math.round(process.uptime()),
       dashboardSecretConfigured: serverEnv.isDashboardSecretConfigured,
       sqlConfigured: serverEnv.sqlConfigured,
+      // v2.0.36 persistence setup card: booleans only, never the URL itself.
+      databaseUrlConfigured: Boolean((process.env.DATABASE_URL || '').trim()),
+      durableStorageConfigured: Boolean(socialDurableAdapter),
+      persistenceWarning: socialDurableAdapter
+        ? null
+        : 'لا توجد قاعدة بيانات دائمة (DATABASE_URL): الموافقات والمنشورات والرسائل والملاحظات والقوالب قد تُفقد عند كل تحديث/إعادة نشر.',
       emailConfigured: serverEnv.emailConfigured,
       geminiConfigured: serverEnv.geminiConfigured,
       dataDirWritable: (() => { try { fs.accessSync(serverDataDir, fs.constants.W_OK); return true; } catch { return false; } })(),
@@ -3737,24 +3814,16 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true });
   });
 
-  // Always-on server-side registration: runs on the cloud webhook whether
+  // Always-on server-side registration: runs on the cloud intake whether
   // or not the supervisor's device is on. Confident reports are saved
-  // immediately and confirmed to the supervisor on WhatsApp; doubtful
-  // ones stay pending and trigger a verify alert instead.
-  const notifySupervisorWhatsApp = (text: string) => {
-    const settings = whatsAppSettingsStore.get();
-    // Telegram (free, no template) mirrors every supervisor confirmation /
-    // alert so the free path works even without WhatsApp Business API.
+  // immediately and confirmed to the supervisor on Telegram (free);
+  // doubtful ones stay pending and trigger a verify alert instead.
+  const notifySupervisorFree = (text: string) => {
+    // Confirmations/alerts go over the free Telegram channel only.
     const telegram = telegramEnv();
     if (isTelegramConfigured(telegram)) {
       void sendTelegramMessage({ text, env: telegram }).catch(() => undefined);
     }
-    if (!settings.alertPhone) return;
-    void sendWhatsAppAlert({
-      toPhone: settings.alertPhone,
-      text,
-      env: whatsAppAlertEnv(),
-    }).catch(() => undefined);
   };
   type AutoRegisterOutcome = {
     status: 'registered' | 'duplicate' | 'needs_review' | 'pending' | 'refused' | 'failed';
@@ -3776,7 +3845,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
        * sent to review instead of being executed.
        */
       allowCommands?: boolean;
-      /** Custom reply channel; default is WhatsApp back to the sender. */
+      /** Custom reply channel; default is Telegram to the supervisor (free). */
       reply?: (text: string) => void;
     }
   ): AutoRegisterOutcome => {
@@ -3785,12 +3854,9 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     const replyToSender =
       options?.reply ||
       ((text: string) => {
-        if (!message.from) return;
-        void sendWhatsAppAlert({
-          toPhone: message.from,
-          text,
-          env: whatsAppAlertEnv(),
-        }).catch(() => undefined);
+        // No WhatsApp Business API replies (potentially paid): the free
+        // confirmation path is Telegram to the supervisor.
+        notifySupervisorFree(text);
       });
     const markImportImported = () => {
       const item = whatsAppImportStore
@@ -3819,7 +3885,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       // from here; it waits for review and the supervisor is alerted. A
       // report command simply falls through as a normal report message.
       if (flowmeterCommand) {
-        notifySupervisorWhatsApp(
+        notifySupervisorFree(
           'تنبيه نظام المتابعة: وصل أمر قراءة فلوميتر عبر الجروب/تيليجرام ولم يُنفَّذ تلقائياً (الأوامر تُنفَّذ من رقم المشرف فقط)؛ الرسالة بانتظار المراجعة في البرنامج.'
         );
         return {
@@ -3840,7 +3906,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         replyToSender(
           'تم رفض الأمر: أوامر تسجيل البلاغات وقراءات الفلوميتر تُنفَّذ فقط من رقم المشرف المربوط بالنظام.'
         );
-        notifySupervisorWhatsApp(
+        notifySupervisorFree(
           `تنبيه نظام المتابعة: وصل أمر تسجيل واتساب من رقم غير مربوط (${message.from}) وتم رفضه ولم يُنفَّذ.`
         );
         return { status: 'refused', detail: 'أمر من رقم غير مربوط بالمشرف؛ تم الرفض.' };
@@ -3921,7 +3987,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
           Boolean(supervisorDigits) &&
           message.from.replace(/\D/g, '').endsWith(supervisorDigits.slice(-9));
         if (!senderIsSupervisor) {
-          notifySupervisorWhatsApp(
+          notifySupervisorFree(
             `تنبيه نظام المتابعة: وصلت رسالة بلاغ${commanded ? ' بأمر «سجّلها»' : ''} لم تُسجَّل لعدم اكتمال بياناتها (${parsed.missingFields.join('، ') || 'ثقة منخفضة'}). الرسالة بانتظار المراجعة في البرنامج.`
           );
         }
@@ -3971,7 +4037,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
           Boolean(supervisorDigits) &&
           message.from.replace(/\D/g, '').endsWith(supervisorDigits.slice(-9));
         if (!senderIsSupervisor) replyToSender(confirmationText);
-        notifySupervisorWhatsApp(
+        notifySupervisorFree(
           duplicate
             ? `تأكيد نظام المتابعة: بلاغ ${record.workOrder} مسجل مسبقاً ولم يُكرَّر.`
             : `تم تسجيل بلاغ جديد تلقائياً:\nأمر العمل: ${record.workOrder}\nالموقع: ${record.location}\nالنوع: ${record.reportType || '-'}\nالمقاول: ${record.contractor || '-'}\nوقت الاستلام: ${record.whatsappReceivedTime || '-'} · وقت الإسناد: ${record.assignmentTime || '-'} · التأخير: ${record.assignmentDelayMinutes} دقيقة${record.assignmentIssue ? `\nسبب التأخير: ${record.assignmentIssue}` : ''}`
@@ -4167,19 +4233,16 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   let dailyExportRunning = false;
   /**
-   * Deliver an Excel file over every configured channel: WhatsApp
-   * (official API, when configured), Telegram (free Bot API) and email
-   * with attachment (existing SMTP/Resend setup; DAILY_EXPORT_EMAIL).
-   * Success = at least one configured channel delivered. Unconfigured
-   * channels are skipped, not failures — so Telegram alone is a complete
-   * free replacement for the WhatsApp send.
+   * Deliver an Excel file over the free channels only: Telegram (free Bot
+   * API) and email with attachment (existing SMTP/Resend setup;
+   * DAILY_EXPORT_EMAIL). The potentially-paid WhatsApp Business API path
+   * was removed in v2.0.36. Success = at least one channel delivered.
    */
   const deliverExcelToSupervisor = async (params: {
     buffer: Buffer;
     filename: string;
     caption: string;
   }): Promise<{ ok: boolean; error?: string; channels: string[] }> => {
-    const settings = whatsAppSettingsStore.get();
     const attempts: Array<{ channel: string; ok: boolean; error?: string }> = [];
     const telegram = telegramEnv();
     if (isTelegramConfigured(telegram)) {
@@ -4205,19 +4268,6 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         ...(outcome.ok ? {} : { error: outcome.message }),
       });
     }
-    if (settings.alertPhone && isWhatsAppAlertConfigured(whatsAppAlertEnv())) {
-      const outcome = await sendWhatsAppDocument({
-        toPhone: settings.alertPhone,
-        buffer: params.buffer,
-        filename: params.filename,
-        caption: params.caption,
-        env: {
-          ...whatsAppAlertEnv(),
-          exportTemplateName: process.env.WHATSAPP_EXPORT_TEMPLATE || undefined,
-        },
-      });
-      attempts.push({ channel: 'whatsapp', ...outcome });
-    }
     const delivered = attempts.filter((attempt) => attempt.ok).map((a) => a.channel);
     if (delivered.length > 0) return { ok: true, channels: delivered };
     if (attempts.length === 0) {
@@ -4225,7 +4275,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         ok: false,
         channels: [],
         error:
-          'لا توجد قناة إرسال مُعدّة: اضبط تيليجرام (TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID) أو البريد (DAILY_EXPORT_EMAIL مع SMTP/Resend) أو WhatsApp Business API.',
+          'لا توجد قناة إرسال مجانية مُعدّة بعد: فعّل تيليجرام أو البريد من إعدادات النشر (مرة واحدة)، ثم أعد المحاولة.',
       };
     }
     return {
@@ -4367,15 +4417,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     if (!requireOwnerSession(req, res)) return;
     await whatsAppSettingsStore.refreshFromDurable();
     await whatsAppImportStore.refreshFromDurable();
-    const env = whatsAppAlertEnv();
     const items = whatsAppImportStore.list();
     res.json({
       ok: true,
       settings: whatsAppSettingsStore.get(),
       connection: {
-        webhookConfigured: whatsAppWebhookConfigured,
-        alertSendingConfigured: isWhatsAppAlertConfigured(env),
-        alertTemplateConfigured: Boolean(env.templateName),
         companionConfigured: isCompanionConfigured(),
         telegramConfigured: isTelegramConfigured(telegramEnv()),
         dailyEmailConfigured: Boolean((process.env.DAILY_EXPORT_EMAIL || '').trim()),
@@ -4390,9 +4436,6 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     const body = (req.body || {}) as Record<string, unknown>;
     const settings = whatsAppSettingsStore.update({
       ...(body.alertPhone !== undefined ? { alertPhone: String(body.alertPhone) } : {}),
-      ...(body.receiverPhone !== undefined
-        ? { receiverPhone: String(body.receiverPhone) }
-        : {}),
       ...(body.alertsEnabled !== undefined
         ? { alertsEnabled: body.alertsEnabled === true }
         : {}),
@@ -4421,11 +4464,17 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.post('/api/dashboard/whatsapp-settings/test-alert', async (req, res) => {
     if (!requireOwnerSession(req, res)) return;
-    const settings = whatsAppSettingsStore.get();
-    const outcome = await sendWhatsAppAlert({
-      toPhone: settings.alertPhone,
-      text: 'تنبيه تجريبي من نظام المتابعة: ربط تنبيهات واتساب للمشرف يعمل.',
-      env: whatsAppAlertEnv(),
+    const telegram = telegramEnv();
+    if (!isTelegramConfigured(telegram)) {
+      res.status(400).json({
+        ok: false,
+        error: 'تيليجرام غير مفعّل بعد. فعّله مرة واحدة من إعدادات النشر ثم أعد المحاولة.',
+      });
+      return;
+    }
+    const outcome = await sendTelegramMessage({
+      text: 'تنبيه تجريبي من نظام المتابعة: تنبيهات تيليجرام المجانية تعمل.',
+      env: telegram,
     });
     whatsAppSettingsStore.update(
       outcome.ok
@@ -4543,6 +4592,31 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
     if (!(await flushSocialOr503(res))) return;
     res.json({ ok: true, post: withSignedVideoUrls(toPublicPost(outcome.post)) });
+  });
+
+  app.post('/api/posts/:id/like', async (req, res) => {
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
+    if (!takeRateLimitSlot(`post-like:${getRequestIp(req)}:${actor.callerKey}`, 120, 5 * 60 * 1000)) {
+      res.status(429).json({ ok: false, error: 'تم تجاوز عدد الإعجابات المؤقت.' });
+      return;
+    }
+    await socialStore.refreshFromDurable();
+    const outcome = socialStore.togglePostLike({
+      postId: req.params.id,
+      callerKey: actor.isOwner ? 'system_admin' : actor.callerKey,
+    });
+    if (!outcome.ok || !outcome.post) {
+      res.status(outcome.status).json({ ok: false, error: outcome.error });
+      return;
+    }
+    if (!(await flushSocialOr503(res))) return;
+    res.json({
+      ok: true,
+      liked: outcome.liked,
+      likeCount: outcome.post.likedBy?.length || 0,
+      post: withSignedVideoUrls(toPublicPost(outcome.post)),
+    });
   });
 
   app.delete('/api/posts/:id', async (req, res) => {
@@ -5097,6 +5171,170 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
     if (!(await flushSocialOr503(res))) return;
     res.json({ ok: true, deletedId: req.params.id });
+  });
+
+  // ---------------- Pinned-post guard + full server backup (v2.0.36) ----------------
+  // Without DATABASE_URL every republish wipes approvals and resets the
+  // pinned welcome post to its factory default. Two safety nets, both
+  // owner-session-only: (1) the owner's device re-pushes its saved pinned
+  // edit, but only while the server post is still the untouched default and
+  // never after an owner deletion; (2) a full backup file (approvals with
+  // credential hashes, posts, comments, chats, notes, templates) that the
+  // owner downloads before updating and merge-restores afterwards.
+  // Composio Drive/Sheets are deliberately NOT used as this store: they need
+  // a per-user connected account + API key and would park credential hashes
+  // in a personal Drive/Sheet. See docs/persistence-and-backup.md.
+  app.post('/api/dashboard/pinned-post/restore', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requireOwnerSession(req, res)) return;
+    if (!takeRateLimitSlot(`pinned-restore:${getRequestIp(req)}`, 30, 15 * 60 * 1000)) {
+      res.status(429).json({ ok: false, error: 'تم تجاوز عدد محاولات الاستعادة مؤقتاً.' });
+      return;
+    }
+    await socialStore.refreshFromDurable();
+    const body = (req.body || {}) as Record<string, unknown>;
+    const outcome = socialStore.restoreWelcomePinnedPost({
+      title: body.title,
+      text: body.text,
+      imageDataUrl: body.imageDataUrl,
+      authorName: body.authorName,
+    });
+    if (!outcome.ok) {
+      res.status(outcome.status).json({
+        ok: false,
+        code: outcome.code,
+        error: outcome.error,
+        ...(outcome.post ? { post: toPublicPost(outcome.post) } : {}),
+      });
+      return;
+    }
+    if (!(await flushSocialOr503(res))) return;
+    res.json({
+      ok: true,
+      restored: Boolean(outcome.post && !isDefaultWelcomePost(outcome.post)),
+      post: outcome.post ? withSignedVideoUrls(toPublicPost(outcome.post)) : null,
+    });
+  });
+
+  const collectFullBackupData = async () => {
+    await socialStore.refreshFromDurable();
+    const social = socialStore.exportSnapshot();
+    const notes = await loadNotesCache();
+    return {
+      userApprovals: userApprovalStore.exportRaw(),
+      bannedUsers: bannedUsersStore.exportRaw(),
+      registeredUsers: userRegistrationStore.exportRaw(),
+      joinRequests: JSON.parse(JSON.stringify(joinRequests)) as unknown[],
+      profiles: (social.profiles as unknown[]) || [],
+      posts: (social.posts as unknown[]) || [],
+      comments: (social.comments as unknown[]) || [],
+      chats: (social.chats as unknown[]) || [],
+      tombstones: social.tombstones as { posts: string[]; comments: string[]; chats: string[] },
+      notes: JSON.parse(JSON.stringify(notes)) as Record<string, unknown>,
+      templates: templatesStore.exportSnapshot(),
+    };
+  };
+
+  app.get('/api/dashboard/full-backup', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requireOwnerSession(req, res)) return;
+    if (!takeRateLimitSlot(`full-backup:${getRequestIp(req)}`, 20, 60 * 60 * 1000)) {
+      res.status(429).json({ ok: false, error: 'تم تجاوز عدد مرات تنزيل النسخة الاحتياطية مؤقتاً.' });
+      return;
+    }
+    const envelope = buildFullBackupEnvelope({
+      appVersion: APP_VERSION,
+      data: await collectFullBackupData(),
+    });
+    const stamp = envelope.exportedAt.replace(/[:.]/g, '-').slice(0, 19);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="wfm-server-backup-${stamp}.json"`
+    );
+    res.send(JSON.stringify(envelope, null, 2));
+  });
+
+  app.post('/api/dashboard/full-backup/restore', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!requireOwnerSession(req, res)) return;
+    if (!takeRateLimitSlot(`full-backup-restore:${getRequestIp(req)}`, 10, 60 * 60 * 1000)) {
+      res.status(429).json({ ok: false, error: 'تم تجاوز عدد محاولات الاستعادة مؤقتاً.' });
+      return;
+    }
+    const parsed = parseFullBackupEnvelope(req.body);
+    if ('error' in parsed) {
+      res.status(400).json({ ok: false, error: parsed.error });
+      return;
+    }
+    const data = parsed.envelope.data;
+    await socialStore.refreshFromDurable();
+    // Safe merge everywhere: union by id, newer/safer record wins,
+    // tombstones win. A restore never deletes current server data.
+    const counts = {
+      userApprovals: userApprovalStore.importMerge(data.userApprovals),
+      bannedUsers: bannedUsersStore.importMerge(data.bannedUsers),
+      registeredUsers: userRegistrationStore.importMerge(data.registeredUsers),
+      joinRequests: mergeJoinRequests(data.joinRequests),
+      templates: templatesStore.importMerge(data.templates),
+      ...socialStore.importSnapshotMerge({
+        profiles: data.profiles,
+        posts: data.posts,
+        comments: data.comments,
+        chats: data.chats,
+        tombstones: data.tombstones,
+      }),
+    };
+    saveJoinRequests();
+    // Notes: merge per user/note id, newer updatedAt wins (same rule as PUT).
+    const allNotes = await loadNotesCache();
+    for (const [userKey, rawNotes] of Object.entries(data.notes)) {
+      const incoming = sanitizeStoredNotesArray(rawNotes);
+      if (incoming.length === 0) continue;
+      const byId = new Map((allNotes[userKey] || []).map((n) => [n.id, n]));
+      for (const note of incoming) {
+        const existing = byId.get(note.id);
+        if (!existing || Date.parse(note.updatedAt) >= Date.parse(existing.updatedAt)) {
+          byId.set(note.id, note);
+        }
+      }
+      allNotes[userKey] = [...byId.values()]
+        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+        .slice(0, 200);
+    }
+    let persistenceWarning: string | null = null;
+    try {
+      await writeUserNotesMap(allNotes);
+      await Promise.all([
+        socialStore.flushPersistence(),
+        userApprovalStore.flushPersistence(),
+        bannedUsersStore.flushPersistence(),
+        userRegistrationStore.flushPersistence(),
+        templatesStore.flushPersistence(),
+      ]);
+    } catch (err) {
+      console.error(
+        'Full-backup restore durable flush failed; merged data kept locally:',
+        err instanceof Error ? err.message : err
+      );
+      persistenceWarning =
+        'تم الدمج على الخادم الحالي، لكن الحفظ الدائم غير مفعّل/تعذر: البيانات قد تُفقد عند إعادة النشر ما لم يُضبط DATABASE_URL.';
+    }
+    if (!socialDurableAdapter && !persistenceWarning) {
+      persistenceWarning =
+        'تمت الاستعادة على الخادم الحالي، لكن لا توجد قاعدة دائمة (DATABASE_URL): قد تُفقد البيانات عند إعادة النشر التالية.';
+    }
+    res.json({
+      ok: true,
+      restoredFrom: {
+        appVersion: parsed.envelope.appVersion,
+        exportedAt: parsed.envelope.exportedAt,
+        counts: parsed.envelope.counts,
+      },
+      counts,
+      durableStorageConfigured: Boolean(socialDurableAdapter),
+      persistenceWarning,
+    });
   });
 
   // Live Scoped Profanity Rules Store & API (Posts vs Chat)

@@ -180,10 +180,14 @@ test('preserves normal embedded Excel images (<250KB), omits oversized (>250KB) 
   const body = buildWebhookSyncBody(ev);
   assert.equal(body.payload.report?.beforeImageDataUrl, '[omitted_large_image]');
 
-  assert.equal(shouldDropFailedSyncEvent(ev, { ok: false, retriable: false }), true);
+  // Never dropped for auth/weak-net/retry-count; only definitive 400/422.
+  assert.equal(shouldDropFailedSyncEvent(ev, { ok: false, retriable: false, statusCode: 401 }), false);
+  assert.equal(shouldDropFailedSyncEvent(ev, { ok: false, retriable: false, statusCode: 403 }), false);
+  assert.equal(shouldDropFailedSyncEvent(ev, { ok: false, retriable: false, statusCode: 404 }), false);
+  assert.equal(shouldDropFailedSyncEvent(ev, { ok: false, retriable: false, statusCode: 400 }), true);
   assert.equal(shouldDropFailedSyncEvent(ev, { ok: false, retriable: true }, 4), false);
-  const retriedEv = { ...ev, retryCount: 3 };
-  assert.equal(shouldDropFailedSyncEvent(retriedEv, { ok: false, retriable: true }, 4), true);
+  const retriedEv = { ...ev, retryCount: 99 };
+  assert.equal(shouldDropFailedSyncEvent(retriedEv, { ok: false, retriable: true }, 4), false);
 
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async () =>

@@ -534,6 +534,98 @@ export function parseTimeHHMM(value: string): { hour: number; minute: number } |
   return { hour, minute };
 }
 
+/**
+ * Parse a report date in any format that actually occurs in stored data:
+ * dd-mm-yyyy (the app's canonical form), d-m-yyyy, dd/mm/yyyy, dd.mm.yyyy,
+ * dd-mm-yy, yyyy-mm-dd / yyyy/mm/dd (companion/WhatsApp intake + scheduled
+ * exports), ISO datetimes, and Arabic-Indic digits. Returns null for
+ * anything else or impossible dates (31-02-2026).
+ */
+export function parseReportDateFlexible(value?: string | null): Date | null {
+  const clean = normalizeArabicDigits(String(value || '')).trim();
+  if (!clean) return null;
+  const datePart = clean.split(/[T ]/)[0];
+  const make = (year: number, month: number, day: number): Date | null => {
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const dt = new Date(year, month - 1, day, 0, 0, 0, 0);
+    return dt.getFullYear() === year && dt.getMonth() === month - 1 && dt.getDate() === day
+      ? dt
+      : null;
+  };
+  let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(datePart);
+  if (m) return make(Number(m[1]), Number(m[2]), Number(m[3]));
+  m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(datePart);
+  if (m) return make(Number(m[3]), Number(m[2]), Number(m[1]));
+  m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2})$/.exec(datePart);
+  if (m) return make(2000 + Number(m[3]), Number(m[2]), Number(m[1]));
+  return null;
+}
+
+/** Parse HH:MM / H:MM / HH:MM:SS, with optional ص/م or AM/PM. Minutes or null. */
+export function parseReportTimeFlexible(value?: string | null): number | null {
+  const clean = normalizeArabicDigits(String(value || '')).trim();
+  const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(ص|م|am|pm)?$/i.exec(clean);
+  if (!m) return null;
+  let hour = Number(m[1]);
+  const minute = Number(m[2]);
+  if (minute > 59) return null;
+  const meridiem = (m[4] || '').toLowerCase();
+  if (meridiem === 'م' || meridiem === 'pm') {
+    if (hour < 12) hour += 12;
+  } else if (meridiem === 'ص' || meridiem === 'am') {
+    if (hour === 12) hour = 0;
+  }
+  if (hour > 23) return null;
+  return hour * 60 + minute;
+}
+
+function reportDateTimeMs(dateValue?: string, timeValue?: string): number | null {
+  const dt = parseReportDateFlexible(dateValue);
+  if (!dt) return null;
+  const minutes = parseReportTimeFlexible(timeValue);
+  return dt.getTime() + (minutes ?? 0) * 60_000;
+}
+
+/**
+ * Excel-export order (v2.0.36): assignment date/time ascending — 1 December
+ * first, then in order — never "most recently added first". Falls back to
+ * operation date/time, then createdAt; dateless rows keep their relative
+ * order at the end. Stable and non-mutating; shape/columns untouched.
+ */
+export function sortReportsByAssignmentDateAsc<T extends ReportRecord>(
+  reports: readonly T[]
+): T[] {
+  return reports
+    .map((rec, index) => ({
+      rec,
+      index,
+      assignmentMs: reportDateTimeMs(rec.assignmentDate, rec.assignmentTime),
+      operationMs: reportDateTimeMs(rec.operationDate, rec.operationStartTime),
+      createdMs: rec.createdAt ? Date.parse(rec.createdAt) : NaN,
+    }))
+    .sort((a, b) => {
+      const aKey = a.assignmentMs ?? a.operationMs;
+      const bKey = b.assignmentMs ?? b.operationMs;
+      if (aKey !== null && bKey !== null && aKey !== bKey) return aKey - bKey;
+      if (aKey === null && bKey !== null) return 1;
+      if (aKey !== null && bKey === null) return -1;
+      if (
+        a.operationMs !== null &&
+        b.operationMs !== null &&
+        a.operationMs !== b.operationMs
+      ) {
+        return a.operationMs - b.operationMs;
+      }
+      const aCreated = Number.isNaN(a.createdMs) ? null : a.createdMs;
+      const bCreated = Number.isNaN(b.createdMs) ? null : b.createdMs;
+      if (aCreated !== null && bCreated !== null && aCreated !== bCreated) {
+        return aCreated - bCreated;
+      }
+      return a.index - b.index;
+    })
+    .map((entry) => entry.rec);
+}
+
 export function calculateAssignmentMinutes(
   opDate: string,
   opTime: string,
@@ -967,7 +1059,7 @@ export function groupReportsByMonth(
   const sortedKeys = sortMonthYearsAsc(Object.keys(grouped));
   const ordered: Record<string, ReportRecord[]> = {};
   for (const k of sortedKeys) {
-    ordered[k] = grouped[k];
+    ordered[k] = sortReportsByAssignmentDateAsc(grouped[k]);
   }
   return ordered;
 }
@@ -983,7 +1075,7 @@ export function getWeekKeyAndLabel(dateStr: string): {
   sortKey: string;
   sheetName: string;
 } {
-  const dt = parseDateDDMMYYYY(dateStr);
+  const dt = parseReportDateFlexible(dateStr);
   if (!dt) {
     return { sortKey: '9999-99-99', sheetName: 'غير محدد' };
   }
@@ -1018,7 +1110,12 @@ export function groupReportsByExportMode(
     const rows = selectedMonth
       ? reports.filter((r) => r.monthYear === selectedMonth)
       : reports;
-    return [{ sheetName: (selectedMonth || 'البلاغات').slice(0, 31), rows }];
+    return [
+      {
+        sheetName: (selectedMonth || 'البلاغات').slice(0, 31),
+        rows: sortReportsByAssignmentDateAsc(rows),
+      },
+    ];
   }
 
   if (mode === 'all_by_month') {
@@ -1033,7 +1130,7 @@ export function groupReportsByExportMode(
   if (mode === 'by_week') {
     const buckets = new Map<string, { sheetName: string; rows: ReportRecord[] }>();
     for (const r of reports) {
-      const { sortKey, sheetName } = getWeekKeyAndLabel(r.operationDate);
+      const { sortKey, sheetName } = getWeekKeyAndLabel(r.assignmentDate || r.operationDate);
       if (!buckets.has(sortKey)) {
         buckets.set(sortKey, { sheetName, rows: [] });
       }
@@ -1041,14 +1138,16 @@ export function groupReportsByExportMode(
     }
     const sorted = Array.from(buckets.entries())
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([, val]) => val);
+      .map(([, val]) => ({ ...val, rows: sortReportsByAssignmentDateAsc(val.rows) }));
     return sorted.length > 0 ? sorted : [{ sheetName: 'أسبوع', rows: [] }];
   }
 
   if (mode === 'by_year') {
     const buckets = new Map<string, ReportRecord[]>();
     for (const r of reports) {
-      const dt = parseDateDDMMYYYY(r.operationDate);
+      const dt =
+        parseReportDateFlexible(r.assignmentDate) ||
+        parseReportDateFlexible(r.operationDate);
       const yr = dt
         ? String(dt.getFullYear())
         : r.monthYear.split('-')[1] || 'غير محدد';
@@ -1057,16 +1156,15 @@ export function groupReportsByExportMode(
     }
     const sorted = Array.from(buckets.entries())
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([sheetName, rows]) => ({ sheetName: sheetName.slice(0, 31), rows }));
+      .map(([sheetName, rows]) => ({
+        sheetName: sheetName.slice(0, 31),
+        rows: sortReportsByAssignmentDateAsc(rows),
+      }));
     return sorted.length > 0 ? sorted : [{ sheetName: 'البلاغات', rows: [] }];
   }
 
   // all_single_sheet
-  const sortedRows = [...reports].sort((a, b) => {
-    const da = parseDateDDMMYYYY(a.operationDate)?.getTime() ?? 0;
-    const db = parseDateDDMMYYYY(b.operationDate)?.getTime() ?? 0;
-    return da - db;
-  });
+  const sortedRows = sortReportsByAssignmentDateAsc(reports);
   return [{ sheetName: 'جميع البلاغات', rows: sortedRows }];
 }
 

@@ -108,3 +108,69 @@ test('month-end export: due dawn of 1st for the completed month', async () => {
   );
   assert.equal(fullMonthFilename('12-2026'), 'تقرير الشهر الكامل - ديسمبر 2026.xlsx');
 });
+
+test('scheduled daily/monthly exports: dd-mm-yyyy + ISO mixed, assignment ascending from the 1st', async () => {
+  const { buildDailySummaryExcel, buildFullMonthExcel, reportsInRange } = await import(
+    './dailyWhatsAppExport.js'
+  );
+  const ExcelJS = (await import('exceljs')).default;
+  const mk = (id: string, assignmentDate: string, assignmentTime = '08:10') =>
+    ({
+      id,
+      workOrder: `WO-${id}`,
+      contractor: 'مقاول',
+      reportType: 'تسرب',
+      location: 'حي',
+      operationDate: assignmentDate,
+      operationStartTime: '08:00',
+      whatsappReceivedTime: '',
+      assignmentDate,
+      assignmentTime,
+      reportIssue: '',
+      assignmentDelayMinutes: 10,
+      assignmentIssue: '',
+      beforeImageDataUrl: '',
+      beforeImageName: '',
+      afterImageDataUrl: '',
+      afterImageName: '',
+      monthYear: '12-2026',
+      createdAt: '2026-12-20T08:00:00.000Z',
+    }) as ReportRecord;
+  const rows = [
+    mk('14', '14-12-2026'),
+    mk('03', '2026-12-03'),
+    mk('01', '01-12-2026'),
+    mk('02b', '02-12-2026', '11:00'),
+    mk('02a', '2026-12-02', '08:05'),
+    mk('30nov', '30-11-2026'),
+  ];
+  assert.deepEqual(
+    reportsInRange(rows, '2026-12-01', '2026-12-14').map((r) => r.id),
+    ['01', '02a', '02b', '03', '14']
+  );
+  const readOrders = async (buffer: Buffer) => {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buffer as unknown as ArrayBuffer);
+    const ws = wb.worksheets[0];
+    let woCol = 0;
+    let headerRow = 0;
+    ws.eachRow((row, rowNumber) => {
+      row.eachCell((cell, colNumber) => {
+        if (String(cell.value || '').includes('أمر العمل')) {
+          headerRow = rowNumber;
+          woCol = colNumber;
+        }
+      });
+    });
+    const orders: string[] = [];
+    for (let r = headerRow + 1; r <= ws.rowCount; r += 1) {
+      const value = String(ws.getRow(r).getCell(woCol).value || '').trim();
+      if (value.startsWith('WO-')) orders.push(value);
+    }
+    return orders;
+  };
+  const daily = await buildDailySummaryExcel(rows, '2026-12-14');
+  assert.deepEqual(await readOrders(daily.buffer), ['WO-01', 'WO-02a', 'WO-02b', 'WO-03', 'WO-14']);
+  const monthly = await buildFullMonthExcel(rows, '12-2026');
+  assert.deepEqual(await readOrders(monthly.buffer), ['WO-01', 'WO-02a', 'WO-02b', 'WO-03', 'WO-14']);
+});

@@ -390,6 +390,9 @@ import {
   saveNotifSoundEnabled,
   type CommunityNotificationItem,
 } from './utils/communityNotifications';
+import { installInteractionSoundUnlock } from './utils/interactionSounds';
+import { backoffDelayMs } from './utils/adaptiveSync';
+import { installScrollPerfGuard } from './utils/scrollPerf';
 import {
   pickHighestPriorityAudioAlert,
   playResolvedAlertAudio,
@@ -490,8 +493,11 @@ function makeInitialDraft(): ReportDraft {
 
 const DEFAULT_ONEDRIVE_SETTINGS: OneDriveSettings = {
   excelFilename: 'متابعة البلاغات.xlsx',
+  // In-board 15-minute exceedance alert + mandatory reason stay as-is.
   alertsEnabled: true,
-  dailyReminderEnabled: true,
+  // Notifications by default: posts/messages/community only. No daily
+  // reminder and no report OS-push unless the user turns them on.
+  dailyReminderEnabled: false,
   maxDelayMinutesThreshold: 15,
   approachingMinutesWindow: 5,
   autoBackupEnabled: true,
@@ -502,7 +508,7 @@ const DEFAULT_ONEDRIVE_SETTINGS: OneDriveSettings = {
   browserDailyNotificationEnabled: false,
   browserDailyNotificationTime: '17:00',
   lastBrowserDailyNotificationDate: '',
-  osPushNotificationsEnabled: true,
+  osPushNotificationsEnabled: false,
   customTypeAlerts: DEFAULT_CUSTOM_TYPE_ALERTS,
   criticalAudioAlertsEnabled: true,
   criticalAlertSoundType: 'critical_siren',
@@ -712,10 +718,21 @@ export default function App() {
 
   const [deviceBanNotice, setDeviceBanNotice] = useState<DeviceBanEventPayload | null>(null);
 
+  // Smooth scrolling everywhere (incl. dashboard): drop backdrop blur while
+  // actively scrolling; see utils/scrollPerf.ts.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    return installScrollPerfGuard();
+  }, []);
+
   useEffect(() => {
     if (typeof window === 'undefined' || isDashboardView || deviceBanNotice) return;
 
+    installInteractionSoundUnlock();
+    let communityPollFailures = 0;
+    let communityNextPollAt = 0;
     const pollCommunityUpdates = async () => {
+      if (Date.now() < communityNextPollAt) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       try {
         await hydrateSecureTokenStorage([DASHBOARD_SESSION_STORAGE_KEY, OPERATOR_SESSION_STORAGE_KEY]);
@@ -726,6 +743,14 @@ export default function App() {
         ]);
         const postsList = postsRes.ok ? postsRes.posts : [];
         const threadsList = threadsRes.ok ? threadsRes.threads : [];
+        if (postsRes.ok || threadsRes.ok) {
+          communityPollFailures = 0;
+          communityNextPollAt = 0;
+        } else {
+          communityPollFailures += 1;
+          communityNextPollAt =
+            Date.now() + backoffDelayMs(communityPollFailures, 25_000);
+        }
 
         if (threadsRes.ok) {
           const totalUnread = threadsList.reduce(
@@ -754,12 +779,11 @@ export default function App() {
 
         // Android local-notification permission (POST_NOTIFICATIONS,
         // Android 13+): asked at most once automatically, only after
-        // onboarding and while the OS-push toggle is on. Re-asking is a
-        // settings-toggle action.
+        // onboarding. Community post/message notifications are on by
+        // default and independent of the (default-off) report OS-push.
         if (
           isBaseline &&
           isAndroidLocalNotificationsAvailable() &&
-          settingsRef.current.osPushNotificationsEnabled !== false &&
           operatorProfileRef.current.hasCompletedOnboarding
         ) {
           void ensureAndroidNotificationPermission({ request: true });
@@ -804,15 +828,12 @@ export default function App() {
           }
 
           // Android APK: local notification for newly discovered posts /
-          // messages. Fires only while the app process is alive (running,
-          // backgrounded-but-not-killed, or on resume/focus poll) — true
-          // push to a killed app would need FCM/Firebase setup by the owner.
-          // Coalesced + deduped + throttled inside the helper; respects the
-          // same OS-push toggle as browser notifications.
-          if (
-            isAndroidLocalNotificationsAvailable() &&
-            settingsRef.current.osPushNotificationsEnabled !== false
-          ) {
+          // messages (the default-on notification channel). Fires only
+          // while the app process is alive (running, backgrounded-but-not-
+          // killed, or on resume/focus poll) — true push to a killed app
+          // would need FCM/Firebase setup by the owner. Coalesced + deduped
+          // + throttled inside the helper.
+          if (isAndroidLocalNotificationsAvailable()) {
             const coalesced = coalesceNotifications(notifications, language);
             if (coalesced) {
               void notifyAndroidLocal({ ...coalesced, language });
@@ -838,6 +859,8 @@ export default function App() {
     }, 25_000);
     const onFocusOrOnline = () => {
       if (document.visibilityState !== 'hidden' && navigator.onLine !== false) {
+        communityPollFailures = 0;
+        communityNextPollAt = 0;
         void pollCommunityUpdates();
       }
     };
@@ -2534,7 +2557,7 @@ export default function App() {
     candidateReports: ReportRecord[],
     overrideSettings: OneDriveSettings = settings
   ) => {
-    const pushEnabled = overrideSettings.osPushNotificationsEnabled ?? true;
+    const pushEnabled = overrideSettings.osPushNotificationsEnabled ?? false;
     if (!overrideSettings.alertsEnabled || !pushEnabled || candidateReports.length === 0) {
       return;
     }
@@ -4044,15 +4067,40 @@ export default function App() {
 
   useEffect(() => {
     if (syncQueue.length === 0) return;
-    const retryTimer = window.setInterval(() => {
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      // Same cooldown gate as the community poller: don't hammer
-      // unreachable backends every 10s; retry resumes after cooldown
-      // expiry, on 'online' (backoff reset), or on user action.
-      if (areAllBackendEndpointsCoolingDown()) return;
+    // Quiet exponential retry (10s → 20s → 40s … capped 2min) instead of a
+    // fixed 10s hammer on weak networks. Queued actions are never dropped;
+    // they flush on reconnect/'online' or the next backoff tick.
+    let attempts = 0;
+    let timer = 0;
+    let cancelled = false;
+    const schedule = () => {
+      timer = window.setTimeout(() => {
+        if (cancelled) return;
+        if (
+          (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+          areAllBackendEndpointsCoolingDown()
+        ) {
+          schedule();
+          return;
+        }
+        attempts += 1;
+        void flushSyncQueue();
+        schedule();
+      }, backoffDelayMs(attempts, 10_000));
+    };
+    schedule();
+    const onOnline = () => {
+      attempts = 0;
+      window.clearTimeout(timer);
       void flushSyncQueue();
-    }, 10000);
-    return () => window.clearInterval(retryTimer);
+      schedule();
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener('online', onOnline);
+    };
   }, [syncQueue.length]);
 
   const handleDraftChange = (
@@ -5788,43 +5836,62 @@ export default function App() {
                   }}
                   title={
                     !isOnline
-                      ? t('offlineStatus')
+                      ? language === 'en'
+                        ? 'Offline — changes are saved on this device and will sync when the connection returns. Tap to retry.'
+                        : 'غير متصل — التغييرات محفوظة على جهازك وستُزامن عند عودة الاتصال. اضغط لإعادة المحاولة.'
                       : isSyncActive
-                      ? t('syncingStatus')
+                      ? language === 'en'
+                        ? 'Syncing now…'
+                        : 'جاري المزامنة الآن…'
                       : pendingTotal > 0
-                      ? `${activeErrorText || t('pendingSyncCompact')} · ${t('retrySync')}`
-                      : hasSyncError
-                      ? `${activeErrorText} · ${t('retrySync')}`
-                      : t('syncedStatus')
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-xl glass-subtle hover:opacity-95 px-2.5 sm:px-3 min-h-[40px] text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <span
-                    className={`inline-flex rounded-full h-2 w-2 shrink-0 ${
-                      !isOnline
-                        ? 'bg-red-600'
-                        : isSyncActive
-                        ? 'bg-sky-500 animate-pulse'
-                        : pendingTotal > 0
-                        ? 'bg-amber-500'
-                        : hasSyncError
-                        ? 'bg-rose-500'
-                        : 'bg-emerald-600'
-                    }`}
-                  />
-                  <span className="font-mono-num">
-                    {!isOnline
-                      ? t('offlineCompact')
-                      : isSyncActive
-                      ? t('syncingStatus')
-                      : pendingTotal > 0
-                      ? `${t('pendingSyncCompact')} (${pendingTotal})`
+                      ? language === 'en'
+                        ? `${pendingTotal} change(s) waiting to sync — nothing is lost. Tap to sync now.`
+                        : `${pendingTotal} تغيير بانتظار المزامنة — لا شيء يضيع. اضغط للمزامنة الآن.`
                       : hasSyncError
                       ? language === 'en'
-                        ? 'Sync error'
-                        : 'تعذرت المزامنة'
-                      : t('syncedStatus')}
-                  </span>
+                        ? 'Weak connection — will sync later automatically. Tap to retry now.'
+                        : 'الاتصال ضعيف — سيُزامن لاحقاً تلقائياً. اضغط لإعادة المحاولة الآن.'
+                      : language === 'en'
+                        ? 'Synced — everything is saved.'
+                        : 'تمت المزامنة — كل شيء محفوظ.'
+                  }
+                  aria-label={
+                    !isOnline
+                      ? language === 'en'
+                        ? 'Sync status: offline, will sync later'
+                        : 'حالة المزامنة: غير متصل، سيُزامن لاحقاً'
+                      : isSyncActive
+                      ? language === 'en'
+                        ? 'Sync status: syncing'
+                        : 'حالة المزامنة: جاري المزامنة'
+                      : pendingTotal > 0
+                      ? language === 'en'
+                        ? `Sync status: ${pendingTotal} waiting`
+                        : `حالة المزامنة: ${pendingTotal} بانتظار المزامنة`
+                      : hasSyncError
+                      ? language === 'en'
+                        ? 'Sync status: will sync later'
+                        : 'حالة المزامنة: سيُزامن لاحقاً'
+                      : language === 'en'
+                        ? 'Sync status: synced'
+                        : 'حالة المزامنة: تمت المزامنة'
+                  }
+                  className="inline-flex items-center justify-center rounded-full glass-subtle hover:opacity-95 h-10 w-10 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/70"
+                >
+                  <span
+                    data-testid="top-sync-dot"
+                    className={`inline-flex rounded-full h-3 w-3 shrink-0 ring-4 ${
+                      !isOnline
+                        ? 'bg-red-500 ring-red-500/20'
+                        : isSyncActive
+                        ? 'bg-sky-500 ring-sky-500/25 animate-pulse'
+                        : pendingTotal > 0
+                        ? 'bg-amber-500 ring-amber-500/25 animate-pulse'
+                        : hasSyncError
+                        ? 'bg-amber-500 ring-amber-500/25'
+                        : 'bg-emerald-500 ring-emerald-500/20'
+                    }`}
+                  />
                 </button>
               );
             })()}
@@ -5962,7 +6029,7 @@ export default function App() {
                       maxDelayThreshold={settings.maxDelayMinutesThreshold}
                       approachingWindow={settings.approachingMinutesWindow}
                       alertsEnabled={settings.alertsEnabled}
-                      osPushEnabled={settings.osPushNotificationsEnabled ?? true}
+                      osPushEnabled={settings.osPushNotificationsEnabled ?? false}
                       osPushPermission={osPushPermission}
                       pendingPushCount={pendingOsPushReports.length}
                       onEnableOsPush={() => void handleEnableOsPushAndFlush()}
@@ -7303,10 +7370,7 @@ export default function App() {
           operatorPhone={operatorProfile.phone}
           onApproved={() => {
             setApprovalGateOpen(false);
-            if (
-              isAndroidLocalNotificationsAvailable() &&
-              settingsRef.current.osPushNotificationsEnabled !== false
-            ) {
+            if (isAndroidLocalNotificationsAvailable()) {
               void notifyAndroidLocal({
                 title:
                   language === 'en'

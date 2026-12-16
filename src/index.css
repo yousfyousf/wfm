@@ -14,7 +14,7 @@
   --glass-bg: rgba(255, 255, 255, 0.76);
   --glass-subtle-bg: rgba(248, 250, 252, 0.66);
   --glass-border: rgba(148, 163, 184, 0.34);
-  --glass-blur: 18px;
+  --glass-blur: 12px;
 }
 
 html.dark {
@@ -30,7 +30,7 @@ html.dark {
   --glass-bg: rgba(15, 23, 42, 0.56);
   --glass-subtle-bg: rgba(30, 41, 59, 0.44);
   --glass-border: rgba(255, 255, 255, 0.14);
-  --glass-blur: 18px;
+  --glass-blur: 12px;
 }
 
 @layer base {
@@ -506,4 +506,51 @@ html.dark .ops-board table tbody tr:hover {
 }
 .ops-board [data-testid="reports-quick-filter-group"] button {
   border-radius: 9999px;
+}
+
+/* v2.0.36 polish: Facebook-style like pop + calmer focus rings.
+   Respects prefers-reduced-motion. */
+@keyframes wfmLikePop {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.35) rotate(-8deg); }
+  100% { transform: scale(1); }
+}
+.wfm-like-pop {
+  animation: wfmLikePop 0.32s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wfm-like-pop { animation: none; }
+}
+
+/* v2.0.36 scroll smoothness: while actively scrolling (html.is-scrolling,
+   set by scrollPerf.ts) drop backdrop blur + decorative motion so frames
+   move content instead of re-blurring glass over the ambient gradient. */
+html.is-scrolling .glass-surface,
+html.is-scrolling .glass-subtle,
+html.is-scrolling [class*="backdrop-blur"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html.is-scrolling .app-ambient-canvas {
+  transition: none !important;
+}
+html.is-scrolling *,
+html.is-scrolling *::before,
+html.is-scrolling *::after {
+  animation-play-state: paused !important;
+}
+html {
+  overscroll-behavior-y: none;
+}
+body {
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+}
+/* Off-screen cards skip rendering work until scrolled near. */
+.wfm-offscreen-skip {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-ambient-canvas { transition: none !important; }
 }

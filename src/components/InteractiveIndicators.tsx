@@ -41,6 +41,49 @@ import {
 
 const COLORS = ['#38bdf8', '#a78bfa', '#34d399', '#fbbf24', '#f87171', '#60a5fa', '#2dd4bf', '#f472b6'];
 
+/** Filtered-detail page size: latest 5 by default (v2.0.36), user choice persisted. */
+export type DetailPageSize = 5 | 10 | 25 | 'all';
+export const DETAIL_PAGE_SIZE_OPTIONS: DetailPageSize[] = [5, 10, 25, 'all'];
+export const DETAIL_PAGE_SIZE_STORAGE_KEY = 'wfm_indicators_detail_page_size_v1';
+export const DEFAULT_DETAIL_PAGE_SIZE: DetailPageSize = 5;
+
+export function parseDetailPageSize(raw: unknown): DetailPageSize {
+  if (raw === 'all') return 'all';
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  return n === 10 || n === 25 ? n : DEFAULT_DETAIL_PAGE_SIZE;
+}
+
+export function loadDetailPageSize(): DetailPageSize {
+  try {
+    return parseDetailPageSize(localStorage.getItem(DETAIL_PAGE_SIZE_STORAGE_KEY));
+  } catch {
+    return DEFAULT_DETAIL_PAGE_SIZE;
+  }
+}
+
+export function saveDetailPageSize(size: DetailPageSize): void {
+  try {
+    localStorage.setItem(DETAIL_PAGE_SIZE_STORAGE_KEY, String(size));
+  } catch {
+    // ignore storage failures; choice still applies this session
+  }
+}
+
+/** Latest first (assignment date/time, then createdAt), then page-size slice. */
+export function latestDetailRows<T extends ReportRecord>(
+  rows: readonly T[],
+  pageSize: DetailPageSize
+): T[] {
+  const sorted = [...rows].sort((a, b) => {
+    const byDate = (reportDate(b)?.getTime() || 0) - (reportDate(a)?.getTime() || 0);
+    if (byDate !== 0) return byDate;
+    const byTime = String(b.assignmentTime || '').localeCompare(String(a.assignmentTime || ''));
+    if (byTime !== 0) return byTime;
+    return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+  });
+  return pageSize === 'all' ? sorted : sorted.slice(0, pageSize);
+}
+
 function formatDay(time: number): string {
   const date = new Date(time);
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -66,7 +109,9 @@ export const InteractiveIndicators: React.FC<Props> = ({
   // keeps adapting while reports load asynchronously, until first touched.
   const [periodChoice, setPeriodChoice] = useState<IndicatorPeriod | null>(null);
   const [hover, setHover] = useState<string | null>(null);
-  const [showAllRows, setShowAllRows] = useState(false);
+  const [detailPageSize, setDetailPageSize] = useState<DetailPageSize>(() =>
+    loadDetailPageSize()
+  );
 
   const smartPeriod = useMemo(() => defaultPeriodForReports(reports), [reports]);
   const effectiveFilters = useMemo<IndicatorFilters>(
@@ -120,12 +165,10 @@ export const InteractiveIndicators: React.FC<Props> = ({
   const set = (patch: Partial<IndicatorFilters>) => {
     if (patch.periodDays !== undefined) setPeriodChoice(patch.periodDays);
     setFilters((prev) => ({ ...prev, ...patch }));
-    setShowAllRows(false);
   };
   const resetFilters = () => {
     setFilters(DEFAULT_INDICATOR_FILTERS);
     setPeriodChoice(null);
-    setShowAllRows(false);
   };
   const crossFilter = (patch: Partial<IndicatorFilters>) => {
     // Clicking the active slice again clears it (Power BI behavior).
@@ -138,7 +181,6 @@ export const InteractiveIndicators: React.FC<Props> = ({
       }
       return next;
     });
-    setShowAllRows(false);
   };
 
   const activeChips: Array<{ label: string; clear: () => void }> = [];
@@ -217,13 +259,20 @@ export const InteractiveIndicators: React.FC<Props> = ({
   });
 
   const sortedRows = useMemo(
-    () =>
-      [...current].sort(
-        (a, b) => (reportDate(b)?.getTime() || 0) - (reportDate(a)?.getTime() || 0)
-      ),
+    () => latestDetailRows(current, 'all'),
     [current]
   );
-  const visibleRows = showAllRows ? sortedRows.slice(0, 200) : sortedRows.slice(0, 25);
+  const visibleRows = useMemo(
+    () =>
+      detailPageSize === 'all'
+        ? sortedRows
+        : sortedRows.slice(0, detailPageSize),
+    [sortedRows, detailPageSize]
+  );
+  const chooseDetailPageSize = (size: DetailPageSize) => {
+    setDetailPageSize(size);
+    saveDetailPageSize(size);
+  };
 
   const selectClass =
     'min-h-[38px] rounded-xl border border-slate-300/80 bg-white/85 px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:border-sky-400 focus:outline-none dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-100';
@@ -691,21 +740,32 @@ export const InteractiveIndicators: React.FC<Props> = ({
               {sortedRows.length}
             </span>
           </h3>
-          {sortedRows.length > 25 && (
-            <button
-              type="button"
-              onClick={() => setShowAllRows((v) => !v)}
-              className="glass-subtle rounded-xl px-3 py-1.5 text-[11px] font-extrabold text-slate-700 dark:text-slate-200"
-            >
-              {showAllRows
-                ? isEn
-                  ? 'Show less'
-                  : 'عرض أقل'
-                : isEn
-                  ? `Show more (${Math.min(200, sortedRows.length)})`
-                  : `عرض المزيد (${Math.min(200, sortedRows.length)})`}
-            </button>
-          )}
+          <div
+            className="flex items-center gap-1.5"
+            role="group"
+            aria-label={isEn ? 'Rows shown' : 'عدد المعروض'}
+            data-testid="indicators-detail-page-size"
+          >
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+              {isEn ? 'Show' : 'المعروض'}
+            </span>
+            {DETAIL_PAGE_SIZE_OPTIONS.map((size) => (
+              <button
+                key={String(size)}
+                type="button"
+                data-testid={`indicators-detail-size-${size}`}
+                aria-pressed={detailPageSize === size}
+                onClick={() => chooseDetailPageSize(size)}
+                className={`rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold transition ${
+                  detailPageSize === size
+                    ? 'bg-sky-500 text-white shadow'
+                    : 'glass-subtle text-slate-700 dark:text-slate-200 hover:opacity-90'
+                }`}
+              >
+                {size === 'all' ? (isEn ? 'All' : 'الكل') : size}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[640px] text-start text-xs">

@@ -7,6 +7,7 @@
  */
 
 import { CURRENT_APP_VERSION } from './versionTracker.ts';
+import { shouldKeepQueued } from './adaptiveSync.ts';
 import { loadOperatorProfile } from './operatorProfile.ts';
 import {
   IDB_TELEMETRY_QUEUE_KEY,
@@ -1703,8 +1704,9 @@ export async function flushTelemetryQueue(): Promise<void> {
           remaining.length = 0;
           break;
         }
-        if (outcome.retriable) {
-          // Preserve strict FIFO ordering: pause and keep current + subsequent items
+        if (shouldKeepQueued(outcome)) {
+          // Preserve strict FIFO ordering: pause and keep current + subsequent items.
+          // 401/403 after a redeploy keeps the queue too (never silently drop).
           remaining.push(enrichedItem, ...queue.slice(i + 1));
           break;
         }
@@ -1776,7 +1778,7 @@ export async function sendTelemetryAction(params: {
   const outcome = await postJsonToBackendEndpoints('/api/telemetry/report', payload);
 
   if (!outcome.ok) {
-    if (outcome.retriable) {
+    if (shouldKeepQueued(outcome)) {
       const queue = loadQueue();
       const next = upsertFifoQueueItem(
         queue.map((q) => ({ ...q, id: q.eventId || `${q.timestamp}_${q.actionType}` })),

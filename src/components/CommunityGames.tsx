@@ -2,7 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Brain,
   Gamepad2,
+  Grid3x3,
   Hash,
+  Type,
+  Worm,
   Heart,
   Leaf,
   Moon,
@@ -19,8 +22,9 @@ import {
 } from 'lucide-react';
 
 /**
- * Light community games, lazy-loaded only when opened (React.lazy in the
- * feed) so they cost nothing in the initial bundle. Scores are local only.
+ * Light community games, statically imported by the feed (v2.0.36): the old
+ * React.lazy chunk could fail/hang on weak networks, leaving only the
+ * separate Sudoku card visible. Scores are local only.
  * Pure helpers are exported for unit tests.
  */
 
@@ -130,19 +134,38 @@ export function evaluateGuess(guess: number, target: number): 'higher' | 'lower'
 }
 
 // ---------------- UI ----------------
-type GameId = 'memory' | 'snake' | 'guess';
+export type GameId = 'memory' | 'snake' | 'guess-number' | 'guess-word' | 'sudoku';
+
+export const COMMUNITY_GAMES_MENU: Array<{
+  id: GameId;
+  labelAr: string;
+  labelEn: string;
+  descAr: string;
+  descEn: string;
+}> = [
+  { id: 'memory', labelAr: 'ذاكرة البطاقات', labelEn: 'Memory cards', descAr: 'طابق البطاقات المتشابهة', descEn: 'Match the pairs' },
+  { id: 'snake', labelAr: 'الثعبان', labelEn: 'Snake', descAr: 'كل واكبر دون الاصطدام', descEn: 'Eat, grow, do not crash' },
+  { id: 'guess-number', labelAr: 'تخمين رقم', labelEn: 'Guess the number', descAr: 'خمّن الرقم من 1 إلى 100', descEn: 'Guess 1–100' },
+  { id: 'guess-word', labelAr: 'تخمين كلمات', labelEn: 'Guess the word', descAr: 'خمّن الكلمة من التلميح', descEn: 'Guess from the hint' },
+  { id: 'sudoku', labelAr: 'سودوكو', labelEn: 'Sudoku', descAr: 'لعبة الأرقام الكلاسيكية', descEn: 'The classic number puzzle' },
+];
 
 /** Inline games section inside the community shell (not a modal). */
-export const CommunityGamesPanel: React.FC<{ isEn: boolean }> = ({ isEn }) => {
+export const CommunityGamesPanel: React.FC<{
+  isEn: boolean;
+  onOpenSudoku?: () => void;
+}> = ({ isEn, onOpenSudoku }) => {
   const [game, setGame] = useState<GameId>('memory');
   const [scores, setScores] = useState<GameScores>(() => loadGameScores());
   const refreshScores = useCallback(() => setScores(loadGameScores()), []);
 
-  const tabs: Array<{ id: GameId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: 'memory', label: isEn ? 'Memory cards' : 'ذاكرة البطاقات', icon: Brain },
-    { id: 'snake', label: isEn ? 'Snake' : 'الثعبان', icon: Gamepad2 },
-    { id: 'guess', label: isEn ? 'Guess' : 'التخمين', icon: Hash },
-  ];
+  const icons: Record<GameId, React.ComponentType<{ className?: string }>> = {
+    memory: Brain,
+    snake: Worm,
+    'guess-number': Hash,
+    'guess-word': Type,
+    sudoku: Grid3x3,
+  };
 
   return (
     <div data-testid="community-games-panel" className="glass-surface rounded-[1.75rem] p-4 sm:p-5">
@@ -155,25 +178,40 @@ export const CommunityGamesPanel: React.FC<{ isEn: boolean }> = ({ isEn }) => {
           </h3>
         </div>
 
-        <div className="mb-4 grid grid-cols-3 gap-2" role="tablist">
-          {tabs.map((tab) => {
-            const Icon = tab.icon;
+        {/* Clear menu: every game is listed, nothing hidden behind a tab. */}
+        <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3" role="tablist" data-testid="community-games-menu">
+          {COMMUNITY_GAMES_MENU.map((item) => {
+            const Icon = icons[item.id];
+            const isActive = game === item.id;
             return (
               <button
-                key={tab.id}
+                key={item.id}
                 type="button"
                 role="tab"
-                aria-selected={game === tab.id}
-                data-testid={`community-game-tab-${tab.id}`}
-                onClick={() => setGame(tab.id)}
-                className={`flex items-center justify-center gap-1.5 rounded-2xl px-2 py-2.5 text-xs font-bold transition ${
-                  game === tab.id
-                    ? 'community-gradient text-white shadow-lg'
+                aria-selected={isActive}
+                data-testid={`community-game-tab-${item.id}`}
+                data-action={item.id === 'sudoku' ? 'community-sudoku' : undefined}
+                onClick={() => {
+                  if (item.id === 'sudoku') {
+                    setGame('sudoku');
+                    onOpenSudoku?.();
+                  } else {
+                    setGame(item.id);
+                  }
+                }}
+                className={`flex flex-col items-start gap-1 rounded-2xl px-3 py-3 text-start transition hover:-translate-y-0.5 hover:shadow-md active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/70 ${
+                  isActive
+                    ? 'community-gradient text-white shadow-lg ring-2 ring-white/40'
                     : 'glass-subtle text-slate-700 dark:text-slate-200'
                 }`}
               >
-                <Icon className="h-4 w-4" />
-                {tab.label}
+                <span className="flex items-center gap-1.5 text-xs font-extrabold">
+                  <Icon className="h-4 w-4" />
+                  {isEn ? item.labelEn : item.labelAr}
+                </span>
+                <span className={`text-[10px] font-semibold ${isActive ? 'text-white/85' : 'text-slate-500 dark:text-slate-400'}`}>
+                  {isEn ? item.descEn : item.descAr}
+                </span>
               </button>
             );
           })}
@@ -181,7 +219,27 @@ export const CommunityGamesPanel: React.FC<{ isEn: boolean }> = ({ isEn }) => {
 
         {game === 'memory' && <MemoryGame isEn={isEn} best={scores.memoryBestMoves} onScore={refreshScores} />}
         {game === 'snake' && <SnakeGame isEn={isEn} best={scores.snakeBest} onScore={refreshScores} />}
-        {game === 'guess' && <GuessGame isEn={isEn} best={scores.guessBestAttempts} onScore={refreshScores} />}
+        {game === 'guess-number' && (
+          <GuessGame key="guess-number" isEn={isEn} initialMode="number" best={scores.guessBestAttempts} onScore={refreshScores} />
+        )}
+        {game === 'guess-word' && (
+          <GuessGame key="guess-word" isEn={isEn} initialMode="word" best={scores.guessBestAttempts} onScore={refreshScores} />
+        )}
+        {game === 'sudoku' && (
+          <div data-testid="community-game-sudoku" className="glass-subtle rounded-2xl p-4 text-center space-y-3">
+            <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
+              {isEn ? 'Sudoku opens in its own board.' : 'سودوكو تفتح في لوحتها الخاصة.'}
+            </p>
+            <button
+              type="button"
+              data-testid="nav-sudoku-btn"
+              onClick={() => onOpenSudoku?.()}
+              className="community-gradient rounded-2xl px-4 py-2.5 text-sm font-extrabold text-white"
+            >
+              {isEn ? 'Play Sudoku' : 'العب سودوكو'}
+            </button>
+          </div>
+        )}
     </div>
   );
 };
@@ -480,12 +538,13 @@ const SnakeGame: React.FC<{ isEn: boolean; best?: number; onScore: () => void }>
   );
 };
 
-const GuessGame: React.FC<{ isEn: boolean; best?: number; onScore: () => void }> = ({
-  isEn,
-  best,
-  onScore,
-}) => {
-  const [mode, setMode] = useState<'number' | 'word'>('number');
+const GuessGame: React.FC<{
+  isEn: boolean;
+  best?: number;
+  onScore: () => void;
+  initialMode?: 'number' | 'word';
+}> = ({ isEn, best, onScore, initialMode = 'number' }) => {
+  const [mode, setMode] = useState<'number' | 'word'>(initialMode);
   const [target, setTarget] = useState(() => 1 + Math.floor(Math.random() * 100));
   const [wordIdx, setWordIdx] = useState(() => Math.floor(Math.random() * GUESS_WORDS.length));
   const [input, setInput] = useState('');

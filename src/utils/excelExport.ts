@@ -6,6 +6,7 @@ import {
   getTodayDDMMYYYY,
   groupReportsByExportMode,
   resolveAllColumns,
+  sortReportsByAssignmentDateAsc,
   type CustomColumn,
   type ExportGroupingMode,
   type ReportRecord,
@@ -444,9 +445,13 @@ export async function exportReportsToExcelBlob(
   customColumns: CustomColumn[] = [],
   targetMonthOrOptions?: string | ExcelExportOptions
 ): Promise<Blob> {
+  // ترتيب التصدير دائماً بتاريخ/وقت الإسناد تصاعدياً (١ ديسمبر أولاً ثم
+  // بالترتيب) في كل الأوضاع اليومية والتاريخية والمجدولة، دون تغيير
+  // الشكل أو الأعمدة.
+  const orderedInput = sortReportsByAssignmentDateAsc(inputReports);
   // توافق الإصدارات القديمة: أي صورة غير PNG/JPEG تُحوَّل إلى JPEG
   const reports: ReportRecord[] = await Promise.all(
-    inputReports.map(async (rec) => {
+    orderedInput.map(async (rec) => {
       const needsFix =
         (rec.beforeImageDataUrl && !isExcelCompatibleImage(rec.beforeImageDataUrl)) ||
         (rec.afterImageDataUrl && !isExcelCompatibleImage(rec.afterImageDataUrl)) ||

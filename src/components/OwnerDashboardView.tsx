@@ -61,6 +61,15 @@ import {
   LayoutDashboard,
 } from 'lucide-react';
 import { compressImageFileToDataUrl } from '../utils/socialClient';
+import {
+  WELCOME_PINNED_POST_ID,
+  decidePinnedGuardAction,
+  loadPinnedPostSnapshot,
+  rememberPinnedPostDeletion,
+  rememberPinnedPostEdit,
+  snapshotFromPost,
+  savePinnedPostSnapshot,
+} from '../utils/pinnedPostGuard';
 import { CURRENT_APP_VERSION, loadOperatorProfile } from '../utils/operatorProfile';
 import {
   Bar,
@@ -547,7 +556,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
   // Dashboard navigation & live data state
     const [activeView, setActiveView] = useState<
-      'events' | 'users' | 'templates' | 'analytics' | 'posts' | 'chats' | 'profanity' | 'requests' | 'userApprovals'
+      'events' | 'users' | 'templates' | 'analytics' | 'posts' | 'chats' | 'profanity' | 'requests' | 'userApprovals' | 'backup'
     >('events');
   const [activeEventSubView, setActiveEventSubView] = useState<'all_events' | 'report_actions_table'>('all_events');
   const [events, setEvents] = useState<TelemetryEventItem[]>([]);
@@ -705,7 +714,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [searchFilter, setSearchFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState<ActionCategory>('ALL');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const [systemStatus, setSystemStatus] = useState<{ sqlConfigured?: boolean; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean } | null>(null);
+  const [systemStatus, setSystemStatus] = useState<{ sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean } | null>(null);
+  const [backupBusy, setBackupBusy] = useState<'download' | 'restore' | null>(null);
+  const [backupResult, setBackupResult] = useState<string | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement>(null);
+  const pinnedGuardInFlightRef = useRef(false);
 
   // Modal details / editing / deletion state
   const [selectedEvent, setSelectedEvent] = useState<TelemetryEventItem | null>(null);
@@ -1110,6 +1123,128 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   };
 
   // Flush pending syncQueue events then fetch live Dashboard data
+  const runPinnedPostGuard = async (serverPosts: any[]) => {
+    if (pinnedGuardInFlightRef.current) return;
+    const serverPost = serverPosts.find((x: any) => x.id === WELCOME_PINNED_POST_ID) || null;
+    const saved = await loadPinnedPostSnapshot();
+    const decision = decidePinnedGuardAction(saved, serverPost);
+    if (decision === 'save-current' && serverPost) {
+      await savePinnedPostSnapshot(snapshotFromPost(serverPost));
+      return;
+    }
+    if (decision !== 'push' || !saved) return;
+    pinnedGuardInFlightRef.current = true;
+    try {
+      const res = await postJsonToBackendEndpoints<{ ok: boolean; restored?: boolean; post?: any; error?: string }>(
+        '/api/dashboard/pinned-post/restore',
+        {
+          title: saved.title,
+          text: saved.text,
+          ...(saved.imageDataUrl ? { imageDataUrl: saved.imageDataUrl } : {}),
+          authorName: saved.authorName,
+          editedAt: saved.editedAt,
+        },
+        { headers: buildAuthHeaders(), timeoutMs: 20_000 }
+      );
+      if (res.ok && res.data?.post) {
+        const restoredPost = res.data.post;
+        setPosts((prev) => prev.map((x) => (x.id === restoredPost.id ? { ...x, ...restoredPost } : x)));
+        showToast(
+          'success',
+          isEn
+            ? 'The pinned post was reset by the update; your saved edit was restored automatically.'
+            : 'المنشور المثبت رجع للافتراضي بعد التحديث، وتمت استعادة تعديلك المحفوظ على هذا الجهاز تلقائياً.'
+        );
+      }
+    } catch {
+      // Next dashboard refresh retries; server re-checks default/deleted.
+    } finally {
+      pinnedGuardInFlightRef.current = false;
+    }
+  };
+
+  const handleDownloadFullBackup = async () => {
+    if (backupBusy) return;
+    setBackupBusy('download');
+    setBackupResult(null);
+    try {
+      const res = await getJsonFromBackendEndpoints<any>('/api/dashboard/full-backup', {
+        headers: buildAuthHeaders(),
+        timeoutMs: 60_000,
+      });
+      if (!res.ok || !res.data || res.data.kind !== 'wfm-full-server-backup') {
+        showToast('error', res.error || (isEn ? 'Could not download the backup.' : 'تعذر تنزيل النسخة الاحتياطية.'));
+        return;
+      }
+      const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `wfm-server-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      const c = res.data.counts || {};
+      setBackupResult(
+        isEn
+          ? `Backup downloaded: ${c.userApprovals ?? 0} approvals, ${c.posts ?? 0} posts, ${c.chats ?? 0} messages, ${c.templates ?? 0} templates. Keep the file private — it contains credential hashes.`
+          : `تم تنزيل النسخة الاحتياطية: ${c.userApprovals ?? 0} موافقة مستخدم، ${c.posts ?? 0} منشور، ${c.chats ?? 0} رسالة، ${c.templates ?? 0} قالب. احفظ الملف في مكان آمن ولا تشاركه — يحتوي على هاشات الاعتمادات.`
+      );
+    } finally {
+      setBackupBusy(null);
+    }
+  };
+
+  const handleRestoreFullBackupFile = async (file: File) => {
+    if (backupBusy) return;
+    let parsed: any = null;
+    try {
+      parsed = JSON.parse(await file.text());
+    } catch {
+      showToast('error', isEn ? 'That file is not valid JSON.' : 'هذا الملف ليس JSON صالحاً.');
+      return;
+    }
+    if (!parsed || parsed.kind !== 'wfm-full-server-backup') {
+      showToast(
+        'error',
+        isEn
+          ? 'That is not a full wfm server backup file.'
+          : 'هذا الملف ليس نسخة احتياطية كاملة من نظام المتابعة.'
+      );
+      return;
+    }
+    const confirmed = window.confirm(
+      isEn
+        ? 'Restore this backup with a safe merge? Current server data is not deleted; approvals, posts, comments, messages, notes and templates from the file are merged in (newer/safer record wins).'
+        : 'استعادة هذه النسخة بدمج آمن؟ لن تُحذف بيانات الخادم الحالية؛ ستُدمج الموافقات والمنشورات والتعليقات والرسائل والملاحظات والقوالب من الملف (الأحدث/الأأمن يكسب).'
+    );
+    if (!confirmed) return;
+    setBackupBusy('restore');
+    setBackupResult(null);
+    try {
+      const res = await postJsonToBackendEndpoints<any>(
+        '/api/dashboard/full-backup/restore',
+        { backup: parsed },
+        { headers: buildAuthHeaders(), timeoutMs: 60_000 }
+      );
+      if (res.ok && res.data?.ok) {
+        const c = res.data.counts || {};
+        setBackupResult(
+          (isEn
+            ? `Restore merged: ${c.userApprovals ?? 0} approvals, ${c.posts ?? 0} posts, ${c.comments ?? 0} comments, ${c.chats ?? 0} messages, ${c.templates ?? 0} templates now on the server.`
+            : `تم الدمج بنجاح: أصبح على الخادم ${c.userApprovals ?? 0} موافقة مستخدم، ${c.posts ?? 0} منشور، ${c.comments ?? 0} تعليق، ${c.chats ?? 0} رسالة، ${c.templates ?? 0} قالب.`) +
+            (res.data.persistenceWarning ? ` ⚠ ${res.data.persistenceWarning}` : '')
+        );
+        void fetchDashboardData(sessionTokenRef.current, { forceAuth: true });
+      } else {
+        showToast('error', res.error || res.data?.error || (isEn ? 'Restore failed.' : 'تعذرت الاستعادة.'));
+      }
+    } finally {
+      setBackupBusy(null);
+    }
+  };
+
   const fetchDashboardData = async (
     token = sessionTokenRef.current,
     options?: { silent?: boolean; forceAuth?: boolean }
@@ -1234,7 +1369,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
-        getJsonFromBackendEndpoints<{ ok?: boolean; sqlConfigured?: boolean; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean }>('/api/dashboard/system-status', {
+        getJsonFromBackendEndpoints<{ ok?: boolean; sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean }>('/api/dashboard/system-status', {
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
@@ -1291,6 +1426,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           }
         }
         setPosts(nextPosts);
+        // Pinned-post guard: if a republish reset the welcome post to the
+        // factory default, re-push the edit saved on this (owner) device.
+        void runPinnedPostGuard(nextPosts);
       }
       if (chatsOutcome?.ok && chatsOutcome?.data && Array.isArray(chatsOutcome.data.messages)) {
         const nextChats = chatsOutcome.data.messages;
@@ -1361,10 +1499,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       void fetchDashboardData(sessionTokenRef.current, { forceAuth: true });
     })();
     const interval = window.setInterval(() => {
+      // Gentle polling (weak networks): 15s, never while hidden/offline.
+      if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
       if (!isModalOpenRef.current) {
         void fetchDashboardData(sessionTokenRef.current, { silent: true, forceAuth: true });
       }
-    }, 5000);
+    }, 15_000);
     return () => window.clearInterval(interval);
   }, [isAuthenticated]);
 
@@ -3494,6 +3634,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     },
     { key: 'requests', icon: UserPlus, label: isEn ? 'Access Requests' : 'طلبات الدخول', badge: String(joinRequests.filter((r) => r.status === 'pending').length) },
     { key: 'userApprovals', icon: UserCheck, label: isEn ? 'User Approvals' : 'موافقة المستخدمين', badge: String(userApprovals.filter((r) => r.status === 'pending').length) },
+    {
+      key: 'backup',
+      icon: Database,
+      label: isEn ? 'Persistence & Backup' : 'الحفظ الدائم والنسخ الاحتياطي',
+      badge: systemStatus?.durableStorageConfigured ? '✓' : '!',
+    },
   ];
 
   // Authenticated Dashboard View (strictly mobile + APK responsive)
@@ -3739,6 +3885,29 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           </div>
         )}
 
+        {systemStatus && !systemStatus.durableStorageConfigured && (
+          <div
+            role="alert"
+            data-testid="dashboard-persistence-warning"
+            className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs sm:text-sm text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2"
+          >
+            <span className="min-w-0">
+              <strong>{isEn ? 'No permanent database (DATABASE_URL).' : 'لا توجد قاعدة بيانات دائمة (DATABASE_URL).'}</strong>{' '}
+              {isEn
+                ? 'User approvals, posts, messages, notes and templates may be lost on every update/republish. Download a backup before updating, or set up free Neon once.'
+                : 'موافقات المستخدمين والمنشورات والرسائل والملاحظات والقوالب قد تُفقد عند كل تحديث/إعادة نشر. نزّل نسخة احتياطية قبل التحديث، أو فعّل Neon المجاني مرة واحدة.'}
+            </span>
+            <button
+              type="button"
+              data-testid="dashboard-persistence-warning-btn"
+              onClick={() => setActiveView('backup')}
+              className="shrink-0 rounded-xl bg-amber-600 px-3 py-2 text-xs font-bold text-white hover:bg-amber-500 cursor-pointer"
+            >
+              {isEn ? 'Backup & setup' : 'النسخة الاحتياطية والإعداد'}
+            </button>
+          </div>
+        )}
+
         <div className="dash-layout">
           <aside className="dash-sidebar" aria-label={isEn ? 'Dashboard sections' : 'أقسام لوحة التحكم'}>
             <div className="dash-sidebar-title flex items-center gap-1.5">
@@ -3845,7 +4014,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               <span className="truncate">{isEn ? 'Online & Synced' : 'متصل ومستقر'}</span>
             </div>
             <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 truncate">
-              {isEn ? 'Auto-refresh every 5s' : 'تحديث تلقائي كل 5 ثوانٍ'}
+              {isEn ? 'Auto-refresh every 15s' : 'تحديث تلقائي كل 15 ثانية'}
             </div>
             <DashboardSparkline
               values={monthlyChartData.map((d) => d.value)}
@@ -4099,7 +4268,109 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           </button>
         </div>
 
-        {activeView === 'requests' ? (
+        {activeView === 'backup' ? (
+          <section data-testid="dashboard-backup-section" className="space-y-4">
+            <div className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Database className="w-5 h-5 text-sky-500" />
+                <span>{isEn ? 'Permanent storage & full backup' : 'الحفظ الدائم والنسخة الاحتياطية الكاملة'}</span>
+              </h2>
+              {systemStatus?.durableStorageConfigured ? (
+                <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-xs sm:text-sm text-emerald-800 dark:text-emerald-200" data-testid="dashboard-persistence-ok">
+                  {isEn
+                    ? 'Permanent database is active: approvals, community, notes and templates survive updates and republishes. A backup download is still a good habit before big changes.'
+                    : 'قاعدة البيانات الدائمة مفعّلة: الموافقات والمجتمع والملاحظات والقوالب تبقى بعد التحديثات وإعادة النشر. ومع ذلك يُفضّل تنزيل نسخة احتياطية قبل التغييرات الكبيرة.'}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs sm:text-sm text-amber-900 dark:text-amber-200" data-testid="dashboard-persistence-missing">
+                  <strong>{isEn ? 'Warning: no DATABASE_URL.' : 'تحذير: لا يوجد DATABASE_URL.'}</strong>{' '}
+                  {isEn
+                    ? 'Right now data lives in temporary server storage and may be lost on every update: users would need approval again and the pinned post would reset (your device now restores the pinned edit automatically, but approvals need the backup below or Neon).'
+                    : 'البيانات الآن في تخزين خادم مؤقت وقد تُفقد عند كل تحديث: سيحتاج المستخدمون موافقة من جديد ويرجع المنشور المثبت للافتراضي (جهازك يستعيد تعديل المثبت تلقائياً الآن، لكن الموافقات تحتاج النسخة الاحتياطية بالأسفل أو Neon).'}
+                </div>
+              )}
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="glass-subtle rounded-2xl p-4 space-y-3">
+                  <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                    {isEn ? '1) Backup before updating' : '١) نسخة احتياطية قبل التحديث'}
+                  </h3>
+                  <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                    {isEn
+                      ? 'One file with approvals (incl. credential hashes), bans, posts, comments, messages, notes and templates. Restore merges safely and never deletes current data.'
+                      : 'ملف واحد فيه الموافقات (مع هاشات الاعتمادات) والحظر والمنشورات والتعليقات والرسائل والملاحظات والقوالب. الاستعادة تدمج بأمان ولا تحذف البيانات الحالية.'}
+                  </p>
+                  <p className="text-[11px] font-bold text-rose-700 dark:text-rose-300">
+                    {isEn
+                      ? 'Sensitive file: keep it private, never share it.'
+                      : 'ملف حساس: احفظه في مكان آمن ولا تشاركه مع أحد أبداً.'}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      data-testid="dashboard-full-backup-download-btn"
+                      disabled={backupBusy !== null}
+                      onClick={() => void handleDownloadFullBackup()}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-sky-500 disabled:opacity-50 cursor-pointer"
+                    >
+                      {backupBusy === 'download' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                      {isEn ? 'Download full backup' : 'تنزيل النسخة الاحتياطية الكاملة'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="dashboard-full-backup-restore-btn"
+                      disabled={backupBusy !== null}
+                      onClick={() => backupFileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-xl glass-subtle px-4 py-2.5 text-xs font-bold text-slate-800 dark:text-slate-100 disabled:opacity-50 cursor-pointer"
+                    >
+                      {backupBusy === 'restore' ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />}
+                      {isEn ? 'Restore from file' : 'استعادة من ملف'}
+                    </button>
+                    <input
+                      ref={backupFileInputRef}
+                      type="file"
+                      accept="application/json,.json"
+                      data-testid="dashboard-full-backup-file-input"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (file) void handleRestoreFullBackupFile(file);
+                      }}
+                    />
+                  </div>
+                  {backupResult && (
+                    <p role="status" data-testid="dashboard-backup-result" className="rounded-xl bg-emerald-500/12 px-3 py-2 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200">
+                      {backupResult}
+                    </p>
+                  )}
+                </div>
+
+                <div className="glass-subtle rounded-2xl p-4 space-y-3">
+                  <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                    {isEn ? '2) Permanent fix once: free Neon database' : '٢) الحل الدائم مرة واحدة: قاعدة Neon مجانية'}
+                  </h3>
+                  <ol className="list-decimal space-y-1.5 ps-5 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                    <li>{isEn ? 'First download the full backup above (before updating).' : 'أولاً نزّل النسخة الاحتياطية الكاملة من الأعلى (قبل التحديث).'}</li>
+                    <li>
+                      {isEn ? 'Open ' : 'افتح '}
+                      <a href="https://neon.tech" target="_blank" rel="noreferrer" className="font-bold text-sky-600 underline dark:text-sky-300">neon.tech</a>
+                      {isEn ? ', create a free account and a new project (Postgres).' : ' وأنشئ حساباً مجانياً ومشروعاً جديداً (Postgres).'}
+                    </li>
+                    <li>{isEn ? 'Copy the connection string that starts with postgresql:// (the pooled one is fine).' : 'انسخ رابط الاتصال الذي يبدأ بـ postgresql:// (الرابط المجمّع pooled مناسب).'}</li>
+                    <li>{isEn ? 'In the publish settings (AI Studio / Cloud Run environment variables) add a variable named DATABASE_URL and paste the link as its value. Do not put it in code or chat.' : 'في إعدادات النشر (متغيرات البيئة في AI Studio / Cloud Run) أضف متغيراً اسمه DATABASE_URL والصق الرابط قيمةً له. لا تضعه في الكود أو المحادثة.'}</li>
+                    <li>{isEn ? 'Republish, then open this page: the warning should turn green. If approvals were already lost, restore the backup file here once.' : 'أعد النشر ثم افتح هذه الصفحة: يجب أن يتحول التحذير للأخضر. ولو كانت الموافقات فُقدت بالفعل، استعد ملف النسخة الاحتياطية هنا مرة واحدة.'}</li>
+                  </ol>
+                  <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                    {isEn
+                      ? 'Why not Google Drive/Sheets via Composio? Those need a per-user connected account + API key and would park credential hashes in a personal file — not a safe server store. Neon Postgres is the right free home.'
+                      : 'لماذا لا نستخدم Google Drive/Sheets عبر Composio؟ لأنها تحتاج حساباً متصلاً ومفتاحاً لكل مستخدم، وستضع هاشات الاعتمادات في ملف شخصي — ليست مخزناً خادمياً آمناً. Neon Postgres هو المكان المجاني الصحيح.'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </section>
+        ) : activeView === 'requests' ? (
           <section data-testid="dashboard-requests-section" className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -8533,6 +8804,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
                           })
                       );
+                      if (editingPostTarget.id === WELCOME_PINNED_POST_ID) {
+                        void rememberPinnedPostEdit({
+                          id: editingPostTarget.id,
+                          title: trimmedTitle,
+                          text: trimmed,
+                          imageDataUrl: editingPostRemoveImage ? undefined : editingPostImage,
+                          authorName: updatedPost?.authorName || editingPostTarget.authorName,
+                          isPinned: editingPostPinned,
+                        });
+                      }
                       setEditingPostTarget(null);
                       showToast('success', isEn ? 'Post and image changes saved successfully.' : 'تم حفظ تعديلات البوست والصورة بنجاح.');
                     } else {
@@ -8608,6 +8889,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       return;
                     }
                     if (res.ok) {
+                      if (confirmDeletePostTarget.id === WELCOME_PINNED_POST_ID) {
+                        void rememberPinnedPostDeletion();
+                      }
                       setPosts((prev) => prev.filter((x) => x.id !== confirmDeletePostTarget.id));
                       setConfirmDeletePostTarget(null);
                       showToast('success', isEn ? 'Post permanently deleted from both sides.' : 'تم الحذف النهائي للبوست من الطرفين بنجاح.');

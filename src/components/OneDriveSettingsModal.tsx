@@ -351,7 +351,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
   const backupEnabled = draft.autoBackupEnabled ?? true;
   const dailyNotifEnabled = draft.browserDailyNotificationEnabled ?? false;
   const dailyNotifTime = draft.browserDailyNotificationTime || '17:00';
-  const osPushEnabled = draft.osPushNotificationsEnabled ?? true;
+  const osPushEnabled = draft.osPushNotificationsEnabled ?? false;
 
   return (
     <div
@@ -819,7 +819,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
               <label className="flex items-center gap-2.5 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={draft.dailyReminderEnabled ?? true}
+                  checked={draft.dailyReminderEnabled ?? false}
                   onChange={(e) =>
                     setDraft({ ...draft, dailyReminderEnabled: e.target.checked })
                   }

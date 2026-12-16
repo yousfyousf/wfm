@@ -34,6 +34,8 @@ import {
   getNetworkQualitySnapshot,
 } from '../utils/telemetrySync';
 import { toUserFacingError } from '../utils/userFacingError';
+import { playInteractionSound } from '../utils/interactionSounds';
+import { backoffDelayMs } from '../utils/adaptiveSync';
 import { useLanguage } from '../utils/i18n';
 import {
   setLastSyncError,
@@ -220,14 +222,22 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
     setSendError(null);
     void loadActiveConversation(selectedPeerKey);
 
+    const intervalMs = getNetworkQualitySnapshot().recommendedPollIntervalMs;
+    let consecutiveFailures = 0;
+    let nextPollAt = 0;
     const pollOnce = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      // Exponential backoff on failures: weak networks get quiet retries,
+      // not a request every tick.
+      if (Date.now() < nextPollAt) return;
       // Skip background polls while every backend origin is in failure
       // cooldown; polling resumes on the first tick after expiry.
       if (areAllBackendEndpointsCoolingDown()) return;
       void fetchChatMessages(selectedPeerKey, { limit: 40 }).then((res) => {
         if (res.ok) {
+          consecutiveFailures = 0;
+          nextPollAt = 0;
           // Merge the fresh latest page; older pages already loaded stay.
           setMessages((prev) => {
             const byId = new Map(prev.map((m) => [m.id, m]));
@@ -236,12 +246,17 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
               (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)
             );
           });
+        } else {
+          consecutiveFailures += 1;
+          nextPollAt = Date.now() + backoffDelayMs(consecutiveFailures, intervalMs);
         }
+      }).catch(() => {
+        consecutiveFailures += 1;
+        nextPollAt = Date.now() + backoffDelayMs(consecutiveFailures, intervalMs);
       });
-      void loadSidebar();
+      if (consecutiveFailures === 0) void loadSidebar();
     };
 
-    const intervalMs = getNetworkQualitySnapshot().recommendedPollIntervalMs;
     const interval = setInterval(pollOnce, intervalMs);
     const onResume = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -416,12 +431,14 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
         text,
       });
       if (res.ok && res.message) {
+        playInteractionSound('message');
         setDraftText('');
         setMessages((prev) => [...prev, res.message!]);
         setLastSyncError(null, true);
         void loadSidebar();
         requestAnimationFrame(() => composerInputRef.current?.focus());
       } else if (res.queuedOffline) {
+        playInteractionSound('pop');
         setDraftText('');
         setPendingOutboxVersion((v) => v + 1);
         if (res.error) {
@@ -498,7 +515,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
             {offlineOutboxCount > 0 ? (
               <span
                 data-testid="chat-sync-status-badge"
-                title={outboxStatus?.lastError || sendError ? toUserFacingError(outboxStatus?.lastError || sendError, isEn ? 'Sync error' : 'تعذرت المزامنة', isEn) : undefined}
+                title={outboxStatus?.lastError || sendError ? toUserFacingError(outboxStatus?.lastError || sendError, isEn ? 'Weak connection — will sync later' : 'الاتصال ضعيف — سيُزامن لاحقاً', isEn) : undefined}
                 className="text-[10px] font-semibold px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 font-mono-num shrink-0"
               >
                 {offlineOutboxCount} {isEn ? 'queued' : 'بانتظار المزامنة'}
@@ -506,20 +523,20 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
             ) : outboxStatus && !outboxStatus.isOnline ? (
               <span
                 data-testid="chat-sync-status-badge"
-                className="inline-flex items-center gap-1 text-[10px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-500/15 px-2 py-0.5 rounded-lg shrink-0"
+                className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-lg shrink-0"
               >
                 <WifiOff className="w-3 h-3" />
-                <span>{isEn ? 'Local' : 'محلي'}</span>
+                <span>{isEn ? 'Offline — will sync later' : 'غير متصل — سيُزامن لاحقاً'}</span>
               </span>
             ) : !outboxStatus?.isSyncing &&
               (outboxStatus?.status === 'error' || Boolean(listLoadError) || Boolean(sendError)) ? (
               <span
                 data-testid="chat-sync-status-badge"
-                title={outboxStatus?.lastError || listLoadError || sendError ? toUserFacingError(outboxStatus?.lastError || listLoadError || sendError, isEn ? 'Sync error' : 'تعذرت المزامنة', isEn) : undefined}
-                className="inline-flex items-center gap-1 text-[10px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-500/15 px-2 py-0.5 rounded-lg shrink-0"
+                title={outboxStatus?.lastError || listLoadError || sendError ? toUserFacingError(outboxStatus?.lastError || listLoadError || sendError, isEn ? 'Weak connection — will sync later' : 'الاتصال ضعيف — سيُزامن لاحقاً', isEn) : undefined}
+                className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-lg shrink-0"
               >
                 <AlertTriangle className="w-3 h-3" />
-                <span>{isEn ? 'Sync error' : 'تعذرت المزامنة'}</span>
+                <span>{isEn ? 'Weak connection — will sync later' : 'الاتصال ضعيف — سيُزامن لاحقاً'}</span>
               </span>
             ) : (
               <span
@@ -606,7 +623,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
                 >
                   <div className="relative shrink-0">
                     {c.peerAvatarDataUrl ? (
-                      <img
+                      <img loading="lazy" decoding="async"
                         src={c.peerAvatarDataUrl}
                         alt={c.peerName}
                         className="w-11 h-11 rounded-full object-cover border border-white/50 dark:border-slate-700"
@@ -688,7 +705,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
 
               <div className="relative shrink-0">
                 {activePeer.peerAvatarDataUrl ? (
-                  <img
+                  <img loading="lazy" decoding="async"
                     src={activePeer.peerAvatarDataUrl}
                     alt={activePeer.peerName}
                     className="w-10 h-10 rounded-full object-cover border border-white/50 dark:border-slate-700"

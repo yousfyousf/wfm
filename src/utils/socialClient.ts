@@ -29,6 +29,7 @@ import {
   upsertFifoQueueItem,
   writeStorageJsonResilient,
 } from './outboxQueue';
+import { shouldKeepQueued } from './adaptiveSync';
 
 export interface SocialUserProfile {
   userKey: string;
@@ -80,6 +81,7 @@ export interface SocialPostItem {
   imageDataUrl?: string;
   video?: SocialPostVideo;
   isPinned?: boolean;
+  likedBy?: string[];
   createdAt: string;
   updatedAt?: string;
 }
@@ -589,7 +591,7 @@ export async function createSocialPost(params: {
     { headers: buildActorHeaders() }
   );
 
-  if (!outcome.ok && outcome.retriable && !params.video) {
+  if (!outcome.ok && !params.video && shouldKeepQueued(outcome)) {
     // Raw diagnostics stay in the [SyncDiag] console log; users only see a
     // short Arabic message without backend URLs or device ids.
     setLastSyncError(
@@ -684,6 +686,33 @@ export async function updateSocialPost(
   return {
     ok: outcome.ok,
     post: outcome.data?.post,
+    error: outcome.error,
+  };
+}
+
+export async function togglePostLike(
+  postId: string
+): Promise<{ ok: boolean; liked?: boolean; likeCount?: number; post?: SocialPostItem; error?: string }> {
+  const profile = loadOperatorProfile();
+  const outcome = await postJsonToBackendEndpoints<{
+    ok: boolean;
+    liked?: boolean;
+    likeCount?: number;
+    post?: SocialPostItem;
+  }>(
+    `/api/posts/${encodeURIComponent(postId)}/like`,
+    {
+      deviceId: getOrCreateDeviceId(),
+      operatorName: profile.name || 'مستخدم_عام',
+      operatorPhone: profile.phone || '',
+    },
+    { headers: buildActorHeaders() }
+  );
+  return {
+    ok: outcome.ok,
+    liked: outcome.data?.liked,
+    likeCount: outcome.data?.likeCount,
+    post: outcome.data?.post ? absolutizePostVideoUrls(outcome.data.post) : undefined,
     error: outcome.error,
   };
 }
@@ -818,7 +847,7 @@ export async function createPostComment(
     { headers: buildActorHeaders() }
   );
 
-  if (!outcome.ok && outcome.retriable) {
+  if (!outcome.ok && shouldKeepQueued(outcome)) {
     setLastSyncError(toUserFacingError(outcome.error, 'تعذر الوصول للخادم أثناء إرسال التعليق'));
     return enqueueAndQueue();
   }
@@ -1082,7 +1111,7 @@ export async function sendChatMessage(params: {
     { headers: buildActorHeaders() }
   );
 
-  if (!outcome.ok && outcome.retriable) {
+  if (!outcome.ok && shouldKeepQueued(outcome)) {
     setLastSyncError(
       toUserFacingError(outcome.error, 'تعذر الوصول للخادم أثناء إرسال الرسالة')
     );

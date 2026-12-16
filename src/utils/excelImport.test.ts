@@ -13,12 +13,14 @@ test('round-trips exported Excel workbook cleanly without auto-creating extra cu
   assert.equal(imported.records.length, 3);
   assert.equal(imported.newCustomColumns.length, 0);
 
+  // Export order is assignment-date ascending (v2.0.36): the 25-11 report
+  // comes before the 28-11 one inside the November sheet.
   const first = imported.records[0];
-  assert.equal(first.workOrder, '15027062015550');
-  assert.equal(first.contractor, 'الخريف');
-  assert.equal(first.location, 'حائل');
-  assert.equal(first.assignmentDelayMinutes, 32);
+  assert.equal(first.workOrder, '15027062015612');
+  assert.equal(first.assignmentDate, '25-11-2026');
   assert.equal(first.monthYear, '11-2026');
+  assert.equal(imported.records[1].workOrder, '15027062015550');
+  assert.equal(imported.records[1].assignmentDelayMinutes, 32);
 });
 
 test('exports only the selected month when targetMonth is specified', async () => {

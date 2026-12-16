@@ -2397,12 +2397,22 @@ export function createBannedUsersStore(options?: {
       (a, b) => new Date(b.bannedAt).getTime() - new Date(a.bannedAt).getTime()
     );
 
+  /** Owner-only full-backup support: union merge, a ban on either side stays. */
+  const exportRaw = (): StoredBanEntry[] => JSON.parse(JSON.stringify(listBans())) as StoredBanEntry[];
+  const importMerge = (raw: unknown): number => {
+    loadParsed(raw);
+    saveToDisk();
+    return bans.size;
+  };
+
   return {
     banUser,
     unbanUser,
     getBan,
     isBanned,
     listBans,
+    exportRaw,
+    importMerge,
     initDurable,
     flushPersistence: durableSaver.flush,
   };
@@ -2581,43 +2591,77 @@ export interface RegisteredUser {
 
 const MAX_REGISTERED_USERS = 200;
 
-export function createUserRegistrationStore(options?: { persistFilePath?: string }) {
+export function createUserRegistrationStore(options?: {
+  persistFilePath?: string;
+  durableAdapter?: DurableCollectionAdapter;
+}) {
   const persistFilePath = options?.persistFilePath;
+  const durableSaver = createDurableSaver(options?.durableAdapter, 'registeredUsers');
   const users = new Map<string, RegisteredUser>();
+
+  const parseUsers = (parsed: unknown): RegisteredUser[] => {
+    const out: RegisteredUser[] = [];
+    if (Array.isArray(parsed)) {
+      for (const item of parsed.slice(0, MAX_REGISTERED_USERS)) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const u = item as Record<string, unknown>;
+        const email = typeof u.email === 'string' ? u.email.trim().toLowerCase() : '';
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) continue;
+        out.push({
+          userKey: sanitizeTextField(u.userKey, 80) || `email_${email}`,
+          email,
+          name: sanitizeTextField(u.name, 100),
+          status: u.status === 'suspended' ? 'suspended' : 'active',
+          createdAt:
+            typeof u.createdAt === 'string' && !Number.isNaN(Date.parse(u.createdAt))
+              ? new Date(u.createdAt).toISOString()
+              : new Date().toISOString(),
+          addedBy: sanitizeTextField(u.addedBy, 120),
+        });
+      }
+    }
+    return out;
+  };
+
+  /** Union merge by email; a suspension on either side stays suspended. */
+  const mergeUsers = (incoming: RegisteredUser[]) => {
+    for (const entry of incoming) {
+      const existing = users.get(entry.email);
+      if (!existing) {
+        users.set(entry.email, entry);
+      } else if (existing.status !== 'suspended' && entry.status === 'suspended') {
+        users.set(entry.email, { ...existing, status: 'suspended' });
+      }
+    }
+  };
 
   const loadFromDisk = () => {
     if (!persistFilePath) return;
     try {
       const { data: parsed } = readJsonWithBackupFallback<unknown>(persistFilePath);
-      if (Array.isArray(parsed)) {
-        for (const item of parsed.slice(0, MAX_REGISTERED_USERS)) {
-          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-          const u = item as Record<string, unknown>;
-          const email = typeof u.email === 'string' ? u.email.trim().toLowerCase() : '';
-          if (!email) continue;
-          users.set(email, {
-            userKey: sanitizeTextField(u.userKey, 80) || `email_${email}`,
-            email,
-            name: sanitizeTextField(u.name, 100),
-            status: u.status === 'suspended' ? 'suspended' : 'active',
-            createdAt: typeof u.createdAt === 'string' ? u.createdAt : new Date().toISOString(),
-            addedBy: sanitizeTextField(u.addedBy, 120),
-          });
-        }
-      }
+      mergeUsers(parseUsers(parsed));
     } catch {
       // ignore disk read failures
     }
   };
 
   const saveToDisk = () => {
+    const list = Array.from(users.values()).slice(0, MAX_REGISTERED_USERS);
+    durableSaver.schedule(list);
     if (!persistFilePath) return;
     try {
-      const list = Array.from(users.values()).slice(0, MAX_REGISTERED_USERS);
       atomicWriteJsonSync(persistFilePath, list);
     } catch {
-      // ignore disk persistence failures
+      // ignore disk persistence failures; durable adapter remains authoritative
     }
+  };
+
+  const initDurable = async (): Promise<{ durable: boolean }> => {
+    if (!options?.durableAdapter) return { durable: false };
+    mergeUsers(parseUsers(await options.durableAdapter.loadCollection('registeredUsers')));
+    saveToDisk();
+    await durableSaver.flush();
+    return { durable: true };
   };
 
   loadFromDisk();
@@ -2679,6 +2723,14 @@ export function createUserRegistrationStore(options?: { persistFilePath?: string
   const listUsers = (): RegisteredUser[] =>
     Array.from(users.values()).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
+  const exportRaw = (): RegisteredUser[] =>
+    JSON.parse(JSON.stringify(listUsers())) as RegisteredUser[];
+  const importMerge = (raw: unknown): number => {
+    mergeUsers(parseUsers(raw));
+    saveToDisk();
+    return users.size;
+  };
+
   return {
     addUser,
     removeUser,
@@ -2686,6 +2738,10 @@ export function createUserRegistrationStore(options?: { persistFilePath?: string
     activateUser,
     getByEmail,
     listUsers,
+    exportRaw,
+    importMerge,
+    initDurable,
+    flushPersistence: durableSaver.flush,
   };
 }
 
@@ -2800,29 +2856,35 @@ export function createUserApprovalStore(options?: {
   };
 
   /**
-   * Load approvals from durable storage and merge with the local file
-   * (first-run migration: local rows are pushed up, never dropped).
-   * Per identity the safer/newer record wins: a decided status
+   * Merge approval records (durable load + owner backup restore share this):
+   * per identity the safer/newer record wins — a decided status
    * (approved/suspended) beats pending, then higher epoch (revocations),
-   * then a record carrying a password, then the latest login. Devices from
-   * both sides are unioned so a bound device is never orphaned by a merge.
+   * then the later decision, then a record carrying a password. Devices
+   * from both sides are unioned so a bound device is never orphaned, and a
+   * restore can never downgrade an approved user back to pending.
    */
-  const initDurable = async (): Promise<{ durable: boolean }> => {
-    if (!options?.durableAdapter) return { durable: false };
-    const remote = parseApprovals(
-      await options.durableAdapter.loadCollection('userApprovals')
-    );
-    const rank = (e: StoredUserApproval): number =>
-      (e.status !== 'pending' ? 4 : 0) +
-      Math.min(e.epoch || 0, 1000) / 1000 +
-      (e.passwordHash ? 0.0005 : 0);
-    for (const entry of remote) {
+  const mergeApprovalEntries = (incoming: StoredUserApproval[]) => {
+    const rank = (e: StoredUserApproval): [number, number, number, number] => [
+      e.status !== 'pending' ? 1 : 0,
+      e.epoch || 0,
+      Date.parse(e.decidedAt || e.lastLoginAt || e.requestedAt) || 0,
+      e.passwordHash ? 1 : 0,
+    ];
+    const compareRank = (a: StoredUserApproval, b: StoredUserApproval): number => {
+      const ra = rank(a);
+      const rb = rank(b);
+      for (let i = 0; i < ra.length; i += 1) {
+        if (ra[i] !== rb[i]) return ra[i] - rb[i];
+      }
+      return 0;
+    };
+    for (const entry of incoming) {
       const local = approvals.get(entry.userKey);
       if (!local) {
         approvals.set(entry.userKey, entry);
         continue;
       }
-      const winner = rank(entry) >= rank(local) ? entry : local;
+      const winner = compareRank(entry, local) >= 0 ? entry : local;
       const loser = winner === entry ? local : entry;
       const devices = new Map<string, StoredApprovalDevice>();
       for (const d of [...(loser.devices || []), ...(winner.devices || [])]) {
@@ -2836,8 +2898,20 @@ export function createUserApprovalStore(options?: {
         });
       }
       winner.devices = Array.from(devices.values()).slice(-MAX_APPROVAL_DEVICES);
+      if (!winner.passwordHash && loser.passwordHash && winner.status === loser.status) {
+        winner.passwordHash = loser.passwordHash;
+        winner.passwordSetAt = loser.passwordSetAt;
+        winner.passwordResetRequired = loser.passwordResetRequired;
+      }
       approvals.set(entry.userKey, winner);
     }
+  };
+
+  const initDurable = async (): Promise<{ durable: boolean }> => {
+    if (!options?.durableAdapter) return { durable: false };
+    mergeApprovalEntries(
+      parseApprovals(await options.durableAdapter.loadCollection('userApprovals'))
+    );
     saveToDisk();
     await durableSaver.flush();
     return { durable: true };
@@ -3316,6 +3390,19 @@ export function createUserApprovalStore(options?: {
       .sort((a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime())
       .map(toPublicApproval);
 
+  /**
+   * Owner-only full backup: raw approvals INCLUDING password/device-secret
+   * hashes. This must only ever leave through the owner-session backup
+   * endpoint; the file is sensitive and the UI warns about it.
+   */
+  const exportRaw = (): StoredUserApproval[] =>
+    JSON.parse(JSON.stringify(Array.from(approvals.values()))) as StoredUserApproval[];
+  const importMerge = (raw: unknown): number => {
+    mergeApprovalEntries(parseApprovals(raw));
+    saveToDisk();
+    return approvals.size;
+  };
+
   return {
     requestAccess,
     approveUser,
@@ -3333,6 +3420,8 @@ export function createUserApprovalStore(options?: {
     markLogin,
     toPublicApproval,
     listRequests,
+    exportRaw,
+    importMerge,
     initDurable,
     flushPersistence: durableSaver.flush,
   };

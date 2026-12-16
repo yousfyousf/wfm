@@ -73,8 +73,14 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
       expect(appSource).not.toContain('nav-community-dropdown-menu');
       const postsFeedSource = readProjectTextFile('src/components/PostsFeedView.tsx');
       expect(postsFeedSource).toContain('data-testid="community-side-nav"');
-      expect(postsFeedSource).toContain('data-testid="nav-sudoku-btn"');
       expect(postsFeedSource).toContain('community-games-section');
+      // All five games (incl. Sudoku) live in the games menu component.
+      const gamesSource = readProjectTextFile('src/components/CommunityGames.tsx');
+      expect(gamesSource).toContain('data-testid="community-games-menu"');
+      expect(gamesSource).toContain('data-testid="nav-sudoku-btn"');
+      for (const id of ['memory', 'snake', 'guess-number', 'guess-word', 'sudoku']) {
+        expect(gamesSource).toContain(`id: '${id}'`);
+      }
       expect(appSource).not.toContain('data-testid="header-program-customizer-btn"');
       expect(appSource).not.toContain('data-testid="header-sudoku-btn"');
       expect(appSource).not.toContain('data-testid="header-excel-style-btn"');

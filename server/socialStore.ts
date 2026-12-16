@@ -70,6 +70,31 @@ export const WELCOME_PINNED_POST_ID = 'post_system_welcome_pinned_v1';
 export const WELCOME_PINNED_POST_TEXT =
   'أهلاً بكم من إدارة نظام المتابعة! صُمّم البرنامج بواجهة احترافية مستوحاة من أسلوب Excel لتسهيل استعراض وإدخال البيانات بسرعة عالية، مع ضمان سرعة التقارير اليومية ودقة متابعة البلاغات والأعمال الميدانية أولاً بأول.';
 
+/**
+ * True only for the untouched factory welcome post. After an ephemeral
+ * redeploy (no DATABASE_URL) the store recreates exactly this default, which
+ * is the one signal that lets the owner's device safely re-push its saved
+ * edit. Any owner edit (title/text/image/author) makes this false, and a
+ * non-default post is never overwritten by the device guard.
+ */
+export function isDefaultWelcomePost(post: {
+  id?: unknown;
+  title?: unknown;
+  text?: unknown;
+  imageDataUrl?: unknown;
+  video?: unknown;
+  authorName?: unknown;
+} | null | undefined): boolean {
+  if (!post || post.id !== WELCOME_PINNED_POST_ID) return false;
+  return (
+    !sanitizeTextField(post.title, 120) &&
+    sanitizeTextField(post.text, 1500) === WELCOME_PINNED_POST_TEXT &&
+    !post.imageDataUrl &&
+    !post.video &&
+    sanitizeTextField(post.authorName, 100) === 'إدارة نظام المتابعة'
+  );
+}
+
 export interface StoredPostVideoRendition {
   mediaId: string;
   label: string;
@@ -148,6 +173,8 @@ export interface StoredPost {
   imageDataUrl?: string;
   video?: StoredPostVideo;
   isPinned?: boolean;
+  /** Public user keys (usr_… / system_admin) that liked the post. */
+  likedBy?: string[];
   createdAt: string;
   updatedAt?: string;
 }
@@ -208,7 +235,7 @@ export function toPublicPost(post: StoredPost): PublicPost {
   return { ...rest, authorKey: pseudonymizeLegacyKey(rest.authorKey) };
 }
 
-export type SocialCollectionName = 'profiles' | 'posts' | 'chats' | 'comments' | 'tombstones' | 'notes' | 'media' | 'whatsappImports' | 'whatsappSettings' | 'userApprovals' | 'bannedUsers';
+export type SocialCollectionName = 'profiles' | 'posts' | 'chats' | 'comments' | 'tombstones' | 'notes' | 'media' | 'whatsappImports' | 'whatsappSettings' | 'userApprovals' | 'bannedUsers' | 'templates' | 'registeredUsers' | 'joinRequests';
 
 export interface SocialDurableAdapter {
   load(): Promise<Partial<Record<SocialCollectionName, unknown>>>;
@@ -365,6 +392,15 @@ export function createSocialStore(options?: {
           ...(imageDataUrl ? { imageDataUrl } : {}),
           ...(sanitizePostVideo(p.video) ? { video: sanitizePostVideo(p.video) } : {}),
           ...(isPinned ? { isPinned: true } : {}),
+          ...(Array.isArray(p.likedBy) && p.likedBy.length > 0
+            ? {
+                likedBy: [...new Set(
+                  (p.likedBy as unknown[])
+                    .map((x) => sanitizeTextField(x, 80))
+                    .filter((x) => x.startsWith('usr_') || x === 'system_admin')
+                )].slice(0, 1000),
+              }
+            : {}),
           createdAt:
             typeof p.createdAt === 'string' && !Number.isNaN(Date.parse(p.createdAt))
               ? new Date(p.createdAt).toISOString()
@@ -460,7 +496,20 @@ export function createSocialStore(options?: {
           const id = sanitizeTextField(item[idField], 80);
           if (!id) continue;
           const existing = byId.get(id);
-          if (!existing || itemTime(item) >= itemTime(existing)) byId.set(id, item);
+          if (!existing) {
+            byId.set(id, item);
+          } else if (key === 'posts' && id === WELCOME_PINNED_POST_ID) {
+            // A factory-default welcome post (recreated after storage loss,
+            // so its timestamp is NEWER) must never beat the owner's edit.
+            const itemIsDefault = isDefaultWelcomePost(item);
+            const existingIsDefault = isDefaultWelcomePost(existing);
+            if (existingIsDefault && !itemIsDefault) byId.set(id, item);
+            else if (itemIsDefault === existingIsDefault && itemTime(item) >= itemTime(existing)) {
+              byId.set(id, item);
+            }
+          } else if (itemTime(item) >= itemTime(existing)) {
+            byId.set(id, item);
+          }
         }
       }
       return [...byId.values()];
@@ -664,6 +713,114 @@ export function createSocialStore(options?: {
     posts = sortPostsWithPinnedFirst([welcomePost, ...posts]);
     writeJsonArray(postsFilePath, posts, 'posts');
     return welcomePost;
+  };
+
+  /** State of the pinned welcome post for the owner-device guard. */
+  const getWelcomePostState = (): {
+    post: StoredPost | null;
+    isDefault: boolean;
+    deletedByOwner: boolean;
+  } => {
+    const post = posts.find((p) => p.id === WELCOME_PINNED_POST_ID) || null;
+    return {
+      post,
+      isDefault: isDefaultWelcomePost(post),
+      deletedByOwner: tombstones.posts.has(WELCOME_PINNED_POST_ID),
+    };
+  };
+
+  /**
+   * Re-apply the owner's saved pinned-post edit after ephemeral storage
+   * loss. Owner-session enforcement lives in the route; here the hard rules
+   * are: never resurrect an owner-deleted post, and never overwrite a
+   * non-default (already edited) server post.
+   */
+  const restoreWelcomePinnedPost = (params: {
+    title?: unknown;
+    text?: unknown;
+    imageDataUrl?: unknown;
+    authorName?: unknown;
+  }): {
+    ok: boolean;
+    status: 200 | 400 | 409;
+    code?: 'deleted_by_owner' | 'already_edited' | 'empty';
+    post?: StoredPost;
+    error?: string;
+  } => {
+    if (tombstones.posts.has(WELCOME_PINNED_POST_ID)) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'deleted_by_owner',
+        error: 'المنشور المثبت حذفه المالك؛ لن تتم إعادته تلقائياً.',
+      };
+    }
+    const existing = ensureWelcomePost();
+    if (!existing) {
+      return { ok: false, status: 409, code: 'deleted_by_owner', error: 'المنشور المثبت محذوف.' };
+    }
+    if (!isDefaultWelcomePost(existing)) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'already_edited',
+        post: existing,
+        error: 'المنشور المثبت على الخادم معدّل بالفعل؛ لم يتم تجاوز تعديله الحالي.',
+      };
+    }
+    const title = sanitizeTextField(params.title, 120);
+    const text = sanitizeTextField(params.text, 1500);
+    const imageDataUrl =
+      params.imageDataUrl !== undefined && params.imageDataUrl !== null && params.imageDataUrl !== ''
+        ? sanitizeImageDataUrl(params.imageDataUrl, MAX_POST_IMAGE_DATA_URL_LEN)
+        : undefined;
+    if (params.imageDataUrl && !imageDataUrl) {
+      return { ok: false, status: 400, error: 'صورة المنشور المثبت المحفوظة غير صالحة أو كبيرة جداً.' };
+    }
+    if (!title && !text && !imageDataUrl) {
+      return { ok: false, status: 400, code: 'empty', error: 'لا يوجد تعديل محفوظ للمنشور المثبت.' };
+    }
+    if (isDefaultWelcomePost({ id: WELCOME_PINNED_POST_ID, title, text, imageDataUrl, authorName: params.authorName })) {
+      return { ok: true, status: 200, post: existing };
+    }
+    const outcome = updatePost({
+      postId: WELCOME_PINNED_POST_ID,
+      callerKey: 'owner',
+      isOwner: true,
+      title,
+      text,
+      authorName: sanitizeTextField(params.authorName, 100) || existing.authorName,
+      isPinned: true,
+      ...(imageDataUrl ? { imageDataUrl } : { removeImage: true }),
+    });
+    if (!outcome.ok || !outcome.post) {
+      return { ok: false, status: 400, error: outcome.error || 'تعذر استعادة المنشور المثبت.' };
+    }
+    return { ok: true, status: 200, post: outcome.post };
+  };
+
+  /** Full raw snapshot for the owner-only server backup (includes phones). */
+  const exportSnapshot = (): Partial<Record<SocialCollectionName, unknown>> =>
+    JSON.parse(JSON.stringify(snapshotRaw())) as Partial<Record<SocialCollectionName, unknown>>;
+
+  /**
+   * Safe-merge a backup snapshot into current state: union by id, newer
+   * item wins, tombstones always win, edited pinned post beats the factory
+   * default. Current data is never deleted by a restore.
+   */
+  const importSnapshotMerge = (
+    raw: Partial<Record<SocialCollectionName, unknown>>
+  ): { profiles: number; posts: number; comments: number; chats: number } => {
+    const merged = mergeSnapshots(snapshotRaw(), raw || {});
+    loadFromDisk(merged);
+    persistAllCollections();
+    ensureWelcomePost();
+    return {
+      profiles: profiles.size,
+      posts: posts.length,
+      comments: postComments.length,
+      chats: chatMessages.length,
+    };
   };
 
   const listPosts = (): PublicPost[] => {
@@ -912,6 +1069,34 @@ export function createSocialStore(options?: {
     posts = sortPostsWithPinnedFirst(posts);
     writeJsonArray(postsFilePath, posts, 'posts');
     return { ok: true, status: 200, post: updated };
+  };
+
+  /** Toggle a like. Caller identity is resolved by the route (session). */
+  const togglePostLike = (params: {
+    postId: string;
+    callerKey: string;
+  }): { ok: boolean; status: 200 | 400 | 404; post?: StoredPost; liked?: boolean; error?: string } => {
+    const cleanId = sanitizeTextField(params.postId, 64);
+    const callerKey = sanitizeTextField(params.callerKey, 80);
+    if (!callerKey || !(callerKey.startsWith('usr_') || callerKey === 'system_admin')) {
+      return { ok: false, status: 400, error: 'هوية المستخدم مطلوبة للإعجاب.' };
+    }
+    const idx = posts.findIndex((p) => p.id === cleanId);
+    if (idx < 0) return { ok: false, status: 404, error: 'البوست غير موجود.' };
+    const target = posts[idx];
+    const likedBy = new Set(target.likedBy || []);
+    const liked = !likedBy.has(callerKey);
+    if (liked) likedBy.add(callerKey);
+    else likedBy.delete(callerKey);
+    const updated: StoredPost = {
+      ...target,
+      ...(likedBy.size > 0 ? { likedBy: [...likedBy].slice(0, 1000) } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    if (likedBy.size === 0) delete updated.likedBy;
+    posts[idx] = updated;
+    writeJsonArray(postsFilePath, posts, 'posts');
+    return { ok: true, status: 200, post: updated, liked };
   };
 
   const deletePost = (params: {
@@ -1264,11 +1449,16 @@ export function createSocialStore(options?: {
     getProfile,
     listDirectoryProfiles,
     ensureWelcomePost,
+    getWelcomePostState,
+    restoreWelcomePinnedPost,
+    exportSnapshot,
+    importSnapshotMerge,
     listPosts,
     listPostsPage,
     listShortsPage,
     createPost,
     updatePost,
+    togglePostLike,
     deletePost,
     listCommentsForPost,
     addComment,

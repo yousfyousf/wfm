@@ -1,4 +1,8 @@
-import type { ReportRecord } from '../src/utils/reportLogic.js';
+import {
+  parseReportDateFlexible,
+  sortReportsByAssignmentDateAsc,
+  type ReportRecord,
+} from '../src/utils/reportLogic.js';
 import { exportReportsToExcelBlob } from '../src/utils/excelExport.js';
 import type { WhatsAppAlertEnv } from './whatsappAlerts.js';
 
@@ -62,20 +66,35 @@ export function monthToDateRange(throughDate: string): { from: string; to: strin
   return { from: `${throughDate.slice(0, 7)}-01`, to: throughDate };
 }
 
+function reportDayIso(r: ReportRecord): string {
+  // Stored assignment dates occur as dd-mm-yyyy (app) and yyyy-mm-dd
+  // (companion/WhatsApp intake); accept both (and the other flexible
+  // forms) so the scheduled export never silently drops app reports.
+  const dt =
+    parseReportDateFlexible(r.assignmentDate) || parseReportDateFlexible(r.operationDate);
+  if (!dt) return '';
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export function reportsInRange(
   reports: ReportRecord[],
   fromDate: string,
   toDate: string
 ): ReportRecord[] {
   const seen = new Set<string>();
-  return reports.filter((r) => {
-    const day = (r.assignmentDate || r.operationDate || '').slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < fromDate || day > toDate) return false;
+  const rows = reports.filter((r) => {
+    const day = reportDayIso(r);
+    if (!day || day < fromDate || day > toDate) return false;
     const key = r.id || `${r.workOrder}|${day}|${r.assignmentTime}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
+  // Assignment date ascending: the 1st of the month first, then in order.
+  return sortReportsByAssignmentDateAsc(rows);
 }
 
 export async function buildDailySummaryExcel(
@@ -223,10 +242,12 @@ export async function buildFullMonthExcel(
   reports: ReportRecord[],
   monthYear: string
 ): Promise<{ buffer: Buffer; filename: string; count: number }> {
-  const rows = reports.filter((r) => {
-    const day = (r.assignmentDate || r.operationDate || '').slice(0, 10);
-    return /^\d{4}-\d{2}-\d{2}$/.test(day) && `${day.slice(5, 7)}-${day.slice(0, 4)}` === monthYear;
-  });
+  const rows = sortReportsByAssignmentDateAsc(
+    reports.filter((r) => {
+      const day = reportDayIso(r);
+      return Boolean(day) && `${day.slice(5, 7)}-${day.slice(0, 4)}` === monthYear;
+    })
+  );
   // Full detailed export: every column, same builder as in-app export.
   const blob = await exportReportsToExcelBlob(rows, [], {
     mode: 'selected_month',

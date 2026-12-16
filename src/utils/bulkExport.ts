@@ -1,7 +1,7 @@
 import type * as ExcelJS from 'exceljs';
 import {loadExcelJS} from './exceljsLazy';
 import type { ActivityLogEntry } from './activityLog';
-import type { CustomColumn, ReportRecord } from './reportLogic';
+import { sortReportsByAssignmentDateAsc, type CustomColumn, type ReportRecord } from './reportLogic';
 import { triggerBlobDownload } from './whatsappShare';
 
 export interface TelemetryExportItem {
@@ -327,7 +327,7 @@ export function createSelectedReportsCsvBlob(
     ...nonImageCustom.map((c) => c.name),
   ];
 
-  const rows = reports.map((r, idx) => [
+  const rows = sortReportsByAssignmentDateAsc(reports).map((r, idx) => [
     idx + 1,
     r.contractor,
     r.reportType,

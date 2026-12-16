@@ -331,9 +331,31 @@ export function toPublicSharedTemplate(tpl: StoredTemplate): PublicSharedTemplat
   return publicFields;
 }
 
-export function createTemplatesStore(options?: { persistFilePath?: string }) {
+export interface TemplatesDurableAdapter {
+  loadCollection(collection: string): Promise<unknown>;
+  save(collection: string, data: unknown): Promise<void>;
+}
+
+export function createTemplatesStore(options?: {
+  persistFilePath?: string;
+  durableAdapter?: TemplatesDurableAdapter;
+}) {
   const persistFilePath = options?.persistFilePath;
   const templates = new Map<string, StoredTemplate>();
+  // Owner deletions stay deleted across restarts, durable merges and backup
+  // restores (a deleted built-in must not resurrect from the constructor).
+  const deletedTemplateIds = new Set<string>();
+  let pendingDurable: Promise<void> = Promise.resolve();
+  let durableError: Error | null = null;
+  const scheduleDurableSave = (payload: unknown) => {
+    if (!options?.durableAdapter) return;
+    const snapshot = JSON.parse(JSON.stringify(payload)) as unknown;
+    pendingDurable = pendingDurable
+      .then(() => options.durableAdapter!.save('templates', snapshot))
+      .catch((err) => {
+        durableError = err instanceof Error ? err : new Error(String(err));
+      });
+  };
 
   templates.set('builtin_al_ghazalah_water_distribution', {
     id: 'builtin_al_ghazalah_water_distribution',
@@ -398,73 +420,144 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
     triedBy: [],
   });
 
+  const parseTemplate = (item: unknown): StoredTemplate | null => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const t = item as Record<string, unknown>;
+    const id = sanitizeTextField(t.id, 64);
+    const name = sanitizeTextField(t.name, 90);
+    if (!id || !name) return null;
+    const triedBy = sanitizeTriedBy(t.triedBy);
+    return {
+      id,
+      ...(sanitizeTemplateKind(t.kind) ? { kind: sanitizeTemplateKind(t.kind) } : {}),
+      ...(sanitizeTemplateKind(t.kind) === 'code' && sanitizeCodeDefinitionSchema(t.codeDefinition)
+        ? { codeDefinition: sanitizeCodeDefinitionSchema(t.codeDefinition) }
+        : {}),
+      name,
+      description: sanitizeTextField(t.description, 300),
+      category: sanitizeCategory(t.category),
+      programName: sanitizeTextField(t.programName, 80) || 'نظام المتابعة',
+      columnTitles: sanitizeColumnTitles(t.columnTitles),
+      customColumns: sanitizeCustomColumnsSchema(t.customColumns),
+      ...(sanitizeExcelStyleSchema(t.excelStyle)
+        ? { excelStyle: sanitizeExcelStyleSchema(t.excelStyle) }
+        : {}),
+      ...(sanitizeAnalyticsLayoutSchema(t.analyticsLayout)
+        ? { analyticsLayout: sanitizeAnalyticsLayoutSchema(t.analyticsLayout) }
+        : {}),
+      createdByName: sanitizeTextField(t.createdByName, 100) || 'مستخدم_عام',
+      createdByPhone: sanitizePhoneField(t.createdByPhone, 30),
+      createdByDeviceId: sanitizeTextField(t.createdByDeviceId, 64) || 'unknown_device',
+      createdAt:
+        typeof t.createdAt === 'string' && !Number.isNaN(Date.parse(t.createdAt))
+          ? new Date(t.createdAt).toISOString()
+          : new Date().toISOString(),
+      updatedAt:
+        typeof t.updatedAt === 'string' && !Number.isNaN(Date.parse(t.updatedAt))
+          ? new Date(t.updatedAt).toISOString()
+          : new Date().toISOString(),
+      // Legacy records without an explicit flag: only the built-in
+      // official template stays visible; everything else defaults to
+      // inactive so a shared template never force-activates on load.
+      isActive:
+        typeof t.isActive === 'boolean'
+          ? t.isActive
+          : id === 'builtin_al_ghazalah_water_distribution',
+      trialsCount:
+        typeof t.trialsCount === 'number' && Number.isFinite(t.trialsCount)
+          ? Math.max(triedBy.length, Math.round(t.trialsCount))
+          : triedBy.length,
+      triedBy,
+    };
+  };
+
+  /** Accepts the legacy bare array and the current {templates, deletedTemplateIds}. */
+  const parseSnapshot = (
+    parsed: unknown
+  ): { templates: StoredTemplate[]; deletedTemplateIds: string[] } => {
+    const rawList = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).templates)
+        ? ((parsed as Record<string, unknown>).templates as unknown[])
+        : [];
+    const rawDeleted =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+      Array.isArray((parsed as Record<string, unknown>).deletedTemplateIds)
+        ? ((parsed as Record<string, unknown>).deletedTemplateIds as unknown[])
+        : [];
+    return {
+      templates: rawList
+        .slice(0, MAX_TEMPLATES)
+        .map(parseTemplate)
+        .filter((t): t is StoredTemplate => Boolean(t)),
+      deletedTemplateIds: rawDeleted
+        .map((x) => sanitizeTextField(x, 64))
+        .filter(Boolean)
+        .slice(0, 1000),
+    };
+  };
+
+  /** Union merge: newer updatedAt wins per id; deletion tombstones always win. */
+  const mergeSnapshot = (parsed: unknown, opts?: { incomingWins?: boolean }) => {
+    const incoming = parseSnapshot(parsed);
+    for (const id of incoming.deletedTemplateIds) deletedTemplateIds.add(id);
+    for (const tpl of incoming.templates) {
+      if (deletedTemplateIds.has(tpl.id)) continue;
+      const existing = templates.get(tpl.id);
+      if (
+        !existing ||
+        opts?.incomingWins ||
+        Date.parse(tpl.updatedAt) >= Date.parse(existing.updatedAt)
+      ) {
+        templates.set(tpl.id, tpl);
+      }
+    }
+    for (const id of deletedTemplateIds) templates.delete(id);
+  };
+
+  const snapshotPayload = () => ({
+    templates: Array.from(templates.values()).slice(0, MAX_TEMPLATES),
+    deletedTemplateIds: [...deletedTemplateIds],
+  });
+
   const loadFromDisk = () => {
     if (!persistFilePath) return;
     try {
       const { data: parsed } = readJsonWithBackupFallback<unknown>(persistFilePath);
-      if (!Array.isArray(parsed)) return;
-      for (const item of parsed.slice(0, MAX_TEMPLATES)) {
-        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-        const t = item as Record<string, unknown>;
-        const id = sanitizeTextField(t.id, 64);
-        const name = sanitizeTextField(t.name, 90);
-        if (!id || !name) continue;
-        const triedBy = sanitizeTriedBy(t.triedBy);
-        templates.set(id, {
-          id,
-          ...(sanitizeTemplateKind(t.kind) ? { kind: sanitizeTemplateKind(t.kind) } : {}),
-          ...(sanitizeTemplateKind(t.kind) === 'code' && sanitizeCodeDefinitionSchema(t.codeDefinition)
-            ? { codeDefinition: sanitizeCodeDefinitionSchema(t.codeDefinition) }
-            : {}),
-          name,
-          description: sanitizeTextField(t.description, 300),
-          category: sanitizeCategory(t.category),
-          programName: sanitizeTextField(t.programName, 80) || 'نظام المتابعة',
-          columnTitles: sanitizeColumnTitles(t.columnTitles),
-          customColumns: sanitizeCustomColumnsSchema(t.customColumns),
-          ...(sanitizeExcelStyleSchema(t.excelStyle)
-            ? { excelStyle: sanitizeExcelStyleSchema(t.excelStyle) }
-            : {}),
-          ...(sanitizeAnalyticsLayoutSchema(t.analyticsLayout)
-            ? { analyticsLayout: sanitizeAnalyticsLayoutSchema(t.analyticsLayout) }
-            : {}),
-          createdByName: sanitizeTextField(t.createdByName, 100) || 'مستخدم_عام',
-          createdByPhone: sanitizePhoneField(t.createdByPhone, 30),
-          createdByDeviceId: sanitizeTextField(t.createdByDeviceId, 64) || 'unknown_device',
-          createdAt:
-            typeof t.createdAt === 'string' && !Number.isNaN(Date.parse(t.createdAt))
-              ? new Date(t.createdAt).toISOString()
-              : new Date().toISOString(),
-          updatedAt:
-            typeof t.updatedAt === 'string' && !Number.isNaN(Date.parse(t.updatedAt))
-              ? new Date(t.updatedAt).toISOString()
-              : new Date().toISOString(),
-          // Legacy records without an explicit flag: only the built-in
-          // official template stays visible; everything else defaults to
-          // inactive so a shared template never force-activates on load.
-          isActive:
-            typeof t.isActive === 'boolean'
-              ? t.isActive
-              : id === 'builtin_al_ghazalah_water_distribution',
-          trialsCount:
-            typeof t.trialsCount === 'number' && Number.isFinite(t.trialsCount)
-              ? Math.max(triedBy.length, Math.round(t.trialsCount))
-              : triedBy.length,
-          triedBy,
-        });
-      }
+      // Disk file is authoritative over the constructor built-ins (owner
+      // edits to a built-in may carry an older updatedAt than a shipped
+      // definition bump).
+      if (parsed) mergeSnapshot(parsed, { incomingWins: true });
     } catch {
       // ignore disk read errors
     }
   };
 
   const saveToDisk = () => {
+    const payload = snapshotPayload();
+    scheduleDurableSave(payload);
     if (!persistFilePath) return;
     try {
-      const list = Array.from(templates.values()).slice(0, MAX_TEMPLATES);
-      atomicWriteJsonSync(persistFilePath, list);
+      atomicWriteJsonSync(persistFilePath, payload);
     } catch {
-      // ignore disk write errors
+      // ignore disk write errors; durable adapter remains authoritative
+    }
+  };
+
+  const initDurable = async (): Promise<{ durable: boolean }> => {
+    if (!options?.durableAdapter) return { durable: false };
+    mergeSnapshot(await options.durableAdapter.loadCollection('templates'));
+    saveToDisk();
+    await flushPersistence();
+    return { durable: true };
+  };
+
+  const flushPersistence = async (): Promise<void> => {
+    await pendingDurable;
+    if (durableError) {
+      const err = durableError;
+      durableError = null;
+      throw err;
     }
   };
 
@@ -655,8 +748,21 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
     const cleanId = sanitizeTextField(templateId, 64);
     if (!cleanId) return false;
     const deleted = templates.delete(cleanId);
-    if (deleted) saveToDisk();
+    deletedTemplateIds.add(cleanId);
+    saveToDisk();
     return deleted;
+  };
+
+  /** Owner-only full-backup support. */
+  const exportSnapshot = () =>
+    JSON.parse(JSON.stringify(snapshotPayload())) as {
+      templates: StoredTemplate[];
+      deletedTemplateIds: string[];
+    };
+  const importMerge = (raw: unknown): number => {
+    mergeSnapshot(raw);
+    saveToDisk();
+    return templates.size;
   };
 
   return {
@@ -667,5 +773,9 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
     recordTrial,
     updateTemplate,
     deleteTemplate,
+    exportSnapshot,
+    importMerge,
+    initDurable,
+    flushPersistence,
   };
 }
