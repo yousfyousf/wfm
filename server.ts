@@ -1123,6 +1123,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.post('/api/send-email-summary', async (req, res) => {
     try {
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
       const body = req.body as { recipient?: unknown; subject?: unknown; body?: unknown } | undefined;
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         res.status(400).json({
@@ -1153,7 +1155,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       }
 
       if (
-        !takeRateLimitSlot(`email-summary:${getRequestIp(req)}:${recipientRaw}`, 20, 60 * 60 * 1000) ||
+        !takeRateLimitSlot(`email-summary:${actor.callerKey}:${recipientRaw}`, 20, 60 * 60 * 1000) ||
         !takeRateLimitSlot(`email-summary-global:${recipientRaw}`, 40, 60 * 60 * 1000)
       ) {
         res.status(429).json({
@@ -1167,8 +1169,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       // Only pass subject and plain-text body; ignore caller HTML overrides
       const outcome = await emailSummarySender.sendSummaryEmail({
         recipient: recipientRaw,
-        subject: typeof body.subject === 'string' ? body.subject : undefined,
-        body: typeof body.body === 'string' ? body.body : undefined,
+        subject: typeof body.subject === 'string' ? body.subject.slice(0, 300) : undefined,
+        body: typeof body.body === 'string' ? body.body.slice(0, 50_000) : undefined,
       });
       res.status(outcome.statusCode).json({
         ok: outcome.ok,
