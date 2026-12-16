@@ -988,7 +988,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
       data-action="reports-table"
       data-low-spec={String(lowSpecMode)}
       aria-labelledby="table-heading"
-      className={`glass-surface rounded-2xl p-3.5 sm:p-5 max-w-full min-w-0 overflow-hidden ${
+      className={`glass-surface ops-board rounded-2xl p-3.5 sm:p-5 max-w-full min-w-0 overflow-hidden ${
         lowSpecMode ? '' : 'transition-colors'
       }`}
     >

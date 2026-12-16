@@ -482,7 +482,7 @@ export async function exportReportsToExcelBlob(
       ? { mode: 'selected_month', selectedMonth: targetMonthOrOptions }
       : targetMonthOrOptions ?? { mode: 'all_by_month' };
 
-  workbook.creator = options.programName || 'نظام متابعة البلاغات';
+  workbook.creator = options.programName || 'نظام المتابعة';
   workbook.created = new Date();
 
   const isSummary = options.exportFormat === 'summary';

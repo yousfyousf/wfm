@@ -231,7 +231,7 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
               <span>·</span>
               <span>{workspace.deviceId}</span>
               <span>·</span>
-              <span>{workspace.programName || 'نظام متابعة البلاغات'}</span>
+              <span>{workspace.programName || 'نظام المتابعة'}</span>
               <span>·</span>
               <strong className="text-slate-800 dark:text-slate-200">
                 {pagination.stats.totalRows} {isEn ? 'rows' : 'صف'}

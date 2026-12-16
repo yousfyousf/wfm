@@ -446,3 +446,64 @@ a:focus-visible,
 .low-spec-mode .ui-card-hover:hover {
   transform: none !important;
 }
+
+/* ── Field-operations board polish (reports board + KPI cards) ──
+   Visual only: no labels, data, or Excel export formatting change. */
+.ops-kpi-grid > div {
+  border-radius: 1rem;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+.ops-kpi-share {
+  margin-inline-start: 0.45rem;
+  padding: 0.05rem 0.45rem;
+  border-radius: 9999px;
+  font-weight: 700;
+  background: rgba(14, 165, 233, 0.14);
+  color: #0369a1;
+}
+html.dark .ops-kpi-grid > div {
+  background: linear-gradient(160deg, rgba(15, 35, 66, 0.92), rgba(8, 20, 42, 0.94));
+  border-color: rgba(56, 189, 248, 0.22);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(125, 211, 252, 0.12);
+}
+html.dark .ops-kpi-share {
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+}
+.ops-board {
+  border-radius: 1.1rem;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+html.dark .ops-board {
+  background: linear-gradient(170deg, rgba(13, 32, 61, 0.94), rgba(6, 17, 36, 0.96));
+  border-color: rgba(56, 189, 248, 0.20);
+}
+.ops-board table thead th {
+  background: linear-gradient(180deg, #1e3a5f, #17304f);
+  color: #e0f2fe;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+html.dark .ops-board table thead th {
+  background: linear-gradient(180deg, #0c2a4d, #081f3a);
+  color: #bae6fd;
+  border-bottom: 1px solid rgba(56, 189, 248, 0.35);
+}
+.ops-board table tbody tr {
+  transition: background-color 120ms ease;
+}
+.ops-board table tbody tr:nth-child(even) {
+  background-color: rgba(241, 245, 249, 0.55);
+}
+html.dark .ops-board table tbody tr:nth-child(even) {
+  background-color: rgba(14, 42, 77, 0.35);
+}
+.ops-board table tbody tr:hover {
+  background-color: rgba(224, 242, 254, 0.75);
+}
+html.dark .ops-board table tbody tr:hover {
+  background-color: rgba(14, 116, 144, 0.28);
+}
+.ops-board [data-testid="reports-quick-filter-group"] button {
+  border-radius: 9999px;
+}

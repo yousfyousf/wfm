@@ -82,7 +82,7 @@ const mockOwnerContext: AssistantContext = {
   reports: mockReports,
   isOwner: true,
   currentVersion: '2.0.0',
-  programName: 'نظام متابعة البلاغات',
+  programName: 'نظام المتابعة',
 };
 
 const mockUserContext: AssistantContext = {
@@ -94,7 +94,7 @@ const mockUserContext: AssistantContext = {
 
 test('processAssistantQuery handles empty query with dynamic programName and suggestions', () => {
   const res = processAssistantQuery('', mockOwnerContext);
-  assert.ok(res.text.includes('نظام متابعة البلاغات'));
+  assert.ok(res.text.includes('نظام المتابعة'));
   assert.ok(Array.isArray(res.suggestionChips));
   assert.ok(res.suggestionChips!.length > 0);
   assert.ok(!res.text.includes('اضغط هنا'));

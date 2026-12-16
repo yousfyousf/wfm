@@ -1584,8 +1584,8 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     const firstSiblingTitles = siblingMatches.find((s) => s.columnTitles)?.columnTitles;
 
     const cleanProgramName = incomingPrefsNewer
-      ? incomingProgName || existing?.programName || firstSiblingProgram || 'نظام متابعة البلاغات'
-      : newestExistingPrefSource?.programName || incomingProgName || existing?.programName || 'نظام متابعة البلاغات';
+      ? incomingProgName || existing?.programName || firstSiblingProgram || 'نظام المتابعة'
+      : newestExistingPrefSource?.programName || incomingProgName || existing?.programName || 'نظام المتابعة';
 
     const cleanColumnTitles = incomingPrefsNewer
       ? incomingColTitles || existing?.columnTitles || firstSiblingTitles
@@ -1963,7 +1963,7 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
         matched: false,
         operatorName: sanitizeTextField(params.operatorName, 100),
         operatorPhone: sanitizePhoneField(params.operatorPhone, 30),
-        programName: 'نظام متابعة البلاغات',
+        programName: 'نظام المتابعة',
         columnTitles: {},
         reports: [],
         customColumns: [],
@@ -1998,7 +1998,7 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
         matched: false,
         operatorName: sanitizeTextField(params.operatorName, 100),
         operatorPhone: sanitizePhoneField(params.operatorPhone, 30),
-        programName: 'نظام متابعة البلاغات',
+        programName: 'نظام المتابعة',
         columnTitles: {},
         reports: [],
         customColumns: [],
@@ -2031,7 +2031,7 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
         parseIsoTimestampMs(a.preferencesUpdatedAt || a.lastSyncedAt)
     );
 
-    let latestProgramName = prefOrderedWorkspaces[0].programName || 'نظام متابعة البلاغات';
+    let latestProgramName = prefOrderedWorkspaces[0].programName || 'نظام المتابعة';
     let latestColumnTitles: Record<string, string> = prefOrderedWorkspaces[0].columnTitles || {};
     const latestColumnOrder = prefOrderedWorkspaces.find((w) => Array.isArray(w.columnOrder) && w.columnOrder.length > 0)?.columnOrder;
     const latestHiddenColumns = prefOrderedWorkspaces.find((w) => Array.isArray(w.hiddenColumns))?.hiddenColumns;

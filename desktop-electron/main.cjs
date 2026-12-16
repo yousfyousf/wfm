@@ -15,6 +15,10 @@ const RELEASES_URL = 'https://github.com/yousfyousf/wfm/releases/latest';
 const PYTHON_SOURCE_URL = 'https://github.com/yousfyousf/wfm/tree/main/python_app';
 const EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'whatsapp:']);
 
+// User-facing program name everywhere; APP_ID/productName stay unchanged so
+// updates, shortcuts and notification registration keep working.
+app.setName('نظام المتابعة');
+
 if (process.platform === 'win32') {
   app.setAppUserModelId(APP_ID);
 }
@@ -151,7 +155,7 @@ function createSystemTray(mainWindow) {
     if (!fs.existsSync(iconPath)) return null;
 
     const tray = new Tray(iconPath);
-    tray.setToolTip('نظام متابعة البلاغات');
+    tray.setToolTip('نظام المتابعة');
     trayInstance = tray;
     updateTrayContextMenu();
 
@@ -671,7 +675,7 @@ function createMainWindow() {
     height: 880,
     minWidth: 1024,
     minHeight: 700,
-    title: 'نظام متابعة البلاغات',
+    title: 'نظام المتابعة',
     icon: resolveWindowIcon(),
     backgroundColor: '#f8fafc',
     show: false,
@@ -938,7 +942,7 @@ ipcMain.handle(
         return { ok: false, error: 'Notifications not supported' };
       }
       const notif = new Notification({
-        title: String(title || 'تنبيه البلاغات'),
+        title: String(title || 'نظام المتابعة'),
         body: String(body || ''),
         urgency: 'critical',
       });

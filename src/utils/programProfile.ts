@@ -4,8 +4,8 @@ export const PROGRAM_NAME_STORAGE_KEY = 'balaghat_custom_program_name_v2';
 export const COLUMN_TITLES_STORAGE_KEY = 'balaghat_custom_column_titles_v2';
 export const PROGRAM_PROFILE_EVENT = 'balaghat:program-profile-change';
 
-export const DEFAULT_PROGRAM_NAME_AR = 'نظام متابعة البلاغات';
-export const DEFAULT_PROGRAM_NAME_EN = 'Work Order Reports System';
+export const DEFAULT_PROGRAM_NAME_AR = 'نظام المتابعة';
+export const DEFAULT_PROGRAM_NAME_EN = 'Tracking System';
 
 const memoryStore = new Map<string, string>();
 
@@ -26,8 +26,8 @@ export const DOMAIN_PRESETS: DomainPreset[] = [
     id: 'complaints',
     nameAr: 'متابعة البلاغات الميدانية (الافتراضي)',
     nameEn: 'Field Reports (Default)',
-    programNameAr: 'نظام متابعة البلاغات',
-    programNameEn: 'Work Order Reports System',
+    programNameAr: 'نظام المتابعة',
+    programNameEn: 'Tracking System',
     descriptionAr: 'متابعة بلاغات الصيانة الميدانية، أوامر العمل، وسرعة الإسناد للمقاولين.',
     descriptionEn: 'Tracking maintenance reports, work orders, and contractor velocity.',
     columnTitlesAr: {
@@ -99,18 +99,32 @@ export const DOMAIN_PRESETS: DomainPreset[] = [
   },
 ];
 
+// The program was renamed to «نظام المتابعة» in v2.0.33; a stored copy of the
+// old default name is migrated, while a genuinely custom name is kept.
+const LEGACY_DEFAULT_PROGRAM_NAMES = new Set([
+  'نظام متابعة البلاغات',
+  'Work Order Reports System',
+  'Reports System',
+]);
+
+function normalizeStoredProgramName(raw: string | null | undefined, defaultName: string): string {
+  const clean = (raw || '').trim().slice(0, 70);
+  if (!clean || LEGACY_DEFAULT_PROGRAM_NAMES.has(clean)) return defaultName;
+  return clean;
+}
+
 export function getStoredProgramName(lang: SupportedLanguage = 'ar'): string {
   const defaultName = lang === 'en' ? DEFAULT_PROGRAM_NAME_EN : DEFAULT_PROGRAM_NAME_AR;
   if (typeof window === 'undefined') {
-    return memoryStore.get(PROGRAM_NAME_STORAGE_KEY) || defaultName;
+    return normalizeStoredProgramName(memoryStore.get(PROGRAM_NAME_STORAGE_KEY), defaultName);
   }
   try {
     const raw = localStorage.getItem(PROGRAM_NAME_STORAGE_KEY);
-    if (raw && raw.trim()) return raw.trim().slice(0, 70);
+    if (raw && raw.trim()) return normalizeStoredProgramName(raw, defaultName);
   } catch {
     // ignore
   }
-  return memoryStore.get(PROGRAM_NAME_STORAGE_KEY) || defaultName;
+  return normalizeStoredProgramName(memoryStore.get(PROGRAM_NAME_STORAGE_KEY), defaultName);
 }
 
 export function setStoredProgramName(name: string): void {

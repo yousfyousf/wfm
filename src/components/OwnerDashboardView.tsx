@@ -1515,7 +1515,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const availablePrograms = useMemo(() => {
     const set = new Set<string>();
     for (const u of userWorkspaces) {
-      set.add((u.programName || '').trim() || (isEn ? 'Reports System' : 'نظام متابعة البلاغات'));
+      set.add((u.programName || '').trim() || (isEn ? 'Tracking System' : 'نظام المتابعة'));
     }
     return Array.from(set);
   }, [userWorkspaces, isEn]);
@@ -1535,7 +1535,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     return userWorkspaces.filter((u) => {
       if (userStatusFilter === 'active' && u.isBanned) return false;
       if (userStatusFilter === 'banned' && !u.isBanned) return false;
-      const prog = (u.programName || '').trim() || 'نظام متابعة البلاغات';
+      const prog = (u.programName || '').trim() || 'نظام المتابعة';
       if (userProgramFilter !== 'ALL' && prog !== userProgramFilter) return false;
       if (!q) return true;
       return (
@@ -1627,7 +1627,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           description: newTemplateDraft.description.trim(),
           programName:
             newTemplateDraft.programName.trim() ||
-            (isEn ? 'Reports System' : 'نظام متابعة البلاغات'),
+            (isEn ? 'Tracking System' : 'نظام المتابعة'),
           category: newTemplateDraft.category,
         },
         buildAuthHeaders() || {}
@@ -2262,7 +2262,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     try {
       const ExcelJS = (await import('exceljs')).default;
       const workbook = new ExcelJS.Workbook();
-      workbook.creator = 'نظام متابعة البلاغات';
+      workbook.creator = 'نظام المتابعة';
       workbook.created = new Date();
 
       let exportedCount = 0;
@@ -3418,7 +3418,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
           <div className="mt-6 pt-4 border-t border-slate-200/70 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
             <span className="font-mono font-semibold" data-testid="dashboard-login-version">v{CURRENT_APP_VERSION}</span>
-            <span>{isEn ? 'Reports System · Protected Session' : 'نظام متابعة البلاغات · جلسة محمية'}</span>
+            <span>{isEn ? 'Reports System · Protected Session' : 'نظام المتابعة · جلسة محمية'}</span>
           </div>
         </motion.div>
 
@@ -5298,7 +5298,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         setNewTemplateDraft({ ...newTemplateDraft, programName: e.target.value })
                       }
                       className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
-                      placeholder={isEn ? 'Default: Reports System' : 'الافتراضي: نظام متابعة البلاغات'}
+                      placeholder={isEn ? 'Default: Tracking System' : 'الافتراضي: نظام المتابعة'}
                     />
                   </div>
                   <div>
@@ -5369,7 +5369,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             {tpl.name}
                           </h3>
                           <p className="text-[11px] text-sky-700 dark:text-sky-300 font-semibold truncate mt-0.5">
-                            {tpl.programName || (isEn ? 'Reports System' : 'نظام متابعة البلاغات')}
+                            {tpl.programName || (isEn ? 'Tracking System' : 'نظام المتابعة')}
                           </p>
                         </div>
 
@@ -5788,7 +5788,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20 max-w-full truncate">
                                 <SlidersHorizontal className="w-2.5 h-2.5 shrink-0" />
                                 <span className="truncate">
-                                  {user.programName || (isEn ? 'Reports System' : 'نظام متابعة البلاغات')}
+                                  {user.programName || (isEn ? 'Tracking System' : 'نظام المتابعة')}
                                 </span>
                               </span>
                             </div>

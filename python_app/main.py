@@ -12,7 +12,7 @@ from ui_main import MainWindow
 def main() -> int:
     app = QApplication(sys.argv)
     app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-    app.setApplicationName("نظام إدارة ومتابعة البلاغات")
+    app.setApplicationName("نظام المتابعة")
 
     font = QFont("Cairo", 10)
     font.setStyleHint(QFont.StyleHint.SansSerif)

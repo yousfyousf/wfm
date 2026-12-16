@@ -96,7 +96,7 @@ async function buildStyledWorkbookBlob(
 ): Promise<Blob> {
   const ExcelJSModule = await loadExcelJS();
   const workbook = new ExcelJSModule.Workbook();
-  workbook.creator = 'نظام متابعة البلاغات v2';
+  workbook.creator = 'نظام المتابعة v2';
   workbook.created = new Date();
 
   const ws = workbook.addWorksheet(sheetName.slice(0, 31) || 'البيانات', {

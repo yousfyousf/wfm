@@ -24,7 +24,7 @@ test('user deletion is isolated locally while owner dashboard_only and dashboard
     deviceId: 'dev_u1',
     operatorName: 'أحمد محمد',
     operatorPhone: '0551234567',
-    programName: 'نظام متابعة البلاغات',
+    programName: 'نظام المتابعة',
     reports: [
       { id: 'rep_1', workOrder: 'WO-1' },
       { id: 'rep_2', workOrder: 'WO-2' },

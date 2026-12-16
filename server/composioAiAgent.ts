@@ -254,7 +254,7 @@ export function createComposioAiAgent(deps: {
       },
     });
 
-    const systemInstruction = `أنت مساعد ذكي لنظام متابعة البلاغات الميدانية المتصل بمنصة Composio.
+    const systemInstruction = `أنت مساعد ذكي لنظام المتابعة الميدانية المتصل بمنصة Composio.
 - الشهر المحدد حالياً في الواجهة: "${defaultMonth || 'غير محدد'}".
 - عتبة تأخير الإسناد المعتمدة: ${thresholdMinutes} دقيقة (ما يزيد عن ${thresholdMinutes} دقيقة يعتبر متأخراً ويتطلب إفادة).
 - الأدوات المفعّلة لدى المستخدم في Composio حالياً: ${enabledTools.length > 0 ? enabledTools.join(', ') : 'لا توجد أدوات مفعّلة بعد'}.

@@ -55,7 +55,7 @@ export function buildSQLiteBackupSql(
   activityLogs: ActivityLogEntry[] = []
 ): string {
   const lines: string[] = [
-    '-- نظام متابعة البلاغات — نسخة احتياطية لقاعدة بيانات SQLite',
+    '-- نظام المتابعة — نسخة احتياطية لقاعدة بيانات SQLite',
     `-- Generated at: ${new Date().toISOString()}`,
     'PRAGMA foreign_keys=OFF;',
     'BEGIN TRANSACTION;',

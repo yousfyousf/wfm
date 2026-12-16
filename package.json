@@ -1,7 +1,7 @@
 {
   "name": "balaghat-tracker",
   "private": true,
-  "version": "2.0.32",
+  "version": "2.0.33",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -86,8 +86,8 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": "always",
       "createStartMenuShortcut": true,
-      "shortcutName": "نظام متابعة البلاغات",
-      "menuCategory": "نظام متابعة البلاغات",
+      "shortcutName": "نظام المتابعة",
+      "menuCategory": "نظام المتابعة",
       "installerIcon": "desktop-electron/assets/icon.ico",
       "uninstallerIcon": "desktop-electron/assets/icon.ico",
       "perMachine": false,
@@ -96,7 +96,7 @@
   },
   "capacitor": {
     "appId": "com.balaghat.tracker",
-    "appName": "نظام متابعة البلاغات",
+    "appName": "نظام المتابعة",
     "webDir": "dist",
     "bundledWebRuntime": false
   },

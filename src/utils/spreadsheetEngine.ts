@@ -1386,7 +1386,7 @@ export async function exportWorkbookSheetsToExcelBlob(
 ): Promise<Blob> {
   const ExcelJSModule = await loadExcelJS();
   const workbook = new ExcelJSModule.Workbook();
-  workbook.creator = 'نظام متابعة البلاغات — محرر إكسيل';
+  workbook.creator = 'نظام المتابعة — محرر إكسيل';
   workbook.created = new Date();
 
   const usedNames = new Set<string>();

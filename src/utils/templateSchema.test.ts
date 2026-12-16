@@ -174,7 +174,7 @@ test('template rollback snapshot saves, restores, and clears cleanly', () => {
 
   savePreviousTemplateSnapshot({
     appliedTemplateName: 'قالب جديد',
-    programName: 'نظام متابعة البلاغات',
+    programName: 'نظام المتابعة',
     columnTitles: { المقاول: 'المقاول الأساسي' },
     customColumns: [{ id: 'old_col', name: 'حقل قديم', type: 'text' }],
     excelStyle: DEFAULT_EXCEL_STYLE_CONFIG,
@@ -183,7 +183,7 @@ test('template rollback snapshot saves, restores, and clears cleanly', () => {
 
   const loaded = loadPreviousTemplateSnapshot();
   assert.ok(loaded);
-  assert.equal(loaded!.programName, 'نظام متابعة البلاغات');
+  assert.equal(loaded!.programName, 'نظام المتابعة');
   assert.equal(loaded!.customColumns[0].id, 'old_col');
 
   clearPreviousTemplateSnapshot();

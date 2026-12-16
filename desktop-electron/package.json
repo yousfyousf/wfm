@@ -1,6 +1,6 @@
 {
   "name": "balaghat-tracker-desktop",
-  "version": "2.0.32",
+  "version": "2.0.33",
   "description": "نظام المتابعة — نسخة سطح المكتب Windows EXE",
   "author": "Youssef Ahmed",
   "main": "main.cjs",
@@ -30,8 +30,7 @@
       "buildResources": "assets"
     },
     "files": [
-      "main.cjs",
-      "preload.cjs",
+      "*.cjs",
       "assets/**/*",
       "dist/**/*"
     ],

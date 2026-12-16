@@ -88,7 +88,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.32';
+const APP_VERSION = '2.0.33';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -853,15 +853,15 @@ async function startServer() {
       if (folder) {
         folder.file(
           'تشغيل_البرنامج.bat',
-          `@echo off\r\nchcp 65001 >nul\r\ntitle نظام متابعة البلاغات - مشغل الويندوز\r\necho جاري تشغيل نظام متابعة البلاغات...\r\nstart http://localhost:3000\r\nnpm run dev\r\npause\r\n`
+          `@echo off\r\nchcp 65001 >nul\r\ntitle نظام المتابعة - مشغل الويندوز\r\necho جاري تشغيل نظام المتابعة...\r\nstart http://localhost:3000\r\nnpm run dev\r\npause\r\n`
         );
         folder.file(
           'تثبيت_المتطلبات.bat',
-          `@echo off\r\nchcp 65001 >nul\r\ntitle نظام متابعة البلاغات - تثبيت المتطلبات\r\necho جاري تثبيت الحزم والمتطلبات...\r\nnpm install --legacy-peer-deps\r\necho تم التثبيت بنجاح!\r\npause\r\n`
+          `@echo off\r\nchcp 65001 >nul\r\ntitle نظام المتابعة - تثبيت المتطلبات\r\necho جاري تثبيت الحزم والمتطلبات...\r\nnpm install --legacy-peer-deps\r\necho تم التثبيت بنجاح!\r\npause\r\n`
         );
         folder.file(
           'تعليمات_التشغيل.txt',
-          `نظام متابعة البلاغات - نسخة الويندوز\r\n=========================================\r\n1. تأكد من تثبيت Node.js من الرابط الرسمي: https://nodejs.org/\r\n2. قم بالضغط مرتين على ملف "تثبيت_المتطلبات.bat" للتثبيت التلقائي.\r\n3. للتشغيل المباشر اضغط على "تشغيل_البرنامج.bat".\r\n4. لبناء ملف EXE تنفيذي مستقل باستخدام NSIS Installer، شغّل الأمر: npm run dist:win\r\n`
+          `نظام المتابعة - نسخة الويندوز\r\n=========================================\r\n1. تأكد من تثبيت Node.js من الرابط الرسمي: https://nodejs.org/\r\n2. قم بالضغط مرتين على ملف "تثبيت_المتطلبات.bat" للتثبيت التلقائي.\r\n3. للتشغيل المباشر اضغط على "تشغيل_البرنامج.bat".\r\n4. لبناء ملف EXE تنفيذي مستقل باستخدام NSIS Installer، شغّل الأمر: npm run dist:win\r\n`
         );
       }
       const buffer = await zip.generateAsync({ type: 'nodebuffer' });
@@ -904,7 +904,7 @@ async function startServer() {
       if (folder) {
         folder.file(
           'README_ANDROID.txt',
-          `نظام متابعة البلاغات - حزمة تطبيق الأندرويد APK\r\n=================================================\r\n1. التطبيق مهيأ بالكامل باستخدام Capacitor للأندرويد.\r\n2. لبناء ملف APK:\r\n   - افتح مجلد mobile-android\r\n   - شغّل الأمر: npm run cap:sync\r\n   - شغّل أمر البناء: ./gradlew assembleDebug\r\n3. سيتم إنشاء ملف APK جاهز للتثبيت الفوري في مسار outputs/apk/debug.\r\n`
+          `نظام المتابعة - حزمة تطبيق الأندرويد APK\r\n=================================================\r\n1. التطبيق مهيأ بالكامل باستخدام Capacitor للأندرويد.\r\n2. لبناء ملف APK:\r\n   - افتح مجلد mobile-android\r\n   - شغّل الأمر: npm run cap:sync\r\n   - شغّل أمر البناء: ./gradlew assembleDebug\r\n3. سيتم إنشاء ملف APK جاهز للتثبيت الفوري في مسار outputs/apk/debug.\r\n`
         );
       }
       const buffer = await zip.generateAsync({ type: 'nodebuffer' });

@@ -69,7 +69,7 @@ export const WorkspaceKpiStatCards: React.FC<WorkspaceKpiStatCardsProps> = ({
         data-stat-palette={palette}
         data-kpi-source="template"
         aria-label={isEn ? 'Template Key Performance Indicators' : 'مؤشرات القالب'}
-        className="grid grid-cols-2 lg:grid-cols-4 gap-3"
+        className="ops-kpi-grid grid grid-cols-2 lg:grid-cols-4 gap-3"
       >
         {kpiCards.slice(0, 4).map((card, idx) => {
           const slot = card.styleSlot || slots[idx] || 'total';
@@ -155,7 +155,7 @@ export const WorkspaceKpiStatCards: React.FC<WorkspaceKpiStatCardsProps> = ({
       data-testid="workspace-kpi-stat-cards"
       data-stat-palette={palette}
       aria-label={isEn ? 'Workspace Key Performance Indicators' : 'بطاقات الإحصائيات البارزة'}
-      className="grid grid-cols-2 lg:grid-cols-4 gap-3"
+      className="ops-kpi-grid grid grid-cols-2 lg:grid-cols-4 gap-3"
     >
       {/* Card 1: Total Reports */}
       <div
@@ -200,6 +200,9 @@ export const WorkspaceKpiStatCards: React.FC<WorkspaceKpiStatCardsProps> = ({
         </div>
         <p className="mt-1.5 text-[11px] text-slate-600 dark:text-slate-300 truncate">
           {isEn ? `<= ${metrics.threshold} min threshold` : `≤ ${metrics.threshold} دقيقة`}
+          {metrics.total > 0 && (
+            <span className="ops-kpi-share font-mono-num">{Math.round((metrics.onTime / metrics.total) * 100)}%</span>
+          )}
         </p>
       </div>
 
@@ -223,6 +226,9 @@ export const WorkspaceKpiStatCards: React.FC<WorkspaceKpiStatCardsProps> = ({
         </div>
         <p className="mt-1.5 text-[11px] text-slate-600 dark:text-slate-300 truncate">
           {isEn ? `Avg delay: ${metrics.avgDelay}m` : `متوسط التأخير: ${metrics.avgDelay} د`}
+          {metrics.total > 0 && (
+            <span className="ops-kpi-share font-mono-num">{Math.round((metrics.delayed / metrics.total) * 100)}%</span>
+          )}
         </p>
       </div>
 

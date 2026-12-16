@@ -178,7 +178,7 @@ export async function exportDashboardEventsToExcelBlob(
 ): Promise<Blob> {
   const ExcelJSModule = await loadExcelJS();
   const workbook = new ExcelJSModule.Workbook();
-  workbook.creator = 'لوحة المتابعة المركزية - نظام متابعة البلاغات';
+  workbook.creator = 'لوحة المتابعة المركزية - نظام المتابعة';
   workbook.created = new Date();
 
   const wsLog = workbook.addWorksheet('سجل الحركات والتفاصيل', {
@@ -324,7 +324,7 @@ export async function exportSingleDashboardEventToExcelBlob(
 ): Promise<Blob> {
   const ExcelJSModule = await loadExcelJS();
   const workbook = new ExcelJSModule.Workbook();
-  workbook.creator = 'لوحة المتابعة المركزية - نظام متابعة البلاغات';
+  workbook.creator = 'لوحة المتابعة المركزية - نظام المتابعة';
   workbook.created = new Date();
 
   const wsDetails = workbook.addWorksheet('تفاصيل الحركة', {

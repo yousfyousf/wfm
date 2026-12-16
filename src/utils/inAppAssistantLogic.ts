@@ -1400,7 +1400,7 @@ export function processAssistantQuery(
   const lang: SupportedLanguage = context.language || 'ar';
   const aName = context.assistantName || (lang === 'en' ? 'Wameed' : 'وميض');
   const activeProgram =
-    context.programName || (lang === 'en' ? 'Work Order Reports System' : 'نظام متابعة البلاغات');
+    context.programName || (lang === 'en' ? 'Tracking System' : 'نظام المتابعة');
   const turn = context.turnCount || 0;
   const way: InteractionWay = context.interactionWay || 'friendly_fun';
   const greeting = formatGreetingWithNickname(context.userNickname, lang);

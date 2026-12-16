@@ -419,7 +419,7 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
           name,
           description: sanitizeTextField(t.description, 300),
           category: sanitizeCategory(t.category),
-          programName: sanitizeTextField(t.programName, 80) || 'نظام متابعة البلاغات',
+          programName: sanitizeTextField(t.programName, 80) || 'نظام المتابعة',
           columnTitles: sanitizeColumnTitles(t.columnTitles),
           customColumns: sanitizeCustomColumnsSchema(t.customColumns),
           ...(sanitizeExcelStyleSchema(t.excelStyle)
@@ -505,7 +505,7 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
       name: cleanName,
       description: sanitizeTextField(params.description, 300),
       category: sanitizeCategory(params.category),
-      programName: sanitizeTextField(params.programName, 80) || 'نظام متابعة البلاغات',
+      programName: sanitizeTextField(params.programName, 80) || 'نظام المتابعة',
       columnTitles: sanitizeColumnTitles(params.columnTitles),
       customColumns: sanitizeCustomColumnsSchema(params.customColumns),
       ...(excelStyle ? { excelStyle } : {}),

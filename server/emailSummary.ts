@@ -98,7 +98,7 @@ export function createEmailSummarySender(deps?: {
     const rawBody =
       typeof input.body === 'string' && input.body.trim()
         ? input.body.trim()
-        : 'ملخص البلاغات المتأخرة من نظام متابعة البلاغات.';
+        : 'ملخص البلاغات المتأخرة من نظام المتابعة.';
     const body = rawBody.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').slice(0, 12_000);
     // Security guard: always generate HTML server-side via buildRtlEmailHtml so user input is escaped.
     const html = buildRtlEmailHtml(subject, body);

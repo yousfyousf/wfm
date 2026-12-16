@@ -564,7 +564,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
             <p className="text-[11px] text-slate-600 dark:text-slate-400">
               {isEn ? 'Sends an immediate test record tagged ' : 'يقوم بإرسال سجل تجريبي فوري يحمل الوسم '}
               <code className="font-mono bg-black/5 dark:bg-white/5 px-1 py-0.5 rounded">TEST_SYNC</code>
-              {isEn ? ' to verify folder delivery in Google Drive.' : ' والوقت الحالي للتحقق من وصول البيانات بالبنية المتوقعة لمجلد نظام متابعة البلاغات.'}
+              {isEn ? ' to verify folder delivery in Google Drive.' : ' والوقت الحالي للتحقق من وصول البيانات بالبنية المتوقعة لمجلد نظام المتابعة.'}
             </p>
             {driveTestResult && (
               <div

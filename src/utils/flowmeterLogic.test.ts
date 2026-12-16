@@ -46,7 +46,7 @@ test('isFlowmeterTemplate detects Arabic & English flowmeter/water distribution 
     }),
     true
   );
-  assert.equal(isFlowmeterTemplate({ programName: 'نظام متابعة البلاغات' }), false);
+  assert.equal(isFlowmeterTemplate({ programName: 'نظام المتابعة' }), false);
 });
 
 test('applyFlowmeterCarryForward computes Day 1=1000 -> Day 2 empty (carries 1000, qty=0) -> Day 3=1500 (qty=500) => TOTAL=500', () => {

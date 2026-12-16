@@ -275,7 +275,7 @@ export function buildComposioReportsSummary(
         '',
       ]
     : [
-        `تقرير نظام متابعة البلاغات الميدانية — ${todayStr}`,
+        `تقرير نظام المتابعة الميدانية — ${todayStr}`,
         `إجمالي البلاغات المسجلة: ${totalCount}`,
         `ضمن الحد المسموح: ${onTimeCount} | المتجاوزة لعتبة التأخير (${thresholdMinutes} د): ${delayedReports.length}`,
         '',
