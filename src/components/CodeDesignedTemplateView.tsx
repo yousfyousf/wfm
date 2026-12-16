@@ -20,6 +20,7 @@ import {
   type CellCoord,
 } from '../utils/cellSelection';
 import { CellSelectionBar } from './CellSelectionBar';
+import { SuggestionInput } from './SuggestionInput';
 import { copyTextToClipboard } from '../utils/bulkExport';
 
 export const CodeDesignedTemplateView: React.FC<{
@@ -270,19 +271,28 @@ export const CodeDesignedTemplateView: React.FC<{
                             </button>
                           )}
                         </>
-                      ) : (
-                        <input
-                          list={col.type === 'text' || col.type === 'number' ? `code-suggestions-${col.id}` : undefined}
-                          type={col.type === 'number' ? 'number' : col.type === 'date' ? 'date' : col.type === 'time' ? 'time' : 'text'}
-                          step={col.type === 'number' ? 'any' : undefined}
-                          aria-label={`${col.name} ${rowLabel}`}
-                          defaultValue={value}
-                          key={`${inputKey}|${value}`}
-                          onBlur={(e) => setValue(rowLabel, col.id, e.currentTarget.value)}
-                          onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                          className="w-full min-w-[7rem] text-center rounded border border-slate-200 dark:border-slate-700 bg-transparent px-1.5 py-1 focus:border-sky-500 focus:outline-none"
-                        />
-                      )}
+                      ) : col.type === 'text' || col.type === 'number' ? (
+                          <SuggestionInput
+                            suggestions={collectGridColumnSuggestions(values, col.id, rows, { limit: 100 })}
+                            type={col.type === 'number' ? 'number' : 'text'}
+                            step={col.type === 'number' ? 'any' : undefined}
+                            ariaLabel={`${col.name} ${rowLabel}`}
+                            value={value}
+                            onValueChange={(v) => setValue(rowLabel, col.id, v)}
+                            wrapperClassName="relative w-full min-w-[7rem]"
+                            className="w-full min-w-[7rem] text-center rounded border border-slate-200 dark:border-slate-700 bg-transparent px-1.5 py-1 focus:border-sky-500 focus:outline-none"
+                          />
+                        ) : (
+                          <input
+                            type={col.type === 'date' ? 'date' : 'time'}
+                            aria-label={`${col.name} ${rowLabel}`}
+                            defaultValue={value}
+                            key={`${inputKey}|${value}`}
+                            onBlur={(e) => setValue(rowLabel, col.id, e.currentTarget.value)}
+                            onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                            className="w-full min-w-[7rem] text-center rounded border border-slate-200 dark:border-slate-700 bg-transparent px-1.5 py-1 focus:border-sky-500 focus:outline-none"
+                          />
+                        )}
                     </td>
                   );
                 })}
@@ -292,15 +302,6 @@ export const CodeDesignedTemplateView: React.FC<{
         </table>
       </div>
 
-      {definition.columns
-        .filter((col) => col.type === 'text' || col.type === 'number')
-        .map((col) => (
-          <datalist key={col.id} id={`code-suggestions-${col.id}`}>
-            {collectGridColumnSuggestions(values, col.id, rows, { limit: 100 }).map((v) => (
-              <option key={v} value={v} />
-            ))}
-          </datalist>
-        ))}
 
       {definition.indicators.length > 0 && (
         <div data-testid="code-template-indicators" className="glass-surface rounded-2xl p-4 space-y-2">

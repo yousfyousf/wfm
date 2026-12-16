@@ -18,7 +18,6 @@ import {
   DEFAULT_REPORT_TYPES,
   calculateAssignmentMinutes,
   evaluateDraftAlert,
-  filterIssueSuggestions,
   normalizeCustomColumnType,
   type CustomColumn,
   type OneDriveSettings,
@@ -27,6 +26,7 @@ import {
 } from '../utils/reportLogic';
 import { playResolvedAlertAudio } from '../utils/alertAudio';
 import { CalendarDatePicker } from './CalendarDatePicker';
+import { SuggestionInput } from './SuggestionInput';
 import { useLanguage } from '../utils/i18n';
 import { resolveDynamicFormModel } from '../utils/dynamicTemplateForm';
 import {
@@ -44,7 +44,6 @@ import { resolveTemplateLabels } from '../utils/templateLabels';
 import {
   collectRecordFieldSuggestions,
   collectSuggestions,
-  filterRankedSuggestions,
 } from '../utils/cellSuggestions';
 
 interface ReportFormProps {
@@ -203,13 +202,6 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   const locationContainerRef = useRef<HTMLDivElement>(null);
   const reportIssueContainerRef = useRef<HTMLDivElement>(null);
   const assignIssueContainerRef = useRef<HTMLDivElement>(null);
-  const [locationFocused, setLocationFocused] = useState(false);
-  const [reportIssueFocused, setReportIssueFocused] = useState(false);
-  const [assignIssueFocused, setAssignIssueFocused] = useState(false);
-  const [dropdownBounds, setDropdownBounds] = useState<{
-    openAbove: boolean;
-    maxHeight: number;
-  }>({ openAbove: false, maxHeight: 192 });
   const lastDraftChimeSigRef = useRef<string>('');
   const lastNegativeWarnSigRef = useRef<string>('');
   const latestDraftRef = useRef(draft);
@@ -246,16 +238,8 @@ export const ReportForm: React.FC<ReportFormProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [existingReports]
   );
-  const reportTypeSuggestions = useMemo(
-    () =>
-      collectRecordFieldSuggestions(existingReports, (r) => r.reportType, {
-        getTimestamp: recordTs,
-        extraValues: DEFAULT_REPORT_TYPES,
-        limit: 100,
-      }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [existingReports]
-  );
+  // نوع البلاغ: fixed suggestions only (never learned from saved reports).
+  const reportTypeSuggestions = DEFAULT_REPORT_TYPES;
   const meterIdSuggestions = useMemo(
     () =>
       collectSuggestions([
@@ -297,78 +281,6 @@ export const ReportForm: React.FC<ReportFormProps> = ({
       { getTimestamp: recordTs, limit: 100 }
     );
 
-  const locationSuggestions = useMemo(() => {
-    if (!locationFocused || rankedLocations.length === 0) return [];
-    const query = draft.location.trim();
-    if (!query) return rankedLocations.slice(0, 100);
-    const matches = filterRankedSuggestions(rankedLocations, query, 100);
-    return matches;
-  }, [locationFocused, rankedLocations, draft.location]);
-
-  const reportIssueSuggestions = reportIssueFocused
-    ? filterIssueSuggestions(knownReportIssues, draft.reportIssue)
-    : [];
-  const assignIssueSuggestions = assignIssueFocused
-    ? filterIssueSuggestions(knownAssignmentIssues, draft.assignmentIssue)
-    : [];
-
-  const activeAnchoredField: 'location' | 'reportIssue' | 'assignIssue' | null =
-    locationFocused && locationSuggestions.length > 0
-      ? 'location'
-      : reportIssueFocused && reportIssueSuggestions.length > 0
-      ? 'reportIssue'
-      : assignIssueFocused && assignIssueSuggestions.length > 0
-      ? 'assignIssue'
-      : null;
-
-  useEffect(() => {
-    if (!activeAnchoredField || typeof window === 'undefined') {
-      return;
-    }
-
-    const getAnchorElement = () => {
-      if (activeAnchoredField === 'location') return locationContainerRef.current;
-      if (activeAnchoredField === 'reportIssue') return reportIssueContainerRef.current;
-      return assignIssueContainerRef.current;
-    };
-
-    const recomputeBounds = () => {
-      const container = getAnchorElement();
-      if (!container) return;
-      const rect = container.getBoundingClientRect();
-      const vv = window.visualViewport;
-      const viewportTop = vv ? vv.offsetTop : 0;
-      const viewportHeight = vv ? vv.height : window.innerHeight;
-      const viewportBottom = viewportTop + viewportHeight;
-
-      const spaceBelow = Math.floor(viewportBottom - rect.bottom - 12);
-      const spaceAbove = Math.floor(rect.top - viewportTop - 12);
-      const shouldOpenAbove = spaceBelow < 112 && spaceAbove > spaceBelow;
-      const available = shouldOpenAbove ? spaceAbove : spaceBelow;
-      const maxHeight = Math.max(96, Math.min(208, available > 0 ? available : 160));
-
-      setDropdownBounds((prev) =>
-        prev.openAbove === shouldOpenAbove && prev.maxHeight === maxHeight
-          ? prev
-          : { openAbove: shouldOpenAbove, maxHeight }
-      );
-    };
-
-    recomputeBounds();
-    const vv = window.visualViewport;
-    vv?.addEventListener('resize', recomputeBounds);
-    vv?.addEventListener('scroll', recomputeBounds);
-    window.addEventListener('resize', recomputeBounds);
-    window.addEventListener('scroll', recomputeBounds, { passive: true, capture: true });
-
-    return () => {
-      vv?.removeEventListener('resize', recomputeBounds);
-      vv?.removeEventListener('scroll', recomputeBounds);
-      window.removeEventListener('resize', recomputeBounds);
-      window.removeEventListener('scroll', recomputeBounds, true);
-    };
-  }, [activeAnchoredField]);
-
   const scrollFieldIntoVisualViewport = (el: HTMLElement | null) => {
     if (!el || typeof window === 'undefined') return;
     window.setTimeout(() => {
@@ -386,34 +298,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   );
   const liveDraftAlert = evaluateDraftAlert(draft, alertSettings);
 
-  useEffect(() => {
-    if (!liveDraftAlert) {
-      lastDraftChimeSigRef.current = '';
-      return;
-    }
-    if (liveDraftAlert.delayTier !== 'critical_breach') {
-      return;
-    }
-    const sig = `${draft.workOrder}|${liveDraftAlert.delayTier}|${liveMinutes ?? ''}`;
-    if (lastDraftChimeSigRef.current === sig) return;
-    lastDraftChimeSigRef.current = sig;
-    playResolvedAlertAudio({
-      alert: {
-        id: `draft_${draft.workOrder || 'new'}`,
-        workOrder: draft.workOrder,
-        reportType: draft.reportType,
-        priority: 'high',
-        severity: 'exceeded',
-        delayMinutes: liveMinutes ?? (alertSettings.maxDelayMinutesThreshold || 15) + 1,
-        delayTier: 'critical_breach',
-      },
-      settings: {
-        ...alertSettings,
-        criticalRepeatEnabled: false,
-      },
-      masterSoundEnabled: notifSoundEnabled,
-    });
-  }, [liveDraftAlert, draft.workOrder, draft.reportType, liveMinutes, alertSettings, notifSoundEnabled]);
+  // Priority/delay tones pruned: visual 15-minute warning + reason modal only.
 
   useEffect(() => {
     if (formModel.mode !== 'flowmeter' || !flowmeterPreview?.isNegativeWarning) {
@@ -790,7 +675,6 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                             data-testid="toggle-locations-list-btn"
                             onMouseDown={(e) => e.preventDefault()}
                             onClick={() => {
-                              setLocationFocused((prev) => !prev);
                               document.getElementById('field-location')?.focus();
                             }}
                             className="text-[11px] font-bold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
@@ -799,28 +683,14 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                           </button>
                         )}
                       </div>
-                      <input
+                      <SuggestionInput
                         id="field-location"
-                        autoComplete="off"
-                        role="combobox"
-                        aria-expanded={locationSuggestions.length > 0}
-                        aria-autocomplete="list"
-                        aria-controls="location-suggestions-listbox"
+                        testId="field-location-input"
+                        listboxTestId="location-suggestions-listbox"
+                        suggestions={rankedLocations}
                         value={draft.location}
-                        onFocus={(e) => {
-                          setLocationFocused(true);
-                          scrollFieldIntoVisualViewport(e.currentTarget);
-                        }}
-                        onBlur={() => setLocationFocused(false)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Escape') {
-                            setLocationFocused(false);
-                          }
-                        }}
-                        onChange={(e) => {
-                          onChange({ location: e.target.value });
-                          if (!locationFocused) setLocationFocused(true);
-                        }}
+                        onValueChange={(v) => onChange({ location: v })}
+                        onFocus={(e) => scrollFieldIntoVisualViewport(e.currentTarget)}
                         className={`w-full rounded-lg border px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 ${
                           showUnlistedLocationAlert
                             ? 'border-amber-500 bg-amber-50/60 dark:bg-amber-950/30 focus:border-amber-600 focus:ring-amber-500/20'
@@ -832,37 +702,6 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                             : 'اختر اسم القرية / المدينة من القائمة المعتمدة...'
                         }
                       />
-                      {locationSuggestions.length > 0 && (
-                        <div
-                          id="location-suggestions-listbox"
-                          role="listbox"
-                          data-testid="location-suggestions-listbox"
-                          data-placement={dropdownBounds.openAbove ? 'top' : 'bottom'}
-                          style={{ maxHeight: `${dropdownBounds.maxHeight}px` }}
-                          className={`absolute inset-x-0 ${
-                            dropdownBounds.openAbove ? 'bottom-full mb-1' : 'top-full mt-1'
-                          } z-40 overflow-y-auto overscroll-contain rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1`}
-                        >
-                          {locationSuggestions.map((loc) => (
-                            <button
-                              key={loc}
-                              type="button"
-                              role="option"
-                              aria-selected={draft.location.trim() === loc}
-                              onMouseDown={(e) => e.preventDefault()}
-                              onClick={() => {
-                                onChange({ location: loc });
-                                setLocationFocused(false);
-                              }}
-                              className={`w-full px-3 py-2 text-xs ${
-                                isEn ? 'text-left' : 'text-right'
-                              } text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors truncate`}
-                            >
-                              {loc}
-                            </button>
-                          ))}
-                        </div>
-                      )}
                       {showUnlistedLocationAlert && (
                         <div
                           data-testid="flowmeter-unlisted-location-notice"
@@ -891,13 +730,12 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                           <label htmlFor="field-flowmeter-group" className="shrink-0 font-semibold">
                             {isEn ? 'Shared Meter ID:' : 'معرف الفلوميتر المشترك (اختياري):'}
                           </label>
-                          <input
+                          <SuggestionInput
                             id="field-flowmeter-group"
-                            data-testid="flowmeter-shared-group-input"
-                            type="text"
+                            testId="flowmeter-shared-group-input"
+                            suggestions={meterIdSuggestions}
                             value={activeSharedGroupName}
-                            onChange={(e) => {
-                              const nextGroup = e.target.value;
+                            onValueChange={(nextGroup) => {
                               onChange({
                                 customValues: {
                                   ...(draft.customValues || {}),
@@ -906,15 +744,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                               });
                               onChangeSharedFlowmeterGroup(trimmedLoc, nextGroup);
                             }}
-                            list="flowmeter-meter-ids-list"
                             placeholder={isEn ? 'e.g., FM-WEST-1' : 'مثال: عداد الغزالة الرئيسي'}
-                            className="flex-1 min-w-0 rounded border border-slate-300 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-800 dark:text-slate-100"
+                            wrapperClassName="relative flex-1 min-w-0"
+                            className="w-full min-w-0 rounded border border-slate-300 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-800 dark:text-slate-100"
                           />
-                          <datalist id="flowmeter-meter-ids-list">
-                            {meterIdSuggestions.map((v) => (
-                              <option key={v} value={v} />
-                            ))}
-                          </datalist>
                         </div>
                       )}
                     </div>
@@ -1076,17 +909,16 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                       >
                         4. {isEn ? 'Flowmeter Reading (Editable)' : 'قرائة الفلومياتر (قابلة للتعديل اليدوي)'}
                       </label>
-                      <input
+                      <SuggestionInput
                         id="field-flowmeter-reading"
-                        data-testid="flowmeter-reading-input"
-                        list="flowmeter-previous-readings-list"
+                        testId="flowmeter-reading-input"
+                        suggestions={previousReadingSuggestions}
                         type="number"
                         step="any"
                         dir="ltr"
                         inputMode="decimal"
                         value={readingInputVal}
-                        onChange={(e) => {
-                          const nextVal = e.target.value;
+                        onValueChange={(nextVal) => {
                           const nextCustom: Record<string, string> = {
                             ...(draft.customValues || {}),
                             [FLOWMETER_READING_CUSTOM_KEY]: nextVal,
@@ -1108,11 +940,6 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                             : '1000'
                         }
                       />
-                      <datalist id="flowmeter-previous-readings-list">
-                        {previousReadingSuggestions.map((v) => (
-                          <option key={v} value={v} label={isEn ? 'Previous reading' : 'قراءة سابقة لنفس المنطقة'} />
-                        ))}
-                      </datalist>
                       <p className="mt-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                         {isEn
                           ? 'Empty = Auto carry-forward (0 consumed)'
@@ -1180,19 +1007,14 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                       >
                         6. {isEn ? 'Reading Notes (Optional)' : 'ملاحظات القراءة (اختياري)'}
                       </label>
-                      <input
+                      <SuggestionInput
                         id="field-report-issue"
-                        list="flowmeter-reading-notes-list"
+                        suggestions={readingNotesSuggestions}
                         value={draft.reportIssue}
-                        onChange={(e) => onChange({ reportIssue: e.target.value })}
+                        onValueChange={(v) => onChange({ reportIssue: v })}
                         className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15"
                         placeholder={isEn ? 'Optional operational note...' : 'أي ملاحظة عن العداد أو الضخ...'}
                       />
-                      <datalist id="flowmeter-reading-notes-list">
-                        {readingNotesSuggestions.map((v) => (
-                          <option key={v} value={v} />
-                        ))}
-                      </datalist>
                     </div>
                   </div>
                 </>
@@ -1210,11 +1032,12 @@ export const ReportForm: React.FC<ReportFormProps> = ({
             >
               {colLabel('المقاول', 'Contractor')} *
             </label>
-            <input
+            <SuggestionInput
               id="field-contractor"
-              list="contractors-list"
+              testId="field-contractor-input"
+              suggestions={contractorSuggestions}
               value={draft.contractor}
-              onChange={(e) => onChange({ contractor: e.target.value })}
+              onValueChange={(v) => onChange({ contractor: v })}
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
               placeholder={
                 columnTitles?.['المقاول'] && columnTitles['المقاول'] !== 'المقاول'
@@ -1222,11 +1045,6 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                   : (isEn ? 'Enter contractor...' : 'الخريف')
               }
             />
-            <datalist id="contractors-list">
-              {contractorSuggestions.map((c) => (
-                <option key={c} value={c} />
-              ))}
-            </datalist>
           </div>
           )}
 
@@ -1239,11 +1057,13 @@ export const ReportForm: React.FC<ReportFormProps> = ({
             >
               {colLabel('نوع البلاغ', 'Report Type')} *
             </label>
-            <input
+            <SuggestionInput
               id="field-report-type"
-              list="report-types-list"
+              testId="field-report-type-input"
+              listboxTestId="report-type-suggestions-listbox"
+              suggestions={reportTypeSuggestions}
               value={draft.reportType}
-              onChange={(e) => onChange({ reportType: e.target.value })}
+              onValueChange={(v) => onChange({ reportType: v })}
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
               placeholder={
                 columnTitles?.['نوع البلاغ'] && columnTitles['نوع البلاغ'] !== 'نوع البلاغ'
@@ -1251,11 +1071,6 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                   : (isEn ? 'Choose or type report type' : 'اختر أو اكتب نوع البلاغ')
               }
             />
-            <datalist id="report-types-list">
-              {reportTypeSuggestions.map((t) => (
-                <option key={t} value={t} />
-              ))}
-            </datalist>
           </div>
           )}
 
@@ -1269,28 +1084,14 @@ export const ReportForm: React.FC<ReportFormProps> = ({
             >
               <span>{`${colLabel('الموقع', 'Location')} * (${isEn ? 'Autocomplete' : 'إكمال تلقائي'})`}</span>
             </label>
-            <input
+            <SuggestionInput
               id="field-location"
-              autoComplete="off"
-              role="combobox"
-              aria-expanded={locationSuggestions.length > 0}
-              aria-autocomplete="list"
-              aria-controls="location-suggestions-listbox"
+              testId="field-location-input"
+              listboxTestId="location-suggestions-listbox"
+              suggestions={rankedLocations}
               value={draft.location}
-              onFocus={(e) => {
-                setLocationFocused(true);
-                scrollFieldIntoVisualViewport(e.currentTarget);
-              }}
-              onBlur={() => setLocationFocused(false)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  setLocationFocused(false);
-                }
-              }}
-              onChange={(e) => {
-                onChange({ location: e.target.value });
-                if (!locationFocused) setLocationFocused(true);
-              }}
+              onValueChange={(v) => onChange({ location: v })}
+              onFocus={(e) => scrollFieldIntoVisualViewport(e.currentTarget)}
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
               placeholder={
                 columnTitles?.['الموقع'] && columnTitles['الموقع'] !== 'الموقع'
@@ -1298,37 +1099,6 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                   : (isEn ? 'e.g., North Sector, Main Zone...' : 'مثال: حائل، الشملي، الشنان...')
               }
             />
-            {locationSuggestions.length > 0 && (
-              <div
-                id="location-suggestions-listbox"
-                role="listbox"
-                data-testid="location-suggestions-listbox"
-                data-placement={dropdownBounds.openAbove ? 'top' : 'bottom'}
-                style={{ maxHeight: `${dropdownBounds.maxHeight}px` }}
-                className={`absolute inset-x-0 ${
-                  dropdownBounds.openAbove ? 'bottom-full mb-1' : 'top-full mt-1'
-                } z-40 overflow-y-auto overscroll-contain rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1`}
-              >
-                {locationSuggestions.map((loc) => (
-                  <button
-                    key={loc}
-                    type="button"
-                    role="option"
-                    aria-selected={draft.location.trim() === loc}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      onChange({ location: loc });
-                      setLocationFocused(false);
-                    }}
-                    className={`w-full px-3 py-2 text-xs ${
-                      isEn ? 'text-left' : 'text-right'
-                    } text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors truncate`}
-                  >
-                    {loc}
-                  </button>
-                ))}
-              </div>
-            )}
           </div>
           )}
 
@@ -1492,28 +1262,14 @@ export const ReportForm: React.FC<ReportFormProps> = ({
             >
               <span>{`${colLabel('مشكلة البلاغ', 'Report Issue')} (${isEn ? 'Editable' : 'قابل للكتابة'})`}</span>
             </label>
-            <input
+            <SuggestionInput
               id="field-report-issue"
-              autoComplete="off"
-              role="combobox"
-              aria-expanded={reportIssueSuggestions.length > 0}
-              aria-autocomplete="list"
-              aria-controls="report-issue-suggestions-listbox"
+              testId="field-report-issue-input"
+              listboxTestId="report-issue-suggestions"
+              suggestions={knownReportIssues}
               value={draft.reportIssue}
-              onFocus={(e) => {
-                setReportIssueFocused(true);
-                scrollFieldIntoVisualViewport(e.currentTarget);
-              }}
-              onBlur={() => setReportIssueFocused(false)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  setReportIssueFocused(false);
-                }
-              }}
-              onChange={(e) => {
-                onChange({ reportIssue: e.target.value });
-                if (!reportIssueFocused) setReportIssueFocused(true);
-              }}
+              onValueChange={(v) => onChange({ reportIssue: v })}
+              onFocus={(e) => scrollFieldIntoVisualViewport(e.currentTarget)}
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
               placeholder={
                 columnTitles?.['مشكلة البلاغ'] && columnTitles['مشكلة البلاغ'] !== 'مشكلة البلاغ'
@@ -1521,37 +1277,6 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                   : (isEn ? 'Enter report issue (or leave blank)' : 'اكتب مشكلة البلاغ (أو اتركه فارغاً)')
               }
             />
-            {reportIssueSuggestions.length > 0 && (
-              <div
-                id="report-issue-suggestions-listbox"
-                role="listbox"
-                data-testid="report-issue-suggestions"
-                data-placement={dropdownBounds.openAbove ? 'top' : 'bottom'}
-                style={{ maxHeight: `${dropdownBounds.maxHeight}px` }}
-                className={`absolute inset-x-0 ${
-                  dropdownBounds.openAbove ? 'bottom-full mb-1' : 'top-full mt-1'
-                } z-40 overflow-y-auto overscroll-contain rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1`}
-              >
-                {reportIssueSuggestions.map((item) => (
-                  <button
-                    key={item}
-                    type="button"
-                    role="option"
-                    aria-selected={draft.reportIssue.trim() === item}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      onChange({ reportIssue: item });
-                      setReportIssueFocused(false);
-                    }}
-                    className={`w-full px-3 py-2 text-xs ${
-                      isEn ? 'text-left' : 'text-right'
-                    } text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors truncate`}
-                  >
-                    {item}
-                  </button>
-                ))}
-              </div>
-            )}
           </div>
           )}
 
@@ -1589,28 +1314,14 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                           : `${assignIssueTitle} (قابل للكتابة — اختياري حتى ${effectiveThreshold} د)`)}
                   </label>
                   <div ref={assignIssueContainerRef} className="relative">
-                    <input
+                    <SuggestionInput
                       id="field-assign-issue"
-                      autoComplete="off"
-                      role="combobox"
-                      aria-expanded={assignIssueSuggestions.length > 0}
-                      aria-autocomplete="list"
-                      aria-controls="assign-issue-suggestions-listbox"
+                      testId="field-assign-issue-input"
+                      listboxTestId="assign-issue-suggestions"
+                      suggestions={knownAssignmentIssues}
                       value={draft.assignmentIssue}
-                      onFocus={(e) => {
-                        setAssignIssueFocused(true);
-                        scrollFieldIntoVisualViewport(e.currentTarget);
-                      }}
-                      onBlur={() => setAssignIssueFocused(false)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Escape') {
-                          setAssignIssueFocused(false);
-                        }
-                      }}
-                      onChange={(e) => {
-                        onChange({ assignmentIssue: e.target.value });
-                        if (!assignIssueFocused) setAssignIssueFocused(true);
-                      }}
+                      onValueChange={(v) => onChange({ assignmentIssue: v })}
+                      onFocus={(e) => scrollFieldIntoVisualViewport(e.currentTarget)}
                       className={`w-full rounded-lg border px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 ${
                         missingReason
                           ? 'border-amber-400 dark:border-amber-500 bg-amber-50/40 dark:bg-amber-950/20 focus:border-amber-600 focus:ring-amber-500/20'
@@ -1626,35 +1337,6 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                               : `اكتب ${assignIssueTitle} (اختياري ضمن الحد)`)
                       }
                     />
-                    {assignIssueSuggestions.length > 0 && (
-                      <div
-                        id="assign-issue-suggestions-listbox"
-                        role="listbox"
-                        data-testid="assign-issue-suggestions"
-                        data-placement={dropdownBounds.openAbove ? 'top' : 'bottom'}
-                        style={{ maxHeight: `${dropdownBounds.maxHeight}px` }}
-                        className={`absolute inset-x-0 ${
-                          dropdownBounds.openAbove ? 'bottom-full mb-1' : 'top-full mt-1'
-                        } z-40 overflow-y-auto overscroll-contain rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1`}
-                      >
-                        {assignIssueSuggestions.map((item) => (
-                          <button
-                            key={item}
-                            type="button"
-                            role="option"
-                            aria-selected={draft.assignmentIssue.trim() === item}
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => {
-                              onChange({ assignmentIssue: item });
-                              setAssignIssueFocused(false);
-                            }}
-                            className={`w-full px-3 py-2 text-xs ${isEn ? 'text-left' : 'text-right'} text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors truncate`}
-                          >
-                            {item}
-                          </button>
-                        ))}
-                      </div>
-                    )}
                   </div>
                   {missingReason && (
                     <p
@@ -1840,22 +1522,17 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                       >
                         {title} ({isEn ? 'Number' : 'رقم'})
                       </label>
-                      <input
+                      <SuggestionInput
                         id={`field-custom-${col.id}`}
-                        list={`custom-suggestions-${col.id}`}
+                        suggestions={customColumnSuggestions(col)}
                         type="number"
                         dir="ltr"
                         inputMode="decimal"
                         value={val}
-                        onChange={(e) => updateCustomVal(e.target.value)}
+                        onValueChange={(v) => updateCustomVal(v)}
                         className="w-full font-mono-num text-left rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
                         placeholder="0"
                       />
-                      <datalist id={`custom-suggestions-${col.id}`}>
-                        {customColumnSuggestions(col).map((v) => (
-                          <option key={v} value={v} />
-                        ))}
-                      </datalist>
                     </div>
                   );
                 }
@@ -1868,20 +1545,14 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                     >
                       {title}
                     </label>
-                    <input
+                    <SuggestionInput
                       id={`field-custom-${col.id}`}
-                      list={`custom-suggestions-${col.id}`}
-                      type="text"
+                      suggestions={customColumnSuggestions(col)}
                       value={val}
-                      onChange={(e) => updateCustomVal(e.target.value)}
+                      onValueChange={(v) => updateCustomVal(v)}
                       className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
                       placeholder={isEn ? `Enter ${title}...` : `أدخل ${title}...`}
                     />
-                    <datalist id={`custom-suggestions-${col.id}`}>
-                      {customColumnSuggestions(col).map((v) => (
-                        <option key={v} value={v} />
-                      ))}
-                    </datalist>
                   </div>
                 );
               })}

@@ -153,7 +153,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.37';
+const APP_VERSION = '2.0.38';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -513,7 +513,7 @@ async function startServer() {
   });
   void whatsAppSettingsStore.refreshFromDurable().catch(() => undefined);
 
-  // Free automation activation from the dashboard (v2.0.37): selected
+  // Free automation activation from the dashboard (v2.0.38): selected
   // groups, daily-email recipient, Telegram chat/token and the companion
   // device key live in the durable settings collection, so activation
   // survives updates/republishes without editing publish env vars.
@@ -1355,23 +1355,33 @@ async function startServer() {
 const RUST_BACKEND_URL = 'http://localhost:3001';
 
 async function proxyToRust(req: any, res: any): Promise<boolean> {
+  // Short timeout: if something accepts on :3001 but never answers, the
+  // update check must fall back to the JS client instead of hanging.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2_500);
   try {
-    const response = await fetch(`${RUST_BACKEND_URL}${req.originalUrl || req.url}`);
+    const response = await fetch(`${RUST_BACKEND_URL}${req.originalUrl || req.url}`, {
+      signal: controller.signal,
+    });
     const data = await response.json();
     res.status(response.status).json(data);
     return true;
   } catch (error) {
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
   app.get('/api/github-updates', async (req, res) => {
-    if (await proxyToRust(req, res)) return;
     try {
+      // Rate limit before the Rust proxy too, so a running Rust backend
+      // cannot be used to bypass the limit.
       if (!takeRateLimitSlot(`github-updates:${getRequestIp(req)}`, 60, 15 * 60 * 1000)) {
         res.status(429).json({ ok: false, status: 'rate_limited' });
         return;
       }
+      if (await proxyToRust(req, res)) return;
       const currentVersion =
         typeof req.query.currentVersion === 'string'
           ? req.query.currentVersion
@@ -1395,7 +1405,6 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   app.get('/api/github-download-files', async (req, res) => {
-    if (await proxyToRust(req, res)) return;
     try {
       if (!takeRateLimitSlot(`github-files:${getRequestIp(req)}`, 30, 15 * 60 * 1000)) {
         res.status(429).json({
@@ -1405,6 +1414,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         });
         return;
       }
+      if (await proxyToRust(req, res)) return;
       const targetVersion =
         typeof req.query.targetVersion === 'string'
           ? req.query.targetVersion
@@ -2179,6 +2189,16 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   };
   const recordCredentialFailure = (key: string): void => {
     const now = Date.now();
+    // Bound memory: an attacker spraying distinct phones must not grow
+    // this map forever. Expired windows go first; hard cap after that.
+    if (credentialFailures.size >= 10_000 && !credentialFailures.has(key)) {
+      for (const [k, v] of credentialFailures) {
+        if (now - v.windowStartedAt > 15 * 60 * 1000 && v.lockedUntil <= now) {
+          credentialFailures.delete(k);
+        }
+      }
+      if (credentialFailures.size >= 10_000) return;
+    }
     const rec = credentialFailures.get(key);
     if (!rec || now - rec.windowStartedAt > 15 * 60 * 1000) {
       credentialFailures.set(key, { failures: 1, windowStartedAt: now, lockedUntil: 0 });
@@ -3795,7 +3815,23 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     async (req, res) => {
       const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const appSecret = process.env.WHATSAPP_APP_SECRET || '';
-      if (appSecret) {
+      // Fail closed: without the app secret there is no way to tell a real
+      // Meta delivery from a forged POST claiming the supervisor's number,
+      // and forged supervisor commands write reports/flowmeter readings
+      // straight into the supervisor workspace. The free companion/Telegram
+      // intake does not use this endpoint, so refusing here costs nothing.
+      if (!appSecret) {
+        res.status(503).json({
+          ok: false,
+          error: 'WhatsApp webhook is not configured (WHATSAPP_APP_SECRET).',
+        });
+        return;
+      }
+      if (!takeRateLimitSlot(`whatsapp-webhook:${getRequestIp(req)}`, 300, 10 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'Too many webhook deliveries.' });
+        return;
+      }
+      {
         const signature = String(req.headers['x-hub-signature-256'] || '');
         const expected =
           'sha256=' +
@@ -4574,6 +4610,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     try {
       const outcome = await fetch(`https://api.telegram.org/bot${telegram.botToken}/setWebhook`, {
         method: 'POST',
+        signal: AbortSignal.timeout(15_000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           url: `${parsed.origin}/api/telegram/webhook`,
@@ -5077,6 +5114,73 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     if (socialDurableAdapter) await socialDurableAdapter.save('notes', map);
   };
 
+  // Note deletion tombstones: the merge above can never learn about a
+  // deletion from a list that simply omits the note, so a deleted note used
+  // to resurrect on the next cloud fetch. Clients report deleted ids; the
+  // server remembers them (file + durable collection) and drops stale
+  // copies, while a note edited after the deletion revives and clears its
+  // tombstone.
+  interface NoteTombstone { id: string; deletedAt: string }
+  const userNotesTombstonesFilePath = path.join(serverDataDir, 'user-notes-tombstones.json');
+  const sanitizeNoteTombstonesMap = (raw: unknown): Record<string, NoteTombstone[]> => {
+    const out: Record<string, NoteTombstone[]> = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (Object.keys(out).length >= 1000) break;
+      const byId = new Map<string, NoteTombstone>();
+      for (const item of Array.isArray(v) ? v : []) {
+        const rec = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+        const id = sanitizeTextField(typeof item === 'string' ? item : rec.id, 80);
+        if (!id) continue;
+        const deletedAt =
+          typeof rec.deletedAt === 'string' && !Number.isNaN(Date.parse(rec.deletedAt))
+            ? new Date(rec.deletedAt).toISOString()
+            : new Date().toISOString();
+        const ex = byId.get(id);
+        if (!ex || Date.parse(deletedAt) > Date.parse(ex.deletedAt)) byId.set(id, { id, deletedAt });
+      }
+      out[k] = [...byId.values()]
+        .sort((a, b) => Date.parse(b.deletedAt) - Date.parse(a.deletedAt))
+        .slice(0, 500);
+    }
+    return out;
+  };
+  let notesTombstonesCache: Record<string, NoteTombstone[]> | null = null;
+  const loadNotesTombstones = async (): Promise<Record<string, NoteTombstone[]>> => {
+    if (notesTombstonesCache) return notesTombstonesCache;
+    try {
+      const { data } = readJsonWithBackupFallback<unknown>(userNotesTombstonesFilePath);
+      notesTombstonesCache = sanitizeNoteTombstonesMap(data);
+    } catch {
+      notesTombstonesCache = {};
+    }
+    if (socialDurableAdapter?.loadCollection) {
+      try {
+        const remote = sanitizeNoteTombstonesMap(
+          await socialDurableAdapter.loadCollection('notesTombstones')
+        );
+        for (const [k, list] of Object.entries(remote)) {
+          notesTombstonesCache[k] = sanitizeNoteTombstonesMap({
+            [k]: [...(notesTombstonesCache[k] || []), ...list],
+          })[k];
+        }
+      } catch {
+        // local cache remains available; next save retries durable write
+      }
+    }
+    return notesTombstonesCache;
+  };
+  const writeNotesTombstones = async (map: Record<string, NoteTombstone[]>) => {
+    notesTombstonesCache = map;
+    try {
+      atomicWriteJsonSync(userNotesTombstonesFilePath, map);
+    } catch {
+      if (!socialDurableAdapter) throw new Error('notes tombstones local write failed');
+    }
+    if (socialDurableAdapter) await socialDurableAdapter.save('notesTombstones', map);
+  };
+
   app.get('/api/notes', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const actor = requireOperatorOrOwnerSession(req, res);
@@ -5086,10 +5190,15 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       return;
     }
     const allNotes = await loadNotesCache();
+    const tombstones = (await loadNotesTombstones())[actor.callerKey] || [];
+    const deadAt = new Map(tombstones.map((t) => [t.id, Date.parse(t.deletedAt)]));
     res.json({
       ok: true,
       callerKey: actor.callerKey,
-      notes: allNotes[actor.callerKey] || [],
+      notes: (allNotes[actor.callerKey] || []).filter(
+        (n) => !(deadAt.has(n.id) && Date.parse(n.updatedAt) <= (deadAt.get(n.id) || 0))
+      ),
+      deletedNoteIds: tombstones.map((t) => t.id),
     });
   });
 
@@ -5118,21 +5227,43 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         return;
       }
       // Merge instead of replace: a stale client cannot revert newer notes.
+      const allTombstones = await loadNotesTombstones();
+      const tombById = new Map(
+        (allTombstones[actor.callerKey] || []).map((t) => [t.id, t])
+      );
+      const nowIso = new Date().toISOString();
+      for (const id of deletedIds) {
+        if (!tombById.has(id)) tombById.set(id, { id, deletedAt: nowIso });
+      }
       const byId = new Map((allNotes[actor.callerKey] || []).map((n) => [n.id, n]));
       for (const n of incomingNotes) {
+        const tomb = tombById.get(n.id);
+        if (tomb && Date.parse(n.updatedAt) <= Date.parse(tomb.deletedAt)) {
+          // Stale copy of a deleted note: never resurrect it.
+          continue;
+        }
+        if (tomb) tombById.delete(n.id); // edited after deletion: revived
         const ex = byId.get(n.id);
         if (!ex || Date.parse(n.updatedAt) >= Date.parse(ex.updatedAt)) byId.set(n.id, n);
       }
-      for (const id of deletedIds) byId.delete(id);
+      for (const [id, tomb] of tombById) {
+        const ex = byId.get(id);
+        if (ex && Date.parse(ex.updatedAt) <= Date.parse(tomb.deletedAt)) byId.delete(id);
+      }
       const nextNotes = [...byId.values()]
         .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
         .slice(0, 200);
       allNotes[actor.callerKey] = nextNotes;
+      allTombstones[actor.callerKey] = [...tombById.values()]
+        .sort((a, b) => Date.parse(b.deletedAt) - Date.parse(a.deletedAt))
+        .slice(0, 500);
       await writeUserNotesMap(allNotes);
+      await writeNotesTombstones(allTombstones);
       res.json({
         ok: true,
         callerKey: actor.callerKey,
         notes: nextNotes,
+        deletedNoteIds: allTombstones[actor.callerKey].map((t) => t.id),
       });
     } catch {
       res.status(500).json({ ok: false, error: 'تعذر حفظ الملاحظات سحابياً.' });
@@ -5361,8 +5492,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   const collectFullBackupData = async () => {
     await socialStore.refreshFromDurable();
+    await whatsAppSettingsStore.refreshFromDurable().catch(() => undefined);
+    await whatsAppImportStore.refreshFromDurable().catch(() => undefined);
     const social = socialStore.exportSnapshot();
     const notes = await loadNotesCache();
+    const notesTombstones = await loadNotesTombstones();
     return {
       userApprovals: userApprovalStore.exportRaw(),
       bannedUsers: bannedUsersStore.exportRaw(),
@@ -5375,6 +5509,17 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       tombstones: social.tombstones as { posts: string[]; comments: string[]; chats: string[] },
       notes: JSON.parse(JSON.stringify(notes)) as Record<string, unknown>,
       templates: templatesStore.exportSnapshot(),
+      // Automation activation must survive a wipe+restore too, otherwise
+      // the owner re-does companion/Telegram/group setup after every
+      // republish without DATABASE_URL. Secrets stay encrypted/hashed.
+      whatsappSettings: JSON.parse(
+        JSON.stringify(whatsAppSettingsStore.get())
+      ) as Record<string, unknown>,
+      whatsappImports: whatsAppImportStore.list() as unknown[],
+      notesTombstones: JSON.parse(JSON.stringify(notesTombstones)) as Record<
+        string,
+        unknown
+      >,
     };
   };
 
@@ -5445,9 +5590,55 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
         .slice(0, 200);
     }
+    // Note tombstones + automation settings/imports from the backup.
+    const allTombstones = await loadNotesTombstones();
+    const restoredTombstones = sanitizeNoteTombstonesMap(data.notesTombstones);
+    for (const [userKey, list] of Object.entries(restoredTombstones)) {
+      allTombstones[userKey] = sanitizeNoteTombstonesMap({
+        [userKey]: [...(allTombstones[userKey] || []), ...list],
+      })[userKey];
+      const deadAt = new Map(
+        allTombstones[userKey].map((t) => [t.id, Date.parse(t.deletedAt)])
+      );
+      if (allNotes[userKey]) {
+        allNotes[userKey] = allNotes[userKey].filter(
+          (n) => !(deadAt.has(n.id) && Date.parse(n.updatedAt) <= (deadAt.get(n.id) || 0))
+        );
+      }
+    }
+    const whatsappImportsCount = whatsAppImportStore.importMerge(data.whatsappImports);
+    let whatsappSettingsRestored = false;
+    if (data.whatsappSettings) {
+      const current = whatsAppSettingsStore.get();
+      const currentConfigured = Boolean(
+        current.companionDeviceKeyHash ||
+          current.telegramBotTokenEnc ||
+          current.telegramChatId ||
+          current.alertPhone ||
+          current.companionGroupNames.length > 0
+      );
+      const backupUpdatedAt =
+        typeof data.whatsappSettings.updatedAt === 'string'
+          ? Date.parse(data.whatsappSettings.updatedAt)
+          : NaN;
+      // Apply on a fresh/wiped server (nothing configured yet) or when the
+      // backup is newer; never silently revert live automation with an
+      // older file.
+      if (!currentConfigured || (Number.isFinite(backupUpdatedAt) && backupUpdatedAt >= Date.parse(current.updatedAt))) {
+        whatsAppSettingsStore.update(
+          data.whatsappSettings as Parameters<typeof whatsAppSettingsStore.update>[0]
+        );
+        whatsappSettingsRestored = true;
+      }
+    }
+    (counts as Record<string, number>).whatsappImports = whatsappImportsCount;
+    (counts as Record<string, number>).whatsappSettings = whatsappSettingsRestored ? 1 : 0;
     let persistenceWarning: string | null = null;
     try {
       await writeUserNotesMap(allNotes);
+      await writeNotesTombstones(allTombstones);
+      await whatsAppSettingsStore.flushPersistence().catch(() => undefined);
+      await whatsAppImportStore.flushPersistence().catch(() => undefined);
       await Promise.all([
         socialStore.flushPersistence(),
         userApprovalStore.flushPersistence(),

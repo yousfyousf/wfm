@@ -31,6 +31,7 @@ export interface SamsungNoteItem {
 
 export const NOTES_LOCAL_STORAGE_KEY = 'balaghat_samsung_notes_v1';
 export const NOTES_PENDING_SYNC_KEY = 'balaghat_samsung_notes_pending_sync_v1';
+export const NOTES_DELETED_IDS_KEY = 'balaghat_samsung_notes_deleted_ids_v1';
 
 let memoryNotesPending = false;
 let memoryNotesCache: SamsungNoteItem[] = [];
@@ -301,15 +302,52 @@ export function appendBulletToContent(content: string): string {
   return `${content}\n• `;
 }
 
+// Deleted-note tombstones kept on-device (and mirrored to the server via
+// deletedNoteIds): without them the cloud merge resurrects deleted notes.
+let memoryDeletedNoteIds: string[] = [];
+export function loadDeletedNoteIds(): string[] {
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(NOTES_DELETED_IDS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          memoryDeletedNoteIds = [
+            ...new Set(parsed.filter((x): x is string => typeof x === 'string' && Boolean(x))),
+          ].slice(-500);
+        }
+      }
+    } catch {
+      // keep in-memory copy
+    }
+  }
+  return [...memoryDeletedNoteIds];
+}
+export function markNotesDeleted(ids: string[]): string[] {
+  const next = [...new Set([...loadDeletedNoteIds(), ...ids.filter(Boolean)])].slice(-500);
+  memoryDeletedNoteIds = next;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(NOTES_DELETED_IDS_KEY, JSON.stringify(next));
+    } catch {
+      // in-memory copy still rides the next save in this session
+    }
+  }
+  return [...next];
+}
+
 export function mergeCloudAndLocalNotes(
   localNotes: SamsungNoteItem[],
-  remoteNotes: SamsungNoteItem[]
+  remoteNotes: SamsungNoteItem[],
+  deletedNoteIds: string[] = loadDeletedNoteIds()
 ): SamsungNoteItem[] {
+  const dead = new Set(deletedNoteIds);
   const byId = new Map<string, SamsungNoteItem>();
   for (const n of localNotes) {
-    byId.set(n.id, n);
+    if (!dead.has(n.id)) byId.set(n.id, n);
   }
   for (const remote of remoteNotes) {
+    if (dead.has(remote.id)) continue;
     const existing = byId.get(remote.id);
     if (!existing) {
       byId.set(remote.id, remote);
@@ -327,6 +365,7 @@ export function mergeCloudAndLocalNotes(
 export async function fetchCloudNotes(): Promise<{
   ok: boolean;
   notes: SamsungNoteItem[];
+  deletedNoteIds: string[];
 }> {
   const profile = loadOperatorProfile();
   const deviceId = getOrCreateDeviceId();
@@ -338,6 +377,7 @@ export async function fetchCloudNotes(): Promise<{
   const outcome = await getJsonFromBackendEndpoints<{
     ok?: boolean;
     notes?: unknown[];
+    deletedNoteIds?: unknown[];
   }>(`/api/notes?${params.toString()}`, {
     headers: {
       'X-Device-Id': deviceId,
@@ -346,9 +386,16 @@ export async function fetchCloudNotes(): Promise<{
     timeoutMs: 8_000,
   });
 
+  const deletedNoteIds = Array.isArray(outcome.data?.deletedNoteIds)
+    ? outcome.data.deletedNoteIds.filter(
+        (x): x is string => typeof x === 'string' && Boolean(x)
+      )
+    : [];
+  if (outcome.ok && deletedNoteIds.length > 0) markNotesDeleted(deletedNoteIds);
   return {
     ok: outcome.ok,
     notes: normalizeNotesArray(outcome.data?.notes),
+    deletedNoteIds,
   };
 }
 
@@ -366,6 +413,7 @@ export async function saveCloudNotes(notes: SamsungNoteItem[]): Promise<boolean>
       operatorName: profile.name || 'مستخدم_عام',
       operatorPhone: profile.phone || '',
       notes: normalizeNotesArray(notes),
+      deletedNoteIds: loadDeletedNoteIds(),
     },
     {
       headers: {

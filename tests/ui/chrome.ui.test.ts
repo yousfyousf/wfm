@@ -327,7 +327,9 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
       );
       expect(gearToolsHtml).toContain('data-testid="settings-modal-dashboard-login-btn"');
       expect(gearToolsHtml).toContain('data-testid="settings-modal-program-customizer-btn"');
-      expect(gearToolsHtml).toContain('data-testid="settings-modal-excel-style-btn"');
+      // Excel formatting lives only in its own tab, not in Settings.
+      expect(gearToolsHtml).not.toContain('data-testid="settings-modal-excel-style-btn"');
+      expect(gearToolsHtml).not.toContain('settings-excel-formatting-group');
 
       const unauthModalHtml = renderToString(
         React.createElement(DashboardLoginModal, {

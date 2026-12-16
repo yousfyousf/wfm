@@ -714,7 +714,7 @@ test('ReportsTable renders quick filtered cards PDF button with count badge and 
   assert.ok(cardsPdfHtml.includes('نظام المتابعة الميداني'));
 });
 
-test('OneDriveSettingsModal & AlertsBanner expose critical delay audio profile controls, critical badge, and replay tone button', () => {
+test('Pruned: settings hide priority/critical tones & Drive/daily/email; fixed 15-minute note stays', () => {
   const modalHtml = renderToString(
     React.createElement(OneDriveSettingsModal, {
       isOpen: true,
@@ -734,14 +734,14 @@ test('OneDriveSettingsModal & AlertsBanner expose critical delay audio profile c
     })
   );
 
-  assert.ok(modalHtml.includes('data-testid="critical-audio-alerts-panel"'));
-  assert.ok(modalHtml.includes('data-testid="critical-audio-enabled-checkbox"'));
-  assert.ok(modalHtml.includes('data-testid="critical-alert-sound-select"'));
-  assert.ok(modalHtml.includes('data-testid="alert-audio-volume-slider"'));
-  assert.ok(modalHtml.includes('data-testid="test-critical-sound-btn"'));
-  assert.ok(modalHtml.includes('data-testid="critical-repeat-checkbox"'));
-  assert.ok(modalHtml.includes('critical_siren'));
-  assert.ok(modalHtml.includes('critical_triple_pulse'));
+  // Priority tones, Drive Apps Script, daily browser summary and email
+  // summary were pruned from settings (stored values preserved, runtime off).
+  assert.ok(!modalHtml.includes('data-testid="critical-audio-alerts-panel"'));
+  assert.ok(!modalHtml.includes('critical_siren'));
+  assert.ok(!modalHtml.includes('Google Drive'));
+  assert.ok(!modalHtml.includes('data-testid="browser-daily-notification-settings"'));
+  assert.ok(!modalHtml.includes('data-testid="email-summary-settings-section"'));
+  assert.ok(modalHtml.includes('data-testid="fixed-delay-alert-note"'));
 
   const bannerHtml = renderToString(
     React.createElement(AlertsBanner, {

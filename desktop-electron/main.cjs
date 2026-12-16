@@ -1162,7 +1162,7 @@ async function fetchGitHubLatestExeAsset() {
 let activeUpdateDownload = null;
 ipcMain.handle('pause-in-app-update', async () => { if (activeUpdateDownload) activeUpdateDownload.pause(); return { ok: true }; });
 ipcMain.handle('resume-in-app-update', async () => { if (activeUpdateDownload) activeUpdateDownload.resume(); return { ok: true }; });
-ipcMain.handle('install-in-app-update', async (event, { downloadUrl } = {}) => {
+ipcMain.handle('install-in-app-update', async (event, { downloadUrl, expectedSizeBytes, expectedSha256 } = {}) => {
   const sendProgress = (percent, message) => {
     try {
       event.sender.send('in-app-update-progress', { percent, message });
@@ -1185,13 +1185,16 @@ ipcMain.handle('install-in-app-update', async (event, { downloadUrl } = {}) => {
     ) {
       resolvedUrl = '';
     }
-    let expectedSha256 = '';
+    let expectedSha256Checked =
+      typeof expectedSha256 === 'string' && /^[0-9a-f]{64}$/i.test(expectedSha256)
+        ? expectedSha256.toLowerCase()
+        : '';
 
     if (!resolvedUrl) {
       try {
         const asset = await fetchGitHubLatestExeAsset();
         resolvedUrl = asset.url;
-        expectedSha256 = asset.sha256;
+        if (!expectedSha256Checked) expectedSha256Checked = asset.sha256;
       } catch {
         // fallback: clear HTTP cache and reload the app window in-place
         if (mainWindowRef && !mainWindowRef.isDestroyed()) {
@@ -1246,16 +1249,23 @@ ipcMain.handle('install-in-app-update', async (event, { downloadUrl } = {}) => {
     // it, and — when GitHub published a digest for the asset — that its
     // SHA-256 matches. (The EXE itself is unsigned; see signExecutable.)
     const downloaded = fs.readFileSync(tempInstallerPath);
+    if (
+      Number.isFinite(expectedSizeBytes) && expectedSizeBytes > 0 &&
+      downloaded.length !== expectedSizeBytes
+    ) {
+      return { ok: false, error: 'حجم ملف التحديث المنزّل لا يطابق الحجم الحقيقي المنشور على GitHub — الجزء المنزّل محفوظ وسيُستكمل.' };
+    }
+    sendProgress(99, 'جاري التحقق من بصمة SHA-256 لملف التحديث...');
     if (downloaded[0] !== 0x4d || downloaded[1] !== 0x5a) {
       try { fs.unlinkSync(tempInstallerPath); } catch { /* ignore */ }
       return { ok: false, error: 'ملف التحديث المنزّل ليس ملفاً تنفيذياً صالحاً.' };
     }
-    if (expectedSha256) {
+    if (expectedSha256Checked) {
       const actualSha256 = crypto
         .createHash('sha256')
         .update(downloaded)
         .digest('hex');
-      if (actualSha256 !== expectedSha256) {
+      if (actualSha256 !== expectedSha256Checked) {
         try { fs.unlinkSync(tempInstallerPath); } catch { /* ignore */ }
         return { ok: false, error: 'بصمة ملف التحديث لا تطابق البصمة المنشورة على GitHub.' };
       }

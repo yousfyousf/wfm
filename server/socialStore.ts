@@ -235,7 +235,7 @@ export function toPublicPost(post: StoredPost): PublicPost {
   return { ...rest, authorKey: pseudonymizeLegacyKey(rest.authorKey) };
 }
 
-export type SocialCollectionName = 'profiles' | 'posts' | 'chats' | 'comments' | 'tombstones' | 'notes' | 'media' | 'whatsappImports' | 'whatsappSettings' | 'userApprovals' | 'bannedUsers' | 'templates' | 'registeredUsers' | 'joinRequests';
+export type SocialCollectionName = 'profiles' | 'posts' | 'chats' | 'comments' | 'tombstones' | 'notes' | 'notesTombstones' | 'media' | 'whatsappImports' | 'whatsappSettings' | 'userApprovals' | 'bannedUsers' | 'templates' | 'registeredUsers' | 'joinRequests';
 
 export interface SocialDurableAdapter {
   load(): Promise<Partial<Record<SocialCollectionName, unknown>>>;
@@ -268,6 +268,7 @@ export function createSocialStore(options?: {
   let pendingPersistence: Promise<void> = Promise.resolve();
   let persistenceError: Error | null = null;
   let lastDurableRefreshAt = 0;
+  let lastRemoteSnapshotHash = '';
   let durableReady = false;
 
   const profiles = new Map<string, StoredUserProfile>();
@@ -546,9 +547,24 @@ export function createSocialStore(options?: {
   };
 
   /** Load durable (database) state and merge with local files. Call before serving. */
+  const remoteSnapshotHash = (remote: unknown): string => {
+    // Top-level key order from the DB is unspecified; sort it so the hash
+    // only changes when collection contents actually change.
+    const sorted =
+      remote && typeof remote === 'object' && !Array.isArray(remote)
+        ? Object.fromEntries(
+            Object.entries(remote as Record<string, unknown>).sort(([a], [b]) =>
+              a.localeCompare(b)
+            )
+          )
+        : remote;
+    return crypto.createHash('sha256').update(JSON.stringify(sorted) || '').digest('hex');
+  };
+
   const initDurable = async (): Promise<{ durable: boolean }> => {
     if (!durableAdapter) return { durable: false };
     const remote = await durableAdapter.load();
+    lastRemoteSnapshotHash = remoteSnapshotHash(remote);
     const merged = mergeSnapshots(snapshotRaw(), remote);
     loadFromDisk(merged);
     durableReady = true;
@@ -565,6 +581,12 @@ export function createSocialStore(options?: {
     lastDurableRefreshAt = Date.now();
     try {
       const remote = await durableAdapter.load();
+      // Unchanged remote: local state already merged it (and local
+      // mutations persist themselves), so skip the full snapshot
+      // stringify/merge/persist cycle on every throttled refresh.
+      const remoteHash = remoteSnapshotHash(remote);
+      if (remoteHash === lastRemoteSnapshotHash) return;
+      lastRemoteSnapshotHash = remoteHash;
       const before = JSON.stringify(snapshotRaw());
       const merged = mergeSnapshots(snapshotRaw(), remote);
       if (JSON.stringify(merged) !== before) {

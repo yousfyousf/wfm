@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ClipboardPaste, Copy, Eraser, PaintBucket, X } from 'lucide-react';
+import { SuggestionInput } from './SuggestionInput';
 
 /**
  * شريط إجراءات التحديد المتعدد للخلايا: نسخ، تعبئة/لصق قيمة واحدة
@@ -51,11 +52,11 @@ export const CellSelectionBar: React.FC<{
         <Copy className="w-3.5 h-3.5" /> نسخ
       </button>
       <span className="inline-flex items-center gap-1">
-        <input
-          data-testid="cell-selection-fill-input"
-          list="cell-selection-fill-suggestions"
+        <SuggestionInput
+          testId="cell-selection-fill-input"
+          suggestions={fillSuggestions}
           value={fillValue}
-          onChange={(e) => setFillValue(e.target.value)}
+          onValueChange={(v) => setFillValue(v)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
@@ -63,13 +64,9 @@ export const CellSelectionBar: React.FC<{
             }
           }}
           placeholder={fillPlaceholder || 'قيمة التعبئة / الصق هنا'}
+          wrapperClassName="relative w-44"
           className="w-44 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-bold"
         />
-        <datalist id="cell-selection-fill-suggestions">
-          {fillSuggestions.map((v) => (
-            <option key={v} value={v} />
-          ))}
-        </datalist>
         <button
           type="button"
           data-testid="cell-selection-fill-btn"

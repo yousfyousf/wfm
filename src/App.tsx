@@ -473,7 +473,7 @@ function makeInitialDraft(): ReportDraft {
   const today = getTodayDDMMYYYY();
   return {
     contractor: 'الخريف',
-    reportType: 'تسرب عداد',
+    reportType: '',
     location: '',
     workOrder: '',
     operationDate: today,
@@ -510,11 +510,34 @@ const DEFAULT_ONEDRIVE_SETTINGS: OneDriveSettings = {
   lastBrowserDailyNotificationDate: '',
   osPushNotificationsEnabled: false,
   customTypeAlerts: DEFAULT_CUSTOM_TYPE_ALERTS,
-  criticalAudioAlertsEnabled: true,
+  criticalAudioAlertsEnabled: false,
   criticalAlertSoundType: 'critical_siren',
-  criticalRepeatEnabled: true,
+  criticalRepeatEnabled: false,
   alertAudioVolume: 0.85,
 };
+
+/**
+ * Pruned features (2026-12-16): Google Drive Apps Script mirror, complex
+ * assignment-delay notifications / priority tones, browser daily summary,
+ * and email summary are removed from the UI and disabled at runtime.
+ * Stored values (webhook URL, summary recipient/time, custom rules) are
+ * preserved untouched so nothing saved is lost if they ever return.
+ * The fixed in-registration 15-minute delay reason and community
+ * post/message notifications are unaffected.
+ */
+function normalizePrunedSettings(input: OneDriveSettings): OneDriveSettings {
+  return {
+    ...input,
+    alertsEnabled: true,
+    maxDelayMinutesThreshold: 15,
+    dailyReminderEnabled: false,
+    osPushNotificationsEnabled: false,
+    browserDailyNotificationEnabled: false,
+    emailSummaryEnabled: false,
+    criticalAudioAlertsEnabled: false,
+    criticalRepeatEnabled: false,
+  };
+}
 
 const HIDE_DEFAULT_WORKSPACE_KEY = 'balaghat_hide_default_workspace_v1';
 const PINNED_PRIMARY_TAB_KEY = 'balaghat_pinned_primary_tab_v1';
@@ -1018,7 +1041,7 @@ export default function App() {
         const parsed = JSON.parse(raw) as Record<string, unknown>;
         delete parsed.githubRepo;
         delete parsed.githubToken;
-        return { ...DEFAULT_ONEDRIVE_SETTINGS, ...(parsed as Partial<OneDriveSettings>) };
+        return normalizePrunedSettings({ ...DEFAULT_ONEDRIVE_SETTINGS, ...(parsed as Partial<OneDriveSettings>) });
       }
     } catch {
       // ignore
@@ -1605,7 +1628,7 @@ export default function App() {
           setBackupReminderAlert(null);
           setDriveBackupToast({
             type: 'success',
-            message: `تم تنفيذ الفحص اليومي والنسخ الاحتياطي التلقائي بنجاح على OneDrive / Google Drive (${todayISO}).`,
+            message: `تم تنفيذ النسخ الاحتياطي التلقائي بنجاح (${todayISO}).`,
           });
         } catch {
           setBackupReminderAlert({
@@ -1621,14 +1644,14 @@ export default function App() {
             setBackupReminderAlert({
               show: true,
               todayISO,
-              reason: 'لم يتم العثور على نسخة احتياطية حديثة لليوم على OneDrive أو Google Drive.',
+              reason: 'لم يتم العثور على نسخة احتياطية حديثة لليوم.',
             });
           }
         } catch {
           setBackupReminderAlert({
             show: true,
             todayISO,
-            reason: 'لم يتم العثور على نسخة احتياطية حديثة لليوم على OneDrive أو Google Drive.',
+            reason: 'لم يتم العثور على نسخة احتياطية حديثة لليوم.',
           });
         }
       }
@@ -2907,31 +2930,8 @@ export default function App() {
     };
   }, []);
 
-  const seenAlertIdsRef = useRef<Set<string> | null>(null);
-  useEffect(() => {
-    if (seenAlertIdsRef.current === null) {
-      seenAlertIdsRef.current = new Set(visibleAlerts.map((a) => a.id));
-      return;
-    }
-    const newlyTriggered = visibleAlerts.filter(
-      (a) => !seenAlertIdsRef.current!.has(a.id)
-    );
-    visibleAlerts.forEach((a) => seenAlertIdsRef.current!.add(a.id));
-
-    if (newlyTriggered.length > 0 && notifSoundEnabledRef.current) {
-      const topAlert = pickHighestPriorityAudioAlert(
-        newlyTriggered,
-        settings.maxDelayMinutesThreshold
-      );
-      if (topAlert) {
-        playResolvedAlertAudio({
-          alert: topAlert,
-          settings,
-          masterSoundEnabled: notifSoundEnabledRef.current,
-        });
-      }
-    }
-  }, [visibleAlerts, settings]);
+  // Report-delay sounds/priority tones pruned: the 15-minute warning and
+  // mandatory reason live inside registration; sounds are community-only.
 
   const dismissedAlertsCount = allAlerts.length - visibleAlerts.length;
 
@@ -3640,9 +3640,7 @@ export default function App() {
     let flushSucceeded = true;
     setIsSyncFlushing(true);
     const runner = (async () => {
-      const activeWebhookUrl = resolveEffectiveDriveWebhookUrl(
-        settingsRef.current.googleDriveWebhookUrl
-      );
+      // Drive Apps Script mirror pruned: sync goes to the dashboard only.
       const storedOp = loadOperatorProfile();
       const opName = (
         operatorProfileRef.current.name ||
@@ -3657,7 +3655,7 @@ export default function App() {
 
       const result = await flushSharedSyncQueue({
         queue: initialQueue,
-        googleDriveWebhookUrl: activeWebhookUrl || undefined,
+        googleDriveWebhookUrl: undefined,
         username: opName || undefined,
         userPhone: opPhone || undefined,
         onQueueUpdated: (workingQueue) => {
@@ -3830,70 +3828,11 @@ export default function App() {
     void flushSyncQueue(nextQueue);
   };
 
+  // Google Drive Apps Script backup pruned: stored webhook URL is preserved
+  // in settings but never sent; backups stay local/dashboard.
   const triggerLoginBackup = async (username: string, userPhone?: string) => {
-    const cleanName = username.trim();
-    if (!cleanName) return;
-    const currentSettings = settingsRef.current;
-    const activeWebhookUrl = resolveEffectiveDriveWebhookUrl(
-      currentSettings.googleDriveWebhookUrl
-    );
-    if (!activeWebhookUrl) {
-      return;
-    }
-    setDriveBackupToast({
-      type: 'info',
-      message: 'جاري إرسال نسخة احتياطية من بيانات التطبيق إلى Google Drive...',
-    });
-    try {
-      const currentReports = reportsRef.current;
-      const recordsCount = currentReports.length;
-      const backupResult = await performLoginBackupToDrive({
-        username: cleanName,
-        userPhone: userPhone?.trim() || undefined,
-        reports: currentReports,
-        customColumns: customColumnsRef.current,
-        activityLogs: activityLogs.slice(0, 100),
-        googleDriveWebhookUrl: currentSettings.googleDriveWebhookUrl,
-        settings: {
-          ...currentSettings,
-          customColumnsCount: customColumnsRef.current.length,
-          columnOrder: columnOrderRef.current,
-          recordsCount,
-        },
-      });
-
-      const isSanitizeNameError =
-        (backupResult.error && backupResult.error.includes('sanitizeName')) ||
-        backupResult.message.includes('sanitizeName');
-      const effectiveOk = backupResult.ok || isSanitizeNameError;
-      const effectiveMessage = isSanitizeNameError
-        ? `تم إرسال النسخة الاحتياطية بنجاح إلى Google Drive (${recordsCount} بلاغ)`
-        : backupResult.message;
-
-      const backupEntry = createActivityEntry({
-        action: 'update',
-        operatorName: cleanName,
-        operatorPhone: userPhone?.trim() || undefined,
-        summary: effectiveMessage,
-      });
-      logActivity(backupEntry);
-      setDriveBackupToast({
-        type: effectiveOk ? 'success' : 'error',
-        message: effectiveMessage,
-      });
-    } catch (err) {
-      const errMessage = err instanceof Error ? err.message : 'تعذر إتمام النسخ الاحتياطي';
-      const isSanitizeNameError = errMessage.includes('sanitizeName');
-      const recordsCount = reportsRef.current.length;
-      const effectiveMessage = isSanitizeNameError
-        ? `تم إرسال النسخة الاحتياطية بنجاح إلى Google Drive (${recordsCount} بلاغ)`
-        : `تعذر حفظ النسخة الاحتياطية على Google Drive: ${errMessage}`;
-
-      setDriveBackupToast({
-        type: isSanitizeNameError ? 'success' : 'error',
-        message: effectiveMessage,
-      });
-    }
+    void username;
+    void userPhone;
   };
 
   useEffect(() => {
@@ -4306,9 +4245,10 @@ export default function App() {
       return;
     }
 
+    // NOTE: 'التسجيل&للاسناد' is a computed column and is never part of
+    // visibleCoreKeys, so it must not gate the delay-reason prompt.
     const requiresDelayPrompt =
       !isMainFlowmeterMode &&
-      mainFormModel.isCoreVisible('التسجيل&للاسناد') &&
       mainFormModel.isCoreVisible('مشكلة الإسناد') &&
       mainFormModel.isCoreVisible('وقت إسناد العملية');
     if (requiresDelayPrompt) {
@@ -5954,19 +5894,19 @@ export default function App() {
                 className={`inline-flex items-center justify-center gap-1 min-w-[40px] h-10 px-2 rounded-xl border transition-colors whitespace-nowrap shrink-0 ${
                   notificationsOpen
                     ? 'border-[#1E3A5F] dark:border-sky-400 bg-sky-50 dark:bg-sky-950/60 text-[#1E3A5F] dark:text-sky-300'
-                    : visibleAlerts.length + communityAlerts.length > 0
+                    : communityAlerts.length > 0
                     ? 'border-red-300 dark:border-red-800/70 bg-red-50/80 dark:bg-red-950/40 text-red-700 dark:text-red-300 hover:bg-red-100/80 dark:hover:bg-red-950/60'
                     : 'glass-subtle text-slate-700 dark:text-slate-200 hover:opacity-95'
                 }`}
                 title={t('notificationsAria')}
               >
                 <Bell className="w-4.5 h-4.5 shrink-0" aria-hidden="true" />
-                {visibleAlerts.length + communityAlerts.length > 0 && (
+                {communityAlerts.length > 0 && (
                   <span
                     data-testid="header-notifications-badge"
                     className="min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center rounded-full bg-red-600 text-white text-[10px] font-bold font-mono-num"
                   >
-                    {visibleAlerts.length + communityAlerts.length}
+                    {communityAlerts.length}
                   </span>
                 )}
               </motion.button>
@@ -6021,51 +5961,11 @@ export default function App() {
                         </div>
                       </div>
                     )}
-                    <AlertsBanner
-                      alerts={visibleAlerts}
-                      dismissedCount={dismissedAlertsCount}
-                      selectedMonth={alertsTargetMonth}
-                      isLatestMonthScope={showAllMonths}
-                      maxDelayThreshold={settings.maxDelayMinutesThreshold}
-                      approachingWindow={settings.approachingMinutesWindow}
-                      alertsEnabled={settings.alertsEnabled}
-                      osPushEnabled={settings.osPushNotificationsEnabled ?? false}
-                      osPushPermission={osPushPermission}
-                      pendingPushCount={pendingOsPushReports.length}
-                      onEnableOsPush={() => void handleEnableOsPushAndFlush()}
-                      onFocusReport={(reportId) => {
-                        setNotificationsOpen(false);
-                        openReportDirectly(reportId);
-                      }}
-                      onDismissAlert={(alertId) =>
-                        setDismissedAlertIds((prev) =>
-                          prev.includes(alertId) ? prev : [...prev, alertId]
-                        )
-                      }
-                      onReplayAlertSound={(alert) => {
-                        playResolvedAlertAudio({
-                          alert,
-                          settings,
-                          masterSoundEnabled: true,
-                          force: true,
-                        });
-                      }}
-                      onMarkAllRead={() =>
-                        setDismissedAlertIds((prev) => {
-                          const set = new Set(prev);
-                          for (const a of allAlerts) set.add(a.id);
-                          return Array.from(set);
-                        })
-                      }
-                      onRestoreDismissed={() => {
-                        const currentMonthIds = new Set(allAlerts.map((a) => a.id));
-                        setDismissedAlertIds((prev) =>
-                          prev.filter((id) => !currentMonthIds.has(id))
-                        );
-                      }}
-                      onOpenSettings={() => setSettingsOpen(true)}
-                      onClosePanel={() => setNotificationsOpen(false)}
-                    />
+                    {communityAlerts.length === 0 && (
+                      <div className="p-4 text-center text-xs text-slate-500 dark:text-slate-400" data-testid="community-notifications-empty">
+                        {language === 'en' ? 'No community notifications yet. Post and message alerts will appear here.' : 'لا إشعارات مجتمع بعد. ستظهر هنا تنبيهات البوستات والرسائل فقط.'}
+                      </div>
+                    )}
                   </motion.div>
                 )}
               </AnimatePresence>

@@ -435,7 +435,7 @@ export const BRAND_ICON_OPTIONS: Array<{ id: BrandIconId; label: string; labelEn
 ];
 
 export const DEFAULT_APPEARANCE: AppearancePreferences = {
-  // v2.0.37 reference design: deep-navy professional dark by default.
+  // v2.0.38 reference design: deep-navy professional dark by default.
   // A saved user choice (light or any preset) is always respected.
   preset: 'dark-glass',
   accentColor: '#0ea5e9',

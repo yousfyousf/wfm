@@ -40,6 +40,7 @@ import {
   type CellCoord,
 } from '../utils/cellSelection';
 import { CellSelectionBar } from './CellSelectionBar';
+import { SuggestionInput } from './SuggestionInput';
 import { copyTextToClipboard } from '../utils/bulkExport';
 import { compressPhotoToDataUrl } from '../utils/photoCompress';
 export { compressPhotoToDataUrl } from '../utils/photoCompress';
@@ -721,22 +722,15 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="space-y-1">
             <label htmlFor="flowmeter-form-region" className="block text-[11px] font-bold">المنطقة / المدينة *</label>
-            <input
+            <SuggestionInput
               id="flowmeter-form-region"
-              data-testid="flowmeter-form-region"
-              list="flowmeter-regions-list"
+              testId="flowmeter-form-region"
+              suggestions={regionSuggestions}
               value={formRegion}
-              onChange={(e) => setFormRegion(e.target.value)}
+              onValueChange={(v) => setFormRegion(v)}
               placeholder="ابحث أو اختر المنطقة"
               className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold"
             />
-            <datalist id="flowmeter-regions-list">
-              {regionSuggestions.map((name) => (
-                <option key={name} value={name}>
-                  {FLOWMETER_MONTHLY_REGIONS.find((r) => r.name === name)?.city || ''}
-                </option>
-              ))}
-            </datalist>
           </div>
           <div className="space-y-1">
             <label htmlFor="flowmeter-form-date" className="block text-[11px] font-bold">تاريخ القراءة *</label>
@@ -751,48 +745,36 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           </div>
           <div className="space-y-1">
             <label htmlFor="flowmeter-form-before" className="block text-[11px] font-bold">قراءة قبل *</label>
-            <input
+            <SuggestionInput
               id="flowmeter-form-before"
-              data-testid="flowmeter-form-before"
-              list="flowmeter-before-suggestions"
+              testId="flowmeter-form-before"
+              suggestions={beforeSuggestions}
               type="number"
               step="any"
-              min="0"
               dir="ltr"
               value={formBefore}
-              onChange={(e) => setFormBefore(e.target.value)}
+              onValueChange={(v) => setFormBefore(v)}
               placeholder="0"
               className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold font-mono-num text-center"
             />
           </div>
           <div className="space-y-1">
             <label htmlFor="flowmeter-form-after" className="block text-[11px] font-bold">قراءة بعد *</label>
-            <input
+            <SuggestionInput
               id="flowmeter-form-after"
-              data-testid="flowmeter-form-after"
-              list="flowmeter-after-suggestions"
+              testId="flowmeter-form-after"
+              suggestions={afterSuggestions}
               type="number"
               step="any"
-              min="0"
               dir="ltr"
               value={formAfter}
-              onChange={(e) => setFormAfter(e.target.value)}
+              onValueChange={(v) => setFormAfter(v)}
               placeholder="0"
               className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold font-mono-num text-center"
             />
           </div>
         </div>
 
-        <datalist id="flowmeter-before-suggestions">
-          {beforeSuggestions.map((v) => (
-            <option key={v} value={v} label="قراءة سابقة لنفس المنطقة" />
-          ))}
-        </datalist>
-        <datalist id="flowmeter-after-suggestions">
-          {afterSuggestions.map((v) => (
-            <option key={v} value={v} label="قراءة سابقة لنفس المنطقة" />
-          ))}
-        </datalist>
         {(beforeSuggestions.length > 0 || afterSuggestions.length > 0) && (
           <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
             أثناء الكتابة في «قبل/بعد» تظهر قراءات سابقة فعلية لمنطقة «{formRegion}» كاقتراحات للاختيار منها.

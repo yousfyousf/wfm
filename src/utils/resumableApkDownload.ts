@@ -31,6 +31,8 @@ function toBase64(bytes: Uint8Array): string {
 export class ResumableApkDownload {
   private controller: AbortController | null = null;
   paused = false;
+  expectedSizeBytes?: number;
+  expectedSha256?: string;
   constructor(private url: string, private onProgress: (p: ResumableProgress) => void) {}
 
   pause() { this.paused = true; this.controller?.abort(); }
@@ -76,6 +78,26 @@ export class ResumableApkDownload {
               speedBytesPerSec: Math.round(speed),
               etaSeconds: speed > 0 && total > received ? Math.round((total - received) / speed) : null,
             });
+          }
+        }
+        // Verify real size (and SHA-256 when GitHub published a digest)
+        // before handing the APK to Android's installer.
+        const partStat = await fs.stat({ path: PART_PATH, directory: 'CACHE' }).catch(() => null);
+        const actualSize = partStat?.size || 0;
+        if (this.expectedSizeBytes && actualSize !== this.expectedSizeBytes) {
+          throw new Error(`حجم الحزمة المنزّلة (${actualSize}) لا يطابق الحجم الحقيقي المنشور (${this.expectedSizeBytes}) — سيُستكمل التنزيل.`);
+        }
+        if (this.expectedSha256 && globalThis.crypto?.subtle) {
+          this.onProgress({ percent: 99, receivedBytes: actualSize, totalBytes: actualSize, speedBytesPerSec: 0, etaSeconds: 0, message: 'جاري التحقق من بصمة SHA-256 للحزمة...' });
+          const file = await fs.readFile({ path: PART_PATH, directory: 'CACHE' });
+          const bin = atob(String(file.data || ''));
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const hash = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+          const hex = Array.from(new Uint8Array(hash)).map((b) => b.toString(16).padStart(2, '0')).join('');
+          if (hex !== this.expectedSha256.toLowerCase()) {
+            try { await fs.deleteFile({ path: PART_PATH, directory: 'CACHE' }); } catch { /* ignore */ }
+            return { ok: false, message: 'بصمة SHA-256 للحزمة لا تطابق البصمة المنشورة على GitHub — حُذف التنزيل التالف، أعد المحاولة.' };
           }
         }
         await fs.rename({ from: PART_PATH, to: FINAL_PATH, directory: 'CACHE', toDirectory: 'CACHE' }).catch(async () => {

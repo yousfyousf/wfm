@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Layers, Sparkles, X, CheckCircle2, AlertCircle } from 'lucide-react';
-import type { CustomColumn, ReportRecord } from '../utils/reportLogic';
+import { DEFAULT_REPORT_TYPES, type CustomColumn, type ReportRecord } from '../utils/reportLogic';
+import { SuggestionInput } from './SuggestionInput';
 import {
   applyBulkEditToReports,
   collectBulkEditableColumns,
@@ -83,6 +84,8 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
 
   const existingValueSuggestions = useMemo(() => {
     if (!activeColumn) return [];
+    // نوع البلاغ: fixed suggestions only, never learned from saved reports.
+    if (activeColumn.key === 'نوع البلاغ') return [...DEFAULT_REPORT_TYPES];
     const pool =
       allReferenceRecords && allReferenceRecords.length > 0
         ? allReferenceRecords
@@ -226,16 +229,15 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
                 <span className="ms-1.5 text-[11px] font-normal text-slate-500">(HH:MM)</span>
               )}
             </label>
-            <input
+            <SuggestionInput
               id="bulk-edit-value-input"
-              data-testid="bulk-edit-value-input"
-              list="bulk-edit-existing-values-list"
-              type={activeColumn?.type === 'number' ? 'text' : 'text'}
+              testId="bulk-edit-value-input"
+              suggestions={existingValueSuggestions}
               inputMode={activeColumn?.type === 'number' ? 'decimal' : 'text'}
               disabled={allowEmpty}
               value={allowEmpty ? '' : newValue}
-              onChange={(e) => {
-                setNewValue(e.target.value);
+              onValueChange={(v) => {
+                setNewValue(v);
                 if (errorMsg) setErrorMsg(null);
               }}
               placeholder={
@@ -250,12 +252,6 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
               className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-sm text-slate-900 dark:text-slate-100 disabled:opacity-50 focus:outline-none"
             />
           </div>
-
-          <datalist id="bulk-edit-existing-values-list">
-            {typedValueSuggestions.map((val) => (
-              <option key={val} value={val} />
-            ))}
-          </datalist>
           {typedValueSuggestions.length > 0 && !allowEmpty && (
             <div className="space-y-1.5" data-testid="bulk-edit-existing-values-box">
               <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 dark:text-slate-300">

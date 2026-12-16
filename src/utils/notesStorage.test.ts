@@ -49,6 +49,11 @@ test('notesStorage creates, pins, checks checklist items, inserts bullets, searc
   const merged = mergeCloudAndLocalNotes([n1, n2], [newerN1]);
   assert.equal(merged.length, 2);
   assert.equal(merged.find((x) => x.id === n1.id)?.content, 'محدث من السحابة');
+
+  // A deleted note never resurrects from a stale local or cloud copy.
+  const afterDelete = mergeCloudAndLocalNotes([n1, n2], [newerN1], [n1.id]);
+  assert.equal(afterDelete.length, 1);
+  assert.equal(afterDelete[0].id, n2.id);
 });
 
 test('splitTextWithMatches splits text into match chunks safely with case-insensitivity and special characters', () => {

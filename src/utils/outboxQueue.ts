@@ -157,18 +157,32 @@ export function getOutboxStatusSnapshot(options?: { isOnline?: boolean }): Outbo
 
 const outboxListeners = new Set<(snapshot: OutboxStatusSnapshot) => void>();
 
+let outboxNotifyScheduled = false;
+
 export function notifyOutboxChanged(): void {
-  const snapshot = getOutboxStatusSnapshot();
-  for (const listener of outboxListeners) {
-    try {
-      listener(snapshot);
-    } catch {
-      // isolate subscriber errors
+  // Storage writes can happen while a component is rendering (e.g. a
+  // useState initializer persisting a starter note). Notifying subscribers
+  // synchronously then setStates a different component mid-render, which
+  // React warns about. Coalesce bursts and deliver on a microtask instead;
+  // the snapshot is captured at delivery time so it is never stale.
+  if (outboxNotifyScheduled) return;
+  outboxNotifyScheduled = true;
+  const deliver = () => {
+    outboxNotifyScheduled = false;
+    const snapshot = getOutboxStatusSnapshot();
+    for (const listener of outboxListeners) {
+      try {
+        listener(snapshot);
+      } catch {
+        // isolate subscriber errors
+      }
     }
-  }
-  if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(OUTBOX_STATUS_EVENT, { detail: snapshot }));
-  }
+    if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(OUTBOX_STATUS_EVENT, { detail: snapshot }));
+    }
+  };
+  if (typeof queueMicrotask === 'function') queueMicrotask(deliver);
+  else void Promise.resolve().then(deliver);
 }
 
 export function subscribeOutboxStatus(

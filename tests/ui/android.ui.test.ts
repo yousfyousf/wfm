@@ -446,11 +446,11 @@ describe('UI Environment [Android Mobile Touch / Capacitor APK WebView — 390x8
       expect(formHtml).toContain('data-testid="flowmeter-entry-form"');
       expect(formHtml).toContain('id="field-location"');
       expect(formHtml).toContain('role="combobox"');
-      expect(formHtml).toContain('aria-controls="location-suggestions-listbox"');
+      expect(formHtml).toContain('aria-controls="field-location-listbox"');
 
       const reportFormSource = readProjectTextFile('src/components/ReportForm.tsx');
-      expect(reportFormSource).toContain('data-testid="location-suggestions-listbox"');
-      expect(reportFormSource).toContain('window.visualViewport');
+      expect(reportFormSource).toContain('listboxTestId="location-suggestions-listbox"');
+      expect(readProjectTextFile('src/components/SuggestionInput.tsx')).toContain('window.visualViewport');
       expect(reportFormSource).toContain('scrollIntoView');
 
       const activeViewSource = readProjectTextFile('src/components/ActiveTemplateInspectionView.tsx');

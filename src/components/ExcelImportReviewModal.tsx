@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DEFAULT_REPORT_TYPES,
   calculateAssignmentMinutes,
   extractMonthYear,
   validateReportDraft,
@@ -17,6 +18,7 @@ import {
 import type { ExcelImportRowReview } from '../utils/excelImport';
 import type { TemplateKind } from '../utils/templateLabels';
 import { collectSuggestions } from '../utils/cellSuggestions';
+import { SuggestionInput } from './SuggestionInput';
 
 type RowAction = 'import' | 'overwrite' | 'skip';
 
@@ -345,22 +347,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
             </div>
           )}
 
-                {/* اقتراحات من قيم ملف Excel نفسه في نفس العمود */}
-          <datalist id="import-review-contractors">
-            {collectSuggestions(rowsState.map((r) => r.edited.contractor)).map((v) => (
-              <option key={v} value={v} />
-            ))}
-          </datalist>
-          <datalist id="import-review-report-types">
-            {collectSuggestions(rowsState.map((r) => r.edited.reportType)).map((v) => (
-              <option key={v} value={v} />
-            ))}
-          </datalist>
-          <datalist id="import-review-locations">
-            {collectSuggestions(rowsState.map((r) => r.edited.location)).map((v) => (
-              <option key={v} value={v} />
-            ))}
-          </datalist>
+          {/* اقتراحات المقاول/الموقع من قيم ملف Excel نفسه؛ نوع البلاغ ثابت فقط */}
 
           {issueRows.map((entry) => {
             const { item, edited, action } = entry;
@@ -518,13 +505,10 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
                         المقاول
                       </label>
-                      <input
-                        type="text"
-                        list="import-review-contractors"
+                      <SuggestionInput
+                        suggestions={collectSuggestions(rowsState.map((r) => r.edited.contractor))}
                         value={edited.contractor}
-                        onChange={(e) =>
-                          updateRowField(item.rowKey, { contractor: e.target.value })
-                        }
+                        onValueChange={(v) => updateRowField(item.rowKey, { contractor: v })}
                         className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
                       />
                     </div>
@@ -532,13 +516,11 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
                         نوع البلاغ
                       </label>
-                      <input
-                        type="text"
-                        list="import-review-report-types"
+                      <SuggestionInput
+                        listboxTestId="import-review-report-types"
+                        suggestions={DEFAULT_REPORT_TYPES}
                         value={edited.reportType}
-                        onChange={(e) =>
-                          updateRowField(item.rowKey, { reportType: e.target.value })
-                        }
+                        onValueChange={(v) => updateRowField(item.rowKey, { reportType: v })}
                         className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
                       />
                     </div>
@@ -548,13 +530,10 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
                         {isFlowmeter ? 'المنطقة' : 'الموقع'}
                       </label>
-                      <input
-                        type="text"
-                        list="import-review-locations"
+                      <SuggestionInput
+                        suggestions={collectSuggestions(rowsState.map((r) => r.edited.location))}
                         value={edited.location}
-                        onChange={(e) =>
-                          updateRowField(item.rowKey, { location: e.target.value })
-                        }
+                        onValueChange={(v) => updateRowField(item.rowKey, { location: v })}
                         className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
                       />
                     </div>
@@ -674,58 +653,26 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                               .filter(Boolean),
                           ])
                         );
-                        const matchingTypedSuggestions = edited.assignmentIssue.trim()
-                          ? availableReasonSuggestions.filter(
-                              (opt) =>
-                                opt !== edited.assignmentIssue.trim() &&
-                                opt
-                                  .toLowerCase()
-                                  .includes(edited.assignmentIssue.trim().toLowerCase())
-                            )
-                          : [];
                         return (
-                          <>
-                            <input
-                              type="text"
-                              autoComplete="off"
-                              data-testid={`review-row-assign-issue-${item.rowNumber}`}
-                              value={edited.assignmentIssue}
-                              onChange={(e) =>
-                                updateRowField(item.rowKey, {
-                                  assignmentIssue: e.target.value,
-                                })
-                              }
-                              placeholder={
-                                edited.assignmentDelayMinutes > effectiveThreshold
-                                  ? `مطلوب: اكتب سبب تأخير التسجيل&للاسناد...`
-                                  : 'اكتب سبب التأخير'
-                              }
-                              className={`w-full rounded-md border px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 ${
-                                edited.assignmentDelayMinutes > effectiveThreshold &&
-                                !edited.assignmentIssue.trim()
-                                  ? 'border-amber-400 dark:border-amber-500 bg-amber-50/40 dark:bg-amber-950/20'
-                                  : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800'
-                              }`}
-                            />
-                            {matchingTypedSuggestions.length > 0 && (
-                              <div className="mt-1 flex flex-wrap gap-1">
-                                {matchingTypedSuggestions.map((reasonOpt) => (
-                                  <button
-                                    key={reasonOpt}
-                                    type="button"
-                                    onClick={() =>
-                                      updateRowField(item.rowKey, {
-                                        assignmentIssue: reasonOpt,
-                                      })
-                                    }
-                                    className="rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 transition-colors"
-                                  >
-                                    {reasonOpt}
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                          </>
+                          <SuggestionInput
+                            testId={`review-row-assign-issue-${item.rowNumber}`}
+                            suggestions={availableReasonSuggestions}
+                            value={edited.assignmentIssue}
+                            onValueChange={(v) =>
+                              updateRowField(item.rowKey, { assignmentIssue: v })
+                            }
+                            placeholder={
+                              edited.assignmentDelayMinutes > effectiveThreshold
+                                ? `مطلوب: اكتب سبب تأخير التسجيل&للاسناد...`
+                                : 'اكتب سبب التأخير'
+                            }
+                            className={`w-full rounded-md border px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 ${
+                              edited.assignmentDelayMinutes > effectiveThreshold &&
+                              !edited.assignmentIssue.trim()
+                                ? 'border-amber-400 dark:border-amber-500 bg-amber-50/40 dark:bg-amber-950/20'
+                                : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800'
+                            }`}
+                          />
                         );
                       })()}
                     </div>

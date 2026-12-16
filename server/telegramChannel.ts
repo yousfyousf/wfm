@@ -52,6 +52,8 @@ export function verifyTelegramWebhookSecret(
   return Boolean(provided) && timingSafeStringEqual(provided, secret);
 }
 
+const TELEGRAM_TIMEOUT_MS = 20_000;
+
 async function telegramCall(
   env: TelegramEnv,
   method: string,
@@ -61,8 +63,15 @@ async function telegramCall(
   if (!env.botToken) {
     return { ok: false, error: 'تيليجرام غير مُعدّ: اضبط TELEGRAM_BOT_TOKEN.' };
   }
+  // Bounded wait: a hung Telegram connection must not hang the daily
+  // export, the test-alert button, or accumulate fire-and-forget alerts.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TELEGRAM_TIMEOUT_MS);
   try {
-    const res = await fetchImpl(`https://api.telegram.org/bot${env.botToken}/${method}`, init);
+    const res = await fetchImpl(`https://api.telegram.org/bot${env.botToken}/${method}`, {
+      ...init,
+      signal: controller.signal,
+    });
     if (!res.ok) {
       const detail = await res.text().catch(() => '');
       // Never echo the token; Telegram error bodies do not contain it.
@@ -74,7 +83,17 @@ async function telegramCall(
     }
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : 'network error' };
+    return {
+      ok: false,
+      error:
+        err instanceof Error && err.name === 'AbortError'
+          ? 'انتهت مهلة الاتصال بتيليجرام (20 ثانية).'
+          : err instanceof Error
+            ? err.message
+            : 'network error',
+    };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

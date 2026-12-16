@@ -33,6 +33,10 @@ export interface FullBackupData {
   tombstones: { posts: string[]; comments: string[]; chats: string[] };
   notes: Record<string, unknown>;
   templates: { templates: unknown[]; deletedTemplateIds: string[] };
+  /** Automation activation (groups, Telegram enc token, companion key hash). */
+  whatsappSettings: Record<string, unknown> | null;
+  whatsappImports: unknown[];
+  notesTombstones: Record<string, unknown>;
 }
 
 export interface FullBackupEnvelope {
@@ -55,6 +59,7 @@ const MAX_ITEMS: Record<string, number> = {
   comments: 2000,
   chats: 2000,
   templates: 250,
+  whatsappImports: 300,
 };
 
 function asArray(raw: unknown, key: string): unknown[] {
@@ -69,13 +74,13 @@ function asStringArray(raw: unknown, max = 5000): string[] {
     .slice(0, max);
 }
 
-function asNotesMap(raw: unknown): Record<string, unknown> {
+function asNotesMap(raw: unknown, maxPerUser = 200): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
     if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
     if (Object.keys(out).length >= 1000) break;
-    out[key] = Array.isArray(value) ? value.slice(0, 200) : [];
+    out[key] = Array.isArray(value) ? value.slice(0, maxPerUser) : [];
   }
   return out;
 }
@@ -115,6 +120,12 @@ export function normalizeFullBackupData(raw: unknown): FullBackupData {
       templates: asArray(templatesRaw.templates, 'templates'),
       deletedTemplateIds: asStringArray(templatesRaw.deletedTemplateIds, 1000),
     },
+    whatsappSettings:
+      d.whatsappSettings && typeof d.whatsappSettings === 'object' && !Array.isArray(d.whatsappSettings)
+        ? (d.whatsappSettings as Record<string, unknown>)
+        : null,
+    whatsappImports: asArray(d.whatsappImports, 'whatsappImports'),
+    notesTombstones: asNotesMap(d.notesTombstones, 500),
   };
 }
 
@@ -130,6 +141,8 @@ export function countFullBackupData(data: FullBackupData): Record<string, number
     chats: data.chats.length,
     notesUsers: Object.keys(data.notes).length,
     templates: data.templates.templates.length,
+    whatsappImports: data.whatsappImports.length,
+    whatsappSettings: data.whatsappSettings ? 1 : 0,
   };
 }
 

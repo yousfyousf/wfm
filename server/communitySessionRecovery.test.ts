@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -58,7 +59,7 @@ test(
           // execution + stored records are what we assert.
           WHATSAPP_CLOUD_API_TOKEN: '',
           WHATSAPP_PHONE_NUMBER_ID: '',
-          WHATSAPP_APP_SECRET: '',
+          WHATSAPP_APP_SECRET: 'test-whatsapp-app-secret',
         },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -190,8 +191,8 @@ test(
       assert.equal(r.json.code, 'operator_token_required');
 
       // WhatsApp supervisor commands: flowmeter reading + report.
-      const wa = (id: string, from: string, text: string) =>
-        call('POST', '/api/whatsapp/webhook', {
+      const wa = (id: string, from: string, text: string) => {
+        const payload = {
           entry: [{
             changes: [{
               value: {
@@ -200,7 +201,33 @@ test(
               },
             }],
           }],
+        };
+        const raw = JSON.stringify(payload);
+        const signature =
+          'sha256=' +
+          crypto.createHmac('sha256', 'test-whatsapp-app-secret').update(raw).digest('hex');
+        return call('POST', '/api/whatsapp/webhook', payload, {
+          'x-hub-signature-256': signature,
         });
+      };
+      // Forged (unsigned) delivery claiming the supervisor number must be
+      // refused and must not execute the command.
+      r = await call('POST', '/api/whatsapp/webhook', {
+        entry: [{
+          changes: [{
+            value: {
+              contacts: [{ wa_id: SUPERVISOR_PHONE, profile: { name: 'المشرف' } }],
+              messages: [{
+                id: 'wamid.forged',
+                from: SUPERVISOR_PHONE,
+                type: 'text',
+                text: { body: 'سجل قراءة فلوميتر\nالمنطقة: مزورة\nقبل: 1\nبعد: 2\nالتاريخ: 2026-12-16' },
+              }],
+            },
+          }],
+        }],
+      });
+      assert.equal(r.status, 403, r.text);
       r = await wa('wamid.flow1', SUPERVISOR_PHONE,
         'سجل قراءة فلوميتر\nالمنطقة: الروضة الجديدة\nقبل: 1000\nبعد: 1250\nالتاريخ: 2026-12-16');
       assert.equal(r.status, 200, r.text);

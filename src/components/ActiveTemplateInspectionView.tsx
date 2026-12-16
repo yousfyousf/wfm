@@ -173,7 +173,7 @@ function makeInitialTemplateDraft(): ReportDraft {
   const today = getTodayDDMMYYYY();
   return {
     contractor: 'الخريف',
-    reportType: 'تسرب عداد',
+    reportType: '',
     location: '',
     workOrder: '',
     operationDate: today,
@@ -894,23 +894,7 @@ export const ActiveTemplateInspectionView: React.FC<
         'success',
         `تم تحديث السجل (${updatedRec.workOrder}) في قالب "${templateTab.name}".`
       );
-      const updatedAlerts = evaluateReportAlerts(
-        [updatedRec],
-        alertSettings,
-        new Date(),
-        updatedRec.monthYear
-      );
-      const topUpdated = pickHighestPriorityAudioAlert(
-        updatedAlerts,
-        alertSettings.maxDelayMinutesThreshold
-      );
-      if (topUpdated) {
-        playResolvedAlertAudio({
-          alert: topUpdated,
-          settings: alertSettings,
-          masterSoundEnabled: loadNotifSoundEnabled(),
-        });
-      }
+      // Delay tones pruned (community sounds only).
     } else {
       const nowIso = new Date().toISOString();
       const newRecord = bindRecordToAccount(
@@ -959,23 +943,7 @@ export const ActiveTemplateInspectionView: React.FC<
         'success',
         `تم حفظ السجل (${newRecord.workOrder}) في قالب "${templateTab.name}".`
       );
-      const alerts = evaluateReportAlerts(
-        [newRecord],
-        alertSettings,
-        new Date(),
-        newRecord.monthYear
-      );
-      const topAlert = pickHighestPriorityAudioAlert(
-        alerts,
-        alertSettings.maxDelayMinutesThreshold
-      );
-      if (topAlert) {
-        playResolvedAlertAudio({
-          alert: topAlert,
-          settings: alertSettings,
-          masterSoundEnabled: loadNotifSoundEnabled(),
-        });
-      }
+      // Delay tones pruned (community sounds only).
     }
 
     if (monthYear) setSelectedMonth(monthYear);
@@ -1027,9 +995,9 @@ export const ActiveTemplateInspectionView: React.FC<
       return;
     }
 
+    // NOTE: 'التسجيل&للاسناد' is computed and never in visibleCoreKeys.
     const requiresDelayPrompt =
       !isFlowmeterActive &&
-      formModel.isCoreVisible('التسجيل&للاسناد') &&
       formModel.isCoreVisible('مشكلة الإسناد') &&
       formModel.isCoreVisible('وقت إسناد العملية');
     if (requiresDelayPrompt) {

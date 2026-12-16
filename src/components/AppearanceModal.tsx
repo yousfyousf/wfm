@@ -183,10 +183,8 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   const hasToolsSection = Boolean(
     onOpenAlertsBackupSettings ||
       onOpenProgramCustomizer ||
-      onOpenExcelStyle ||
-      onOpenExcelSubsection ||
       onOpenComposio ||
-      onOpenDataProtection ||
+      (isAppLockEnabled && onOpenDataProtection) ||
       onOpenActivityLog ||
       onOpenDashboardLogin
   );
@@ -1827,7 +1825,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                   {isEn
                     ? 'All operational tools are organized here so the main workspace remains clean and focused.'
-                    : 'تم جمع أدوات التنبيهات والنسخ والتكاملات وحماية البيانات هنا لتبقى الواجهة الرئيسية نظيفة ومركّزة.'}
+                    : 'تم جمع أدوات النسخ والتكاملات هنا لتبقى الواجهة الرئيسية نظيفة ومركّزة. تنسيق Excel في تبويبه الخاص.'}
                 </p>
               </div>
 
@@ -1860,92 +1858,6 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                   </button>
                 )}
 
-                {(onOpenExcelStyle || onOpenExcelSubsection) && (
-                  <div
-                    data-testid="settings-excel-formatting-group"
-                    className="w-full rounded-2xl glass-subtle border border-emerald-400/50 dark:border-emerald-700/60 p-4 space-y-3"
-                  >
-                    <button
-                      type="button"
-                      data-testid="settings-modal-excel-style-btn"
-                      onClick={() => {
-                        onClose();
-                        if (onOpenExcelStyle) {
-                          onOpenExcelStyle();
-                        } else {
-                          onOpenExcelSubsection?.('style');
-                        }
-                      }}
-                      className="w-full text-start hover:opacity-90 transition-opacity cursor-pointer flex items-start gap-3"
-                    >
-                      <div className="p-2.5 rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 shrink-0">
-                        <FileSpreadsheet className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="font-bold text-slate-900 dark:text-white">
-                          {isEn ? 'Excel Formatting' : 'تنسيق الإكسيل'}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                          {isEn
-                            ? 'Header colors, zebra stripes, borders, column editor & comprehensive analytics layout'
-                            : 'تنظيم كامل يشمل 4 أقسام فرعية: تنسيق القوالب، تنسيق الإكسيل، محرر الإكسيل، ومحرر التحليل الشامل'}
-                        </div>
-                      </div>
-                    </button>
-
-                    <div
-                      data-testid="settings-excel-subsections-list"
-                      className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-200/70 dark:border-white/10"
-                    >
-                      {(
-                        [
-                          {
-                            id: 'templates',
-                            label: isEn ? 'Template Formatting' : 'تنسيق القوالب',
-                            hint: isEn ? 'Labels & visible template columns' : 'تخصيص أعمدة وعناوين كل قالب',
-                          },
-                          {
-                            id: 'style',
-                            label: isEn ? 'Excel Formatting' : 'تنسيق الإكسيل',
-                            hint: isEn ? 'Colors, borders, zebra & freeze' : 'الألوان والتظليل والحدود والتجميد',
-                          },
-                          {
-                            id: 'editor',
-                            label: isEn ? 'Excel Editor' : 'محرر الإكسيل',
-                            hint: isEn ? 'Reorder, add, rename & delete columns' : 'إضافة وحذف وترتيب الأعمدة',
-                          },
-                          {
-                            id: 'analytics',
-                            label: isEn ? 'Comprehensive Analytics Editor' : 'محرر / تنسيق التحليل الشامل',
-                            hint: isEn ? 'Analytics panels & active template' : 'ترتيب وتنسيق لوحات التحليل الشامل',
-                          },
-                        ] as const
-                      ).map((sub) => (
-                        <button
-                          key={sub.id}
-                          type="button"
-                          data-testid={`settings-excel-sub-${sub.id}`}
-                          onClick={() => {
-                            onClose();
-                            if (onOpenExcelSubsection) {
-                              onOpenExcelSubsection(sub.id);
-                            } else if (sub.id === 'style' && onOpenExcelStyle) {
-                              onOpenExcelStyle();
-                            }
-                          }}
-                          className="rounded-xl border border-emerald-500/25 bg-white/75 dark:bg-slate-900/65 px-3 py-2 text-start hover:border-emerald-500/70 hover:bg-emerald-50/60 dark:hover:bg-emerald-950/35 transition-colors cursor-pointer"
-                        >
-                          <div className="font-bold text-[11px] text-slate-900 dark:text-white">
-                            {sub.label}
-                          </div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                            {sub.hint}
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2029,12 +1941,12 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                     </div>
                     <div className="min-w-0">
                       <div className="font-bold text-slate-900 dark:text-white">
-                        {isEn ? 'Alerts, Priority & Backup Settings' : 'إعدادات التنبيهات المخصصة والنسخ'}
+                        {isEn ? 'Backup & System Settings' : 'إعدادات النسخ الاحتياطي والنظام'}
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                         {isEn
-                          ? 'Custom alerts & priority by report type, delay thresholds, SQLite backups & email'
-                          : 'تنبيهات مخصصة حسب نوع البلاغ ومستوى الأولوية، سقف التأخير، والنسخ الاحتياطي'}
+                          ? 'Automatic backups and system options; the fixed 15-minute delay reason stays in report registration'
+                          : 'النسخ الاحتياطي التلقائي وخيارات النظام؛ سبب تأخير 15 دقيقة ثابت داخل تسجيل البلاغ'}
                       </div>
                     </div>
                   </button>
@@ -2066,7 +1978,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                   </button>
                 )}
 
-                {onOpenDataProtection && (
+                {onOpenDataProtection && isAppLockEnabled && (
                   <div className="rounded-2xl glass-subtle border border-slate-200/80 dark:border-white/15 p-4 flex flex-col justify-between gap-3">
                     <button
                       type="button"

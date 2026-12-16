@@ -203,7 +203,7 @@ export function createGitHubUpdatesClient(deps?: {
   }): Promise<GitHubUpdateResponse> => {
     const env = getEnv();
     const repo = normalizeGitHubRepoSlug(env.GITHUB_REPO || PINNED_GITHUB_REPO);
-    const currentVersion = (params.currentVersion || '2.0.37').replace(/^[^\d]*/, '') || '2.0.37';
+    const currentVersion = (params.currentVersion || '2.0.38').replace(/^[^\d]*/, '') || '2.0.38';
     const token = (env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
 
     const headers: Record<string, string> = {
@@ -221,10 +221,23 @@ export function createGitHubUpdatesClient(deps?: {
       let releaseData: Record<string, unknown> | null = null;
       let lastStatus = 200;
 
-      const latestRes = await fetchJsonWithTimeout(
-        `https://api.github.com/repos/${repo}/releases/latest`,
-        headers
-      );
+      // Independent first-round requests in parallel: sequential rounds
+      // multiplied the wait on slow/offline connections (each request has
+      // its own 10s timeout). Fallbacks below stay sequential.
+      const [latestRes, firstContentsRes, firstCommitsRes] = await Promise.all([
+        fetchJsonWithTimeout(
+          `https://api.github.com/repos/${repo}/releases/latest`,
+          headers
+        ),
+        fetchJsonWithTimeout(
+          `https://api.github.com/repos/${repo}/contents/public/version.json`,
+          headers
+        ),
+        fetchJsonWithTimeout(
+          `https://api.github.com/repos/${repo}/commits/main`,
+          headers
+        ),
+      ]);
       lastStatus = latestRes.status;
 
       if (latestRes.ok && latestRes.data && typeof latestRes.data === 'object') {
@@ -246,10 +259,7 @@ export function createGitHubUpdatesClient(deps?: {
       let latestCommitDate = '';
       let latestCommitMessage = '';
 
-      let contentsRes = await fetchJsonWithTimeout(
-        `https://api.github.com/repos/${repo}/contents/public/version.json`,
-        headers
-      );
+      let contentsRes = firstContentsRes;
       if (!contentsRes.ok && contentsRes.status === 404) {
         contentsRes = await fetchJsonWithTimeout(
           `https://api.github.com/repos/${repo}/contents/version.json`,
@@ -327,10 +337,7 @@ export function createGitHubUpdatesClient(deps?: {
         };
       }
 
-      let commitsRes = await fetchJsonWithTimeout(
-        `https://api.github.com/repos/${repo}/commits/main`,
-        headers
-      );
+      let commitsRes = firstCommitsRes;
       if (!commitsRes.ok && commitsRes.status === 404) {
         commitsRes = await fetchJsonWithTimeout(
           `https://api.github.com/repos/${repo}/commits/master`,
@@ -549,35 +556,38 @@ export function createGitHubUpdatesClient(deps?: {
     });
 
     const filesToFetch = ['public/version.json', 'package.json', 'index.html'];
-    const downloadedFiles: GitHubDownloadedFile[] = [];
-
-    for (const filePath of filesToFetch) {
-      try {
-        const res = await fetchJsonWithTimeout(
-          `https://api.github.com/repos/${repo}/contents/${filePath}`,
-          headers
-        );
-        if (res.ok && res.data && typeof res.data === 'object') {
-          const fileObj = res.data as {
-            path?: string;
-            sha?: string;
-            size?: number;
-            content?: string;
-          };
-          const decodedLen =
-            typeof fileObj.content === 'string'
-              ? Buffer.from(fileObj.content.replace(/\n/g, ''), 'base64').length
-              : Number(fileObj.size || 0);
-          downloadedFiles.push({
-            path: fileObj.path || filePath,
-            sha: fileObj.sha,
-            size: decodedLen,
-          });
-        }
-      } catch {
-        // continue downloading remaining manifest files
-      }
-    }
+    const downloadedFiles: GitHubDownloadedFile[] = (
+      await Promise.all(
+        filesToFetch.map(async (filePath): Promise<GitHubDownloadedFile | null> => {
+          try {
+            const res = await fetchJsonWithTimeout(
+              `https://api.github.com/repos/${repo}/contents/${filePath}`,
+              headers
+            );
+            if (res.ok && res.data && typeof res.data === 'object') {
+              const fileObj = res.data as {
+                path?: string;
+                sha?: string;
+                size?: number;
+                content?: string;
+              };
+              const decodedLen =
+                typeof fileObj.content === 'string'
+                  ? Buffer.from(fileObj.content.replace(/\n/g, ''), 'base64').length
+                  : Number(fileObj.size || 0);
+              return {
+                path: fileObj.path || filePath,
+                sha: fileObj.sha,
+                size: decodedLen,
+              };
+            }
+          } catch {
+            // continue downloading remaining manifest files
+          }
+          return null;
+        })
+      )
+    ).filter((f): f is GitHubDownloadedFile => Boolean(f));
 
     return {
       ok: latestMeta.ok || downloadedFiles.length > 0,

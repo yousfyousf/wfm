@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Clock, X } from 'lucide-react';
-import { filterIssueSuggestions } from '../utils/reportLogic';
+import { SuggestionInput } from './SuggestionInput';
 
 interface DelayReasonPromptModalProps {
   isOpen: boolean;
@@ -27,13 +27,11 @@ export const DelayReasonPromptModal: React.FC<DelayReasonPromptModalProps> = ({
 }) => {
   const [reason, setReason] = useState<string>(initialReason);
   const [error, setError] = useState<string>('');
-  const [inputFocused, setInputFocused] = useState<boolean>(false);
 
   useEffect(() => {
     if (isOpen) {
       setReason(initialReason);
       setError('');
-      setInputFocused(false);
     }
   }, [isOpen, initialReason]);
 
@@ -41,9 +39,6 @@ export const DelayReasonPromptModal: React.FC<DelayReasonPromptModalProps> = ({
 
   const overBy = delayMinutes - thresholdMinutes;
   const quickReasons = knownAssignmentIssues.filter((item) => Boolean(item && item.trim()));
-  const typedSuggestions = inputFocused
-    ? filterIssueSuggestions(quickReasons, reason)
-    : [];
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -143,52 +138,19 @@ export const DelayReasonPromptModal: React.FC<DelayReasonPromptModalProps> = ({
             >
               سبب تجاوز مدة التسجيل &amp; للإسناد (مشكلة الإسناد) *
             </label>
-            <input
+            <SuggestionInput
               id="delay-reason-modal-input"
-              data-testid="delay-reason-input"
-              type="text"
-              autoComplete="off"
+              testId="delay-reason-input"
+              suggestions={quickReasons}
               autoFocus
               value={reason}
-              onFocus={() => setInputFocused(true)}
-              onBlur={() => setInputFocused(false)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  setInputFocused(false);
-                }
-              }}
-              onChange={(e) => {
-                setReason(e.target.value);
-                if (!inputFocused) setInputFocused(true);
+              onValueChange={(v) => {
+                setReason(v);
                 if (error) setError('');
               }}
               placeholder="اكتب لماذا تأخر الإسناد..."
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-amber-600 dark:focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
             />
-            {typedSuggestions.length > 0 && (
-              <div
-                role="listbox"
-                className="absolute right-0 left-0 top-full mt-1 z-30 max-h-40 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1"
-              >
-                {typedSuggestions.map((item) => (
-                  <button
-                    key={item}
-                    type="button"
-                    role="option"
-                    aria-selected={reason.trim() === item}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      setReason(item);
-                      setInputFocused(false);
-                      setError('');
-                    }}
-                    className="w-full px-3 py-1.5 text-xs text-right text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors truncate"
-                  >
-                    {item}
-                  </button>
-                ))}
-              </div>
-            )}
             {error && (
               <p
                 role="alert"

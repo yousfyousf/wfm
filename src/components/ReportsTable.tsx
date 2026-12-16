@@ -34,6 +34,7 @@ import {
   Droplets,
 } from 'lucide-react';
 import {
+  DEFAULT_REPORT_TYPES,
   filterColumnsForCompactView,
   paginateReportsMostRecent,
   resolveAllColumns,
@@ -76,6 +77,7 @@ import {
   type CellCoord,
 } from '../utils/cellSelection';
 import { CellSelectionBar } from './CellSelectionBar';
+import { SuggestionInput } from './SuggestionInput';
 import { resolveTemplateLabels, type TemplateKind } from '../utils/templateLabels';
 import {
   DEFAULT_EXCEL_STYLE_CONFIG,
@@ -931,6 +933,8 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
     if (coords.length === 0 || cols.size !== 1) return [];
     const column = displayedColumns[coords[0].col];
     if (!column || !editableCellColumnKeys.has(column.key)) return [];
+    // نوع البلاغ: fixed suggestions only.
+    if (column.key === 'نوع البلاغ') return [...DEFAULT_REPORT_TYPES];
     return collectExistingValuesForColumn({
       records: reports,
       columnKey: column.key,
@@ -1552,14 +1556,22 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               ))}
             </select>
 
-            <input
-              type="text"
-              data-testid="dynamic-filter-value-input"
-              aria-label={isEn ? 'Match value in selected column' : 'تصفية أو مطابقة قيمة العمود'}
+            <SuggestionInput
+              testId="dynamic-filter-value-input"
+              ariaLabel={isEn ? 'Match value in selected column' : 'تصفية أو مطابقة قيمة العمود'}
+              suggestions={
+                activeFilterColumn?.key === 'نوع البلاغ'
+                  ? DEFAULT_REPORT_TYPES
+                  : existingFilterColValues.map((item) => item.value)
+              }
               value={draftFilterValue}
-              onChange={(e) => {
+              onValueChange={(v) => {
                 setDraftFilterOperator('contains');
-                setDraftFilterValue(e.target.value);
+                setDraftFilterValue(v);
+              }}
+              onSelectSuggestion={(v) => {
+                setDraftFilterOperator('equals');
+                setDraftFilterValue(v);
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && draftFilterValue.trim()) {
@@ -1572,6 +1584,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                   ? `Filter ${activeFilterColumn?.label || 'column'}...`
                   : `تصفية حسب ${activeFilterColumn?.label || 'العمود'}...`
               }
+              wrapperClassName="relative w-36 sm:w-44"
               className="glass-subtle rounded-lg px-2.5 py-1 text-xs text-slate-900 dark:text-slate-100 w-36 sm:w-44 focus:outline-none"
             />
 
@@ -1720,16 +1733,16 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                   data-testid="contractor-multiselect-dropdown"
                   role="listbox"
                   aria-multiselectable="true"
-                  className="absolute z-50 top-full mt-1.5 start-0 w-64 sm:w-72 rounded-xl glass-surface border border-slate-200 dark:border-white/10 shadow-2xl p-2.5 space-y-2 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md"
+                  className="suggestion-listbox absolute z-[90] top-full mt-1.5 start-0 w-72 sm:w-80 space-y-2"
                 >
-                  <div className="flex items-center justify-between pb-1.5 border-b border-slate-200/70 dark:border-white/10 text-xs font-bold text-slate-800 dark:text-slate-200">
+                  <div className="flex items-center justify-between px-2 pb-2 border-b border-sky-300/20 text-sm font-bold text-sky-50">
                     <span>{isEn ? 'Contractors Multi-Select' : 'تحديد متعدد للمقاولين'}</span>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         data-testid="select-all-contractors-btn"
                         onClick={handleSelectAllContractors}
-                        className="text-[10px] text-sky-600 hover:text-sky-700 dark:text-sky-400 font-semibold px-1 py-0.5 rounded"
+                        className="text-xs text-sky-300 hover:text-sky-100 font-semibold px-2 py-1 rounded"
                       >
                         {isEn ? 'All' : 'الكل'}
                       </button>
@@ -1738,7 +1751,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                         type="button"
                         data-testid="clear-contractors-btn"
                         onClick={handleClearSelectedContractors}
-                        className="text-[10px] text-slate-500 hover:text-red-600 dark:text-slate-400 font-semibold px-1 py-0.5 rounded"
+                        className="text-xs text-slate-300 hover:text-rose-300 font-semibold px-2 py-1 rounded"
                       >
                         {isEn ? 'None' : 'إلغاء'}
                       </button>
@@ -1754,12 +1767,12 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                         placeholder={isEn ? 'Filter contractors...' : 'بحث في قائمة المقاولين...'}
                         value={contractorSearch}
                         onChange={(e) => setContractorSearch(e.target.value)}
-                        className="glass-subtle w-full rounded-lg py-1 ps-7 pe-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+                        className="w-full rounded-xl border border-sky-300/25 bg-[#081426]/80 py-2.5 ps-8 pe-3 text-sm text-sky-50 placeholder:text-slate-400 focus:outline-none focus:border-sky-400/60"
                       />
                     </div>
                   )}
 
-                  <div className="max-h-52 overflow-y-auto space-y-1 pe-0.5">
+                  <div className="max-h-80 overflow-y-auto overscroll-contain space-y-1 pe-0.5">
                     {contractors
                       .filter((c) =>
                         contractorSearch.trim()
@@ -1779,11 +1792,9 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                             aria-selected={isChecked}
                             data-testid={`contractor-checkbox-${c}`}
                             onClick={() => handleToggleContractor(c)}
-                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors text-start ${
-                              isChecked
-                                ? 'bg-sky-50 dark:bg-sky-950/50 text-sky-900 dark:text-sky-200 font-semibold'
-                                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/70 dark:hover:bg-slate-800/70'
-                            }`}
+                            data-selected={isChecked || undefined}
+                            className="suggestion-option justify-between"
+
                           >
                             <span className="flex items-center gap-2 truncate">
                               {isChecked ? (
@@ -1793,7 +1804,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                               )}
                               <span className="truncate">{c}</span>
                             </span>
-                            <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-slate-200/60 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                            <span className="text-[11px] font-mono-num px-2 py-0.5 rounded-full bg-sky-400/15 text-sky-200">
                               {count}
                             </span>
                           </button>
@@ -1801,8 +1812,8 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                       })}
                   </div>
 
-                  <div className="pt-1.5 border-t border-slate-200/70 dark:border-white/10 flex items-center justify-between text-[11px]">
-                    <span className="text-slate-500 dark:text-slate-400">
+                  <div className="pt-2 px-2 border-t border-sky-300/20 flex items-center justify-between text-xs">
+                    <span className="text-slate-300">
                       {isEn ? `${activeSelectedContractors.length} selected` : `${activeSelectedContractors.length} محدد`}
                     </span>
                     <button

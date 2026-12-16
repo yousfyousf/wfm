@@ -220,8 +220,29 @@ export function createWhatsAppImportStore(options?: {
     };
   };
 
+  /** Union-merge restored backup items by id; existing entries win. */
+  const importMerge = (raw: unknown): number => {
+    if (!Array.isArray(raw)) return 0;
+    const known = new Set(items.map((i) => i.id));
+    let added = 0;
+    for (const entry of raw) {
+      const item = sanitizeWhatsAppImportItem(entry);
+      if (!item || known.has(item.id)) continue;
+      known.add(item.id);
+      items.push(item);
+      added += 1;
+    }
+    if (added > 0) {
+      items.sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt));
+      items = items.slice(0, MAX_ITEMS);
+      persist();
+    }
+    return items.length;
+  };
+
   return {
     addMessages,
+    importMerge,
     recordFailure,
     setStatus,
     health,

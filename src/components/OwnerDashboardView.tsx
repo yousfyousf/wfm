@@ -5706,7 +5706,19 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                               className="w-2.5 h-2.5 rounded-full inline-block"
                               style={{ backgroundColor: tpl.excelStyle.headerColor }}
                             />
-                            <span className="font-mono">{tpl.excelStyle.presetId || 'custom'}</span>
+                            <span>
+                              {(
+                                {
+                                  formal: isEn ? 'Formal' : 'رسمي',
+                                  zebra: isEn ? 'Zebra stripes' : 'تظليل متناوب',
+                                  summary_totals: isEn
+                                    ? 'Summary + totals'
+                                    : 'جدول ملخص مع الإجمالي',
+                                  clean_minimal: isEn ? 'Clean minimal' : 'هادئ ومبسّط',
+                                } as Record<string, string>
+                              )[tpl.excelStyle.presetId || ''] ||
+                                (isEn ? 'Custom style' : 'تنسيق مخصص')}
+                            </span>
                           </span>
                         )}
                       </div>

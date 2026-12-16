@@ -54,7 +54,7 @@
 | المتغير | الغرض |
 |---|---|
 | `WHATSAPP_WEBHOOK_VERIFY_TOKEN` | رمز تحقق Webhook عند إعداده في Meta |
-| `WHATSAPP_APP_SECRET` | التحقق من توقيع `X-Hub-Signature-256` (موصى به بشدة) |
+| `WHATSAPP_APP_SECRET` | التحقق من توقيع `X-Hub-Signature-256` (**إلزامي**: بدونه يرفض الخادم الـWebhook بـ503 حتى لا تُزوَّر أوامر برقم المشرف) |
 | `WHATSAPP_CLOUD_API_TOKEN` | توكن إرسال تنبيهات المشرف |
 | `WHATSAPP_PHONE_NUMBER_ID` | معرف رقم الأعمال المرسل في Meta |
 | `WHATSAPP_ALERT_TEMPLATE` | اسم قالب معتمد للتنبيه (لازم خارج نافذة 24 ساعة) |

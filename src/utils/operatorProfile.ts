@@ -163,6 +163,9 @@ export interface AppUpdateCheckResult {
   apkSizeBytes?: number;
   exeAssetName?: string;
   apkAssetName?: string;
+  /** GitHub-published SHA-256 (hex, no prefix) when the asset exposes one. */
+  exeSha256?: string;
+  apkSha256?: string;
   publishedDate: string;
   publishedAt?: string;
   localPublishedDate?: string;
@@ -233,6 +236,43 @@ interface LocalVersionJson {
   exeDownloadUrl?: string;
   apkDownloadUrl?: string;
   publishedDate?: string;
+}
+
+export function formatUpdateSpeed(bytesPerSec: number | undefined | null, lang: 'ar' | 'en' = 'ar'): string | null {
+  if (!bytesPerSec || !Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return null;
+  if (bytesPerSec >= 1048576) return `${(bytesPerSec / 1048576).toFixed(1)} ${lang === 'en' ? 'MB/s' : 'ميجا/ث'}`;
+  return `${Math.max(1, Math.round(bytesPerSec / 1024))} ${lang === 'en' ? 'KB/s' : 'كيلو/ث'}`;
+}
+
+export function formatUpdateEta(etaSeconds: number | undefined | null, lang: 'ar' | 'en' = 'ar'): string | null {
+  if (etaSeconds == null || !Number.isFinite(etaSeconds) || etaSeconds < 0) return null;
+  const total = Math.round(etaSeconds);
+  if (total < 60) return lang === 'en' ? `~${total}s left` : `متبقي ~${total} ثانية`;
+  const m = Math.floor(total / 60); const sec = total % 60;
+  if (m < 60) return lang === 'en' ? `~${m}m ${sec}s left` : `متبقي ~${m} دقيقة${sec ? ` و${sec} ثانية` : ''}`;
+  const h = Math.floor(m / 60);
+  return lang === 'en' ? `~${h}h ${m % 60}m left` : `متبقي ~${h} ساعة و${m % 60} دقيقة`;
+}
+
+/** Strip raw Markdown so release notes read cleanly in the update window. */
+export function cleanReleaseNotes(raw: string | undefined | null): string {
+  if (!raw) return '';
+  return raw
+    .replace(/\r\n/g, '\n')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\((?:[^)]+)\)/g, '$1')
+    .replace(/^\s*[-*+]\s+/gm, '• ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function parseGitHubAssetDigest(digest: unknown): string | undefined {
+  return typeof digest === 'string' && /^sha256:[0-9a-f]{64}$/i.test(digest)
+    ? digest.slice('sha256:'.length).toLowerCase()
+    : undefined;
 }
 
 export async function checkAppUpdates(
@@ -328,6 +368,8 @@ export async function checkAppUpdates(
           apkSizeBytes?: number;
           exeAssetName?: string;
           apkAssetName?: string;
+          exeSha256?: string;
+          apkSha256?: string;
           publishedDate?: string;
           commitSha?: string;
           dateComparison?: 'remote_newer' | 'same' | 'local_newer';
@@ -366,6 +408,8 @@ export async function checkAppUpdates(
             ...(typeof gh.apkSizeBytes === 'number' ? { apkSizeBytes: gh.apkSizeBytes } : {}),
             ...(gh.exeAssetName ? { exeAssetName: gh.exeAssetName } : {}),
             ...(gh.apkAssetName ? { apkAssetName: gh.apkAssetName } : {}),
+            ...(parseGitHubAssetDigest(gh.exeSha256 ? `sha256:${gh.exeSha256}` : undefined) ? { exeSha256: parseGitHubAssetDigest(`sha256:${gh.exeSha256}`) } : {}),
+            ...(parseGitHubAssetDigest(gh.apkSha256 ? `sha256:${gh.apkSha256}` : undefined) ? { apkSha256: parseGitHubAssetDigest(`sha256:${gh.apkSha256}`) } : {}),
             publishedDate: gh.publishedDate || now.toISOString().slice(0, 10),
             localPublishedDate: localVersionMeta?.publishedDate,
             dateComparison: gh.dateComparison,
@@ -502,11 +546,14 @@ export async function checkAppUpdates(
       let apkSizeBytes: number | undefined;
       let exeAssetName: string | undefined;
       let apkAssetName: string | undefined;
+      let exeSha256: string | undefined;
+      let apkSha256: string | undefined;
       if (Array.isArray(releaseData?.assets)) {
         const assets = releaseData.assets as Array<{
           name?: string;
           browser_download_url?: string;
           size?: number;
+          digest?: string;
         }>;
         const exeAsset =
           assets.find(
@@ -523,6 +570,8 @@ export async function checkAppUpdates(
         if (typeof apkAsset?.size === 'number' && apkAsset.size > 0) apkSizeBytes = apkAsset.size;
         if (exeAsset?.name) exeAssetName = exeAsset.name;
         if (apkAsset?.name) apkAssetName = apkAsset.name;
+        exeSha256 = parseGitHubAssetDigest(exeAsset?.digest);
+        apkSha256 = parseGitHubAssetDigest(apkAsset?.digest);
       }
 
       const releaseTitle = newerSemver
@@ -557,6 +606,8 @@ export async function checkAppUpdates(
         ...(apkSizeBytes !== undefined ? { apkSizeBytes } : {}),
         ...(exeAssetName ? { exeAssetName } : {}),
         ...(apkAssetName ? { apkAssetName } : {}),
+        ...(exeSha256 ? { exeSha256 } : {}),
+        ...(apkSha256 ? { apkSha256 } : {}),
         publishedDate: relDate,
         localPublishedDate: localVersionMeta?.publishedDate,
         checkedAt,
@@ -610,6 +661,7 @@ export interface InAppUpdateProgress {
   totalBytes?: number;
   speedBytesPerSec?: number;
   etaSeconds?: number | null;
+  stage?: 'checking' | 'downloading' | 'verifying' | 'installing' | 'paused' | 'done';
 }
 
 export interface InAppUpdateOutcome {
@@ -638,6 +690,26 @@ export function skipAppUpdateVersion(version: string): void {
   } catch {
     // ignore
   }
+}
+
+let activeApkDownload: ResumableApkDownload | null = null;
+function setActiveApkDownload(dl: ResumableApkDownload | null) { activeApkDownload = dl; }
+/** Pause/resume the in-flight Android update download (partial bytes kept). */
+export function pauseActiveUpdateDownload(): boolean {
+  const win = typeof window !== 'undefined' ? (window as any) : undefined;
+  if (win?.electronPlatform?.pauseInAppUpdate) { void win.electronPlatform.pauseInAppUpdate(); return true; }
+  if (activeApkDownload) { activeApkDownload.pause(); return true; }
+  return false;
+}
+export function resumeActiveUpdateDownload(): boolean {
+  const win = typeof window !== 'undefined' ? (window as any) : undefined;
+  if (win?.electronPlatform?.resumeInAppUpdate) { void win.electronPlatform.resumeInAppUpdate(); return true; }
+  if (activeApkDownload) { void activeApkDownload.resume(); return true; }
+  return false;
+}
+export function canPauseUpdateDownload(): boolean {
+  const win = typeof window !== 'undefined' ? (window as any) : undefined;
+  return Boolean(win?.electronPlatform?.pauseInAppUpdate || activeApkDownload);
 }
 
 export async function performInAppUpdate(
@@ -786,9 +858,13 @@ export async function performInAppUpdate(
           message: p.message || `تنزيل التحديث ${mb(p.receivedBytes)}/${mb(p.totalBytes)}MB · ${(p.speedBytesPerSec / 1024).toFixed(0)}KB/s${p.etaSeconds != null ? ` · متبقي ~${p.etaSeconds}ث` : ''}`,
           receivedBytes: p.receivedBytes, totalBytes: p.totalBytes,
           speedBytesPerSec: p.speedBytesPerSec, etaSeconds: p.etaSeconds,
+          stage: p.percent >= 100 ? 'done' : 'downloading',
         });
       });
-      const outcome = await dl.run();
+      dl.expectedSizeBytes = updateInfo?.apkSizeBytes;
+      dl.expectedSha256 = updateInfo?.apkSha256;
+      setActiveApkDownload(dl);
+      const outcome = await dl.run().finally(() => setActiveApkDownload(null));
       if (!outcome.ok) {
         return { ok: false, mode: 'error', message: outcome.message === 'paused' ? 'تم إيقاف التنزيل مؤقتاً — الجزء المنزّل محفوظ وسيُستكمل.' : `تعذر تنزيل التحديث: ${outcome.message}` };
       }
@@ -804,9 +880,11 @@ export async function performInAppUpdate(
               isElectron?: boolean;
               installInAppUpdate?: (payload: {
                 downloadUrl?: string;
+                expectedSizeBytes?: number;
+                expectedSha256?: string;
               }) => Promise<{ ok: boolean; mode?: string; error?: string }>;
               onInAppUpdateProgress?: (
-                cb: (p: { percent: number; message: string }) => void
+                cb: (p: InAppUpdateProgress) => void
               ) => () => void;
             };
           })
@@ -814,12 +892,14 @@ export async function performInAppUpdate(
 
     if (win?.electronPlatform?.isElectron && win.electronPlatform.installInAppUpdate) {
       const unsubscribe = win.electronPlatform.onInAppUpdateProgress?.((p) => {
-        report(p.percent, p.message);
+        onProgress?.({ ...p, stage: p.percent >= 100 ? 'installing' : 'downloading' });
       });
       try {
         report(25, `جاري تحميل التحديث للإصدار (${formattedTarget}) وتجهيزه داخل البرنامج...`);
         const res = await win.electronPlatform.installInAppUpdate({
           downloadUrl: updateInfo?.exeDownloadUrl,
+          expectedSizeBytes: updateInfo?.exeSizeBytes,
+          expectedSha256: updateInfo?.exeSha256,
         });
         if (!res?.ok) {
           return {

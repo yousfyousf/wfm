@@ -9,13 +9,17 @@ export type { AlertDelaySeverityTier, CustomAlertSoundType };
 
 export const DEFAULT_CONTRACTORS = ['الخريف'];
 
+/**
+ * Fixed report-type suggestions — exactly these five, in this order.
+ * The نوع البلاغ cell is never auto-filled and its suggestion list never
+ * grows from previously saved reports.
+ */
 export const DEFAULT_REPORT_TYPES = [
-  'انقطاع مياه',
   'تسرب عداد',
   'تسرب شبكة المياه',
   'تسرب من توصيلة منزلية',
-  'طفح صرف',
-  'الصرف الصحي',
+  'انقطاع مياه',
+  'خدمات البيئة',
 ];
 
 export const DEFAULT_LOCATIONS = [

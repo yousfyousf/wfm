@@ -15,9 +15,14 @@ import {
   Ban,
 } from 'lucide-react';
 import {
+  cleanReleaseNotes,
   formatReleaseAssetSize,
   formatReleaseDate,
+  formatUpdateEta,
+  formatUpdateSpeed,
+  pauseActiveUpdateDownload,
   performInAppUpdate,
+  resumeActiveUpdateDownload,
   skipAppUpdateVersion,
   type AppUpdateCheckResult,
   type InAppUpdateProgress,
@@ -55,6 +60,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
   const [localUpdating, setLocalUpdating] = useState(false);
   const [localProgress, setLocalProgress] = useState<InAppUpdateProgress | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [isPaused, setIsPaused] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -62,6 +68,15 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
       if (!externalUpdating) setLocalProgress(null);
     }
   }, [isOpen, externalUpdating]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
 
   const isUpdating = externalUpdating ?? localUpdating;
   const progress = externalProgress ?? localProgress;
@@ -213,7 +228,6 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
               <button
                 type="button"
                 aria-label={isEn ? 'Close update modal' : 'إغلاق نافذة التحديث'}
-                disabled={isUpdating}
                 onClick={onClose}
                 className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-white/10 transition-colors disabled:opacity-40 cursor-pointer"
               >
@@ -271,9 +285,27 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
-                      {updateInfo.releaseNotes}
-                    </p>
+                    <div
+                      data-testid="update-modal-release-notes"
+                      className="max-h-36 overflow-y-auto overscroll-contain rounded-lg bg-white/60 dark:bg-slate-900/50 border border-slate-200/70 dark:border-slate-700/60 px-3 py-2"
+                    >
+                      <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                        {cleanReleaseNotes(updateInfo.releaseNotes) ||
+                          (isEn ? 'No release notes published.' : 'لا ملاحظات إصدار منشورة.')}
+                      </p>
+                    </div>
+                    {(updateInfo.exeSha256 || updateInfo.apkSha256 || primaryPlatformSizeText) && (
+                      <p data-testid="update-modal-verification" className="flex items-center gap-1.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        {updateInfo.exeSha256 || updateInfo.apkSha256
+                          ? isEn
+                            ? 'Verified download: real size + SHA-256 fingerprint from GitHub are checked before installing. Partial downloads resume automatically.'
+                            : 'تنزيل موثّق: يُتحقق من الحجم الحقيقي وبصمة SHA-256 من GitHub قبل التثبيت، والتنزيل الجزئي يُستكمل تلقائياً.'
+                          : isEn
+                          ? 'Real package size from GitHub; partial downloads resume automatically on slow connections.'
+                          : 'الحجم الحقيقي من GitHub؛ والتنزيل الجزئي يُستكمل تلقائياً عند ضعف الاتصال.'}
+                      </p>
+                    )}
 
                     <div className="pt-2 border-t border-slate-200 dark:border-slate-700/60 grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] font-mono-num">
                       <div className="bg-white/90 dark:bg-slate-900/90 p-2 rounded-lg border border-slate-200 dark:border-slate-700">
@@ -347,6 +379,11 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                       </span>
                       {updateInfo.commitSha && <span>#{updateInfo.commitSha}</span>}
                     </div>
+                    <p className="text-[10px] text-slate-400 dark:text-slate-500">
+                      {isEn
+                        ? 'Quiet automatic check runs in the background (every ~20 min, ~45 min in low-spec mode) and only notifies when a newer release exists.'
+                        : 'فحص تلقائي هادئ في الخلفية (كل ~20 دقيقة، و~45 دقيقة في وضع الأجهزة الضعيفة) ولا ينبّه إلا عند وجود إصدار أحدث.'}
+                    </p>
                   </div>
 
                   {updateInfo.hasUpdate ? (
@@ -398,16 +435,26 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                             </div>
                           </div>
                           {progress.totalBytes ? (
-                            <div className="text-[10px] font-mono-num text-sky-800 dark:text-sky-300">
-                              {(progress.receivedBytes! / 1048576).toFixed(1)}/{(progress.totalBytes / 1048576).toFixed(1)}MB
-                              {progress.speedBytesPerSec ? ` · ${(progress.speedBytesPerSec / 1024).toFixed(0)}KB/s` : ''}
-                              {progress.etaSeconds != null ? ` · ${isEn ? 'ETA' : 'متبقي'} ~${progress.etaSeconds}s` : ''}
+                            <div data-testid="in-app-update-progress-detail" className="text-[10px] font-mono-num text-sky-800 dark:text-sky-300">
+                              {formatReleaseAssetSize(progress.receivedBytes, language)} / {formatReleaseAssetSize(progress.totalBytes, language)}
+                              {progress.totalBytes > (progress.receivedBytes || 0)
+                                ? ` · ${isEn ? 'remaining' : 'المتبقي'} ${formatReleaseAssetSize(progress.totalBytes - (progress.receivedBytes || 0), language)}`
+                                : ''}
+                              {formatUpdateSpeed(progress.speedBytesPerSec, language) ? ` · ${formatUpdateSpeed(progress.speedBytesPerSec, language)}` : ''}
+                              {formatUpdateEta(progress.etaSeconds, language) ? ` · ${formatUpdateEta(progress.etaSeconds, language)}` : ''}
+                              {isPaused ? ` · ${isEn ? 'Paused' : 'موقوف مؤقتاً — الجزء المنزّل محفوظ'}` : ''}
                             </div>
                           ) : null}
-                          <div className="flex gap-2">
-                            <button type="button" data-testid="in-app-update-pause-btn" onClick={() => void (window as any).electronPlatform?.pauseInAppUpdate?.()} className="rounded px-2 py-0.5 text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 cursor-pointer">{isEn ? 'Pause' : 'إيقاف مؤقت'}</button>
-                            <button type="button" data-testid="in-app-update-resume-btn" onClick={() => void (window as any).electronPlatform?.resumeInAppUpdate?.()} className="rounded px-2 py-0.5 text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 cursor-pointer">{isEn ? 'Resume' : 'استئناف'}</button>
-                          </div>
+                          {isUpdating && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              {!isPaused ? (
+                                <button type="button" data-testid="in-app-update-pause-btn" onClick={() => { if (pauseActiveUpdateDownload()) setIsPaused(true); }} className="rounded px-2.5 py-1 text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 cursor-pointer">{isEn ? 'Pause' : 'إيقاف مؤقت'}</button>
+                              ) : (
+                                <button type="button" data-testid="in-app-update-resume-btn" onClick={() => { if (resumeActiveUpdateDownload()) setIsPaused(false); }} className="rounded px-2.5 py-1 text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 cursor-pointer">{isEn ? 'Resume' : 'استئناف'}</button>
+                              )}
+                              <span className="text-[10px] text-sky-700 dark:text-sky-300">{isEn ? 'You can close this window; the download continues.' : 'يمكنك إغلاق النافذة وسيستمر التنزيل في الخلفية.'}</span>
+                            </div>
+                          )}
                           <div className="h-1.5 w-full rounded-full bg-sky-200 dark:bg-sky-900 overflow-hidden">
                             <div
                               className="h-full bg-emerald-600 transition-all duration-200"
@@ -513,7 +560,6 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                       )}
                       <button
                         type="button"
-                        disabled={isUpdating}
                         onClick={onClose}
                         className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 cursor-pointer"
                       >

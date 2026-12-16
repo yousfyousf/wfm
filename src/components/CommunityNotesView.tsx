@@ -25,6 +25,7 @@ import {
   hasNotesPendingSync,
   hydrateNotesFromIdb,
   loadLocalNotes,
+  markNotesDeleted,
   mergeCloudAndLocalNotes,
   saveCloudNotes,
   saveLocalNotes,
@@ -171,9 +172,10 @@ export const CommunityNotesView: React.FC = () => {
       }
     });
     void fetchCloudNotes().then((res) => {
-      if (cancelled || !res.ok || res.notes.length === 0) return;
+      if (cancelled || !res.ok) return;
+      if (res.notes.length === 0 && res.deletedNoteIds.length === 0) return;
       setNotes((prev) => {
-        const merged = mergeCloudAndLocalNotes(prev, res.notes);
+        const merged = mergeCloudAndLocalNotes(prev, res.notes, res.deletedNoteIds);
         saveLocalNotes(merged);
         return merged;
       });
@@ -292,6 +294,7 @@ export const CommunityNotesView: React.FC = () => {
   };
 
   const handleDeleteNote = (noteId: string) => {
+    markNotesDeleted([noteId]);
     const remaining = notes.filter((n) => n.id !== noteId);
     const next = remaining.length > 0 ? remaining : [createEmptyNote('amber')];
     setNotes(next);
