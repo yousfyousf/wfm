@@ -37,4 +37,10 @@ rust-backend/target/
 # GCP service account keys
 *.json.key
 .github/**/*.json
-!*.github/workflows/*.json
+!.github/workflows/*.json
+
+# Temporary / agent scratch files
+.hermes-tmp*
+.commit_msg*.txt
+*.tmp
+server-data/

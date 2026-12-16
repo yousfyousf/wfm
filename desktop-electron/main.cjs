@@ -1004,6 +1004,10 @@ function downloadFileWithProgress(url, destPath, onProgress, redirectsLeft = 6) 
 
         res.on('data', (chunk) => {
           receivedBytes += chunk.length;
+          if (receivedBytes > 500 * 1024 * 1024) {
+            req.destroy(new Error('ملف التحديث أكبر من الحد المسموح.'));
+            return;
+          }
           if (onProgress) {
             const percent =
               totalBytes > 0 ? Math.min(99, Math.round((receivedBytes / totalBytes) * 100)) : 50;
@@ -1169,6 +1173,15 @@ ipcMain.handle('install-in-app-update', async (event, { downloadUrl } = {}) => {
       sendProgress(percent, typeof msg === 'string' ? msg : `جاري تنزيل التحديث (${percent}%)...`);
     });
 
+    // Verify the download is really a Windows PE executable before running it.
+    const fd = fs.openSync(tempInstallerPath, 'r');
+    const magic = Buffer.alloc(2);
+    fs.readSync(fd, magic, 0, 2, 0);
+    fs.closeSync(fd);
+    if (magic[0] !== 0x4d || magic[1] !== 0x5a) {
+      try { fs.unlinkSync(tempInstallerPath); } catch { /* ignore */ }
+      return { ok: false, error: 'ملف التحديث المنزّل ليس ملفاً تنفيذياً صالحاً.' };
+    }
     sendProgress(100, 'جاري تثبيت التحديث وإعادة تشغيل البرنامج...');
     const isSetupInstaller = /setup/i.test(safeFileName);
     const child = isSetupInstaller
