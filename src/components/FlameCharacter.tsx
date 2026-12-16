@@ -797,7 +797,7 @@ export const FlameCharacter: React.FC<FlameCharacterProps> = ({
       try {
         return new URL('../assets/images/wameed_ethereal_avatar.png', import.meta.url).href;
       } catch {
-        return './src/assets/images/wameed_ethereal_avatar.png';
+        return './assets/wameed_ethereal_avatar.png';
       }
     })();
     return Array.from(

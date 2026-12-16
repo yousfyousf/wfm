@@ -1,0 +1,169 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createMediaStore,
+  parseByteRange,
+  MAX_MEDIA_RENDITION_BYTES,
+} from './mediaStore';
+import { createSocialStore } from './socialStore';
+
+const fakeVideo = (bytes = 2048) => Buffer.alloc(bytes, 7);
+
+test('media store enforces mime/size caps and ownership on attach', () => {
+  const store = createMediaStore();
+  const bad = store.addMedia({ ownerKey: 'usr_a', mimeType: 'video/avi', data: fakeVideo() });
+  assert.equal(bad.ok, false);
+
+  const huge = store.addMedia({
+    ownerKey: 'usr_a',
+    mimeType: 'video/webm',
+    data: Buffer.alloc(MAX_MEDIA_RENDITION_BYTES + 1),
+  });
+  assert.equal(huge.ok, false);
+  if (!huge.ok) assert.equal(huge.status, 413);
+
+  const added = store.addMedia({
+    ownerKey: 'usr_a',
+    mimeType: 'video/webm;codecs=vp9',
+    label: '480p',
+    width: 854,
+    height: 480,
+    bitrateKbps: 864,
+    durationSec: 12,
+    data: fakeVideo(),
+  });
+  assert.equal(added.ok, true);
+  if (!added.ok) return;
+  assert.equal(added.item.mimeType, 'video/webm');
+
+  // Another user cannot attach it; the owner can; re-attach elsewhere fails.
+  assert.ok(
+    store.attachToPost({ postId: 'post_1', mediaIds: [added.item.id], ownerKey: 'usr_b', isOwner: false })
+  );
+  assert.equal(
+    store.attachToPost({ postId: 'post_1', mediaIds: [added.item.id], ownerKey: 'usr_a', isOwner: false }),
+    null
+  );
+  assert.ok(
+    store.attachToPost({ postId: 'post_2', mediaIds: [added.item.id], ownerKey: 'usr_a', isOwner: false })
+  );
+
+  assert.equal(store.deleteByPostId('post_1'), 1);
+  assert.equal(store.getMedia(added.item.id), undefined);
+});
+
+test('parseByteRange handles open, suffix, and unsatisfiable ranges', () => {
+  assert.equal(parseByteRange(undefined, 1000), null);
+  assert.deepEqual(parseByteRange('bytes=0-99', 1000), { start: 0, end: 99 });
+  assert.deepEqual(parseByteRange('bytes=900-', 1000), { start: 900, end: 999 });
+  assert.deepEqual(parseByteRange('bytes=-100', 1000), { start: 900, end: 999 });
+  assert.deepEqual(parseByteRange('bytes=0-99999', 1000), { start: 0, end: 999 });
+  assert.equal(parseByteRange('bytes=1000-', 1000), 'unsatisfiable');
+  assert.equal(parseByteRange('bytes=50-10', 1000), 'unsatisfiable');
+});
+
+test('posts pagination walks pinned-first feed without duplicates; shorts filters video', () => {
+  const store = createSocialStore();
+  store.ensureWelcomePost();
+  for (let i = 0; i < 25; i += 1) {
+    store.createPost({
+      deviceId: `dev_${i}`,
+      operatorName: `مستخدم ${i}`,
+      operatorPhone: `05000000${String(i).padStart(2, '0')}`,
+      text: `منشور رقم ${i}`,
+      ...(i % 5 === 0
+        ? {
+            video: {
+              durationSec: 10,
+              width: 720,
+              height: 1280,
+              renditions: [
+                {
+                  mediaId: `med_${i}`,
+                  label: '480p',
+                  width: 270,
+                  height: 480,
+                  bitrateKbps: 864,
+                  mimeType: 'video/webm',
+                  sizeBytes: 1000,
+                },
+              ],
+            },
+          }
+        : {}),
+    });
+  }
+  const seen: string[] = [];
+  let cursor: string | null = null;
+  for (let pageNo = 0; pageNo < 6; pageNo += 1) {
+    const page = store.listPostsPage({ limit: 10, cursor });
+    seen.push(...page.posts.map((p) => p.id));
+    cursor = page.nextCursor;
+    if (!page.hasMore) break;
+  }
+  assert.equal(new Set(seen).size, seen.length, 'no duplicates across pages');
+  assert.equal(seen.length, 26, '25 posts + pinned welcome');
+
+  const shorts = store.listShortsPage({ limit: 10 });
+  assert.equal(shorts.total, 5);
+  assert.ok(shorts.posts.every((p) => Boolean(p.video)));
+
+  // Video-only post (no text) is valid; empty post still rejected.
+  const videoOnly = store.createPost({
+    deviceId: 'dev_v',
+    operatorName: 'مصور',
+    operatorPhone: '0501111111',
+    text: '',
+    video: {
+      durationSec: 8,
+      width: 720,
+      height: 1280,
+      renditions: [
+        {
+          mediaId: 'med_only',
+          label: '360p',
+          width: 202,
+          height: 360,
+          bitrateKbps: 464,
+          mimeType: 'video/mp4',
+          sizeBytes: 900,
+        },
+      ],
+    },
+  });
+  assert.ok(videoOnly.video);
+  assert.throws(() =>
+    store.createPost({ deviceId: 'dev_x', operatorName: 'فارغ', operatorPhone: '0502222222', text: '' })
+  );
+});
+
+test('chat messages page returns latest first-load and walks older', () => {
+  const store = createSocialStore();
+  store.upsertProfile({ deviceId: 'dev_a', operatorName: 'أ', operatorPhone: '0501234567' });
+  store.upsertProfile({ deviceId: 'dev_b', operatorName: 'ب', operatorPhone: '0507654321' });
+  const a = store.getProfile({ deviceId: 'dev_a', operatorPhone: '0501234567' });
+  const b = store.getProfile({ deviceId: 'dev_b', operatorPhone: '0507654321' });
+  assert.ok(a && b);
+  for (let i = 0; i < 55; i += 1) {
+    store.sendMessage({
+      callerKey: a!.userKey,
+      senderName: 'أ',
+      recipientKey: b!.userKey,
+      recipientName: 'ب',
+      text: `رسالة ${i}`,
+    });
+  }
+  const first = store.getThreadMessagesPage({ callerKey: a!.userKey, peerKey: b!.userKey, limit: 40 });
+  assert.equal(first.messages.length, 40);
+  assert.equal(first.hasMore, true);
+  assert.equal(first.messages[first.messages.length - 1].text, 'رسالة 54');
+  const older = store.getThreadMessagesPage({
+    callerKey: a!.userKey,
+    peerKey: b!.userKey,
+    limit: 40,
+    beforeId: first.nextBeforeId,
+  });
+  assert.equal(older.messages.length, 15);
+  assert.equal(older.hasMore, false);
+  assert.equal(older.messages[0].text, 'رسالة 0');
+});

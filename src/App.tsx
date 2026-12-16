@@ -1,4 +1,4 @@
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
@@ -56,6 +56,7 @@ import {
   type ReportRecord,
 } from './utils/reportLogic';
 import { exportReportsToExcelBlob } from './utils/excelExport';
+import { historicalReportFilename } from './utils/exportFilenames';
 import {
   parseExcelWorkbookBuffer,
   type ExcelImportRowReview,
@@ -65,7 +66,11 @@ import { ReportsTable } from './components/ReportsTable';
 import { WorkspaceKpiStatCards } from './components/WorkspaceKpiStatCards';
 import { OneDriveSettingsModal } from './components/OneDriveSettingsModal';
 import { ExcelSpecView, type ExcelHubSubsectionId } from './components/ExcelSpecView';
-import { ReportsAnalyticsSection } from './components/ReportsAnalyticsSection';
+const ReportsAnalyticsSection = lazy(() =>
+  import('./components/ReportsAnalyticsSection').then((m) => ({
+    default: m.ReportsAnalyticsSection,
+  }))
+);
 import { AlertsBanner } from './components/AlertsBanner';
 import {
   PrintPdfReport,
@@ -136,11 +141,17 @@ import {
   type AndroidBackgroundSyncSettings,
   type AndroidResumeTriggerReason,
 } from './utils/androidBackgroundSync.ts';
-import { OwnerDashboardView } from './components/OwnerDashboardView.tsx';
+const OwnerDashboardView = lazy(() =>
+  import('./components/OwnerDashboardView.tsx').then((m) => ({ default: m.OwnerDashboardView }))
+);
 import { InAppAssistant } from './components/InAppAssistant';
 import { useLanguage } from './utils/i18n';
 import { CustomColumnsModal } from './components/CustomColumnsModal';
-import { ComprehensiveAnalyticsView } from './components/ComprehensiveAnalyticsView';
+const ComprehensiveAnalyticsView = lazy(() =>
+  import('./components/ComprehensiveAnalyticsView').then((m) => ({
+    default: m.ComprehensiveAnalyticsView,
+  }))
+);
 import {
   SaveFileAsModal,
   type PendingSaveFileRequest,
@@ -328,10 +339,19 @@ import {
 import { ExcelStyleCustomizerModal } from './components/ExcelStyleCustomizerModal';
 import { ProgramCustomizerModal } from './components/ProgramCustomizerModal';
 import { ProfileView } from './components/ProfileView';
-import { PostsFeedView } from './components/PostsFeedView';
-import { InternalChatView } from './components/InternalChatView';
+const PostsFeedView = lazy(() =>
+  import('./components/PostsFeedView').then((m) => ({ default: m.PostsFeedView }))
+);
+const InternalChatView = lazy(() =>
+  import('./components/InternalChatView').then((m) => ({ default: m.InternalChatView }))
+);
 import { ActiveTemplateInspectionView } from './components/ActiveTemplateInspectionView';
-import { CommunityNotesView } from './components/CommunityNotesView';
+const CommunityNotesView = lazy(() =>
+  import('./components/CommunityNotesView').then((m) => ({ default: m.CommunityNotesView }))
+);
+const WhatsAppImportModal = lazy(() =>
+  import('./components/WhatsAppImportModal').then((m) => ({ default: m.WhatsAppImportModal }))
+);
 import {
   fetchChatThreads,
   fetchPostsFeed,
@@ -436,6 +456,19 @@ function recordLocalDeletedReportIds(ids: string[]): void {
 }
 
 type ActiveTab = 'workspace' | 'analytics' | 'excel' | 'profile' | 'posts' | 'chat' | 'notes' | string;
+
+const LazyViewFallback: React.FC<{ label: string }> = ({ label }) => (
+  <div
+    data-testid="lazy-view-skeleton"
+    className="glass-surface animate-pulse rounded-[1.75rem] p-6 space-y-4"
+    aria-label={label}
+  >
+    <div className="h-4 w-40 rounded-full bg-slate-400/25" />
+    <div className="h-3 w-full rounded-full bg-slate-400/20" />
+    <div className="h-3 w-2/3 rounded-full bg-slate-400/20" />
+    <div className="h-48 w-full rounded-3xl bg-slate-400/15" />
+  </div>
+);
 
 function makeInitialDraft(): ReportDraft {
   const today = getTodayDDMMYYYY();
@@ -1171,6 +1204,7 @@ export default function App() {
   const [newlyAddedReportIds, setNewlyAddedReportIds] = useState<string[]>([]);
   const [storageHydrated, setStorageHydrated] = useState<boolean>(false);
   const storageHydratedRef = useRef<boolean>(false);
+  const [whatsAppImportOpen, setWhatsAppImportOpen] = useState(false);
   const [pendingDelaySubmission, setPendingDelaySubmission] = useState<{
     draftSnapshot: ReportDraft;
     delayMinutes: number;
@@ -4592,7 +4626,10 @@ export default function App() {
         : exportMode === 'by_year'
         ? 'سنة_بسنة'
         : 'الكل';
-    const defaultFilename = `${baseName}_${suffix}.xlsx`;
+    const defaultFilename =
+      exportMode === 'selected_month'
+        ? `${baseName}_${suffix}.xlsx`
+        : historicalReportFilename(reports);
 
     setPendingSaveFileRequest({
       title: 'حفظ ملف تصدير البلاغات (.xlsx)',
@@ -4634,7 +4671,7 @@ export default function App() {
       /\.xlsx$/i,
       ''
     );
-    const defaultFilename = `${baseName}_${selectedMonth}_مختصر_9_اعمدة.xlsx`;
+    const defaultFilename = `متابعة البلاغات اليومية - شهر ${selectedMonth}.xlsx`;
 
     setPendingSaveFileRequest({
       title: 'حفظ ملف التقرير المختصر (.xlsx)',
@@ -5197,9 +5234,27 @@ export default function App() {
     };
   };
 
-  const handleConfirmImportReview = (payload: ExcelImportResolutionPayload) => {
-    if (!pendingImportReview) return;
-    if (pendingImportReview.newCustomColumns.length > 0) {
+  const handleWhatsAppImport = (records: ReportRecord[]) => {
+    if (records.length === 0) return;
+    // Reuse the exact Excel-import merge/dedupe/audit/sync pipeline.
+    handleConfirmImportReview(
+      {
+        recordsToAdd: records,
+        recordsToUpdate: [],
+        newCustomColumns: [],
+        skippedCount: 0,
+      },
+      language === 'en' ? 'WhatsApp import' : 'استيراد واتساب'
+    );
+  };
+
+  const handleConfirmImportReview = (
+    payload: ExcelImportResolutionPayload,
+    sourceFileName?: string
+  ) => {
+    const importFileName = sourceFileName || pendingImportReview?.fileName;
+    if (!importFileName) return;
+    if (pendingImportReview && pendingImportReview.newCustomColumns.length > 0) {
       mergeImportedMainCustomColumns(pendingImportReview.newCustomColumns);
     }
 
@@ -5303,7 +5358,7 @@ export default function App() {
 
     setSearchQuery('');
     const parts = [
-      `تم اعتماد استيراد ملف "${pendingImportReview.fileName}": إضافة ${dedupedToAdd.length} بلاغ`,
+      `تم اعتماد استيراد ملف "${importFileName}": إضافة ${dedupedToAdd.length} بلاغ`,
     ];
     if (payload.recordsToUpdate.length > 0) {
       parts.push(`تحديث ${payload.recordsToUpdate.length} سجل`);
@@ -5314,7 +5369,7 @@ export default function App() {
     if (payload.skippedCount > 0) {
       parts.push(`تجاهل ${payload.skippedCount} صف بناءً على اختيارك`);
     }
-    if (pendingImportReview.imageSyncWarnings && pendingImportReview.imageSyncWarnings.length > 0) {
+    if (pendingImportReview?.imageSyncWarnings && pendingImportReview.imageSyncWarnings.length > 0) {
       parts.push(pendingImportReview.imageSyncWarnings[0]);
     }
 
@@ -5340,7 +5395,7 @@ export default function App() {
       action: 'import',
       operatorName: opName || undefined,
       operatorPhone: opPhone || undefined,
-      summary: `اعتماد استيراد وحفظ جدول "${pendingImportReview.fileName}": ${summaryParts.join('، ') || 'اكتملت المراجعة'}`,
+      summary: `اعتماد استيراد وحفظ جدول "${importFileName}": ${summaryParts.join('، ') || 'اكتملت المراجعة'}`,
     });
     logActivity(reviewImportEntry, { skipRemoteTelemetry: true });
     enqueueAndSyncAction({
@@ -5350,7 +5405,7 @@ export default function App() {
       overrideUsername: opName || undefined,
       overridePhone: opPhone || undefined,
       metadata: {
-        fileName: pendingImportReview.fileName,
+        fileName: importFileName,
         addedCount: dedupedToAdd.length,
         updatedCount: payload.recordsToUpdate.length,
         embeddedImagesCount: importedImagesCount,
@@ -5363,7 +5418,7 @@ export default function App() {
 
   if (isDashboardView) {
     return (
-      <>
+      <Suspense fallback={<LazyViewFallback label="dashboard" />}>
         <OwnerDashboardView
         localDeviceReportsCount={reports.length}
         localDeviceActivityLogsCount={activityLogs.length}
@@ -5471,7 +5526,7 @@ export default function App() {
         selectedMonth={selectedMonth}
         onTriggerAction={handleAssistantAction}
       />
-    </>
+      </Suspense>
   );
 }
 
@@ -6385,6 +6440,7 @@ export default function App() {
                 onExportExcel={handleExportExcel}
                 onExportSummaryMonth={handleExportSummaryMonth}
                 onImportExcel={handleImportExcel}
+                onOpenWhatsAppImport={() => setWhatsAppImportOpen(true)}
                 onOpenPdfPreview={() => {
                   setPdfPreviewFormat('detailed');
                   setPdfCardsRecords(null);
@@ -6459,13 +6515,15 @@ export default function App() {
                 activeAccentColor={appearance.accentColor}
               />
 
-              <ReportsAnalyticsSection
-                reports={reports}
-                selectedMonth={selectedMonth}
-                maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
-                isDarkMode={isDarkMode}
-                onRequestSaveFile={setPendingSaveFileRequest}
-              />
+              <Suspense fallback={<LazyViewFallback label="reports-analytics" />}>
+                <ReportsAnalyticsSection
+                  reports={reports}
+                  selectedMonth={selectedMonth}
+                  maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
+                  isDarkMode={isDarkMode}
+                  onRequestSaveFile={setPendingSaveFileRequest}
+                />
+              </Suspense>
             </div>
             </motion.div>
           )}
@@ -6478,6 +6536,7 @@ export default function App() {
               exit={{ opacity: 0, y: -8 }}
               transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
             >
+              <Suspense fallback={<LazyViewFallback label="analytics" />}>
               <ComprehensiveAnalyticsView
                 reports={reports}
                 selectedMonth={selectedMonth}
@@ -6493,6 +6552,7 @@ export default function App() {
                 activeWorkspaceTemplateId={lastWorkspaceTemplateId}
                 lowSpecMode={appearance.lowSpecMode}
               />
+              </Suspense>
             </motion.div>
           )}
 
@@ -6685,10 +6745,17 @@ export default function App() {
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
             >
-              <PostsFeedView
-                operatorProfile={operatorProfile}
-                isOwner={isDashboardOwnerVerified}
-              />
+              <Suspense fallback={<LazyViewFallback label="community" />}>
+                <PostsFeedView
+                  operatorProfile={operatorProfile}
+                  isOwner={isDashboardOwnerVerified}
+                  unreadChatCount={unreadChatCount}
+                  onNavigateCommunity={(tab) => {
+                    setActiveTab(tab);
+                    if (tab === 'posts') setUnreadPostsCount(0);
+                  }}
+                />
+              </Suspense>
             </motion.div>
           )}
 
@@ -6700,10 +6767,12 @@ export default function App() {
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
             >
-              <InternalChatView
-                operatorProfile={operatorProfile}
-                onUnreadChange={setUnreadChatCount}
-              />
+              <Suspense fallback={<LazyViewFallback label="chat" />}>
+                <InternalChatView
+                  operatorProfile={operatorProfile}
+                  onUnreadChange={setUnreadChatCount}
+                />
+              </Suspense>
             </motion.div>
           )}
 
@@ -6715,7 +6784,9 @@ export default function App() {
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
             >
-              <CommunityNotesView />
+              <Suspense fallback={<LazyViewFallback label="notes" />}>
+                <CommunityNotesView />
+              </Suspense>
             </motion.div>
           )}
 
@@ -7026,6 +7097,19 @@ export default function App() {
           return res;
         }}
       />
+
+      {whatsAppImportOpen && (
+        <Suspense fallback={null}>
+          <WhatsAppImportModal
+            isOpen={whatsAppImportOpen}
+            isEn={language === 'en'}
+            operatorName={operatorProfile.name}
+            operatorPhone={operatorProfile.phone}
+            onClose={() => setWhatsAppImportOpen(false)}
+            onImport={handleWhatsAppImport}
+          />
+        </Suspense>
+      )}
 
       <ExcelImportReviewModal
         templateKind={isMainFlowmeterMode ? 'flowmeter' : 'reports'}

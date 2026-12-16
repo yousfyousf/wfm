@@ -1,0 +1,250 @@
+/* ── Community (المجتمع) — dark-navy social platform look ──────────────────
+   Visual layer only: layout, gradients and surfaces for the posts feed.
+   All data, labels, permissions and actions stay exactly as before.
+   Light mode keeps a light navy/sky/violet tint; dark mode goes deep navy. */
+
+.community-shell {
+  --comm-navy: #0a1a33;
+  --comm-navy-2: #0e2547;
+  --comm-sky: #38bdf8;
+  --comm-violet: #a78bfa;
+  --comm-card: rgba(255, 255, 255, 0.82);
+  --comm-card-border: rgba(56, 120, 200, 0.20);
+  --comm-muted: #5b7290;
+  position: relative;
+  border-radius: 1.75rem;
+  padding: clamp(0.75rem, 2vw, 1.5rem);
+  background:
+    radial-gradient(720px 380px at 92% -8%, rgba(56, 189, 248, 0.20), transparent 62%),
+    radial-gradient(640px 420px at 4% 6%, rgba(167, 139, 250, 0.18), transparent 60%),
+    linear-gradient(165deg, #e8f1fc 0%, #eef2fb 48%, #f3eefc 100%);
+  border: 1px solid rgba(56, 120, 200, 0.22);
+  box-shadow: 0 18px 44px rgba(10, 26, 51, 0.10);
+}
+
+html.dark .community-shell {
+  --comm-card: linear-gradient(165deg, rgba(14, 37, 71, 0.92), rgba(8, 22, 44, 0.94));
+  --comm-card-border: rgba(56, 189, 248, 0.20);
+  --comm-muted: #93a9c4;
+  background:
+    radial-gradient(760px 400px at 92% -8%, rgba(56, 189, 248, 0.24), transparent 62%),
+    radial-gradient(680px 440px at 4% 4%, rgba(139, 92, 246, 0.22), transparent 60%),
+    radial-gradient(560px 380px at 55% 108%, rgba(14, 165, 233, 0.14), transparent 64%),
+    linear-gradient(165deg, #0a1a33 0%, #081426 52%, #0d1630 100%);
+  border-color: rgba(56, 189, 248, 0.22);
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(125, 211, 252, 0.10);
+}
+
+/* Cards inside the community inherit the navy surface treatment */
+.community-shell .glass-surface {
+  background: var(--comm-card);
+  border-color: var(--comm-card-border);
+}
+html.dark .community-shell .glass-surface {
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(125, 211, 252, 0.08);
+}
+html.dark .community-shell .glass-subtle {
+  background: rgba(21, 48, 86, 0.55);
+  border-color: rgba(56, 189, 248, 0.16);
+}
+
+/* Three-column layout on wide screens: nav | feed | rail.
+   DOM order + dir=rtl puts the nav on the right and the rail on the left. */
+.community-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+  align-items: start;
+}
+@media (min-width: 1024px) {
+  .community-layout {
+    grid-template-columns: 15rem minmax(0, 1fr);
+  }
+}
+@media (min-width: 1280px) {
+  .community-layout {
+    grid-template-columns: 15.5rem minmax(0, 42rem) 19.5rem;
+    justify-content: center;
+  }
+}
+.community-sticky {
+  position: sticky;
+  top: 7.5rem;
+}
+
+/* Gradient identity bits */
+.community-gradient {
+  background: linear-gradient(120deg, #0ea5e9 0%, #6366f1 55%, #a855f7 100%);
+}
+.community-gradient-text {
+  background: linear-gradient(120deg, #0284c7, #6366f1 55%, #9333ea);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+html.dark .community-gradient-text {
+  background: linear-gradient(120deg, #7dd3fc, #a5b4fc 55%, #d8b4fe);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+.community-avatar-ring {
+  padding: 2px;
+  border-radius: 1rem;
+  background: linear-gradient(135deg, #38bdf8, #818cf8 55%, #c084fc);
+}
+.community-avatar-ring > * {
+  border-radius: calc(1rem - 2px);
+}
+
+/* Prominent composer */
+.community-composer {
+  position: relative;
+  overflow: hidden;
+}
+.community-composer::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 4px;
+  background: linear-gradient(90deg, #38bdf8, #6366f1, #a855f7);
+}
+.community-composer textarea {
+  font-size: 0.875rem;
+  line-height: 1.7;
+}
+html.dark .community-composer textarea {
+  background: rgba(6, 18, 38, 0.72);
+  border-color: rgba(56, 189, 248, 0.22);
+}
+.community-publish-btn {
+  background: linear-gradient(120deg, #0ea5e9, #6366f1 60%, #a855f7) !important;
+  box-shadow: 0 8px 22px rgba(99, 102, 241, 0.38);
+}
+.community-publish-btn:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+/* Feed cards */
+.community-post-card {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease, border-color 0.22s ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .community-post-card:hover {
+    transform: translateY(-2px);
+    border-color: rgba(56, 189, 248, 0.45);
+    box-shadow: 0 18px 40px rgba(10, 26, 51, 0.16);
+  }
+  html.dark .community-post-card:hover {
+    box-shadow: 0 20px 44px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(56, 189, 248, 0.12);
+  }
+}
+.community-post-media {
+  width: 100%;
+  max-height: 32rem;
+  object-fit: cover;
+  border-radius: 1.25rem;
+}
+.community-action-bar {
+  border-top: 1px solid var(--comm-card-border);
+  padding-top: 0.65rem;
+}
+
+/* Side navigation + rail */
+.community-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  width: 100%;
+  padding: 0.65rem 0.85rem;
+  border-radius: 1rem;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  text-align: start;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.community-nav-item:hover {
+  background: rgba(56, 189, 248, 0.12);
+}
+.community-nav-item[data-active="true"] {
+  background: linear-gradient(120deg, rgba(14, 165, 233, 0.18), rgba(168, 85, 247, 0.16));
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.35);
+}
+.community-rail-title {
+  font-size: 0.8125rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+.community-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.65rem;
+  border-radius: 9999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: rgba(56, 189, 248, 0.13);
+  border: 1px solid rgba(56, 189, 248, 0.30);
+  transition: background-color 0.15s ease;
+}
+.community-chip:hover {
+  background: rgba(56, 189, 248, 0.24);
+}
+
+/* Mobile bottom bar + floating create button */
+.community-bottom-bar {
+  position: fixed;
+  inset-inline: 0.75rem;
+  bottom: max(0.75rem, env(safe-area-inset-bottom));
+  z-index: 40;
+  display: flex;
+  align-items: stretch;
+  gap: 0.25rem;
+  padding: 0.4rem;
+  border-radius: 1.4rem;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(56, 120, 200, 0.28);
+  box-shadow: 0 16px 38px rgba(10, 26, 51, 0.22);
+  backdrop-filter: blur(16px) saturate(170%);
+  -webkit-backdrop-filter: blur(16px) saturate(170%);
+}
+html.dark .community-bottom-bar {
+  background: rgba(9, 24, 48, 0.88);
+  border-color: rgba(56, 189, 248, 0.30);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
+}
+@media (min-width: 1024px) {
+  .community-bottom-bar,
+  .community-fab {
+    display: none !important;
+  }
+}
+.community-fab {
+  position: fixed;
+  inset-inline-end: 1rem;
+  bottom: calc(max(0.75rem, env(safe-area-inset-bottom)) + 5.4rem);
+  z-index: 40;
+  width: 3.5rem;
+  height: 3.5rem;
+  border-radius: 9999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  background: linear-gradient(135deg, #0ea5e9, #6366f1 58%, #a855f7);
+  box-shadow: 0 14px 32px rgba(99, 102, 241, 0.5);
+}
+.community-fab:active {
+  transform: scale(0.95);
+}
+
+.low-spec-mode .community-shell,
+.low-spec-mode .community-bottom-bar {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+.low-spec-mode .community-post-card {
+  transition: none !important;
+}
+.low-spec-mode .community-post-card:hover {
+  transform: none !important;
+}

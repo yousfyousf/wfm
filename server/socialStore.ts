@@ -70,6 +70,70 @@ export const WELCOME_PINNED_POST_ID = 'post_system_welcome_pinned_v1';
 export const WELCOME_PINNED_POST_TEXT =
   'أهلاً بكم من إدارة نظام المتابعة! صُمّم البرنامج بواجهة احترافية مستوحاة من أسلوب Excel لتسهيل استعراض وإدخال البيانات بسرعة عالية، مع ضمان سرعة التقارير اليومية ودقة متابعة البلاغات والأعمال الميدانية أولاً بأول.';
 
+export interface StoredPostVideoRendition {
+  mediaId: string;
+  label: string;
+  width: number;
+  height: number;
+  bitrateKbps: number;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+export interface StoredPostVideo {
+  durationSec: number;
+  width: number;
+  height: number;
+  posterDataUrl?: string;
+  renditions: StoredPostVideoRendition[];
+}
+
+const MAX_VIDEO_RENDITIONS = 4;
+const MAX_VIDEO_DURATION_SEC = 90;
+
+function clampVideoInt(raw: unknown, min: number, max: number, fallback: number): number {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+/** Metadata only — rendition bytes live in the media store, never in posts. */
+export function sanitizePostVideo(raw: unknown): StoredPostVideo | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const v = raw as Record<string, unknown>;
+  const rawRenditions = Array.isArray(v.renditions) ? v.renditions : [];
+  const renditions: StoredPostVideoRendition[] = [];
+  const seen = new Set<string>();
+  for (const entry of rawRenditions.slice(0, MAX_VIDEO_RENDITIONS)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const r = entry as Record<string, unknown>;
+    const mediaId = sanitizeTextField(r.mediaId, 64);
+    const mimeType = sanitizeTextField(r.mimeType, 40).toLowerCase();
+    if (!mediaId || seen.has(mediaId)) continue;
+    if (mimeType !== 'video/webm' && mimeType !== 'video/mp4') continue;
+    seen.add(mediaId);
+    renditions.push({
+      mediaId,
+      label: sanitizeTextField(r.label, 16) || '360p',
+      width: clampVideoInt(r.width, 16, 3840, 640),
+      height: clampVideoInt(r.height, 16, 2160, 360),
+      bitrateKbps: clampVideoInt(r.bitrateKbps, 50, 20000, 500),
+      mimeType,
+      sizeBytes: clampVideoInt(r.sizeBytes, 1, 8 * 1024 * 1024, 1),
+    });
+  }
+  if (renditions.length === 0) return undefined;
+  renditions.sort((a, b) => b.height - a.height);
+  const posterDataUrl = sanitizeImageDataUrl(v.posterDataUrl, MAX_POST_IMAGE_DATA_URL_LEN);
+  return {
+    durationSec: clampVideoInt(v.durationSec, 1, MAX_VIDEO_DURATION_SEC, 1),
+    width: clampVideoInt(v.width, 16, 3840, renditions[0].width),
+    height: clampVideoInt(v.height, 16, 2160, renditions[0].height),
+    ...(posterDataUrl ? { posterDataUrl } : {}),
+    renditions,
+  };
+}
+
 export interface StoredPost {
   id: string;
   clientTempId?: string;
@@ -82,6 +146,7 @@ export interface StoredPost {
   title?: string;
   text: string;
   imageDataUrl?: string;
+  video?: StoredPostVideo;
   isPinned?: boolean;
   createdAt: string;
   updatedAt?: string;
@@ -143,11 +208,13 @@ export function toPublicPost(post: StoredPost): PublicPost {
   return { ...rest, authorKey: pseudonymizeLegacyKey(rest.authorKey) };
 }
 
-export type SocialCollectionName = 'profiles' | 'posts' | 'chats' | 'comments' | 'tombstones' | 'notes';
+export type SocialCollectionName = 'profiles' | 'posts' | 'chats' | 'comments' | 'tombstones' | 'notes' | 'media' | 'whatsappImports' | 'whatsappSettings';
 
 export interface SocialDurableAdapter {
   load(): Promise<Partial<Record<SocialCollectionName, unknown>>>;
   save(collection: SocialCollectionName, data: unknown): Promise<void>;
+  /** Load one collection only (media blobs must not ride the social refresh). */
+  loadCollection?(collection: SocialCollectionName): Promise<unknown>;
 }
 
 export function createSocialStore(options?: {
@@ -296,6 +363,7 @@ export function createSocialStore(options?: {
           ...(sanitizeTextField(p.title, 120) ? { title: sanitizeTextField(p.title, 120) } : {}),
           text: sanitizeTextField(p.text, 1500),
           ...(imageDataUrl ? { imageDataUrl } : {}),
+          ...(sanitizePostVideo(p.video) ? { video: sanitizePostVideo(p.video) } : {}),
           ...(isPinned ? { isPinned: true } : {}),
           createdAt:
             typeof p.createdAt === 'string' && !Number.isNaN(Date.parse(p.createdAt))
@@ -306,7 +374,7 @@ export function createSocialStore(options?: {
             : {}),
         };
       })
-      .filter((p) => Boolean(p.title || p.text || p.imageDataUrl) && !tombstones.posts.has(p.id));
+      .filter((p) => Boolean(p.title || p.text || p.imageDataUrl || p.video) && !tombstones.posts.has(p.id));
 
     chatMessages = rawArray('chats', chatsFilePath)
       .slice(0, MAX_CHAT_MESSAGES)
@@ -612,6 +680,59 @@ export function createSocialStore(options?: {
     });
   };
 
+  const encodePostCursor = (post: PublicPost): string =>
+    Buffer.from(JSON.stringify({ id: post.id, t: post.createdAt, p: post.isPinned ? 1 : 0 }), 'utf8')
+      .toString('base64url');
+
+  const pageFromSorted = (
+    sorted: PublicPost[],
+    params?: { limit?: unknown; cursor?: unknown }
+  ): { posts: PublicPost[]; nextCursor: string | null; hasMore: boolean; total: number } => {
+    const limit = clampVideoInt(params?.limit, 1, 30, 10);
+    let start = 0;
+    const rawCursor = typeof params?.cursor === 'string' ? params.cursor.trim() : '';
+    if (rawCursor) {
+      try {
+        const decoded = JSON.parse(Buffer.from(rawCursor, 'base64url').toString('utf8')) as {
+          id?: string;
+          t?: string;
+          p?: number;
+        };
+        const idx = sorted.findIndex((post) => post.id === decoded.id);
+        if (idx >= 0) {
+          start = idx + 1;
+        } else if (decoded.t) {
+          // Cursor post was deleted: resume after its position in sort order.
+          const cursorPinned = decoded.p === 1;
+          const after = sorted.findIndex((post) => {
+            const pinned = Boolean(post.isPinned);
+            if (pinned !== cursorPinned) return cursorPinned && !pinned;
+            return post.createdAt < decoded.t!;
+          });
+          start = after >= 0 ? after : sorted.length;
+        }
+      } catch {
+        start = 0;
+      }
+    }
+    const page = sorted.slice(start, start + limit);
+    const hasMore = start + page.length < sorted.length;
+    return {
+      posts: page,
+      nextCursor: hasMore && page.length > 0 ? encodePostCursor(page[page.length - 1]) : null,
+      hasMore,
+      total: sorted.length,
+    };
+  };
+
+  /** Real server-side pagination for the feed (pinned first, then newest). */
+  const listPostsPage = (params?: { limit?: unknown; cursor?: unknown }) =>
+    pageFromSorted(listPosts(), params);
+
+  /** Shorts/Reels: only posts that carry a video, same cursor scheme. */
+  const listShortsPage = (params?: { limit?: unknown; cursor?: unknown }) =>
+    pageFromSorted(listPosts().filter((post) => Boolean(post.video)), params);
+
   const createPost = (params: {
     callerKey?: unknown;
     deviceId?: unknown;
@@ -620,6 +741,7 @@ export function createSocialStore(options?: {
     title?: unknown;
     text?: unknown;
     imageDataUrl?: unknown;
+    video?: unknown;
     isPinned?: unknown;
     isOwner?: boolean;
     clientTempId?: unknown;
@@ -627,8 +749,9 @@ export function createSocialStore(options?: {
     const cleanTitle = sanitizeTextField(params.title, 120);
     const cleanText = sanitizeTextField(params.text, 1500);
     const cleanImage = sanitizeImageDataUrl(params.imageDataUrl, MAX_POST_IMAGE_DATA_URL_LEN);
-    if (!cleanTitle && !cleanText && !cleanImage) {
-      throw new Error('لا يمكن نشر بوست فارغ. أضف عنواناً أو نصاً أو صورة.');
+    const cleanVideo = sanitizePostVideo(params.video);
+    if (!cleanTitle && !cleanText && !cleanImage && !cleanVideo) {
+      throw new Error('لا يمكن نشر بوست فارغ. أضف عنواناً أو نصاً أو صورة أو فيديو.');
     }
     if (!params.isOwner && cleanText && containsProfanity(cleanText, 'posts')) {
       throw new Error('تم رفض المنشور لاحتوائه على ألفاظ محظورة أو غير لائقة وفق فلتر البوستات.');
@@ -677,6 +800,7 @@ export function createSocialStore(options?: {
       ...(cleanTitle ? { title: cleanTitle } : {}),
       text: cleanText,
       ...(cleanImage ? { imageDataUrl: cleanImage } : {}),
+      ...(cleanVideo ? { video: cleanVideo } : {}),
       ...(params.isPinned === true ? { isPinned: true } : {}),
       createdAt: new Date().toISOString(),
     };
@@ -726,6 +850,7 @@ export function createSocialStore(options?: {
     text?: unknown;
     imageDataUrl?: unknown;
     removeImage?: boolean;
+    removeVideo?: boolean;
   }): { ok: boolean; status: 200 | 400 | 403 | 404; post?: StoredPost; error?: string } => {
     const cleanId = sanitizeTextField(params.postId, 64);
     const idx = posts.findIndex((p) => p.id === cleanId);
@@ -753,8 +878,9 @@ export function createSocialStore(options?: {
       ? sanitizeImageDataUrl(params.imageDataUrl, MAX_POST_IMAGE_DATA_URL_LEN)
       : target.imageDataUrl;
 
-    if (!nextTitle && !nextText && !nextImage) {
-      return { ok: false, status: 400, error: 'يجب أن يحتوي البوست على عنوان أو نص أو صورة.' };
+    const nextVideo = params.removeVideo ? undefined : target.video;
+    if (!nextTitle && !nextText && !nextImage && !nextVideo) {
+      return { ok: false, status: 400, error: 'يجب أن يحتوي البوست على عنوان أو نص أو صورة أو فيديو.' };
     }
 
     const nextAuthorName =
@@ -773,10 +899,12 @@ export function createSocialStore(options?: {
       ...(nextTitle ? { title: nextTitle } : {}),
       text: nextText,
       ...(nextImage ? { imageDataUrl: nextImage } : {}),
+      ...(nextVideo ? { video: nextVideo } : {}),
       ...(nextPinned ? { isPinned: true } : {}),
       updatedAt: new Date().toISOString(),
     };
     if (!nextImage) delete updated.imageDataUrl;
+    if (!nextVideo) delete updated.video;
     if (!nextTitle) delete updated.title;
     if (!nextPinned) delete updated.isPinned;
 
@@ -986,6 +1114,31 @@ export function createSocialStore(options?: {
       .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
   };
 
+  /** Latest page first-load; `beforeId` walks to older messages (chat scroll-up). */
+  const getThreadMessagesPage = (params: {
+    callerKey: string;
+    peerKey: string;
+    limit?: unknown;
+    beforeId?: unknown;
+  }): { messages: StoredChatMessage[]; hasMore: boolean; nextBeforeId: string | null; total: number } => {
+    const all = getThreadMessages(params);
+    const limit = clampVideoInt(params.limit, 1, 100, 40);
+    const beforeId = sanitizeTextField(params.beforeId, 64);
+    let end = all.length;
+    if (beforeId) {
+      const idx = all.findIndex((m) => m.id === beforeId);
+      if (idx >= 0) end = idx;
+    }
+    const start = Math.max(0, end - limit);
+    const messages = all.slice(start, end);
+    return {
+      messages,
+      hasMore: start > 0,
+      nextBeforeId: start > 0 && messages.length > 0 ? messages[0].id : null,
+      total: all.length,
+    };
+  };
+
   const sendMessage = (params: {
     callerKey: string;
     senderName?: unknown;
@@ -1112,6 +1265,8 @@ export function createSocialStore(options?: {
     listDirectoryProfiles,
     ensureWelcomePost,
     listPosts,
+    listPostsPage,
+    listShortsPage,
     createPost,
     updatePost,
     deletePost,
@@ -1121,6 +1276,7 @@ export function createSocialStore(options?: {
     listAllPostComments,
     listThreadsForCaller,
     getThreadMessages,
+    getThreadMessagesPage,
     listAllChatMessages,
     updateChatMessage,
     deleteChatMessage,

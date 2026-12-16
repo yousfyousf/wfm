@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Clock,
   Edit3,
@@ -14,7 +14,20 @@ import {
   Check,
   AlertCircle,
   Pin,
+  Newspaper,
+  MessagesSquare,
+  StickyNote,
+  TrendingUp,
+  Users,
+  Plus,
+  Image as ImageIcon,
+  Hash,
+  Clapperboard,
+  Gamepad2,
+  Video,
+  Film,
 } from 'lucide-react';
+import './PostsFeedView.css';
 import { OperatorProfile } from '../utils/operatorProfile';
 import {
   compressImageFileToDataUrl,
@@ -24,13 +37,29 @@ import {
   deleteSocialPost,
   fetchOwnSocialProfile,
   fetchPostComments,
-  fetchPostsFeed,
+  fetchPostsPage,
+  fetchShortsPage,
   flushPostsOfflineOutbox,
   loadPostsOfflineOutbox,
   SocialPostComment,
   SocialPostItem,
+  SocialPostVideo,
   updateSocialPost,
+  uploadVideoRendition,
 } from '../utils/socialClient';
+import { mergeFirstPage } from '../utils/feedMerge';
+import { formatBytes, formatDuration } from '../utils/videoQuality';
+import type { TranscodeResult } from '../utils/videoTranscode';
+
+// Heavy/rarely-used pieces load on demand only (bundle stays light):
+// the video player when a post actually has video, games when opened,
+// and the transcoder when a video file is picked.
+const CommunityVideoPlayer = lazy(() =>
+  import('./CommunityVideoPlayer').then((m) => ({ default: m.CommunityVideoPlayer }))
+);
+const CommunityGamesModal = lazy(() =>
+  import('./CommunityGames').then((m) => ({ default: m.CommunityGamesModal }))
+);
 import { containsProfanity } from '../utils/profanityFilter';
 import { getOrCreateDeviceId } from '../utils/telemetrySync';
 import { toUserFacingError } from '../utils/userFacingError';
@@ -42,9 +71,14 @@ import {
 } from '../utils/outboxQueue';
 import { BrandLogoIcon } from './BrandLogoIcon';
 
+export type CommunityTabId = 'posts' | 'chat' | 'notes';
+
 interface PostsFeedViewProps {
   operatorProfile: OperatorProfile;
   isOwner: boolean;
+  /** Switch between the existing community tabs (posts / chat / notes). */
+  onNavigateCommunity?: (tab: CommunityTabId) => void;
+  unreadChatCount?: number;
 }
 
 function getInitials(name: string): string {
@@ -72,10 +106,15 @@ function formatRelativeTime(iso: string, lang: 'ar' | 'en'): string {
   });
 }
 
-export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, isOwner }) => {
+export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, isOwner, onNavigateCommunity, unreadChatCount = 0 }) => {
   const { language, isRtl } = useLanguage();
   const isEn = language === 'en';
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const videoInputRef = useRef<HTMLInputElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const shortsSentinelRef = useRef<HTMLDivElement>(null);
+  const transcodeAbortRef = useRef<AbortController | null>(null);
   const myDeviceId = getOrCreateDeviceId();
 
   const [myUserKey, setMyUserKey] = useState<string>('');
@@ -100,6 +139,30 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
   const prevPostsQueuedRef = useRef<number>(loadPostsOfflineOutbox().length);
   const publishLockRef = useRef(false);
 
+  // Pagination (real server cursor) + Shorts + games + video attach state
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [totalPosts, setTotalPosts] = useState(0);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [feedMode, setFeedMode] = useState<'feed' | 'shorts'>('feed');
+  const [shorts, setShorts] = useState<SocialPostItem[]>([]);
+  const [shortsCursor, setShortsCursor] = useState<string | null>(null);
+  const [shortsHasMore, setShortsHasMore] = useState(false);
+  const [shortsLoading, setShortsLoading] = useState(false);
+  const [activeShortId, setActiveShortId] = useState<string | null>(null);
+  const [gamesOpen, setGamesOpen] = useState(false);
+  const [videoDraft, setVideoDraft] = useState<TranscodeResult | null>(null);
+  const [videoStage, setVideoStage] = useState<'idle' | 'transcoding' | 'uploading'>('idle');
+  const [videoProgress, setVideoProgress] = useState(0);
+
+  const focusComposer = useCallback(() => {
+    setFeedMode('feed');
+    window.setTimeout(() => {
+      composerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      composerRef.current?.focus();
+    }, 60);
+  }, []);
+
   const loadFeed = useCallback(async () => {
     setIsLoading(true);
     setErrorMsg(null);
@@ -108,12 +171,15 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
       if (flushed > 0) {
         setOutboxVersion((v) => v + 1);
       }
-      const [feedRes, meRes] = await Promise.all([fetchPostsFeed(), fetchOwnSocialProfile()]);
+      const [feedRes, meRes] = await Promise.all([fetchPostsPage({ limit: 10 }), fetchOwnSocialProfile()]);
       if (meRes.ok && meRes.profile?.userKey) {
         setMyUserKey(meRes.profile.userKey);
       }
       if (feedRes.ok) {
         setPosts(feedRes.posts);
+        setNextCursor(feedRes.nextCursor);
+        setHasMore(feedRes.hasMore);
+        setTotalPosts(feedRes.total);
         setLastSyncError(null, true);
       } else if (loadPostsOfflineOutbox().length === 0) {
         const shownErr = toUserFacingError(
@@ -146,8 +212,11 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return;
-      void fetchPostsFeed().then((res) => {
-        if (res.ok) setPosts(res.posts);
+      void fetchPostsPage({ limit: 10 }).then((res) => {
+        if (res.ok) {
+          setPosts((prev) => mergeFirstPage(prev, res.posts));
+          setTotalPosts(res.total);
+        }
       }).catch(() => undefined);
     }, 15_000);
     return () => window.clearInterval(timer);
@@ -165,6 +234,134 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
       }
     });
   }, [loadFeed]);
+
+  const loadMorePosts = useCallback(async () => {
+    if (isLoadingMore || !hasMore || !nextCursor) return;
+    setIsLoadingMore(true);
+    try {
+      const res = await fetchPostsPage({ limit: 10, cursor: nextCursor });
+      if (res.ok) {
+        setPosts((prev) => {
+          const known = new Set(prev.map((post) => post.id));
+          return [...prev, ...res.posts.filter((post) => !known.has(post.id))];
+        });
+        setNextCursor(res.nextCursor);
+        setHasMore(res.hasMore);
+        setTotalPosts(res.total);
+      }
+    } finally {
+      setIsLoadingMore(false);
+    }
+  }, [hasMore, isLoadingMore, nextCursor]);
+
+  const loadShorts = useCallback(async (cursor: string | null) => {
+    setShortsLoading(true);
+    try {
+      const res = await fetchShortsPage({ limit: 6, cursor });
+      if (res.ok) {
+        setShorts((prev) => {
+          if (!cursor) return res.posts;
+          const known = new Set(prev.map((post) => post.id));
+          return [...prev, ...res.posts.filter((post) => !known.has(post.id))];
+        });
+        setShortsCursor(res.nextCursor);
+        setShortsHasMore(res.hasMore);
+        if (!cursor && res.posts[0]) setActiveShortId(res.posts[0].id);
+      }
+    } finally {
+      setShortsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (feedMode === 'shorts' && shorts.length === 0 && !shortsLoading) {
+      void loadShorts(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [feedMode]);
+
+  // Infinite scroll sentinel (feed)
+  useEffect(() => {
+    const node = sentinelRef.current;
+    if (!node || feedMode !== 'feed') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) void loadMorePosts();
+      },
+      { rootMargin: '600px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [feedMode, loadMorePosts]);
+
+  // Infinite scroll sentinel (shorts)
+  useEffect(() => {
+    const node = shortsSentinelRef.current;
+    if (!node || feedMode !== 'shorts') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting) && shortsHasMore && !shortsLoading) {
+          void loadShorts(shortsCursor);
+        }
+      },
+      { rootMargin: '800px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [feedMode, loadShorts, shortsCursor, shortsHasMore, shortsLoading]);
+
+  // Shorts autoplay: the most-visible short plays (muted), others pause.
+  useEffect(() => {
+    if (feedMode !== 'shorts') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+        const id = visible?.target.getAttribute('data-short-id');
+        if (id) setActiveShortId(id);
+      },
+      { threshold: [0.55, 0.75] }
+    );
+    document.querySelectorAll('[data-short-id]').forEach((node) => observer.observe(node));
+    return () => observer.disconnect();
+  }, [feedMode, shorts]);
+
+  const handleVideoPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrorMsg(null);
+    setVideoDraft(null);
+    setVideoStage('transcoding');
+    setVideoProgress(0);
+    const controller = new AbortController();
+    transcodeAbortRef.current = controller;
+    try {
+      // Lazy: transcoder code loads only when a video is actually picked.
+      const { transcodeVideoFile } = await import('../utils/videoTranscode');
+      const result = await transcodeVideoFile(file, {
+        isEn,
+        signal: controller.signal,
+        onProgress: (ratio) => setVideoProgress(ratio),
+      });
+      setVideoDraft(result);
+    } catch (err) {
+      if ((err as Error)?.name !== 'VideoCancelledError') {
+        setErrorMsg(
+          toUserFacingError(
+            err,
+            isEn ? 'Could not process this video.' : 'تعذر معالجة هذا الفيديو.',
+            isEn
+          )
+        );
+      }
+    } finally {
+      setVideoStage('idle');
+      setVideoProgress(0);
+      transcodeAbortRef.current = null;
+    }
+  };
 
   const handleImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -192,7 +389,8 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
     e.preventDefault();
     if (publishLockRef.current || isPublishing) return;
     const trimmed = postText.trim();
-    if (!trimmed && !postImage) return;
+    if (!trimmed && !postImage && !videoDraft) return;
+    if (videoStage === 'transcoding') return;
     setErrorMsg(null);
     setQueuedNotice(null);
 
@@ -208,14 +406,63 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
     publishLockRef.current = true;
     setIsPublishing(true);
     try {
+      let videoPayload: SocialPostVideo | undefined;
+      if (videoDraft) {
+        // Upload every encoded rendition first; the post then references
+        // them by media id (bytes never travel inside the feed payload).
+        setVideoStage('uploading');
+        setVideoProgress(0);
+        const renditions: SocialPostVideo['renditions'] = [];
+        for (let i = 0; i < videoDraft.renditions.length; i += 1) {
+          const rendition = videoDraft.renditions[i];
+          const uploaded = await uploadVideoRendition({
+            blob: rendition.blob,
+            mimeType: rendition.mimeType,
+            label: rendition.plan.label,
+            width: rendition.plan.width,
+            height: rendition.plan.height,
+            bitrateKbps: rendition.bitrateKbps,
+            durationSec: videoDraft.probe.durationSec,
+            onProgress: (ratio) =>
+              setVideoProgress((i + ratio) / videoDraft.renditions.length),
+          });
+          if (!uploaded.ok || !uploaded.mediaId) {
+            throw new Error(
+              uploaded.error ||
+                (isEn ? 'Video upload failed.' : 'تعذر رفع الفيديو.')
+            );
+          }
+          renditions.push({
+            mediaId: uploaded.mediaId,
+            label: rendition.plan.label,
+            width: rendition.plan.width,
+            height: rendition.plan.height,
+            bitrateKbps: rendition.bitrateKbps,
+            mimeType: rendition.mimeType,
+            sizeBytes: uploaded.sizeBytes || rendition.blob.size,
+          });
+        }
+        videoPayload = {
+          durationSec: Math.max(1, Math.round(videoDraft.probe.durationSec)),
+          width: videoDraft.probe.width,
+          height: videoDraft.probe.height,
+          ...(videoDraft.posterDataUrl ? { posterDataUrl: videoDraft.posterDataUrl } : {}),
+          renditions,
+        };
+      }
       const res = await createSocialPost({
         text: trimmed,
         imageDataUrl: postImage,
+        ...(videoPayload ? { video: videoPayload } : {}),
       });
       if (res.ok && res.post) {
         setPosts((prev) => [res.post!, ...prev.filter((p) => p.id !== res.post!.id)]);
+        if (res.post.video) {
+          setShorts((prev) => [res.post!, ...prev.filter((p) => p.id !== res.post!.id)]);
+        }
         setPostText('');
         setPostImage(undefined);
+        setVideoDraft(null);
         setLastSyncError(null, true);
       } else if (res.queuedOffline) {
         setPostText('');
@@ -242,6 +489,8 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
     } finally {
       publishLockRef.current = false;
       setIsPublishing(false);
+      setVideoStage('idle');
+      setVideoProgress(0);
     }
   };
 
@@ -416,10 +665,223 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
     });
   }, [posts, searchQuery]);
 
+  // ---- Side rail data: computed only from real loaded posts ----
+  const railData = useMemo(() => {
+    const tagCounts = new Map<string, number>();
+    const authorMap = new Map<
+      string,
+      { name: string; bio?: string; avatar?: string; count: number }
+    >();
+    let withImages = 0;
+    let withVideo = 0;
+    for (const post of posts) {
+      if (post.imageDataUrl) withImages += 1;
+      if (post.video) withVideo += 1;
+      const tags = (post.text || '').match(/#[\p{L}\p{N}_]+/gu) || [];
+      for (const tag of tags) tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
+      if (post.authorKey !== 'system_admin' && post.authorName) {
+        const existing = authorMap.get(post.authorName);
+        if (existing) existing.count += 1;
+        else
+          authorMap.set(post.authorName, {
+            name: post.authorName,
+            bio: post.authorBio,
+            avatar: post.authorAvatarDataUrl,
+            count: 1,
+          });
+      }
+    }
+    return {
+      tags: [...tagCounts.entries()]
+        .map(([tag, count]) => ({ tag, count }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 8),
+      authors: [...authorMap.values()].sort((a, b) => b.count - a.count).slice(0, 5),
+      withImages,
+      withVideo,
+      pinned: posts.find((post) => post.isPinned),
+      latest: posts.find((post) => !post.isPinned),
+    };
+  }, [posts]);
+
+  const navItems: Array<{
+    id: CommunityTabId | 'shorts' | 'games';
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    active: boolean;
+    badge?: number;
+    onClick: () => void;
+  }> = [
+    {
+      id: 'posts',
+      label: isEn ? 'Posts Feed' : 'البوستات',
+      icon: Newspaper,
+      active: feedMode === 'feed',
+      onClick: () => setFeedMode('feed'),
+    },
+    {
+      id: 'shorts',
+      label: isEn ? 'Shorts' : 'Shorts',
+      icon: Clapperboard,
+      active: feedMode === 'shorts',
+      onClick: () => setFeedMode('shorts'),
+    },
+    {
+      id: 'chat',
+      label: isEn ? 'Messages' : 'المحادثات',
+      icon: MessagesSquare,
+      active: false,
+      badge: unreadChatCount,
+      onClick: () => onNavigateCommunity?.('chat'),
+    },
+    {
+      id: 'notes',
+      label: isEn ? 'Notes' : 'الملاحظات',
+      icon: StickyNote,
+      active: false,
+      onClick: () => onNavigateCommunity?.('notes'),
+    },
+    {
+      id: 'games',
+      label: isEn ? 'Games' : 'الألعاب',
+      icon: Gamepad2,
+      active: gamesOpen,
+      onClick: () => setGamesOpen(true),
+    },
+  ];
+
+  const skeletonCards = (count: number) => (
+    <div className="space-y-4" data-testid="posts-skeleton-list" aria-hidden="true">
+      {Array.from({ length: count }).map((_, idx) => (
+        <div key={idx} className="glass-surface animate-pulse rounded-[1.75rem] p-5 space-y-3">
+          <div className="flex items-center gap-3">
+            <div className="h-11 w-11 rounded-2xl bg-slate-400/25" />
+            <div className="space-y-2">
+              <div className="h-3 w-32 rounded-full bg-slate-400/25" />
+              <div className="h-2.5 w-20 rounded-full bg-slate-400/20" />
+            </div>
+          </div>
+          <div className="h-3 w-full rounded-full bg-slate-400/20" />
+          <div className="h-3 w-2/3 rounded-full bg-slate-400/20" />
+          <div className="h-44 w-full rounded-3xl bg-slate-400/15" />
+        </div>
+      ))}
+    </div>
+  );
+
   return (
-    <div dir={isRtl ? 'rtl' : 'ltr'} className="max-w-3xl mx-auto space-y-5">
+    <div
+      dir={isRtl ? 'rtl' : 'ltr'}
+      data-testid="community-shell"
+      className="community-shell"
+    >
+      <div className="community-layout">
+        {/* ---- Side navigation (wide screens) ---- */}
+        <aside className="hidden lg:block" data-testid="community-side-nav">
+          <div className="community-sticky space-y-4">
+            <div className="glass-surface rounded-[1.75rem] p-4">
+              <div className="flex items-center gap-3">
+                <span className="community-avatar-ring shrink-0">
+                  <span className="community-gradient flex h-12 w-12 items-center justify-center text-sm font-extrabold text-white">
+                    {getInitials(operatorProfile.name)}
+                  </span>
+                </span>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-extrabold text-slate-900 dark:text-white">
+                    {operatorProfile.name || (isEn ? 'Team Member' : 'مشغل ميداني')}
+                  </p>
+                  <p className="community-gradient-text text-[11px] font-bold">
+                    {isEn ? 'Community' : 'المجتمع'}
+                  </p>
+                </div>
+              </div>
+              <nav className="mt-4 space-y-1" aria-label={isEn ? 'Community' : 'المجتمع'}>
+                {navItems.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`community-nav-${item.id}`}
+                      data-active={item.active}
+                      onClick={item.onClick}
+                      className="community-nav-item text-slate-700 dark:text-slate-100"
+                    >
+                      <Icon className="h-5 w-5 shrink-0 text-sky-500" />
+                      <span className="flex-1">{item.label}</span>
+                      {item.badge ? (
+                        <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                          {item.badge}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </nav>
+              <button
+                type="button"
+                onClick={focusComposer}
+                className="community-publish-btn mt-4 flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-extrabold text-white"
+              >
+                <Plus className="h-4 w-4" />
+                {isEn ? 'New post' : 'منشور جديد'}
+              </button>
+            </div>
+            <div className="glass-surface rounded-[1.75rem] p-4 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+              <p className="font-mono-num font-bold text-slate-700 dark:text-slate-200">
+                {totalPosts} {isEn ? 'posts' : 'منشور'}
+                {railData.withVideo > 0
+                  ? ` · ${railData.withVideo} ${isEn ? 'videos loaded' : 'فيديو محمّل'}`
+                  : ''}
+              </p>
+            </div>
+          </div>
+        </aside>
+
+        {/* ---- Central feed column ---- */}
+        <main className="min-w-0 space-y-5 pb-24 lg:pb-0">
+      {/* Feed / Shorts switch */}
+      <div
+        className="glass-surface flex rounded-full p-1"
+        role="tablist"
+        aria-label={isEn ? 'Community view' : 'عرض المجتمع'}
+        data-testid="community-mode-tabs"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={feedMode === 'feed'}
+          data-testid="community-mode-feed"
+          onClick={() => setFeedMode('feed')}
+          className={`flex flex-1 items-center justify-center gap-2 rounded-full px-4 py-2.5 text-sm font-extrabold transition ${
+            feedMode === 'feed'
+              ? 'community-gradient text-white shadow-lg'
+              : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+          }`}
+        >
+          <Newspaper className="h-4 w-4" />
+          {isEn ? 'Posts Feed' : 'البوستات'}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={feedMode === 'shorts'}
+          data-testid="community-mode-shorts"
+          onClick={() => setFeedMode('shorts')}
+          className={`flex flex-1 items-center justify-center gap-2 rounded-full px-4 py-2.5 text-sm font-extrabold transition ${
+            feedMode === 'shorts'
+              ? 'community-gradient text-white shadow-lg'
+              : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+          }`}
+        >
+          <Clapperboard className="h-4 w-4" />
+          Shorts
+        </button>
+      </div>
+
       {/* Composer Card */}
-      <div className="glass-surface rounded-3xl p-4 sm:p-5 space-y-3.5">
+      {feedMode === 'feed' && (
+      <div className="community-composer glass-surface rounded-[1.75rem] p-4 sm:p-5 space-y-3.5" data-testid="community-composer">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl accent-btn text-white flex items-center justify-center text-xs font-bold">
@@ -513,7 +975,8 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
 
         <form onSubmit={handlePublishPost} className="space-y-3">
           <textarea
-            rows={3}
+            ref={composerRef}
+            rows={4}
             maxLength={1500}
             value={postText}
             onChange={(e) => setPostText(e.target.value)}
@@ -539,6 +1002,92 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
                 className="absolute top-2 right-2 w-7 h-7 rounded-full bg-slate-900/80 text-white flex items-center justify-center hover:bg-rose-600 transition-colors"
               >
                 <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {videoStage === 'transcoding' && (
+            <div
+              data-testid="video-transcode-progress"
+              className="rounded-2xl border border-sky-400/40 bg-sky-500/10 px-3.5 py-3 space-y-2"
+            >
+              <p className="flex items-center gap-2 text-xs font-bold text-sky-700 dark:text-sky-300">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                {isEn
+                  ? 'Compressing video into quality versions…'
+                  : 'جاري ضغط الفيديو وإنشاء نسخ الجودة…'}
+                <span className="font-mono-num">{Math.round(videoProgress * 100)}%</span>
+                <button
+                  type="button"
+                  onClick={() => transcodeAbortRef.current?.abort()}
+                  className="ms-auto rounded-lg bg-rose-500/15 px-2 py-1 text-[11px] font-bold text-rose-600 dark:text-rose-300"
+                >
+                  {isEn ? 'Cancel' : 'إلغاء'}
+                </button>
+              </p>
+              <div className="h-2 overflow-hidden rounded-full bg-slate-400/25">
+                <div
+                  className="community-gradient h-full rounded-full transition-all"
+                  style={{ width: `${Math.round(videoProgress * 100)}%` }}
+                />
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isEn
+                  ? 'Compression runs on your device in real time — keep this tab open.'
+                  : 'الضغط يعمل على جهازك لحظياً — أبقِ هذه الصفحة مفتوحة.'}
+              </p>
+            </div>
+          )}
+
+          {videoDraft && videoStage !== 'transcoding' && (
+            <div
+              data-testid="video-draft-preview"
+              className="flex items-center gap-3 rounded-2xl border border-violet-400/40 bg-violet-500/10 px-3.5 py-3"
+            >
+              {videoDraft.posterDataUrl ? (
+                <img
+                  src={videoDraft.posterDataUrl}
+                  alt=""
+                  className="h-14 w-14 shrink-0 rounded-xl object-cover"
+                />
+              ) : (
+                <span className="community-gradient flex h-14 w-14 shrink-0 items-center justify-center rounded-xl text-white">
+                  <Film className="h-6 w-6" />
+                </span>
+              )}
+              <div className="min-w-0 flex-1 text-xs">
+                <p className="font-extrabold text-slate-800 dark:text-slate-100">
+                  {isEn ? 'Video ready' : 'الفيديو جاهز'} ·{' '}
+                  <span className="font-mono-num">{formatDuration(videoDraft.probe.durationSec)}</span>
+                  {videoDraft.probe.height > videoDraft.probe.width
+                    ? ` · ${isEn ? 'will also appear in Shorts' : 'سيظهر أيضاً في Shorts'}`
+                    : ''}
+                </p>
+                <p className="mt-0.5 text-slate-500 dark:text-slate-400">
+                  {videoDraft.renditions
+                    .map(
+                      (r) =>
+                        `${r.plan.label} (${formatBytes(r.blob.size, isEn)})`
+                    )
+                    .join(' · ')}
+                </p>
+                {videoStage === 'uploading' && (
+                  <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-400/25">
+                    <div
+                      className="community-gradient h-full rounded-full transition-all"
+                      style={{ width: `${Math.round(videoProgress * 100)}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setVideoDraft(null)}
+                disabled={isPublishing}
+                aria-label={isEn ? 'Remove attached video' : 'إزالة الفيديو'}
+                className="shrink-0 rounded-full bg-slate-900/70 p-1.5 text-white hover:bg-rose-600"
+              >
+                <X className="h-4 w-4" />
               </button>
             </div>
           )}
@@ -587,12 +1136,39 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
                 onChange={handleImagePick}
                 className="hidden"
               />
+              <button
+                type="button"
+                data-testid="attach-video-btn"
+                onClick={() => videoInputRef.current?.click()}
+                disabled={videoStage === 'transcoding' || isPublishing}
+                className="ms-2 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl glass-subtle text-xs font-semibold text-slate-700 dark:text-slate-200 hover:brightness-95 transition-all disabled:opacity-50"
+              >
+                <Video className="w-4 h-4 text-violet-500" />
+                <span>{isEn ? 'Attach Video' : 'إرفاق فيديو'}</span>
+              </button>
+              <input
+                ref={videoInputRef}
+                type="file"
+                accept="video/mp4,video/webm,video/quicktime,video/*"
+                onChange={handleVideoPick}
+                className="hidden"
+              />
+              <p className="mt-1.5 text-[10px] leading-relaxed text-slate-400 dark:text-slate-500">
+                {isEn
+                  ? 'Video: up to 90s / 30MB before compression; quality versions are created on your device.'
+                  : 'الفيديو: حتى 90 ثانية / 30MB قبل الضغط، وتُنشأ نسخ الجودة على جهازك.'}
+              </p>
             </div>
 
             <button
               type="submit"
-              disabled={isPublishing || isCompressingImg || (!postText.trim() && !postImage)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl accent-btn text-white text-xs font-bold shadow-sm disabled:opacity-50"
+              disabled={
+                isPublishing ||
+                isCompressingImg ||
+                videoStage === 'transcoding' ||
+                (!postText.trim() && !postImage && !videoDraft)
+              }
+              className="community-publish-btn inline-flex items-center gap-1.5 px-5 py-2.5 rounded-2xl text-white text-sm font-extrabold shadow-sm disabled:opacity-50"
             >
               {isPublishing ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -604,9 +1180,10 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
           </div>
         </form>
       </div>
+      )}
 
       {/* Quick Search / Filter Bar */}
-      {posts.length > 0 && (
+      {feedMode === 'feed' && posts.length > 0 && (
         <div className="glass-surface rounded-2xl px-3.5 py-2.5 flex items-center gap-2.5">
           <div className="relative flex-1">
             <Search
@@ -642,13 +1219,13 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
             )}
           </div>
           <span className="text-[11px] font-bold font-mono-num text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
-            {filteredPosts.length} / {posts.length}
+            {searchQuery ? `${filteredPosts.length} / ${posts.length}` : totalPosts || posts.length}
           </span>
         </div>
       )}
 
       {/* Offline Pending Outbox Posts */}
-      {(() => {
+      {feedMode === 'feed' && (() => {
         const queuedPosts = loadPostsOfflineOutbox();
         if (queuedPosts.length === 0) return null;
         return (
@@ -693,12 +1270,86 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
         );
       })()}
 
-      {/* Feed List */}
-      {isLoading && posts.length === 0 ? (
-        <div className="glass-surface rounded-3xl p-8 text-center text-xs text-slate-500 dark:text-slate-400 flex flex-col items-center gap-2">
-          <Loader2 className="w-5 h-5 animate-spin text-sky-500" />
-          <span>{isEn ? 'Loading feed...' : 'جاري تحميل البوستات...'}</span>
+      {/* Shorts / Reels: vertical snap, muted autoplay for the visible one */}
+      {feedMode === 'shorts' && (
+        <div data-testid="community-shorts" className="space-y-4">
+          {shortsLoading && shorts.length === 0 ? (
+            skeletonCards(2)
+          ) : shorts.length === 0 ? (
+            <div className="glass-surface rounded-[1.75rem] p-8 text-center text-sm text-slate-500 dark:text-slate-400 space-y-3">
+              <Clapperboard className="mx-auto h-8 w-8 text-violet-400" />
+              <p>
+                {isEn
+                  ? 'No video posts yet. Publish a video and it will appear here in Shorts.'
+                  : 'لا توجد فيديوهات بعد. انشر فيديو وسيظهر هنا في Shorts.'}
+              </p>
+              <button
+                type="button"
+                onClick={focusComposer}
+                className="community-publish-btn rounded-2xl px-4 py-2.5 text-sm font-extrabold text-white"
+              >
+                {isEn ? 'Publish a video' : 'انشر فيديو'}
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="mx-auto w-full max-w-[430px] space-y-4">
+                {shorts.map((post) => (
+                  <section
+                    key={post.id}
+                    data-short-id={post.id}
+                    data-testid="community-short-card"
+                    className="relative h-[min(78dvh,720px)] snap-start overflow-hidden rounded-[1.75rem] bg-black shadow-2xl"
+                  >
+                    {post.video && (
+                      <Suspense
+                        fallback={
+                          <div className="flex h-full items-center justify-center text-white">
+                            <Loader2 className="h-8 w-8 animate-spin" />
+                          </div>
+                        }
+                      >
+                        <CommunityVideoPlayer
+                          video={post.video}
+                          isEn={isEn}
+                          shortsMode
+                          active={activeShortId === post.id}
+                          testId={`community-short-player-${post.id}`}
+                        />
+                      </Suspense>
+                    )}
+                    <div className="pointer-events-none absolute inset-x-0 top-0 bg-gradient-to-b from-black/65 to-transparent p-4 pb-10 text-white">
+                      <p className="text-sm font-extrabold">{post.authorName}</p>
+                      {post.text && (
+                        <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-white/85">
+                          {post.text}
+                        </p>
+                      )}
+                    </div>
+                  </section>
+                ))}
+              </div>
+              <div ref={shortsSentinelRef} className="h-2" />
+              {shortsLoading && (
+                <p className="flex items-center justify-center gap-2 py-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  {isEn ? 'Loading more shorts…' : 'جاري تحميل المزيد من Shorts…'}
+                </p>
+              )}
+              {!shortsHasMore && shorts.length > 0 && (
+                <p className="py-2 text-center text-[11px] text-slate-400">
+                  {isEn ? 'You reached the end of Shorts.' : 'وصلت إلى نهاية Shorts.'}
+                </p>
+              )}
+            </>
+          )}
         </div>
+      )}
+
+      {/* Feed List */}
+      {feedMode === 'feed' && (<>
+      {isLoading && posts.length === 0 ? (
+        skeletonCards(3)
       ) : filteredPosts.length === 0 ? (
         <div className="glass-surface rounded-3xl p-8 text-center text-xs text-slate-500 dark:text-slate-400 space-y-2">
           <p>
@@ -722,7 +1373,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
               <article
                 key={post.id}
                 data-testid={post.isPinned ? 'pinned-welcome-post-card' : 'community-post-card'}
-                className={`glass-surface rounded-3xl p-4 sm:p-5 space-y-3 ${
+                className={`community-post-card glass-surface rounded-[1.75rem] p-4 sm:p-5 space-y-3 ${
                   post.isPinned
                     ? 'border border-sky-400/60 dark:border-sky-500/45 bg-gradient-to-br from-sky-500/10 via-indigo-500/5 to-transparent shadow-sm'
                     : ''
@@ -881,13 +1532,29 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
                       src={post.imageDataUrl}
                       alt={post.authorName}
                       onClick={() => setLightboxImage(post.imageDataUrl!)}
-                      className="w-full max-h-96 object-cover rounded-2xl border border-slate-200/70 dark:border-slate-700/70 cursor-pointer hover:opacity-95 transition-opacity"
+                      loading="lazy" className="community-post-media border border-slate-200/70 dark:border-slate-700/70 cursor-pointer hover:opacity-95 transition-opacity"
                     />
                   </div>
                 )}
 
+                {post.video && (
+                  <Suspense
+                    fallback={
+                      <div className="flex aspect-video w-full items-center justify-center rounded-[1.25rem] bg-black text-white">
+                        <Loader2 className="h-8 w-8 animate-spin" />
+                      </div>
+                    }
+                  >
+                    <CommunityVideoPlayer
+                      video={post.video}
+                      isEn={isEn}
+                      testId={`community-post-video-${post.id}`}
+                    />
+                  </Suspense>
+                )}
+
                 {/* تعليقات البوست */}
-                <div className="pt-1" data-testid={`post-comments-section-${post.id}`}>
+                <div className="community-action-bar" data-testid={`post-comments-section-${post.id}`}>
                   <button
                     type="button"
                     onClick={() => toggleComments(post.id)}
@@ -1017,6 +1684,201 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
             );
           })}
         </div>
+      )}
+
+      {/* Infinite-scroll sentinel + explicit fallback */}
+      {!searchQuery && (
+        <div className="space-y-3">
+          <div ref={sentinelRef} className="h-2" data-testid="posts-scroll-sentinel" />
+          {isLoadingMore && skeletonCards(1)}
+          {hasMore && !isLoadingMore && (
+            <button
+              type="button"
+              data-testid="posts-load-more-btn"
+              onClick={() => void loadMorePosts()}
+              className="glass-surface mx-auto flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-extrabold text-slate-700 dark:text-slate-100"
+            >
+              {isEn ? 'Load more posts' : 'تحميل المزيد من المنشورات'}
+            </button>
+          )}
+          {!hasMore && posts.length > 0 && (
+            <p className="py-2 text-center text-[11px] text-slate-400 dark:text-slate-500">
+              {isEn ? 'You reached the end of the feed.' : 'وصلت إلى نهاية الخلاصة.'}
+            </p>
+          )}
+        </div>
+      )}
+      </>)}
+        </main>
+
+        {/* ---- Trending / active members rail (real data only) ---- */}
+        <aside className="hidden xl:block" data-testid="community-side-rail">
+          <div className="community-sticky space-y-4">
+            <section className="glass-surface rounded-[1.75rem] p-4">
+              <h3 className="community-rail-title flex items-center gap-2 text-slate-900 dark:text-white">
+                <TrendingUp className="h-4 w-4 text-sky-500" />
+                {isEn ? 'Trending in the community' : 'الرائج في المجتمع'}
+              </h3>
+              {railData.tags.length > 0 ? (
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {railData.tags.map(({ tag, count }) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => {
+                        setFeedMode('feed');
+                        setSearchQuery(tag);
+                      }}
+                      className="community-chip text-sky-700 dark:text-sky-300"
+                    >
+                      <Hash className="h-3 w-3" />
+                      {tag.replace(/^#/, '')}
+                      <span className="font-mono-num opacity-70">{count}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                  {isEn
+                    ? 'No hashtags yet — add #tags to posts and they will trend here.'
+                    : 'لا وسوم بعد — أضف #وسماً في منشورك وسيظهر هنا.'}
+                </p>
+              )}
+              {railData.pinned && (
+                <div className="mt-3 rounded-2xl bg-sky-500/10 p-3 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  <p className="mb-1 flex items-center gap-1 font-extrabold text-sky-700 dark:text-sky-300">
+                    <Pin className="h-3.5 w-3.5" />
+                    {isEn ? 'Pinned' : 'منشور مثبت'}
+                  </p>
+                  <p className="line-clamp-3">{railData.pinned.text}</p>
+                </div>
+              )}
+              {railData.latest && (
+                <p className="mt-3 text-[11px] text-slate-500 dark:text-slate-400">
+                  {isEn ? 'Latest activity' : 'آخر نشاط'}: {railData.latest.authorName} ·{' '}
+                  {formatRelativeTime(railData.latest.createdAt, language)}
+                </p>
+              )}
+            </section>
+
+            <section className="glass-surface rounded-[1.75rem] p-4">
+              <h3 className="community-rail-title flex items-center gap-2 text-slate-900 dark:text-white">
+                <Users className="h-4 w-4 text-violet-500" />
+                {isEn ? 'Active members' : 'أعضاء نشطون'}
+              </h3>
+              {railData.authors.length > 0 ? (
+                <ul className="mt-3 space-y-1">
+                  {railData.authors.map((author) => (
+                    <li key={author.name}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFeedMode('feed');
+                          setSearchQuery(author.name);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-2xl px-2 py-2 text-start transition hover:bg-sky-500/10"
+                      >
+                        {author.avatar ? (
+                          <img src={author.avatar} alt="" className="h-9 w-9 rounded-xl object-cover" />
+                        ) : (
+                          <span className="community-gradient flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[11px] font-extrabold text-white">
+                            {getInitials(author.name)}
+                          </span>
+                        )}
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                            {author.name}
+                          </span>
+                          {author.bio && (
+                            <span className="block truncate text-[10px] text-slate-500 dark:text-slate-400">
+                              {author.bio}
+                            </span>
+                          )}
+                        </span>
+                        <span className="font-mono-num shrink-0 rounded-full bg-violet-500/15 px-2 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300">
+                          {author.count} {isEn ? 'posts' : 'منشور'}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                  {isEn ? 'Members will appear here as they post.' : 'سيظهر الأعضاء هنا عند النشر.'}
+                </p>
+              )}
+            </section>
+
+            <section className="glass-surface rounded-[1.75rem] p-4" data-testid="community-games-rail">
+              <h3 className="community-rail-title flex items-center gap-2 text-slate-900 dark:text-white">
+                <Gamepad2 className="h-4 w-4 text-violet-500" />
+                {isEn ? 'Games' : 'الألعاب'}
+              </h3>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                {isEn
+                  ? 'Memory cards, snake, and guessing — scores stay on this device.'
+                  : 'ذاكرة بطاقات وثعبان وتخمين — الدرجات محفوظة على جهازك.'}
+              </p>
+              <button
+                type="button"
+                data-testid="community-games-open-btn"
+                onClick={() => setGamesOpen(true)}
+                className="community-publish-btn mt-3 flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-sm font-extrabold text-white"
+              >
+                <Gamepad2 className="h-4 w-4" />
+                {isEn ? 'Play now' : 'العب الآن'}
+              </button>
+            </section>
+          </div>
+        </aside>
+      </div>
+
+      {/* Mobile bottom bar + floating create button */}
+      <button
+        type="button"
+        data-testid="community-fab"
+        onClick={focusComposer}
+        aria-label={isEn ? 'Create post' : 'إنشاء منشور'}
+        className="community-fab"
+      >
+        <Plus className="h-6 w-6" />
+      </button>
+      <nav
+        data-testid="community-bottom-bar"
+        aria-label={isEn ? 'Community' : 'المجتمع'}
+        className="community-bottom-bar lg:hidden"
+      >
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              data-testid={`community-bottom-${item.id}`}
+              data-active={item.active}
+              onClick={item.onClick}
+              className={`relative flex flex-1 flex-col items-center gap-0.5 rounded-2xl px-1 py-2 text-[10px] font-extrabold ${
+                item.active
+                  ? 'community-gradient text-white shadow'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <Icon className="h-5 w-5" />
+              {item.label}
+              {item.badge ? (
+                <span className="absolute end-2 top-1 rounded-full bg-rose-500 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                  {item.badge}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </nav>
+
+      {gamesOpen && (
+        <Suspense fallback={null}>
+          <CommunityGamesModal isEn={isEn} onClose={() => setGamesOpen(false)} />
+        </Suspense>
       )}
 
       {/* Simple Lightbox Preview */}

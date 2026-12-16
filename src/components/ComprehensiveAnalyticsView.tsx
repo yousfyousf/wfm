@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Area,
@@ -68,6 +68,11 @@ import {
   type AnalyticsPanelId,
 } from '../utils/analyticsConfig';
 import { useLanguage } from '../utils/i18n';
+
+// Power-BI-style indicators load on demand inside the analytics route.
+const InteractiveIndicators = lazy(() =>
+  import('./InteractiveIndicators').then((m) => ({ default: m.InteractiveIndicators }))
+);
 import type { PendingSaveFileRequest } from './SaveFileAsModal';
 
 export interface ComprehensiveAnalyticsTemplateOption {
@@ -859,6 +864,32 @@ export const ComprehensiveAnalyticsView: React.FC<
           </div>
         </div>
       </div>
+
+      {activeFormModel.mode !== 'flowmeter' && (
+        <Suspense
+          fallback={
+            <div
+              data-testid="indicators-skeleton"
+              className="glass-surface animate-pulse rounded-[1.75rem] p-6 space-y-4"
+            >
+              <div className="h-4 w-44 rounded-full bg-slate-400/25" />
+              <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+                {[0, 1, 2, 3].map((i) => (
+                  <div key={i} className="h-28 rounded-3xl bg-slate-400/15" />
+                ))}
+              </div>
+              <div className="h-48 rounded-3xl bg-slate-400/12" />
+            </div>
+          }
+        >
+          <InteractiveIndicators
+            reports={activeTemplateReports}
+            thresholdMinutes={effectiveThreshold}
+            isEn={isEn}
+            isDarkMode={isDarkMode}
+          />
+        </Suspense>
+      )}
 
       {/* Glassmorphic Analysis Template Selector Card with Real-Time Search & Mode Switcher */}
       <div

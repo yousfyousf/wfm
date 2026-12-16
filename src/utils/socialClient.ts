@@ -1,10 +1,13 @@
 import {
   deleteJsonFromBackendEndpoints,
+  ensureOperatorSessionToken,
+  getCachedOperatorTokenHeader,
   getJsonFromBackendEndpoints,
   getOrCreateDeviceId,
   patchJsonToBackendEndpoints,
   postJsonToBackendEndpoints,
   putJsonToBackendEndpoints,
+  resolveApiEndpoints,
 } from './telemetrySync';
 import { loadOperatorProfile } from './operatorProfile';
 import { toUserFacingError } from './userFacingError';
@@ -45,6 +48,26 @@ export interface DirectoryProfileEntry {
   updatedAt: string;
 }
 
+export interface SocialPostVideoRendition {
+  mediaId: string;
+  label: string;
+  width: number;
+  height: number;
+  bitrateKbps: number;
+  mimeType: string;
+  sizeBytes: number;
+  /** Signed, expiring stream URL issued by the server with the feed. */
+  url?: string;
+}
+
+export interface SocialPostVideo {
+  durationSec: number;
+  width: number;
+  height: number;
+  posterDataUrl?: string;
+  renditions: SocialPostVideoRendition[];
+}
+
 export interface SocialPostItem {
   id: string;
   authorKey: string;
@@ -55,9 +78,36 @@ export interface SocialPostItem {
   title?: string;
   text: string;
   imageDataUrl?: string;
+  video?: SocialPostVideo;
   isPinned?: boolean;
   createdAt: string;
   updatedAt?: string;
+}
+
+/** Signed media URLs arrive root-relative; pin them to the backend origin. */
+export function absolutizePostVideoUrls(post: SocialPostItem): SocialPostItem {
+  if (!post.video) return post;
+  const probe = resolveApiEndpoints('/api/media/probe')[0] || '/api/media/probe';
+  const origin = probe.startsWith('http') ? new URL(probe).origin : '';
+  if (!origin) return post;
+  return {
+    ...post,
+    video: {
+      ...post.video,
+      renditions: post.video.renditions.map((r) =>
+        r.url && r.url.startsWith('/') ? { ...r, url: `${origin}${r.url}` } : r
+      ),
+    },
+  };
+}
+
+export interface PostsPage {
+  ok: boolean;
+  posts: SocialPostItem[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  total: number;
+  error?: string;
 }
 
 export interface ChatThreadSummary {
@@ -365,14 +415,131 @@ export async function fetchPostsFeed(): Promise<{
   }>(`/api/posts?${qs}`, { headers: buildActorHeaders() });
   return {
     ok: outcome.ok,
-    posts: outcome.data?.posts || [],
+    posts: (outcome.data?.posts || []).map(absolutizePostVideoUrls),
     error: outcome.error,
   };
+}
+
+export async function fetchPostsPage(params?: {
+  limit?: number;
+  cursor?: string | null;
+}): Promise<PostsPage> {
+  void syncRemoteProfanityRules();
+  const qs = new URLSearchParams(buildActorQuery());
+  qs.set('limit', String(params?.limit ?? 10));
+  if (params?.cursor) qs.set('cursor', params.cursor);
+  const outcome = await getJsonFromBackendEndpoints<{
+    ok: boolean;
+    posts?: SocialPostItem[];
+    nextCursor?: string | null;
+    hasMore?: boolean;
+    total?: number;
+  }>(`/api/posts?${qs.toString()}`, { headers: buildActorHeaders() });
+  return {
+    ok: outcome.ok,
+    posts: (outcome.data?.posts || []).map(absolutizePostVideoUrls),
+    nextCursor: outcome.data?.nextCursor ?? null,
+    hasMore: Boolean(outcome.data?.hasMore),
+    total: outcome.data?.total ?? (outcome.data?.posts || []).length,
+    error: outcome.error,
+  };
+}
+
+export async function fetchShortsPage(params?: {
+  limit?: number;
+  cursor?: string | null;
+}): Promise<PostsPage> {
+  const qs = new URLSearchParams(buildActorQuery());
+  qs.set('limit', String(params?.limit ?? 6));
+  if (params?.cursor) qs.set('cursor', params.cursor);
+  const outcome = await getJsonFromBackendEndpoints<{
+    ok: boolean;
+    posts?: SocialPostItem[];
+    nextCursor?: string | null;
+    hasMore?: boolean;
+    total?: number;
+  }>(`/api/posts/shorts?${qs.toString()}`, { headers: buildActorHeaders() });
+  return {
+    ok: outcome.ok,
+    posts: (outcome.data?.posts || []).map(absolutizePostVideoUrls),
+    nextCursor: outcome.data?.nextCursor ?? null,
+    hasMore: Boolean(outcome.data?.hasMore),
+    total: outcome.data?.total ?? (outcome.data?.posts || []).length,
+    error: outcome.error,
+  };
+}
+
+/**
+ * Upload one encoded video rendition (binary body) with real progress.
+ * Tries the resolved backend endpoints in order, like the JSON helpers.
+ */
+export async function uploadVideoRendition(params: {
+  blob: Blob;
+  mimeType: string;
+  label: string;
+  width: number;
+  height: number;
+  bitrateKbps: number;
+  durationSec: number;
+  onProgress?: (ratio: number) => void;
+}): Promise<{ ok: boolean; mediaId?: string; sizeBytes?: number; error?: string }> {
+  await ensureOperatorSessionToken().catch(() => null);
+  const qs = new URLSearchParams({
+    label: params.label,
+    width: String(params.width),
+    height: String(params.height),
+    bitrateKbps: String(params.bitrateKbps),
+    durationSec: String(Math.max(1, Math.round(params.durationSec))),
+  });
+  const endpoints = resolveApiEndpoints(`/api/posts/media?${qs.toString()}`);
+  const headers: Record<string, string> = {
+    ...buildActorHeaders(),
+    ...getCachedOperatorTokenHeader(),
+    'Content-Type': params.mimeType,
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  let lastError = 'تعذر رفع الفيديو.';
+  for (const endpoint of endpoints) {
+    try {
+      const result = await new Promise<{ status: number; text: string }>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', endpoint, true);
+        xhr.withCredentials = endpoint.startsWith('/') || endpoint.startsWith(window.location.origin);
+        for (const [key, value] of Object.entries(headers)) xhr.setRequestHeader(key, value);
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable) params.onProgress?.(event.loaded / event.total);
+        };
+        xhr.onload = () => resolve({ status: xhr.status, text: xhr.responseText || '' });
+        xhr.onerror = () => reject(new Error('network'));
+        xhr.ontimeout = () => reject(new Error('timeout'));
+        xhr.timeout = 120_000;
+        xhr.send(params.blob);
+      });
+      let parsed: { ok?: boolean; media?: { id?: string; sizeBytes?: number }; error?: string } = {};
+      try {
+        parsed = JSON.parse(result.text) as typeof parsed;
+      } catch {
+        // non-JSON response: fall through to status handling
+      }
+      if (result.status >= 200 && result.status < 300 && parsed.ok && parsed.media?.id) {
+        params.onProgress?.(1);
+        return { ok: true, mediaId: parsed.media.id, sizeBytes: parsed.media.sizeBytes };
+      }
+      lastError = parsed.error || lastError;
+      // A structured rejection (size/format/permission) will not heal on
+      // another origin; only network/5xx failures try the next endpoint.
+      if (result.status >= 400 && result.status < 500) break;
+    } catch {
+      lastError = 'تعذر الاتصال بالخادم أثناء رفع الفيديو.';
+    }
+  }
+  return { ok: false, error: lastError };
 }
 
 export async function createSocialPost(params: {
   text: string;
   imageDataUrl?: string;
+  video?: SocialPostVideo;
   clientTempId?: string;
 }): Promise<{ ok: boolean; queuedOffline?: boolean; post?: SocialPostItem; error?: string }> {
   const profile = loadOperatorProfile();
@@ -382,6 +549,14 @@ export async function createSocialPost(params: {
     `post_tmp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (params.video) {
+      // Video renditions already live on the server; queueing the post
+      // offline would orphan them, so video posts require a connection.
+      return {
+        ok: false,
+        error: 'نشر الفيديو يحتاج اتصالاً بالإنترنت. أعد المحاولة عند عودة الاتصال.',
+      };
+    }
     enqueueOfflinePost({
       clientTempId,
       text: params.text,
@@ -409,11 +584,12 @@ export async function createSocialPost(params: {
       text: params.text,
       clientTempId,
       ...(params.imageDataUrl ? { imageDataUrl: params.imageDataUrl } : {}),
+      ...(params.video ? { video: params.video } : {}),
     },
     { headers: buildActorHeaders() }
   );
 
-  if (!outcome.ok && outcome.retriable) {
+  if (!outcome.ok && outcome.retriable && !params.video) {
     // Raw diagnostics stay in the [SyncDiag] console log; users only see a
     // short Arabic message without backend URLs or device ids.
     setLastSyncError(
@@ -440,7 +616,7 @@ export async function createSocialPost(params: {
 
   return {
     ok: outcome.ok,
-    post: outcome.data?.post,
+    post: outcome.data?.post ? absolutizePostVideoUrls(outcome.data.post) : undefined,
     error: outcome.error,
   };
 }
@@ -488,7 +664,7 @@ export async function flushPostsOfflineOutbox(): Promise<number> {
 
 export async function updateSocialPost(
   postId: string,
-  params: { text?: string; imageDataUrl?: string; removeImage?: boolean }
+  params: { text?: string; imageDataUrl?: string; removeImage?: boolean; removeVideo?: boolean }
 ): Promise<{ ok: boolean; post?: SocialPostItem; error?: string }> {
   const profile = loadOperatorProfile();
   const deviceId = getOrCreateDeviceId();
@@ -816,24 +992,41 @@ export async function fetchChatThreads(): Promise<{
   };
 }
 
-export async function fetchChatMessages(peerKey: string): Promise<{
+export async function fetchChatMessages(
+  peerKey: string,
+  page?: { limit?: number; beforeId?: string | null }
+): Promise<{
   ok: boolean;
   callerKey?: string;
   messages: InternalChatMessage[];
+  hasMore: boolean;
+  nextBeforeId: string | null;
+  total: number;
   error?: string;
 }> {
-  const qs = buildActorQuery();
+  const qs = new URLSearchParams(buildActorQuery());
+  qs.set('peerKey', peerKey);
+  if (page) {
+    qs.set('limit', String(page.limit ?? 40));
+    if (page.beforeId) qs.set('beforeId', page.beforeId);
+  }
   const outcome = await getJsonFromBackendEndpoints<{
     ok: boolean;
     callerKey?: string;
     messages?: InternalChatMessage[];
-  }>(`/api/chat/messages?${qs}&peerKey=${encodeURIComponent(peerKey)}`, {
+    hasMore?: boolean;
+    nextBeforeId?: string | null;
+    total?: number;
+  }>(`/api/chat/messages?${qs.toString()}`, {
     headers: buildActorHeaders(),
   });
   return {
     ok: outcome.ok,
     callerKey: outcome.data?.callerKey,
     messages: outcome.data?.messages || [],
+    hasMore: Boolean(outcome.data?.hasMore),
+    nextBeforeId: outcome.data?.nextBeforeId ?? null,
+    total: outcome.data?.total ?? (outcome.data?.messages || []).length,
     error: outcome.error,
   };
 }
@@ -975,4 +1168,62 @@ export async function markChatThreadRead(peerKey: string): Promise<boolean> {
     { headers: buildActorHeaders() }
   );
   return outcome.ok;
+}
+
+// ---------------- WhatsApp import (official webhook inbox) ----------------
+export interface WhatsAppImportItem {
+  id: string;
+  messageId: string;
+  from: string;
+  senderName: string;
+  text: string;
+  receivedAt: string;
+  status: 'pending' | 'imported' | 'rejected' | 'failed';
+  error?: string;
+}
+
+export interface WhatsAppImportHealth {
+  configured: boolean;
+  pending: number;
+  failed: number;
+  imported: number;
+  lastReceivedAt: string | null;
+}
+
+export async function fetchWhatsAppImports(): Promise<{
+  ok: boolean;
+  health?: WhatsAppImportHealth;
+  items: WhatsAppImportItem[];
+  error?: string;
+}> {
+  const qs = buildActorQuery();
+  const outcome = await getJsonFromBackendEndpoints<{
+    ok: boolean;
+    health?: WhatsAppImportHealth;
+    items?: WhatsAppImportItem[];
+  }>(`/api/whatsapp/imports?${qs}`, { headers: buildActorHeaders() });
+  return {
+    ok: outcome.ok,
+    health: outcome.data?.health,
+    items: outcome.data?.items || [],
+    error: outcome.error,
+  };
+}
+
+export async function markWhatsAppImport(
+  id: string,
+  status: 'imported' | 'rejected' | 'pending'
+): Promise<{ ok: boolean; error?: string }> {
+  const profile = loadOperatorProfile();
+  const outcome = await patchJsonToBackendEndpoints<{ ok: boolean }>(
+    `/api/whatsapp/imports/${encodeURIComponent(id)}`,
+    {
+      deviceId: getOrCreateDeviceId(),
+      operatorName: profile.name || 'مستخدم_عام',
+      operatorPhone: profile.phone || '',
+      status,
+    },
+    { headers: buildActorHeaders() }
+  );
+  return { ok: outcome.ok, error: outcome.error };
 }

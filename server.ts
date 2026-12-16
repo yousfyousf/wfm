@@ -52,8 +52,42 @@ import {
   createSocialStore,
   normalizeCanonicalPhoneDigits,
   resolveCanonicalUserKey,
+  sanitizePostVideo,
   toPublicPost,
+  type PublicPost,
 } from './server/socialStore.js';
+import {
+  createWhatsAppSettingsStore,
+  isWhatsAppAlertConfigured,
+  sendWhatsAppAlert,
+  whatsAppAlertEnv,
+} from './server/whatsappAlerts.js';
+import {
+  buildDailySummaryExcel,
+  buildFullMonthExcel,
+  isDailyExportDue,
+  isMonthlyExportDue,
+  previousMonthYear,
+  previousDayIso,
+  riyadhParts,
+  sendWhatsAppDocument,
+} from './server/dailyWhatsAppExport.js';
+import {
+  parseWhatsAppMessage,
+  parsedToReportRecord,
+  stripRegisterCommand,
+} from './src/utils/whatsappImport.js';
+import {
+  createWhatsAppImportStore,
+  extractWhatsAppWebhookMessages,
+} from './server/whatsappImportStore.js';
+import {
+  createMediaStore,
+  parseByteRange,
+  toPublicMediaMeta,
+  MAX_MEDIA_PER_POST_BYTES,
+  MAX_MEDIA_RENDITION_BYTES,
+} from './server/mediaStore.js';
 import { createPostgresSocialAdapter } from './server/socialDurableStore.js';
 import {
   atomicWriteJsonSync,
@@ -303,6 +337,14 @@ async function startServer() {
 
   app.use((req, res, next) => {
     const reqPath = (req.path || '').toLowerCase();
+    // Binary video upload + WhatsApp webhook (raw body for HMAC signature).
+    if (
+      req.method === 'POST' &&
+      (reqPath === '/api/posts/media' || reqPath === '/api/whatsapp/webhook')
+    ) {
+      next();
+      return;
+    }
     const matched = PAYLOAD_LIMIT_ROUTES.find(
       (route) => reqPath === route.prefix || reqPath.startsWith(`${route.prefix}/`)
     );
@@ -386,6 +428,127 @@ async function startServer() {
     );
   }
   socialStore.ensureWelcomePost();
+  const mediaStore = createMediaStore({
+    filePath: path.join(serverDataDir, 'social-media.json'),
+    durableAdapter: socialDurableAdapter,
+  });
+  void mediaStore.refreshFromDurable(true).catch(() => undefined);
+  const whatsAppImportStore = createWhatsAppImportStore({
+    filePath: path.join(serverDataDir, 'whatsapp-imports.json'),
+    durableAdapter: socialDurableAdapter,
+  });
+  void whatsAppImportStore.refreshFromDurable(true).catch(() => undefined);
+  const whatsAppWebhookConfigured = Boolean(
+    process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || process.env.WHATSAPP_APP_SECRET
+  );
+  const whatsAppSettingsStore = createWhatsAppSettingsStore({
+    filePath: path.join(serverDataDir, 'whatsapp-settings.json'),
+    durableAdapter: socialDurableAdapter,
+  });
+  void whatsAppSettingsStore.refreshFromDurable().catch(() => undefined);
+
+  // Supervisor alert on registration/import failure (official Cloud API).
+  // Fire-and-forget with a small cooldown so failures cannot spam.
+  let lastWhatsAppAlertAt = 0;
+  const alertSupervisorOnFailure = (reason: string) => {
+    const settings = whatsAppSettingsStore.get();
+    if (!settings.alertsEnabled || !settings.alertPhone) return;
+    if (Date.now() - lastWhatsAppAlertAt < 5 * 60 * 1000) return;
+    lastWhatsAppAlertAt = Date.now();
+    void sendWhatsAppAlert({
+      toPhone: settings.alertPhone,
+      text: `تنبيه نظام المتابعة: حدثت مشكلة في تسجيل/استيراد بلاغات واتساب. ${reason}`,
+      env: whatsAppAlertEnv(),
+    }).then((outcome) => {
+      whatsAppSettingsStore.update(
+        outcome.ok
+          ? { lastAlertAt: new Date().toISOString(), lastAlertError: undefined }
+          : { lastAlertError: outcome.error || 'فشل إرسال تنبيه واتساب' }
+      );
+    }).catch(() => undefined);
+  };
+
+  // Signed, expiring media URLs: <video> cannot send auth headers, so the
+  // authenticated feed response carries a short-lived HMAC capability URL.
+  const MEDIA_URL_TTL_MS = 6 * 60 * 60 * 1000;
+  const signMediaUrl = (mediaId: string): string => {
+    const exp = Date.now() + MEDIA_URL_TTL_MS;
+    const sig = crypto
+      .createHmac('sha256', serverEnv.dashboardSigningSecret)
+      .update(`media.${mediaId}.${exp}`)
+      .digest('base64url');
+    return `/api/media/${encodeURIComponent(mediaId)}?exp=${exp}&sig=${sig}`;
+  };
+  const verifyMediaSignature = (mediaId: string, expRaw: unknown, sigRaw: unknown): boolean => {
+    const exp = Number(expRaw);
+    const sig = typeof sigRaw === 'string' ? sigRaw : '';
+    if (!Number.isFinite(exp) || exp < Date.now() || !sig) return false;
+    const expected = crypto
+      .createHmac('sha256', serverEnv.dashboardSigningSecret)
+      .update(`media.${mediaId}.${exp}`)
+      .digest('base64url');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  };
+  const withSignedVideoUrls = <T extends PublicPost>(post: T) => {
+    if (!post.video) return post;
+    return {
+      ...post,
+      video: {
+        ...post.video,
+        renditions: post.video.renditions.map((r) => ({ ...r, url: signMediaUrl(r.mediaId) })),
+      },
+    };
+  };
+  // Audit trail: community/dashboard post mutations land in the same
+  // telemetry operations log the dashboard already renders (who + when).
+  const recordCommunityAudit = (params: {
+    actorName: string;
+    actorPhone?: string;
+    deviceId: string;
+    actionType: 'COMMUNITY_POST_CREATE' | 'COMMUNITY_POST_UPDATE' | 'COMMUNITY_POST_DELETE';
+    summary: string;
+    postId: string;
+  }) => {
+    try {
+      telemetryStore.recordEvent({
+        deviceId: params.deviceId || 'unknown_device',
+        operatorName: params.actorName || 'مستخدم_عام',
+        operatorPhone: params.actorPhone || '',
+        actionType: params.actionType,
+        actionSummary: params.summary,
+        version: APP_VERSION,
+        reportId: params.postId,
+        metadata: { postId: params.postId, source: 'community' },
+      });
+    } catch {
+      // Auditing must never break the mutation itself.
+    }
+  };
+  const validateVideoAttachment = (
+    rawVideo: unknown,
+    ownerKey: string,
+    isOwner: boolean
+  ): { video?: ReturnType<typeof sanitizePostVideo>; error?: string } => {
+    if (rawVideo === undefined || rawVideo === null) return {};
+    const video = sanitizePostVideo(rawVideo);
+    if (!video) return { error: 'بيانات الفيديو غير صالحة أو تجاوزت الحدود المسموحة.' };
+    let total = 0;
+    for (const rendition of video.renditions) {
+      const item = mediaStore.getMedia(rendition.mediaId);
+      if (!item) return { error: 'إحدى نسخ الفيديو غير موجودة على الخادم. أعد الرفع.' };
+      if (!isOwner && item.ownerKey !== ownerKey) {
+        return { error: 'لا تملك صلاحية إرفاق فيديو رفعه مستخدم آخر.' };
+      }
+      if (item.postId) return { error: 'هذا الفيديو مرتبط بمنشور آخر بالفعل.' };
+      total += item.sizeBytes;
+    }
+    if (total > MAX_MEDIA_PER_POST_BYTES) {
+      return { error: 'إجمالي حجم نسخ الفيديو يتجاوز الحد الأقصى للمنشور (16MB).' };
+    }
+    return { video };
+  };
   // Durable (SQL) persistence failure must not make editing impossible in
   // publishes without SQL (AI Studio): the change is already applied and
   // saved locally/in-memory, so succeed with an explicit warning header
@@ -3334,7 +3497,517 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     await socialStore.refreshFromDurable();
     const actor = requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
-    res.json({ ok: true, posts: socialStore.listPosts() });
+    // Paginated feed when limit/cursor are present (infinite scroll);
+    // legacy full list otherwise for older clients.
+    if (req.query.limit !== undefined || req.query.cursor !== undefined) {
+      const page = socialStore.listPostsPage({ limit: req.query.limit, cursor: req.query.cursor });
+      res.json({ ok: true, ...page, posts: page.posts.map(withSignedVideoUrls) });
+      return;
+    }
+    res.json({ ok: true, posts: socialStore.listPosts().map(withSignedVideoUrls) });
+  });
+
+  app.get('/api/posts/shorts', async (req, res) => {
+    await socialStore.refreshFromDurable();
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
+    const page = socialStore.listShortsPage({ limit: req.query.limit, cursor: req.query.cursor });
+    res.json({ ok: true, ...page, posts: page.posts.map(withSignedVideoUrls) });
+  });
+
+  // One quality rendition per request (binary body, metadata in query).
+  app.post(
+    '/api/posts/media',
+    express.raw({ type: () => true, limit: `${Math.ceil(MAX_MEDIA_RENDITION_BYTES / 1024 / 1024) + 1}mb` }),
+    async (req, res) => {
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      if (
+        !takeRateLimitSlot(`posts-media:${getRequestIp(req)}:${actor.callerKey}`, 40, 10 * 60 * 1000)
+      ) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز حد رفع الفيديو المؤقت.' });
+        return;
+      }
+      await mediaStore.refreshFromDurable();
+      const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const outcome = mediaStore.addMedia({
+        ownerKey: actor.callerKey,
+        mimeType: String(req.headers['content-type'] || ''),
+        label: req.query.label,
+        width: req.query.width,
+        height: req.query.height,
+        bitrateKbps: req.query.bitrateKbps,
+        durationSec: req.query.durationSec,
+        data: body,
+      });
+      if (!outcome.ok) {
+        res.status(outcome.status).json({ ok: false, error: outcome.error });
+        return;
+      }
+      try {
+        await mediaStore.flushPersistence();
+      } catch {
+        res.setHeader('X-Persistence-Warning', 'media-local-only');
+      }
+      res.status(201).json({ ok: true, media: toPublicMediaMeta(outcome.item) });
+    }
+  );
+
+  app.get('/api/media/:id', async (req, res) => {
+    const mediaId = sanitizeTextField(req.params.id, 64);
+    if (!verifyMediaSignature(mediaId, req.query.exp, req.query.sig)) {
+      res.status(403).json({ ok: false, error: 'رابط الفيديو غير صالح أو منتهي الصلاحية.' });
+      return;
+    }
+    let item = mediaStore.getMedia(mediaId);
+    if (!item) {
+      await mediaStore.refreshFromDurable();
+      item = mediaStore.getMedia(mediaId);
+    }
+    if (!item) {
+      res.status(404).json({ ok: false, error: 'الفيديو غير موجود.' });
+      return;
+    }
+    const data = Buffer.from(item.dataBase64, 'base64');
+    res.setHeader('Content-Type', item.mimeType);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    const range = parseByteRange(
+      typeof req.headers.range === 'string' ? req.headers.range : undefined,
+      data.length
+    );
+    if (range === 'unsatisfiable') {
+      res.setHeader('Content-Range', `bytes */${data.length}`);
+      res.status(416).end();
+      return;
+    }
+    if (range) {
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${data.length}`);
+      res.setHeader('Content-Length', String(range.end - range.start + 1));
+      res.end(data.subarray(range.start, range.end + 1));
+      return;
+    }
+    res.setHeader('Content-Length', String(data.length));
+    res.end(data);
+  });
+
+  // ---- WhatsApp import (official Business Platform webhook only) ----
+  // Meta verification handshake.
+  app.get('/api/whatsapp/webhook', (req, res) => {
+    const mode = req.query['hub.mode'];
+    const token = req.query['hub.verify_token'];
+    const challenge = req.query['hub.challenge'];
+    const expected = process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '';
+    if (mode === 'subscribe' && expected && token === expected) {
+      res.status(200).send(String(challenge || ''));
+      return;
+    }
+    res.status(403).json({ ok: false, error: 'WhatsApp webhook verification failed.' });
+  });
+
+  app.post(
+    '/api/whatsapp/webhook',
+    express.raw({ type: () => true, limit: '1mb' }),
+    async (req, res) => {
+      const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const appSecret = process.env.WHATSAPP_APP_SECRET || '';
+      if (appSecret) {
+        const signature = String(req.headers['x-hub-signature-256'] || '');
+        const expected =
+          'sha256=' +
+          crypto.createHmac('sha256', appSecret).update(raw).digest('hex');
+        const a = Buffer.from(signature);
+        const b = Buffer.from(expected);
+        if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+          whatsAppImportStore.recordFailure('رفض Webhook: توقيع غير صالح (X-Hub-Signature-256).');
+          alertSupervisorOnFailure('وصل Webhook بتوقيع غير صالح وتم رفضه.');
+          res.status(403).json({ ok: false, error: 'Invalid signature.' });
+          return;
+        }
+      }
+      let payload: unknown;
+      try {
+        payload = JSON.parse(raw.toString('utf8') || '{}');
+      } catch {
+        whatsAppImportStore.recordFailure('تعذر فهم رسالة Webhook: JSON غير صالح.');
+        alertSupervisorOnFailure('تعذر فهم رسالة واتساب واردة (JSON غير صالح).');
+        res.status(400).json({ ok: false, error: 'Invalid JSON.' });
+        return;
+      }
+      await whatsAppImportStore.refreshFromDurable();
+      const messages = extractWhatsAppWebhookMessages(payload);
+      const knownIds = new Set(
+        whatsAppImportStore.list().map((i) => i.messageId).filter(Boolean)
+      );
+      const outcome = whatsAppImportStore.addMessages(messages);
+      for (const message of messages) {
+        if (!message.messageId || !knownIds.has(message.messageId)) {
+          autoRegisterWhatsAppMessage(message);
+        }
+      }
+      await whatsAppImportStore.flushPersistence().catch(() => undefined);
+      // Always 200 for well-formed Meta deliveries (incl. status events).
+      res.json({ ok: true, ...outcome });
+    }
+  );
+
+  app.get('/api/whatsapp/imports', async (req, res) => {
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
+    await whatsAppImportStore.refreshFromDurable();
+    res.json({
+      ok: true,
+      health: whatsAppImportStore.health(whatsAppWebhookConfigured),
+      items: whatsAppImportStore.list().slice(0, 100),
+    });
+  });
+
+  app.patch('/api/whatsapp/imports/:id', async (req, res) => {
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
+    const status = actor.body.status;
+    if (status !== 'imported' && status !== 'rejected' && status !== 'pending') {
+      res.status(400).json({ ok: false, error: 'حالة استيراد غير صالحة.' });
+      return;
+    }
+    const ok = whatsAppImportStore.setStatus(
+      sanitizeTextField(req.params.id, 64),
+      status
+    );
+    if (!ok) {
+      res.status(404).json({ ok: false, error: 'عنصر الاستيراد غير موجود.' });
+      return;
+    }
+    await whatsAppImportStore.flushPersistence().catch(() => undefined);
+    res.json({ ok: true });
+  });
+
+  // Always-on server-side registration: runs on the cloud webhook whether
+  // or not the supervisor's device is on. Confident reports are saved
+  // immediately and confirmed to the supervisor on WhatsApp; doubtful
+  // ones stay pending and trigger a verify alert instead.
+  const notifySupervisorWhatsApp = (text: string) => {
+    const settings = whatsAppSettingsStore.get();
+    if (!settings.alertPhone) return;
+    void sendWhatsAppAlert({
+      toPhone: settings.alertPhone,
+      text,
+      env: whatsAppAlertEnv(),
+    }).catch(() => undefined);
+  };
+  const autoRegisterWhatsAppMessage = (message: {
+    messageId: string;
+    from: string;
+    senderName: string;
+    text: string;
+  }) => {
+    const settings = whatsAppSettingsStore.get();
+    if (!settings.autoRegisterEnabled) return;
+    try {
+      const { text: commandText, commanded } = stripRegisterCommand(message.text);
+      const parsed = parseWhatsAppMessage(commandText, {
+        senderName: message.senderName || message.from,
+        sentAt: new Date().toISOString(),
+      });
+      if (parsed.needsReview) {
+        // Ask the sender for exactly what is missing — never guess.
+        const clarification = `لم أستطع تسجيل البلاغ بعد؛ البيانات الناقصة: ${parsed.missingFields.join('، ') || 'بيانات غير واضحة'}. يرجى إرسالها بصيغة واضحة مثال:\nأمر العمل: WO-12345\nالموقع: الروضة\nنوع البلاغ: تسرب مياه\nوقت الاستلام: 08:10\nوقت الإسناد: 08:20\nثم اكتب «سجّلها».`;
+        void sendWhatsAppAlert({
+          toPhone: message.from,
+          text: clarification,
+          env: whatsAppAlertEnv(),
+        }).catch(() => undefined);
+        const supervisorDigits = settings.alertPhone.replace(/\D/g, '');
+        if (!message.from.replace(/\D/g, '').endsWith(supervisorDigits.slice(-9))) {
+          notifySupervisorWhatsApp(
+            `تنبيه نظام المتابعة: وصلت رسالة واتساب${commanded ? ' بأمر «سجّلها»' : ''} لم تُسجَّل لعدم اكتمال بياناتها (${parsed.missingFields.join('، ') || 'ثقة منخفضة'})، وطُلب توضيح من المرسل. الرسالة بانتظار المراجعة في البرنامج.`
+          );
+        }
+        return;
+      }
+      const record = parsedToReportRecord(parsed, {
+        name: message.senderName || 'استيراد واتساب',
+        phone: message.from,
+      });
+      // Save into the supervisor's own workspace when identifiable by
+      // phone, else a dedicated cloud-import workspace (dashboard +
+      // daily/monthly exports include it either way).
+      const supervisorWorkspace = settings.alertPhone
+        ? userWorkspacesStore
+            .listSummaries()
+            .find(
+              (w) => (w.operatorPhone || '').replace(/\D/g, '').endsWith(settings.alertPhone.slice(-9))
+            )
+        : undefined;
+      const targetKey = supervisorWorkspace?.userKey;
+      const existing = targetKey
+        ? (userWorkspacesStore.getWorkspace(targetKey) as { reports?: Array<{ workOrder?: string }> } | null)
+        : null;
+      const duplicate = (existing?.reports || []).some(
+        (r) => r.workOrder && r.workOrder === record.workOrder
+      );
+      if (!duplicate) {
+        userWorkspacesStore.upsertWorkspace({
+          deviceId: targetKey ? undefined : 'whatsapp-cloud-import',
+          ownerKey: targetKey,
+          operatorName: supervisorWorkspace?.operatorName || 'استيراد واتساب',
+          operatorPhone: settings.alertPhone || message.from,
+          version: APP_VERSION,
+          reports: [record],
+        });
+      }
+      const item = whatsAppImportStore
+        .list()
+        .find((i) => i.messageId === message.messageId && i.status === 'pending');
+      if (item) whatsAppImportStore.setStatus(item.id, 'imported');
+      if (settings.confirmationsEnabled) {
+        const confirmationText = duplicate
+          ? `تأكيد نظام المتابعة: بلاغ ${record.workOrder} مسجل مسبقاً ولم يُكرَّر.`
+          : `تم تسجيل البلاغ بنجاح:\nأمر العمل: ${record.workOrder}\nالموقع: ${record.location}\nالنوع: ${record.reportType || '-'}\nالمقاول: ${record.contractor || '-'}\nوقت الاستلام: ${record.whatsappReceivedTime || '-'} · وقت الإسناد: ${record.assignmentTime || '-'} · التأخير: ${record.assignmentDelayMinutes} دقيقة${record.assignmentIssue ? `\nسبب التأخير: ${record.assignmentIssue}` : ''}`;
+        const supervisorDigits = settings.alertPhone.replace(/\D/g, '');
+        if (!message.from.replace(/\D/g, '').endsWith(supervisorDigits.slice(-9))) {
+          void sendWhatsAppAlert({
+            toPhone: message.from,
+            text: confirmationText,
+            env: whatsAppAlertEnv(),
+          }).catch(() => undefined);
+        }
+        notifySupervisorWhatsApp(
+          duplicate
+            ? `تأكيد نظام المتابعة: بلاغ ${record.workOrder} مسجل مسبقاً ولم يُكرَّر.`
+            : `تم تسجيل بلاغ جديد تلقائياً من واتساب:\nأمر العمل: ${record.workOrder}\nالموقع: ${record.location}\nالنوع: ${record.reportType || '-'}\nالمقاول: ${record.contractor || '-'}\nوقت الاستلام: ${record.whatsappReceivedTime || '-'} · وقت الإسناد: ${record.assignmentTime || '-'} · التأخير: ${record.assignmentDelayMinutes} دقيقة${record.assignmentIssue ? `\nسبب التأخير: ${record.assignmentIssue}` : ''}`
+        );
+      }
+    } catch (err) {
+      whatsAppImportStore.recordFailure(
+        `فشل التسجيل التلقائي: ${err instanceof Error ? err.message : 'خطأ غير معروف'}`
+      );
+      alertSupervisorOnFailure('فشل التسجيل التلقائي لبلاغ واتساب؛ يرجى التأكد في البرنامج.');
+    }
+  };
+
+  let dailyExportRunning = false;
+  const runDailyWhatsAppExport = async (forDate: string) => {
+    if (dailyExportRunning) return { ok: false, error: 'التصدير اليومي يعمل بالفعل.' };
+    dailyExportRunning = true;
+    try {
+      const settings = whatsAppSettingsStore.get();
+      const allReports: unknown[] = [];
+      for (const summary of userWorkspacesStore.listSummaries()) {
+        const workspace = userWorkspacesStore.getWorkspace(summary.userKey) as
+          | { reports?: unknown[] }
+          | null;
+        if (Array.isArray(workspace?.reports)) allReports.push(...workspace.reports);
+      }
+      const built = await buildDailySummaryExcel(
+        allReports as Parameters<typeof buildDailySummaryExcel>[0],
+        forDate
+      );
+      const outcome = await sendWhatsAppDocument({
+        toPhone: settings.alertPhone,
+        buffer: built.buffer,
+        filename: built.filename,
+        caption: `متابعة البلاغات اليومية من ${built.fromDate} إلى ${built.toDate}: ${built.count} بلاغ (الأعمدة التسعة المعتادة).`,
+        env: {
+          ...whatsAppAlertEnv(),
+          exportTemplateName: process.env.WHATSAPP_EXPORT_TEMPLATE || undefined,
+        },
+      });
+      whatsAppSettingsStore.update({
+        lastDailyExportAt: new Date().toISOString(),
+        lastDailyExportForDate: forDate,
+        lastDailyExportStatus: outcome.ok ? 'success' : 'failed',
+        lastDailyExportError: outcome.ok ? undefined : outcome.error,
+        lastDailyExportCount: built.count,
+      });
+      if (!outcome.ok) {
+        alertSupervisorOnFailure(`فشل إرسال Excel البلاغات اليومي (${forDate}).`);
+      }
+      return { ...outcome, count: built.count, forDate };
+    } catch (err) {
+      const error = err instanceof Error ? err.message : 'daily export failed';
+      whatsAppSettingsStore.update({
+        lastDailyExportAt: new Date().toISOString(),
+        lastDailyExportForDate: forDate,
+        lastDailyExportStatus: 'failed',
+        lastDailyExportError: error,
+      });
+      alertSupervisorOnFailure(`فشل تجهيز Excel البلاغات اليومي (${forDate}).`);
+      return { ok: false, error, forDate };
+    } finally {
+      dailyExportRunning = false;
+    }
+  };
+  const runMonthlyWhatsAppExport = async (monthYear: string) => {
+    if (dailyExportRunning) return { ok: false, error: 'تصدير واتساب يعمل بالفعل.' };
+    dailyExportRunning = true;
+    try {
+      const settings = whatsAppSettingsStore.get();
+      const allReports: unknown[] = [];
+      for (const summary of userWorkspacesStore.listSummaries()) {
+        const workspace = userWorkspacesStore.getWorkspace(summary.userKey) as
+          | { reports?: unknown[] }
+          | null;
+        if (Array.isArray(workspace?.reports)) allReports.push(...workspace.reports);
+      }
+      const built = await buildFullMonthExcel(
+        allReports as Parameters<typeof buildFullMonthExcel>[0],
+        monthYear
+      );
+      const outcome = await sendWhatsAppDocument({
+        toPhone: settings.alertPhone,
+        buffer: built.buffer,
+        filename: built.filename,
+        caption: `تقرير الشهر الكامل ${monthYear} بكل الأعمدة: ${built.count} بلاغ.`,
+        env: {
+          ...whatsAppAlertEnv(),
+          exportTemplateName: process.env.WHATSAPP_EXPORT_TEMPLATE || undefined,
+        },
+      });
+      whatsAppSettingsStore.update({
+        lastMonthlyExportAt: new Date().toISOString(),
+        lastMonthlyExportForMonth: monthYear,
+        lastMonthlyExportStatus: outcome.ok ? 'success' : 'failed',
+        lastMonthlyExportError: outcome.ok ? undefined : outcome.error,
+        lastMonthlyExportCount: built.count,
+      });
+      if (!outcome.ok) {
+        alertSupervisorOnFailure(`فشل إرسال تقرير الشهر الكامل (${monthYear}).`);
+      }
+      return { ...outcome, count: built.count, monthYear };
+    } catch (err) {
+      const error = err instanceof Error ? err.message : 'monthly export failed';
+      whatsAppSettingsStore.update({
+        lastMonthlyExportAt: new Date().toISOString(),
+        lastMonthlyExportForMonth: monthYear,
+        lastMonthlyExportStatus: 'failed',
+        lastMonthlyExportError: error,
+      });
+      alertSupervisorOnFailure(`فشل تجهيز تقرير الشهر الكامل (${monthYear}).`);
+      return { ok: false, error, monthYear };
+    } finally {
+      dailyExportRunning = false;
+    }
+  };
+  const dailyExportTimer = setInterval(() => {
+    const settings = whatsAppSettingsStore.get();
+    const { due, forDate } = isDailyExportDue({
+      now: new Date(),
+      enabled: settings.dailyExportEnabled,
+      hour: settings.dailyExportHour,
+      minute: settings.dailyExportMinute,
+      lastRunForDate:
+        settings.lastDailyExportStatus === 'success'
+          ? settings.lastDailyExportForDate
+          : undefined,
+    });
+    const recentlyTried =
+      settings.lastDailyExportForDate === forDate &&
+      settings.lastDailyExportAt &&
+      Date.now() - Date.parse(settings.lastDailyExportAt) < 60 * 60 * 1000;
+    if (due && !recentlyTried) void runDailyWhatsAppExport(forDate);
+    const monthly = isMonthlyExportDue({
+      now: new Date(),
+      enabled: settings.monthlyExportEnabled,
+      hour: settings.dailyExportHour,
+      minute: settings.dailyExportMinute,
+      lastRunForMonth:
+        settings.lastMonthlyExportStatus === 'success'
+          ? settings.lastMonthlyExportForMonth
+          : undefined,
+    });
+    const monthlyRecentlyTried =
+      settings.lastMonthlyExportForMonth === monthly.monthYear &&
+      settings.lastMonthlyExportAt &&
+      Date.now() - Date.parse(settings.lastMonthlyExportAt) < 60 * 60 * 1000;
+    if (monthly.due && !monthlyRecentlyTried) {
+      void runMonthlyWhatsAppExport(monthly.monthYear);
+    }
+  }, 60_000);
+  dailyExportTimer.unref?.();
+
+  app.get('/api/dashboard/whatsapp-settings', async (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    await whatsAppSettingsStore.refreshFromDurable();
+    await whatsAppImportStore.refreshFromDurable();
+    const env = whatsAppAlertEnv();
+    const items = whatsAppImportStore.list();
+    res.json({
+      ok: true,
+      settings: whatsAppSettingsStore.get(),
+      connection: {
+        webhookConfigured: whatsAppWebhookConfigured,
+        alertSendingConfigured: isWhatsAppAlertConfigured(env),
+        alertTemplateConfigured: Boolean(env.templateName),
+        health: whatsAppImportStore.health(whatsAppWebhookConfigured),
+        lastError: items.find((i) => i.status === 'failed')?.error || null,
+      },
+    });
+  });
+
+  app.patch('/api/dashboard/whatsapp-settings', async (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const settings = whatsAppSettingsStore.update({
+      ...(body.alertPhone !== undefined ? { alertPhone: String(body.alertPhone) } : {}),
+      ...(body.receiverPhone !== undefined
+        ? { receiverPhone: String(body.receiverPhone) }
+        : {}),
+      ...(body.alertsEnabled !== undefined
+        ? { alertsEnabled: body.alertsEnabled === true }
+        : {}),
+      ...(body.dailyExportEnabled !== undefined
+        ? { dailyExportEnabled: body.dailyExportEnabled === true }
+        : {}),
+      ...(body.dailyExportHour !== undefined
+        ? { dailyExportHour: Number(body.dailyExportHour) }
+        : {}),
+      ...(body.dailyExportMinute !== undefined
+        ? { dailyExportMinute: Number(body.dailyExportMinute) }
+        : {}),
+      ...(body.monthlyExportEnabled !== undefined
+        ? { monthlyExportEnabled: body.monthlyExportEnabled === true }
+        : {}),
+      ...(body.autoRegisterEnabled !== undefined
+        ? { autoRegisterEnabled: body.autoRegisterEnabled === true }
+        : {}),
+      ...(body.confirmationsEnabled !== undefined
+        ? { confirmationsEnabled: body.confirmationsEnabled === true }
+        : {}),
+    });
+    await whatsAppSettingsStore.flushPersistence().catch(() => undefined);
+    res.json({ ok: true, settings });
+  });
+
+  app.post('/api/dashboard/whatsapp-settings/test-alert', async (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const settings = whatsAppSettingsStore.get();
+    const outcome = await sendWhatsAppAlert({
+      toPhone: settings.alertPhone,
+      text: 'تنبيه تجريبي من نظام المتابعة: ربط تنبيهات واتساب للمشرف يعمل.',
+      env: whatsAppAlertEnv(),
+    });
+    whatsAppSettingsStore.update(
+      outcome.ok
+        ? { lastAlertAt: new Date().toISOString(), lastAlertError: undefined }
+        : { lastAlertError: outcome.error || 'فشل إرسال التنبيه التجريبي' }
+    );
+    res.status(outcome.ok ? 200 : 400).json({ ok: outcome.ok, error: outcome.error });
+  });
+
+  app.post('/api/dashboard/whatsapp-settings/test-daily-export', async (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const forDate = previousDayIso(riyadhParts(new Date()).date);
+    const outcome = await runDailyWhatsAppExport(forDate);
+    res.status(outcome.ok ? 200 : 400).json(outcome);
+  });
+
+  app.post('/api/dashboard/whatsapp-settings/test-monthly-export', async (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const monthYear = previousMonthYear(riyadhParts(new Date()).date);
+    const outcome = await runMonthlyWhatsAppExport(monthYear);
+    res.status(outcome.ok ? 200 : 400).json(outcome);
   });
 
   app.post('/api/posts', async (req, res) => {
@@ -3352,6 +4025,12 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         return;
       }
 
+      await mediaStore.refreshFromDurable();
+      const videoCheck = validateVideoAttachment(actor.body.video, actor.callerKey, actor.isOwner);
+      if (videoCheck.error) {
+        res.status(400).json({ ok: false, error: videoCheck.error });
+        return;
+      }
       const created = socialStore.createPost({
         callerKey: actor.callerKey,
         deviceId: actor.deviceId,
@@ -3360,10 +4039,33 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         title: actor.body.title,
         text: actor.body.text,
         imageDataUrl: actor.body.imageDataUrl,
+        ...(videoCheck.video ? { video: videoCheck.video } : {}),
         clientTempId: actor.body.clientTempId,
       });
+      if (videoCheck.video && created.video) {
+        const attachError = mediaStore.attachToPost({
+          postId: created.id,
+          mediaIds: videoCheck.video.renditions.map((r) => r.mediaId),
+          ownerKey: actor.callerKey,
+          isOwner: actor.isOwner,
+        });
+        if (attachError) {
+          socialStore.deletePost({ postId: created.id, callerKey: 'system_admin', isOwner: true });
+          res.status(400).json({ ok: false, error: attachError });
+          return;
+        }
+        await mediaStore.flushPersistence().catch(() => undefined);
+      }
+      recordCommunityAudit({
+        actorName: created.authorName,
+        actorPhone: actor.operatorPhone,
+        deviceId: actor.deviceId,
+        actionType: 'COMMUNITY_POST_CREATE',
+        summary: `نشر منشور مجتمع${created.video ? ' (فيديو)' : created.imageDataUrl ? ' (صورة)' : ''}: ${(created.title || created.text || '').slice(0, 80)}`,
+        postId: created.id,
+      });
       if (!(await flushSocialOr503(res))) return;
-      res.json({ ok: true, post: toPublicPost(created) });
+      res.json({ ok: true, post: withSignedVideoUrls(toPublicPost(created)) });
     } catch (err) {
       res.status(400).json({
         ok: false,
@@ -3385,13 +4087,23 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       text: actor.body.text,
       imageDataUrl: actor.body.imageDataUrl,
       removeImage: actor.body.removeImage === true,
+      removeVideo: actor.body.removeVideo === true,
     });
     if (!outcome.ok || !outcome.post) {
       res.status(outcome.status).json({ ok: false, error: outcome.error });
       return;
     }
+    if (actor.body.removeVideo === true) mediaStore.deleteByPostId(req.params.id);
+    recordCommunityAudit({
+      actorName: actor.isOwner ? 'إدارة نظام المتابعة' : actor.operatorName,
+      actorPhone: actor.operatorPhone,
+      deviceId: actor.deviceId,
+      actionType: 'COMMUNITY_POST_UPDATE',
+      summary: `تعديل منشور مجتمع بواسطة ${actor.isOwner ? 'المالك' : 'صاحبه'}: ${(outcome.post.title || outcome.post.text || '').slice(0, 80)}`,
+      postId: req.params.id,
+    });
     if (!(await flushSocialOr503(res))) return;
-    res.json({ ok: true, post: toPublicPost(outcome.post) });
+    res.json({ ok: true, post: withSignedVideoUrls(toPublicPost(outcome.post)) });
   });
 
   app.delete('/api/posts/:id', async (req, res) => {
@@ -3408,6 +4120,14 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(outcome.status).json({ ok: false, error: outcome.error });
       return;
     }
+    mediaStore.deleteByPostId(req.params.id);
+    recordCommunityAudit({
+      actorName: 'إدارة نظام المتابعة',
+      deviceId: actor.deviceId,
+      actionType: 'COMMUNITY_POST_DELETE',
+      summary: 'حذف منشور مجتمع بواسطة المالك',
+      postId: req.params.id,
+    });
     if (!(await flushSocialOr503(res))) return;
     res.json({ ok: true, deletedId: req.params.id });
   });
@@ -3502,7 +4222,23 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(400).json({ ok: false, error: 'يرجى تحديد الطرفين لعرض المحادثة.' });
       return;
     }
-    // Participant isolation: server restricts exclusively to messages between callerKey and peerKey
+    // Participant isolation: server restricts exclusively to messages between callerKey and peerKey.
+    // Paginated when limit/beforeId are present: latest page first, scroll up for older.
+    if (req.query.limit !== undefined || req.query.beforeId !== undefined) {
+      const page = socialStore.getThreadMessagesPage({
+        callerKey: actor.callerKey,
+        peerKey,
+        limit: req.query.limit,
+        beforeId: req.query.beforeId,
+      });
+      res.json({
+        ok: true,
+        callerKey: actor.callerKey,
+        peerKey: sanitizeTextField(peerKey, 80),
+        ...page,
+      });
+      return;
+    }
     res.json({
       ok: true,
       callerKey: actor.callerKey,
@@ -3754,7 +4490,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     if (!requireOwnerSession(req, res)) return;
     res.json({
       ok: true,
-      posts: socialStore.listPosts(),
+      posts: socialStore.listPosts().map(withSignedVideoUrls),
     });
   });
 
@@ -3762,7 +4498,13 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.setHeader('Cache-Control', 'no-store');
     if (!requireOwnerSession(req, res)) return;
     try {
-      const { title, authorName, operatorName, text, imageDataUrl, isPinned } = req.body || {};
+      const { title, authorName, operatorName, text, imageDataUrl, isPinned, video } = req.body || {};
+      await mediaStore.refreshFromDurable();
+      const videoCheck = validateVideoAttachment(video, 'system_admin', true);
+      if (videoCheck.error) {
+        res.status(400).json({ ok: false, error: videoCheck.error });
+        return;
+      }
       const post = socialStore.createPost({
         isOwner: true,
         callerKey: 'system_admin',
@@ -3771,10 +4513,27 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         title,
         text,
         imageDataUrl,
+        ...(videoCheck.video ? { video: videoCheck.video } : {}),
         isPinned: Boolean(isPinned),
       });
+      if (videoCheck.video && post.video) {
+        mediaStore.attachToPost({
+          postId: post.id,
+          mediaIds: videoCheck.video.renditions.map((r) => r.mediaId),
+          ownerKey: 'system_admin',
+          isOwner: true,
+        });
+        await mediaStore.flushPersistence().catch(() => undefined);
+      }
+      recordCommunityAudit({
+        actorName: post.authorName,
+        deviceId: 'owner_dashboard',
+        actionType: 'COMMUNITY_POST_CREATE',
+        summary: `نشر منشور مجتمع من الداشبورد: ${(post.title || post.text || '').slice(0, 80)}`,
+        postId: post.id,
+      });
       if (!(await flushSocialOr503(res))) return;
-      res.status(201).json({ ok: true, post });
+      res.status(201).json({ ok: true, post: withSignedVideoUrls(toPublicPost(post)) });
     } catch (err) {
       res.status(400).json({
         ok: false,
@@ -3805,6 +4564,14 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(outcome.status).json({ ok: false, error: outcome.error || 'تعذر حذف البوست.' });
       return;
     }
+    mediaStore.deleteByPostId(req.params.id);
+    recordCommunityAudit({
+      actorName: 'إدارة نظام المتابعة',
+      deviceId: 'owner_dashboard',
+      actionType: 'COMMUNITY_POST_DELETE',
+      summary: 'حذف منشور مجتمع من الداشبورد بواسطة المالك',
+      postId: req.params.id,
+    });
     if (!(await flushSocialOr503(res))) return;
     res.json({ ok: true, deletedId: req.params.id });
   });

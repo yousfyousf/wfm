@@ -1,4 +1,4 @@
-import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   ArrowLeft,
@@ -57,6 +57,7 @@ import {
   writeTemplateReportsResilient,
 } from '../utils/outboxQueue';
 import { exportReportsToExcelBlob } from '../utils/excelExport';
+import { historicalReportFilename } from '../utils/exportFilenames';
 import {
   parseExcelWorkbookBuffer,
   type ExcelImportRowReview,
@@ -105,7 +106,11 @@ import {
 } from '../utils/flowmeterLogic';
 import { isDailyPumpingTemplate } from '../utils/dailyPumpingTemplate';
 import { isFlowmeterMonthlyTemplate } from '../utils/flowmeterMonthlyTemplate';
-import { FlowmeterMonthlyTemplateView } from './FlowmeterMonthlyTemplateView';
+const FlowmeterMonthlyTemplateView = lazy(() =>
+  import('./FlowmeterMonthlyTemplateView').then((m) => ({
+    default: m.FlowmeterMonthlyTemplateView,
+  }))
+);
 import { CodeDesignedTemplateView } from './CodeDesignedTemplateView';
 import { buildPumpingKpiCards } from '../utils/templateKpiContext';
 import {
@@ -120,7 +125,9 @@ import {
 import { ReportForm } from './ReportForm';
 import { ReportsTable } from './ReportsTable';
 import { WorkspaceKpiStatCards } from './WorkspaceKpiStatCards';
-import { ReportsAnalyticsSection } from './ReportsAnalyticsSection';
+const ReportsAnalyticsSection = lazy(() =>
+  import('./ReportsAnalyticsSection').then((m) => ({ default: m.ReportsAnalyticsSection }))
+);
 import {
   PrintPdfReport,
   type PrintPdfExportFormat,
@@ -1188,7 +1195,10 @@ export const ActiveTemplateInspectionView: React.FC<
         : exportMode === 'by_year'
         ? 'سنة_بسنة'
         : 'الكل';
-    const defaultFilename = `${baseName}_${suffix}.xlsx`;
+    const defaultFilename =
+      exportMode === 'selected_month'
+        ? `${baseName}_${suffix}.xlsx`
+        : historicalReportFilename(reports);
 
     setPendingSaveFileRequest({
       title: `حفظ ملف تصدير "${templateTab.name}" (.xlsx)`,
@@ -1678,7 +1688,15 @@ export const ActiveTemplateInspectionView: React.FC<
       )}
 
       {isFlowmeterMonthlyTemplate(tpl) ? (
-        <FlowmeterMonthlyTemplateView templateTabId={templateTab.id} onNotify={onNotify} />
+        <Suspense
+          fallback={
+            <div className="glass-surface rounded-3xl p-6 text-center text-sm font-bold text-slate-500 dark:text-slate-400" role="status">
+              جاري التحميل…
+            </div>
+          }
+        >
+          <FlowmeterMonthlyTemplateView templateTabId={templateTab.id} onNotify={onNotify} />
+        </Suspense>
       ) : tpl.kind === 'code' && tpl.codeDefinition ? (
         <CodeDesignedTemplateView
           templateTabId={templateTab.id}
@@ -2044,13 +2062,15 @@ export const ActiveTemplateInspectionView: React.FC<
           lowSpecMode={lowSpecMode}
         />
 
-        <ReportsAnalyticsSection
-          reports={reports}
-          selectedMonth={selectedMonth}
-          maxDelayThreshold={alertSettings.maxDelayMinutesThreshold || 15}
-          isDarkMode={isDarkMode}
-          onRequestSaveFile={setPendingSaveFileRequest}
-        />
+        <Suspense fallback={null}>
+          <ReportsAnalyticsSection
+            reports={reports}
+            selectedMonth={selectedMonth}
+            maxDelayThreshold={alertSettings.maxDelayMinutesThreshold || 15}
+            isDarkMode={isDarkMode}
+            onRequestSaveFile={setPendingSaveFileRequest}
+          />
+        </Suspense>
       </div>
       </>
       )}

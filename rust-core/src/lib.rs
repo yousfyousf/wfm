@@ -3,6 +3,8 @@
 
 use core::slice;
 
+pub mod video;
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BatchDelaySummary {

@@ -38,13 +38,21 @@ export function createPostgresSocialAdapter(): SocialDurableAdapter | null {
     async load() {
       await ensureTable();
       const res = await pool.query<{ collection: string; payload: unknown }>(
-        'SELECT collection, payload FROM wfm_social_store'
+        "SELECT collection, payload FROM wfm_social_store WHERE collection NOT IN ('media', 'whatsappImports', 'whatsappSettings')"
       );
       const out: Partial<Record<SocialCollectionName, unknown>> = {};
       for (const row of res.rows) {
         out[row.collection as SocialCollectionName] = row.payload;
       }
       return out;
+    },
+    async loadCollection(collection) {
+      await ensureTable();
+      const res = await pool.query<{ payload: unknown }>(
+        'SELECT payload FROM wfm_social_store WHERE collection = $1',
+        [collection]
+      );
+      return res.rows[0]?.payload ?? null;
     },
     async save(collection, data) {
       await ensureTable();

@@ -142,6 +142,7 @@ interface ReportsTableProps {
   onExportExcel: () => void;
   onExportSummaryMonth: () => void;
   onImportExcel: (file: File) => void;
+  onOpenWhatsAppImport?: () => void;
   onOpenPdfPreview: () => void;
   onOpenWhatsAppShare: () => void;
   onShareMonthExcel: () => void;
@@ -235,6 +236,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   onExportExcel,
   onExportSummaryMonth,
   onImportExcel,
+  onOpenWhatsAppImport,
   onOpenPdfPreview,
   onOpenWhatsAppShare,
   onShareMonthExcel,
@@ -1376,6 +1378,18 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span className="truncate">{isEn ? 'Import Excel' : 'استيراد Excel'}</span>
           </button>
+
+          {onOpenWhatsAppImport && (
+            <button
+              type="button"
+              data-testid="import-whatsapp-btn"
+              onClick={onOpenWhatsAppImport}
+              className="min-w-0 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-600/50 bg-gradient-to-l from-emerald-500/20 to-teal-500/15 px-3 py-1.5 text-xs font-extrabold text-emerald-800 dark:text-emerald-200 hover:opacity-90 transition-opacity"
+            >
+              <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="truncate">{isEn ? 'Import WhatsApp' : 'استيراد واتساب'}</span>
+            </button>
+          )}
 
           <button
             type="button"

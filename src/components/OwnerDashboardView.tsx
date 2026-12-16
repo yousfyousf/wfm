@@ -76,6 +76,10 @@ import {
   Pie,
 } from 'recharts';
 import { loadActivityLogs } from '../utils/activityLog';
+import { Suspense, lazy } from 'react';
+const WhatsAppSettingsCard = lazy(() =>
+  import('./WhatsAppSettingsCard').then((m) => ({ default: m.WhatsAppSettingsCard }))
+);
 import {
   flushSyncQueue,
   loadSyncQueue,
@@ -4358,7 +4362,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             )}
           </section>
         ) : activeView === 'posts' ? (
-          <section data-testid="dashboard-posts-section" className="rounded-2xl glass-surface p-4 sm:p-6 space-y-5">
+          <section data-testid="dashboard-posts-section" className="space-y-5">
+            <Suspense fallback={null}>
+              <WhatsAppSettingsCard isEn={isEn} />
+            </Suspense>
+            <div className="rounded-2xl glass-surface p-4 sm:p-6 space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -4701,6 +4709,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   </button>
                 </div>
               ))}
+            </div>
             </div>
           </section>
         ) : activeView === 'chats' ? (

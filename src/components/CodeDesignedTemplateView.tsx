@@ -4,7 +4,7 @@ import type { CodeTemplateDefinition } from '../utils/templatesClient';
 import { computeCodeIndicator } from '../utils/flowmeterMonthlyTemplate';
 import { exportCodeTemplateToExcelBlob } from '../utils/flowmeterMonthlyExcel';
 import { triggerBlobDownload } from '../utils/whatsappShare';
-import { compressPhotoToDataUrl } from './FlowmeterMonthlyTemplateView';
+import { compressPhotoToDataUrl } from '../utils/photoCompress';
 import { collectGridColumnSuggestions } from '../utils/cellSuggestions';
 import {
   allCells,

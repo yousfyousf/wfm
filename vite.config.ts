@@ -20,9 +20,8 @@ export default defineConfig(({mode}) => {
       rollupOptions: {
         output: {
           manualChunks(id: string) {
-            if (id.includes('node_modules/recharts') || id.includes('node_modules/d3-')) {
-              return 'charts-vendor';
-            }
+            // recharts/d3 intentionally NOT manual-chunked: every importer is
+            // lazy, and a manual vendor chunk gets preloaded with the entry.
             if (id.includes('node_modules/exceljs')) {
               return 'excel-vendor';
             }
@@ -48,21 +47,17 @@ export default defineConfig(({mode}) => {
     plugins: [
       react(),
       tailwindcss(),
-      // Copies src/assets into target outDir so root-relative URLs like
-      // "/src/assets/images/..." still resolve in production builds.
+      // NOTE: src/assets is intentionally NOT copied into dist anymore —
+      // Vite already bundles `new URL('../assets/...', import.meta.url)`
+      // references, and public/assets holds the runtime fallback copy.
+      // Copying src/assets shipped the companion avatar a third time.
       {
-        name: 'copy-unbundled-src-assets',
+        name: 'sync-electron-dist',
         apply: 'build',
         closeBundle(error?: Error): void {
           if (error) {
             return;
           }
-          const srcAssets = path.resolve(rootDir, 'src/assets');
-          const distAssets = path.resolve(outDir, 'src/assets');
-          if (fs.existsSync(outDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
-          }
-          // Also sync to desktop-electron/dist when building for electron
           if (buildTarget === 'electron') {
             const rootDist = path.resolve(rootDir, 'dist');
             if (fs.existsSync(outDir) && outDir !== rootDist) {

@@ -125,6 +125,10 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
   const [listLoadError, setListLoadError] = useState<string | null>(null);
   const [isLoadingList, setIsLoadingList] = useState(true);
   const [isLoadingChat, setIsLoadingChat] = useState(false);
+  const [hasOlderMessages, setHasOlderMessages] = useState(false);
+  const [nextBeforeId, setNextBeforeId] = useState<string | null>(null);
+  const [isLoadingOlder, setIsLoadingOlder] = useState(false);
+  const lastMessageIdRef = useRef<string>('');
   const [isSending, setIsSending] = useState(false);
   const [pendingOutboxVersion, setPendingOutboxVersion] = useState(0);
   const [outboxStatus, setOutboxStatus] = useState<OutboxStatusSnapshot | null>(null);
@@ -169,10 +173,12 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
   const loadActiveConversation = useCallback(async (peerKey: string) => {
     setIsLoadingChat(true);
     try {
-      const res = await fetchChatMessages(peerKey);
+      const res = await fetchChatMessages(peerKey, { limit: 40 });
       if (res.callerKey) setCallerKey(res.callerKey);
       if (res.ok) {
         setMessages(res.messages);
+        setHasOlderMessages(res.hasMore);
+        setNextBeforeId(res.nextBeforeId);
         setSendError(null);
         await markChatThreadRead(peerKey);
         setThreads((prev) =>
@@ -217,8 +223,17 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
       // Skip background polls while every backend origin is in failure
       // cooldown; polling resumes on the first tick after expiry.
       if (areAllBackendEndpointsCoolingDown()) return;
-      void fetchChatMessages(selectedPeerKey).then((res) => {
-        if (res.ok) setMessages(res.messages);
+      void fetchChatMessages(selectedPeerKey, { limit: 40 }).then((res) => {
+        if (res.ok) {
+          // Merge the fresh latest page; older pages already loaded stay.
+          setMessages((prev) => {
+            const byId = new Map(prev.map((m) => [m.id, m]));
+            for (const m of res.messages) byId.set(m.id, m);
+            return [...byId.values()].sort(
+              (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)
+            );
+          });
+        }
       });
       void loadSidebar();
     };
@@ -247,10 +262,20 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
   }, [selectedPeerKey, loadActiveConversation, loadSidebar]);
 
   useEffect(() => {
-    const raf = requestAnimationFrame(() => {
-      messagesBottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-    });
-    return () => cancelAnimationFrame(raf);
+    // Auto-scroll only for genuinely new tail messages / peer switches —
+    // prepending older pages must not yank the view to the bottom.
+    const lastId = messages[messages.length - 1]?.id || '';
+    const peerChanged = lastMessageIdRef.current !== `${selectedPeerKey}:${lastId}` &&
+      !lastMessageIdRef.current.startsWith(`${selectedPeerKey}:`);
+    if (lastId && (peerChanged || !lastMessageIdRef.current.endsWith(`:${lastId}`))) {
+      lastMessageIdRef.current = `${selectedPeerKey}:${lastId}`;
+      const raf = requestAnimationFrame(() => {
+        messagesBottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+    lastMessageIdRef.current = `${selectedPeerKey}:${lastId}`;
+    return undefined;
   }, [messages, selectedPeerKey, pendingOutboxVersion]);
 
   useEffect(() => {
@@ -343,6 +368,27 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
       }));
     return [...messages, ...queuedForPeer];
   }, [messages, selectedPeerKey, callerKey, operatorProfile.name, pendingOutboxVersion]);
+
+  const loadOlderMessages = useCallback(async () => {
+    if (!selectedPeerKey || !hasOlderMessages || !nextBeforeId || isLoadingOlder) return;
+    setIsLoadingOlder(true);
+    try {
+      const res = await fetchChatMessages(selectedPeerKey, {
+        limit: 40,
+        beforeId: nextBeforeId,
+      });
+      if (res.ok) {
+        setMessages((prev) => {
+          const known = new Set(prev.map((m) => m.id));
+          return [...res.messages.filter((m) => !known.has(m.id)), ...prev];
+        });
+        setHasOlderMessages(res.hasMore);
+        setNextBeforeId(res.nextBeforeId);
+      }
+    } finally {
+      setIsLoadingOlder(false);
+    }
+  }, [selectedPeerKey, hasOlderMessages, nextBeforeId, isLoadingOlder]);
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -683,7 +729,26 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
             </div>
 
             {/* Message Bubbles Stream with Date Dividers */}
-            <div className="flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-5 py-4 space-y-2.5">
+            <div
+              className="flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-5 py-4 space-y-2.5"
+              onScroll={(e) => {
+                if (e.currentTarget.scrollTop < 80) void loadOlderMessages();
+              }}
+            >
+              {hasOlderMessages && (
+                <div className="flex justify-center pb-1">
+                  <button
+                    type="button"
+                    data-testid="chat-load-older-btn"
+                    onClick={() => void loadOlderMessages()}
+                    disabled={isLoadingOlder}
+                    className="glass-subtle inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[11px] font-bold text-slate-600 dark:text-slate-300 disabled:opacity-60"
+                  >
+                    {isLoadingOlder && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    {isEn ? 'Load older messages' : 'تحميل الرسائل الأقدم'}
+                  </button>
+                </div>
+              )}
               {isLoadingChat && combinedMessages.length === 0 ? (
                 <div className="py-10 text-center text-xs text-slate-400">
                   <Loader2 className="w-4 h-4 animate-spin inline mr-1" />
