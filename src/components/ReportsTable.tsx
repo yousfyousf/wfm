@@ -262,6 +262,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   const [sortBy, setSortBy] = useState<ReportsSortOption>('newest');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState<boolean>(false);
+  const [pendingDeleteRecord, setPendingDeleteRecord] = useState<ReportRecord | null>(null);
   const [bulkEditModalOpen, setBulkEditModalOpen] = useState<boolean>(false);
   const [bulkEditTargetsOverride, setBulkEditTargetsOverride] = useState<ReportRecord[] | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -710,6 +711,19 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
         ? `Exported ${selectedRecords.length} selected reports to CSV.`
         : `تم تصدير ${selectedRecords.length} بلاغات محددة بصيغة CSV.`
     );
+  };
+
+  const handleConfirmSingleDelete = () => {
+    if (!pendingDeleteRecord) return;
+    const target = pendingDeleteRecord;
+    setPendingDeleteRecord(null);
+    setSelectedIds((prev) => {
+      if (!prev.has(target.id)) return prev;
+      const next = new Set(prev);
+      next.delete(target.id);
+      return next;
+    });
+    onDelete(target);
   };
 
   const handleConfirmBulkDelete = () => {
@@ -2417,8 +2431,9 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                     </button>
                     <button
                       type="button"
+                      data-testid={`delete-report-card-btn-${rec.id}`}
                       aria-label={isEn ? `Delete ${rec.workOrder}` : `حذف البلاغ ${rec.workOrder}`}
-                      onClick={() => onDelete(rec)}
+                      onClick={() => setPendingDeleteRecord(rec)}
                       className="min-h-[44px] inline-flex items-center justify-center gap-1 rounded-xl border border-rose-500/35 bg-rose-500/12 px-2 py-1.5 text-[11px] font-bold text-rose-700 dark:text-rose-300"
                     >
                       <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -2901,8 +2916,9 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                             </button>
                             <button
                               type="button"
+                              data-testid={`delete-report-row-btn-${rec.id}`}
                               aria-label={isEn ? `Delete ${rec.workOrder}` : `حذف البلاغ ${rec.workOrder}`}
-                              onClick={() => onDelete(rec)}
+                              onClick={() => setPendingDeleteRecord(rec)}
                               className="inline-flex items-center gap-1 rounded border border-rose-500/35 bg-rose-500/12 px-2 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-500/20"
                             >
                               <Trash2 className="w-3 h-3" aria-hidden="true" />
@@ -3040,6 +3056,69 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
             setBulkEditModalOpen(false);
           }}
         />
+      )}
+
+      {pendingDeleteRecord && (
+        <div
+          data-testid="report-delete-confirm-backdrop"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/70 backdrop-blur-md p-4"
+          onClick={() => setPendingDeleteRecord(null)}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="report-delete-confirm-title"
+            data-testid="report-delete-confirm"
+            className="w-full max-w-md rounded-2xl glass-surface p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setPendingDeleteRecord(null);
+            }}
+          >
+            <div className="flex items-start gap-2.5">
+              <span className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400 shrink-0">
+                <AlertTriangle className="w-4.5 h-4.5" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <h3
+                  id="report-delete-confirm-title"
+                  className="text-sm font-bold text-slate-900 dark:text-white"
+                >
+                  {isEn ? 'Delete this report?' : 'حذف هذا البلاغ؟'}
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed mt-1 break-words [overflow-wrap:anywhere]">
+                  {isEn
+                    ? `Report (${pendingDeleteRecord.workOrder?.trim() || pendingDeleteRecord.id.slice(0, 8)})${
+                        pendingDeleteRecord.location ? ` at ${pendingDeleteRecord.location}` : ''
+                      } will be permanently deleted from the system and sync. This cannot be undone.`
+                    : `سيتم حذف البلاغ (${pendingDeleteRecord.workOrder?.trim() || pendingDeleteRecord.id.slice(0, 8)})${
+                        pendingDeleteRecord.location ? ` بموقع ${pendingDeleteRecord.location}` : ''
+                      } نهائياً من النظام والمزامنة، ولا يمكن التراجع عن هذا الإجراء.`}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                autoFocus
+                data-testid="report-delete-cancel-btn"
+                onClick={() => setPendingDeleteRecord(null)}
+                className="px-4 py-2 rounded-xl glass-subtle text-xs font-semibold"
+              >
+                {isEn ? 'Cancel' : 'إلغاء'}
+              </button>
+              <button
+                type="button"
+                data-testid="report-delete-confirm-btn"
+                onClick={handleConfirmSingleDelete}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                {isEn ? 'Confirm Delete' : 'تأكيد الحذف'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </section>
   );
