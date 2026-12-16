@@ -105,6 +105,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   const [formErrors, setFormErrors] = useState<string[]>([]);
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [readingsSearch, setReadingsSearch] = useState('');
+  const [showAllReadings, setShowAllReadings] = useState(false);
   const [showMonthlyTable, setShowMonthlyTable] = useState(false);
   const [showAllRegionsChart, setShowAllRegionsChart] = useState(false);
   const importFileInput = useRef<HTMLInputElement | null>(null);
@@ -154,7 +155,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     setStored((prev) => {
       const monthData = { ...(prev.data[monthKey] || {}) };
       const regionData = { ...(monthData[region] || {}) };
-      regionData[date] = { ...(regionData[date] || { before: null, after: null }), [field]: value };
+      regionData[date] = { ...(regionData[date] || { before: null, after: null }), [field]: value, updatedAt: Date.now() };
       monthData[region] = regionData;
       return { ...prev, data: { ...prev.data, [monthKey]: monthData } };
     });
@@ -207,6 +208,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
         regionData[v.date] = {
           ...(regionData[v.date] || { before: null, after: null }),
           [v.field]: v.value,
+          updatedAt: Date.now(),
         };
         monthData[v.region] = regionData;
       }
@@ -335,10 +337,12 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   const allReadings = listFlowmeterReadings(data);
   const completeReadingsCount = allReadings.filter((r) => r.quantity !== null).length;
   const partialReadingsCount = allReadings.length - completeReadingsCount;
-  const readings = allReadings.filter((r) => {
+  const searchedReadings = allReadings.filter((r) => {
     const q = readingsSearch.trim();
     return !q || r.region.includes(q) || r.date.includes(q);
   });
+  // افتراضياً آخر 5 قراءات مضافة فقط؛ البحث يعمل على الكل ويعرض كل المطابقات، وزر «إظهار الكل» يعرض القائمة كاملة.
+  const readings = readingsSearch.trim() || showAllReadings ? searchedReadings : searchedReadings.slice(0, 5);
 
   const handleImportFile = async (file: File | undefined) => {
     if (!file) return;
@@ -797,7 +801,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           <div className="text-xs font-bold">
             القراءات المسجلة — {monthKey} ({allReadings.length} إجمالاً: {completeReadingsCount} كاملة
             {partialReadingsCount > 0 ? ` + ${partialReadingsCount} ناقصة بلا كمية` : ''})
-            {readingsSearch.trim() ? ` · يعرض ${readings.length} مطابقة للبحث` : ''}
+            {readingsSearch.trim() ? ` · يعرض ${readings.length} مطابقة للبحث` : showAllReadings ? ' · يعرض الكل' : ` · يعرض آخر ${readings.length} مضافة`}
           </div>
           <label className="ms-auto inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5">
             <Search className="w-3.5 h-3.5 text-slate-400" />
@@ -809,6 +813,16 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
               className="bg-transparent text-xs font-bold outline-none w-44"
             />
           </label>
+          {allReadings.length > 5 && !readingsSearch.trim() && (
+            <button
+              type="button"
+              data-testid="flowmeter-readings-toggle-all"
+              onClick={() => setShowAllReadings((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-bold"
+            >
+              {showAllReadings ? 'عرض آخر 5 فقط' : `إظهار الكل (${allReadings.length})`}
+            </button>
+          )}
         </div>
         {readings.length === 0 ? (
           <p className="text-xs text-slate-500 dark:text-slate-400">

@@ -133,3 +133,14 @@ test('upsert/list/delete readings share the monthly data used by table and expor
   const afterDelete = deleteFlowmeterReading(third.data, 'الروضة FS', '2026-12-02');
   assert.equal(listFlowmeterReadings(afterDelete).length, 1);
 });
+
+test('listFlowmeterReadings orders most recently added first for last-5 view', async () => {
+  const { upsertFlowmeterReading, listFlowmeterReadings } = await import('./flowmeterMonthlyTemplate');
+  let data = {};
+  for (let i = 1; i <= 7; i++) {
+    data = upsertFlowmeterReading(data, 'الروضة FS', `2026-12-0${i}`, { before: i * 10, after: i * 10 + 5, updatedAt: 1000 + i }).data;
+  }
+  const list = listFlowmeterReadings(data);
+  assert.equal(list.length, 7);
+  assert.deepEqual(list.slice(0, 5).map((r) => r.date), ['2026-12-07', '2026-12-06', '2026-12-05', '2026-12-04', '2026-12-03']);
+});

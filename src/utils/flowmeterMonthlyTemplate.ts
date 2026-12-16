@@ -52,6 +52,8 @@ export const FLOWMETER_MONTHLY_REGIONS: readonly FlowmeterRegion[] = [
 export interface FlowmeterDayEntry {
   before: number | null;
   after: number | null;
+  /** وقت آخر إضافة/تعديل (ms) لعرض أحدث القراءات أولاً؛ غائب في البيانات القديمة والمستوردة. */
+  updatedAt?: number;
 }
 
 export type FlowmeterMonthData = Record<string, Record<string, FlowmeterDayEntry>>;
@@ -345,6 +347,7 @@ export interface FlowmeterReadingRecord {
   before: number | null;
   after: number | null;
   quantity: number | null;
+  updatedAt?: number;
 }
 
 export function validateFlowmeterReadingForm(
@@ -380,7 +383,7 @@ export function upsertFlowmeterReading(
     replaced,
     data: {
       ...data,
-      [region]: { ...(data[region] || {}), [date]: { before: entry.before, after: entry.after } },
+      [region]: { ...(data[region] || {}), [date]: { before: entry.before, after: entry.after, updatedAt: entry.updatedAt ?? Date.now() } },
     },
   };
 }
@@ -401,9 +404,9 @@ export function listFlowmeterReadings(data: FlowmeterMonthData): FlowmeterReadin
   for (const [region, byDate] of Object.entries(data)) {
     for (const [date, entry] of Object.entries(byDate || {})) {
       if (entry && (entry.before !== null || entry.after !== null)) {
-        records.push({ region, date, before: entry.before, after: entry.after, quantity: flowmeterQuantity(entry) });
+        records.push({ region, date, before: entry.before, after: entry.after, quantity: flowmeterQuantity(entry), updatedAt: entry.updatedAt });
       }
     }
   }
-  return records.sort((a, b) => b.date.localeCompare(a.date) || a.region.localeCompare(b.region, 'ar'));
+  return records.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || b.date.localeCompare(a.date) || a.region.localeCompare(b.region, 'ar'));
 }
