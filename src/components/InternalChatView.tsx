@@ -29,11 +29,8 @@ import {
   sendChatMessage,
 } from '../utils/socialClient';
 import { containsProfanity } from '../utils/profanityFilter';
-import {
-  formatSyncDiagnosticSummary,
-  getLastSyncDiagnostic,
-  getNetworkQualitySnapshot,
-} from '../utils/telemetrySync';
+import { getNetworkQualitySnapshot } from '../utils/telemetrySync';
+import { toUserFacingError } from '../utils/userFacingError';
 import { useLanguage } from '../utils/i18n';
 import {
   setLastSyncError,
@@ -147,15 +144,19 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
         const totalUnread = threadsRes.threads.reduce((acc, t) => acc + (t.unreadCount || 0), 0);
         onUnreadChange?.(totalUnread);
       } else if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-        const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
-        const errText = threadsRes.error || dirRes.error || (isEn ? 'Failed to load chats.' : 'تعذر تحميل المحادثات.');
-        setListLoadError(diag && !errText.includes(diag) ? `${errText} (${diag})` : errText);
+        setListLoadError(
+          toUserFacingError(
+            threadsRes.error || dirRes.error,
+            isEn ? 'Failed to load chats.' : 'تعذر تحميل المحادثات.',
+            isEn
+          )
+        );
       }
     } catch (err) {
       if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-        const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
-        const baseErr = err instanceof Error ? err.message : isEn ? 'Failed to load chats.' : 'تعذر تحميل المحادثات.';
-        setListLoadError(diag ? `${baseErr} (${diag})` : baseErr);
+        setListLoadError(
+          toUserFacingError(err, isEn ? 'Failed to load chats.' : 'تعذر تحميل المحادثات.', isEn)
+        );
       }
     } finally {
       setIsLoadingList(false);
@@ -175,15 +176,23 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
           prev.map((t) => (t.peerKey === peerKey ? { ...t, unreadCount: 0 } : t))
         );
       } else if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-        const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
-        const baseErr = res.error || (isEn ? 'Failed to load messages.' : 'تعذر تحميل رسائل المحادثة.');
-        setSendError(diag && !baseErr.includes(diag) ? `${baseErr} (${diag})` : baseErr);
+        setSendError(
+          toUserFacingError(
+            res.error,
+            isEn ? 'Failed to load messages.' : 'تعذر تحميل رسائل المحادثة.',
+            isEn
+          )
+        );
       }
     } catch (err) {
       if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-        const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
-        const baseErr = err instanceof Error ? err.message : isEn ? 'Failed to load messages.' : 'تعذر تحميل رسائل المحادثة.';
-        setSendError(diag ? `${baseErr} (${diag})` : baseErr);
+        setSendError(
+          toUserFacingError(
+            err,
+            isEn ? 'Failed to load messages.' : 'تعذر تحميل رسائل المحادثة.',
+            isEn
+          )
+        );
       }
     } finally {
       setIsLoadingChat(false);
@@ -361,19 +370,33 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
         setDraftText('');
         setPendingOutboxVersion((v) => v + 1);
         if (res.error) {
-          setSendError(res.error);
+          setSendError(
+            toUserFacingError(
+              res.error,
+              isEn
+                ? 'Offline: your message was saved in the outbox and will send when online.'
+                : 'لا يوجد اتصال — تم حفظ الرسالة في الانتظار وستُرسل فور عودة الاتصال.',
+              isEn
+            )
+          );
         }
       } else {
-        const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
-        const baseErr =
-          res.error ||
-          (isEn ? 'Could not deliver message.' : 'تعذر إرسال الرسالة، حاول مجدداً.');
-        setSendError(diag && !baseErr.includes(diag) ? `${baseErr} (${diag})` : baseErr);
+        setSendError(
+          toUserFacingError(
+            res.error,
+            isEn ? 'Could not deliver message.' : 'تعذر إرسال الرسالة، حاول مجدداً.',
+            isEn
+          )
+        );
       }
     } catch (err) {
-      const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
-      const baseErr = err instanceof Error ? err.message : isEn ? 'Could not deliver message.' : 'تعذر إرسال الرسالة، حاول مجدداً.';
-      setSendError(diag ? `${baseErr} (${diag})` : baseErr);
+      setSendError(
+        toUserFacingError(
+          err,
+          isEn ? 'Could not deliver message.' : 'تعذر إرسال الرسالة، حاول مجدداً.',
+          isEn
+        )
+      );
     } finally {
       setIsSending(false);
     }
@@ -420,7 +443,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
             {offlineOutboxCount > 0 ? (
               <span
                 data-testid="chat-sync-status-badge"
-                title={outboxStatus?.lastError || sendError || undefined}
+                title={outboxStatus?.lastError || sendError ? toUserFacingError(outboxStatus?.lastError || sendError, isEn ? 'Sync error' : 'تعذرت المزامنة', isEn) : undefined}
                 className="text-[10px] font-semibold px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 font-mono-num shrink-0"
               >
                 {offlineOutboxCount} {isEn ? 'queued' : 'بانتظار المزامنة'}
@@ -437,7 +460,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
               (outboxStatus?.status === 'error' || Boolean(listLoadError) || Boolean(sendError)) ? (
               <span
                 data-testid="chat-sync-status-badge"
-                title={outboxStatus?.lastError || listLoadError || sendError || undefined}
+                title={outboxStatus?.lastError || listLoadError || sendError ? toUserFacingError(outboxStatus?.lastError || listLoadError || sendError, isEn ? 'Sync error' : 'تعذرت المزامنة', isEn) : undefined}
                 className="inline-flex items-center gap-1 text-[10px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-500/15 px-2 py-0.5 rounded-lg shrink-0"
               >
                 <AlertTriangle className="w-3 h-3" />
@@ -487,10 +510,10 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
             <div
               role="alert"
               data-testid="chat-list-error-alert"
-              className="m-2.5 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/70 px-3 py-2 text-[11px] font-semibold text-rose-800 dark:text-rose-200 flex items-center gap-2"
+              className="m-2.5 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/70 px-3 py-2 text-[11px] font-semibold text-rose-800 dark:text-rose-200 flex items-center gap-2 min-w-0 max-w-full overflow-hidden"
             >
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
-              <span className="break-words">{listLoadError}</span>
+              <span className="min-w-0 break-words [overflow-wrap:anywhere]">{listLoadError}</span>
             </div>
           )}
           {isLoadingList ? (
@@ -728,11 +751,11 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
               <div
                 role="alert"
                 data-testid="chat-send-error-alert"
-                className="mx-3 mb-2 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/70 px-3 py-2 text-xs font-semibold text-rose-800 dark:text-rose-200 flex items-center justify-between gap-2 shrink-0"
+                className="mx-3 mb-2 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/70 px-3 py-2 text-xs font-semibold text-rose-800 dark:text-rose-200 flex items-center justify-between gap-2 shrink-0 min-w-0 max-w-full overflow-hidden"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
-                  <span className="truncate">{sendError}</span>
+                  <span className="min-w-0 break-words [overflow-wrap:anywhere]">{sendError}</span>
                 </div>
                 <button
                   type="button"

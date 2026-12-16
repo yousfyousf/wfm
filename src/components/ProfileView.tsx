@@ -24,6 +24,7 @@ import {
   WorkspaceRestoreResult,
 } from '../utils/telemetrySync';
 import { useLanguage } from '../utils/i18n';
+import { toUserFacingError } from '../utils/userFacingError';
 
 interface ProfileViewProps {
   operatorProfile: OperatorProfile;
@@ -116,7 +117,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     } catch (err) {
       setStatusFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : isEn ? 'Could not compress image.' : 'تعذر ضغط الصورة.',
+        text: toUserFacingError(err, isEn ? 'Could not compress image.' : 'تعذر ضغط الصورة.', isEn),
       });
     } finally {
       setIsCompressing(false);
@@ -166,11 +167,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       } else {
         setStatusFeedback({
           type: 'error',
-          text:
-            res.error ||
-            (isEn
+          text: toUserFacingError(
+            res.error,
+            isEn
               ? 'Saved locally; could not sync with server right now.'
-              : 'تم الحفظ محلياً؛ تعذر التحديث على الخادم الآن.'),
+              : 'تم الحفظ محلياً؛ تعذر التحديث على الخادم الآن.',
+            isEn
+          ),
         });
       }
     } finally {
@@ -199,11 +202,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       if (!result.ok || !result.matched) {
         setRestoreFeedback({
           type: 'error',
-          text:
-            result.error ||
-            (isEn
+          text: toUserFacingError(
+            result.error,
+            isEn
               ? 'No matching workspace found in Dashboard for this name and phone.'
-              : 'لم يتم العثور على بيانات مطابقة لهذا الاسم ورقم التليفون في الداش بورد.'),
+              : 'لم يتم العثور على بيانات مطابقة لهذا الاسم ورقم التليفون في الداش بورد.',
+            isEn
+          ),
         });
         return;
       }
@@ -408,7 +413,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               ) : (
                 <AlertCircle className="w-4 h-4 shrink-0" />
               )}
-              <span>{statusFeedback.text}</span>
+              <span className="min-w-0 break-words [overflow-wrap:anywhere]">{statusFeedback.text}</span>
             </div>
           )}
 
@@ -475,7 +480,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             ) : (
               <AlertCircle className="w-4 h-4 shrink-0" />
             )}
-            <span>{restoreFeedback.text}</span>
+            <span className="min-w-0 break-words [overflow-wrap:anywhere]">{restoreFeedback.text}</span>
           </div>
         )}
       </div>

@@ -32,11 +32,8 @@ import {
   updateSocialPost,
 } from '../utils/socialClient';
 import { containsProfanity } from '../utils/profanityFilter';
-import {
-  formatSyncDiagnosticSummary,
-  getLastSyncDiagnostic,
-  getOrCreateDeviceId,
-} from '../utils/telemetrySync';
+import { getOrCreateDeviceId } from '../utils/telemetrySync';
+import { toUserFacingError } from '../utils/userFacingError';
 import { useLanguage } from '../utils/i18n';
 import {
   setLastSyncError,
@@ -119,24 +116,22 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
         setPosts(feedRes.posts);
         setLastSyncError(null, true);
       } else if (loadPostsOfflineOutbox().length === 0) {
-        const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
-        const baseErr =
-          feedRes.error || (isEn ? 'Failed to load posts feed.' : 'تعذر تحميل البوستات الآن.');
-        const fullErr = diag && !baseErr.includes(diag) ? `${baseErr} (${diag})` : baseErr;
-        setErrorMsg(fullErr);
-        setLastSyncError(fullErr, true);
+        const shownErr = toUserFacingError(
+          feedRes.error,
+          isEn ? 'Failed to load posts feed.' : 'تعذر تحميل البوستات الآن.',
+          isEn
+        );
+        setErrorMsg(shownErr);
+        setLastSyncError(shownErr, true);
       }
     } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : isEn
-          ? 'Failed to load posts feed.'
-          : 'تعذر تحميل البوستات الآن.';
-      const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
-      const fullErr = diag ? `${msg} (${diag})` : msg;
-      setErrorMsg(fullErr);
-      setLastSyncError(fullErr, true);
+      const shownErr = toUserFacingError(
+        err,
+        isEn ? 'Failed to load posts feed.' : 'تعذر تحميل البوستات الآن.',
+        isEn
+      );
+      setErrorMsg(shownErr);
+      setLastSyncError(shownErr, true);
     } finally {
       setIsLoading(false);
     }
@@ -174,7 +169,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
       setPostImage(compressed);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : isEn ? 'Could not attach image.' : 'تعذر إرفاق الصورة.'
+        toUserFacingError(err, isEn ? 'Could not attach image.' : 'تعذر إرفاق الصورة.', isEn)
       );
     } finally {
       setIsCompressingImg(false);
@@ -215,21 +210,23 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
         setPostImage(undefined);
         setOutboxVersion((v) => v + 1);
         setQueuedNotice(
-          res.error ||
-            (isEn
+          toUserFacingError(
+            res.error,
+            isEn
               ? 'Offline: your post was saved in the outbox and will publish automatically when online.'
-              : 'لا يوجد اتصال — تم حفظ البوست في الطابور وسيُنشر تلقائياً فور عودة الإنترنت.')
+              : 'لا يوجد اتصال — تم حفظ البوست في الطابور وسيُنشر تلقائياً فور عودة الإنترنت.',
+            isEn
+          )
         );
       } else {
-        const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
-        const baseErr = res.error || (isEn ? 'Could not publish post.' : 'تعذر نشر البوست.');
-        const fullErr = diag && !baseErr.includes(diag) ? `${baseErr} (${diag})` : baseErr;
-        setErrorMsg(fullErr);
+        setErrorMsg(
+          toUserFacingError(res.error, isEn ? 'Could not publish post.' : 'تعذر نشر البوست.', isEn)
+        );
       }
     } catch (err) {
-      const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
-      const baseErr = err instanceof Error ? err.message : isEn ? 'Could not publish post.' : 'تعذر نشر البوست.';
-      setErrorMsg(diag ? `${baseErr} (${diag})` : baseErr);
+      setErrorMsg(
+        toUserFacingError(err, isEn ? 'Could not publish post.' : 'تعذر نشر البوست.', isEn)
+      );
     } finally {
       publishLockRef.current = false;
       setIsPublishing(false);
@@ -254,12 +251,14 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
         setEditingPostId(null);
         setEditDraftText('');
       } else {
-        const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
-        const baseErr = res.error || (isEn ? 'Could not update post.' : 'تعذر تعديل البوست.');
-        setErrorMsg(diag && !baseErr.includes(diag) ? `${baseErr} (${diag})` : baseErr);
+        setErrorMsg(
+          toUserFacingError(res.error, isEn ? 'Could not update post.' : 'تعذر تعديل البوست.', isEn)
+        );
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : isEn ? 'Could not update post.' : 'تعذر تعديل البوست.');
+      setErrorMsg(
+        toUserFacingError(err, isEn ? 'Could not update post.' : 'تعذر تعديل البوست.', isEn)
+      );
     }
   };
 
@@ -277,12 +276,14 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
         });
         setConfirmDeleteId(null);
       } else {
-        const diag = formatSyncDiagnosticSummary(getLastSyncDiagnostic());
-        const baseErr = res.error || (isEn ? 'Could not delete post.' : 'تعذر حذف البوست.');
-        setErrorMsg(diag && !baseErr.includes(diag) ? `${baseErr} (${diag})` : baseErr);
+        setErrorMsg(
+          toUserFacingError(res.error, isEn ? 'Could not delete post.' : 'تعذر حذف البوست.', isEn)
+        );
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : isEn ? 'Could not delete post.' : 'تعذر حذف البوست.');
+      setErrorMsg(
+        toUserFacingError(err, isEn ? 'Could not delete post.' : 'تعذر حذف البوست.', isEn)
+      );
     } finally {
       setDeletingPostId(null);
     }
@@ -339,7 +340,11 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
       const res = await createPostComment(postId, text);
       if (res.queuedOffline) {
         setQueuedCommentNotice(
-          res.error || (isEn ? 'Comment queued offline.' : 'تم حفظ التعليق في صندوق الانتظار.')
+          toUserFacingError(
+            res.error,
+            isEn ? 'Comment queued offline.' : 'تم حفظ التعليق في صندوق الانتظار.',
+            isEn
+          )
         );
       } else if (res.ok && res.comment) {
         const saved = res.comment;
@@ -350,7 +355,11 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
         setCommentDrafts((prev) => ({ ...prev, [postId]: '' }));
       } else {
         setQueuedCommentNotice(
-          res.error || (isEn ? 'Could not send comment.' : 'تعذر إرسال التعليق.')
+          toUserFacingError(
+            res.error,
+            isEn ? 'Could not send comment.' : 'تعذر إرسال التعليق.',
+            isEn
+          )
         );
       }
     } finally {
@@ -427,7 +436,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
               return (
                 <span
                   data-testid="posts-sync-status-badge"
-                  title={badgeError || undefined}
+                  title={badgeError ? toUserFacingError(badgeError, isEn ? 'Sync error' : 'تعذرت المزامنة', isEn) : undefined}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-semibold font-mono-num ${
                     !isOnlineNow
                       ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
@@ -523,10 +532,10 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
             <div
               role="alert"
               data-testid="posts-error-banner"
-              className="rounded-xl px-3 py-2 text-xs font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 flex items-center gap-2"
+              className="rounded-xl px-3 py-2 text-xs font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 flex items-center gap-2 min-w-0 max-w-full overflow-hidden"
             >
               <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{errorMsg}</span>
+              <span className="min-w-0 break-words [overflow-wrap:anywhere]">{errorMsg}</span>
             </div>
           )}
 
@@ -534,10 +543,10 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
             <div
               role="status"
               data-testid="posts-queued-banner"
-              className="rounded-xl px-3 py-2 text-xs font-semibold bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 flex items-center gap-2"
+              className="rounded-xl px-3 py-2 text-xs font-semibold bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 flex items-center gap-2 min-w-0 max-w-full overflow-hidden"
             >
               <WifiOff className="w-4 h-4 shrink-0" />
-              <span>{queuedNotice}</span>
+              <span className="min-w-0 break-words [overflow-wrap:anywhere]">{queuedNotice}</span>
             </div>
           )}
 
@@ -984,7 +993,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
                           className="flex items-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300"
                         >
                           <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                          <span>{queuedCommentNotice}</span>
+                          <span className="min-w-0 break-words [overflow-wrap:anywhere]">{queuedCommentNotice}</span>
                         </p>
                       )}
                     </div>
