@@ -1,4 +1,10 @@
 import { loadExcelJS } from './exceljsLazy';
+import {
+  addFloatingCellImage,
+  FLOATING_IMAGE_COLUMN_WIDTH,
+  FLOATING_IMAGE_ROW_HEIGHT,
+  normalizeFloatingCellAnchors,
+} from './excelImageAnchor';
 import { buildFlowmeterInsights, computeFlowmeterAnalysis } from './flowmeterAnalysis';
 import type { CodeTemplateDefinition } from './templatesClient';
 import {
@@ -99,7 +105,7 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
     ws.getColumn(start + 2).width = 14;
   });
   ws.getColumn(totalCol).width = 16;
-  ws.getColumn(photoCol).width = 20;
+  ws.getColumn(photoCol).width = Math.max(20, FLOATING_IMAGE_COLUMN_WIDTH);
   indicatorHeaders.forEach((_, i) => {
     ws.getColumn(photoCol + 1 + i).width = 17;
   });
@@ -134,7 +140,7 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
       indicators.lastReading?.value ?? ''
     );
     const row = ws.addRow(values);
-    row.height = photo.startsWith('data:image/') ? 68 : 24;
+    row.height = photo.startsWith('data:image/') ? FLOATING_IMAGE_ROW_HEIGHT : 24;
     for (let c = 1; c <= lastCol; c += 1) {
       const cell = row.getCell(c);
       cell.font = { name: 'Cairo', size: 10, bold: c <= 2 || c === totalCol } as never;
@@ -144,17 +150,8 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } } as never;
       }
     }
-    if (photo.startsWith('data:image/')) {
-      const imageId = workbook.addImage({
-        base64: photo,
-        extension: photo.startsWith('data:image/png') ? 'png' : 'jpeg',
-      });
-      ws.addImage(imageId, {
-        tl: { col: photoCol - 1 + 0.05, row: excelRow - 1 + 0.06 },
-        br: { col: photoCol - 1 + 0.95, row: excelRow - 1 + 0.94 },
-        editAs: 'twoCell',
-      } as never);
-    }
+    // صورة قراءة عائمة مرتبطة بخليتها: تكبر وتصغر مع العمود والصف
+    addFloatingCellImage(workbook, ws as never, photo, photoCol - 1, excelRow - 1);
   });
 
   const firstData = 3;
@@ -258,8 +255,8 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
     row.height = 30;
   }
 
-  const buffer = await workbook.xlsx.writeBuffer();
-  return new Blob([buffer as ArrayBuffer], {
+  const buffer = await normalizeFloatingCellAnchors(await workbook.xlsx.writeBuffer());
+  return new Blob([buffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
 }
@@ -285,7 +282,7 @@ export async function exportCodeTemplateToExcelBlob(params: {
   });
   ws.getColumn(1).width = 32;
   definition.columns.forEach((col, i) => {
-    ws.getColumn(i + 2).width = col.type === 'image' ? 20 : 18;
+    ws.getColumn(i + 2).width = col.type === 'image' ? Math.max(20, FLOATING_IMAGE_COLUMN_WIDTH) : 18;
   });
   const rows = definition.rows.length > 0 ? definition.rows : ['صف 1'];
   rows.forEach((rowLabel, idx) => {
@@ -303,22 +300,14 @@ export async function exportCodeTemplateToExcelBlob(params: {
       }
     });
     const row = ws.addRow(rowValues);
-    row.height = pending.length ? 68 : 24;
+    row.height = pending.length ? FLOATING_IMAGE_ROW_HEIGHT : 24;
     row.eachCell((cell) => {
       cell.font = { name: 'Cairo', size: 10 } as never;
       cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
       cell.border = THIN_BORDER as never;
     });
     for (const img of pending) {
-      const imageId = workbook.addImage({
-        base64: img.dataUrl,
-        extension: img.dataUrl.startsWith('data:image/png') ? 'png' : 'jpeg',
-      });
-      ws.addImage(imageId, {
-        tl: { col: img.col + 0.05, row: idx + 1 + 0.06 },
-        br: { col: img.col + 0.95, row: idx + 1 + 0.94 },
-        editAs: 'twoCell',
-      } as never);
+      addFloatingCellImage(workbook, ws as never, img.dataUrl, img.col, idx + 1);
     }
   });
   if (definition.indicators.length > 0) {
@@ -338,8 +327,8 @@ export async function exportCodeTemplateToExcelBlob(params: {
       ]);
     }
   }
-  const buffer = await workbook.xlsx.writeBuffer();
-  return new Blob([buffer as ArrayBuffer], {
+  const buffer = await normalizeFloatingCellAnchors(await workbook.xlsx.writeBuffer());
+  return new Blob([buffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
 }
