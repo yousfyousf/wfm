@@ -11,7 +11,12 @@ function Invoke-Step([string]$Title, [scriptblock]$Command) {
 }
 
 if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
-    Write-Host "Node.js is not installed. Install the LTS version from https://nodejs.org then run this script again." -ForegroundColor Red
+    Write-Host "Node.js is not installed. Install Node.js 22 LTS from https://nodejs.org then run this script again." -ForegroundColor Red
+    exit 1
+}
+$nodeMajor = [int]((node -p "process.versions.node.split('.')[0]") -replace '\D', '')
+if ($nodeMajor -lt 22) {
+    Write-Host "Node.js 22+ is required (found $(node -v)). Install Node.js 22 LTS from https://nodejs.org then run this script again." -ForegroundColor Red
     exit 1
 }
 
@@ -20,12 +25,12 @@ Push-Location $root
 try {
     if (-not $env:VITE_BACKEND_URL) { $env:VITE_BACKEND_URL = "https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app" }
     if (-not $env:VITE_SHARED_CLOUD_BACKEND) { $env:VITE_SHARED_CLOUD_BACKEND = "https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app" }
-    Invoke-Step "1) Installing web app packages..." { npm install --no-audit --no-fund }
+    Invoke-Step "1) Installing web app packages..." { npm ci --legacy-peer-deps --no-audit --no-fund }
     Invoke-Step "2) Building web bundle into desktop-electron\dist ..." { npm run build:electron }
 
     Set-Location $PSScriptRoot
     $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
-    Invoke-Step "3) Installing Electron build tools..." { npm install --no-audit --no-fund }
+    Invoke-Step "3) Installing Electron build tools..." { npm ci --no-audit --no-fund }
     Invoke-Step "4) Building Windows installer + portable EXE..." { npm run dist:win }
 
     Write-Host ""
