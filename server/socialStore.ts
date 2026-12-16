@@ -208,7 +208,7 @@ export function toPublicPost(post: StoredPost): PublicPost {
   return { ...rest, authorKey: pseudonymizeLegacyKey(rest.authorKey) };
 }
 
-export type SocialCollectionName = 'profiles' | 'posts' | 'chats' | 'comments' | 'tombstones' | 'notes' | 'media' | 'whatsappImports' | 'whatsappSettings';
+export type SocialCollectionName = 'profiles' | 'posts' | 'chats' | 'comments' | 'tombstones' | 'notes' | 'media' | 'whatsappImports' | 'whatsappSettings' | 'userApprovals' | 'bannedUsers';
 
 export interface SocialDurableAdapter {
   load(): Promise<Partial<Record<SocialCollectionName, unknown>>>;

@@ -248,3 +248,11 @@ html.dark .community-bottom-bar {
 .low-spec-mode .community-post-card:hover {
   transform: none !important;
 }
+
+/* Non-feed sections (chat/notes/games) use the full central column;
+   the trending rail only belongs to posts/shorts. */
+@media (min-width: 1280px) {
+  .community-layout-wide {
+    grid-template-columns: 15.5rem minmax(0, 1fr);
+  }
+}

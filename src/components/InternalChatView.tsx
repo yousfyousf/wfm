@@ -44,6 +44,8 @@ import {
 interface InternalChatViewProps {
   operatorProfile: OperatorProfile;
   onUnreadChange?: (unreadTotal: number) => void;
+  /** Rendered inside the community shell sidebar layout. */
+  embedded?: boolean;
 }
 
 function getInitials(name: string): string {
@@ -110,6 +112,7 @@ function isRecentlyActive(iso?: string): boolean {
 export const InternalChatView: React.FC<InternalChatViewProps> = ({
   operatorProfile,
   onUnreadChange,
+  embedded = false,
 }) => {
   const { language, isRtl } = useLanguage();
   const isEn = language === 'en';
@@ -463,14 +466,14 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
     <div
       data-testid="internal-chat-view"
       dir={isRtl ? 'rtl' : 'ltr'}
-      className="max-w-5xl mx-auto glass-surface rounded-3xl overflow-hidden grid grid-cols-1 md:grid-cols-12 h-[min(78dvh,760px)] min-h-[480px] border border-slate-200/80 dark:border-slate-800/80 shadow-lg"
+      className={`${embedded ? 'w-full' : 'max-w-5xl mx-auto'} glass-surface rounded-[1.75rem] overflow-hidden grid grid-cols-1 md:grid-cols-12 h-[min(78dvh,760px)] min-h-[480px] shadow-lg`}
     >
       {/* Messenger / WhatsApp Contacts List */}
       <aside
         data-testid="chat-contacts-sidebar"
         className={`md:col-span-4 min-h-0 border-b md:border-b-0 ${
           isRtl ? 'md:border-l' : 'md:border-r'
-        } border-slate-200/75 dark:border-slate-800/80 flex flex-col bg-white/75 dark:bg-slate-900/75 ${
+        } border-slate-200/75 dark:border-slate-800/80 flex flex-col bg-white/60 dark:bg-slate-900/50 ${
           selectedPeerKey ? 'hidden md:flex' : 'flex'
         }`}
       >
@@ -478,13 +481,13 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <span className="w-7 h-7 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <span className="w-7 h-7 rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
                   <MessagesSquare className="w-4 h-4" />
                 </span>
                 <span>{isEn ? 'Messages' : 'المحادثات'}</span>
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 flex items-center gap-1">
-                <Phone className="w-3 h-3 shrink-0 text-emerald-500" />
+                <Phone className="w-3 h-3 shrink-0 text-sky-500" />
                 <span>
                   {operatorProfile.name?.trim() || (isEn ? 'Operator' : 'المستخدم')}
                   {operatorProfile.phone?.trim() ? ` · ${operatorProfile.phone.trim()}` : ''}
@@ -552,7 +555,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
               placeholder={isEn ? 'Search or start new chat...' : 'ابحث بالاسم أو الصفة...'}
               className={`w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-100/80 dark:bg-slate-800/80 ${
                 isRtl ? 'pr-8 pl-3' : 'pl-8 pr-3'
-              } py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:bg-white dark:focus:bg-slate-800`}
+              } py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/40 focus:bg-white dark:focus:bg-slate-800`}
             />
           </div>
         </div>
@@ -597,7 +600,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
                   onClick={() => setSelectedPeerKey(c.peerKey)}
                   className={`w-full text-start px-3.5 py-3 flex items-center gap-3 transition-colors cursor-pointer ${
                     isSelected
-                      ? 'bg-emerald-500/12 dark:bg-emerald-500/15'
+                      ? 'bg-sky-500/12 dark:bg-sky-500/15'
                       : 'hover:bg-slate-100/80 dark:hover:bg-slate-800/55'
                   }`}
                 >
@@ -609,7 +612,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
                         className="w-11 h-11 rounded-full object-cover border border-white/50 dark:border-slate-700"
                       />
                     ) : (
-                      <div className="w-11 h-11 rounded-full bg-gradient-to-br from-[#1E3A5F] to-emerald-600 text-white flex items-center justify-center text-xs font-bold shadow-xs">
+                      <div className="w-11 h-11 rounded-full bg-gradient-to-br from-sky-500 via-indigo-500 to-violet-500 text-white flex items-center justify-center text-xs font-bold shadow-xs">
                         {getInitials(c.peerName)}
                       </div>
                     )}
@@ -635,7 +638,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
                         {c.lastMessageText || formatPeerRoleOrPhoneHint(c.peerKey, c.peerBio, isEn)}
                       </p>
                       {c.unreadCount > 0 && (
-                        <span className="min-w-[19px] h-[19px] px-1 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center font-mono-num shrink-0">
+                        <span className="min-w-[19px] h-[19px] px-1 rounded-full community-gradient text-white text-[10px] font-bold flex items-center justify-center font-mono-num shrink-0">
                           {c.unreadCount}
                         </span>
                       )}
@@ -651,13 +654,13 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
       {/* Active WhatsApp/Messenger Conversation Area */}
       <section
         data-testid="chat-conversation-panel"
-        className={`md:col-span-8 min-h-0 flex flex-col bg-slate-100/70 dark:bg-slate-950/60 ${
+        className={`md:col-span-8 min-h-0 flex flex-col bg-sky-500/5 dark:bg-slate-950/40 ${
           selectedPeerKey ? 'flex' : 'hidden md:flex'
         }`}
       >
         {!activePeer ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center p-6 text-slate-500 dark:text-slate-400 space-y-2.5">
-            <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+            <div className="w-14 h-14 rounded-2xl bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center">
               <MessagesSquare className="w-7 h-7" />
             </div>
             <p className="text-sm font-bold text-slate-800 dark:text-slate-200">
@@ -691,7 +694,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
                     className="w-10 h-10 rounded-full object-cover border border-white/50 dark:border-slate-700"
                   />
                 ) : (
-                  <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#1E3A5F] to-emerald-600 text-white flex items-center justify-center text-xs font-bold">
+                  <div className="w-10 h-10 rounded-full bg-gradient-to-br from-sky-500 via-indigo-500 to-violet-500 text-white flex items-center justify-center text-xs font-bold">
                     {getInitials(activePeer.peerName)}
                   </div>
                 )}
@@ -706,7 +709,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
                 <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
                   {activePeer.peerName}
                 </h3>
-                <p className="text-[11px] text-emerald-700 dark:text-emerald-400 truncate">
+                <p className="text-[11px] text-sky-700 dark:text-sky-400 truncate">
                   {isRecentlyActive(activePeer.updatedAt)
                     ? isEn
                       ? 'Active recently'
@@ -716,7 +719,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
               </div>
 
               {isSending ? (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-600 dark:text-sky-400 shrink-0">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   <span>{isEn ? 'Sending...' : 'جاري الإرسال'}</span>
                 </span>
@@ -782,14 +785,14 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
                         <div
                           className={`max-w-[82%] sm:max-w-[74%] rounded-2xl px-3.5 py-2 text-xs sm:text-[13px] leading-relaxed shadow-xs ${
                             isMine
-                              ? 'bg-[#075E54] dark:bg-emerald-700 text-white rounded-be-none'
+                              ? 'community-gradient text-white rounded-be-none'
                               : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700/80 rounded-bs-none'
                           }`}
                         >
                           <p className="whitespace-pre-line break-words">{msg.text}</p>
                           <div
                             className={`mt-1 flex items-center justify-end gap-1 text-[10px] font-mono-num ${
-                              isMine ? 'text-emerald-100/85' : 'text-slate-400 dark:text-slate-400'
+                              isMine ? 'text-sky-100/90' : 'text-slate-400 dark:text-slate-400'
                             }`}
                           >
                             <span>
@@ -804,7 +807,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
                               ) : msg.status === 'read' ? (
                                 <CheckCheck className="w-3.5 h-3.5 text-sky-300" aria-label="read" />
                               ) : (
-                                <Check className="w-3.5 h-3.5 text-emerald-100" aria-label="sent" />
+                                <Check className="w-3.5 h-3.5 text-sky-100" aria-label="sent" />
                               )
                             )}
                           </div>
@@ -854,14 +857,14 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
                   if (sendError) setSendError(null);
                 }}
                 placeholder={isEn ? 'Type a message...' : 'اكتب رسالة...'}
-                className="flex-1 min-h-[42px] rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-4 py-2 text-xs sm:text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                className="flex-1 min-h-[42px] rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-4 py-2 text-xs sm:text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500/40"
               />
               <button
                 type="submit"
                 data-testid="chat-send-btn"
                 disabled={isSending || !draftText.trim()}
                 aria-label={isEn ? 'Send message' : 'إرسال الرسالة'}
-                className="w-11 h-11 rounded-2xl bg-[#075E54] hover:bg-[#064e46] dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white flex items-center justify-center shrink-0 disabled:opacity-45 transition-colors shadow-xs cursor-pointer"
+                className="w-11 h-11 rounded-2xl community-gradient text-white hover:brightness-110 flex items-center justify-center shrink-0 disabled:opacity-45 transition-colors shadow-xs cursor-pointer"
               >
                 {isSending ? (
                   <Loader2 className="w-4.5 h-4.5 animate-spin" />

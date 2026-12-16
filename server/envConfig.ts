@@ -176,11 +176,21 @@ export function resolveServerEnvConfig(
   // AI Studio) using domain-separated HMAC, so sessions survive republishes
   // without exposing or reusing the source secret directly. Rotating that
   // source secret intentionally invalidates dashboard sessions.
+  // Order is append-only: existing deployments keep deriving from the same
+  // source (their live tokens stay valid). DATABASE_URL / SQL_PASSWORD were
+  // added after v2.0.34 — a Cloud Run publish whose only stable secret is
+  // the durable-DB URL previously fell back to a random file secret under
+  // /tmp, so every republish changed the signing secret and every operator
+  // token failed verification ("يلزم توثيق جلسة المستخدم…") with no silent
+  // recovery. Deriving from the DB credential (domain-separated HMAC, never
+  // reused directly) makes those tokens survive republishes too.
   const stableSourceSecret =
     cleanOptionalEnv(env.GEMINI_API_KEY, 'MY_GEMINI_API_KEY') ||
     cleanOptionalEnv(env.RESEND_API_KEY) ||
     cleanOptionalEnv(env.SMTP_PASS) ||
-    cleanOptionalEnv(env.COMPOSIO_API_KEY);
+    cleanOptionalEnv(env.COMPOSIO_API_KEY) ||
+    cleanOptionalEnv(env.DATABASE_URL) ||
+    cleanOptionalEnv(env.SQL_PASSWORD);
   const derivedDashboardSecret = stableSourceSecret
     ? crypto.createHmac('sha256', stableSourceSecret).update('wfm-dashboard-session-signing-v1').digest('hex')
     : '';

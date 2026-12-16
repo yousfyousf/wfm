@@ -9,6 +9,9 @@ import type { SocialCollectionName, SocialDurableAdapter } from './socialStore.j
  * restart, or when a request lands on a different instance. When SQL_* env
  * vars are configured, community collections live in this table instead and
  * survive updates; local JSON files remain only as a cache/fallback.
+ * The same table also holds 'userApprovals'/'bannedUsers' (loaded only via
+ * loadCollection, never in the social snapshot: they contain password and
+ * device-secret hashes).
  */
 export function createPostgresSocialAdapter(): SocialDurableAdapter | null {
   if (!isSqlConfigured()) return null;
@@ -38,7 +41,7 @@ export function createPostgresSocialAdapter(): SocialDurableAdapter | null {
     async load() {
       await ensureTable();
       const res = await pool.query<{ collection: string; payload: unknown }>(
-        "SELECT collection, payload FROM wfm_social_store WHERE collection NOT IN ('media', 'whatsappImports', 'whatsappSettings')"
+        "SELECT collection, payload FROM wfm_social_store WHERE collection NOT IN ('media', 'whatsappImports', 'whatsappSettings', 'userApprovals', 'bannedUsers')"
       );
       const out: Partial<Record<SocialCollectionName, unknown>> = {};
       for (const row of res.rows) {

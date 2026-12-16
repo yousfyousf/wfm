@@ -5,6 +5,45 @@ import {
 } from './persistentJsonStore.js';
 import { sanitizePhoneField, sanitizeTextField } from './securityUtils.js';
 
+/**
+ * Durable collection storage (Postgres via DATABASE_URL/SQL_*), shared with
+ * the social store. Approvals/bans MUST survive Cloud Run republishes: they
+ * used to live only in a JSON file under the ephemeral container filesystem
+ * (/tmp on Cloud Run), so a republish silently forgot every approved user
+ * (and every ban) while their client still held a signed session token.
+ */
+export interface DurableCollectionAdapter {
+  loadCollection(collection: string): Promise<unknown>;
+  save(collection: string, data: unknown): Promise<void>;
+}
+
+function createDurableSaver(
+  adapter: DurableCollectionAdapter | undefined,
+  collection: string
+) {
+  let pending: Promise<void> = Promise.resolve();
+  let lastError: Error | null = null;
+  return {
+    schedule(data: unknown) {
+      if (!adapter) return;
+      const snapshot = JSON.parse(JSON.stringify(data)) as unknown;
+      pending = pending
+        .then(() => adapter.save(collection, snapshot))
+        .catch((err) => {
+          lastError = err instanceof Error ? err : new Error(String(err));
+        });
+    },
+    async flush(): Promise<void> {
+      await pending;
+      if (lastError) {
+        const err = lastError;
+        lastError = null;
+        throw err;
+      }
+    },
+  };
+}
+
 export interface TelemetryFieldChange {
   field: string;
   label: string;
@@ -2186,14 +2225,15 @@ function normalizePhoneDigits(raw?: unknown): string {
   return clean.length >= 6 ? clean : '';
 }
 
-export function createBannedUsersStore(options?: { persistFilePath?: string }) {
+export function createBannedUsersStore(options?: {
+  persistFilePath?: string;
+  durableAdapter?: DurableCollectionAdapter;
+}) {
   const persistFilePath = options?.persistFilePath;
+  const durableSaver = createDurableSaver(options?.durableAdapter, 'bannedUsers');
   const bans = new Map<string, StoredBanEntry>();
 
-  const loadFromDisk = () => {
-    if (!persistFilePath) return;
-    try {
-      const { data: parsed } = readJsonWithBackupFallback<unknown>(persistFilePath);
+  const loadParsed = (parsed: unknown) => {
       if (Array.isArray(parsed)) {
         for (const item of parsed.slice(0, MAX_BANNED_USERS)) {
           if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
@@ -2215,19 +2255,37 @@ export function createBannedUsersStore(options?: { persistFilePath?: string }) {
           });
         }
       }
+  };
+
+  const loadFromDisk = () => {
+    if (!persistFilePath) return;
+    try {
+      const { data: parsed } = readJsonWithBackupFallback<unknown>(persistFilePath);
+      loadParsed(parsed);
     } catch {
       // ignore disk read failures
     }
   };
 
   const saveToDisk = () => {
+    const list = Array.from(bans.values()).slice(0, MAX_BANNED_USERS);
+    durableSaver.schedule(list);
     if (!persistFilePath) return;
     try {
-      const list = Array.from(bans.values()).slice(0, MAX_BANNED_USERS);
       atomicWriteJsonSync(persistFilePath, list);
     } catch {
-      // ignore disk persistence failures
+      // ignore disk persistence failures; durable adapter remains authoritative
     }
+  };
+
+  /** Merge durable bans (union; a ban on either side stays a ban). */
+  const initDurable = async (): Promise<{ durable: boolean }> => {
+    if (!options?.durableAdapter) return { durable: false };
+    const remote = await options.durableAdapter.loadCollection('bannedUsers');
+    loadParsed(remote);
+    saveToDisk();
+    await durableSaver.flush();
+    return { durable: true };
   };
 
   loadFromDisk();
@@ -2345,6 +2403,8 @@ export function createBannedUsersStore(options?: { persistFilePath?: string }) {
     getBan,
     isBanned,
     listBans,
+    initDurable,
+    flushPersistence: durableSaver.flush,
   };
 }
 
@@ -2629,14 +2689,16 @@ export function createUserRegistrationStore(options?: { persistFilePath?: string
   };
 }
 
-export function createUserApprovalStore(options?: { persistFilePath?: string }) {
+export function createUserApprovalStore(options?: {
+  persistFilePath?: string;
+  durableAdapter?: DurableCollectionAdapter;
+}) {
   const persistFilePath = options?.persistFilePath;
+  const durableSaver = createDurableSaver(options?.durableAdapter, 'userApprovals');
   const approvals = new Map<string, StoredUserApproval>();
 
-  const loadFromDisk = () => {
-    if (!persistFilePath) return;
-    try {
-      const { data: parsed } = readJsonWithBackupFallback<unknown>(persistFilePath);
+  const parseApprovals = (parsed: unknown): StoredUserApproval[] => {
+    const out: StoredUserApproval[] = [];
       if (Array.isArray(parsed)) {
         for (const item of parsed.slice(0, MAX_USER_APPROVALS)) {
           if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
@@ -2649,7 +2711,7 @@ export function createUserApprovalStore(options?: { persistFilePath?: string }) 
             typeof a.publicId === 'string' && /^usr_[0-9a-f]{32}$/.test(a.publicId)
               ? a.publicId
               : undefined;
-          approvals.set(userKey, {
+          out.push({
             userKey,
             ...(a.deviceId ? { deviceId: sanitizeTextField(a.deviceId, 64) } : {}),
             ...(a.operatorName ? { operatorName: sanitizeTextField(a.operatorName, 100) } : {}),
@@ -2713,18 +2775,72 @@ export function createUserApprovalStore(options?: { persistFilePath?: string }) 
           });
         }
       }
+    return out;
+  };
+
+  const loadFromDisk = () => {
+    if (!persistFilePath) return;
+    try {
+      const { data: parsed } = readJsonWithBackupFallback<unknown>(persistFilePath);
+      for (const entry of parseApprovals(parsed)) approvals.set(entry.userKey, entry);
     } catch {
       // ignore disk read failures
     }
   };
 
   const saveToDisk = () => {
+    // Durable first: on Cloud Run the file is only a cache in /tmp.
+    durableSaver.schedule(Array.from(approvals.values()));
     if (!persistFilePath) return;
     try {
       atomicWriteJsonSync(persistFilePath, Array.from(approvals.values()), { mode: 0o600 });
     } catch {
-      // ignore disk persistence failures
+      // ignore disk persistence failures; durable adapter remains authoritative
     }
+  };
+
+  /**
+   * Load approvals from durable storage and merge with the local file
+   * (first-run migration: local rows are pushed up, never dropped).
+   * Per identity the safer/newer record wins: a decided status
+   * (approved/suspended) beats pending, then higher epoch (revocations),
+   * then a record carrying a password, then the latest login. Devices from
+   * both sides are unioned so a bound device is never orphaned by a merge.
+   */
+  const initDurable = async (): Promise<{ durable: boolean }> => {
+    if (!options?.durableAdapter) return { durable: false };
+    const remote = parseApprovals(
+      await options.durableAdapter.loadCollection('userApprovals')
+    );
+    const rank = (e: StoredUserApproval): number =>
+      (e.status !== 'pending' ? 4 : 0) +
+      Math.min(e.epoch || 0, 1000) / 1000 +
+      (e.passwordHash ? 0.0005 : 0);
+    for (const entry of remote) {
+      const local = approvals.get(entry.userKey);
+      if (!local) {
+        approvals.set(entry.userKey, entry);
+        continue;
+      }
+      const winner = rank(entry) >= rank(local) ? entry : local;
+      const loser = winner === entry ? local : entry;
+      const devices = new Map<string, StoredApprovalDevice>();
+      for (const d of [...(loser.devices || []), ...(winner.devices || [])]) {
+        if (d.deviceId && d.deviceSecretHash) devices.set(d.deviceId, d);
+      }
+      if (loser.deviceId && loser.deviceSecretHash && !devices.has(loser.deviceId)) {
+        devices.set(loser.deviceId, {
+          deviceId: loser.deviceId,
+          deviceSecretHash: loser.deviceSecretHash,
+          addedAt: loser.registeredAt || loser.requestedAt,
+        });
+      }
+      winner.devices = Array.from(devices.values()).slice(-MAX_APPROVAL_DEVICES);
+      approvals.set(entry.userKey, winner);
+    }
+    saveToDisk();
+    await durableSaver.flush();
+    return { durable: true };
   };
 
   loadFromDisk();
@@ -3217,5 +3333,7 @@ export function createUserApprovalStore(options?: { persistFilePath?: string }) 
     markLogin,
     toPublicApproval,
     listRequests,
+    initDurable,
+    flushPersistence: durableSaver.flush,
   };
 }

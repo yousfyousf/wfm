@@ -82,6 +82,15 @@ import {
   extractWhatsAppWebhookMessages,
 } from './server/whatsappImportStore.js';
 import {
+  buildFlowmeterWorkspaceRecord,
+  findDuplicateFlowmeterRecord,
+  flowmeterCommandHelpText,
+  isFlowmeterCommand,
+  isReportCommand,
+  parseFlowmeterCommand,
+  FLOWMETER_MONTHLY_TEMPLATE_ID,
+} from './server/whatsappCommands.js';
+import {
   createMediaStore,
   parseByteRange,
   toPublicMediaMeta,
@@ -391,11 +400,30 @@ async function startServer() {
   const userWorkspacesStore = createUserWorkspacesStore({
     persistFilePath: path.join(serverDataDir, 'user-workspaces.json'),
   });
+  // One durable adapter for community + approvals + bans: without it an
+  // approved user (and their signed-token identity) is forgotten on every
+  // Cloud Run republish because the JSON files live in ephemeral /tmp.
+  const socialDurableAdapter = createPostgresSocialAdapter();
+  const approvalDurableAdapter = socialDurableAdapter
+    ? {
+        loadCollection: (collection: string) =>
+          socialDurableAdapter.loadCollection!(
+            collection as 'userApprovals' | 'bannedUsers'
+          ),
+        save: (collection: string, data: unknown) =>
+          socialDurableAdapter.save(
+            collection as 'userApprovals' | 'bannedUsers',
+            data
+          ),
+      }
+    : undefined;
   const bannedUsersStore = createBannedUsersStore({
     persistFilePath: path.join(serverDataDir, 'banned-users.json'),
+    ...(approvalDurableAdapter ? { durableAdapter: approvalDurableAdapter } : {}),
   });
   const userApprovalStore = createUserApprovalStore({
     persistFilePath: path.join(serverDataDir, 'user-approvals.json'),
+    ...(approvalDurableAdapter ? { durableAdapter: approvalDurableAdapter } : {}),
   });
   const userRegistrationStore = createUserRegistrationStore({
     persistFilePath: path.join(serverDataDir, 'registered-users.json'),
@@ -403,7 +431,6 @@ async function startServer() {
   const templatesStore = createTemplatesStore({
     persistFilePath: path.join(serverDataDir, 'templates.json'),
   });
-  const socialDurableAdapter = createPostgresSocialAdapter();
   const socialStore = createSocialStore({
     profilesFilePath: path.join(serverDataDir, 'social-profiles.json'),
     postsFilePath: path.join(serverDataDir, 'social-posts.json'),
@@ -414,6 +441,8 @@ async function startServer() {
   });
   if (socialDurableAdapter) {
     try {
+      await userApprovalStore.initDurable();
+      await bannedUsersStore.initDurable();
       await socialStore.initDurable();
       console.log('Community store: durable Postgres storage active (survives deploys/restarts).');
     } catch (err) {
@@ -424,7 +453,7 @@ async function startServer() {
     }
   } else if (process.env.K_SERVICE) {
     console.warn(
-      'Community store: no SQL database configured on Cloud Run; posts/messages live in the ephemeral container filesystem and WILL be lost on deploy/restart. Set DATABASE_URL (free Neon/Supabase Postgres) or SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME (Cloud SQL), or mount a persistent volume at DATA_DIR.'
+      'Community store: no SQL database configured on Cloud Run; posts/messages AND user approvals/bans live in the ephemeral container filesystem and WILL be lost on deploy/restart (approved users will be forgotten and their session tokens rejected). Set DATABASE_URL (free Neon/Supabase Postgres) or SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME (Cloud SQL), or mount a persistent volume at DATA_DIR.'
     );
   }
   socialStore.ensureWelcomePost();
@@ -3703,7 +3732,110 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     text: string;
   }) => {
     const settings = whatsAppSettingsStore.get();
-    if (!settings.autoRegisterEnabled) return;
+    const replyToSender = (text: string) => {
+      void sendWhatsAppAlert({
+        toPhone: message.from,
+        text,
+        env: whatsAppAlertEnv(),
+      }).catch(() => undefined);
+    };
+    const markImportImported = () => {
+      const item = whatsAppImportStore
+        .list()
+        .find((i) => i.messageId === message.messageId && i.status === 'pending');
+      if (item) whatsAppImportStore.setStatus(item.id, 'imported');
+    };
+    const resolveSupervisorWorkspace = () =>
+      settings.alertPhone
+        ? userWorkspacesStore
+            .listSummaries()
+            .find(
+              (w) => (w.operatorPhone || '').replace(/\D/g, '').endsWith(settings.alertPhone.slice(-9))
+            )
+        : undefined;
+
+    // Explicit supervisor commands («سجل بلاغ» / «سجل قراءة فلوميتر») are
+    // executed only from the linked supervisor number; anyone else is
+    // refused and the supervisor is alerted. Commands run even when
+    // passive auto-registration is off — they are direct instructions.
+    const flowmeterCommand = isFlowmeterCommand(message.text);
+    const reportCommand = !flowmeterCommand && isReportCommand(message.text);
+    if (flowmeterCommand || reportCommand) {
+      const supervisorDigits = settings.alertPhone.replace(/\D/g, '');
+      const senderDigits = message.from.replace(/\D/g, '');
+      if (!supervisorDigits) {
+        replyToSender(
+          'أوامر التسجيل غير مفعّلة بعد: يلزم ضبط رقم المشرف المربوط في لوحة التحكم (إعدادات واتساب) أولاً.'
+        );
+        return;
+      }
+      if (!senderDigits.endsWith(supervisorDigits.slice(-9))) {
+        replyToSender(
+          'تم رفض الأمر: أوامر تسجيل البلاغات وقراءات الفلوميتر تُنفَّذ فقط من رقم المشرف المربوط بالنظام.'
+        );
+        notifySupervisorWhatsApp(
+          `تنبيه نظام المتابعة: وصل أمر تسجيل واتساب من رقم غير مربوط (${message.from}) وتم رفضه ولم يُنفَّذ.`
+        );
+        return;
+      }
+      if (flowmeterCommand) {
+        try {
+          const parsed = parseFlowmeterCommand(message.text, {
+            todayIso: riyadhParts(new Date()).date,
+          });
+          if (!parsed.ok || !parsed.data) {
+            replyToSender(flowmeterCommandHelpText(parsed));
+            return;
+          }
+          const data = parsed.data;
+          const supervisorWorkspace = resolveSupervisorWorkspace();
+          const targetKey = supervisorWorkspace?.userKey;
+          const existingWorkspace = targetKey
+            ? (userWorkspacesStore.getWorkspace(targetKey) as {
+                templateReports?: Record<string, Array<Record<string, unknown>>>;
+              } | null)
+            : null;
+          const existingReadings =
+            existingWorkspace?.templateReports?.[FLOWMETER_MONTHLY_TEMPLATE_ID] || [];
+          const duplicate = findDuplicateFlowmeterRecord(existingReadings, data);
+          if (duplicate) {
+            replyToSender(
+              `لم يتم التسجيل: توجد قراءة مسجلة مسبقاً لمنطقة «${data.region}» بتاريخ ${data.date} (قبل: ${duplicate.customValues?.flowmeter_reading_before ?? '-'}، بعد: ${duplicate.customValues?.flowmeter_reading ?? '-'}، الكمية: ${duplicate.customValues?.flowmeter_quantity ?? '-'}). لن يتم تكرارها أو استبدالها تلقائياً؛ عدّلها من قالب القراءة في البرنامج إن لزم.`
+            );
+            markImportImported();
+            return;
+          }
+          const record = buildFlowmeterWorkspaceRecord(data, {
+            operatorName: message.senderName || 'المشرف (واتساب)',
+            operatorPhone: settings.alertPhone,
+          });
+          userWorkspacesStore.upsertWorkspace({
+            deviceId: targetKey ? undefined : 'whatsapp-cloud-import',
+            ownerKey: targetKey,
+            operatorName: supervisorWorkspace?.operatorName || 'المشرف (واتساب)',
+            operatorPhone: settings.alertPhone,
+            version: APP_VERSION,
+            templateReports: {
+              [FLOWMETER_MONTHLY_TEMPLATE_ID]: [record],
+            },
+          });
+          markImportImported();
+          replyToSender(
+            `تم تسجيل قراءة الفلوميتر بنجاح في قالب القراءة:\nالمنطقة: ${data.region}\nالتاريخ: ${data.date}\nقبل: ${data.before}\nبعد: ${data.after}\nالكمية المحسوبة: ${data.quantity}`
+          );
+        } catch (err) {
+          whatsAppImportStore.recordFailure(
+            `فشل تنفيذ أمر قراءة الفلوميتر: ${err instanceof Error ? err.message : 'خطأ غير معروف'}`
+          );
+          replyToSender('تعذر تنفيذ أمر تسجيل القراءة حالياً؛ حاول مرة أخرى أو سجّلها من البرنامج.');
+        }
+        return;
+      }
+      // Report command from the supervisor: fall through to the report
+      // registration below (confirmation goes back to the supervisor).
+    } else if (!settings.autoRegisterEnabled) {
+      return;
+    }
     try {
       const { text: commandText, commanded } = stripRegisterCommand(message.text);
       const parsed = parseWhatsAppMessage(commandText, {
@@ -3761,7 +3893,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         .list()
         .find((i) => i.messageId === message.messageId && i.status === 'pending');
       if (item) whatsAppImportStore.setStatus(item.id, 'imported');
-      if (settings.confirmationsEnabled) {
+      if (settings.confirmationsEnabled || reportCommand) {
         const confirmationText = duplicate
           ? `تأكيد نظام المتابعة: بلاغ ${record.workOrder} مسجل مسبقاً ولم يُكرَّر.`
           : `تم تسجيل البلاغ بنجاح:\nأمر العمل: ${record.workOrder}\nالموقع: ${record.location}\nالنوع: ${record.reportType || '-'}\nالمقاول: ${record.contractor || '-'}\nوقت الاستلام: ${record.whatsappReceivedTime || '-'} · وقت الإسناد: ${record.assignmentTime || '-'} · التأخير: ${record.assignmentDelayMinutes} دقيقة${record.assignmentIssue ? `\nسبب التأخير: ${record.assignmentIssue}` : ''}`;

@@ -132,10 +132,8 @@ export function evaluateGuess(guess: number, target: number): 'higher' | 'lower'
 // ---------------- UI ----------------
 type GameId = 'memory' | 'snake' | 'guess';
 
-export const CommunityGamesModal: React.FC<{
-  isEn: boolean;
-  onClose: () => void;
-}> = ({ isEn, onClose }) => {
+/** Inline games section inside the community shell (not a modal). */
+export const CommunityGamesPanel: React.FC<{ isEn: boolean }> = ({ isEn }) => {
   const [game, setGame] = useState<GameId>('memory');
   const [scores, setScores] = useState<GameScores>(() => loadGameScores());
   const refreshScores = useCallback(() => setScores(loadGameScores()), []);
@@ -147,18 +145,7 @@ export const CommunityGamesModal: React.FC<{
   ];
 
   return (
-    <div
-      data-testid="community-games-modal"
-      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={isEn ? 'Community games' : 'ألعاب المجتمع'}
-      onClick={onClose}
-    >
-      <div
-        className="glass-surface max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl p-4 sm:rounded-3xl sm:p-5"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <div data-testid="community-games-panel" className="glass-surface rounded-[1.75rem] p-4 sm:p-5">
         <div className="mb-3 flex items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-base font-extrabold text-slate-900 dark:text-white">
             <span className="community-gradient flex h-9 w-9 items-center justify-center rounded-xl text-white">
@@ -166,14 +153,6 @@ export const CommunityGamesModal: React.FC<{
             </span>
             {isEn ? 'Community games' : 'ألعاب المجتمع'}
           </h3>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={isEn ? 'Close games' : 'إغلاق الألعاب'}
-            className="rounded-xl p-2 text-slate-500 hover:bg-slate-500/10 dark:text-slate-300"
-          >
-            <X className="h-5 w-5" />
-          </button>
         </div>
 
         <div className="mb-4 grid grid-cols-3 gap-2" role="tablist">
@@ -203,10 +182,36 @@ export const CommunityGamesModal: React.FC<{
         {game === 'memory' && <MemoryGame isEn={isEn} best={scores.memoryBestMoves} onScore={refreshScores} />}
         {game === 'snake' && <SnakeGame isEn={isEn} best={scores.snakeBest} onScore={refreshScores} />}
         {game === 'guess' && <GuessGame isEn={isEn} best={scores.guessBestAttempts} onScore={refreshScores} />}
-      </div>
     </div>
   );
 };
+
+/** Back-compat modal wrapper around the inline panel. */
+export const CommunityGamesModal: React.FC<{
+  isEn: boolean;
+  onClose: () => void;
+}> = ({ isEn, onClose }) => (
+  <div
+    data-testid="community-games-modal"
+    className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+    role="dialog"
+    aria-modal="true"
+    aria-label={isEn ? 'Community games' : 'ألعاب المجتمع'}
+    onClick={onClose}
+  >
+    <div className="max-h-[92dvh] w-full max-w-lg overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label={isEn ? 'Close games' : 'إغلاق الألعاب'}
+        className="mb-2 ms-auto flex rounded-xl bg-white/10 p-2 text-white"
+      >
+        <X className="h-5 w-5" />
+      </button>
+      <CommunityGamesPanel isEn={isEn} />
+    </div>
+  </div>
+);
 
 const ScoreLine: React.FC<{ isEn: boolean; text: string }> = ({ text }) => (
   <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-600 dark:text-amber-300">

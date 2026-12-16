@@ -68,7 +68,13 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
       expect(appSource).toContain('data-testid="bottom-nav-bar"');
       expect(appSource).toContain('data-testid="nav-workspace-btn"');
       expect(appSource).toContain('data-testid="nav-community-group"');
-      expect(appSource).toContain('data-testid="nav-sudoku-btn"');
+      // Community opens directly into its sidebar shell (posts/Shorts/chat/
+      // notes/games); no separate dropdown menu, Sudoku lives in games.
+      expect(appSource).not.toContain('nav-community-dropdown-menu');
+      const postsFeedSource = readProjectTextFile('src/components/PostsFeedView.tsx');
+      expect(postsFeedSource).toContain('data-testid="community-side-nav"');
+      expect(postsFeedSource).toContain('data-testid="nav-sudoku-btn"');
+      expect(postsFeedSource).toContain('community-games-section');
       expect(appSource).not.toContain('data-testid="header-program-customizer-btn"');
       expect(appSource).not.toContain('data-testid="header-sudoku-btn"');
       expect(appSource).not.toContain('data-testid="header-excel-style-btn"');

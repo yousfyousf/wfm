@@ -57,8 +57,14 @@ import type { TranscodeResult } from '../utils/videoTranscode';
 const CommunityVideoPlayer = lazy(() =>
   import('./CommunityVideoPlayer').then((m) => ({ default: m.CommunityVideoPlayer }))
 );
-const CommunityGamesModal = lazy(() =>
-  import('./CommunityGames').then((m) => ({ default: m.CommunityGamesModal }))
+const CommunityGamesPanel = lazy(() =>
+  import('./CommunityGames').then((m) => ({ default: m.CommunityGamesPanel }))
+);
+const InternalChatView = lazy(() =>
+  import('./InternalChatView').then((m) => ({ default: m.InternalChatView }))
+);
+const CommunityNotesView = lazy(() =>
+  import('./CommunityNotesView').then((m) => ({ default: m.CommunityNotesView }))
 );
 import { containsProfanity } from '../utils/profanityFilter';
 import { getOrCreateDeviceId } from '../utils/telemetrySync';
@@ -72,13 +78,20 @@ import {
 import { BrandLogoIcon } from './BrandLogoIcon';
 
 export type CommunityTabId = 'posts' | 'chat' | 'notes';
+/** Every community section lives inside this one shell/sidebar. */
+export type CommunitySectionId = 'posts' | 'shorts' | 'chat' | 'notes' | 'games';
 
 interface PostsFeedViewProps {
   operatorProfile: OperatorProfile;
   isOwner: boolean;
-  /** Switch between the existing community tabs (posts / chat / notes). */
+  /** Controlled section (App owns it so nav/notifications can deep-link). */
+  section?: CommunitySectionId;
+  onSectionChange?: (section: CommunitySectionId) => void;
+  /** Legacy tab switch; kept for callers that still think in tabs. */
   onNavigateCommunity?: (tab: CommunityTabId) => void;
   unreadChatCount?: number;
+  onUnreadChatChange?: (unreadTotal: number) => void;
+  onOpenSudoku?: () => void;
 }
 
 function getInitials(name: string): string {
@@ -106,7 +119,16 @@ function formatRelativeTime(iso: string, lang: 'ar' | 'en'): string {
   });
 }
 
-export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, isOwner, onNavigateCommunity, unreadChatCount = 0 }) => {
+export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
+  operatorProfile,
+  isOwner,
+  section: controlledSection,
+  onSectionChange,
+  onNavigateCommunity,
+  unreadChatCount = 0,
+  onUnreadChatChange,
+  onOpenSudoku,
+}) => {
   const { language, isRtl } = useLanguage();
   const isEn = language === 'en';
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -150,7 +172,21 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
   const [shortsHasMore, setShortsHasMore] = useState(false);
   const [shortsLoading, setShortsLoading] = useState(false);
   const [activeShortId, setActiveShortId] = useState<string | null>(null);
-  const [gamesOpen, setGamesOpen] = useState(false);
+  const [internalSection, setInternalSection] = useState<CommunitySectionId>('posts');
+  const section = controlledSection ?? internalSection;
+  const setSection = useCallback(
+    (next: CommunitySectionId) => {
+      setInternalSection(next);
+      onSectionChange?.(next);
+      if (next === 'posts' || next === 'shorts') {
+        setFeedMode(next === 'shorts' ? 'shorts' : 'feed');
+      }
+      if (next === 'posts' || next === 'chat' || next === 'notes') {
+        onNavigateCommunity?.(next);
+      }
+    },
+    [onNavigateCommunity, onSectionChange]
+  );
   const [videoDraft, setVideoDraft] = useState<TranscodeResult | null>(null);
   const [videoStage, setVideoStage] = useState<'idle' | 'transcoding' | 'uploading'>('idle');
   const [videoProgress, setVideoProgress] = useState(0);
@@ -716,37 +752,37 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
       id: 'posts',
       label: isEn ? 'Posts Feed' : 'البوستات',
       icon: Newspaper,
-      active: feedMode === 'feed',
-      onClick: () => setFeedMode('feed'),
+      active: section === 'posts',
+      onClick: () => setSection('posts'),
     },
     {
       id: 'shorts',
       label: isEn ? 'Shorts' : 'Shorts',
       icon: Clapperboard,
-      active: feedMode === 'shorts',
-      onClick: () => setFeedMode('shorts'),
+      active: section === 'shorts',
+      onClick: () => setSection('shorts'),
     },
     {
       id: 'chat',
       label: isEn ? 'Messages' : 'المحادثات',
       icon: MessagesSquare,
-      active: false,
+      active: section === 'chat',
       badge: unreadChatCount,
-      onClick: () => onNavigateCommunity?.('chat'),
+      onClick: () => setSection('chat'),
     },
     {
       id: 'notes',
       label: isEn ? 'Notes' : 'الملاحظات',
       icon: StickyNote,
-      active: false,
-      onClick: () => onNavigateCommunity?.('notes'),
+      active: section === 'notes',
+      onClick: () => setSection('notes'),
     },
     {
       id: 'games',
       label: isEn ? 'Games' : 'الألعاب',
       icon: Gamepad2,
-      active: gamesOpen,
-      onClick: () => setGamesOpen(true),
+      active: section === 'games',
+      onClick: () => setSection('games'),
     },
   ];
 
@@ -775,7 +811,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
       data-testid="community-shell"
       className="community-shell"
     >
-      <div className="community-layout">
+      <div className={`community-layout ${section === 'posts' || section === 'shorts' ? '' : 'community-layout-wide'}`} data-community-section={section}>
         {/* ---- Side navigation (wide screens) ---- */}
         <aside className="hidden lg:block" data-testid="community-side-nav">
           <div className="community-sticky space-y-4">
@@ -803,6 +839,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
                       key={item.id}
                       type="button"
                       data-testid={`community-nav-${item.id}`}
+                      data-action={item.id === 'posts' || item.id === 'chat' || item.id === 'notes' ? `tab-${item.id}` : undefined}
                       data-active={item.active}
                       onClick={item.onClick}
                       className="community-nav-item text-slate-700 dark:text-slate-100"
@@ -820,7 +857,10 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
               </nav>
               <button
                 type="button"
-                onClick={focusComposer}
+                onClick={() => {
+                  setSection('posts');
+                  window.setTimeout(focusComposer, 60);
+                }}
                 className="community-publish-btn mt-4 flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-extrabold text-white"
               >
                 <Plus className="h-4 w-4" />
@@ -840,6 +880,37 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
 
         {/* ---- Central feed column ---- */}
         <main className="min-w-0 space-y-5 pb-24 lg:pb-0">
+      {section === 'chat' ? (
+        <Suspense fallback={<div className="glass-surface rounded-[1.75rem] p-8 text-center text-xs text-slate-500">{isEn ? 'Loading chats…' : 'جاري تحميل المحادثات…'}</div>}>
+          <InternalChatView operatorProfile={operatorProfile} onUnreadChange={onUnreadChatChange} embedded />
+        </Suspense>
+      ) : section === 'notes' ? (
+        <Suspense fallback={<div className="glass-surface rounded-[1.75rem] p-8 text-center text-xs text-slate-500">{isEn ? 'Loading notes…' : 'جاري تحميل الملاحظات…'}</div>}>
+          <CommunityNotesView />
+        </Suspense>
+      ) : section === 'games' ? (
+        <div className="mx-auto w-full max-w-2xl space-y-4" data-testid="community-games-section">
+          <Suspense fallback={<div className="glass-surface rounded-[1.75rem] p-8 text-center text-xs text-slate-500">{isEn ? 'Loading games…' : 'جاري تحميل الألعاب…'}</div>}>
+            <CommunityGamesPanel isEn={isEn} />
+          </Suspense>
+          <section className="glass-surface rounded-[1.75rem] p-4 flex items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">{isEn ? 'Sudoku' : 'سودوكو'}</h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">{isEn ? 'The classic number puzzle, inside the community games.' : 'لعبة الأرقام الكلاسيكية، داخل ألعاب المجتمع.'}</p>
+            </div>
+            <button
+              type="button"
+              data-action="community-sudoku"
+              data-testid="nav-sudoku-btn"
+              onClick={() => onOpenSudoku?.()}
+              className="community-publish-btn shrink-0 rounded-2xl px-4 py-2.5 text-sm font-extrabold text-white"
+            >
+              {isEn ? 'Play Sudoku' : 'العب سودوكو'}
+            </button>
+          </section>
+        </div>
+      ) : (
+      <>
       {/* Feed / Shorts switch */}
       <div
         className="glass-surface flex rounded-full p-1"
@@ -852,7 +923,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
           role="tab"
           aria-selected={feedMode === 'feed'}
           data-testid="community-mode-feed"
-          onClick={() => setFeedMode('feed')}
+          onClick={() => setSection('posts')}
           className={`flex flex-1 items-center justify-center gap-2 rounded-full px-4 py-2.5 text-sm font-extrabold transition ${
             feedMode === 'feed'
               ? 'community-gradient text-white shadow-lg'
@@ -867,7 +938,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
           role="tab"
           aria-selected={feedMode === 'shorts'}
           data-testid="community-mode-shorts"
-          onClick={() => setFeedMode('shorts')}
+          onClick={() => setSection('shorts')}
           className={`flex flex-1 items-center justify-center gap-2 rounded-full px-4 py-2.5 text-sm font-extrabold transition ${
             feedMode === 'shorts'
               ? 'community-gradient text-white shadow-lg'
@@ -1709,9 +1780,12 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
         </div>
       )}
       </>)}
+      </>
+      )}
         </main>
 
         {/* ---- Trending / active members rail (real data only) ---- */}
+        {(section === 'posts' || section === 'shorts') && (
         <aside className="hidden xl:block" data-testid="community-side-rail">
           <div className="community-sticky space-y-4">
             <section className="glass-surface rounded-[1.75rem] p-4">
@@ -1726,7 +1800,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
                       key={tag}
                       type="button"
                       onClick={() => {
-                        setFeedMode('feed');
+                        setSection('posts');
                         setSearchQuery(tag);
                       }}
                       className="community-chip text-sky-700 dark:text-sky-300"
@@ -1773,7 +1847,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
                       <button
                         type="button"
                         onClick={() => {
-                          setFeedMode('feed');
+                          setSection('posts');
                           setSearchQuery(author.name);
                         }}
                         className="flex w-full items-center gap-2.5 rounded-2xl px-2 py-2 text-start transition hover:bg-sky-500/10"
@@ -1822,7 +1896,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
               <button
                 type="button"
                 data-testid="community-games-open-btn"
-                onClick={() => setGamesOpen(true)}
+                onClick={() => setSection('games')}
                 className="community-publish-btn mt-3 flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-sm font-extrabold text-white"
               >
                 <Gamepad2 className="h-4 w-4" />
@@ -1831,9 +1905,11 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
             </section>
           </div>
         </aside>
+        )}
       </div>
 
       {/* Mobile bottom bar + floating create button */}
+      {(section === 'posts' || section === 'shorts') && (
       <button
         type="button"
         data-testid="community-fab"
@@ -1843,6 +1919,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
       >
         <Plus className="h-6 w-6" />
       </button>
+      )}
       <nav
         data-testid="community-bottom-bar"
         aria-label={isEn ? 'Community' : 'المجتمع'}
@@ -1874,12 +1951,6 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
           );
         })}
       </nav>
-
-      {gamesOpen && (
-        <Suspense fallback={null}>
-          <CommunityGamesModal isEn={isEn} onClose={() => setGamesOpen(false)} />
-        </Suspense>
-      )}
 
       {/* Simple Lightbox Preview */}
       {lightboxImage && (

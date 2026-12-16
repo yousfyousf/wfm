@@ -410,3 +410,45 @@ export function listFlowmeterReadings(data: FlowmeterMonthData): FlowmeterReadin
   }
   return records.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || b.date.localeCompare(a.date) || a.region.localeCompare(b.region, 'ar'));
 }
+
+export interface FlowmeterTemplateReportLike {
+  location?: string;
+  operationDate?: string;
+  customValues?: Record<string, string>;
+}
+
+/**
+ * Merge readings registered server-side (e.g. supervisor WhatsApp command,
+ * stored as template reports under this template id and delivered by
+ * workspace sync) into the monthly grid. Only empty cells are filled —
+ * a manual entry in the program is never overwritten by a synced record.
+ */
+export function mergeFlowmeterTemplateReports(
+  dataByMonth: Record<string, FlowmeterMonthData>,
+  records: FlowmeterTemplateReportLike[]
+): { data: Record<string, FlowmeterMonthData>; merged: number } {
+  let merged = 0;
+  const next: Record<string, FlowmeterMonthData> = { ...dataByMonth };
+  for (const record of records) {
+    const region = (record.location || '').trim();
+    const date = String(record.operationDate || '').slice(0, 10);
+    if (!region || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    if (!FLOWMETER_MONTHLY_REGIONS.some((r) => r.name === region)) continue;
+    const beforeRaw = record.customValues?.flowmeter_reading_before;
+    const afterRaw = record.customValues?.flowmeter_reading;
+    const before = beforeRaw === undefined || beforeRaw === '' ? null : Number(beforeRaw);
+    const after = afterRaw === undefined || afterRaw === '' ? null : Number(afterRaw);
+    if (before === null && after === null) continue;
+    if ((before !== null && !Number.isFinite(before)) || (after !== null && !Number.isFinite(after))) continue;
+    const monthKey = date.slice(0, 7);
+    const monthData = { ...(next[monthKey] || {}) };
+    const regionData = { ...(monthData[region] || {}) };
+    const existing = regionData[date];
+    if (existing && (existing.before !== null || existing.after !== null)) continue;
+    regionData[date] = { before, after, updatedAt: Date.now() };
+    monthData[region] = regionData;
+    next[monthKey] = monthData;
+    merged += 1;
+  }
+  return { data: next, merged };
+}

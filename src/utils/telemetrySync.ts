@@ -109,6 +109,52 @@ export function subscribeDeviceBanned(listener: DeviceBanListener): () => void {
   };
 }
 
+export type OperatorPasswordGateRequestMode = 'login' | 'setup' | 'change';
+type OperatorPasswordGateListener = (mode: OperatorPasswordGateRequestMode) => void;
+const operatorPasswordGateListeners = new Set<OperatorPasswordGateListener>();
+let lastOperatorPasswordGateRequest: OperatorPasswordGateRequestMode | null = null;
+
+/**
+ * A cached operator token can look valid locally yet be rejected by the
+ * server (signing secret changed on republish, epoch bumped, expiry). The
+ * silent refresh then answers password_required — previously that result
+ * was swallowed and community/chat stayed on "تعذرت المزامنة" forever,
+ * because the password gate only opened when NO token was cached. Now the
+ * stale token is cleared and the app is asked to show the password gate:
+ * one password entry on the already-approved bound device mints a fresh
+ * signed token (safe migration; unverifiable old tokens are never trusted).
+ */
+export function subscribeOperatorPasswordGateRequest(
+  listener: OperatorPasswordGateListener
+): () => void {
+  operatorPasswordGateListeners.add(listener);
+  if (lastOperatorPasswordGateRequest) {
+    try {
+      listener(lastOperatorPasswordGateRequest);
+    } catch {
+      // ignore listener errors
+    }
+  }
+  return () => {
+    operatorPasswordGateListeners.delete(listener);
+  };
+}
+
+export function clearOperatorPasswordGateRequest(): void {
+  lastOperatorPasswordGateRequest = null;
+}
+
+function emitOperatorPasswordGateRequest(mode: OperatorPasswordGateRequestMode): void {
+  lastOperatorPasswordGateRequest = mode;
+  for (const listener of operatorPasswordGateListeners) {
+    try {
+      listener(mode);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
 function emitDeviceBanned(payload: DeviceBanEventPayload): void {
   lastDeviceBanState = payload;
   try {
@@ -522,6 +568,7 @@ export async function ensureOperatorSessionToken(opts?: {
         ok?: boolean;
         operatorToken?: string;
         expiresAt?: string;
+        code?: string;
       }>(
         'POST',
         '/api/operator/session',
@@ -546,7 +593,31 @@ export async function ensureOperatorSessionToken(opts?: {
         outcome.ok && typeof outcome.data?.operatorToken === 'string'
           ? outcome.data.operatorToken.trim()
           : '';
-      if (!token) return null;
+      if (!token) {
+        // Definitive server verdict that this approved device must prove
+        // its password (stale/unverifiable cached token, legacy setup, or
+        // forced change). Drop the stale token so it stops suppressing
+        // the gate and stops being sent, then ask the app to prompt.
+        // Network/5xx failures carry no such code and never prompt.
+        const code = outcome.data?.code;
+        if (
+          !opts?.password &&
+          (code === 'password_required' ||
+            code === 'password_setup_required' ||
+            code === 'password_change_required')
+        ) {
+          clearOperatorSessionToken();
+          emitOperatorPasswordGateRequest(
+            code === 'password_setup_required'
+              ? 'setup'
+              : code === 'password_change_required'
+                ? 'change'
+                : 'login'
+          );
+        }
+        return null;
+      }
+      clearOperatorPasswordGateRequest();
 
       const env: StoredOperatorTokenEnvelope = {
         token,

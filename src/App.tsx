@@ -100,6 +100,8 @@ import {
   restoreUserWorkspaceFromDashboard,
   sendTelemetryAction,
   subscribeDeviceBanned,
+  subscribeOperatorPasswordGateRequest,
+  clearOperatorPasswordGateRequest,
   syncUserWorkspaceSnapshot,
   type DeviceBanEventPayload,
   type WorkspaceRestoreResult,
@@ -342,13 +344,7 @@ import { ProfileView } from './components/ProfileView';
 const PostsFeedView = lazy(() =>
   import('./components/PostsFeedView').then((m) => ({ default: m.PostsFeedView }))
 );
-const InternalChatView = lazy(() =>
-  import('./components/InternalChatView').then((m) => ({ default: m.InternalChatView }))
-);
 import { ActiveTemplateInspectionView } from './components/ActiveTemplateInspectionView';
-const CommunityNotesView = lazy(() =>
-  import('./components/CommunityNotesView').then((m) => ({ default: m.CommunityNotesView }))
-);
 const WhatsAppImportModal = lazy(() =>
   import('./components/WhatsAppImportModal').then((m) => ({ default: m.WhatsAppImportModal }))
 );
@@ -625,14 +621,6 @@ export default function App() {
   const templateSchemasMapRef = useRef(templateSchemasMap);
   templateSchemasMapRef.current = templateSchemasMap;
   const [templateReportsVersion, setTemplateReportsVersion] = useState(0);
-  const [communityDropdownOpen, setCommunityDropdownOpen] = useState(false);
-  const communityDropdownTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const communityDropdownMenuRef = useRef<HTMLDivElement | null>(null);
-  const [communityDropdownPos, setCommunityDropdownPos] = useState<{
-    top: number;
-    left: number;
-    minWidth: number;
-  }>({ top: 0, left: 0, minWidth: 196 });
   const [excelSpecTargetId, setExcelSpecTargetId] = useState<string>(MAIN_WORKSPACE_TEMPLATE_ID);
   const [excelHubSubsection, setExcelHubSubsection] = useState<ExcelHubSubsectionId>('editor');
   const [excelStyleTargetId, setExcelStyleTargetId] = useState<string>('main_workspace');
@@ -684,55 +672,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!communityDropdownOpen) return;
-    const updatePosition = () => {
-      const trigger = communityDropdownTriggerRef.current;
-      if (!trigger) return;
-      const rect = trigger.getBoundingClientRect();
-      const menuWidth = 210;
-      const clampedLeft = Math.max(
-        10,
-        Math.min(
-          window.innerWidth - menuWidth - 10,
-          isRtl ? rect.right - menuWidth : rect.left
-        )
-      );
-      const top = Math.min(window.innerHeight - 190, rect.bottom + 8);
-      setCommunityDropdownPos({
-        top: Math.max(8, top),
-        left: clampedLeft,
-        minWidth: Math.max(menuWidth, rect.width),
-      });
-    };
-    updatePosition();
-    const handlePointerDown = (event: MouseEvent | PointerEvent) => {
-      const target = event.target as Node | null;
-      if (
-        communityDropdownTriggerRef.current?.contains(target) ||
-        communityDropdownMenuRef.current?.contains(target)
-      ) {
-        return;
-      }
-      setCommunityDropdownOpen(false);
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setCommunityDropdownOpen(false);
-      }
-    };
-    window.addEventListener('resize', updatePosition);
-    window.addEventListener('scroll', updatePosition, true);
-    document.addEventListener('pointerdown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('resize', updatePosition);
-      window.removeEventListener('scroll', updatePosition, true);
-      document.removeEventListener('pointerdown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [communityDropdownOpen, isRtl]);
-
-  useEffect(() => {
     if (activeTab === 'posts') {
       setUnreadPostsCount(0);
     }
@@ -743,7 +682,6 @@ export default function App() {
       setLastWorkspaceTemplateId(activeTab);
       setExcelSpecTargetId(activeTab);
     }
-    setCommunityDropdownOpen(false);
   }, [activeTab]);
 
   useEffect(() => {
@@ -1127,6 +1065,12 @@ export default function App() {
   const [approvalGateOpen, setApprovalGateOpen] = useState<boolean>(false);
   const [passwordGateMode, setPasswordGateMode] =
     useState<OperatorPasswordGateMode | null>(null);
+  // Bumped after a password-gate login so community/chat remount and refetch
+  // with the freshly minted signed token instead of keeping the sync error.
+  const [communityRefreshKey, setCommunityRefreshKey] = useState(0);
+  const [communitySection, setCommunitySection] = useState<
+    'posts' | 'shorts' | 'chat' | 'notes' | 'games'
+  >('posts');
   const approvalCheckedRef = useRef<boolean>(false);
   // Approved identity: legacy users set a password once, forced changes run
   // next, and a missing/expired session token asks for the password. A valid
@@ -1136,7 +1080,21 @@ export default function App() {
     if (res.hasPassword === false) setPasswordGateMode('setup');
     else if (res.passwordResetRequired) setPasswordGateMode('change');
     else if (!hasCachedOperatorToken()) setPasswordGateMode('login');
+    else {
+      // A cached token may be stale server-side (republish changed the
+      // signing secret): validate/refresh it; on password_required the
+      // telemetry layer clears it and requests the gate via subscription.
+      void ensureOperatorSessionToken({ forceRefresh: true });
+    }
   };
+  useEffect(() => {
+    return subscribeOperatorPasswordGateRequest((mode) => {
+      const op = loadOperatorProfile();
+      if (!op.hasCompletedOnboarding || !op.name.trim() || !op.phone.trim()) return;
+      setPasswordGateMode((prev) => prev ?? mode);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [updateCheckResult, setUpdateCheckResult] = useState<AppUpdateCheckResult | null>(
     null
   );
@@ -5742,145 +5700,54 @@ export default function App() {
               );
             })}
 
-            <div className="relative shrink-0">
-              <button
-                ref={communityDropdownTriggerRef}
-                type="button"
-                data-testid="nav-community-group"
-                aria-haspopup="menu"
-                aria-expanded={communityDropdownOpen}
-                onClick={() => setCommunityDropdownOpen((prev) => !prev)}
-                className={`relative whitespace-nowrap shrink-0 px-3 py-2 min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border transition-colors cursor-pointer ${
-                  activeTab === 'posts' || activeTab === 'chat' || activeTab === 'notes' || communityDropdownOpen
-                    ? 'bg-white/95 dark:bg-slate-900/85 border-slate-300/90 dark:border-slate-700 text-slate-900 dark:text-white font-semibold shadow-2xs'
-                    : 'bg-slate-100/80 dark:bg-slate-800/70 border-slate-200/80 dark:border-slate-700/70 text-slate-700 dark:text-slate-200 hover:bg-white/75 dark:hover:bg-slate-800'
-                }`}
-              >
-                <MessageSquare className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{t('communityLabel')}</span>
-                {(activeTab === 'posts' || activeTab === 'chat' || activeTab === 'notes') && (
-                  <span className="text-[11px] font-medium opacity-80">
-                    · {activeTab === 'posts' ? t('tabPosts') : activeTab === 'chat' ? t('tabChat') : t('tabNotes')}
-                  </span>
-                )}
-                {unreadPostsCount + unreadChatCount > 0 && (
-                  <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-num">
-                    {unreadPostsCount + unreadChatCount}
-                  </span>
-                )}
-                <ChevronDown
-                  className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
-                    communityDropdownOpen ? 'rotate-180' : ''
-                  }`}
-                  aria-hidden="true"
+            {/* Community opens directly: posts/Shorts/chat/notes/games all
+                live in its sidebar — no separate old menus. */}
+            <button
+              type="button"
+              data-action="tab-posts"
+              data-testid="nav-community-group"
+              onClick={() => {
+                setActiveTab('posts');
+                setUnreadPostsCount(0);
+              }}
+              className={`relative whitespace-nowrap shrink-0 px-3 py-2 min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border transition-colors cursor-pointer ${
+                activeTab === 'posts' || activeTab === 'chat' || activeTab === 'notes'
+                  ? 'bg-white/95 dark:bg-slate-900/85 border-slate-300/90 dark:border-slate-700 text-slate-900 dark:text-white font-semibold shadow-2xs'
+                  : 'bg-slate-100/80 dark:bg-slate-800/70 border-slate-200/80 dark:border-slate-700/70 text-slate-700 dark:text-slate-200 hover:bg-white/75 dark:hover:bg-slate-800'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{t('communityLabel')}</span>
+              {activeTab === 'posts' && (
+                <span className="text-[11px] font-medium opacity-80">
+                  ·{' '}
+                  {communitySection === 'posts'
+                    ? t('tabPosts')
+                    : communitySection === 'shorts'
+                      ? 'Shorts'
+                      : communitySection === 'chat'
+                        ? t('tabChat')
+                        : communitySection === 'notes'
+                          ? t('tabNotes')
+                          : language === 'en'
+                            ? 'Games'
+                            : 'الألعاب'}
+                </span>
+              )}
+              {unreadPostsCount + unreadChatCount > 0 && (
+                <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-num">
+                  {unreadPostsCount + unreadChatCount}
+                </span>
+              )}
+              {(activeTab === 'posts' || activeTab === 'chat' || activeTab === 'notes') && (
+                <motion.span
+                  layoutId="active-nav-tab-indicator"
+                  transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                  className="absolute inset-x-1 bottom-0 h-0.5 rounded-full"
+                  style={{ backgroundColor: appearance.accentColor }}
                 />
-                {(activeTab === 'posts' || activeTab === 'chat' || activeTab === 'notes') && (
-                  <motion.span
-                    layoutId="active-nav-tab-indicator"
-                    transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-                    className="absolute inset-x-1 bottom-0 h-0.5 rounded-full"
-                    style={{ backgroundColor: appearance.accentColor }}
-                  />
-                )}
-              </button>
-
-              {typeof document !== 'undefined' &&
-                communityDropdownOpen &&
-                createPortal(
-                  <div
-                    ref={communityDropdownMenuRef}
-                    role="menu"
-                    dir={isRtl ? 'rtl' : 'ltr'}
-                    data-testid="nav-community-dropdown-menu"
-                    style={{
-                      position: 'fixed',
-                      top: communityDropdownPos.top,
-                      left: communityDropdownPos.left,
-                      minWidth: communityDropdownPos.minWidth,
-                    }}
-                    className="z-[90] rounded-2xl glass-surface border border-slate-200/90 dark:border-slate-700/80 shadow-xl p-1.5 space-y-1"
-                  >
-                    {(
-                      [
-                        {
-                          id: 'posts',
-                          label: t('tabPosts'),
-                          testId: 'nav-posts-btn',
-                          actionAttr: 'tab-posts',
-                          badge: unreadPostsCount,
-                          Icon: Layers,
-                        },
-                        {
-                          id: 'chat',
-                          label: t('tabChat'),
-                          testId: 'nav-chat-btn',
-                          actionAttr: 'tab-chat',
-                          badge: unreadChatCount,
-                          Icon: MessageSquare,
-                        },
-                        {
-                          id: 'notes',
-                          label: t('tabNotes'),
-                          testId: 'nav-notes-btn',
-                          actionAttr: 'tab-notes',
-                          badge: 0,
-                          Icon: StickyNote,
-                        },
-                      ] as const
-                    ).map((item) => {
-                      const isActive = activeTab === item.id;
-                      const ItemIcon = item.Icon;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          role="menuitem"
-                          data-action={item.actionAttr}
-                          data-testid={item.testId}
-                          onClick={() => {
-                            setActiveTab(item.id);
-                            if (item.id === 'posts') setUnreadPostsCount(0);
-                            setCommunityDropdownOpen(false);
-                          }}
-                          className={`w-full flex items-center justify-between gap-2 px-3 py-2 min-h-[38px] rounded-xl text-xs sm:text-sm transition-colors cursor-pointer ${
-                            isActive
-                              ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 font-semibold'
-                              : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100/85 dark:hover:bg-slate-800/85'
-                          }`}
-                        >
-                          <span className="inline-flex items-center gap-2">
-                            <ItemIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                            <span>{item.label}</span>
-                          </span>
-                          {item.badge > 0 && (
-                            <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-num">
-                              {item.badge}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                    <div className="my-1 border-t border-slate-200/70 dark:border-slate-700/70" />
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-action="community-sudoku"
-                      data-testid="nav-sudoku-btn"
-                      onClick={() => {
-                        setCommunityDropdownOpen(false);
-                        setSudokuModalOpen(true);
-                      }}
-                      className="w-full flex items-center justify-between gap-2 px-3 py-2 min-h-[38px] rounded-xl text-xs sm:text-sm text-[#1E3A5F] dark:text-sky-300 hover:bg-slate-100/85 dark:hover:bg-slate-800/85 font-semibold transition-colors cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        <Grid className="w-3.5 h-3.5 text-sky-500 shrink-0" aria-hidden="true" />
-                        <span>{language === 'en' ? 'Sudoku Game' : 'لعبة سودوكو'}</span>
-                      </span>
-                    </button>
-                  </div>,
-                  document.body
-                )}
-            </div>
+              )}
+            </button>
           </nav>
 
           <div className="order-2 flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -6737,9 +6604,9 @@ export default function App() {
             </motion.div>
           )}
 
-          {activeTab === 'posts' && (
+          {(activeTab === 'posts' || activeTab === 'chat' || activeTab === 'notes') && (
             <motion.div
-              key="tab-posts"
+              key={`tab-community-${communityRefreshKey}`}
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
@@ -6749,43 +6616,22 @@ export default function App() {
                 <PostsFeedView
                   operatorProfile={operatorProfile}
                   isOwner={isDashboardOwnerVerified}
-                  unreadChatCount={unreadChatCount}
-                  onNavigateCommunity={(tab) => {
-                    setActiveTab(tab);
-                    if (tab === 'posts') setUnreadPostsCount(0);
+                  section={
+                    activeTab === 'chat'
+                      ? 'chat'
+                      : activeTab === 'notes'
+                        ? 'notes'
+                        : communitySection
+                  }
+                  onSectionChange={(next) => {
+                    setCommunitySection(next);
+                    setActiveTab('posts');
+                    if (next === 'posts') setUnreadPostsCount(0);
                   }}
+                  unreadChatCount={unreadChatCount}
+                  onUnreadChatChange={setUnreadChatCount}
+                  onOpenSudoku={() => setSudokuModalOpen(true)}
                 />
-              </Suspense>
-            </motion.div>
-          )}
-
-          {activeTab === 'chat' && (
-            <motion.div
-              key="tab-chat"
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <Suspense fallback={<LazyViewFallback label="chat" />}>
-                <InternalChatView
-                  operatorProfile={operatorProfile}
-                  onUnreadChange={setUnreadChatCount}
-                />
-              </Suspense>
-            </motion.div>
-          )}
-
-          {activeTab === 'notes' && (
-            <motion.div
-              key="tab-notes"
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <Suspense fallback={<LazyViewFallback label="notes" />}>
-                <CommunityNotesView />
               </Suspense>
             </motion.div>
           )}
@@ -7485,7 +7331,11 @@ export default function App() {
           operatorName={operatorProfile.name}
           operatorPhone={operatorProfile.phone}
           initialMode={passwordGateMode}
-          onDone={() => setPasswordGateMode(null)}
+          onDone={() => {
+            clearOperatorPasswordGateRequest();
+            setPasswordGateMode(null);
+            setCommunityRefreshKey((k) => k + 1);
+          }}
         />
       )}
 

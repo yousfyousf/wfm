@@ -7,6 +7,8 @@ import {
   deleteFlowmeterReading,
   flowmeterQuantity,
   listFlowmeterReadings,
+  mergeFlowmeterTemplateReports,
+  FLOWMETER_MONTHLY_TEMPLATE_ID,
   monthDayDates,
   upsertFlowmeterReading,
   validateFlowmeterReadingForm,
@@ -117,6 +119,41 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   const dates = useMemo(() => monthDayDates(year, month), [year, month]);
   const data: FlowmeterMonthData = stored.data[monthKey] || {};
   const photos = stored.photos[monthKey] || {};
+
+  // Readings registered by supervisor WhatsApp command arrive via workspace
+  // sync as template reports; merge them into the grid (empty cells only).
+  useEffect(() => {
+    const mergeSyncedReadings = () => {
+      try {
+        const records: Array<Record<string, unknown>> = [];
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const key = localStorage.key(i) || '';
+          if (!key.startsWith('balaghat_tpl_workspace_') || !key.endsWith('_reports')) continue;
+          const parsed = JSON.parse(localStorage.getItem(key) || '[]') as unknown;
+          if (Array.isArray(parsed)) {
+            for (const item of parsed) {
+              if (item && typeof item === 'object') records.push(item as Record<string, unknown>);
+            }
+          }
+        }
+        void FLOWMETER_MONTHLY_TEMPLATE_ID;
+        if (records.length === 0) return;
+        setStored((prev) => {
+          const { data, merged } = mergeFlowmeterTemplateReports(
+            prev.data,
+            records as Array<{ location?: string; operationDate?: string; customValues?: Record<string, string> }>
+          );
+          return merged > 0 ? { ...prev, data } : prev;
+        });
+      } catch {
+        // ignore malformed synced records
+      }
+    };
+    mergeSyncedReadings();
+    window.addEventListener('balaghat:template-reports-restored', mergeSyncedReadings);
+    return () =>
+      window.removeEventListener('balaghat:template-reports-restored', mergeSyncedReadings);
+  }, []);
 
   useEffect(() => {
     try {

@@ -121,3 +121,20 @@ test('dashboard signing secret is stable across republishes when only GEMINI_API
   const info = after.getSession(tok);
   assert.ok(info && info.isContinuous && info.isOwner);
 });
+
+test('signing secret is stable when only DATABASE_URL is set (v2.0.34 Cloud Run), and existing source precedence is preserved', () => {
+  const dbOnly = { DATABASE_URL: 'postgres://user:pass@host/db' };
+  const a = resolveServerEnvConfig(dbOnly);
+  const b = resolveServerEnvConfig(dbOnly);
+  assert.equal(a.dashboardSigningSecret, b.dashboardSigningSecret);
+  assert.equal(a.isDashboardSecretEphemeral, false);
+  assert.notEqual(a.dashboardSigningSecret, dbOnly.DATABASE_URL);
+  // A deployment that already derived from GEMINI_API_KEY must keep the
+  // exact same secret after DATABASE_URL is added (live tokens stay valid).
+  const geminiOnly = resolveServerEnvConfig({ GEMINI_API_KEY: 'gemini-key-123' });
+  const geminiPlusDb = resolveServerEnvConfig({
+    GEMINI_API_KEY: 'gemini-key-123',
+    DATABASE_URL: 'postgres://user:pass@host/db',
+  });
+  assert.equal(geminiOnly.dashboardSigningSecret, geminiPlusDb.dashboardSigningSecret);
+});
