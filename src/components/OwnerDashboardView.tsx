@@ -482,9 +482,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       operatorPhone?: string;
       status: 'pending' | 'approved' | 'suspended';
       requestedAt?: string;
+      registeredAt?: string;
+      lastLoginAt?: string;
       createdAt?: string;
       decidedAt?: string;
       updatedAt?: string;
+      hasPassword?: boolean;
+      passwordResetRequired?: boolean;
+      deviceCount?: number;
     }>
   >([]);
   const [userApprovalBusyId, setUserApprovalBusyId] = useState<string | null>(null);
@@ -1116,9 +1121,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             operatorPhone?: string;
             status: 'pending' | 'approved' | 'suspended';
             requestedAt?: string;
+            registeredAt?: string;
+            lastLoginAt?: string;
             createdAt?: string;
             decidedAt?: string;
             updatedAt?: string;
+            hasPassword?: boolean;
+            passwordResetRequired?: boolean;
+            deviceCount?: number;
           }>;
         }>('/api/dashboard/user-requests', {
           headers: authHeaders,
@@ -1980,6 +1990,68 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         showToast('info', isEn ? 'User suspended.' : 'تم إيقاف المستخدم.');
       } else {
         showToast('error', res.error || (isEn ? 'Could not suspend user.' : 'تعذر إيقاف المستخدم.'));
+      }
+    } finally {
+      setUserApprovalBusyId(null);
+    }
+  };
+
+  const handleResetUserPassword = async (
+    userKey: string,
+    mode: 'reset' | 'force-change'
+  ) => {
+    if (!isAuthenticated || userApprovalBusyId) return;
+    const confirmed = window.confirm(
+      mode === 'reset'
+        ? isEn
+          ? 'Reset this user password? They must set a new one on their approved device before logging in. The current password cannot be viewed.'
+          : 'إعادة تعيين كلمة سر هذا المستخدم؟ سيعيّن كلمة جديدة على جهازه المعتمد قبل الدخول. لا يمكن عرض كلمة السر الحالية.'
+        : isEn
+          ? 'Force this user to change their password at next login?'
+          : 'إلزام هذا المستخدم بتغيير كلمة السر عند الدخول التالي؟'
+    );
+    if (!confirmed) return;
+    setUserApprovalBusyId(userKey);
+    try {
+      const res = await postJsonToBackendEndpoints<{
+        ok?: boolean;
+        error?: string;
+        user?: { hasPassword?: boolean; passwordResetRequired?: boolean };
+      }>(
+        `/api/dashboard/users/${encodeURIComponent(userKey)}/password/reset`,
+        { mode },
+        { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+      );
+      if (res.statusCode === 401) {
+        resetAuthToLoginGuard(
+          isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.'
+        );
+        return;
+      }
+      if (res.ok) {
+        setUserApprovals((prev) =>
+          prev.map((r) =>
+            r.userKey === userKey
+              ? {
+                  ...r,
+                  hasPassword: res.data?.user?.hasPassword ?? (mode === 'force-change' ? r.hasPassword : false),
+                  passwordResetRequired: true,
+                }
+              : r
+          )
+        );
+        showToast(
+          'success',
+          mode === 'reset'
+            ? isEn
+              ? 'Password reset. The user will set a new one at login.'
+              : 'تمت إعادة تعيين كلمة السر. سيعيّن المستخدم كلمة جديدة عند الدخول.'
+            : isEn
+              ? 'User must change password at next login.'
+              : 'سيُلزم المستخدم بتغيير كلمة السر عند الدخول التالي.'
+        );
+      } else {
+        showToast('error', res.error || (isEn ? 'Could not reset password.' : 'تعذر إعادة تعيين كلمة السر.'));
       }
     } finally {
       setUserApprovalBusyId(null);
@@ -3918,25 +3990,59 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             : 'قيد المراجعة'}
                         </span>
                       </div>
-                      <div className="text-[11px] font-mono text-slate-500">
-                        {isEn ? 'Device:' : 'الجهاز:'}{' '}
-                        {reqItem.deviceId ? `${reqItem.deviceId.slice(0, 16)}…` : '—'}
-                        {' '}{isEn ? 'Requested at:' : 'تاريخ الطلب:'}{' '}
-                        {(() => {
-                          const rawTs =
-                            reqItem.requestedAt ||
-                            reqItem.createdAt ||
-                            reqItem.decidedAt ||
-                            reqItem.updatedAt;
-                          if (!rawTs) return '—';
-                          const parsed = new Date(rawTs);
-                          return Number.isNaN(parsed.getTime())
-                            ? '—'
-                            : parsed.toLocaleString(dateLocale);
-                        })()}
+                      <div className="text-[11px] text-slate-500 space-y-0.5">
+                        <div>
+                          <span
+                            data-testid={`user-password-state-${reqItem.userKey}`}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                              reqItem.hasPassword
+                                ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {reqItem.hasPassword
+                              ? isEn
+                                ? 'Password registered'
+                                : 'كلمة السر مسجلة'
+                              : isEn
+                                ? 'Password not registered'
+                                : 'كلمة السر غير مسجلة'}
+                          </span>
+                          {reqItem.passwordResetRequired && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 ms-1.5">
+                              {isEn ? 'Password change required' : 'يلزم تغيير كلمة السر'}
+                            </span>
+                          )}
+                          <span className="ms-2 font-mono">
+                            {isEn ? 'Devices:' : 'الأجهزة:'} {reqItem.deviceCount ?? 1}
+                          </span>
+                        </div>
+                        <div className="font-mono">
+                          {isEn ? 'Registered:' : 'تاريخ التسجيل:'}{' '}
+                          {(() => {
+                            const rawTs =
+                              reqItem.registeredAt ||
+                              reqItem.requestedAt ||
+                              reqItem.createdAt;
+                            if (!rawTs) return '—';
+                            const parsed = new Date(rawTs);
+                            return Number.isNaN(parsed.getTime())
+                              ? '—'
+                              : parsed.toLocaleString(dateLocale);
+                          })()}
+                          {' · '}
+                          {isEn ? 'Last login:' : 'آخر دخول:'}{' '}
+                          {(() => {
+                            if (!reqItem.lastLoginAt) return '—';
+                            const parsed = new Date(reqItem.lastLoginAt);
+                            return Number.isNaN(parsed.getTime())
+                              ? '—'
+                              : parsed.toLocaleString(dateLocale);
+                          })()}
+                        </div>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         type="button"
                         disabled={userApprovalBusyId === reqItem.userKey || reqItem.status === 'approved'}
@@ -3954,6 +4060,24 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
                       >
                         {isEn ? 'Suspend' : 'إيقاف'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={userApprovalBusyId === reqItem.userKey || !reqItem.hasPassword}
+                        data-testid={`force-password-change-${reqItem.userKey}`}
+                        onClick={() => void handleResetUserPassword(reqItem.userKey, 'force-change')}
+                        className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
+                      >
+                        {isEn ? 'Force password change' : 'إلزام تغيير كلمة السر'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={userApprovalBusyId === reqItem.userKey || !reqItem.hasPassword}
+                        data-testid={`reset-user-password-${reqItem.userKey}`}
+                        onClick={() => void handleResetUserPassword(reqItem.userKey, 'reset')}
+                        className="px-3 py-1.5 rounded-lg bg-slate-600 hover:bg-slate-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
+                      >
+                        {isEn ? 'Reset password' : 'إعادة تعيين كلمة السر'}
                       </button>
                     </div>
                   </div>

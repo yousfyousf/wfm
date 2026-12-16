@@ -80,6 +80,7 @@ import { WhatsAppShareModal } from './components/WhatsAppShareModal';
 import { ActivityLogModal } from './components/ActivityLogModal';
 import { DelayReasonPromptModal } from './components/DelayReasonPromptModal';
 import {
+  DEVICE_SECRET_STORAGE_KEY,
   OPERATOR_SESSION_STORAGE_KEY,
   ackPendingDualDeletes,
   areAllBackendEndpointsCoolingDown,
@@ -87,6 +88,7 @@ import {
   flushTelemetryQueue,
   formatSyncDiagnosticSummary,
   getLastSyncDiagnostic,
+  hasCachedOperatorToken,
   hasDirtyWorkspaceSnapshot,
   hydrateTelemetryQueueFromIdb,
   mergeRestoredReportsSafely,
@@ -207,6 +209,10 @@ import {
 import { SplashScreen } from './components/SplashScreen';
 import { UserRegistrationModal } from './components/UserRegistrationModal';
 import { UserApprovalGate } from './components/UserApprovalGate';
+import {
+  OperatorPasswordGate,
+  type OperatorPasswordGateMode,
+} from './components/OperatorPasswordGate';
 import { WelcomeSplashScreenModal } from './components/WelcomeSplashScreenModal';
 import { AppUpdateModal } from './components/AppUpdateModal';
 import { ComposioModal } from './components/ComposioModal';
@@ -232,7 +238,12 @@ import {
   type InAppUpdateProgress,
   type OperatorProfile,
 } from './utils/operatorProfile';
-import { fetchUserApprovalStatus, requestUserAccess } from './utils/userApproval';
+import {
+  fetchUserApprovalStatus,
+  loginWithCredentials,
+  requestUserAccess,
+  type UserApprovalStatusResult,
+} from './utils/userApproval';
 import {
   createRealtimeSyncEvent,
   enqueueSyncEvent,
@@ -1042,7 +1053,18 @@ export default function App() {
   // once at startup; only a definitive 'pending'/'suspended' backend verdict
   // opens the gate (network errors fail open so offline work is never bricked).
   const [approvalGateOpen, setApprovalGateOpen] = useState<boolean>(false);
+  const [passwordGateMode, setPasswordGateMode] =
+    useState<OperatorPasswordGateMode | null>(null);
   const approvalCheckedRef = useRef<boolean>(false);
+  // Approved identity: legacy users set a password once, forced changes run
+  // next, and a missing/expired session token asks for the password. A valid
+  // token enters directly — approval is never requested again.
+  const decidePasswordGate = (res: UserApprovalStatusResult) => {
+    if (res.status !== 'approved') return;
+    if (res.hasPassword === false) setPasswordGateMode('setup');
+    else if (res.passwordResetRequired) setPasswordGateMode('change');
+    else if (!hasCachedOperatorToken()) setPasswordGateMode('login');
+  };
   const [updateCheckResult, setUpdateCheckResult] = useState<AppUpdateCheckResult | null>(
     null
   );
@@ -2219,11 +2241,15 @@ export default function App() {
     if (!op.hasCompletedOnboarding || !op.name.trim() || !op.phone.trim()) return;
     approvalCheckedRef.current = true;
     let cancelled = false;
-    void fetchUserApprovalStatus()
+    void hydrateSecureTokenStorage([OPERATOR_SESSION_STORAGE_KEY, DEVICE_SECRET_STORAGE_KEY])
+      .catch(() => undefined)
+      .then(() => fetchUserApprovalStatus())
       .then((res) => {
         if (cancelled) return;
         if (res.status === 'pending' || res.status === 'suspended') {
           setApprovalGateOpen(true);
+        } else if (res.status === 'approved') {
+          if (!isDashboardView) decidePasswordGate(res);
         } else if (res.status === null) {
           // Network error: fail open and submit the request in the background
           // so the owner still sees the device in the dashboard.
@@ -7193,23 +7219,61 @@ export default function App() {
           }
         }}
         onClose={() => setUserRegModalOpen(false)}
-        onSaved={async (nextProfile) => {
-          if (approvalCheckedRef.current) return;
+        onSaved={async (nextProfile, credentials) => {
+          // New-device login: correct name + phone + password binds this
+          // device to the approved identity with no owner approval. Wrong
+          // data keeps the form open with one generic error.
+          if (credentials?.mode === 'login') {
+            try {
+              const login = await loginWithCredentials({
+                operatorName: nextProfile.name,
+                operatorPhone: nextProfile.phone,
+                password: credentials.password,
+              });
+              if (!login.ok) {
+                if (login.code === 'password_change_required') {
+                  approvalCheckedRef.current = true;
+                  setPasswordGateMode('change');
+                  return { ok: true };
+                }
+                return { ok: false, error: login.error };
+              }
+              approvalCheckedRef.current = true;
+              return { ok: true };
+            } catch {
+              return { ok: false, error: 'تعذر الاتصال بالخادم. حاول مرة أخرى.' };
+            }
+          }
+          if (approvalCheckedRef.current) return { ok: true };
           approvalCheckedRef.current = true;
           try {
             const existing = await fetchUserApprovalStatus();
-            if (existing.status === 'approved') return; // trusted device: open directly
+            if (existing.status === 'approved') {
+              decidePasswordGate(existing);
+              return { ok: true };
+            }
             const submitted = await requestUserAccess({
               operatorName: nextProfile.name,
               operatorPhone: nextProfile.phone,
+              password: credentials?.password,
             });
+            if (submitted.error && submitted.status === null) {
+              approvalCheckedRef.current = false;
+              return { ok: false, error: submitted.error };
+            }
             const verdict = submitted.status ?? existing.status;
-            if (verdict === 'approved') return; // auto-approved (should not block here)
-            if (verdict === null) return; // offline: fail open, gate re-checks next launch
+            if (verdict === 'approved') {
+              const res = await fetchUserApprovalStatus();
+              decidePasswordGate(res);
+              return { ok: true };
+            }
+            if (verdict === null) return { ok: true }; // offline: fail open
             setUserRegModalOpen(false);
             setApprovalGateOpen(true);
+            return { ok: true };
           } catch {
             // Offline during onboarding: fail open.
+            return { ok: true };
           }
         }}
       />
@@ -7217,7 +7281,20 @@ export default function App() {
         <UserApprovalGate
           operatorName={operatorProfile.name}
           operatorPhone={operatorProfile.phone}
-          onApproved={() => setApprovalGateOpen(false)}
+          onApproved={() => {
+            setApprovalGateOpen(false);
+            void fetchUserApprovalStatus()
+              .then((res) => decidePasswordGate(res))
+              .catch(() => undefined);
+          }}
+        />
+      )}
+      {passwordGateMode && !isDashboardView && !userRegModalOpen && !approvalGateOpen && (
+        <OperatorPasswordGate
+          operatorName={operatorProfile.name}
+          operatorPhone={operatorProfile.phone}
+          initialMode={passwordGateMode}
+          onDone={() => setPasswordGateMode(null)}
         />
       )}
 

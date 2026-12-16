@@ -28,6 +28,10 @@ export const UserApprovalGate: React.FC<UserApprovalGateProps> = ({
   const [checking, setChecking] = useState(false);
   const [outboxError, setOutboxError] = useState<string | null>(null);
   const [lastCheckedAt, setLastCheckedAt] = useState<Date | null>(null);
+  const [needsPassword, setNeedsPassword] = useState(false);
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
 
   const checkNow = async () => {
     setChecking(true);
@@ -36,6 +40,11 @@ export const UserApprovalGate: React.FC<UserApprovalGateProps> = ({
       if (res.status) {
         setStatus(res.status);
         setLastCheckedAt(new Date());
+        if (res.status === 'pending' && res.hasPassword === false) {
+          setNeedsPassword(true);
+        } else if (res.hasPassword) {
+          setNeedsPassword(false);
+        }
         if (res.status === 'approved') {
           onApproved?.();
         }
@@ -50,12 +59,31 @@ export const UserApprovalGate: React.FC<UserApprovalGateProps> = ({
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      // Submit (or re-submit) the access request with the operator identity,
-      // then start polling for the owner's decision.
+      // Check first: an approved bound device must never create a fresh
+      // pending request, and a legacy pending registration without a
+      // password must set one before the owner reviews it.
+      const existing = await fetchUserApprovalStatus();
+      if (cancelled) return;
+      if (existing.status === 'approved') {
+        onApproved?.();
+        return;
+      }
+      if (existing.status === 'pending' && existing.hasPassword === false) {
+        setNeedsPassword(true);
+        return;
+      }
+      if (existing.status === 'suspended') {
+        setStatus('suspended');
+        return;
+      }
+      if (existing.status === 'pending' && existing.hasPassword) {
+        return; // already registered; polling handles the owner's decision
+      }
       const req = await requestUserAccess({ operatorName, operatorPhone });
       if (cancelled) return;
       if (req.error) {
         setOutboxError(req.error);
+        if (req.code === 'password_required') setNeedsPassword(true);
       } else if (req.status) {
         setStatus(req.status);
         if (req.status === 'approved') onApproved?.();
@@ -72,6 +100,33 @@ export const UserApprovalGate: React.FC<UserApprovalGateProps> = ({
     // Initial request only — polling handles updates afterwards.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const submitPassword = async () => {
+    if (password.length < 6) {
+      setOutboxError(isEn ? 'Password must be at least 6 characters.' : 'يلزم أن تكون كلمة السر 6 أحرف على الأقل.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setOutboxError(isEn ? 'Passwords do not match.' : 'كلمتا السر غير متطابقتين.');
+      return;
+    }
+    setSavingPassword(true);
+    try {
+      const req = await requestUserAccess({ operatorName, operatorPhone, password });
+      if (req.error) {
+        setOutboxError(req.error);
+        return;
+      }
+      setPassword('');
+      setConfirmPassword('');
+      setNeedsPassword(false);
+      setOutboxError(null);
+      if (req.status) setStatus(req.status);
+      if (req.status === 'approved') onApproved?.();
+    } finally {
+      setSavingPassword(false);
+    }
+  };
 
   const isSuspended = status === 'suspended';
 
@@ -149,6 +204,44 @@ export const UserApprovalGate: React.FC<UserApprovalGateProps> = ({
             <span className="font-semibold">{isEn ? 'Request sent for:' : 'الطلب مُرسل باسم:'}</span>{' '}
             {operatorName}
             {operatorPhone ? <span dir="ltr" className="font-mono"> · {operatorPhone}</span> : null}
+          </div>
+        )}
+
+        {needsPassword && !isSuspended && (
+          <div className="space-y-2.5" data-testid="approval-gate-password-form">
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              {isEn
+                ? 'Set a password to complete your registration before owner review.'
+                : 'عيّن كلمة سر لإكمال تسجيلك قبل مراجعة المالك.'}
+            </p>
+            <input
+              type="password"
+              autoComplete="new-password"
+              data-testid="approval-gate-password-input"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder={isEn ? 'Password' : 'كلمة السر'}
+              className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-base sm:text-sm text-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none"
+            />
+            <input
+              type="password"
+              autoComplete="new-password"
+              data-testid="approval-gate-confirm-password-input"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              placeholder={isEn ? 'Confirm password' : 'تأكيد كلمة السر'}
+              className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-base sm:text-sm text-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={savingPassword}
+              data-testid="approval-gate-save-password-btn"
+              onClick={() => void submitPassword()}
+              className="accent-btn flex w-full min-h-[44px] items-center justify-center gap-2 rounded-xl text-white font-bold px-4 py-2 text-xs disabled:opacity-60 cursor-pointer"
+            >
+              {savingPassword ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+              <span>{isEn ? 'Save Password' : 'حفظ كلمة السر'}</span>
+            </button>
           </div>
         )}
 

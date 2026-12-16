@@ -37,6 +37,9 @@ import {
   createUserWorkspacesStore,
   createUserApprovalStore,
   createUserRegistrationStore,
+  hashDeviceSecret,
+  isValidOperatorPassword,
+  OPERATOR_PASSWORD_MIN_LENGTH,
   toPublicTelemetryEvent,
 } from './server/telemetryStore.js';
 import {
@@ -767,7 +770,7 @@ async function startServer() {
     return {
       isOwner: false,
       callerKey: approval.publicId,
-      deviceId: approval.deviceId || claims.dev,
+      deviceId: claims.dev,
       operatorPhone: approval.operatorPhone || '',
       operatorName: approval.operatorName || claimedOperatorName,
       body,
@@ -1731,6 +1734,123 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true });
   });
 
+
+  // --- Operator password login helpers -------------------------------------
+  // Approval is granted once per person. Afterwards a bound device refreshes
+  // silently with its valid token, a fresh login proves the password, and a
+  // new device binds itself by proving name + phone + password. Credential
+  // failures share one generic error and lock temporarily after repeats.
+  const credentialFailures = new Map<
+    string,
+    { failures: number; windowStartedAt: number; lockedUntil: number }
+  >();
+  const credentialLockKey = (req: express.Request, phoneRaw: unknown): string =>
+    `${getRequestIp(req)}:${normalizeCanonicalPhoneDigits(
+      typeof phoneRaw === 'string' ? phoneRaw : ''
+    )}`;
+  const isCredentialLocked = (key: string): boolean => {
+    const rec = credentialFailures.get(key);
+    return Boolean(rec && rec.lockedUntil > Date.now());
+  };
+  const recordCredentialFailure = (key: string): void => {
+    const now = Date.now();
+    const rec = credentialFailures.get(key);
+    if (!rec || now - rec.windowStartedAt > 15 * 60 * 1000) {
+      credentialFailures.set(key, { failures: 1, windowStartedAt: now, lockedUntil: 0 });
+      return;
+    }
+    rec.failures += 1;
+    if (rec.failures >= 5) rec.lockedUntil = now + 15 * 60 * 1000;
+    credentialFailures.set(key, rec);
+  };
+  const clearCredentialFailures = (key: string): void => {
+    credentialFailures.delete(key);
+  };
+  const genericCredentialError = (res: express.Response): void => {
+    res.status(401).json({
+      ok: false,
+      code: 'invalid_credentials',
+      error: 'بيانات الدخول غير صحيحة.',
+    });
+  };
+  const issueOperatorTokenResponse = (
+    res: express.Response,
+    approval: NonNullable<ReturnType<typeof userApprovalStore.getByDeviceId>>,
+    deviceId: string
+  ): void => {
+    userApprovalStore.markLogin(approval.userKey, deviceId);
+    const issued = issueOperatorSessionToken({
+      canonicalKey: approval.publicId as string,
+      deviceId,
+      approvalEpoch: approval.epoch || 0,
+      signingSecret: serverEnv.dashboardSigningSecret,
+    });
+    res.json({
+      ok: true,
+      operatorToken: issued.token,
+      canonicalKey: approval.publicId,
+      deviceId: issued.claims.dev,
+      operatorName: approval.operatorName || '',
+      operatorPhone: approval.operatorPhone || '',
+      expiresAt: issued.expiresAt,
+    });
+  };
+  /** Resolve an approved identity from a bound device id + device secret. */
+  const resolveBoundApprovedDevice = (
+    req: express.Request,
+    body: Record<string, unknown>
+  ):
+    | { approval: NonNullable<ReturnType<typeof userApprovalStore.getByDeviceId>>; deviceId: string }
+    | { errorStatus: number; errorCode: string; errorMessage: string } => {
+    const deviceId = sanitizeTextField(body.deviceId || req.headers['x-device-id'], 64);
+    if (!deviceId || deviceId === 'unknown_device' || deviceId === 'unknown') {
+      return { errorStatus: 400, errorCode: 'device_id_required', errorMessage: 'معرف الجهاز مطلوب.' };
+    }
+    const approval = userApprovalStore.getByDeviceId(deviceId);
+    if (!approval || approval.status === 'pending') {
+      return {
+        errorStatus: 403,
+        errorCode: 'approval_required',
+        errorMessage: 'طلب الوصول لهذا الجهاز ما زال بانتظار اعتماد المالك.',
+      };
+    }
+    if (approval.status === 'suspended') {
+      return {
+        errorStatus: 403,
+        errorCode: 'approval_suspended',
+        errorMessage: 'تم إيقاف وصول هذا المستخدم من المالك.',
+      };
+    }
+    if (!approval.publicId) {
+      return {
+        errorStatus: 403,
+        errorCode: 'approval_required',
+        errorMessage: 'طلب الوصول لهذا الجهاز ما زال بانتظار اعتماد المالك.',
+      };
+    }
+    const rawSecret = req.headers['x-device-secret'];
+    const deviceSecret =
+      (Array.isArray(rawSecret) ? rawSecret[0] : rawSecret) ||
+      (typeof body.deviceSecret === 'string' ? body.deviceSecret : '');
+    if (!userApprovalStore.verifyDeviceSecret(approval, deviceSecret, deviceId)) {
+      return {
+        errorStatus: 401,
+        errorCode: 'device_secret_invalid',
+        errorMessage: 'تعذر التحقق من هوية هذا الجهاز.',
+      };
+    }
+    const claimedPhone = normalizeCanonicalPhoneDigits(body.operatorPhone ?? body.phone ?? '');
+    const approvalPhone = normalizeCanonicalPhoneDigits(approval.operatorPhone || '');
+    if (claimedPhone && approvalPhone && claimedPhone !== approvalPhone) {
+      return {
+        errorStatus: 403,
+        errorCode: 'operator_identity_mismatch',
+        errorMessage: 'رقم الهاتف لا يطابق هوية الجهاز المعتمدة.',
+      };
+    }
+    return { approval, deviceId };
+  };
+
   app.post('/api/operator/session', (req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
@@ -1741,60 +1861,16 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
         ? req.body
         : {}) as Record<string, unknown>;
-      const deviceId = sanitizeTextField(body.deviceId || req.headers['x-device-id'], 64);
-      if (!deviceId || deviceId === 'unknown_device' || deviceId === 'unknown') {
-        res.status(400).json({ ok: false, error: 'معرف الجهاز مطلوب لإصدار رمز الجلسة.' });
-        return;
-      }
-      const approval = userApprovalStore.getByDeviceId(deviceId);
-      if (!approval) {
-        res.status(403).json({
+      const resolved = resolveBoundApprovedDevice(req, body);
+      if ('errorStatus' in resolved) {
+        res.status(resolved.errorStatus).json({
           ok: false,
-          code: 'approval_required',
-          error: 'يلزم إرسال طلب وصول واعتماد المالك لهذا الجهاز أولاً.',
+          code: resolved.errorCode,
+          error: resolved.errorMessage,
         });
         return;
       }
-      if (approval.status === 'suspended') {
-        res.status(403).json({
-          ok: false,
-          code: 'approval_suspended',
-          error: 'تم إيقاف وصول هذا الجهاز من المالك.',
-        });
-        return;
-      }
-      if (approval.status !== 'approved' || !approval.publicId || !approval.deviceSecretHash) {
-        res.status(403).json({
-          ok: false,
-          code: 'approval_required',
-          error: 'طلب الوصول لهذا الجهاز ما زال بانتظار اعتماد المالك.',
-        });
-        return;
-      }
-      const rawSecret = req.headers['x-device-secret'];
-      const deviceSecret =
-        (Array.isArray(rawSecret) ? rawSecret[0] : rawSecret) ||
-        (typeof body.deviceSecret === 'string' ? body.deviceSecret : '');
-      if (!userApprovalStore.verifyDeviceSecret(approval, deviceSecret)) {
-        res.status(401).json({
-          ok: false,
-          code: 'device_secret_invalid',
-          error: 'تعذر التحقق من هوية هذا الجهاز.',
-        });
-        return;
-      }
-      const claimedPhone = normalizeCanonicalPhoneDigits(
-        body.operatorPhone ?? body.phone ?? ''
-      );
-      const approvalPhone = normalizeCanonicalPhoneDigits(approval.operatorPhone || '');
-      if (claimedPhone && approvalPhone && claimedPhone !== approvalPhone) {
-        res.status(403).json({
-          ok: false,
-          code: 'operator_identity_mismatch',
-          error: 'رقم الهاتف لا يطابق هوية الجهاز المعتمدة.',
-        });
-        return;
-      }
+      const { approval, deviceId } = resolved;
       const activeBan = bannedUsersStore.isBanned({
         userKey: approval.publicId,
         deviceId,
@@ -1809,22 +1885,288 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         });
         return;
       }
-      const issued = issueOperatorSessionToken({
-        canonicalKey: approval.publicId,
-        deviceId,
-        approvalEpoch: approval.epoch || 0,
-        signingSecret: serverEnv.dashboardSigningSecret,
-      });
-      res.json({
-        ok: true,
-        operatorToken: issued.token,
-        canonicalKey: approval.publicId,
-        deviceId: issued.claims.dev,
-        expiresAt: issued.expiresAt,
+      // Legacy approved user without a password (or owner reset): they must
+      // set one on this already-approved device before login completes. No
+      // new owner approval is needed and approval/data are untouched.
+      if (!approval.passwordHash) {
+        res.status(403).json({
+          ok: false,
+          code: 'password_setup_required',
+          error: 'يلزم تعيين كلمة سر لحسابك أولاً لإكمال تسجيل الدخول.',
+        });
+        return;
+      }
+      const suppliedPassword = typeof body.password === 'string' ? body.password : '';
+      const lockKey = credentialLockKey(req, approval.operatorPhone);
+      if (suppliedPassword) {
+        if (isCredentialLocked(lockKey)) {
+          res.status(429).json({
+            ok: false,
+            code: 'credential_locked',
+            error: 'تم إيقاف محاولات الدخول مؤقتاً بسبب تكرار البيانات الخاطئة. حاول بعد قليل.',
+          });
+          return;
+        }
+        if (!userApprovalStore.verifyPassword(approval, suppliedPassword)) {
+          recordCredentialFailure(lockKey);
+          genericCredentialError(res);
+          return;
+        }
+        clearCredentialFailures(lockKey);
+        if (approval.passwordResetRequired) {
+          res.status(403).json({
+            ok: false,
+            code: 'password_change_required',
+            error: 'يلزم تغيير كلمة السر قبل إكمال تسجيل الدخول.',
+          });
+          return;
+        }
+        issueOperatorTokenResponse(res, approval, deviceId);
+        return;
+      }
+      if (approval.passwordResetRequired) {
+        res.status(403).json({
+          ok: false,
+          code: 'password_change_required',
+          error: 'يلزم تغيير كلمة السر قبل إكمال تسجيل الدخول.',
+        });
+        return;
+      }
+      // Silent refresh: a still-valid operator token for this exact identity,
+      // device and epoch renews without re-asking the password, so an
+      // approved user enters directly on later launches.
+      const rawOpToken = req.headers['x-operator-token'];
+      const claims = verifyOperatorSessionToken(
+        Array.isArray(rawOpToken) ? rawOpToken[0] : rawOpToken,
+        serverEnv.dashboardSigningSecret
+      );
+      if (
+        claims &&
+        claims.sub === approval.publicId &&
+        claims.dev === deviceId &&
+        claims.av === (approval.epoch || 0)
+      ) {
+        issueOperatorTokenResponse(res, approval, deviceId);
+        return;
+      }
+      res.status(401).json({
+        ok: false,
+        code: 'password_required',
+        error: 'يلزم إدخال كلمة السر لإكمال تسجيل الدخول.',
       });
     } catch (err) {
       console.error('Operator session issue error:', err);
       res.status(500).json({ ok: false, error: 'تعذر إصدار رمز جلسة المستخدم.' });
+    }
+  });
+
+
+  /**
+   * Credential login from any device: name + phone + password matching an
+   * already-approved person binds this device to their identity and logs in
+   * directly — no new owner approval. Every mismatch (including unknown,
+   * pending, suspended or legacy-without-password accounts) gets the same
+   * generic error, and repeated failures lock temporarily.
+   */
+  app.post('/api/operator/login', (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!takeRateLimitSlot(`operator-login:${getRequestIp(req)}`, 30, 15 * 60 * 1000)) {
+        res.status(429).json({
+          ok: false,
+          code: 'credential_locked',
+          error: 'تم إيقاف محاولات الدخول مؤقتاً. حاول بعد قليل.',
+        });
+        return;
+      }
+      const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? req.body
+        : {}) as Record<string, unknown>;
+      const deviceId = sanitizeTextField(body.deviceId || req.headers['x-device-id'], 64);
+      const deviceSecretHash =
+        typeof body.deviceSecretHash === 'string'
+          ? body.deviceSecretHash.trim().toLowerCase()
+          : '';
+      const rawSecret = req.headers['x-device-secret'];
+      const deviceSecret = Array.isArray(rawSecret) ? rawSecret[0] : rawSecret;
+      const secretMatchesHash =
+        !deviceSecret ||
+        (deviceSecret.length >= 32 && hashDeviceSecret(deviceSecret) === deviceSecretHash);
+      if (
+        !deviceId ||
+        deviceId === 'unknown_device' ||
+        deviceId === 'unknown' ||
+        !/^[a-f0-9]{64}$/.test(deviceSecretHash) ||
+        !secretMatchesHash
+      ) {
+        genericCredentialError(res);
+        return;
+      }
+      const lockKey = credentialLockKey(req, body.operatorPhone ?? body.phone);
+      if (isCredentialLocked(lockKey)) {
+        res.status(429).json({
+          ok: false,
+          code: 'credential_locked',
+          error: 'تم إيقاف محاولات الدخول مؤقتاً بسبب تكرار البيانات الخاطئة. حاول بعد قليل.',
+        });
+        return;
+      }
+      const approval = userApprovalStore.verifyCredentials({
+        operatorName: body.operatorName ?? body.name,
+        operatorPhone: body.operatorPhone ?? body.phone,
+        password: body.password,
+      });
+      if (!approval || !approval.publicId) {
+        recordCredentialFailure(lockKey);
+        genericCredentialError(res);
+        return;
+      }
+      const activeBan = bannedUsersStore.isBanned({
+        userKey: approval.publicId,
+        deviceId,
+        operatorPhone: approval.operatorPhone,
+      });
+      if (activeBan) {
+        genericCredentialError(res);
+        return;
+      }
+      clearCredentialFailures(lockKey);
+      // Correct credentials prove the person; bind this device's secret so
+      // later launches enter directly. Binding never happens on wrong data.
+      const bound = userApprovalStore.bindDevice(approval.userKey, deviceId, deviceSecretHash);
+      if (!bound) {
+        genericCredentialError(res);
+        return;
+      }
+      if (bound.passwordResetRequired) {
+        res.status(403).json({
+          ok: false,
+          code: 'password_change_required',
+          error: 'يلزم تغيير كلمة السر قبل إكمال تسجيل الدخول.',
+        });
+        return;
+      }
+      issueOperatorTokenResponse(res, bound, deviceId);
+    } catch (err) {
+      console.error('Operator login error:', err);
+      res.status(500).json({ ok: false, error: 'تعذر إكمال تسجيل الدخول.' });
+    }
+  });
+
+  /**
+   * First password for a legacy approved user (or after owner reset), proven
+   * by the already-bound device secret. Approval and data are preserved and
+   * no owner approval is requested again.
+   */
+  app.post('/api/operator/password/setup', (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!takeRateLimitSlot(`operator-password-setup:${getRequestIp(req)}`, 20, 15 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز عدد المحاولات مؤقتاً.' });
+        return;
+      }
+      const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? req.body
+        : {}) as Record<string, unknown>;
+      const resolved = resolveBoundApprovedDevice(req, body);
+      if ('errorStatus' in resolved) {
+        res.status(resolved.errorStatus).json({
+          ok: false,
+          code: resolved.errorCode,
+          error: resolved.errorMessage,
+        });
+        return;
+      }
+      const { approval, deviceId } = resolved;
+      if (approval.passwordHash) {
+        res.status(409).json({
+          ok: false,
+          code: 'password_already_set',
+          error: 'كلمة السر مسجلة بالفعل. استخدم تغيير كلمة السر.',
+        });
+        return;
+      }
+      if (!isValidOperatorPassword(body.password)) {
+        res.status(400).json({
+          ok: false,
+          code: 'password_too_short',
+          error: `يلزم أن تكون كلمة السر ${OPERATOR_PASSWORD_MIN_LENGTH} أحرف على الأقل.`,
+        });
+        return;
+      }
+      const updated = userApprovalStore.setPassword(approval.userKey, body.password);
+      if (!updated) {
+        res.status(500).json({ ok: false, error: 'تعذر حفظ كلمة السر.' });
+        return;
+      }
+      issueOperatorTokenResponse(res, updated, deviceId);
+    } catch (err) {
+      console.error('Operator password setup error:', err);
+      res.status(500).json({ ok: false, error: 'تعذر حفظ كلمة السر.' });
+    }
+  });
+
+  /** Change password from a bound device: current password must be correct. */
+  app.post('/api/operator/password/change', (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!takeRateLimitSlot(`operator-password-change:${getRequestIp(req)}`, 20, 15 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز عدد المحاولات مؤقتاً.' });
+        return;
+      }
+      const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? req.body
+        : {}) as Record<string, unknown>;
+      const resolved = resolveBoundApprovedDevice(req, body);
+      if ('errorStatus' in resolved) {
+        res.status(resolved.errorStatus).json({
+          ok: false,
+          code: resolved.errorCode,
+          error: resolved.errorMessage,
+        });
+        return;
+      }
+      const { approval, deviceId } = resolved;
+      const lockKey = credentialLockKey(req, approval.operatorPhone);
+      if (isCredentialLocked(lockKey)) {
+        res.status(429).json({
+          ok: false,
+          code: 'credential_locked',
+          error: 'تم إيقاف محاولات الدخول مؤقتاً بسبب تكرار البيانات الخاطئة. حاول بعد قليل.',
+        });
+        return;
+      }
+      if (!approval.passwordHash || !userApprovalStore.verifyPassword(approval, body.currentPassword)) {
+        recordCredentialFailure(lockKey);
+        genericCredentialError(res);
+        return;
+      }
+      if (!isValidOperatorPassword(body.newPassword)) {
+        res.status(400).json({
+          ok: false,
+          code: 'password_too_short',
+          error: `يلزم أن تكون كلمة السر الجديدة ${OPERATOR_PASSWORD_MIN_LENGTH} أحرف على الأقل.`,
+        });
+        return;
+      }
+      if (body.newPassword === body.currentPassword) {
+        res.status(400).json({
+          ok: false,
+          code: 'password_unchanged',
+          error: 'يلزم أن تختلف كلمة السر الجديدة عن الحالية.',
+        });
+        return;
+      }
+      clearCredentialFailures(lockKey);
+      const updated = userApprovalStore.setPassword(approval.userKey, body.newPassword);
+      if (!updated) {
+        res.status(500).json({ ok: false, error: 'تعذر حفظ كلمة السر.' });
+        return;
+      }
+      issueOperatorTokenResponse(res, updated, deviceId);
+    } catch (err) {
+      console.error('Operator password change error:', err);
+      res.status(500).json({ ok: false, error: 'تعذر حفظ كلمة السر.' });
     }
   });
 
@@ -2374,6 +2716,20 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true, userKey: entry.userKey, status: entry.status });
   });
 
+  app.post('/api/dashboard/users/:userKey/password/reset', (req, res) => {
+    const owner = requireOwnerSession(req, res);
+    if (!owner) return;
+    const body = (req.body || {}) as { mode?: unknown };
+    const mode = body.mode === 'force-change' ? 'force-change' : 'reset';
+    const entry = userApprovalStore.ownerResetPassword(req.params.userKey, mode);
+    if (!entry) {
+      res.status(404).json({ ok: false, error: 'طلب الموافقة غير موجود.' });
+      return;
+    }
+    // Only the public projection leaves the server: never password or hash.
+    res.json({ ok: true, user: userApprovalStore.toPublicApproval(entry) });
+  });
+
   app.post('/api/dashboard/user-requests', (req, res) => {
     const ip = getRequestIp(req);
     if (!takeRateLimitSlot(`dashboard-user-req-ip:${ip}`, 12, 15 * 60 * 1000)) {
@@ -2396,17 +2752,62 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       });
       return;
     }
+    const operatorName = typeof body.operatorName === 'string' ? body.operatorName.trim() : '';
+    const operatorPhone = typeof body.operatorPhone === 'string' ? body.operatorPhone.trim() : '';
+    const deviceId = sanitizeTextField(body.deviceId, 64) || userKey;
+    const existing = userApprovalStore.getByDeviceId(deviceId);
+    const sameBoundSecret = Boolean(
+      existing &&
+        (existing.deviceSecretHash === deviceSecretHash ||
+          (existing.devices || []).some((d) => d.deviceSecretHash === deviceSecretHash))
+    );
+    // First registration (or a still-pending registration without a password)
+    // requires name + phone + password. An already-approved bound device
+    // re-requesting access needs none of them and is never re-approved; an
+    // unbound secret against an approved record is an owner-reviewed rebind.
+    const isFirstRegistration =
+      !existing || (existing.status === 'pending' && !existing.passwordHash);
+    if (isFirstRegistration) {
+      if (!operatorName || !normalizeCanonicalPhoneDigits(operatorPhone)) {
+        res.status(400).json({
+          ok: false,
+          code: 'registration_fields_required',
+          error: 'يلزم إدخال الاسم ورقم الجوال وكلمة السر للتسجيل أول مرة.',
+        });
+        return;
+      }
+      if (!isValidOperatorPassword(body.password)) {
+        res.status(400).json({
+          ok: false,
+          code: 'password_required',
+          error: `يلزم تعيين كلمة سر (${OPERATOR_PASSWORD_MIN_LENGTH} أحرف على الأقل) للتسجيل أول مرة.`,
+        });
+        return;
+      }
+    }
     const entry = userApprovalStore.requestAccess({
       userKey,
-      deviceId: typeof body.deviceId === 'string' ? body.deviceId : undefined,
-      operatorName: typeof body.operatorName === 'string' ? body.operatorName : undefined,
-      operatorPhone: typeof body.operatorPhone === 'string' ? body.operatorPhone : undefined,
+      deviceId,
+      operatorName: operatorName || undefined,
+      operatorPhone: operatorPhone || undefined,
       deviceSecretHash,
+      // The store hashes it and ignores it for already-approved identities.
+      ...(isFirstRegistration && typeof body.password === 'string'
+        ? { password: body.password }
+        : {}),
     });
-    res.json({ ok: true, userKey: entry.userKey, status: entry.status });
+    const publicEntry = userApprovalStore.toPublicApproval(entry);
+    res.json({
+      ok: true,
+      userKey: entry.userKey,
+      status: entry.status,
+      hasPassword: publicEntry.hasPassword,
+      registeredAt: publicEntry.registeredAt,
+    });
   });
 
   app.get('/api/user-approval/status', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const userKey = sanitizeTextField(req.query.userKey, 80);
     if (!userKey) {
       res.status(400).json({ ok: false, error: 'userKey مطلوب.' });
@@ -2417,21 +2818,37 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.json({ ok: true, status: 'pending', approved: false });
       return;
     }
+    const rawSecret = req.headers['x-device-secret'];
+    const deviceSecret = Array.isArray(rawSecret) ? rawSecret[0] : rawSecret;
+    const verified = userApprovalStore.verifyDeviceSecret(entry, deviceSecret, userKey);
     if (entry.status === 'approved') {
-      const rawSecret = req.headers['x-device-secret'];
-      const deviceSecret = Array.isArray(rawSecret) ? rawSecret[0] : rawSecret;
-      const verified = userApprovalStore.verifyDeviceSecret(entry, deviceSecret);
       res.json({
         ok: true,
         status: verified ? 'approved' : 'pending',
         approved: verified,
-        ...(verified ? {} : { code: 'approval_required' }),
+        ...(verified
+          ? {
+              // Only a device proving its secret learns password state.
+              hasPassword: Boolean(entry.passwordHash),
+              passwordResetRequired: Boolean(entry.passwordResetRequired),
+              operatorName: entry.operatorName || '',
+              operatorPhone: entry.operatorPhone || '',
+              registeredAt: entry.registeredAt || entry.requestedAt,
+              lastLoginAt: entry.lastLoginAt || null,
+            }
+          : { code: 'approval_required' }),
       });
       return;
     }
-    res.json({ ok: true, status: entry.status, approved: false });
+    res.json({
+      ok: true,
+      status: entry.status,
+      approved: false,
+      ...(verified && entry.status === 'pending'
+        ? { hasPassword: Boolean(entry.passwordHash) }
+        : {}),
+    });
   });
-
   // User registration endpoints
   app.get('/api/dashboard/registered-users', (req, res) => {
     if (!requireOwnerSession(req, res)) return;
@@ -2598,7 +3015,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
           ok: false,
           matched: false,
           error:
-            'لم يتم العثور على بيانات لهذا الجهاز المعتمد. على جهاز جديد يلزم اعتماد المالك ونقل الهوية أولاً.',
+            'لم يتم العثور على بيانات لهذا الجهاز المعتمد. على جهاز جديد سجّل الدخول أولاً بالاسم والجوال وكلمة السر.',
         });
         return;
       }

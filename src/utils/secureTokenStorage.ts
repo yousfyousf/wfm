@@ -6,6 +6,8 @@ export interface ElectronSecureStorageBridge {
 }
 
 const secureMemoryCache = new Map<string, string>();
+const hydratedSecureKeys = new Set<string>();
+const hydrationInFlight = new Map<string, Promise<void>>();
 
 function getElectronSecureBridge(): ElectronSecureStorageBridge | undefined {
   if (typeof window === 'undefined') return undefined;
@@ -34,7 +36,7 @@ function purgePlaintextWebStorageKey(key: string): void {
   }
 }
 
-export async function hydrateSecureTokenStorage(keys: string[]): Promise<void> {
+async function hydrateSecureTokenStorageInner(keys: string[]): Promise<void> {
   if (typeof window === 'undefined' || !Array.isArray(keys)) return;
   const bridge = getElectronSecureBridge();
 
@@ -134,4 +136,49 @@ export function deleteSecureToken(key: string): void {
 
 export function resetSecureTokenCacheForTests(): void {
   secureMemoryCache.clear();
+  hydratedSecureKeys.clear();
+  hydrationInFlight.clear();
+}
+
+/**
+ * Hydrate keys from the Electron vault (or web storage) exactly once each.
+ * Callers that must not mint a replacement secret before the stored one is
+ * read back — notably the device secret that binds an approved identity —
+ * await this first. Skipping it was the root cause of owners being asked to
+ * re-approve the same device on every launch: the vault held the secret,
+ * but nothing loaded it, so a fresh secret (and a pending rebind request)
+ * was generated each time.
+ */
+export async function hydrateSecureTokenStorage(keys: string[]): Promise<void> {
+  if (typeof window === 'undefined' || !Array.isArray(keys)) return;
+  // A value already set this session is newer than anything in the vault;
+  // never let hydration overwrite it with a stale stored copy.
+  for (const key of keys) {
+    if (key && secureMemoryCache.has(key)) hydratedSecureKeys.add(key);
+  }
+  const pending = keys.filter((key) => key && !hydratedSecureKeys.has(key));
+  await Promise.all(
+    pending.map((key) => {
+      let run = hydrationInFlight.get(key);
+      if (!run) {
+        run = hydrateSecureTokenStorageInner([key])
+          .catch(() => undefined)
+          .then(() => {
+            hydratedSecureKeys.add(key);
+            hydrationInFlight.delete(key);
+          });
+        hydrationInFlight.set(key, run);
+      }
+      return run;
+    })
+  );
+}
+
+export function isSecureTokenHydrated(key: string): boolean {
+  return hydratedSecureKeys.has(key);
+}
+
+export async function ensureSecureTokenHydrated(key: string): Promise<string | null> {
+  await hydrateSecureTokenStorage([key]);
+  return getSecureTokenSync(key);
 }

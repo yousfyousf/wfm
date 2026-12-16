@@ -25,7 +25,10 @@ import {
 } from './syncIdentityAndDedupe.ts';
 import {
   deleteSecureToken,
+  ensureSecureTokenHydrated,
   getSecureTokenSync,
+  isElectronSecureVaultAvailable,
+  isSecureTokenHydrated,
   resetSecureTokenCacheForTests,
   setSecureToken,
 } from './secureTokenStorage.ts';
@@ -417,6 +420,12 @@ export function getOrCreateDeviceSecret(): string {
   if (typeof window === 'undefined') return '';
   const existing = getSecureTokenSync(DEVICE_SECRET_STORAGE_KEY);
   if (existing && existing.trim().length >= 32) return existing.trim();
+  // Electron vault not read yet: minting a fresh secret here would orphan the
+  // owner-approved identity and force a new approval request. Wait for
+  // hydration (async paths below) instead of generating a replacement.
+  if (isElectronSecureVaultAvailable() && !isSecureTokenHydrated(DEVICE_SECRET_STORAGE_KEY)) {
+    return '';
+  }
   const bytes = new Uint8Array(32);
   const cryptoObj = globalThis.crypto;
   if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
@@ -429,8 +438,14 @@ export function getOrCreateDeviceSecret(): string {
   return secret;
 }
 
+export async function getOrCreateDeviceSecretAsync(): Promise<string> {
+  if (typeof window === 'undefined') return '';
+  await ensureSecureTokenHydrated(DEVICE_SECRET_STORAGE_KEY);
+  return getOrCreateDeviceSecret();
+}
+
 export async function getDeviceSecretHash(): Promise<string> {
-  const secret = getOrCreateDeviceSecret();
+  const secret = await getOrCreateDeviceSecretAsync();
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) throw new Error('WebCrypto unavailable');
   const digest = await subtle.digest('SHA-256', new TextEncoder().encode(secret));
@@ -440,6 +455,34 @@ export async function getDeviceSecretHash(): Promise<string> {
 export function getDeviceSecretHeader(): Record<string, string> {
   const secret = getOrCreateDeviceSecret();
   return secret ? { 'X-Device-Secret': secret } : {};
+}
+
+export async function getDeviceSecretHeaderAsync(): Promise<Record<string, string>> {
+  const secret = await getOrCreateDeviceSecretAsync();
+  return secret ? { 'X-Device-Secret': secret } : {};
+}
+
+export function hasCachedOperatorToken(): boolean {
+  return Boolean(loadMatchingOperatorToken());
+}
+
+export function saveOperatorSessionToken(params: {
+  token: string;
+  deviceId: string;
+  operatorPhone?: string;
+  expiresAt?: string;
+}): void {
+  const env: StoredOperatorTokenEnvelope = {
+    token: params.token,
+    deviceId: params.deviceId,
+    phone: normalizePhoneDigitsForToken(params.operatorPhone),
+    expiresAt: params.expiresAt,
+  };
+  setSecureToken(OPERATOR_SESSION_STORAGE_KEY, JSON.stringify(env));
+}
+
+export function clearOperatorSessionToken(): void {
+  deleteSecureToken(OPERATOR_SESSION_STORAGE_KEY);
 }
 
 export function getCachedOperatorTokenHeader(): Record<string, string> {
@@ -454,6 +497,8 @@ export async function ensureOperatorSessionToken(opts?: {
   deviceId?: string;
   operatorPhone?: string;
   operatorName?: string;
+  /** Supplied only by an explicit login; silent refresh uses the valid token. */
+  password?: string;
 }): Promise<string | null> {
   if (typeof window === 'undefined') return null;
   if (!opts?.forceRefresh) {
@@ -480,8 +525,22 @@ export async function ensureOperatorSessionToken(opts?: {
       }>(
         'POST',
         '/api/operator/session',
-        { deviceId, operatorPhone, operatorName },
-        { timeoutMs: 8_000, skipOperatorTokenRetry: true, headers: getDeviceSecretHeader() }
+        {
+          deviceId,
+          operatorPhone,
+          operatorName,
+          ...(opts?.password ? { password: opts.password } : {}),
+        },
+        {
+          timeoutMs: 8_000,
+          skipOperatorTokenRetry: true,
+          headers: {
+            ...(await getDeviceSecretHeaderAsync()),
+            // A still-valid token refreshes silently; a fresh login needs the
+            // password (or legacy password setup) on the server side.
+            ...getCachedOperatorTokenHeader(),
+          },
+        }
       );
       const token =
         outcome.ok && typeof outcome.data?.operatorToken === 'string'
