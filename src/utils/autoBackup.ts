@@ -262,7 +262,7 @@ export async function saveSnapshotToIndexedDb(
 export interface AutoBackupExecutionResult {
   ok: boolean;
   backupDate: string;
-  savedVia: 'electron' | 'server' | 'browser_idb';
+  savedVia: 'electron' | 'android_filesystem' | 'server' | 'browser_idb' | 'none';
   targetDescription: string;
 }
 
@@ -287,10 +287,30 @@ export async function runAutoBackup(params: {
   const snapshot = buildAutoBackupSnapshot(params);
 
   // Always retain a browser-local IndexedDB copy for resilience
+  // (rotated to the newest 14 daily snapshots; restorable from settings).
+  let idbSaved = false;
   try {
     await saveSnapshotToIndexedDb(snapshot);
+    idbSaved = typeof indexedDB !== 'undefined';
   } catch {
     // ignore IndexedDB errors in private browsing
+  }
+
+  // 0) Android APK: app-private filesystem copy (rotated, newest 7).
+  //    The WebView has no /api/auto-backup server, so without this the
+  //    only copy was IndexedDB inside WebView storage.
+  try {
+    const androidPath = await saveSnapshotToAndroidFilesystem(snapshot);
+    if (androidPath) {
+      return {
+        ok: true,
+        backupDate: snapshot.backupDate,
+        savedVia: 'android_filesystem',
+        targetDescription: `تخزين التطبيق (${androidPath})`,
+      };
+    }
+  } catch {
+    // fall through to other destinations
   }
 
   // 1) Native Electron filesystem write
@@ -349,10 +369,259 @@ export async function runAutoBackup(params: {
     }
   }
 
+  if (idbSaved) {
+    return {
+      ok: true,
+      backupDate: snapshot.backupDate,
+      savedVia: 'browser_idb',
+      targetDescription: `الذاكرة المحلية (${snapshot.sqlFilename})`,
+    };
+  }
+
+  // Nothing actually persisted — say so instead of marking the day done.
   return {
-    ok: true,
+    ok: false,
     backupDate: snapshot.backupDate,
-    savedVia: 'browser_idb',
-    targetDescription: `الذاكرة المحلية (${snapshot.sqlFilename})`,
+    savedVia: 'none',
+    targetDescription: 'تعذر الحفظ محلياً',
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Listing + restoring retained snapshots (never deletes user data)    */
+/* ------------------------------------------------------------------ */
+
+export interface AutoBackupSnapshotMeta {
+  backupDate: string;
+  createdAt: string;
+  reportCount: number;
+  sqlFilename: string;
+}
+
+function openAutoBackupDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE, { keyPath: 'backupDate' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => resolve(null);
+  });
+}
+
+/** Retained daily snapshots, newest first (metadata only). */
+export async function listAutoBackupSnapshots(): Promise<AutoBackupSnapshotMeta[]> {
+  const db = await openAutoBackupDb();
+  if (!db) return [];
+  try {
+    const all = await new Promise<AutoBackupSnapshot[]>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).getAll();
+      req.onsuccess = () => resolve((req.result || []) as AutoBackupSnapshot[]);
+      req.onerror = () => reject(req.error);
+    });
+    return all
+      .filter((s) => s && typeof s.backupDate === 'string')
+      .map((s) => ({
+        backupDate: s.backupDate,
+        createdAt: s.createdAt || '',
+        reportCount: Number(s.reportCount) || 0,
+        sqlFilename: s.sqlFilename || buildAutoBackupFilename(s.backupDate, 'sql'),
+      }))
+      .sort((a, b) => b.backupDate.localeCompare(a.backupDate));
+  } catch {
+    return [];
+  } finally {
+    db.close();
+  }
+}
+
+export async function getAutoBackupSnapshot(
+  backupDate: string
+): Promise<AutoBackupSnapshot | null> {
+  const db = await openAutoBackupDb();
+  if (!db) return null;
+  try {
+    return await new Promise<AutoBackupSnapshot | null>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(backupDate);
+      req.onsuccess = () => resolve((req.result as AutoBackupSnapshot) || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+export interface ParsedAutoBackupPayload {
+  backupDate: string;
+  reports: ReportRecord[];
+  customColumns: CustomColumn[];
+  activityLogs: ActivityLogEntry[];
+}
+
+/** Validate a snapshot JSON payload before any restore touches live data. */
+export function parseAutoBackupJsonPayload(
+  jsonPayload: string
+): ParsedAutoBackupPayload | null {
+  try {
+    const parsed = JSON.parse(jsonPayload) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.reports)) {
+      return null;
+    }
+    const reports = (parsed.reports as unknown[]).filter(
+      (r): r is ReportRecord =>
+        Boolean(r) &&
+        typeof r === 'object' &&
+        typeof (r as { id?: unknown }).id === 'string' &&
+        Boolean((r as { id: string }).id.trim())
+    );
+    return {
+      backupDate: typeof parsed.backupDate === 'string' ? parsed.backupDate : '',
+      reports,
+      customColumns: Array.isArray(parsed.customColumns)
+        ? (parsed.customColumns as CustomColumn[]).filter(
+            (c) => c && typeof c.id === 'string' && typeof c.name === 'string'
+          )
+        : [],
+      activityLogs: Array.isArray(parsed.activityLogs)
+        ? (parsed.activityLogs as ActivityLogEntry[])
+        : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Restore = merge only. Reports already present (same id) are kept as-is;
+ * missing ones are added back. Nothing is deleted or overwritten, so a
+ * restore can never lose newer work.
+ */
+export function mergeRestoredReports(
+  current: ReportRecord[],
+  restored: ReportRecord[]
+): { merged: ReportRecord[]; addedCount: number; skippedCount: number } {
+  const existingIds = new Set(current.map((r) => r.id));
+  const toAdd: ReportRecord[] = [];
+  let skippedCount = 0;
+  for (const report of restored) {
+    if (!report?.id || existingIds.has(report.id)) {
+      skippedCount += 1;
+      continue;
+    }
+    existingIds.add(report.id);
+    toAdd.push(report);
+  }
+  return {
+    merged: [...toAdd, ...current],
+    addedCount: toAdd.length,
+    skippedCount,
+  };
+}
+
+export function mergeRestoredCustomColumns(
+  current: CustomColumn[],
+  restored: CustomColumn[]
+): { merged: CustomColumn[]; addedCount: number } {
+  const existingIds = new Set(current.map((c) => c.id));
+  const toAdd = restored.filter((c) => c?.id && !existingIds.has(c.id));
+  return { merged: [...current, ...toAdd], addedCount: toAdd.length };
+}
+
+/* ------------------------------------------------------------------ */
+/* Android (Capacitor Filesystem) snapshot files with rotation         */
+/* ------------------------------------------------------------------ */
+
+export const ANDROID_BACKUP_DIR = 'backups';
+export const ANDROID_BACKUP_MAX_KEEP = 7;
+const ANDROID_BACKUP_FILE_RE = /^balaghat_backup_(\d{4}-\d{2}-\d{2})\.json$/;
+
+export function buildAndroidBackupFilename(backupDate: string): string {
+  const safeDate = backupDate.replace(/[^0-9-]/g, '') || 'backup';
+  return `balaghat_backup_${safeDate}.json`;
+}
+
+/** Oldest backup files beyond the retention limit (pure, testable). */
+export function selectBackupFilesToPrune(
+  filenames: string[],
+  maxKeep: number = ANDROID_BACKUP_MAX_KEEP
+): string[] {
+  const backups = filenames
+    .filter((name) => ANDROID_BACKUP_FILE_RE.test(name))
+    .sort();
+  if (backups.length <= maxKeep) return [];
+  return backups.slice(0, backups.length - maxKeep);
+}
+
+interface CapacitorFilesystemLike {
+  writeFile: (opts: {
+    path: string;
+    data: string;
+    directory: string;
+    encoding?: string;
+    recursive?: boolean;
+  }) => Promise<{ uri: string }>;
+  readdir: (opts: {
+    path: string;
+    directory: string;
+  }) => Promise<{ files: Array<{ name: string } | string> }>;
+  deleteFile: (opts: { path: string; directory: string }) => Promise<void>;
+}
+
+function getCapacitorFilesystem(): CapacitorFilesystemLike | null {
+  if (typeof window === 'undefined') return null;
+  const cap = (
+    window as unknown as {
+      Capacitor?: {
+        isNativePlatform?: () => boolean;
+        Plugins?: { Filesystem?: CapacitorFilesystemLike };
+      };
+    }
+  ).Capacitor;
+  if (!cap?.isNativePlatform?.()) return null;
+  return cap.Plugins?.Filesystem ?? null;
+}
+
+/**
+ * Save the JSON snapshot into the app-private DATA directory on Android
+ * (survives WebView storage clears; removed only on uninstall) and rotate
+ * to the newest ANDROID_BACKUP_MAX_KEEP files. Returns the saved path or
+ * null when not running in the Android APK.
+ */
+export async function saveSnapshotToAndroidFilesystem(
+  snapshot: AutoBackupSnapshot,
+  maxKeep: number = ANDROID_BACKUP_MAX_KEEP
+): Promise<string | null> {
+  const fs = getCapacitorFilesystem();
+  if (!fs) return null;
+  const filename = buildAndroidBackupFilename(snapshot.backupDate);
+  const path = `${ANDROID_BACKUP_DIR}/${filename}`;
+  await fs.writeFile({
+    path,
+    data: snapshot.jsonPayload,
+    directory: 'DATA',
+    encoding: 'utf8',
+    recursive: true,
+  });
+  try {
+    const listing = await fs.readdir({ path: ANDROID_BACKUP_DIR, directory: 'DATA' });
+    const names = (listing.files || []).map((f) =>
+      typeof f === 'string' ? f : f.name
+    );
+    for (const stale of selectBackupFilesToPrune(names, maxKeep)) {
+      await fs
+        .deleteFile({ path: `${ANDROID_BACKUP_DIR}/${stale}`, directory: 'DATA' })
+        .catch(() => undefined);
+    }
+  } catch {
+    // rotation is best-effort; the new snapshot is already saved
+  }
+  return path;
 }

@@ -185,7 +185,11 @@ import {
 import {
   buildAutoBackupFilename,
   buildSQLiteBackupSql,
+  getAutoBackupSnapshot,
   getTodayISO,
+  mergeRestoredCustomColumns,
+  mergeRestoredReports,
+  parseAutoBackupJsonPayload,
   runAutoBackup,
   shouldRunDailyAutoBackup,
 } from './utils/autoBackup';
@@ -357,6 +361,12 @@ import {
   type OutboxStatusSnapshot,
 } from './utils/outboxQueue';
 import { getOrCreateDeviceId } from './utils/telemetrySync';
+import {
+  coalesceNotifications,
+  ensureAndroidNotificationPermission,
+  isAndroidLocalNotificationsAvailable,
+  notifyAndroidLocal,
+} from './utils/androidLocalNotifications';
 import {
   detectNewCommunityItems,
   loadNotifSoundEnabled,
@@ -771,6 +781,19 @@ export default function App() {
         });
         communityBaselineLoadedRef.current = true;
 
+        // Android local-notification permission (POST_NOTIFICATIONS,
+        // Android 13+): asked at most once automatically, only after
+        // onboarding and while the OS-push toggle is on. Re-asking is a
+        // settings-toggle action.
+        if (
+          isBaseline &&
+          isAndroidLocalNotificationsAvailable() &&
+          settingsRef.current.osPushNotificationsEnabled !== false &&
+          operatorProfileRef.current.hasCompletedOnboarding
+        ) {
+          void ensureAndroidNotificationPermission({ request: true });
+        }
+
         if (unreadPostsDelta > 0 && activeTab !== 'posts') {
           setUnreadPostsCount((prev) => prev + unreadPostsDelta);
         }
@@ -806,6 +829,22 @@ export default function App() {
               new Notification(latest.title, { body: latest.body });
             } catch {
               // ignore browser notification failures
+            }
+          }
+
+          // Android APK: local notification for newly discovered posts /
+          // messages. Fires only while the app process is alive (running,
+          // backgrounded-but-not-killed, or on resume/focus poll) — true
+          // push to a killed app would need FCM/Firebase setup by the owner.
+          // Coalesced + deduped + throttled inside the helper; respects the
+          // same OS-push toggle as browser notifications.
+          if (
+            isAndroidLocalNotificationsAvailable() &&
+            settingsRef.current.osPushNotificationsEnabled !== false
+          ) {
+            const coalesced = coalesceNotifications(notifications, language);
+            if (coalesced) {
+              void notifyAndroidLocal({ ...coalesced, language });
             }
           }
         }
@@ -1232,6 +1271,22 @@ export default function App() {
         activityLogs,
       });
       const isolatedTarget = `\u2066${outcome.targetDescription}\u2069`;
+      if (!outcome.ok) {
+        // Nothing persisted: do not mark today as backed up, so the
+        // scheduled check retries instead of silently skipping the day.
+        setSettings((prev) => ({
+          ...prev,
+          ...targetSettings,
+          lastAutoBackupStatus: 'تعذر الحفظ — ستتم إعادة المحاولة',
+        }));
+        if (isManual) {
+          setImportFeedback({
+            type: 'error',
+            message: 'تعذر حفظ النسخة الاحتياطية محلياً. جرّب تنزيل نسخة SQLite (.sql) يدوياً.',
+          });
+        }
+        return;
+      }
       const statusText = `تم الحفظ (${isolatedTarget})`;
       setSettings((prev) => ({
         ...prev,
@@ -1598,6 +1653,40 @@ export default function App() {
     } catch {
       // ignore
     }
+  };
+
+  // Restore a retained daily snapshot by MERGING: missing reports/columns
+  // come back, existing ones are untouched, nothing is ever deleted.
+  const handleRestoreAutoBackup = async (
+    backupDate: string
+  ): Promise<{ ok: boolean; addedCount: number; message: string }> => {
+    const snapshot = await getAutoBackupSnapshot(backupDate);
+    const parsed = snapshot
+      ? parseAutoBackupJsonPayload(snapshot.jsonPayload)
+      : null;
+    if (!parsed) {
+      return {
+        ok: false,
+        addedCount: 0,
+        message:
+          language === 'en'
+            ? 'That backup snapshot could not be read.'
+            : 'تعذرت قراءة نسخة النسخ الاحتياطي هذه.',
+      };
+    }
+    const reportsMerge = mergeRestoredReports(reports, parsed.reports);
+    const columnsMerge = mergeRestoredCustomColumns(
+      customColumns,
+      parsed.customColumns
+    );
+    if (reportsMerge.addedCount > 0) setReports(reportsMerge.merged);
+    if (columnsMerge.addedCount > 0) setCustomColumns(columnsMerge.merged);
+    const message =
+      language === 'en'
+        ? `Restored backup ${backupDate}: ${reportsMerge.addedCount} report(s) added back, ${reportsMerge.skippedCount} already present (nothing deleted).`
+        : `تمت استعادة نسخة ${backupDate}: أُضيف ${reportsMerge.addedCount} بلاغ، و${reportsMerge.skippedCount} موجود أصلاً (لم يُحذف شيء).`;
+    setImportFeedback({ type: 'success', message });
+    return { ok: true, addedCount: reportsMerge.addedCount, message };
   };
 
   const handleDismissDailyBackupReminder = () => {
@@ -6725,6 +6814,7 @@ export default function App() {
         settings={settings}
         reports={reports}
         backupBusy={backupBusy}
+        onRestoreAutoBackup={handleRestoreAutoBackup}
         operatorProfile={operatorProfile}
         onOpenUserRegistration={() => setUserRegModalOpen(true)}
         onOpenSplashScreen={() => setSplashWelcomeGuideOpen(true)}
@@ -7283,6 +7373,23 @@ export default function App() {
           operatorPhone={operatorProfile.phone}
           onApproved={() => {
             setApprovalGateOpen(false);
+            if (
+              isAndroidLocalNotificationsAvailable() &&
+              settingsRef.current.osPushNotificationsEnabled !== false
+            ) {
+              void notifyAndroidLocal({
+                title:
+                  language === 'en'
+                    ? 'Access approved'
+                    : 'تمت الموافقة على دخولك',
+                body:
+                  language === 'en'
+                    ? 'The owner approved this device. Welcome to نظام المتابعة.'
+                    : 'وافق المالك على هذا الجهاز. أهلاً بك في نظام المتابعة.',
+                key: `approval_granted_${operatorProfile.phone || 'device'}`,
+                language,
+              });
+            }
             void fetchUserApprovalStatus()
               .then((res) => decidePasswordGate(res))
               .catch(() => undefined);

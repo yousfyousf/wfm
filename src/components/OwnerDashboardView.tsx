@@ -121,7 +121,7 @@ import {
   createTelemetryEventsExcelBlob,
   type TelemetryExportItem,
 } from '../utils/bulkExport';
-import { formatRelativeTimeLocalized, formatArabicRelativeTime } from '../utils/relativeTime';
+import { formatRelativeTimeLocalized } from '../utils/relativeTime';
 import {
   censorProfanity,
   containsProfanity,
@@ -730,7 +730,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const editPostImageInputRef = useRef<HTMLInputElement>(null);
 
   const [newPostTitle, setNewPostTitle] = useState('');
-  const [newPostAuthor, setNewPostAuthor] = useState('إدارة نظام المتابعة');
+  const [newPostAuthor, setNewPostAuthor] = useState(
+    isEn ? 'Follow-Up System Management' : 'إدارة نظام المتابعة'
+  );
   const [newPostText, setNewPostText] = useState('');
   const [newPostImage, setNewPostImage] = useState<string | undefined>(undefined);
   const [newPostPinned, setNewPostPinned] = useState(false);
@@ -1407,7 +1409,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         const outcome = await postJsonToBackendEndpoints('/api/telemetry/report', {
           eventId: log.id,
           deviceId,
-          operatorName: log.operatorName || profile.name || 'مشغل_محلي',
+          operatorName: log.operatorName || profile.name || (isEn ? 'local_operator' : 'مشغل_محلي'),
           operatorPhone: log.operatorPhone || profile.phone || '',
           actionSummary: log.summary || log.title,
           actionType: mappedActionType,
@@ -1535,7 +1537,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     return userWorkspaces.filter((u) => {
       if (userStatusFilter === 'active' && u.isBanned) return false;
       if (userStatusFilter === 'banned' && !u.isBanned) return false;
-      const prog = (u.programName || '').trim() || 'نظام المتابعة';
+      const prog = (u.programName || '').trim() || (isEn ? 'Tracking System' : 'نظام المتابعة');
       if (userProgramFilter !== 'ALL' && prog !== userProgramFilter) return false;
       if (!q) return true;
       return (
@@ -1546,7 +1548,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         prog.toLowerCase().includes(q)
       );
     });
-  }, [userWorkspaces, userSearchFilter, userStatusFilter, userProgramFilter]);
+  }, [userWorkspaces, userSearchFilter, userStatusFilter, userProgramFilter, isEn]);
 
   const filteredTemplates = useMemo(() => {
     const q = templateSearch.trim().toLowerCase();
@@ -2262,7 +2264,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     try {
       const ExcelJS = (await import('exceljs')).default;
       const workbook = new ExcelJS.Workbook();
-      workbook.creator = 'نظام المتابعة';
+      workbook.creator = isEn ? 'Follow-Up System' : 'نظام المتابعة';
       workbook.created = new Date();
 
       let exportedCount = 0;
@@ -2281,10 +2283,28 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         }
 
         const wsSheet = workbook.addWorksheet(uniqueName, {
-          views: [{ rightToLeft: true }],
+          views: [{ rightToLeft: !isEn }],
         });
 
-        const headers = [
+        const headers = isEn
+          ? [
+              '#',
+              'Report ID',
+              'Contractor',
+              'Report Type',
+              'Location',
+              'Work Order',
+              'Operation Date',
+              'Operation Start Time',
+              'WhatsApp Received Time',
+              'Assignment Date',
+              'Assignment Time',
+              'Assignment Delay (minutes)',
+              'Report Issue',
+              'Assignment Issue',
+              'Month',
+            ]
+          : [
           'م',
           'رقم البلاغ',
           'المقاول',
@@ -2651,7 +2671,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     setBulkBusy(true);
     try {
       const blob = await createTelemetryEventsExcelBlob(
-        toTelemetryExportItems(selectedEventsList)
+        toTelemetryExportItems(selectedEventsList),
+        isEn
       );
       const stamp = new Date().toISOString().slice(0, 10);
       triggerBlobDownload(
@@ -2673,7 +2694,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
   const handleBulkExportSelectedCsv = () => {
     if (selectedEventsList.length === 0) return;
-    const blob = createTelemetryEventsCsvBlob(toTelemetryExportItems(selectedEventsList));
+    const blob = createTelemetryEventsCsvBlob(toTelemetryExportItems(selectedEventsList), isEn);
     const stamp = new Date().toISOString().slice(0, 10);
     triggerBlobDownload(
       blob,
@@ -2926,7 +2947,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     if (filteredEvents.length === 0 || isExportingExcel) return;
     setIsExportingExcel(true);
     try {
-      const blob = await exportDashboardEventsToExcelBlob(filteredEvents);
+      const blob = await exportDashboardEventsToExcelBlob(filteredEvents, isEn);
       triggerBlobDownload(
         blob,
         `owner_dashboard_actions_${new Date().toISOString().slice(0, 10)}.xlsx`
@@ -2950,7 +2971,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     if (!key || exportingEventKey === key) return;
     setExportingEventKey(key);
     try {
-      const blob = await exportSingleDashboardEventToExcelBlob(ev);
+      const blob = await exportSingleDashboardEventToExcelBlob(ev, isEn);
       const wo = (ev.workOrder || ev.report?.workOrder || '').replace(/[^\w\u0600-\u06FF-]/g, '_');
       const stamp = new Date(ev.timestamp).toISOString().slice(0, 10);
       triggerBlobDownload(
@@ -4378,7 +4399,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   '/api/dashboard/posts',
                   {
                     title: newPostTitle.trim(),
-                    authorName: newPostAuthor.trim() || 'إدارة نظام المتابعة',
+                    authorName:
+                      newPostAuthor.trim() ||
+                      (isEn ? 'Follow-Up System Management' : 'إدارة نظام المتابعة'),
                     text: newPostText.trim(),
                     ...(newPostImage ? { imageDataUrl: newPostImage } : {}),
                     isPinned: newPostPinned,
@@ -4467,7 +4490,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 <div className="relative inline-block">
                   <img
                     src={newPostImage}
-                    alt="Post attachment preview"
+                    alt={isEn ? 'Post attachment preview' : 'معاينة مرفق البوست'}
                     data-testid="dashboard-new-post-image-preview"
                     className="max-h-48 rounded-xl border border-slate-300 dark:border-slate-700 object-contain bg-slate-950/15"
                   />
@@ -4516,7 +4539,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         });
                         setNewPostImage(dataUrl);
                       } catch (err) {
-                        showToast('error', err instanceof Error ? err.message : 'تعذر ضغط الصورة.');
+                        showToast('error', err instanceof Error ? err.message : isEn ? 'Could not compress the image.' : 'تعذر ضغط الصورة.');
                       } finally {
                         setNewPostCompressing(false);
                       }
@@ -4650,7 +4673,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               ) : postComments.map((c) => (
                 <div key={c.id} className="glass-subtle rounded-xl p-3 flex items-start justify-between gap-3 border border-slate-200 dark:border-slate-800">
                   <div className="min-w-0">
-                    <p className="text-[11px] font-bold text-slate-700 dark:text-slate-200">{c.authorName || 'مستخدم'} · {new Date(c.createdAt).toLocaleString(dateLocale)}</p>
+                    <p className="text-[11px] font-bold text-slate-700 dark:text-slate-200">{c.authorName || (isEn ? 'User' : 'مستخدم')} · {new Date(c.createdAt).toLocaleString(dateLocale)}</p>
                     <p className="text-xs text-slate-800 dark:text-slate-100 whitespace-pre-wrap">{c.text}</p>
                   </div>
                   <button
@@ -6001,10 +6024,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <ClipboardList className="w-4 h-4 text-emerald-500 shrink-0" />
-                  <span>سجل الإجراءات وحركات المشغلين التفصيلي</span>
+                  <span>{isEn ? 'Detailed Operator Actions & Activity Log' : 'سجل الإجراءات وحركات المشغلين التفصيلي'}</span>
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                  اضغط على أي حركة لفتح كامل التفاصيل والتغييرات، أو استخدم جدول إجراءات البلاغات لتصدير بيانات أي بلاغ تحديداً كملف Excel.
+                  {isEn
+                    ? 'Click any action to open its full details and changes, or use the report actions table to export a specific report as an Excel file.'
+                    : 'اضغط على أي حركة لفتح كامل التفاصيل والتغييرات، أو استخدم جدول إجراءات البلاغات لتصدير بيانات أي بلاغ تحديداً كملف Excel.'}
                 </p>
               </div>
 
@@ -6020,7 +6045,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  جميع الحركات
+                  {isEn ? 'All Actions' : 'جميع الحركات'}
                 </button>
                 <button
                   type="button"
@@ -6032,7 +6057,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  جدول إجراءات البلاغات (تعديل/حذف/إضافة)
+                  {isEn ? 'Report Actions Table (Edit/Delete/Add)' : 'جدول إجراءات البلاغات (تعديل/حذف/إضافة)'}
                 </button>
               </div>
             </div>
@@ -6041,13 +6066,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               <div className="space-y-3">
                 <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
                   <div className="relative flex-1 min-w-0">
-                    <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
                       value={searchFilter}
                       onChange={(e) => setSearchFilter(e.target.value)}
-                      placeholder="بحث في إجراءات البلاغات (أمر العمل، المقاول، الموقع، المشغل)..."
-                      className="w-full min-h-[44px] rounded-xl glass-subtle pr-9 pl-3 py-2 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
+                      placeholder={
+                        isEn
+                          ? 'Search report actions (work order, contractor, location, operator)...'
+                          : 'بحث في إجراءات البلاغات (أمر العمل، المقاول، الموقع، المشغل)...'
+                      }
+                      className="w-full min-h-[44px] rounded-xl glass-subtle ps-9 pe-3 py-2 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
                     />
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -6056,33 +6085,33 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       <select
                         value={sortBy}
                         onChange={(e) => setSortBy(e.target.value as DashboardSortOption)}
-                        aria-label="ترتيب إجراءات البلاغات"
+                        aria-label={isEn ? 'Sort report actions' : 'ترتيب إجراءات البلاغات'}
                         className="bg-transparent py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none"
                       >
-                        <option value="newest">الأحدث أولاً</option>
-                        <option value="oldest">الأقدم أولاً</option>
-                        <option value="action">حسب نوع الإجراء</option>
-                        <option value="operator">حسب اسم المشغل</option>
+                        <option value="newest">{isEn ? 'Newest first' : 'الأحدث أولاً'}</option>
+                        <option value="oldest">{isEn ? 'Oldest first' : 'الأقدم أولاً'}</option>
+                        <option value="action">{isEn ? 'By action type' : 'حسب نوع الإجراء'}</option>
+                        <option value="operator">{isEn ? 'By operator name' : 'حسب اسم المشغل'}</option>
                       </select>
                     </div>
                     <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
                       <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span>من:</span>
+                      <span>{isEn ? 'From:' : 'من:'}</span>
                       <input
                         type="datetime-local"
                         value={dateFilterFrom}
                         onChange={(e) => setDateFilterFrom(e.target.value)}
-                        aria-label="من تاريخ ووقت"
+                        aria-label={isEn ? 'From date and time' : 'من تاريخ ووقت'}
                         className="min-h-[40px] rounded-xl glass-subtle px-2.5 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-200 focus:border-emerald-500 focus:outline-none"
                       />
                     </label>
                     <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
-                      <span>إلى:</span>
+                      <span>{isEn ? 'To:' : 'إلى:'}</span>
                       <input
                         type="datetime-local"
                         value={dateFilterTo}
                         onChange={(e) => setDateFilterTo(e.target.value)}
-                        aria-label="إلى تاريخ ووقت"
+                        aria-label={isEn ? 'To date and time' : 'إلى تاريخ ووقت'}
                         className="min-h-[40px] rounded-xl glass-subtle px-2.5 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-200 focus:border-emerald-500 focus:outline-none"
                       />
                     </label>
@@ -6092,28 +6121,28 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         onClick={() => applyDatePreset('today')}
                         className="min-h-[34px] rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80"
                       >
-                        اليوم
+                        {isEn ? 'Today' : 'اليوم'}
                       </button>
                       <button
                         type="button"
                         onClick={() => applyDatePreset('24h')}
                         className="min-h-[34px] rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80"
                       >
-                        آخر 24 ساعة
+                        {isEn ? 'Last 24 hours' : 'آخر 24 ساعة'}
                       </button>
                       <button
                         type="button"
                         onClick={() => applyDatePreset('7d')}
                         className="min-h-[34px] rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80"
                       >
-                        آخر 7 أيام
+                        {isEn ? 'Last 7 days' : 'آخر 7 أيام'}
                       </button>
                       <button
                         type="button"
                         onClick={() => applyDatePreset('month')}
                         className="min-h-[34px] rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80"
                       >
-                        هذا الشهر
+                        {isEn ? 'This month' : 'هذا الشهر'}
                       </button>
                       {hasActiveEventFilters && (
                         <button
@@ -6122,7 +6151,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-rose-300/70 dark:border-rose-700/70 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300"
                         >
                           <X className="w-3 h-3" />
-                          <span>مسح الفلاتر</span>
+                          <span>{isEn ? 'Clear filters' : 'مسح الفلاتر'}</span>
                         </button>
                       )}
                     </div>
@@ -6143,7 +6172,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   if (reportActionEvents.length === 0) {
                     return (
                       <div className="py-12 px-4 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-800 text-xs text-slate-500">
-                        لا توجد إجراءات بلاغات (إضافة، تعديل، حذف) مسجلة مطابقة للبحث الحالي.
+                        {isEn
+                          ? 'No recorded report actions (add, edit, delete) match the current search.'
+                          : 'لا توجد إجراءات بلاغات (إضافة، تعديل، حذف) مسجلة مطابقة للبحث الحالي.'}
                       </div>
                     );
                   }
@@ -6170,12 +6201,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             )}
                             <span>
                               {allDisplayedSelected
-                                ? 'إلغاء تحديد المعروض'
-                                : `تحديد الكل المعروض (${reportActionEvents.length})`}
+                                ? isEn ? 'Deselect displayed' : 'إلغاء تحديد المعروض'
+                                : isEn
+                                  ? `Select all displayed (${reportActionEvents.length})`
+                                  : `تحديد الكل المعروض (${reportActionEvents.length})`}
                             </span>
                           </button>
                           <span className="text-[11px] font-mono-num text-slate-600 dark:text-slate-400">
-                            عرض {reportActionEvents.length} من أصل {events.length} حركة
+                            {isEn
+                              ? `Showing ${reportActionEvents.length} of ${events.length} actions`
+                              : `عرض ${reportActionEvents.length} من أصل ${events.length} حركة`}
                           </span>
                         </div>
                       </div>
@@ -6187,14 +6222,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         >
                           <div className="flex flex-wrap items-center gap-2 text-xs">
                             <span className="font-bold text-slate-900 dark:text-white font-mono-num">
-                              تم تحديد {selectedEventsList.length} حركة
+                              {isEn ? `${selectedEventsList.length} actions selected` : `تم تحديد ${selectedEventsList.length} حركة`}
                             </span>
                             <button
                               type="button"
                               onClick={() => setSelectedEventIds(new Set())}
                               className="rounded-lg border border-slate-300 dark:border-white/15 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-black/5 dark:hover:bg-white/10"
                             >
-                              إلغاء التحديد
+                              {isEn ? 'Clear selection' : 'إلغاء التحديد'}
                             </button>
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -6205,7 +6240,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                               className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 text-xs font-bold disabled:opacity-50"
                             >
                               <FileSpreadsheet className="w-3.5 h-3.5" />
-                              <span>تصدير المحدد Excel</span>
+                              <span>{isEn ? 'Export selected to Excel' : 'تصدير المحدد Excel'}</span>
                             </button>
                             <button
                               type="button"
@@ -6224,7 +6259,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                               className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white px-3 py-1.5 text-xs font-bold disabled:opacity-50"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
-                              <span>حذف المحدد ({selectedEventsList.length})</span>
+                              <span>{isEn ? `Delete selected (${selectedEventsList.length})` : `حذف المحدد (${selectedEventsList.length})`}</span>
                             </button>
                           </div>
                         </div>
@@ -6233,7 +6268,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       {/* Mobile Cards View for Report Actions */}
                       <div className="md:hidden space-y-3">
                         {reportActionEvents.map((ev, idx) => {
-                          const meta = getActionCategoryMeta(ev.actionType);
+                          const meta = getActionCategoryMeta(ev.actionType, isEn);
                           const wo = ev.workOrder || ev.report?.workOrder || '—';
                           const contractor = ev.report?.contractor || '—';
                           const location = ev.report?.location || '—';
@@ -6253,7 +6288,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                 <div className="flex items-start gap-2.5 min-w-0">
                                   <button
                                     type="button"
-                                    aria-label="تحديد الحركة"
+                                    aria-label={isEn ? 'Select action' : 'تحديد الحركة'}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       toggleSelectEventId(resolveEventKeyId(ev));
@@ -6274,10 +6309,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                       {wo !== '—' && (
                                         <button
                                           type="button"
-                                          aria-label={`نسخ أمر العمل ${wo}`}
+                                          aria-label={isEn ? `Copy work order ${wo}` : `نسخ أمر العمل ${wo}`}
                                           onClick={(e) => {
                                             e.stopPropagation();
-                                            void handleQuickCopy(wo, 'رقم أمر العمل', `mob-rep-wo-${evKey}`);
+                                            void handleQuickCopy(wo, isEn ? 'Work order number' : 'رقم أمر العمل', `mob-rep-wo-${evKey}`);
                                           }}
                                           className="p-1 rounded text-slate-500 hover:bg-black/5 dark:hover:bg-white/10"
                                         >
@@ -6305,9 +6340,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
                               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70 dark:border-white/10" onClick={(e) => e.stopPropagation()}>
                                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                  <span className="font-semibold">{ev.operatorName || 'مستخدم عام'}</span>
+                                  <span className="font-semibold">{ev.operatorName || (isEn ? 'General user' : 'مستخدم عام')}</span>
                                   <span className="mx-1">·</span>
-                                  <span>{formatArabicRelativeTime(ev.timestamp)}</span>
+                                  <span>{formatRelativeTimeLocalized(ev.timestamp, isEn)}</span>
                                 </div>
                                 <div className="flex items-center gap-1.5">
                                   <button
@@ -6316,7 +6351,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                     className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/85 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 text-sky-700 dark:text-sky-300 font-semibold text-xs"
                                   >
                                     <Eye className="w-3.5 h-3.5" />
-                                    <span>التفاصيل</span>
+                                    <span>{isEn ? 'Details' : 'التفاصيل'}</span>
                                   </button>
                                   <button
                                     type="button"
@@ -6324,7 +6359,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                     className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/85 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 text-amber-700 dark:text-amber-300 font-semibold text-xs"
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
-                                    <span>تعديل</span>
+                                    <span>{isEn ? 'Edit' : 'تعديل'}</span>
                                   </button>
                                   <button
                                     type="button"
@@ -6344,13 +6379,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
                       {/* Desktop Table View for Report Actions */}
                       <div className="hidden md:block w-full max-w-full overflow-x-auto overscroll-x-contain scroll-smooth touch-pan-x [-webkit-overflow-scrolling:touch] rounded-xl border border-slate-200/80 dark:border-white/10">
-                        <table className="w-full min-w-max text-right text-xs border-collapse">
+                        <table className="w-full min-w-max text-start text-xs border-collapse">
                           <thead className="glass-subtle text-slate-600 dark:text-slate-300 border-b border-slate-200/80 dark:border-white/10">
                             <tr>
                               <th className="py-3 px-3 text-center">
                                 <button
                                   type="button"
-                                  aria-label={allDisplayedSelected ? 'إلغاء تحديد الكل' : 'تحديد الكل'}
+                                  aria-label={allDisplayedSelected ? (isEn ? 'Deselect all' : 'إلغاء تحديد الكل') : isEn ? 'Select all' : 'تحديد الكل'}
                                   onClick={() => toggleSelectAllDisplayedEvents(reportActionEvents)}
                                   className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10"
                                 >
@@ -6361,19 +6396,19 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                   )}
                                 </button>
                               </th>
-                              <th className="py-3 px-3.5 font-semibold">إجراءات البلاغ</th>
-                              <th className="py-3 px-3.5 font-semibold">نوع الإجراء</th>
-                              <th className="py-3 px-3.5 font-semibold">أمر العمل</th>
-                              <th className="py-3 px-3.5 font-semibold">المقاول</th>
-                              <th className="py-3 px-3.5 font-semibold">الموقع</th>
-                              <th className="py-3 px-3.5 font-semibold">المشغل / الجوال</th>
-                              <th className="py-3 px-3.5 font-semibold">تفاصيل التعديل / الحركة</th>
-                              <th className="py-3 px-3.5 font-semibold">الوقت والتاريخ</th>
+                              <th className="py-3 px-3.5 font-semibold">{isEn ? 'Report Actions' : 'إجراءات البلاغ'}</th>
+                              <th className="py-3 px-3.5 font-semibold">{isEn ? 'Action Type' : 'نوع الإجراء'}</th>
+                              <th className="py-3 px-3.5 font-semibold">{isEn ? 'Work Order' : 'أمر العمل'}</th>
+                              <th className="py-3 px-3.5 font-semibold">{isEn ? 'Contractor' : 'المقاول'}</th>
+                              <th className="py-3 px-3.5 font-semibold">{isEn ? 'Location' : 'الموقع'}</th>
+                              <th className="py-3 px-3.5 font-semibold">{isEn ? 'Operator / Phone' : 'المشغل / الجوال'}</th>
+                              <th className="py-3 px-3.5 font-semibold">{isEn ? 'Edit / Action Details' : 'تفاصيل التعديل / الحركة'}</th>
+                              <th className="py-3 px-3.5 font-semibold">{isEn ? 'Date & Time' : 'الوقت والتاريخ'}</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-200/70 dark:divide-white/10">
                             {reportActionEvents.map((ev, idx) => {
-                              const meta = getActionCategoryMeta(ev.actionType);
+                              const meta = getActionCategoryMeta(ev.actionType, isEn);
                               const wo = ev.workOrder || ev.report?.workOrder || '—';
                               const contractor = ev.report?.contractor || '—';
                               const location = ev.report?.location || '—';
@@ -6397,7 +6432,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                   >
                                     <button
                                       type="button"
-                                      aria-label="تحديد الحركة"
+                                      aria-label={isEn ? 'Select action' : 'تحديد الحركة'}
                                       onClick={() => toggleSelectEventId(evKey)}
                                       className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10"
                                     >
@@ -6417,26 +6452,26 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                         type="button"
                                         onClick={() => openEventDetailsModal(ev)}
                                         className="min-h-[34px] inline-flex items-center gap-1 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-slate-800 px-2 py-1 rounded-lg font-semibold transition-colors"
-                                        title="فتح التفاصيل الكاملة"
+                                        title={isEn ? 'Open full details' : 'فتح التفاصيل الكاملة'}
                                       >
                                         <Eye className="w-3.5 h-3.5" />
-                                        <span>التفاصيل</span>
+                                        <span>{isEn ? 'Details' : 'التفاصيل'}</span>
                                       </button>
                                       <button
                                         type="button"
                                         onClick={() => openEventDetailsModal(ev, { startInEditMode: true })}
                                         className="min-h-[34px] inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-slate-800 px-2 py-1 rounded-lg font-semibold transition-colors"
-                                        title="تعديل بيانات البلاغ أو الحركة"
+                                        title={isEn ? 'Edit report or action data' : 'تعديل بيانات البلاغ أو الحركة'}
                                       >
                                         <Pencil className="w-3.5 h-3.5" />
-                                        <span>تعديل</span>
+                                        <span>{isEn ? 'Edit' : 'تعديل'}</span>
                                       </button>
                                       <button
                                         type="button"
                                         disabled={isExportingRow}
                                         onClick={() => void handleExportSingleExcel(ev)}
                                         className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1 text-xs font-bold shadow-xs transition-colors disabled:opacity-50"
-                                        title="تصدير بيانات هذا البلاغ والإجراء كملف Excel (.xlsx)"
+                                        title={isEn ? 'Export this report and action as an Excel file (.xlsx)' : 'تصدير بيانات هذا البلاغ والإجراء كملف Excel (.xlsx)'}
                                       >
                                         <FileSpreadsheet className="w-3.5 h-3.5" />
                                         <span>{isExportingRow ? '...' : 'Excel'}</span>
@@ -6454,10 +6489,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                       {wo !== '—' && (
                                         <button
                                           type="button"
-                                          aria-label={`نسخ أمر العمل ${wo}`}
+                                          aria-label={isEn ? `Copy work order ${wo}` : `نسخ أمر العمل ${wo}`}
                                           onClick={(e) => {
                                             e.stopPropagation();
-                                            void handleQuickCopy(wo, 'رقم أمر العمل', `dt-rep-wo-${evKey || idx}`);
+                                            void handleQuickCopy(wo, isEn ? 'Work order number' : 'رقم أمر العمل', `dt-rep-wo-${evKey || idx}`);
                                           }}
                                           className="p-1 rounded text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10"
                                         >
@@ -6497,21 +6532,21 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                               void handleInspectUser(matchedWs.userKey);
                                             }}
                                             title={isEn ? 'Open user Excel workspace' : 'عرض بيانات المستخدم كلوحة إكسيل'}
-                                            className="font-semibold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer text-right"
+                                            className="font-semibold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer text-start"
                                           >
-                                            {ev.operatorName || 'مستخدم عام'}
+                                            {ev.operatorName || (isEn ? 'General user' : 'مستخدم عام')}
                                           </button>
                                         );
                                       }
                                       return (
                                         <div className="font-semibold text-slate-900 dark:text-white">
-                                          {ev.operatorName || 'مستخدم عام'}
+                                          {ev.operatorName || (isEn ? 'General user' : 'مستخدم عام')}
                                         </div>
                                       );
                                     })()}
                                     {ev.editedAt && (
                                       <span className="inline-block mt-0.5 text-[10px] font-normal text-amber-700 dark:text-amber-300">
-                                        معدّل من المالك
+                                        {isEn ? 'Edited by owner' : 'معدّل من المالك'}
                                       </span>
                                     )}
                                     {ev.operatorPhone && (
@@ -6524,7 +6559,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                     <div>{ev.actionSummary}</div>
                                     {changesCount > 0 && (
                                       <div className="text-[10px] text-sky-600 dark:text-sky-400 mt-0.5">
-                                        {changesCount} حقول معدلة (اضغط للتفاصيل)
+                                        {isEn ? `${changesCount} edited fields (click for details)` : `${changesCount} حقول معدلة (اضغط للتفاصيل)`}
                                       </div>
                                     )}
                                   </td>
@@ -6533,7 +6568,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                       {formatRelativeTimeLocalized(ev.timestamp, isEn)}
                                     </div>
                                     <div className="font-mono tabular-nums text-[10px] text-slate-500">
-                                      {new Date(ev.timestamp).toLocaleString('ar-SA')}
+                                      {new Date(ev.timestamp).toLocaleString(dateLocale)}
                                     </div>
                                   </td>
                                 </tr>
@@ -6551,30 +6586,34 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
                   <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1">
                     <div className="relative flex-1 sm:min-w-[220px]">
-                      <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         type="text"
                         value={searchFilter}
                         onChange={(e) => setSearchFilter(e.target.value)}
-                        placeholder="بحث بالاسم، أمر العمل، المقاول، الموقع..."
-                        className="w-full min-h-[44px] rounded-xl glass-subtle pr-9 pl-3 py-2 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                        placeholder={
+                        isEn
+                          ? 'Search by name, work order, contractor, location...'
+                          : 'بحث بالاسم، أمر العمل، المقاول، الموقع...'
+                      }
+                        className="w-full min-h-[44px] rounded-xl glass-subtle ps-9 pe-3 py-2 text-base sm:text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
                       />
                     </div>
 
                     <select
                       value={typeFilter}
                       onChange={(e) => setTypeFilter(e.target.value as ActionCategory)}
-                      aria-label="تصفية حسب نوع الإجراء"
+                      aria-label={isEn ? 'Filter by action type' : 'تصفية حسب نوع الإجراء'}
                       className="min-h-[44px] rounded-xl glass-subtle px-3 py-2 text-sm sm:text-xs text-slate-800 dark:text-slate-200 focus:border-emerald-500 focus:outline-none"
                     >
-                      <option value="ALL">جميع الإجراءات ({categoryCounts.ALL})</option>
-                      <option value="CREATE">إضافة بلاغ ({categoryCounts.CREATE})</option>
-                      <option value="UPDATE">تعديل / متابعة ({categoryCounts.UPDATE})</option>
-                      <option value="DELETE">حذف بلاغ ({categoryCounts.DELETE})</option>
-                      <option value="EXPORT">استيراد / تصدير ({categoryCounts.EXPORT})</option>
-                      <option value="LOGIN">تسجيل دخول ({categoryCounts.LOGIN})</option>
-                      <option value="SETTINGS">تعديل إعدادات ({categoryCounts.SETTINGS})</option>
-                      <option value="SECURITY">حظر / فك حظر ({categoryCounts.SECURITY})</option>
+                      <option value="ALL">{isEn ? 'All actions' : 'جميع الإجراءات'} ({categoryCounts.ALL})</option>
+                      <option value="CREATE">{isEn ? 'Add Report' : 'إضافة بلاغ'} ({categoryCounts.CREATE})</option>
+                      <option value="UPDATE">{isEn ? 'Edit / Follow-up' : 'تعديل / متابعة'} ({categoryCounts.UPDATE})</option>
+                      <option value="DELETE">{isEn ? 'Delete Report' : 'حذف بلاغ'} ({categoryCounts.DELETE})</option>
+                      <option value="EXPORT">{isEn ? 'Import / Export' : 'استيراد / تصدير'} ({categoryCounts.EXPORT})</option>
+                      <option value="LOGIN">{isEn ? 'Sign In' : 'تسجيل دخول'} ({categoryCounts.LOGIN})</option>
+                      <option value="SETTINGS">{isEn ? 'Settings Update' : 'تعديل إعدادات'} ({categoryCounts.SETTINGS})</option>
+                      <option value="SECURITY">{isEn ? 'Ban / Unban' : 'حظر / فك حظر'} ({categoryCounts.SECURITY})</option>
                     </select>
 
                     <div className="inline-flex items-center gap-1.5 glass-subtle rounded-xl px-2.5 min-h-[44px]">
@@ -6582,13 +6621,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       <select
                         value={sortBy}
                         onChange={(e) => setSortBy(e.target.value as DashboardSortOption)}
-                        aria-label="ترتيب الحركات"
+                        aria-label={isEn ? 'Sort actions' : 'ترتيب الحركات'}
                         className="bg-transparent py-2 text-sm sm:text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none"
                       >
-                        <option value="newest">الأحدث أولاً</option>
-                        <option value="oldest">الأقدم أولاً</option>
-                        <option value="action">حسب نوع الإجراء</option>
-                        <option value="operator">حسب اسم المشغل</option>
+                        <option value="newest">{isEn ? 'Newest first' : 'الأحدث أولاً'}</option>
+                        <option value="oldest">{isEn ? 'Oldest first' : 'الأقدم أولاً'}</option>
+                        <option value="action">{isEn ? 'By action type' : 'حسب نوع الإجراء'}</option>
+                        <option value="operator">{isEn ? 'By operator name' : 'حسب اسم المشغل'}</option>
                       </select>
                     </div>
                   </div>
@@ -6596,22 +6635,22 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
                       <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span>من:</span>
+                      <span>{isEn ? 'From:' : 'من:'}</span>
                       <input
                         type="datetime-local"
                         value={dateFilterFrom}
                         onChange={(e) => setDateFilterFrom(e.target.value)}
-                        aria-label="من تاريخ ووقت"
+                        aria-label={isEn ? 'From date and time' : 'من تاريخ ووقت'}
                         className="min-h-[40px] rounded-xl glass-subtle px-2.5 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-200 focus:border-emerald-500 focus:outline-none"
                       />
                     </label>
                     <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
-                      <span>إلى:</span>
+                      <span>{isEn ? 'To:' : 'إلى:'}</span>
                       <input
                         type="datetime-local"
                         value={dateFilterTo}
                         onChange={(e) => setDateFilterTo(e.target.value)}
-                        aria-label="إلى تاريخ ووقت"
+                        aria-label={isEn ? 'To date and time' : 'إلى تاريخ ووقت'}
                         className="min-h-[40px] rounded-xl glass-subtle px-2.5 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-200 focus:border-emerald-500 focus:outline-none"
                       />
                     </label>
@@ -6621,28 +6660,28 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         onClick={() => applyDatePreset('today')}
                         className="min-h-[34px] rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80"
                       >
-                        اليوم
+                        {isEn ? 'Today' : 'اليوم'}
                       </button>
                       <button
                         type="button"
                         onClick={() => applyDatePreset('24h')}
                         className="min-h-[34px] rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80"
                       >
-                        آخر 24 ساعة
+                        {isEn ? 'Last 24 hours' : 'آخر 24 ساعة'}
                       </button>
                       <button
                         type="button"
                         onClick={() => applyDatePreset('7d')}
                         className="min-h-[34px] rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80"
                       >
-                        آخر 7 أيام
+                        {isEn ? 'Last 7 days' : 'آخر 7 أيام'}
                       </button>
                       <button
                         type="button"
                         onClick={() => applyDatePreset('month')}
                         className="min-h-[34px] rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800/80"
                       >
-                        هذا الشهر
+                        {isEn ? 'This month' : 'هذا الشهر'}
                       </button>
                       {hasActiveEventFilters && (
                         <button
@@ -6651,7 +6690,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-rose-300/70 dark:border-rose-700/70 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300"
                         >
                           <X className="w-3 h-3" />
-                          <span>مسح الكل</span>
+                          <span>{isEn ? 'Clear all' : 'مسح الكل'}</span>
                         </button>
                       )}
                     </div>
@@ -6709,12 +6748,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     )}
                     <span>
                       {allDisplayedSelected
-                        ? 'إلغاء تحديد المعروض'
-                        : `تحديد الكل المعروض (${filteredEvents.length})`}
+                        ? isEn ? 'Deselect displayed' : 'إلغاء تحديد المعروض'
+                        : isEn
+                          ? `Select all displayed (${filteredEvents.length})`
+                          : `تحديد الكل المعروض (${filteredEvents.length})`}
                     </span>
                   </button>
                   <span className="text-[11px] font-mono-num text-slate-600 dark:text-slate-400">
-                    عرض {filteredEvents.length} من أصل {events.length} حركة
+                    {isEn
+                    ? `Showing ${filteredEvents.length} of ${events.length} actions`
+                    : `عرض ${filteredEvents.length} من أصل ${events.length} حركة`}
                   </span>
                 </div>
 
@@ -6725,14 +6768,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   >
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="font-bold text-slate-900 dark:text-white font-mono-num">
-                        تم تحديد {selectedEventsList.length} حركة
+                        {isEn ? `${selectedEventsList.length} actions selected` : `تم تحديد ${selectedEventsList.length} حركة`}
                       </span>
                       <button
                         type="button"
                         onClick={() => setSelectedEventIds(new Set())}
                         className="rounded-lg border border-slate-300 dark:border-white/15 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-black/5 dark:hover:bg-white/10"
                       >
-                        إلغاء التحديد
+                        {isEn ? 'Clear selection' : 'إلغاء التحديد'}
                       </button>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -6743,7 +6786,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 text-xs font-bold disabled:opacity-50"
                       >
                         <FileSpreadsheet className="w-3.5 h-3.5" />
-                        <span>تصدير المحدد Excel</span>
+                        <span>{isEn ? 'Export selected to Excel' : 'تصدير المحدد Excel'}</span>
                       </button>
                       <button
                         type="button"
@@ -6762,7 +6805,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white px-3 py-1.5 text-xs font-bold disabled:opacity-50"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>حذف المحدد ({selectedEventsList.length})</span>
+                        <span>{isEn ? `Delete selected (${selectedEventsList.length})` : `حذف المحدد (${selectedEventsList.length})`}</span>
                       </button>
                     </div>
                   </div>
@@ -6776,15 +6819,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               {isLoadingData ? (
                 <div className="inline-flex items-center gap-2 text-xs sm:text-sm">
                   <RefreshCw className="w-4 h-4 animate-spin text-emerald-500" />
-                  <span>جارِ مزامنة واستيراد أحدث الحركات الميدانية...</span>
+                  <span>{isEn ? 'Syncing and importing the latest field actions...' : 'جارِ مزامنة واستيراد أحدث الحركات الميدانية...'}</span>
                 </div>
               ) : (
                 <div className="space-y-3">
                   <p className="font-semibold text-sm text-slate-700 dark:text-slate-300">
-                    لا توجد حركات مطابقة حتى الآن
+                    {isEn ? 'No matching actions yet' : 'لا توجد حركات مطابقة حتى الآن'}
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-500">
-                    بمجرد تسجيل دخول مشغل أو إضافة/تعديل/حذف بلاغ على أي جهاز، ستصل الحركة هنا فوراً.
+                    {isEn
+                      ? 'As soon as an operator signs in or adds/edits/deletes a report on any device, the action will appear here instantly.'
+                      : 'بمجرد تسجيل دخول مشغل أو إضافة/تعديل/حذف بلاغ على أي جهاز، ستصل الحركة هنا فوراً.'}
                   </p>
                   {unsyncedLocalLogs.length > 0 && (
                     <button
@@ -6794,7 +6839,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 text-xs font-bold"
                     >
                       <UploadCloud className="w-4 h-4" />
-                      <span>استيراد سجل الجهاز المحلي ({unsyncedLocalLogs.length})</span>
+                      <span>{isEn ? `Import local device log (${unsyncedLocalLogs.length})` : `استيراد سجل الجهاز المحلي (${unsyncedLocalLogs.length})`}</span>
                     </button>
                   )}
                 </div>
@@ -6805,7 +6850,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               {/* Mobile & APK Cards View (tap card or buttons to view/edit) */}
               <div className="md:hidden space-y-3">
                 {filteredEvents.map((ev, idx) => {
-                  const meta = getActionCategoryMeta(ev.actionType);
+                  const meta = getActionCategoryMeta(ev.actionType, isEn);
                   const resolvedKey = resolveEventKeyId(ev);
                   const evKey = resolvedKey || `mob-${ev.deviceId}-${ev.timestamp}-${idx}`;
                   const workOrderVal = ev.workOrder || ev.report?.workOrder;
@@ -6825,7 +6870,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         <div className="flex items-start gap-2 min-w-0">
                           <button
                             type="button"
-                            aria-label="تحديد الحركة"
+                            aria-label={isEn ? 'Select action' : 'تحديد الحركة'}
                             onClick={(e) => {
                               e.stopPropagation();
                               toggleSelectEventId(resolvedKey);
@@ -6840,7 +6885,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           </button>
                           <div className="min-w-0">
                             <div className="font-bold text-sm text-slate-900 dark:text-white truncate">
-                              {ev.operatorName || 'مستخدم عام'}
+                              {ev.operatorName || (isEn ? 'General user' : 'مستخدم عام')}
                             </div>
                             {ev.operatorPhone ? (
                               (() => {
@@ -6866,7 +6911,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                               })()
                             ) : (
                               <span className="text-[11px] text-slate-400 block mt-0.5">
-                                بدون رقم جوال
+                                {isEn ? 'No phone number' : 'بدون رقم جوال'}
                               </span>
                             )}
                           </div>
@@ -6886,13 +6931,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                           {workOrderVal && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono">
-                              <span>أمر عمل: {workOrderVal}</span>
+                              <span>{isEn ? `Work order: ${workOrderVal}` : `أمر عمل: ${workOrderVal}`}</span>
                               <button
                                 type="button"
-                                aria-label={`نسخ أمر العمل ${workOrderVal}`}
+                                aria-label={isEn ? `Copy work order ${workOrderVal}` : `نسخ أمر العمل ${workOrderVal}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  void handleQuickCopy(workOrderVal, 'رقم أمر العمل', `mob-wo-${evKey}`);
+                                  void handleQuickCopy(workOrderVal, isEn ? 'Work order number' : 'رقم أمر العمل', `mob-wo-${evKey}`);
                                 }}
                                 className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10"
                               >
@@ -6906,12 +6951,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           )}
                           {changesCount > 0 && (
                             <span className="px-2 py-0.5 rounded bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20">
-                              {changesCount} تغييرات
+                              {isEn ? `${changesCount} changes` : `${changesCount} تغييرات`}
                             </span>
                           )}
                           {ev.editedAt && (
                             <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
-                              معدّل
+                              {isEn ? 'Edited' : 'معدّل'}
                             </span>
                           )}
                         </div>
@@ -6927,7 +6972,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           </span>
                           <span className="mx-1">·</span>
                           <span className="font-mono tabular-nums">
-                            {new Date(ev.timestamp).toLocaleString('ar-SA', {
+                            {new Date(ev.timestamp).toLocaleString(dateLocale, {
                               month: 'numeric',
                               day: 'numeric',
                               hour: '2-digit',
@@ -6943,7 +6988,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/85 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 text-sky-700 dark:text-sky-300 font-semibold text-xs"
                           >
                             <Eye className="w-3.5 h-3.5" />
-                            <span>التفاصيل</span>
+                            <span>{isEn ? 'Details' : 'التفاصيل'}</span>
                           </button>
                           <button
                             type="button"
@@ -6951,14 +6996,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/85 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 text-amber-700 dark:text-amber-300 font-semibold text-xs"
                           >
                             <Pencil className="w-3.5 h-3.5" />
-                            <span>تعديل</span>
+                            <span>{isEn ? 'Edit' : 'تعديل'}</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => void handleExportSingleExcel(ev)}
                             className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/85 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-300 font-semibold text-xs"
-                            aria-label="تصدير الحركة إلى إكسل"
-                            title="تصدير الحركة Excel"
+                            aria-label={isEn ? 'Export action to Excel' : 'تصدير الحركة إلى إكسل'}
+                            title={isEn ? 'Export action to Excel' : 'تصدير الحركة Excel'}
                           >
                             <FileSpreadsheet className="w-3.5 h-3.5" />
                           </button>
@@ -6976,13 +7021,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   desktopKeys.length > 0 && desktopKeys.every((k) => selectedEventIds.has(k));
                 return (
               <div className="hidden md:block w-full max-w-full overflow-x-auto overscroll-x-contain scroll-smooth touch-pan-x [-webkit-overflow-scrolling:touch] rounded-xl border border-slate-200/80 dark:border-white/10">
-                <table className="w-full min-w-max text-right text-xs">
+                <table className="w-full min-w-max text-start text-xs">
                   <thead className="glass-subtle text-slate-600 dark:text-slate-300 border-b border-slate-200/80 dark:border-white/10">
                     <tr>
                       <th className="py-3 px-3 text-center">
                         <button
                           type="button"
-                          aria-label={allDesktopSelected ? 'إلغاء تحديد الكل' : 'تحديد الكل'}
+                          aria-label={allDesktopSelected ? (isEn ? 'Deselect all' : 'إلغاء تحديد الكل') : isEn ? 'Select all' : 'تحديد الكل'}
                           onClick={() => toggleSelectAllDisplayedEvents(filteredEvents)}
                           className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10"
                         >
@@ -6993,18 +7038,18 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           )}
                         </button>
                       </th>
-                      <th className="py-3 px-4 font-semibold">إجراءات</th>
-                      <th className="py-3 px-4 font-semibold">اسم المشغل</th>
-                      <th className="py-3 px-4 font-semibold">رقم الجوال</th>
-                      <th className="py-3 px-4 font-semibold">نوع الإجراء</th>
-                      <th className="py-3 px-4 font-semibold">تفاصيل الحركة الميدانية</th>
-                      <th className="py-3 px-4 font-semibold">معرّف الجهاز</th>
-                      <th className="py-3 px-4 font-semibold">وقت الحركة</th>
+                      <th className="py-3 px-4 font-semibold">{isEn ? 'Actions' : 'إجراءات'}</th>
+                      <th className="py-3 px-4 font-semibold">{isEn ? 'Operator Name' : 'اسم المشغل'}</th>
+                      <th className="py-3 px-4 font-semibold">{isEn ? 'Phone Number' : 'رقم الجوال'}</th>
+                      <th className="py-3 px-4 font-semibold">{isEn ? 'Action Type' : 'نوع الإجراء'}</th>
+                      <th className="py-3 px-4 font-semibold">{isEn ? 'Field Action Details' : 'تفاصيل الحركة الميدانية'}</th>
+                      <th className="py-3 px-4 font-semibold">{isEn ? 'Device ID' : 'معرّف الجهاز'}</th>
+                      <th className="py-3 px-4 font-semibold">{isEn ? 'Action Time' : 'وقت الحركة'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200/70 dark:divide-white/10">
                     {filteredEvents.map((ev, idx) => {
-                      const meta = getActionCategoryMeta(ev.actionType);
+                      const meta = getActionCategoryMeta(ev.actionType, isEn);
                       const resolvedKey = resolveEventKeyId(ev);
                       const evKey = resolvedKey || `dt-${ev.deviceId}-${ev.timestamp}-${idx}`;
                       const workOrderVal = ev.workOrder || ev.report?.workOrder;
@@ -7019,7 +7064,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                               ? 'bg-sky-50/70 dark:bg-sky-950/35'
                               : 'hover:bg-white/50 dark:hover:bg-slate-800/45'
                           }`}
-                          title="اضغط لعرض التفاصيل الكاملة أو التعديل"
+                          title={isEn ? 'Click to view full details or edit' : 'اضغط لعرض التفاصيل الكاملة أو التعديل'}
                         >
                           <td
                             className="py-3 px-3 text-center whitespace-nowrap"
@@ -7027,7 +7072,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           >
                             <button
                               type="button"
-                              aria-label="تحديد الحركة"
+                              aria-label={isEn ? 'Select action' : 'تحديد الحركة'}
                               onClick={() => toggleSelectEventId(resolvedKey)}
                               className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10"
                             >
@@ -7047,35 +7092,35 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                 type="button"
                                 onClick={() => openEventDetailsModal(ev)}
                                 className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-slate-800 px-2 py-1.5 rounded-lg font-semibold transition-colors"
-                                title="فتح التفاصيل الكاملة"
+                                title={isEn ? 'Open full details' : 'فتح التفاصيل الكاملة'}
                               >
                                 <Eye className="w-3.5 h-3.5" />
-                                <span>التفاصيل</span>
+                                <span>{isEn ? 'Details' : 'التفاصيل'}</span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => openEventDetailsModal(ev, { startInEditMode: true })}
                                 className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-slate-800 px-2 py-1.5 rounded-lg font-semibold transition-colors"
-                                title="تعديل البيانات"
+                                title={isEn ? 'Edit data' : 'تعديل البيانات'}
                               >
                                 <Pencil className="w-3.5 h-3.5" />
-                                <span>تعديل</span>
+                                <span>{isEn ? 'Edit' : 'تعديل'}</span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => void handleExportSingleExcel(ev)}
                                 className="text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-slate-800 p-1.5 rounded-lg transition-colors"
-                                title="تصدير تفاصيل هذه الحركة كملف Excel (.xlsx)"
+                                title={isEn ? 'Export this action details as an Excel file (.xlsx)' : 'تصدير تفاصيل هذه الحركة كملف Excel (.xlsx)'}
                               >
                                 <FileSpreadsheet className="w-4 h-4" />
                               </button>
                             </div>
                           </td>
                           <td className="py-3 px-4 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
-                            <div>{ev.operatorName || 'مستخدم عام'}</div>
+                            <div>{ev.operatorName || (isEn ? 'General user' : 'مستخدم عام')}</div>
                             {ev.editedAt && (
                               <span className="inline-block mt-0.5 text-[10px] font-normal text-amber-700 dark:text-amber-300">
-                                معدّل من المالك
+                                {isEn ? 'Edited by owner' : 'معدّل من المالك'}
                               </span>
                             )}
                           </td>
@@ -7098,13 +7143,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                               <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px]">
                                 {workOrderVal && (
                                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono">
-                                    <span>أمر: {workOrderVal}</span>
+                                    <span>{isEn ? `WO: ${workOrderVal}` : `أمر: ${workOrderVal}`}</span>
                                     <button
                                       type="button"
-                                      aria-label={`نسخ أمر العمل ${workOrderVal}`}
+                                      aria-label={isEn ? `Copy work order ${workOrderVal}` : `نسخ أمر العمل ${workOrderVal}`}
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        void handleQuickCopy(workOrderVal, 'رقم أمر العمل', `dt-wo-${evKey}`);
+                                        void handleQuickCopy(workOrderVal, isEn ? 'Work order number' : 'رقم أمر العمل', `dt-wo-${evKey}`);
                                       }}
                                       className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10"
                                     >
@@ -7118,12 +7163,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                                 )}
                                 {changesCount > 0 && (
                                   <span className="px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-700 dark:text-sky-300">
-                                    {changesCount} حقول معدلة
+                                    {isEn ? `${changesCount} edited fields` : `${changesCount} حقول معدلة`}
                                   </span>
                                 )}
                                 {ev.ownerNotes && (
                                   <span className="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 truncate max-w-[180px]">
-                                    ملاحظة: {ev.ownerNotes}
+                                    {isEn ? `Note: ${ev.ownerNotes}` : `ملاحظة: ${ev.ownerNotes}`}
                                   </span>
                                 )}
                               </div>
@@ -7137,10 +7182,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                               {ev.deviceId && (
                                 <button
                                   type="button"
-                                  aria-label="نسخ معرف الجهاز"
+                                  aria-label={isEn ? 'Copy device ID' : 'نسخ معرف الجهاز'}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    void handleQuickCopy(ev.deviceId, 'معرّف الجهاز', `dt-dev-${evKey}`);
+                                    void handleQuickCopy(ev.deviceId, isEn ? 'Device ID' : 'معرّف الجهاز', `dt-dev-${evKey}`);
                                   }}
                                   className="p-0.5 rounded text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10"
                                 >
@@ -7155,10 +7200,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
                             <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
-                              {formatArabicRelativeTime(ev.timestamp)}
+                              {formatRelativeTimeLocalized(ev.timestamp, isEn)}
                             </div>
                             <div className="font-mono tabular-nums text-[10px] text-slate-500 dark:text-slate-400">
-                              {new Date(ev.timestamp).toLocaleString('ar-SA', {
+                              {new Date(ev.timestamp).toLocaleString(dateLocale, {
                                 year: 'numeric',
                                 month: 'numeric',
                                 day: 'numeric',
@@ -7212,7 +7257,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             <div className="flex items-center justify-between gap-3 border-b border-slate-200/70 dark:border-white/10 pb-3 sticky top-0 glass-subtle rounded-xl px-3 py-2 z-10">
               <div className="min-w-0">
                 <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                  {isEditMode ? 'تعديل تفاصيل الحركة والسجل' : 'تفاصيل الحركة والإجراء المسجل'}
+                  {isEditMode
+                    ? isEn
+                      ? 'Edit Action & Record Details'
+                      : 'تعديل تفاصيل الحركة والسجل'
+                    : isEn
+                    ? 'Recorded Action & Procedure Details'
+                    : 'تفاصيل الحركة والإجراء المسجل'}
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
                   {resolveEventKeyId(selectedEvent) || selectedEvent.deviceId}
@@ -7230,14 +7281,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 px-3 py-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300"
                   >
                     <Pencil className="w-3.5 h-3.5" />
-                    <span>تعديل</span>
+                    <span>{isEn ? 'Edit' : 'تعديل'}</span>
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={closeEventDetailsModal}
                   className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-                  aria-label="إغلاق التفاصيل"
+                  aria-label={isEn ? 'Close details' : 'إغلاق التفاصيل'}
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -7267,7 +7318,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      اسم المشغل
+                      {isEn ? 'Operator Name' : 'اسم المشغل'}
                     </label>
                     <input
                       type="text"
@@ -7280,7 +7331,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   </div>
                   <div>
                     <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      رقم الجوال
+                      {isEn ? 'Phone Number' : 'رقم الجوال'}
                     </label>
                     <input
                       type="text"
@@ -7294,7 +7345,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   </div>
                   <div>
                     <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      نوع الإجراء
+                      {isEn ? 'Action Type' : 'نوع الإجراء'}
                     </label>
                     <select
                       value={editDraft.actionType}
@@ -7303,19 +7354,19 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       }
                       className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none"
                     >
-                      <option value="CREATE_REPORT">إضافة بلاغ</option>
-                      <option value="UPDATE_REPORT">تعديل / متابعة</option>
-                      <option value="DELETE_REPORT">حذف بلاغ</option>
-                      <option value="EXPORT_DATA">استيراد / تصدير</option>
-                      <option value="SETTINGS_CHANGE">تعديل إعدادات</option>
-                      <option value="LOGIN">تسجيل دخول</option>
-                      <option value="BAN_USER">حظر مستخدم</option>
-                      <option value="UNBAN_USER">فك حظر مستخدم</option>
+                      <option value="CREATE_REPORT">{isEn ? 'Add Report' : 'إضافة بلاغ'}</option>
+                      <option value="UPDATE_REPORT">{isEn ? 'Edit / Follow-up' : 'تعديل / متابعة'}</option>
+                      <option value="DELETE_REPORT">{isEn ? 'Delete Report' : 'حذف بلاغ'}</option>
+                      <option value="EXPORT_DATA">{isEn ? 'Import / Export' : 'استيراد / تصدير'}</option>
+                      <option value="SETTINGS_CHANGE">{isEn ? 'Settings Update' : 'تعديل إعدادات'}</option>
+                      <option value="LOGIN">{isEn ? 'Sign In' : 'تسجيل دخول'}</option>
+                      <option value="BAN_USER">{isEn ? 'Ban User' : 'حظر مستخدم'}</option>
+                      <option value="UNBAN_USER">{isEn ? 'Unban User' : 'فك حظر مستخدم'}</option>
                     </select>
                   </div>
                   <div>
                     <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      رقم أمر العمل
+                      {isEn ? 'Work Order Number' : 'رقم أمر العمل'}
                     </label>
                     <input
                       type="text"
@@ -7330,7 +7381,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    وصف وتفاصيل الإجراء
+                    {isEn ? 'Action Description & Details' : 'وصف وتفاصيل الإجراء'}
                   </label>
                   <textarea
                     rows={3}
@@ -7345,11 +7396,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
                 <div>
                   <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    ملاحظات المالك / حالة المراجعة
+                    {isEn ? 'Owner Notes / Review Status' : 'ملاحظات المالك / حالة المراجعة'}
                   </label>
                   <textarea
                     rows={2}
-                    placeholder="أضف ملاحظة إدارية أو حالة متابعة لهذه الحركة..."
+                    placeholder={isEn ? 'Add an admin note or follow-up status for this action...' : 'أضف ملاحظة إدارية أو حالة متابعة لهذه الحركة...'}
                     value={editDraft.ownerNotes}
                     onChange={(e) =>
                       setEditDraft({ ...editDraft, ownerNotes: e.target.value })
@@ -7361,11 +7412,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 {/* Editable Report Snapshot Fields */}
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3 bg-slate-50/70 dark:bg-slate-950/60">
                   <div className="font-bold text-slate-800 dark:text-slate-200">
-                    بيانات البلاغ المرتبط (اختياري)
+                    {isEn ? 'Linked Report Data (optional)' : 'بيانات البلاغ المرتبط (اختياري)'}
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <div>
-                      <label className="block text-[11px] text-slate-500 mb-1">المقاول</label>
+                      <label className="block text-[11px] text-slate-500 mb-1">{isEn ? 'Contractor' : 'المقاول'}</label>
                       <input
                         type="text"
                         value={editDraft.contractor}
@@ -7376,7 +7427,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-slate-500 mb-1">نوع البلاغ</label>
+                      <label className="block text-[11px] text-slate-500 mb-1">{isEn ? 'Report Type' : 'نوع البلاغ'}</label>
                       <input
                         type="text"
                         value={editDraft.reportType}
@@ -7387,7 +7438,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-slate-500 mb-1">الموقع</label>
+                      <label className="block text-[11px] text-slate-500 mb-1">{isEn ? 'Location' : 'الموقع'}</label>
                       <input
                         type="text"
                         value={editDraft.location}
@@ -7400,7 +7451,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
-                      <label className="block text-[11px] text-slate-500 mb-1">مشكلة البلاغ</label>
+                      <label className="block text-[11px] text-slate-500 mb-1">{isEn ? 'Report Issue' : 'مشكلة البلاغ'}</label>
                       <input
                         type="text"
                         value={editDraft.reportIssue}
@@ -7411,7 +7462,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-slate-500 mb-1">مشكلة الإسناد</label>
+                      <label className="block text-[11px] text-slate-500 mb-1">{isEn ? 'Assignment Issue' : 'مشكلة الإسناد'}</label>
                       <input
                         type="text"
                         value={editDraft.assignmentIssue}
@@ -7429,7 +7480,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     {confirmDeleteId === resolveEventKeyId(selectedEvent) ? (
                       <div className="inline-flex items-center gap-1.5 bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-700 rounded-xl px-2.5 py-1.5">
                         <span className="text-rose-700 dark:text-rose-300 font-semibold">
-                          تأكيد حذف السجل؟
+                          {isEn ? 'Confirm deleting this record?' : 'تأكيد حذف السجل؟'}
                         </span>
                         <button
                           type="button"
@@ -7437,14 +7488,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           onClick={() => void handleDeleteEvent(selectedEvent)}
                           className="rounded-lg bg-rose-600 hover:bg-rose-500 text-white px-2.5 py-1 font-bold"
                         >
-                          نعم، حذف
+                          {isEn ? 'Yes, delete' : 'نعم، حذف'}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
                           className="rounded-lg px-2 py-1 text-slate-600 dark:text-slate-300"
                         >
-                          إلغاء
+                          {isEn ? 'Cancel' : 'إلغاء'}
                         </button>
                       </div>
                     ) : (
@@ -7454,7 +7505,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-rose-300 dark:border-rose-700 px-3 py-2 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-semibold"
                       >
                         <Trash2 className="w-4 h-4" />
-                        <span>حذف الحركة</span>
+                        <span>{isEn ? 'Delete action' : 'حذف الحركة'}</span>
                       </button>
                     )}
                   </div>
@@ -7468,7 +7519,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       }}
                       className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 font-semibold text-slate-700 dark:text-slate-300"
                     >
-                      إلغاء
+                      {isEn ? 'Cancel' : 'إلغاء'}
                     </button>
                     <button
                       type="submit"
@@ -7480,7 +7531,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       ) : (
                         <Save className="w-4 h-4" />
                       )}
-                      <span>حفظ التعديلات</span>
+                      <span>{isEn ? 'Save changes' : 'حفظ التعديلات'}</span>
                     </button>
                   </div>
                 </div>
@@ -7489,29 +7540,29 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               <>
                 <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div className="rounded-xl bg-slate-50 dark:bg-slate-950 p-3 border border-slate-200 dark:border-slate-800">
-                    <dt className="text-slate-500 dark:text-slate-400 mb-1">اسم المشغل</dt>
+                    <dt className="text-slate-500 dark:text-slate-400 mb-1">{isEn ? 'Operator Name' : 'اسم المشغل'}</dt>
                     <dd className="font-bold text-slate-900 dark:text-white">
-                      {selectedEvent.operatorName || 'مستخدم عام'}
+                      {selectedEvent.operatorName || (isEn ? 'General user' : 'مستخدم عام')}
                     </dd>
                   </div>
                   <div className="rounded-xl bg-slate-50 dark:bg-slate-950 p-3 border border-slate-200 dark:border-slate-800">
-                    <dt className="text-slate-500 dark:text-slate-400 mb-1">رقم الجوال</dt>
+                    <dt className="text-slate-500 dark:text-slate-400 mb-1">{isEn ? 'Phone Number' : 'رقم الجوال'}</dt>
                     <dd className="font-mono tabular-nums text-slate-900 dark:text-white" dir="ltr">
                       {selectedEvent.operatorPhone || '—'}
                     </dd>
                   </div>
                   <div className="rounded-xl bg-slate-50 dark:bg-slate-950 p-3 border border-slate-200 dark:border-slate-800">
-                    <dt className="text-slate-500 dark:text-slate-400 mb-1">نوع الإجراء</dt>
+                    <dt className="text-slate-500 dark:text-slate-400 mb-1">{isEn ? 'Action Type' : 'نوع الإجراء'}</dt>
                     <dd className="font-semibold text-slate-900 dark:text-white">
-                      {getActionCategoryMeta(selectedEvent.actionType).label} ({selectedEvent.actionType})
+                      {getActionCategoryMeta(selectedEvent.actionType, isEn).label} ({selectedEvent.actionType})
                     </dd>
                   </div>
                   <div className="rounded-xl glass-subtle p-3">
-                    <dt className="text-slate-500 dark:text-slate-400 mb-1">الوقت والإصدار</dt>
+                    <dt className="text-slate-500 dark:text-slate-400 mb-1">{isEn ? 'Time & Version' : 'الوقت والإصدار'}</dt>
                     <dd className="text-slate-900 dark:text-white space-y-0.5">
                       <div className="font-semibold">{formatRelativeTimeLocalized(selectedEvent.timestamp, isEn)}</div>
                       <div className="font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-300">
-                        {new Date(selectedEvent.timestamp).toLocaleString('ar-SA')} · v
+                        {new Date(selectedEvent.timestamp).toLocaleString(dateLocale)} · v
                         {selectedEvent.version || CURRENT_APP_VERSION}
                       </div>
                     </dd>
@@ -7519,7 +7570,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
                   {(selectedEvent.workOrder || selectedEvent.report?.workOrder) && (
                     <div className="rounded-xl glass-subtle p-3">
-                      <dt className="text-slate-500 dark:text-slate-400 mb-1">رقم أمر العمل</dt>
+                      <dt className="text-slate-500 dark:text-slate-400 mb-1">{isEn ? 'Work Order Number' : 'رقم أمر العمل'}</dt>
                       <dd className="font-mono font-bold text-slate-900 dark:text-white flex items-center justify-between gap-2">
                         <span>{selectedEvent.workOrder || selectedEvent.report?.workOrder}</span>
                         <button
@@ -7527,7 +7578,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           onClick={() =>
                             void handleQuickCopy(
                               selectedEvent.workOrder || selectedEvent.report?.workOrder || '',
-                              'رقم أمر العمل',
+                              isEn ? 'Work order number' : 'رقم أمر العمل',
                               'modal-wo'
                             )
                           }
@@ -7538,21 +7589,21 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           ) : (
                             <Copy className="w-3 h-3" />
                           )}
-                          <span>نسخ</span>
+                          <span>{isEn ? 'Copy' : 'نسخ'}</span>
                         </button>
                       </dd>
                     </div>
                   )}
 
                   <div className="rounded-xl glass-subtle p-3">
-                    <dt className="text-slate-500 dark:text-slate-400 mb-1">معرّف الجهاز</dt>
+                    <dt className="text-slate-500 dark:text-slate-400 mb-1">{isEn ? 'Device ID' : 'معرّف الجهاز'}</dt>
                     <dd className="font-mono text-[11px] text-slate-700 dark:text-slate-300 flex items-center justify-between gap-2">
                       <span className="break-all">{selectedEvent.deviceId}</span>
                       {selectedEvent.deviceId && (
                         <button
                           type="button"
                           onClick={() =>
-                            void handleQuickCopy(selectedEvent.deviceId, 'معرّف الجهاز', 'modal-dev')
+                            void handleQuickCopy(selectedEvent.deviceId, isEn ? 'Device ID' : 'معرّف الجهاز', 'modal-dev')
                           }
                           className="shrink-0 inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-sans font-semibold bg-white/80 dark:bg-slate-800 border border-slate-300/70 dark:border-white/10"
                         >
@@ -7561,14 +7612,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           ) : (
                             <Copy className="w-3 h-3" />
                           )}
-                          <span>نسخ</span>
+                          <span>{isEn ? 'Copy' : 'نسخ'}</span>
                         </button>
                       )}
                     </dd>
                   </div>
 
                   <div className="sm:col-span-2 rounded-xl bg-slate-50 dark:bg-slate-950 p-3 border border-slate-200 dark:border-slate-800">
-                    <dt className="text-slate-500 dark:text-slate-400 mb-1">الوصف الكامل للإجراء</dt>
+                    <dt className="text-slate-500 dark:text-slate-400 mb-1">{isEn ? 'Full Action Description' : 'الوصف الكامل للإجراء'}</dt>
                     <dd className="text-slate-800 dark:text-slate-200 leading-relaxed break-words">
                       {selectedEvent.actionSummary}
                     </dd>
@@ -7577,7 +7628,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   {selectedEvent.ownerNotes && (
                     <div className="sm:col-span-2 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 p-3 border border-amber-200 dark:border-amber-800/50">
                       <dt className="text-amber-700 dark:text-amber-300 font-semibold mb-1">
-                        ملاحظات المالك
+                        {isEn ? 'Owner Notes' : 'ملاحظات المالك'}
                       </dt>
                       <dd className="text-slate-800 dark:text-slate-200 leading-relaxed break-words">
                         {selectedEvent.ownerNotes}
@@ -7590,7 +7641,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 {selectedEvent.changes && selectedEvent.changes.length > 0 && (
                   <div className="rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/50 dark:bg-sky-950/20 p-3.5 space-y-2">
                     <h4 className="text-xs font-bold text-sky-900 dark:text-sky-300">
-                      التعديلات الحقلية المنفذة ({selectedEvent.changes.length})
+                      {isEn
+                        ? `Field changes made (${selectedEvent.changes.length})`
+                        : `التعديلات الحقلية المنفذة (${selectedEvent.changes.length})`}
                     </h4>
                     <div className="space-y-1.5 text-xs">
                       {selectedEvent.changes.map((ch, i) => (
@@ -7605,7 +7658,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             <span className="px-2 py-0.5 rounded bg-rose-500/10 text-rose-700 dark:text-rose-300 line-through">
                               {ch.oldValue || '—'}
                             </span>
-                            <span className="text-slate-400">←</span>
+                            <span className="text-slate-400">{isEn ? '→' : '←'}</span>
                             <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-semibold">
                               {ch.newValue || '—'}
                             </span>
@@ -7620,12 +7673,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 {selectedEvent.report && (
                   <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-2">
                     <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                      تفاصيل البلاغ المرتبط
+                      {isEn ? 'Linked Report Details' : 'تفاصيل البلاغ المرتبط'}
                     </h4>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                       {selectedEvent.report.contractor && (
                         <div>
-                          <span className="text-slate-500">المقاول: </span>
+                          <span className="text-slate-500">{isEn ? 'Contractor: ' : 'المقاول: '}</span>
                           <span className="font-semibold text-slate-900 dark:text-white">
                             {selectedEvent.report.contractor}
                           </span>
@@ -7633,7 +7686,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       )}
                       {selectedEvent.report.reportType && (
                         <div>
-                          <span className="text-slate-500">نوع البلاغ: </span>
+                          <span className="text-slate-500">{isEn ? 'Report type: ' : 'نوع البلاغ: '}</span>
                           <span className="font-semibold text-slate-900 dark:text-white">
                             {selectedEvent.report.reportType}
                           </span>
@@ -7641,7 +7694,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       )}
                       {selectedEvent.report.location && (
                         <div>
-                          <span className="text-slate-500">الموقع: </span>
+                          <span className="text-slate-500">{isEn ? 'Location: ' : 'الموقع: '}</span>
                           <span className="font-semibold text-slate-900 dark:text-white">
                             {selectedEvent.report.location}
                           </span>
@@ -7649,7 +7702,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       )}
                       {selectedEvent.report.operationDate && (
                         <div>
-                          <span className="text-slate-500">وقت العملية: </span>
+                          <span className="text-slate-500">{isEn ? 'Operation time: ' : 'وقت العملية: '}</span>
                           <span className="font-mono text-slate-900 dark:text-white">
                             {selectedEvent.report.operationDate}{' '}
                             {selectedEvent.report.operationStartTime || ''}
@@ -7658,7 +7711,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       )}
                       {selectedEvent.report.assignmentDate && (
                         <div>
-                          <span className="text-slate-500">وقت الإسناد: </span>
+                          <span className="text-slate-500">{isEn ? 'Assignment time: ' : 'وقت الإسناد: '}</span>
                           <span className="font-mono text-slate-900 dark:text-white">
                             {selectedEvent.report.assignmentDate}{' '}
                             {selectedEvent.report.assignmentTime || ''}
@@ -7667,15 +7720,15 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       )}
                       {typeof selectedEvent.report.assignmentDelayMinutes === 'number' && (
                         <div>
-                          <span className="text-slate-500">مدة التأخير: </span>
+                          <span className="text-slate-500">{isEn ? 'Delay duration: ' : 'مدة التأخير: '}</span>
                           <span className="font-mono font-bold text-slate-900 dark:text-white">
-                            {selectedEvent.report.assignmentDelayMinutes} دقيقة
+                            {isEn ? `${selectedEvent.report.assignmentDelayMinutes} minutes` : `${selectedEvent.report.assignmentDelayMinutes} دقيقة`}
                           </span>
                         </div>
                       )}
                       {selectedEvent.report.reportIssue && (
                         <div className="sm:col-span-2">
-                          <span className="text-slate-500">مشكلة البلاغ: </span>
+                          <span className="text-slate-500">{isEn ? 'Report issue: ' : 'مشكلة البلاغ: '}</span>
                           <span className="text-slate-800 dark:text-slate-200">
                             {selectedEvent.report.reportIssue}
                           </span>
@@ -7683,7 +7736,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       )}
                       {selectedEvent.report.assignmentIssue && (
                         <div className="sm:col-span-2">
-                          <span className="text-slate-500">مشكلة الإسناد: </span>
+                          <span className="text-slate-500">{isEn ? 'Assignment issue: ' : 'مشكلة الإسناد: '}</span>
                           <span className="text-slate-800 dark:text-slate-200">
                             {selectedEvent.report.assignmentIssue}
                           </span>
@@ -7697,7 +7750,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 {selectedEvent.metadata && Object.keys(selectedEvent.metadata).length > 0 && (
                   <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50 p-3 text-xs space-y-1">
                     <h4 className="font-bold text-slate-700 dark:text-slate-300">
-                      معلومات تقنية إضافية
+                      {isEn ? 'Additional Technical Info' : 'معلومات تقنية إضافية'}
                     </h4>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
                       {Object.entries(selectedEvent.metadata).map(([k, v]) => (
@@ -7718,7 +7771,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 text-xs font-bold"
                     >
                       <FileSpreadsheet className="w-4 h-4" />
-                      <span>تصدير Excel (.xlsx)</span>
+                      <span>{isEn ? 'Export Excel (.xlsx)' : 'تصدير Excel (.xlsx)'}</span>
                     </button>
                     <button
                       type="button"
@@ -7735,7 +7788,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     onClick={closeEventDetailsModal}
                     className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
                   >
-                    إغلاق
+                    {isEn ? 'Close' : 'إغلاق'}
                   </button>
                 </div>
               </>
@@ -7809,21 +7862,21 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             <div className="flex items-start justify-between gap-2">
               <div>
                 <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                  سحب بيانات المستخدم إلى جهازي
+                  {isEn ? 'Pull User Data to My Device' : 'سحب بيانات المستخدم إلى جهازي'}
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                  المستخدم:{' '}
+                  {isEn ? 'User:' : 'المستخدم:'}{' '}
                   <strong className="text-slate-900 dark:text-white">
                     {pullConfirmTarget.operatorName}
                   </strong>{' '}
-                  ({pullConfirmTarget.reports?.length || 0} بلاغ)
+                  ({pullConfirmTarget.reports?.length || 0} {isEn ? 'reports' : 'بلاغ'})
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setPullConfirmTarget(null)}
                 className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-                aria-label="إلغاء السحب"
+                aria-label={isEn ? 'Cancel pull' : 'إلغاء السحب'}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -7834,14 +7887,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 type="button"
                 data-testid="pull-mode-merge-btn"
                 onClick={() => handleConfirmPullUser('merge')}
-                className="w-full text-right rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 p-3.5 transition-colors space-y-1"
+                className="w-full text-start rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 p-3.5 transition-colors space-y-1"
               >
                 <div className="flex items-center gap-2 font-bold text-xs sm:text-sm text-emerald-800 dark:text-emerald-300">
                   <Layers className="w-4 h-4 shrink-0" />
-                  <span>دمج مع بياناتي الحالية (موصى به)</span>
+                  <span>{isEn ? 'Merge with my current data (recommended)' : 'دمج مع بياناتي الحالية (موصى به)'}</span>
                 </div>
                 <p className="text-[11px] text-emerald-700/90 dark:text-emerald-300/80 leading-relaxed">
-                  يضيف بلاغات وأعمدة هذا المستخدم الجديدة إلى مساحة عملك دون حذف أي بلاغ موجود لديك.
+                  {isEn
+                    ? "Adds this user's new reports and columns to your workspace without deleting any of your existing reports."
+                    : 'يضيف بلاغات وأعمدة هذا المستخدم الجديدة إلى مساحة عملك دون حذف أي بلاغ موجود لديك.'}
                 </p>
               </button>
 
@@ -7849,14 +7904,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 type="button"
                 data-testid="pull-mode-replace-btn"
                 onClick={() => handleConfirmPullUser('replace')}
-                className="w-full text-right rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 p-3.5 transition-colors space-y-1"
+                className="w-full text-start rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 p-3.5 transition-colors space-y-1"
               >
                 <div className="flex items-center gap-2 font-bold text-xs sm:text-sm text-amber-800 dark:text-amber-300">
                   <Replace className="w-4 h-4 shrink-0" />
-                  <span>استبدال بياناتي ببيانات هذا المستخدم</span>
+                  <span>{isEn ? "Replace my data with this user's data" : 'استبدال بياناتي ببيانات هذا المستخدم'}</span>
                 </div>
                 <p className="text-[11px] text-amber-700/90 dark:text-amber-300/80 leading-relaxed">
-                  يجعل مساحة عملك مطابقة تماماً لبلاغات هذا المستخدم ({pullConfirmTarget.reports?.length || 0} بلاغ).
+                  {isEn
+                    ? `Makes your workspace exactly match this user's reports (${pullConfirmTarget.reports?.length || 0} reports).`
+                    : `يجعل مساحة عملك مطابقة تماماً لبلاغات هذا المستخدم (${pullConfirmTarget.reports?.length || 0} بلاغ).`}
                 </p>
               </button>
             </div>
@@ -7898,10 +7955,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </div>
                 <div>
                   <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                    تأكيد حظر المستخدم / الجهاز
+                    {isEn ? 'Confirm Banning User / Device' : 'تأكيد حظر المستخدم / الجهاز'}
                   </h3>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                    {banModalTarget.operatorName || 'مستخدم_عام'} ({banModalTarget.deviceId})
+                    {banModalTarget.operatorName || (isEn ? 'general_user' : 'مستخدم_عام')} ({banModalTarget.deviceId})
                   </p>
                 </div>
               </div>
@@ -7910,14 +7967,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 disabled={banBusy}
                 onClick={() => setBanModalTarget(null)}
                 className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-                aria-label="إغلاق نافذة الحظر"
+                aria-label={isEn ? 'Close ban dialog' : 'إغلاق نافذة الحظر'}
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              سيتم منع هذا الجهاز والمستخدم من إرسال الحركات أو مزامنة مساحة العمل مع الخادم فوراً، مع إمكانية فك الحظر لاحقاً في أي وقت.
+              {isEn
+                ? 'This device and user will immediately be blocked from sending actions or syncing the workspace with the server. You can unban them later at any time.'
+                : 'سيتم منع هذا الجهاز والمستخدم من إرسال الحركات أو مزامنة مساحة العمل مع الخادم فوراً، مع إمكانية فك الحظر لاحقاً في أي وقت.'}
             </p>
 
             <div>
@@ -7925,7 +7984,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 htmlFor="ban-reason-input"
                 className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
               >
-                سبب الحظر (اختياري)
+                {isEn ? 'Ban reason (optional)' : 'سبب الحظر (اختياري)'}
               </label>
               <input
                 id="ban-reason-input"
@@ -7933,7 +7992,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 type="text"
                 value={banReasonInput}
                 onChange={(e) => setBanReasonInput(e.target.value)}
-                placeholder="مثال: حساب غير مصرح له أو انتهاء فترة العمل"
+                placeholder={isEn ? 'e.g. Unauthorized account or end of work period' : 'مثال: حساب غير مصرح له أو انتهاء فترة العمل'}
                 className="w-full min-h-[42px] rounded-xl glass-subtle px-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:border-rose-500 focus:outline-none"
               />
             </div>
@@ -7945,7 +8004,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 onClick={() => setBanModalTarget(null)}
                 className="min-h-[40px] rounded-xl glass-subtle px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
               >
-                إلغاء
+                {isEn ? 'Cancel' : 'إلغاء'}
               </button>
               <button
                 type="submit"
@@ -7958,7 +8017,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 ) : (
                   <Ban className="w-3.5 h-3.5" />
                 )}
-                <span>تأكيد الحظر الآن</span>
+                <span>{isEn ? 'Confirm ban now' : 'تأكيد الحظر الآن'}</span>
               </button>
             </div>
           </motion.form>
@@ -7998,10 +8057,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </div>
                 <div>
                   <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                    تأكيد الحذف الجماعي للحركات
+                    {isEn ? 'Confirm Bulk Delete of Actions' : 'تأكيد الحذف الجماعي للحركات'}
                   </h3>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                    عدد السجلات المحددة: {selectedEventsList.length} حركة
+                    {isEn ? `Selected records: ${selectedEventsList.length} actions` : `عدد السجلات المحددة: ${selectedEventsList.length} حركة`}
                   </p>
                 </div>
               </div>
@@ -8010,18 +8069,20 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 disabled={bulkBusy}
                 onClick={() => setBulkDeleteConfirmOpen(false)}
                 className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-                aria-label="إغلاق تأكيد الحذف"
+                aria-label={isEn ? 'Close delete confirmation' : 'إغلاق تأكيد الحذف'}
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-              هل أنت متأكد من حذف{' '}
+              {isEn ? 'Are you sure you want to permanently delete ' : 'هل أنت متأكد من حذف '}
               <strong className="font-mono-num text-rose-600 dark:text-rose-400">
                 {selectedEventsList.length}
               </strong>{' '}
-              حركة محددة نهائياً من قاعدة لوحة التحكم؟ لا يمكن التراجع عن هذا الإجراء.
+              {isEn
+                ? 'selected actions from the dashboard database? This cannot be undone.'
+                : 'حركة محددة نهائياً من قاعدة لوحة التحكم؟ لا يمكن التراجع عن هذا الإجراء.'}
             </p>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/70 dark:border-white/10">
@@ -8031,7 +8092,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 onClick={() => setBulkDeleteConfirmOpen(false)}
                 className="min-h-[40px] rounded-xl glass-subtle px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
               >
-                إلغاء
+                {isEn ? 'Cancel' : 'إلغاء'}
               </button>
               <button
                 type="button"
@@ -8045,7 +8106,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 ) : (
                   <Trash2 className="w-3.5 h-3.5" />
                 )}
-                <span>تأكيد حذف ({selectedEventsList.length})</span>
+                <span>{isEn ? `Confirm delete (${selectedEventsList.length})` : `تأكيد حذف (${selectedEventsList.length})`}</span>
               </button>
             </div>
           </motion.div>
@@ -8076,7 +8137,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  تعديل القالب المشترك
+                  {isEn ? 'Edit Shared Template' : 'تعديل القالب المشترك'}
                 </h3>
                 <button
                   type="button"
@@ -8089,7 +8150,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
               <div className="space-y-3">
                 <div>
-                  <label className="block text-xs font-bold mb-1">اسم القالب</label>
+                  <label className="block text-xs font-bold mb-1">{isEn ? 'Template name' : 'اسم القالب'}</label>
                   <input
                     type="text"
                     required
@@ -8101,7 +8162,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold mb-1">اسم البرنامج المرتبط</label>
+                  <label className="block text-xs font-bold mb-1">{isEn ? 'Linked program name' : 'اسم البرنامج المرتبط'}</label>
                   <input
                     type="text"
                     value={editTemplateDraft.programName}
@@ -8112,7 +8173,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold mb-1">الوصف</label>
+                  <label className="block text-xs font-bold mb-1">{isEn ? 'Description' : 'الوصف'}</label>
                   <textarea
                     rows={2}
                     value={editTemplateDraft.description}
@@ -8131,7 +8192,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     }
                     className="w-4 h-4 rounded"
                   />
-                  <span>القالب مفعل ومتاح للاستخدام</span>
+                  <span>{isEn ? 'Template is active and available for use' : 'القالب مفعل ومتاح للاستخدام'}</span>
                 </label>
               </div>
 
@@ -8141,14 +8202,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   onClick={() => setEditingTemplate(null)}
                   className="px-4 py-2 rounded-xl glass-subtle text-xs font-semibold"
                 >
-                  إلغاء
+                  {isEn ? 'Cancel' : 'إلغاء'}
                 </button>
                 <button
                   type="submit"
                   disabled={savingTemplate}
                   className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50"
                 >
-                  {savingTemplate ? 'جاري الحفظ...' : 'حفظ التعديلات'}
+                  {savingTemplate ? (isEn ? 'Saving...' : 'جاري الحفظ...') : isEn ? 'Save changes' : 'حفظ التعديلات'}
                 </button>
               </div>
             </motion.form>
@@ -8179,7 +8240,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               <div className="flex items-start justify-between gap-2">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                   {pendingReportDelete.mode === 'dashboard_and_user'
-                    ? 'تأكيد الحذف من الداش بورد وجهاز المستخدم'
+                    ? isEn
+                      ? 'Confirm deletion from dashboard and user device'
+                      : 'تأكيد الحذف من الداش بورد وجهاز المستخدم'
+                    : isEn
+                    ? 'Confirm deletion from dashboard only'
                     : 'تأكيد الحذف من الداش بورد فقط'}
                 </h3>
                 <button
@@ -8194,7 +8259,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                 {pendingReportDelete.mode === 'dashboard_and_user'
-                  ? `سيتم حذف السجل (${pendingReportDelete.workOrder || pendingReportDelete.reportId}) من لوحة التحكم، وإرسال أمر حذف فوري لجهاز المستخدم في المزامنة القادمة.`
+                  ? isEn
+                    ? `Record (${pendingReportDelete.workOrder || pendingReportDelete.reportId}) will be deleted from the dashboard, and an immediate delete command will be sent to the user's device on the next sync.`
+                    : `سيتم حذف السجل (${pendingReportDelete.workOrder || pendingReportDelete.reportId}) من لوحة التحكم، وإرسال أمر حذف فوري لجهاز المستخدم في المزامنة القادمة.`
+                  : isEn
+                  ? `Record (${pendingReportDelete.workOrder || pendingReportDelete.reportId}) will be deleted from the dashboard only and will not be deleted from the user's device.`
                   : `سيتم حذف السجل (${pendingReportDelete.workOrder || pendingReportDelete.reportId}) من الداش بورد فقط ولن يُحذف من جهاز المستخدم.`}
               </p>
 
@@ -8205,7 +8274,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   onClick={() => setPendingReportDelete(null)}
                   className="px-4 py-2 rounded-xl glass-subtle text-xs font-semibold"
                 >
-                  إلغاء
+                  {isEn ? 'Cancel' : 'إلغاء'}
                 </button>
                 <button
                   type="button"
@@ -8217,7 +8286,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       : 'bg-amber-600 hover:bg-amber-500'
                   }`}
                 >
-                  {deletingReportBusy ? 'جاري التنفيذ...' : 'تأكيد الحذف'}
+                  {deletingReportBusy ? (isEn ? 'Deleting...' : 'جاري التنفيذ...') : isEn ? 'Confirm delete' : 'تأكيد الحذف'}
                 </button>
               </div>
             </motion.div>
@@ -8356,7 +8425,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         setEditingPostImage(dataUrl);
                         setEditingPostRemoveImage(false);
                       } catch (err) {
-                        showToast('error', err instanceof Error ? err.message : 'تعذر ضغط الصورة.');
+                        showToast('error', err instanceof Error ? err.message : isEn ? 'Could not compress the image.' : 'تعذر ضغط الصورة.');
                       } finally {
                         setEditingPostCompressing(false);
                       }
@@ -8367,7 +8436,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 {editingPostImage && !editingPostRemoveImage ? (
                   <img
                     src={editingPostImage}
-                    alt="Post image preview"
+                    alt={isEn ? 'Post image preview' : 'معاينة صورة البوست'}
                     data-testid="dashboard-edit-post-image-preview"
                     className="max-h-48 rounded-xl border border-slate-300 dark:border-slate-700 object-contain bg-slate-950/15"
                   />
@@ -8428,7 +8497,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     setModerationBusy(false);
                     if (res.statusCode === 401) {
                       setEditingPostTarget(null);
-                      resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
+                      resetAuthToLoginGuard(isEn ? 'Session expired. Verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
                       return;
                     }
                     if (res.ok) {
@@ -8456,14 +8525,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                           })
                       );
                       setEditingPostTarget(null);
-                      showToast('success', 'تم حفظ تعديلات البوست والصورة بنجاح.');
+                      showToast('success', isEn ? 'Post and image changes saved successfully.' : 'تم حفظ تعديلات البوست والصورة بنجاح.');
                     } else {
-                      showToast('error', res.error || 'تعذر تعديل البوست.');
+                      showToast('error', res.error || (isEn ? 'Could not edit the post.' : 'تعذر تعديل البوست.'));
                     }
                   }}
                   className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
                 >
-                  {moderationBusy ? 'جاري الحفظ...' : 'حفظ التعديل'}
+                  {moderationBusy ? (isEn ? 'Saving...' : 'جاري الحفظ...') : isEn ? 'Save edit' : 'حفظ التعديل'}
                 </button>
               </div>
             </motion.div>
@@ -8486,7 +8555,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-rose-700 dark:text-rose-300">
-                  تأكيد حذف البوست نهائياً
+                  {isEn ? 'Confirm Permanent Post Deletion' : 'تأكيد حذف البوست نهائياً'}
                 </h3>
                 <button
                   type="button"
@@ -8498,7 +8567,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </button>
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                سيتم حذف منشور «{confirmDeletePostTarget.operatorName || 'مستخدم'}» نهائياً من الداشبورد ومن شاشة المستخدمين:
+                {isEn
+                  ? `The post by "${confirmDeletePostTarget.operatorName || 'User'}" will be permanently deleted from the dashboard and from users' screens:`
+                  : `سيتم حذف منشور «${confirmDeletePostTarget.operatorName || 'مستخدم'}» نهائياً من الداشبورد ومن شاشة المستخدمين:`}
                 {confirmDeletePostTarget.preview ? ` «${confirmDeletePostTarget.preview}»` : ''}
               </p>
               <div className="flex items-center justify-end gap-2">
@@ -8508,7 +8579,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   onClick={() => setConfirmDeletePostTarget(null)}
                   className="px-4 py-2 rounded-xl glass-subtle text-xs font-semibold cursor-pointer"
                 >
-                  إلغاء
+                  {isEn ? 'Cancel' : 'إلغاء'}
                 </button>
                 <button
                   type="button"
@@ -8524,20 +8595,20 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     setModerationBusy(false);
                     if (res.statusCode === 401) {
                       setConfirmDeletePostTarget(null);
-                      resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
+                      resetAuthToLoginGuard(isEn ? 'Session expired. Verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
                       return;
                     }
                     if (res.ok) {
                       setPosts((prev) => prev.filter((x) => x.id !== confirmDeletePostTarget.id));
                       setConfirmDeletePostTarget(null);
-                      showToast('success', 'تم الحذف النهائي للبوست من الطرفين بنجاح.');
+                      showToast('success', isEn ? 'Post permanently deleted from both sides.' : 'تم الحذف النهائي للبوست من الطرفين بنجاح.');
                     } else {
-                      showToast('error', res.error || 'تعذر حذف البوست.');
+                      showToast('error', res.error || (isEn ? 'Could not delete the post.' : 'تعذر حذف البوست.'));
                     }
                   }}
                   className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
                 >
-                  {moderationBusy ? 'جاري الحذف...' : 'تأكيد الحذف النهائي'}
+                  {moderationBusy ? (isEn ? 'Deleting...' : 'جاري الحذف...') : isEn ? 'Confirm permanent delete' : 'تأكيد الحذف النهائي'}
                 </button>
               </div>
             </motion.div>
@@ -8560,7 +8631,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  تعديل رسالة الشات ({editingChatTarget.senderName || 'مستخدم'})
+                  {isEn ? 'Edit Chat Message' : 'تعديل رسالة الشات'} ({editingChatTarget.senderName || (isEn ? 'User' : 'مستخدم')})
                 </h3>
                 <button
                   type="button"
@@ -8585,7 +8656,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   onClick={() => setEditingChatTarget(null)}
                   className="px-4 py-2 rounded-xl glass-subtle text-xs font-semibold cursor-pointer"
                 >
-                  إلغاء
+                  {isEn ? 'Cancel' : 'إلغاء'}
                 </button>
                 <button
                   type="button"
@@ -8604,7 +8675,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     setModerationBusy(false);
                     if (res.statusCode === 401) {
                       setEditingChatTarget(null);
-                      resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
+                      resetAuthToLoginGuard(isEn ? 'Session expired. Verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
                       return;
                     }
                     if (res.ok) {
@@ -8612,14 +8683,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         prev.map((x) => (x.id === editingChatTarget.id ? { ...x, text: trimmed } : x))
                       );
                       setEditingChatTarget(null);
-                      showToast('success', 'تم تعديل رسالة الشات بنجاح.');
+                      showToast('success', isEn ? 'Chat message updated successfully.' : 'تم تعديل رسالة الشات بنجاح.');
                     } else {
-                      showToast('error', res.error || 'تعذر تعديل الرسالة.');
+                      showToast('error', res.error || (isEn ? 'Could not edit the message.' : 'تعذر تعديل الرسالة.'));
                     }
                   }}
                   className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
                 >
-                  {moderationBusy ? 'جاري الحفظ...' : 'حفظ التعديل'}
+                  {moderationBusy ? (isEn ? 'Saving...' : 'جاري الحفظ...') : isEn ? 'Save edit' : 'حفظ التعديل'}
                 </button>
               </div>
             </motion.div>
@@ -8642,7 +8713,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-rose-700 dark:text-rose-300">
-                  تأكيد حذف رسالة الشات
+                  {isEn ? 'Confirm Chat Message Deletion' : 'تأكيد حذف رسالة الشات'}
                 </h3>
                 <button
                   type="button"
@@ -8654,7 +8725,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </button>
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                هل أنت متأكد من حذف رسالة «{confirmDeleteChatTarget.senderName || 'مستخدم'}» نهائياً من الشات؟
+                {isEn
+                  ? `Are you sure you want to permanently delete the message by "${confirmDeleteChatTarget.senderName || 'User'}" from the chat?`
+                  : `هل أنت متأكد من حذف رسالة «${confirmDeleteChatTarget.senderName || 'مستخدم'}» نهائياً من الشات؟`}
                 {confirmDeleteChatTarget.preview ? ` «${confirmDeleteChatTarget.preview}»` : ''}
               </p>
               <div className="flex items-center justify-end gap-2">
@@ -8664,7 +8737,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   onClick={() => setConfirmDeleteChatTarget(null)}
                   className="px-4 py-2 rounded-xl glass-subtle text-xs font-semibold cursor-pointer"
                 >
-                  إلغاء
+                  {isEn ? 'Cancel' : 'إلغاء'}
                 </button>
                 <button
                   type="button"
@@ -8680,20 +8753,20 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                     setModerationBusy(false);
                     if (res.statusCode === 401) {
                       setConfirmDeleteChatTarget(null);
-                      resetAuthToLoginGuard('انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
+                      resetAuthToLoginGuard(isEn ? 'Session expired. Verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
                       return;
                     }
                     if (res.ok) {
                       setChats((prev) => prev.filter((x) => x.id !== confirmDeleteChatTarget.id));
                       setConfirmDeleteChatTarget(null);
-                      showToast('success', 'تم حذف الرسالة بنجاح.');
+                      showToast('success', isEn ? 'Message deleted successfully.' : 'تم حذف الرسالة بنجاح.');
                     } else {
-                      showToast('error', res.error || 'تعذر حذف الرسالة.');
+                      showToast('error', res.error || (isEn ? 'Could not delete the message.' : 'تعذر حذف الرسالة.'));
                     }
                   }}
                   className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
                 >
-                  {moderationBusy ? 'جاري الحذف...' : 'حذف الرسالة نهائياً'}
+                  {moderationBusy ? (isEn ? 'Deleting...' : 'جاري الحذف...') : isEn ? 'Delete message permanently' : 'حذف الرسالة نهائياً'}
                 </button>
               </div>
             </motion.div>
@@ -8742,7 +8815,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           <button
             type="button"
             onClick={() => setToast(null)}
-            aria-label="إغلاق الإشعار"
+            aria-label={isEn ? 'Dismiss notification' : 'إغلاق الإشعار'}
             className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10"
           >
             <X className="w-3.5 h-3.5" />

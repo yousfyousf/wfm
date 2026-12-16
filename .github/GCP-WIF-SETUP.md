@@ -58,7 +58,8 @@
 - `DASHBOARD_SECRET_KEY` — أي string طويل
 - `RESEND_API_KEY` — لو عايز ترسل إيميلات
 - `GEMINI_API_KEY` — لو عايز AI
-- `SQL_HOST`, `SQL_PORT`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME` — لو عندك database
+- `DATABASE_URL` — رابط Postgres واحد (مجاني من Neon/Supabase، انظر قسم Community persistence تحت)
+- أو `SQL_HOST`, `SQL_PORT`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME` — لو عندك Cloud SQL
 
 ---
 
@@ -82,17 +83,57 @@ variables → Actions → Variables). أسماء الأسرار المتوقعة
 نظام ملفات حاوية Cloud Run مؤقت، وكل instance له نسخته. بدون قاعدة بيانات
 ستختفي البوستات/الرسائل أو ترجع لنسخة قديمة عند كل نشر أو إعادة تشغيل.
 
-الحل المدمج في الكود: عند ضبط أسرار Cloud SQL التالية في GitHub Actions
-يُحفظ المجتمع (بوستات، تعليقات، محادثات، ملفات شخصية، ملاحظات، وسجل
-المحذوفات) في جدول Postgres اسمه `wfm_social_store` يُنشأ تلقائياً،
-وينجو من النشر وإعادة التشغيل وتعدد الـinstances:
+الحل المدمج في الكود: عند ضبط قاعدة Postgres يُحفظ المجتمع (بوستات،
+تعليقات، محادثات، ملفات شخصية، ملاحظات، وسجل المحذوفات) في جدول اسمه
+`wfm_social_store` يُنشأ تلقائياً، وينجو من النشر وإعادة التشغيل وتعدد
+الـinstances. عند أول تشغيل تُدمج أي بيانات محلية موجودة في القاعدة تلقائياً.
+يكفي **متغير واحد** `DATABASE_URL` (له الأولوية)، أو متغيرات Cloud SQL
+الخمسة القديمة (`SQL_HOST/SQL_PORT/SQL_USER/SQL_PASSWORD/SQL_DB_NAME`) كما هي.
+
+### الخيار المجاني الموصى به: Neon (Postgres مجاني، بدون بطاقة)
+
+1. أنشئ حساباً مجانياً على `https://neon.tech` (تسجيل بـGitHub أو Google).
+   لا يُطلب منك إنشاء الحساب إلا بنفسك — لا تشارك كلمة مروره مع أحد.
+2. **Create project**: اختر اسماً مثل `wfm`، ومنطقة قريبة من منطقة
+   Cloud Run (الخدمة في `asia-southeast1`؛ أقرب مناطق Neon المجانية عادة
+   Singapore `ap-southeast-1` إن ظهرت لك).
+3. من صفحة المشروع اضغط **Connect**، وفعّل خيار **Pooled connection**
+   (العنوان الذي يحتوي `-pooler`)، وانسخ رابط الاتصال كاملاً. شكله:
+   `postgresql://USER:PASSWORD@ep-xxxx-pooler.REGION.aws.neon.tech/neondb?sslmode=require`
+4. أضفه سراً في GitHub: `https://github.com/yousfyousf/wfm/settings/secrets/actions`
+   → **New repository secret** → الاسم `DATABASE_URL` والقيمة هي الرابط كاملاً.
+   (لو تنشر من AI Studio بدل GitHub: ضع نفس المتغير `DATABASE_URL` في
+   إعدادات البيئة/الأسرار هناك إن أتاحها.)
+5. انشر من جديد (`git push origin main` أو إعادة نشر AI Studio). في سجل
+   Cloud Run يجب أن ترى: `Community store: durable Postgres storage active`.
+   اختبر: انشر بوستاً، أعد النشر، وتأكد أنه ما زال موجوداً.
+
+ملاحظات صريحة عن المجاني: Neon المجاني له حدود تخزين/ساعات حساب شهرية
+وقد «ينام» عند الخمول فيستغرق أول اتصال بعده ثوانٍ إضافية (الكود ينتظر
+حتى 15 ثانية للاتصال ويعيد المحاولة عند انقطاع الخمول). حجم بيانات
+المجتمع هنا صغير (JSON واحد لكل مجموعة) فالحدود تكفي عادة. الرابط يحتوي
+كلمة المرور: لا تلصقه في الكود أو الشات، وإذا تسرّب غيّر كلمة المرور من
+لوحة Neon وحدّث السر.
+
+### بديل مجاني: Supabase
+
+1. حساب مجاني على `https://supabase.com` → **New project** (اختر كلمة
+   مرور قاعدة قوية واحفظها).
+2. **Project Settings → Database → Connection string**: انسخ رابط
+   **Session pooler** (منفذ `5432`) أو **Transaction pooler** (`6543`)،
+   واستبدل `[YOUR-PASSWORD]` بكلمة المرور. شكله:
+   `postgresql://postgres.xxxx:PASSWORD@aws-0-REGION.pooler.supabase.com:5432/postgres`
+3. أضفه سراً `DATABASE_URL` كما في خطوة Neon رقم 4 ثم أعد النشر.
+   تنبيه: مشاريع Supabase المجانية قد تُوقَف مؤقتاً بعد فترة خمول طويلة
+   (نحو أسبوع) وتحتاج استئنافاً يدوياً من اللوحة — لهذا Neon أريح هنا.
+
+### Cloud SQL (الطريقة القديمة، مدفوعة عادة)
 
 - `SQL_HOST` — عنوان/اسم اتصال Cloud SQL Postgres (أو IP)
-- `SQL_PORT` — غالباً `5432`
-- `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME`
+- `SQL_PORT` — غالباً `5432`، و`SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME`
+- اختياري: `SQL_SSL=true` أو `SQL_SSLMODE=require|verify-full` لتفعيل TLS،
+  و`SQL_POOL_MAX` (افتراضي 5، و3 مع `DATABASE_URL`، بحد أقصى 10).
 
-تأكد أن حساب Cloud Run له صلاحية الوصول لقاعدة البيانات (Cloud SQL Client
-+ شبكة/موصّل مناسب)، وأن المستخدم له صلاحية CREATE TABLE في القاعدة.
-عند أول تشغيل تُدمج أي بيانات محلية موجودة في القاعدة تلقائياً.
-بديل آخر: تركيب volume دائم (مثل GCS FUSE) وضبط `DATA_DIR` على مساره،
-مع `--max-instances=1` لتجنب اختلاف النسخ بين الـinstances.
+تأكد أن حساب Cloud Run له صلاحية الوصول لقاعدة البيانات، وأن المستخدم له
+صلاحية CREATE TABLE في القاعدة. بديل آخر: تركيب volume دائم (مثل GCS FUSE)
+وضبط `DATA_DIR` على مساره، مع `--max-instances=1` لتجنب اختلاف النسخ.

@@ -17,8 +17,133 @@ const TRANSIENT_POOL_ERROR_PATTERNS = [
   'server closed the connection unexpectedly',
 ];
 
+export interface ResolvedPoolConfig {
+  source: 'database_url' | 'sql_env';
+  host: string;
+  port: number;
+  user?: string;
+  password?: string;
+  database?: string;
+  /** pg ssl option; undefined = no TLS (local / Cloud SQL socket style). */
+  ssl?: { rejectUnauthorized: boolean };
+  max: number;
+}
+
+function isLocalHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return (
+    h === 'localhost' ||
+    h === '::1' ||
+    h.startsWith('127.') ||
+    h.startsWith('/') // unix socket directory (Cloud SQL connector style)
+  );
+}
+
+/**
+ * Map an sslmode value to a pg ssl option.
+ * - disable            -> no TLS
+ * - no-verify          -> TLS, accept any cert (some free poolers)
+ * - require/prefer/allow -> TLS with cert verification when the provider
+ *   presents a public-CA cert (Neon/Supabase do); `require` historically
+ *   meant "encrypt, don't verify" in libpq, so we verify only for
+ *   verify-ca / verify-full and encrypt-without-verify for require,
+ *   matching what Neon/Supabase connection strings expect from pg.
+ * - verify-ca/verify-full -> TLS + verification
+ */
+export function sslOptionForMode(
+  mode: string | null | undefined,
+  host: string
+): { rejectUnauthorized: boolean } | undefined {
+  const m = (mode || '').trim().toLowerCase();
+  if (m === 'disable') return undefined;
+  if (m === 'verify-ca' || m === 'verify-full') return { rejectUnauthorized: true };
+  if (m === 'no-verify' || m === 'require' || m === 'prefer' || m === 'allow') {
+    return { rejectUnauthorized: false };
+  }
+  // No explicit mode: external (non-local) hosts from a DATABASE_URL are
+  // free-tier Postgres (Neon/Supabase) which require TLS; enable it.
+  // Local hosts stay plain so local dev keeps working.
+  if (!isLocalHost(host)) return { rejectUnauthorized: false };
+  return undefined;
+}
+
+function parsePoolMax(env: Record<string, string | undefined>, fallback: number): number {
+  const raw = Number.parseInt((env.SQL_POOL_MAX || '').trim(), 10);
+  if (!Number.isInteger(raw) || raw <= 0) return fallback;
+  return Math.min(raw, 10);
+}
+
+/**
+ * Parse a postgres:// / postgresql:// connection string (the single
+ * DATABASE_URL handed out by Neon/Supabase free tiers) into explicit pool
+ * fields. Explicit fields (instead of passing the raw string to pg) let us
+ * drop parameters pg does not understand (channel_binding, options=endpoint…)
+ * and control TLS ourselves. Returns null for anything unusable.
+ */
+export function parseDatabaseUrl(raw: string | undefined): ResolvedPoolConfig | null {
+  const value = (raw || '').trim();
+  if (!value) return null;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') return null;
+  const host = decodeURIComponent(url.hostname || '');
+  if (!host) return null;
+  const database = decodeURIComponent(url.pathname.replace(/^\//, ''));
+  if (!database) return null;
+  const portRaw = Number.parseInt(url.port || '5432', 10);
+  const port = Number.isInteger(portRaw) && portRaw > 0 && portRaw <= 65535 ? portRaw : 5432;
+  return {
+    source: 'database_url',
+    host,
+    port,
+    user: url.username ? decodeURIComponent(url.username) : undefined,
+    password: url.password ? decodeURIComponent(url.password) : undefined,
+    database,
+    ssl: sslOptionForMode(url.searchParams.get('sslmode'), host),
+    // Free tiers cap connections; Cloud Run may run several instances.
+    max: 3,
+  };
+}
+
+/**
+ * Resolve Postgres config from the environment. A single DATABASE_URL
+ * (Neon/Supabase free tier) wins over the five SQL_* variables (Cloud SQL);
+ * SQL_* keeps working unchanged for existing deployments.
+ */
+export function resolvePoolConfig(
+  env: Record<string, string | undefined> = process.env
+): ResolvedPoolConfig | null {
+  const fromUrl = parseDatabaseUrl(env.DATABASE_URL);
+  if (fromUrl) {
+    return { ...fromUrl, max: parsePoolMax(env, fromUrl.max) };
+  }
+  const host = (env.SQL_HOST || '').trim();
+  if (!host) return null;
+  const portRaw = Number.parseInt((env.SQL_PORT || '').trim(), 10);
+  const port = Number.isInteger(portRaw) && portRaw > 0 && portRaw <= 65535 ? portRaw : 5432;
+  const sslMode =
+    (env.SQL_SSLMODE || '').trim() ||
+    (/^(1|true|yes)$/i.test((env.SQL_SSL || '').trim()) ? 'require' : '');
+  return {
+    source: 'sql_env',
+    host,
+    port,
+    user: (env.SQL_USER || '').trim() || undefined,
+    password: env.SQL_PASSWORD || undefined,
+    database: (env.SQL_DB_NAME || '').trim() || undefined,
+    // SQL_* deployments (Cloud SQL) keep their previous no-TLS default
+    // unless SQL_SSL / SQL_SSLMODE explicitly asks for it.
+    ssl: sslMode ? sslOptionForMode(sslMode, host) : undefined,
+    max: parsePoolMax(env, 5),
+  };
+}
+
 export function isSqlConfigured(env: Record<string, string | undefined> = process.env): boolean {
-  return Boolean((env.SQL_HOST || '').trim());
+  return resolvePoolConfig(env) !== null;
 }
 
 export function isTransientPoolDisconnectError(err: unknown): boolean {
@@ -49,22 +174,35 @@ export function attachPoolErrorHandler(
   });
 }
 
+let warnedInvalidDatabaseUrl = false;
+
 export const createPool = (): Pool | null => {
-  if (!isSqlConfigured()) {
+  const config = resolvePoolConfig();
+  if (!config) {
+    if ((process.env.DATABASE_URL || '').trim() && !warnedInvalidDatabaseUrl) {
+      warnedInvalidDatabaseUrl = true;
+      console.warn(
+        'DATABASE_URL is set but is not a valid postgres:// connection string; ' +
+          'community data will stay in local/ephemeral storage until it is fixed.'
+      );
+    }
     return null;
   }
 
   if (!global._postgresPool) {
     const newPool = new Pool({
-      host: process.env.SQL_HOST,
-      user: process.env.SQL_USER,
-      password: process.env.SQL_PASSWORD,
-      database: process.env.SQL_DB_NAME,
-      max: 5,
+      host: config.host,
+      port: config.port,
+      user: config.user,
+      password: config.password,
+      database: config.database,
+      ...(config.ssl ? { ssl: config.ssl } : {}),
+      max: config.max,
       idleTimeoutMillis: 10_000,
       connectionTimeoutMillis: 15_000,
       allowExitOnIdle: true,
       keepAlive: true,
+      application_name: 'wfm-community-store',
     });
 
     attachPoolErrorHandler(newPool, () => {
@@ -99,7 +237,7 @@ export const db: NodePgDatabase<typeof schema> = new Proxy(
     get(_target, prop, receiver) {
       const instance = getDb();
       if (!instance) {
-        throw new Error('SQL database is not configured (SQL_HOST is unset).');
+        throw new Error('SQL database is not configured (set DATABASE_URL or SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME).');
       }
       const value = Reflect.get(instance as object, prop, instance);
       return typeof value === 'function' ? value.bind(instance) : value;

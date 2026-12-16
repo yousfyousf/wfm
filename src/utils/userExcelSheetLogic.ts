@@ -60,12 +60,14 @@ export function getExcelColumnLetterLabel(zeroIndex: number): string {
 }
 
 export function extractUserWorkspaceSheets(
-  workspace: UserWorkspaceSheetSource
+  workspace: UserWorkspaceSheetSource,
+  isEn = false
 ): UserWorkspaceSheet[] {
   const sheets: UserWorkspaceSheet[] = [
     {
       id: '__main__',
-      title: workspace.programName?.trim() || 'البلاغات الأساسية',
+      title:
+        workspace.programName?.trim() || (isEn ? 'Main Reports' : 'البلاغات الأساسية'),
       isMain: true,
       reports: Array.isArray(workspace.reports) ? workspace.reports : [],
       customColumns: Array.isArray(workspace.customColumns)
@@ -125,8 +127,30 @@ export function extractUserWorkspaceSheets(
   return sheets;
 }
 
+// English display titles for the built-in Excel column keys. Keys themselves
+// stay unchanged (they are the stored schema); user-customized columnTitles
+// and custom column names are user data and are shown as-is.
+const BASE_COLUMN_TITLES_EN: Record<string, string> = {
+  'م': '#',
+  'المقاول': 'Contractor',
+  'نوع البلاغ': 'Report Type',
+  'الموقع': 'Location',
+  'أمر العمل \\ العملية': 'Work Order \\ Operation',
+  'تاريخ العملية': 'Operation Date',
+  'وقت بدء العملية': 'Operation Start Time',
+  'وقت الاستلام بالواتساب': 'WhatsApp Received Time',
+  'تاريخ الإسناد': 'Assignment Date',
+  'وقت إسناد العملية': 'Assignment Time',
+  'مشكلة البلاغ': 'Report Issue',
+  'التسجيل&للاسناد': 'Assignment Delay',
+  'مشكلة الإسناد': 'Assignment Issue',
+  'صورة قبل': 'Before Photo',
+  'صورة بعد': 'After Photo',
+};
+
 export function resolveUserSheetColumns(
-  sheet: UserWorkspaceSheet
+  sheet: UserWorkspaceSheet,
+  isEn = false
 ): UserWorkspaceSheetColumn[] {
   const cols: UserWorkspaceSheetColumn[] = [];
   const baseKeys = EXCEL_COLUMNS.filter(
@@ -136,7 +160,9 @@ export function resolveUserSheetColumns(
   for (const baseKey of baseKeys) {
     cols.push({
       key: baseKey,
-      title: sheet.columnTitles[baseKey] || baseKey,
+      title:
+        sheet.columnTitles[baseKey] ||
+        (isEn ? BASE_COLUMN_TITLES_EN[baseKey] || baseKey : baseKey),
       colLetter: getExcelColumnLetterLabel(cols.length),
       kind: baseKey === 'م' ? 'index' : 'base',
     });
@@ -174,7 +200,7 @@ export function resolveUserSheetColumns(
 
   cols.push({
     key: '__attachments__',
-    title: 'المرفقات والصور',
+    title: isEn ? 'Attachments & Photos' : 'المرفقات والصور',
     colLetter: getExcelColumnLetterLabel(cols.length),
     kind: 'attachments',
   });
@@ -184,14 +210,21 @@ export function resolveUserSheetColumns(
 
 export function collectReportAttachments(
   rep: ReportRecord,
-  customColumns: CustomColumn[] = []
+  customColumns: CustomColumn[] = [],
+  isEn = false
 ): Array<{ label: string; dataUrl: string }> {
   const list: Array<{ label: string; dataUrl: string }> = [];
   if (typeof rep.beforeImageDataUrl === 'string' && rep.beforeImageDataUrl.startsWith('data:image/')) {
-    list.push({ label: rep.beforeImageName || 'صورة قبل', dataUrl: rep.beforeImageDataUrl });
+    list.push({
+      label: rep.beforeImageName || (isEn ? 'Before Photo' : 'صورة قبل'),
+      dataUrl: rep.beforeImageDataUrl,
+    });
   }
   if (typeof rep.afterImageDataUrl === 'string' && rep.afterImageDataUrl.startsWith('data:image/')) {
-    list.push({ label: rep.afterImageName || 'صورة بعد', dataUrl: rep.afterImageDataUrl });
+    list.push({
+      label: rep.afterImageName || (isEn ? 'After Photo' : 'صورة بعد'),
+      dataUrl: rep.afterImageDataUrl,
+    });
   }
   if (rep.customValues && typeof rep.customValues === 'object') {
     for (const [k, v] of Object.entries(rep.customValues)) {
@@ -207,7 +240,8 @@ export function collectReportAttachments(
 export function getCellDisplayValueForReport(
   rep: ReportRecord,
   colKey: string,
-  rowIndexOneBased: number
+  rowIndexOneBased: number,
+  isEn = false
 ): string {
   switch (colKey) {
     case 'م':
@@ -233,17 +267,17 @@ export function getCellDisplayValueForReport(
     case 'مشكلة البلاغ':
       return rep.reportIssue || '—';
     case 'التسجيل&للاسناد':
-      return `${Number(rep.assignmentDelayMinutes) || 0} د`;
+      return `${Number(rep.assignmentDelayMinutes) || 0} ${isEn ? 'min' : 'د'}`;
     case 'مشكلة الإسناد':
       return rep.assignmentIssue || '—';
     case '__attachments__': {
-      const count = collectReportAttachments(rep).length;
-      return count > 0 ? `${count} صورة` : '—';
+      const count = collectReportAttachments(rep, [], isEn).length;
+      return count > 0 ? `${count} ${isEn ? 'photo(s)' : 'صورة'}` : '—';
     }
     default: {
       const customVal = rep.customValues?.[colKey];
       if (typeof customVal === 'string' && customVal.startsWith('data:image/')) {
-        return 'صورة مرفقة';
+        return isEn ? 'Attached photo' : 'صورة مرفقة';
       }
       return customVal && String(customVal).trim() ? String(customVal) : '—';
     }

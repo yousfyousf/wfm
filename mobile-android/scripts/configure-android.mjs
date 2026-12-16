@@ -61,6 +61,10 @@ export function patchAndroidManifest(manifestInput, options = {}) {
   const requiredPermissions = [
     '<uses-permission android:name="android.permission.INTERNET" />',
     '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
+    // Local notifications for new posts/messages/approvals discovered while
+    // the app runs or resumes (@capacitor/local-notifications). Android 13+
+    // still asks the user at runtime; no FCM/push is configured.
+    '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
   ];
 
   for (const perm of requiredPermissions) {

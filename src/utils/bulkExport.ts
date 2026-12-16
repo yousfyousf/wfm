@@ -92,15 +92,16 @@ async function buildStyledWorkbookBlob(
   sheetName: string,
   headers: string[],
   rows: Array<Array<unknown>>,
-  colWidths: number[]
+  colWidths: number[],
+  isEn = false
 ): Promise<Blob> {
   const ExcelJSModule = await loadExcelJS();
   const workbook = new ExcelJSModule.Workbook();
-  workbook.creator = 'نظام المتابعة v2';
+  workbook.creator = isEn ? 'Follow-Up System v2' : 'نظام المتابعة v2';
   workbook.created = new Date();
 
-  const ws = workbook.addWorksheet(sheetName.slice(0, 31) || 'البيانات', {
-    views: [{ rightToLeft: true, state: 'frozen', ySplit: 1 }],
+  const ws = workbook.addWorksheet(sheetName.slice(0, 31) || (isEn ? 'Data' : 'البيانات'), {
+    views: [{ rightToLeft: !isEn, state: 'frozen', ySplit: 1 }],
   });
 
   const headerRow = ws.addRow(headers);
@@ -216,12 +217,33 @@ export function createActivityLogsCsvBlob(logs: ActivityLogEntry[]): Blob {
   return buildUtf8CsvBlob(headers, rows);
 }
 
-export function telemetryEventsToTabular(events: TelemetryExportItem[]): {
+export function telemetryEventsToTabular(
+  events: TelemetryExportItem[],
+  isEn = false
+): {
   headers: string[];
   rows: Array<Array<string | number>>;
   widths: number[];
 } {
-  const headers = [
+  const headers = isEn
+    ? [
+        '#',
+        'ID',
+        'Action Type',
+        'Work Order',
+        'User',
+        'Phone',
+        'Device',
+        'Contractor',
+        'Report Type',
+        'Location',
+        'Assignment Delay (min)',
+        'Version',
+        'Date & Time',
+        'Summary',
+        'Owner Notes',
+      ]
+    : [
     'م',
     'المعرف',
     'نوع الإجراء',
@@ -253,7 +275,7 @@ export function telemetryEventsToTabular(events: TelemetryExportItem[]): {
       ? ev.report.assignmentDelayMinutes
       : '—',
     ev.version || '2.0.0',
-    ev.timestamp ? new Date(ev.timestamp).toLocaleString('ar-EG') : '—',
+    ev.timestamp ? new Date(ev.timestamp).toLocaleString(isEn ? 'en-US' : 'ar-EG') : '—',
     ev.actionSummary || '',
     ev.ownerNotes || '',
   ]);
@@ -262,14 +284,24 @@ export function telemetryEventsToTabular(events: TelemetryExportItem[]): {
 }
 
 export async function createTelemetryEventsExcelBlob(
-  events: TelemetryExportItem[]
+  events: TelemetryExportItem[],
+  isEn = false
 ): Promise<Blob> {
-  const { headers, rows, widths } = telemetryEventsToTabular(events);
-  return buildStyledWorkbookBlob('حركات_لوحة_المالك', headers, rows, widths);
+  const { headers, rows, widths } = telemetryEventsToTabular(events, isEn);
+  return buildStyledWorkbookBlob(
+    isEn ? 'owner_dashboard_actions' : 'حركات_لوحة_المالك',
+    headers,
+    rows,
+    widths,
+    isEn
+  );
 }
 
-export function createTelemetryEventsCsvBlob(events: TelemetryExportItem[]): Blob {
-  const { headers, rows } = telemetryEventsToTabular(events);
+export function createTelemetryEventsCsvBlob(
+  events: TelemetryExportItem[],
+  isEn = false
+): Blob {
+  const { headers, rows } = telemetryEventsToTabular(events, isEn);
   return buildUtf8CsvBlob(headers, rows);
 }
 

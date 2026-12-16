@@ -88,7 +88,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.33';
+const APP_VERSION = '2.0.34';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -382,7 +382,7 @@ async function startServer() {
     }
   } else if (process.env.K_SERVICE) {
     console.warn(
-      'Community store: no SQL database configured on Cloud Run; posts/messages live in the ephemeral container filesystem and WILL be lost on deploy/restart. Set SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME (Cloud SQL) or mount a persistent volume at DATA_DIR.'
+      'Community store: no SQL database configured on Cloud Run; posts/messages live in the ephemeral container filesystem and WILL be lost on deploy/restart. Set DATABASE_URL (free Neon/Supabase Postgres) or SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME (Cloud SQL), or mount a persistent volume at DATA_DIR.'
     );
   }
   socialStore.ensureWelcomePost();
@@ -396,7 +396,7 @@ async function startServer() {
       await socialStore.flushPersistence();
     } catch (err) {
       console.error('Social durable persistence failed; change kept locally only:', err instanceof Error ? err.message : err);
-      res.setHeader('X-Persistence-Warning', 'local-only; configure SQL_* for durability across republishes');
+      res.setHeader('X-Persistence-Warning', 'local-only; configure DATABASE_URL or SQL_* for durability across republishes');
     }
     return true;
   };

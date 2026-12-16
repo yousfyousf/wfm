@@ -6,6 +6,7 @@ import {
   collectReportAttachments,
   extractUserWorkspaceSheets,
   filterAndSortUserSheetRows,
+  getCellDisplayValueForReport,
   getExcelColumnLetterLabel,
   paginateUserSheetRows,
   resolveUserSheetColumns,
@@ -108,4 +109,27 @@ test('filters by query/month/delay/attachments, sorts chronologically/numericall
   assert.equal(standardPage.pageSize, USER_SHEET_STANDARD_PAGE_SIZE);
   assert.equal(standardPage.visibleRows.length, 75);
   assert.equal(standardPage.totalPages, 1);
+});
+
+test('English mode localizes built-in sheet/column titles and cell units, keys unchanged', () => {
+  const r1 = makeRow(1, { beforeImageName: '', assignmentDelayMinutes: 25 });
+  const sheetsEn = extractUserWorkspaceSheets(
+    { userKey: 'u-en', operatorName: 'Op', reports: [r1] },
+    true
+  );
+  assert.equal(sheetsEn[0].title, 'Main Reports');
+
+  const colsEn = resolveUserSheetColumns(sheetsEn[0], true);
+  assert.equal(colsEn[0].key, 'م');
+  assert.equal(colsEn[0].title, '#');
+  assert.ok(colsEn.some((c) => c.key === 'المقاول' && c.title === 'Contractor'));
+  assert.equal(colsEn[colsEn.length - 1].title, 'Attachments & Photos');
+
+  // Arabic mode keeps the original titles.
+  const colsAr = resolveUserSheetColumns(sheetsEn[0]);
+  assert.ok(colsAr.some((c) => c.key === 'المقاول' && c.title === 'المقاول'));
+
+  assert.equal(getCellDisplayValueForReport(r1, 'التسجيل&للاسناد', 1, true), '25 min');
+  assert.equal(getCellDisplayValueForReport(r1, 'التسجيل&للاسناد', 1), '25 د');
+  assert.equal(collectReportAttachments(r1, [], true)[0].label, 'Before Photo');
 });

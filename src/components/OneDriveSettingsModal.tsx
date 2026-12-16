@@ -37,6 +37,17 @@ import {
 } from '../utils/reportLogic';
 import { playCustomAlertSound } from '../utils/communityNotifications';
 import {
+  ensureAndroidNotificationPermission,
+  isAndroidLocalNotificationsAvailable,
+} from '../utils/androidLocalNotifications';
+import {
+  buildAndroidBackupFilename,
+  getAutoBackupSnapshot,
+  listAutoBackupSnapshots,
+  type AutoBackupSnapshotMeta,
+} from '../utils/autoBackup';
+import { triggerBlobDownload } from '../utils/whatsappShare';
+import {
   DEFAULT_ALERT_AUDIO_VOLUME,
   playToneDescriptor,
 } from '../utils/alertAudio';
@@ -86,6 +97,9 @@ interface OneDriveSettingsModalProps {
   onClose: () => void;
   onSave: (next: OneDriveSettings) => void;
   onRunBackupNow?: (draftSettings: OneDriveSettings) => Promise<void> | void;
+  onRestoreAutoBackup?: (
+    backupDate: string
+  ) => Promise<{ ok: boolean; addedCount: number; message: string }>;
   onDownloadSqliteBackup?: () => void;
   onSendTestBrowserNotification?: (
     draftSettings: OneDriveSettings,
@@ -130,6 +144,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
   onClose,
   onSave,
   onRunBackupNow,
+  onRestoreAutoBackup,
   onDownloadSqliteBackup,
   onSendTestBrowserNotification,
   onOpenDailySummaryTarget,
@@ -181,6 +196,9 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
   const [newRuleType, setNewRuleType] = useState<string>('');
   const [newRulePriority, setNewRulePriority] = useState<AlertPriorityLevel>('high');
   const [newRuleSound, setNewRuleSound] = useState<CustomAlertSoundType>('urgent_bell');
+  const [backupSnapshots, setBackupSnapshots] = useState<AutoBackupSnapshotMeta[]>([]);
+  const [backupRestoreMsg, setBackupRestoreMsg] = useState<string>('');
+  const [backupRestoringDate, setBackupRestoringDate] = useState<string>('');
 
   const wasOpenRef = React.useRef<boolean>(false);
 
@@ -203,6 +221,8 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
       setNewRuleType('');
       setNewRulePriority('high');
       setNewRuleSound('urgent_bell');
+      setBackupRestoreMsg('');
+      void listAutoBackupSnapshots().then(setBackupSnapshots).catch(() => setBackupSnapshots([]));
 
     } else if (isOpen && wasOpenRef.current) {
       setDraft((prev) => ({
@@ -277,6 +297,26 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
 
   const handleToggleOsPush = async (checked: boolean) => {
     setDraft((prev) => ({ ...prev, osPushNotificationsEnabled: checked }));
+    if (checked && isAndroidLocalNotificationsAvailable()) {
+      // Explicit user action: allowed to (re-)ask Android POST_NOTIFICATIONS.
+      const androidPerm = await ensureAndroidNotificationPermission({
+        request: true,
+        force: true,
+      });
+      if (androidPerm === 'granted') {
+        setExceededPushStatusMsg(
+          isEn
+            ? 'Android notification permission granted. New posts/messages/approvals discovered while the app runs or resumes will notify you (push to a closed app needs Firebase setup).'
+            : 'تم منح إذن إشعارات أندرويد. ستصلك إشعارات بالمنشورات/الرسائل/الموافقات الجديدة التي يكتشفها التطبيق أثناء التشغيل أو الاستئناف (الإشعار والتطبيق مغلق تماماً يحتاج إعداد Firebase).'
+        );
+      } else if (androidPerm === 'denied') {
+        setExceededPushStatusMsg(
+          isEn
+            ? 'Android notifications are blocked — enable them in Android Settings → Apps → نظام المتابعة → Notifications.'
+            : 'إشعارات أندرويد محظورة — فعّلها من إعدادات أندرويد ← التطبيقات ← نظام المتابعة ← الإشعارات.'
+        );
+      }
+    }
     if (checked && notifPermission === 'default') {
       const res = await requestBrowserNotificationPermission();
       setNotifPermission(res);
@@ -460,6 +500,88 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
                   </button>
                 )}
               </div>
+            </div>
+
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-2" data-testid="auto-backup-restore-section">
+              <div className="text-[11px] font-bold text-slate-800 dark:text-slate-200">
+                {isEn
+                  ? 'Retained daily snapshots (restore merges — nothing is deleted)'
+                  : 'النسخ اليومية المحفوظة (الاستعادة دمج فقط — لا يُحذف شيء)'}
+              </div>
+              {backupSnapshots.length === 0 ? (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isEn
+                    ? 'No local snapshot yet. One is saved automatically each day the app is opened (last 14 kept; on Android also the last 7 in app storage).'
+                    : 'لا توجد نسخة محلية بعد. تُحفظ نسخة تلقائياً كل يوم يُفتح فيه التطبيق (آخر 14 نسخة، وعلى أندرويد آخر 7 أيضاً في تخزين التطبيق).'}
+                </p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {backupSnapshots.map((snap) => (
+                    <li
+                      key={snap.backupDate}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
+                    >
+                      <span className="text-[11px] text-slate-700 dark:text-slate-300">
+                        <span className="font-mono-num font-semibold">{snap.backupDate}</span>
+                        {' · '}
+                        {isEn ? `${snap.reportCount} reports` : `${snap.reportCount} بلاغ`}
+                      </span>
+                      <span className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid={`download-auto-backup-${snap.backupDate}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-600 px-2 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                          onClick={() => {
+                            void getAutoBackupSnapshot(snap.backupDate).then((full) => {
+                              if (!full) return;
+                              triggerBlobDownload(
+                                new Blob([full.jsonPayload], { type: 'application/json' }),
+                                buildAndroidBackupFilename(snap.backupDate)
+                              );
+                            });
+                          }}
+                        >
+                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                          {isEn ? 'Download' : 'تنزيل'}
+                        </button>
+                        {onRestoreAutoBackup && (
+                          <button
+                            type="button"
+                            data-testid={`restore-auto-backup-${snap.backupDate}`}
+                            disabled={backupRestoringDate === snap.backupDate}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#1E3A5F] bg-[#1E3A5F] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#16304d] disabled:opacity-60"
+                            onClick={() => {
+                              setBackupRestoringDate(snap.backupDate);
+                              void onRestoreAutoBackup(snap.backupDate)
+                                .then((res) => setBackupRestoreMsg(res.message))
+                                .catch(() =>
+                                  setBackupRestoreMsg(
+                                    isEn ? 'Restore failed.' : 'تعذرت الاستعادة.'
+                                  )
+                                )
+                                .finally(() => setBackupRestoringDate(''));
+                            }}
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                            {backupRestoringDate === snap.backupDate
+                              ? isEn
+                                ? 'Restoring...'
+                                : 'جاري الاستعادة...'
+                              : isEn
+                                ? 'Restore (merge)'
+                                : 'استعادة (دمج)'}
+                          </button>
+                        )}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {backupRestoreMsg && (
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-400" role="status">
+                  {backupRestoreMsg}
+                </p>
+              )}
             </div>
           </div>
 

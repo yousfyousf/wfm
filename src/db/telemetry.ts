@@ -1,4 +1,4 @@
-import { db } from './index.ts';
+import { db, isSqlConfigured } from './index.ts';
 import { telemetryEvents } from './schema.ts';
 
 export async function recordTelemetryEvent(data: {
@@ -11,7 +11,7 @@ export async function recordTelemetryEvent(data: {
   ip?: string;
 }) {
   try {
-    if (!process.env.SQL_HOST) return null;
+    if (!isSqlConfigured()) return null;
     const inserted = await db
       .insert(telemetryEvents)
       .values({
@@ -35,7 +35,7 @@ import { desc, eq } from 'drizzle-orm';
 
 export async function getRecentTelemetryEvents(limit = 200) {
   try {
-    if (!process.env.SQL_HOST) return [];
+    if (!isSqlConfigured()) return [];
     return await db.select().from(telemetryEvents).orderBy(desc(telemetryEvents.id)).limit(limit);
   } catch (err) {
     console.warn('Could not fetch telemetry from Cloud SQL:', err);
@@ -53,7 +53,7 @@ export async function updateTelemetryEventById(
   }
 ) {
   try {
-    if (!process.env.SQL_HOST || !Number.isInteger(id) || id <= 0) return null;
+    if (!isSqlConfigured() || !Number.isInteger(id) || id <= 0) return null;
     const setPayload: Partial<typeof telemetryEvents.$inferInsert> = {};
     if (updates.operatorName !== undefined) setPayload.operatorName = updates.operatorName;
     if (updates.operatorPhone !== undefined) setPayload.operatorPhone = updates.operatorPhone;
@@ -74,7 +74,7 @@ export async function updateTelemetryEventById(
 
 export async function deleteTelemetryEventById(id: number) {
   try {
-    if (!process.env.SQL_HOST || !Number.isInteger(id) || id <= 0) return false;
+    if (!isSqlConfigured() || !Number.isInteger(id) || id <= 0) return false;
     await db.delete(telemetryEvents).where(eq(telemetryEvents.id, id));
     return true;
   } catch (err) {

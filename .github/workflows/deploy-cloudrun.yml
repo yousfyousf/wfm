@@ -53,8 +53,8 @@ jobs:
 
       - name: Warn if community persistence is not configured
         run: |
-          if [ -z "${{ secrets.SQL_HOST }}" ]; then
-            echo "::warning::SQL_HOST is not set: community posts/messages will live in the ephemeral Cloud Run filesystem and be LOST on deploy/restart. Configure Cloud SQL secrets (SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME) — see .github/GCP-WIF-SETUP.md (Community persistence)."
+          if [ -z "${{ secrets.DATABASE_URL }}" ] && [ -z "${{ secrets.SQL_HOST }}" ]; then
+            echo "::warning::Neither DATABASE_URL nor SQL_HOST is set: community posts/messages will live in the ephemeral Cloud Run filesystem and be LOST on deploy/restart. Add a free Neon/Supabase Postgres DATABASE_URL secret (or Cloud SQL SQL_* secrets) — see .github/GCP-WIF-SETUP.md (Community persistence)."
           fi
 
       - name: Authenticate to Google Cloud
@@ -76,6 +76,7 @@ jobs:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
           SQL_HOST: ${{ secrets.SQL_HOST }}
           SQL_PORT: ${{ secrets.SQL_PORT }}
           SQL_USER: ${{ secrets.SQL_USER }}
@@ -99,7 +100,7 @@ jobs:
           ENV_ARG=$(node -e '
             const keys = [
               "DASHBOARD_SECRET_KEY","RESEND_API_KEY","SMTP_HOST","SMTP_USER","SMTP_PASS",
-              "COMPOSIO_API_KEY","SQL_HOST","SQL_PORT","SQL_USER","SQL_PASSWORD","SQL_DB_NAME",
+              "COMPOSIO_API_KEY","DATABASE_URL","SQL_HOST","SQL_PORT","SQL_USER","SQL_PASSWORD","SQL_DB_NAME",
               "GEMINI_API_KEY","SYNC_WEBHOOK_URL","SYNC_APP_NAME",
               "ALLOWED_SUMMARY_RECIPIENTS","DASHBOARD_SESSION_TTL_DAYS","APP_URL","ALLOWED_ORIGINS","EMAIL_FROM","SMTP_PORT","SMTP_SECURE","SMTP_FROM","COMPOSIO_DEFAULT_USER_ID","GITHUB_REPO","SYNC_WEBHOOK_TOKEN"
             ];

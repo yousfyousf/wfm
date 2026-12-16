@@ -88,7 +88,10 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
   onUnbanUser,
   onRequestDeleteReport,
 }) => {
-  const sheets = useMemo(() => extractUserWorkspaceSheets(workspace), [workspace]);
+  const sheets = useMemo(
+    () => extractUserWorkspaceSheets(workspace, isEn),
+    [workspace, isEn]
+  );
   const [activeSheetId, setActiveSheetId] = useState<string>('__main__');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [monthFilter, setMonthFilter] = useState<string>('all');
@@ -126,8 +129,8 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
 
   const columns = useMemo(() => {
     if (!activeSheet) return [];
-    return resolveUserSheetColumns(activeSheet);
-  }, [activeSheet]);
+    return resolveUserSheetColumns(activeSheet, isEn);
+  }, [activeSheet, isEn]);
 
   const availableMonths = useMemo(() => {
     const set = new Set<string>();
@@ -231,7 +234,7 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
               <span>·</span>
               <span>{workspace.deviceId}</span>
               <span>·</span>
-              <span>{workspace.programName || 'نظام المتابعة'}</span>
+              <span>{workspace.programName || (isEn ? 'Tracking System' : 'نظام المتابعة')}</span>
               <span>·</span>
               <strong className="text-slate-800 dark:text-slate-200">
                 {pagination.stats.totalRows} {isEn ? 'rows' : 'صف'}
@@ -317,7 +320,7 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
             <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
               <div className="relative flex-1 min-w-[180px] max-w-md">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   data-testid="user-sheet-search-input"
@@ -331,7 +334,7 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
                       ? 'Filter rows (work order, contractor, location, custom fields)...'
                       : 'بحث وتصفية في الخلايا (أمر العمل، المقاول، الموقع، الحقول المخصصة)...'
                   }
-                  className="w-full min-h-[36px] rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 pr-8 pl-2.5 py-1 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-600 focus:outline-none"
+                  className="w-full min-h-[36px] rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 ps-8 pe-2.5 py-1 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-600 focus:outline-none"
                 />
               </div>
 
@@ -356,7 +359,7 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1" role="group" aria-label="تصفية الصفوف">
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label={isEn ? 'Filter rows' : 'تصفية الصفوف'}>
               {(
                 [
                   { id: 'all', label: isEn ? 'All' : 'الكل' },
@@ -447,12 +450,12 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
           ) : (
             <table
               data-testid="user-excel-sheet-table"
-              className="w-full min-w-max border-collapse text-right text-xs"
+              className="w-full min-w-max border-collapse text-start text-xs"
             >
               <thead className="sticky top-0 z-20 bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-200">
                 {/* Excel Column Letters Row (A, B, C...) */}
                 <tr className="border-b border-slate-300 dark:border-slate-700 text-[10px] font-mono-num text-slate-500 dark:text-slate-400">
-                  <th className="sticky right-0 z-30 w-11 px-2 py-1 text-center bg-slate-200 dark:bg-slate-800 border-l border-slate-300 dark:border-slate-700">
+                  <th className="sticky start-0 z-30 w-11 px-2 py-1 text-center bg-slate-200 dark:bg-slate-800 border-l border-slate-300 dark:border-slate-700">
                     #
                   </th>
                   {columns.map((col) => (
@@ -472,7 +475,7 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
 
                 {/* Sortable Column Headers */}
                 <tr className="border-b-2 border-slate-300 dark:border-slate-700">
-                  <th className="sticky right-0 z-30 w-11 px-2 py-2 text-center bg-slate-200 dark:bg-slate-800 border-l border-slate-300 dark:border-slate-700 font-bold">
+                  <th className="sticky start-0 z-30 w-11 px-2 py-2 text-center bg-slate-200 dark:bg-slate-800 border-l border-slate-300 dark:border-slate-700 font-bold">
                     {isEn ? 'Row' : 'الصف'}
                   </th>
                   {columns.map((col) => {
@@ -486,7 +489,7 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
                           type="button"
                           onClick={() => toggleSortColumn(col.key)}
                           data-testid={`user-sheet-sort-${col.colLetter}`}
-                          className="w-full flex items-center justify-between gap-1.5 px-2.5 py-2 text-right font-bold hover:bg-slate-200/70 dark:hover:bg-slate-800/80 whitespace-nowrap"
+                          className="w-full flex items-center justify-between gap-1.5 px-2.5 py-2 text-start font-bold hover:bg-slate-200/70 dark:hover:bg-slate-800/80 whitespace-nowrap"
                         >
                           <span>{col.title}</span>
                           <ArrowUpDown
@@ -515,7 +518,8 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
                   const isDelayed = delay > delayThreshold;
                   const attachments = collectReportAttachments(
                     rep,
-                    activeSheet?.customColumns || []
+                    activeSheet?.customColumns || [],
+                    isEn
                   );
 
                   return (
@@ -529,7 +533,7 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
                       }
                     >
                       {/* Sticky Excel Row Number Header */}
-                      <td className="sticky right-0 z-10 w-11 px-2 py-2 text-center font-mono-num font-bold text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-900 border-l border-slate-300 dark:border-slate-700">
+                      <td className="sticky start-0 z-10 w-11 px-2 py-2 text-center font-mono-num font-bold text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-900 border-l border-slate-300 dark:border-slate-700">
                         {rowNum}
                       </td>
 
@@ -548,6 +552,8 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
                                   value:
                                     attachments.length > 0
                                       ? attachments.map((a) => a.label).join(' · ')
+                                      : isEn
+                                      ? 'No attached photos'
                                       : 'لا توجد صور مرفقة',
                                 })
                               }
@@ -634,7 +640,7 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
                           );
                         }
 
-                        const cellValue = getCellDisplayValueForReport(rep, col.key, rowNum);
+                        const cellValue = getCellDisplayValueForReport(rep, col.key, rowNum, isEn);
                         const isDelayCol = col.key === 'التسجيل&للاسناد';
                         const isMonoCol =
                           col.key === 'أمر العمل \\ العملية' ||
@@ -695,7 +701,7 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
                                   mode: 'dashboard_only',
                                 })
                               }
-                              title="حذف من الداش بورد فقط"
+                              title={isEn ? 'Delete from dashboard only' : 'حذف من الداش بورد فقط'}
                               className="px-1.5 py-1 rounded border border-amber-500/35 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 text-[10px] font-bold"
                             >
                               {isEn ? 'Dash' : 'هنا'}
@@ -710,7 +716,7 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
                                   mode: 'dashboard_and_user',
                                 })
                               }
-                              title="حذف من الداش بورد وجهاز المستخدم"
+                              title={isEn ? 'Delete from dashboard and user device' : 'حذف من الداش بورد وجهاز المستخدم'}
                               className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded border border-rose-500/35 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[10px] font-bold"
                             >
                               <Trash2 className="w-2.5 h-2.5" />
@@ -776,9 +782,13 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
                 disabled={pagination.currentPage <= 1}
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
                 className="p-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-40"
-                aria-label="الصفحة السابقة"
+                aria-label={isEn ? 'Previous page' : 'الصفحة السابقة'}
               >
-                <ChevronRight className="w-3.5 h-3.5" />
+                {isEn ? (
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                )}
               </button>
               <span className="text-slate-700 dark:text-slate-300">
                 {pagination.currentPage} / {pagination.totalPages}
@@ -788,9 +798,13 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
                 disabled={pagination.currentPage >= pagination.totalPages}
                 onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
                 className="p-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-40"
-                aria-label="الصفحة التالية"
+                aria-label={isEn ? 'Next page' : 'الصفحة التالية'}
               >
-                <ChevronLeft className="w-3.5 h-3.5" />
+                {isEn ? (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                )}
               </button>
             </div>
           )}
@@ -816,6 +830,7 @@ export const UserExcelSheetPanel: React.FC<UserExcelSheetPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setLightboxImage(null)}
+                  aria-label={isEn ? 'Close image preview' : 'إغلاق معاينة الصورة'}
                   className="p-1 rounded hover:bg-white/10"
                 >
                   <X className="w-4 h-4" />

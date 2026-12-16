@@ -53,22 +53,33 @@ const ACTION_CATEGORY_LABELS: Record<string, string> = {
   SECURITY: 'حظر / فك حظر',
 };
 
-export function resolveDashboardActionLabel(actionType: string): string {
+const ACTION_CATEGORY_LABELS_EN: Record<string, string> = {
+  CREATE: 'Add Report',
+  UPDATE: 'Edit / Follow-up',
+  DELETE: 'Delete',
+  LOGIN: 'Sign In',
+  EXPORT: 'Import / Export',
+  SETTINGS: 'Settings Update',
+  SECURITY: 'Ban / Unban',
+};
+
+export function resolveDashboardActionLabel(actionType: string, isEn = false): string {
+  const labels = isEn ? ACTION_CATEGORY_LABELS_EN : ACTION_CATEGORY_LABELS;
   const raw = (actionType || '').toLowerCase();
-  if (raw.includes('ban') || raw.includes('unban')) return ACTION_CATEGORY_LABELS.SECURITY;
-  if (raw.includes('delete') || raw.includes('remove')) return ACTION_CATEGORY_LABELS.DELETE;
+  if (raw.includes('ban') || raw.includes('unban')) return labels.SECURITY;
+  if (raw.includes('delete') || raw.includes('remove')) return labels.DELETE;
   if (raw.includes('create') || raw === 'add' || raw.includes('report_add')) {
-    return ACTION_CATEGORY_LABELS.CREATE;
+    return labels.CREATE;
   }
-  if (raw.includes('setting')) return ACTION_CATEGORY_LABELS.SETTINGS;
+  if (raw.includes('setting')) return labels.SETTINGS;
   if (raw.includes('export') || raw.includes('import') || raw.includes('excel')) {
-    return ACTION_CATEGORY_LABELS.EXPORT;
+    return labels.EXPORT;
   }
-  if (raw.includes('login') || raw.includes('startup')) return ACTION_CATEGORY_LABELS.LOGIN;
+  if (raw.includes('login') || raw.includes('startup')) return labels.LOGIN;
   if (raw.includes('update') || raw.includes('assignment') || raw.includes('status')) {
-    return ACTION_CATEGORY_LABELS.UPDATE;
+    return labels.UPDATE;
   }
-  return ACTION_CATEGORY_LABELS.UPDATE;
+  return labels.UPDATE;
 }
 
 function safeExcelString(raw: unknown): string {
@@ -81,38 +92,44 @@ function safeExcelString(raw: unknown): string {
   return clean;
 }
 
-function formatChangesText(changes?: DashboardEventChange[]): string {
+function formatChangesText(changes?: DashboardEventChange[], isEn = false): string {
   if (!Array.isArray(changes) || changes.length === 0) return '—';
   return changes
-    .map((c) => `${c.label || c.field}: "${c.oldValue || '—'}" ← "${c.newValue || '—'}"`)
+    .map(
+      (c) =>
+        `${c.label || c.field}: "${c.oldValue || '—'}" ${isEn ? '→' : '←'} "${c.newValue || '—'}"`
+    )
     .join('\n');
 }
 
-function formatReportSnapshotText(ev: DashboardExportEvent): string {
+function formatReportSnapshotText(ev: DashboardExportEvent, isEn = false): string {
   const rep = ev.report;
+  const L = (en: string, ar: string) => (isEn ? en : ar);
   if (!rep) {
-    return ev.workOrder ? `أمر العمل: ${ev.workOrder}` : '—';
+    return ev.workOrder ? `${L('Work Order', 'أمر العمل')}: ${ev.workOrder}` : '—';
   }
   const parts: string[] = [];
-  if (rep.workOrder || ev.workOrder) parts.push(`أمر العمل: ${rep.workOrder || ev.workOrder}`);
-  if (rep.contractor) parts.push(`المقاول: ${rep.contractor}`);
-  if (rep.reportType) parts.push(`النوع: ${rep.reportType}`);
-  if (rep.location) parts.push(`الموقع: ${rep.location}`);
+  if (rep.workOrder || ev.workOrder)
+    parts.push(`${L('Work Order', 'أمر العمل')}: ${rep.workOrder || ev.workOrder}`);
+  if (rep.contractor) parts.push(`${L('Contractor', 'المقاول')}: ${rep.contractor}`);
+  if (rep.reportType) parts.push(`${L('Type', 'النوع')}: ${rep.reportType}`);
+  if (rep.location) parts.push(`${L('Location', 'الموقع')}: ${rep.location}`);
   if (rep.operationDate) {
     parts.push(
-      `تاريخ العملية: ${rep.operationDate}${rep.operationStartTime ? ` ${rep.operationStartTime}` : ''}`
+      `${L('Operation Date', 'تاريخ العملية')}: ${rep.operationDate}${rep.operationStartTime ? ` ${rep.operationStartTime}` : ''}`
     );
   }
   if (rep.assignmentDate) {
     parts.push(
-      `تاريخ الإسناد: ${rep.assignmentDate}${rep.assignmentTime ? ` ${rep.assignmentTime}` : ''}`
+      `${L('Assignment Date', 'تاريخ الإسناد')}: ${rep.assignmentDate}${rep.assignmentTime ? ` ${rep.assignmentTime}` : ''}`
     );
   }
   if (typeof rep.assignmentDelayMinutes === 'number') {
-    parts.push(`التأخير: ${rep.assignmentDelayMinutes} د`);
+    parts.push(`${L('Delay', 'التأخير')}: ${rep.assignmentDelayMinutes} ${L('min', 'د')}`);
   }
-  if (rep.reportIssue) parts.push(`مشكلة البلاغ: ${rep.reportIssue}`);
-  if (rep.assignmentIssue) parts.push(`مشكلة الإسناد: ${rep.assignmentIssue}`);
+  if (rep.reportIssue) parts.push(`${L('Report Issue', 'مشكلة البلاغ')}: ${rep.reportIssue}`);
+  if (rep.assignmentIssue)
+    parts.push(`${L('Assignment Issue', 'مشكلة الإسناد')}: ${rep.assignmentIssue}`);
   return parts.join(' | ') || '—';
 }
 
@@ -145,7 +162,7 @@ function applyHeaderStyle(headerRow: ExcelJS.Row, widths: number[], ws: ExcelJS.
   });
 }
 
-function applyDataRowStyle(row: ExcelJS.Row, seq: number, textCols: number[] = []) {
+function applyDataRowStyle(row: ExcelJS.Row, seq: number, textCols: number[] = [], isEn = false) {
   row.eachCell((cell, colNum) => {
     cell.font = {
       name: 'Cairo',
@@ -153,7 +170,7 @@ function applyDataRowStyle(row: ExcelJS.Row, seq: number, textCols: number[] = [
       color: { argb: 'FF0F172A' },
     };
     cell.alignment = {
-      horizontal: textCols.includes(colNum) ? 'right' : 'center',
+      horizontal: textCols.includes(colNum) ? (isEn ? 'left' : 'right') : 'center',
       vertical: 'middle',
       wrapText: true,
     };
@@ -174,18 +191,37 @@ function applyDataRowStyle(row: ExcelJS.Row, seq: number, textCols: number[] = [
 }
 
 export async function exportDashboardEventsToExcelBlob(
-  events: DashboardExportEvent[]
+  events: DashboardExportEvent[],
+  isEn = false
 ): Promise<Blob> {
   const ExcelJSModule = await loadExcelJS();
   const workbook = new ExcelJSModule.Workbook();
-  workbook.creator = 'لوحة المتابعة المركزية - نظام المتابعة';
+  workbook.creator = isEn
+    ? 'Central Monitoring Dashboard - Follow-Up System'
+    : 'لوحة المتابعة المركزية - نظام المتابعة';
   workbook.created = new Date();
+  const dateLocale = isEn ? 'en-US' : 'ar-SA';
 
-  const wsLog = workbook.addWorksheet('سجل الحركات والتفاصيل', {
-    views: [{ rightToLeft: true, state: 'frozen', ySplit: 1 }],
+  const wsLog = workbook.addWorksheet(isEn ? 'Actions Log & Details' : 'سجل الحركات والتفاصيل', {
+    views: [{ rightToLeft: !isEn, state: 'frozen', ySplit: 1 }],
   });
 
-  const headers = [
+  const headers = isEn
+    ? [
+        '#',
+        'Operator Name',
+        'Phone Number',
+        'Action Type',
+        'Work Order',
+        'Action Details',
+        'Detailed Changes',
+        'Linked Report Data',
+        'Owner Notes',
+        'Device ID',
+        'Version',
+        'Date & Time',
+      ]
+    : [
     'م',
     'اسم المشغل',
     'رقم الجوال',
@@ -207,16 +243,16 @@ export async function exportDashboardEventsToExcelBlob(
   events.forEach((ev, index) => {
     const seq = index + 1;
     const formattedDate = ev.timestamp
-      ? new Date(ev.timestamp).toLocaleString('ar-SA')
+      ? new Date(ev.timestamp).toLocaleString(dateLocale)
       : '—';
-    const changesStr = formatChangesText(ev.changes);
-    const reportStr = formatReportSnapshotText(ev);
+    const changesStr = formatChangesText(ev.changes, isEn);
+    const reportStr = formatReportSnapshotText(ev, isEn);
 
     const row = wsLog.addRow([
       seq,
-      safeExcelString(ev.operatorName || 'مستخدم عام'),
+      safeExcelString(ev.operatorName || (isEn ? 'General user' : 'مستخدم عام')),
       safeExcelString(ev.operatorPhone || '—'),
-      safeExcelString(resolveDashboardActionLabel(ev.actionType)),
+      safeExcelString(resolveDashboardActionLabel(ev.actionType, isEn)),
       safeExcelString(ev.workOrder || ev.report?.workOrder || '—'),
       safeExcelString(ev.actionSummary),
       safeExcelString(changesStr),
@@ -231,7 +267,7 @@ export async function exportDashboardEventsToExcelBlob(
       (ev.changes && ev.changes.length > 1) || ev.report || (ev.actionSummary || '').length > 90
     );
     row.height = hasMultiline ? 48 : 24;
-    applyDataRowStyle(row, seq, [6, 7, 8, 9]);
+    applyDataRowStyle(row, seq, [6, 7, 8, 9], isEn);
     row.getCell(3).numFmt = '@';
     row.getCell(5).numFmt = '@';
   });
@@ -239,11 +275,22 @@ export async function exportDashboardEventsToExcelBlob(
   wsLog.autoFilter = `A1:L${Math.max(1, events.length + 1)}`;
 
   // Second sheet: Operator Summary
-  const wsSummary = workbook.addWorksheet('ملخص المشغلين', {
-    views: [{ rightToLeft: true, state: 'frozen', ySplit: 1 }],
+  const wsSummary = workbook.addWorksheet(isEn ? 'Operators Summary' : 'ملخص المشغلين', {
+    views: [{ rightToLeft: !isEn, state: 'frozen', ySplit: 1 }],
   });
 
-  const summaryHeaders = [
+  const summaryHeaders = isEn
+    ? [
+        '#',
+        'Operator Name',
+        'Phone Number',
+        'Total Actions',
+        'Add Report',
+        'Edit / Follow-up',
+        'Delete',
+        'Last Recorded Action',
+      ]
+    : [
     'م',
     'اسم المشغل',
     'رقم الجوال',
@@ -270,7 +317,7 @@ export async function exportDashboardEventsToExcelBlob(
   >();
 
   for (const ev of events) {
-    const name = (ev.operatorName || 'مستخدم عام').trim();
+    const name = (ev.operatorName || (isEn ? 'General user' : 'مستخدم عام')).trim();
     const phone = (ev.operatorPhone || '').trim();
     const key = `${name}|${phone}`;
     const existing = operatorMap.get(key) || {
@@ -283,10 +330,11 @@ export async function exportDashboardEventsToExcelBlob(
       latestTs: ev.timestamp,
     };
     existing.total += 1;
-    const label = resolveDashboardActionLabel(ev.actionType);
-    if (label === ACTION_CATEGORY_LABELS.CREATE) existing.create += 1;
-    else if (label === ACTION_CATEGORY_LABELS.DELETE) existing.del += 1;
-    else if (label === ACTION_CATEGORY_LABELS.UPDATE) existing.update += 1;
+    const label = resolveDashboardActionLabel(ev.actionType, isEn);
+    const categoryLabels = isEn ? ACTION_CATEGORY_LABELS_EN : ACTION_CATEGORY_LABELS;
+    if (label === categoryLabels.CREATE) existing.create += 1;
+    else if (label === categoryLabels.DELETE) existing.del += 1;
+    else if (label === categoryLabels.UPDATE) existing.update += 1;
     if (new Date(ev.timestamp).getTime() > new Date(existing.latestTs).getTime()) {
       existing.latestTs = ev.timestamp;
     }
@@ -304,10 +352,10 @@ export async function exportDashboardEventsToExcelBlob(
       op.create,
       op.update,
       op.del,
-      safeExcelString(op.latestTs ? new Date(op.latestTs).toLocaleString('ar-SA') : '—'),
+      safeExcelString(op.latestTs ? new Date(op.latestTs).toLocaleString(dateLocale) : '—'),
     ]);
     row.height = 24;
-    applyDataRowStyle(row, seq);
+    applyDataRowStyle(row, seq, [], isEn);
     row.getCell(3).numFmt = '@';
   });
 
@@ -320,60 +368,96 @@ export async function exportDashboardEventsToExcelBlob(
 }
 
 export async function exportSingleDashboardEventToExcelBlob(
-  ev: DashboardExportEvent
+  ev: DashboardExportEvent,
+  isEn = false
 ): Promise<Blob> {
   const ExcelJSModule = await loadExcelJS();
   const workbook = new ExcelJSModule.Workbook();
-  workbook.creator = 'لوحة المتابعة المركزية - نظام المتابعة';
+  workbook.creator = isEn
+    ? 'Central Monitoring Dashboard - Follow-Up System'
+    : 'لوحة المتابعة المركزية - نظام المتابعة';
   workbook.created = new Date();
+  const dateLocale = isEn ? 'en-US' : 'ar-SA';
+  const L = (en: string, ar: string) => (isEn ? en : ar);
 
-  const wsDetails = workbook.addWorksheet('تفاصيل الحركة', {
-    views: [{ rightToLeft: true }],
+  const wsDetails = workbook.addWorksheet(L('Action Details', 'تفاصيل الحركة'), {
+    views: [{ rightToLeft: !isEn }],
   });
 
-  applyHeaderStyle(wsDetails.addRow(['الحقل', 'القيمة']), [28, 56], wsDetails);
+  applyHeaderStyle(
+    wsDetails.addRow([L('Field', 'الحقل'), L('Value', 'القيمة')]),
+    [28, 56],
+    wsDetails
+  );
 
   const kvRows: Array<[string, string]> = [
-    ['معرّف الحركة', ev.id || '—'],
-    ['اسم المشغل', ev.operatorName || 'مستخدم عام'],
-    ['رقم الجوال', ev.operatorPhone || '—'],
-    ['نوع الإجراء', `${resolveDashboardActionLabel(ev.actionType)} (${ev.actionType})`],
-    ['أمر العمل', ev.workOrder || ev.report?.workOrder || '—'],
-    ['الوصف الكامل', ev.actionSummary || '—'],
-    ['الوقت والتاريخ', ev.timestamp ? new Date(ev.timestamp).toLocaleString('ar-SA') : '—'],
-    ['إصدار التطبيق', `v${ev.version || '1.0.0'}`],
-    ['معرّف الجهاز', ev.deviceId || '—'],
-    ['ملاحظات المالك', ev.ownerNotes || '—'],
-    ...(ev.editedAt ? [['آخر تعديل من المالك', new Date(ev.editedAt).toLocaleString('ar-SA')] as [string, string]] : []),
+    [L('Action ID', 'معرّف الحركة'), ev.id || '—'],
+    [L('Operator Name', 'اسم المشغل'), ev.operatorName || L('General user', 'مستخدم عام')],
+    [L('Phone Number', 'رقم الجوال'), ev.operatorPhone || '—'],
+    [
+      L('Action Type', 'نوع الإجراء'),
+      `${resolveDashboardActionLabel(ev.actionType, isEn)} (${ev.actionType})`,
+    ],
+    [L('Work Order', 'أمر العمل'), ev.workOrder || ev.report?.workOrder || '—'],
+    [L('Full Description', 'الوصف الكامل'), ev.actionSummary || '—'],
+    [
+      L('Date & Time', 'الوقت والتاريخ'),
+      ev.timestamp ? new Date(ev.timestamp).toLocaleString(dateLocale) : '—',
+    ],
+    [L('App Version', 'إصدار التطبيق'), `v${ev.version || '1.0.0'}`],
+    [L('Device ID', 'معرّف الجهاز'), ev.deviceId || '—'],
+    [L('Owner Notes', 'ملاحظات المالك'), ev.ownerNotes || '—'],
+    ...(ev.editedAt
+      ? [
+          [
+            L('Last Owner Edit', 'آخر تعديل من المالك'),
+            new Date(ev.editedAt).toLocaleString(dateLocale),
+          ] as [string, string],
+        ]
+      : []),
   ];
 
   if (ev.report) {
     const r = ev.report;
-    if (r.contractor) kvRows.push(['المقاول', r.contractor]);
-    if (r.reportType) kvRows.push(['نوع البلاغ', r.reportType]);
-    if (r.location) kvRows.push(['الموقع', r.location]);
-    if (r.operationDate) kvRows.push(['تاريخ العملية', `${r.operationDate} ${r.operationStartTime || ''}`.trim()]);
-    if (r.whatsappReceivedTime) kvRows.push(['وقت الاستلام بالواتساب', r.whatsappReceivedTime]);
-    if (r.assignmentDate) kvRows.push(['تاريخ الإسناد', `${r.assignmentDate} ${r.assignmentTime || ''}`.trim()]);
+    if (r.contractor) kvRows.push([L('Contractor', 'المقاول'), r.contractor]);
+    if (r.reportType) kvRows.push([L('Report Type', 'نوع البلاغ'), r.reportType]);
+    if (r.location) kvRows.push([L('Location', 'الموقع'), r.location]);
+    if (r.operationDate)
+      kvRows.push([
+        L('Operation Date', 'تاريخ العملية'),
+        `${r.operationDate} ${r.operationStartTime || ''}`.trim(),
+      ]);
+    if (r.whatsappReceivedTime)
+      kvRows.push([L('WhatsApp Received Time', 'وقت الاستلام بالواتساب'), r.whatsappReceivedTime]);
+    if (r.assignmentDate)
+      kvRows.push([
+        L('Assignment Date', 'تاريخ الإسناد'),
+        `${r.assignmentDate} ${r.assignmentTime || ''}`.trim(),
+      ]);
     if (typeof r.assignmentDelayMinutes === 'number') {
-      kvRows.push(['مدة التأخير (دقائق)', String(r.assignmentDelayMinutes)]);
+      kvRows.push([L('Delay Duration (minutes)', 'مدة التأخير (دقائق)'), String(r.assignmentDelayMinutes)]);
     }
-    if (r.reportIssue) kvRows.push(['مشكلة البلاغ', r.reportIssue]);
-    if (r.assignmentIssue) kvRows.push(['مشكلة الإسناد', r.assignmentIssue]);
+    if (r.reportIssue) kvRows.push([L('Report Issue', 'مشكلة البلاغ'), r.reportIssue]);
+    if (r.assignmentIssue) kvRows.push([L('Assignment Issue', 'مشكلة الإسناد'), r.assignmentIssue]);
   }
 
   kvRows.forEach(([k, v], idx) => {
     const row = wsDetails.addRow([safeExcelString(k), safeExcelString(v)]);
     row.height = v.length > 70 ? 40 : 24;
-    applyDataRowStyle(row, idx + 1, [1, 2]);
+    applyDataRowStyle(row, idx + 1, [1, 2], isEn);
   });
 
   if (Array.isArray(ev.changes) && ev.changes.length > 0) {
-    const wsChanges = workbook.addWorksheet('التغييرات التفصيلية', {
-      views: [{ rightToLeft: true, state: 'frozen', ySplit: 1 }],
+    const wsChanges = workbook.addWorksheet(L('Detailed Changes', 'التغييرات التفصيلية'), {
+      views: [{ rightToLeft: !isEn, state: 'frozen', ySplit: 1 }],
     });
     applyHeaderStyle(
-      wsChanges.addRow(['م', 'الحقل', 'القيمة السابقة', 'القيمة الجديدة']),
+      wsChanges.addRow([
+        L('#', 'م'),
+        L('Field', 'الحقل'),
+        L('Previous Value', 'القيمة السابقة'),
+        L('New Value', 'القيمة الجديدة'),
+      ]),
       [8, 24, 34, 34],
       wsChanges
     );
@@ -386,7 +470,7 @@ export async function exportSingleDashboardEventToExcelBlob(
         safeExcelString(ch.newValue || '—'),
       ]);
       row.height = 26;
-      applyDataRowStyle(row, seq, [2, 3, 4]);
+      applyDataRowStyle(row, seq, [2, 3, 4], isEn);
     });
   }
 

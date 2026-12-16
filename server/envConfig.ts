@@ -222,7 +222,7 @@ export function resolveServerEnvConfig(
   const composioDefaultUserId =
     cleanOptionalEnv(env.COMPOSIO_DEFAULT_USER_ID) || DEFAULT_COMPOSIO_USER_ID;
 
-  const sqlConfigured = Boolean(cleanOptionalEnv(env.SQL_HOST));
+  const sqlConfigured = Boolean(cleanOptionalEnv(env.DATABASE_URL) || cleanOptionalEnv(env.SQL_HOST));
   const geminiConfigured = Boolean(cleanOptionalEnv(env.GEMINI_API_KEY, 'MY_GEMINI_API_KEY'));
   const appUrl = cleanOptionalEnv(env.APP_URL, 'MY_APP_URL');
   const dashboardSessionTtlDays = parseDashboardSessionTtlDays(env.DASHBOARD_SESSION_TTL_DAYS, 7);
