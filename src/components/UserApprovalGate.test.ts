@@ -9,6 +9,8 @@ test('UserApprovalGate renders the pending waiting screen with operator identity
     React.createElement(UserApprovalGate, {
       operatorName: 'أحمد محمد',
       operatorPhone: '+966500000000',
+      onOpenDashboard: () => undefined,
+      onIdentityChanged: () => undefined,
     })
   );
 
@@ -17,6 +19,14 @@ test('UserApprovalGate renders the pending waiting screen with operator identity
   assert.match(html, /data-testid="approval-gate-status"/);
   assert.match(html, /قيد المراجعة/);
   assert.match(html, /data-testid="approval-gate-check-btn"/);
+  assert.match(html, /data-testid="approval-gate-dashboard-btn"/);
+  assert.match(html, /تسجيل دخول الداشبورد/);
+  assert.match(html, /data-testid="approval-gate-edit-identity-btn"/);
+  assert.match(html, /تغيير الاسم ورقم التليفون/);
+  assert.ok(
+    html.indexOf('approval-gate-dashboard-btn') < html.indexOf('في انتظار موافقة المالك'),
+    'dashboard login must be at the top of the gate'
+  );
   assert.match(html, /أحمد محمد/);
   assert.match(html, /\+966500000000/);
   // Pending users must never get an "approved" affordance inside the gate.

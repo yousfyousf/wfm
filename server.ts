@@ -153,7 +153,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.38';
+const APP_VERSION = '2.0.39';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -513,7 +513,7 @@ async function startServer() {
   });
   void whatsAppSettingsStore.refreshFromDurable().catch(() => undefined);
 
-  // Free automation activation from the dashboard (v2.0.38): selected
+  // Free automation activation from the dashboard (v2.0.39): selected
   // groups, daily-email recipient, Telegram chat/token and the companion
   // device key live in the durable settings collection, so activation
   // survives updates/republishes without editing publish env vars.

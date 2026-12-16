@@ -7268,6 +7268,16 @@ export default function App() {
         <UserApprovalGate
           operatorName={operatorProfile.name}
           operatorPhone={operatorProfile.phone}
+          onOpenDashboard={() => {
+            syncDashboardLocationBar(true);
+            setIsDashboardView(true);
+          }}
+          onIdentityChanged={(name, phone) => {
+            const nextProfile = { ...operatorProfileRef.current, name, phone };
+            setOperatorProfile(nextProfile);
+            operatorProfileRef.current = nextProfile;
+            saveOperatorProfile(nextProfile);
+          }}
           onApproved={() => {
             setApprovalGateOpen(false);
             if (isAndroidLocalNotificationsAvailable()) {
