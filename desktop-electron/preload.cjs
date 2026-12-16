@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('electronPlatform', {
   },
   installInAppUpdate: (payload) =>
     ipcRenderer.invoke('install-in-app-update', payload),
+  pauseInAppUpdate: () => ipcRenderer.invoke('pause-in-app-update'),
+  resumeInAppUpdate: () => ipcRenderer.invoke('resume-in-app-update'),
   onInAppUpdateProgress: (callback) => {
     const listener = (_event, data) => callback(data);
     ipcRenderer.on('in-app-update-progress', listener);

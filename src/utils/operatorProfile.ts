@@ -25,6 +25,7 @@ import {
   type VersionNotificationPayload,
 } from './versionTracker';
 import { createPreUpgradeBackup } from './appStorage';
+import { ResumableApkDownload } from './resumableApkDownload';
 
 export {
   CURRENT_APP_VERSION,
@@ -605,6 +606,10 @@ export const STORAGE_LAST_APPLIED_GITHUB_VERSION_KEY =
 export interface InAppUpdateProgress {
   percent: number;
   message: string;
+  receivedBytes?: number;
+  totalBytes?: number;
+  speedBytesPerSec?: number;
+  etaSeconds?: number | null;
 }
 
 export interface InAppUpdateOutcome {
@@ -769,45 +774,27 @@ export async function performInAppUpdate(
     const appliedTimestamp = remoteEffectivePublishedTs || new Date().toISOString();
 
     if (isCapacitorNative) {
-      const apkUrl =
-        updateInfo?.apkDownloadUrl || 'https://github.com/yousfyousf/wfm/releases/latest';
-      report(25, `على نظام أندرويد: جاري تجهيز حزمة التحديث APK للإصدار (${formattedTarget})...`);
-      await new Promise((r) => setTimeout(r, 400));
-      report(60, `جاري التحقق من سلامة الحزمة ومطابقة ترقية الحزمة فوق الإصدار القديم...`);
-      await new Promise((r) => setTimeout(r, 400));
-      report(90, `جاري استدعاء مثبت الحزم (Intent: application/vnd.android.package-archive)...`);
-      saveInstalledPublishedTimestamp(targetVer, appliedTimestamp);
-
-      try {
-        const cap = (window as unknown as {
-          Capacitor?: {
-            Plugins?: {
-              App?: { openUrl?: (opts: { url: string }) => Promise<void> };
-              Share?: { share?: (opts: { url: string; mimeType: string }) => Promise<void> };
-            };
-          };
-        })?.Capacitor;
-
-        if (cap?.Plugins?.App?.openUrl) {
-          await cap.Plugins.App.openUrl({ url: apkUrl });
-        } else if (typeof window !== 'undefined' && typeof window.open === 'function') {
-          window.open(apkUrl, '_system');
-        }
-      } catch {
-        if (typeof window !== 'undefined' && typeof window.open === 'function') {
-          window.open(apkUrl, '_blank');
-        }
+      const apkUrl = updateInfo?.apkDownloadUrl || '';
+      if (!/^https:\/\/github\.com\/yousfyousf\/wfm\//.test(apkUrl)) {
+        return { ok: false, mode: 'error', message: 'رابط تحديث أندرويد غير مصرح به — المستودع المثبت هو yousfyousf/wfm فقط.' };
       }
-
-      report(100, `تم فتح مثبت الحزم لتثبيت الإصدار (${formattedTarget}) فوق الإصدار السابق.`);
-      return {
-        ok: true,
-        mode: 'web_reload',
-        updatedVersion: targetVer,
-        updatedPublishedAt: appliedTimestamp,
-        downloadedFilesCount: 1,
-        message: `تم بدء تثبيت حزمة التحديث (${formattedTarget}) على جهاز الأندرويد فوق الإصدار الحالي بدون فقدان البيانات.`,
-      };
+      report(25, `على أندرويد: تنزيل قابل للاستئناف لحزمة (${formattedTarget}) — يناسب الإنترنت البطيء...`);
+      const dl = new ResumableApkDownload(apkUrl, (p) => {
+        const mb = (n: number) => (n / 1048576).toFixed(1);
+        onProgress?.({
+          percent: Math.max(0, p.percent),
+          message: p.message || `تنزيل التحديث ${mb(p.receivedBytes)}/${mb(p.totalBytes)}MB · ${(p.speedBytesPerSec / 1024).toFixed(0)}KB/s${p.etaSeconds != null ? ` · متبقي ~${p.etaSeconds}ث` : ''}`,
+          receivedBytes: p.receivedBytes, totalBytes: p.totalBytes,
+          speedBytesPerSec: p.speedBytesPerSec, etaSeconds: p.etaSeconds,
+        });
+      });
+      const outcome = await dl.run();
+      if (!outcome.ok) {
+        return { ok: false, mode: 'error', message: outcome.message === 'paused' ? 'تم إيقاف التنزيل مؤقتاً — الجزء المنزّل محفوظ وسيُستكمل.' : `تعذر تنزيل التحديث: ${outcome.message}` };
+      }
+      saveInstalledPublishedTimestamp(targetVer, appliedTimestamp);
+      report(100, `اكتمل التنزيل — ثبّت الحزمة فوق الإصدار السابق دون فقدان البيانات.`);
+      return { ok: true, mode: 'web_reload', updatedVersion: targetVer, updatedPublishedAt: appliedTimestamp, downloadedFilesCount: 1, message: `تم تنزيل تحديث أندرويد (${formattedTarget}) بنجاح.` };
     }
 
     const win =

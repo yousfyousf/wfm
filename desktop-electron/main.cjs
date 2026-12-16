@@ -6,6 +6,7 @@ const http = require('http');
 const https = require('https');
 const net = require('net');
 const { spawn } = require('child_process');
+const { createResumableDownload } = require('./resumableDownload.cjs');
 
 // Must match "appId" in desktop-electron/package.json: Windows only shows
 // notifications for the AppUserModelID registered by the installer shortcut.
@@ -1154,6 +1155,9 @@ async function fetchGitHubLatestExeAsset() {
   throw new Error('لم يتم العثور على ملف تثبيت EXE في الإصدار الأحدث.');
 }
 
+let activeUpdateDownload = null;
+ipcMain.handle('pause-in-app-update', async () => { if (activeUpdateDownload) activeUpdateDownload.pause(); return { ok: true }; });
+ipcMain.handle('resume-in-app-update', async () => { if (activeUpdateDownload) activeUpdateDownload.resume(); return { ok: true }; });
 ipcMain.handle('install-in-app-update', async (event, { downloadUrl } = {}) => {
   const sendProgress = (percent, message) => {
     try {
@@ -1216,9 +1220,23 @@ ipcMain.handle('install-in-app-update', async (event, { downloadUrl } = {}) => {
     }
 
     sendProgress(10, 'جاري تحميل التحديث داخل البرنامج...');
-    await downloadFileWithRetry(resolvedUrl, tempInstallerPath, (percent, msg) => {
-      sendProgress(percent, typeof msg === 'string' ? msg : `جاري تنزيل التحديث (${percent}%)...`);
+    activeUpdateDownload = createResumableDownload({
+      url: resolvedUrl,
+      destPath: tempInstallerPath,
+      validateUrl: (u, isRedirectHop) => isPinnedGitHubReleaseUrl(u) || (isRedirectHop && isGitHubReleaseRedirectUrl(u)),
+      onProgress: (p) => {
+        try {
+          event.sender.send('in-app-update-progress', {
+            percent: Math.max(0, p.percent),
+            message: p.message || `جاري تنزيل التحديث (${p.percent}%)...`,
+            receivedBytes: p.receivedBytes, totalBytes: p.totalBytes,
+            speedBytesPerSec: p.speedBytesPerSec, etaSeconds: p.etaSeconds,
+          });
+        } catch { /* window closed */ }
+      },
     });
+    await activeUpdateDownload.run();
+    activeUpdateDownload = null;
 
     // Verify the download is really a Windows PE executable before running
     // it, and — when GitHub published a digest for the asset — that its

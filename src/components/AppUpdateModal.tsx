@@ -397,6 +397,17 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                               )}
                             </div>
                           </div>
+                          {progress.totalBytes ? (
+                            <div className="text-[10px] font-mono-num text-sky-800 dark:text-sky-300">
+                              {(progress.receivedBytes! / 1048576).toFixed(1)}/{(progress.totalBytes / 1048576).toFixed(1)}MB
+                              {progress.speedBytesPerSec ? ` · ${(progress.speedBytesPerSec / 1024).toFixed(0)}KB/s` : ''}
+                              {progress.etaSeconds != null ? ` · ${isEn ? 'ETA' : 'متبقي'} ~${progress.etaSeconds}s` : ''}
+                            </div>
+                          ) : null}
+                          <div className="flex gap-2">
+                            <button type="button" data-testid="in-app-update-pause-btn" onClick={() => void (window as any).electronPlatform?.pauseInAppUpdate?.()} className="rounded px-2 py-0.5 text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 cursor-pointer">{isEn ? 'Pause' : 'إيقاف مؤقت'}</button>
+                            <button type="button" data-testid="in-app-update-resume-btn" onClick={() => void (window as any).electronPlatform?.resumeInAppUpdate?.()} className="rounded px-2 py-0.5 text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 cursor-pointer">{isEn ? 'Resume' : 'استئناف'}</button>
+                          </div>
                           <div className="h-1.5 w-full rounded-full bg-sky-200 dark:bg-sky-900 overflow-hidden">
                             <div
                               className="h-full bg-emerald-600 transition-all duration-200"
