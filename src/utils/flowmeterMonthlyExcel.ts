@@ -1,5 +1,25 @@
 import { loadExcelJS } from './exceljsLazy';
 import {
+  excelNumberFormatCode,
+  loadExcelStyleConfig,
+  normalizeExcelStyleConfig,
+  resolveEffectiveExcelHeaderColor,
+  resolveSheetRightToLeft,
+  type ExcelTableStyleConfig,
+} from './excelStyleConfig';
+import {
+  applyExcelPrintSetup,
+  excelBodyAlignment,
+  excelBodyFont,
+  excelCellBorders,
+  excelHeaderAlignment,
+  excelHeaderBorders,
+  excelHeaderFill,
+  excelHeaderFont,
+  excelZebraFill,
+  scaledColumnWidth,
+} from './excelStyleApply';
+import {
   addFloatingCellImage,
   FLOATING_IMAGE_COLUMN_WIDTH,
   FLOATING_IMAGE_ROW_HEIGHT,
@@ -16,6 +36,16 @@ import {
   type FlowmeterRegion,
 } from './flowmeterMonthlyTemplate';
 
+function resolveStyle(
+  styleConfig?: Partial<ExcelTableStyleConfig>
+): { style: ExcelTableStyleConfig; headerHex: string } {
+  const style = normalizeExcelStyleConfig(styleConfig ?? loadExcelStyleConfig());
+  const headerHex = resolveEffectiveExcelHeaderColor(style)
+    .replace('#', '')
+    .toUpperCase();
+  return { style, headerHex };
+}
+
 function colLetter(colNum: number): string {
   let num = colNum;
   let letters = '';
@@ -27,14 +57,6 @@ function colLetter(colNum: number): string {
   return letters || 'A';
 }
 
-const HEADER_FILL = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A5F' } } as const;
-const HEADER_FONT = { name: 'Cairo', size: 11, bold: true, color: { argb: 'FFFFFFFF' } } as const;
-const THIN_BORDER = {
-  top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-  bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-  left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-  right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-} as const;
 
 /**
  * تصدير قالب قراءة الفلوميتر الشهري بنفس روح الملف المرجعي:
@@ -50,12 +72,30 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
   photos: Record<string, string>;
   previousData?: FlowmeterMonthData;
   previousDates?: string[];
+  styleConfig?: Partial<ExcelTableStyleConfig>;
 }): Promise<Blob> {
+  const { style, headerHex } = resolveStyle(params.styleConfig);
   const ExcelJS = await loadExcelJS();
   const workbook = new ExcelJS.Workbook();
   const dates = monthDayDates(params.year, params.month);
   const ws = workbook.addWorksheet('قراءة الفلوميتر + الكمية', {
-    views: [{ rightToLeft: true, state: 'frozen', xSplit: 2, ySplit: 2, showGridLines: true }],
+    views: [
+      {
+        rightToLeft: resolveSheetRightToLeft(style, 'ar'),
+        ...(style.freezeHeader || style.freezeColumns > 0
+          ? {
+              state: 'frozen' as const,
+              xSplit: Math.max(2, style.freezeColumns),
+              ySplit: style.freezeHeader ? 2 : 0,
+            }
+          : {}),
+        showGridLines: style.showGridlines,
+      },
+    ],
+  });
+  applyExcelPrintSetup(ws as never, style, {
+    fallbackTitle: 'قراءة الفلوميتر + الكمية',
+    headerRowCount: 2,
   });
 
   const leading = 2;
@@ -76,8 +116,8 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
 
   const r1 = ws.addRow(row1);
   const r2 = ws.addRow(row2);
-  r1.height = 28;
-  r2.height = 28;
+  r1.height = Math.max(28, style.headerFontSize * 2.4);
+  r2.height = Math.max(28, style.headerFontSize * 2.4);
   ws.mergeCells(1, 1, 2, 1);
   ws.mergeCells(1, 2, 2, 2);
   dates.forEach((_, i) => {
@@ -89,25 +129,25 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
   [r1, r2].forEach((row) => {
     for (let c = 1; c <= lastCol; c += 1) {
       const cell = row.getCell(c);
-      cell.fill = HEADER_FILL as never;
-      cell.font = HEADER_FONT as never;
-      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-      cell.border = THIN_BORDER as never;
+      cell.fill = excelHeaderFill(headerHex) as never;
+      cell.font = excelHeaderFont(style) as never;
+      cell.alignment = excelHeaderAlignment(style) as never;
+      cell.border = excelHeaderBorders(style, headerHex) as never;
     }
   });
 
-  ws.getColumn(1).width = 24;
-  ws.getColumn(2).width = 36;
+  ws.getColumn(1).width = scaledColumnWidth(24, style);
+  ws.getColumn(2).width = scaledColumnWidth(36, style);
   dates.forEach((_, i) => {
     const start = leading + 1 + i * subCols;
-    ws.getColumn(start).width = 14;
-    ws.getColumn(start + 1).width = 14;
-    ws.getColumn(start + 2).width = 14;
+    ws.getColumn(start).width = scaledColumnWidth(14, style);
+    ws.getColumn(start + 1).width = scaledColumnWidth(14, style);
+    ws.getColumn(start + 2).width = scaledColumnWidth(14, style);
   });
-  ws.getColumn(totalCol).width = 16;
-  ws.getColumn(photoCol).width = Math.max(20, FLOATING_IMAGE_COLUMN_WIDTH);
+  ws.getColumn(totalCol).width = scaledColumnWidth(16, style);
+  ws.getColumn(photoCol).width = scaledColumnWidth(20, style, FLOATING_IMAGE_COLUMN_WIDTH);
   indicatorHeaders.forEach((_, i) => {
-    ws.getColumn(photoCol + 1 + i).width = 17;
+    ws.getColumn(photoCol + 1 + i).width = scaledColumnWidth(17, style);
   });
 
   params.regions.forEach((region, idx) => {
@@ -140,14 +180,20 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
       indicators.lastReading?.value ?? ''
     );
     const row = ws.addRow(values);
-    row.height = photo.startsWith('data:image/') ? FLOATING_IMAGE_ROW_HEIGHT : 24;
+    row.height = photo.startsWith('data:image/') ? Math.max(FLOATING_IMAGE_ROW_HEIGHT, style.rowHeight) : style.rowHeight;
     for (let c = 1; c <= lastCol; c += 1) {
       const cell = row.getCell(c);
-      cell.font = { name: 'Cairo', size: 10, bold: c <= 2 || c === totalCol } as never;
-      cell.alignment = { horizontal: c <= 2 ? 'right' : 'center', vertical: 'middle', wrapText: true };
-      cell.border = THIN_BORDER as never;
-      if (idx % 2 === 1) {
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } } as never;
+      cell.font = excelBodyFont(style, { bold: c <= 2 || c === totalCol }) as never;
+      cell.alignment = {
+        horizontal: c <= 2 ? 'right' : style.textAlign,
+        vertical: 'middle',
+        wrapText: style.wrapText,
+      } as never;
+      cell.border = excelCellBorders(style) as never;
+      const fmt = excelNumberFormatCode(style);
+      if (fmt && c > 2 && c !== photoCol) cell.numFmt = fmt;
+      if (style.zebraStriping && idx % 2 === 1) {
+        cell.fill = excelZebraFill(style) as never;
       }
     }
     // صورة قراءة عائمة مرتبطة بخليتها: تكبر وتصغر مع العمود والصف
@@ -180,16 +226,16 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
     });
     totals.push('', ...indicatorHeaders.map(() => ''));
     const totalsRow = ws.addRow(totals);
-    totalsRow.height = 26;
+    totalsRow.height = Math.max(26, style.rowHeight);
     for (let c = 1; c <= lastCol; c += 1) {
       const cell = totalsRow.getCell(c);
-      cell.font = { name: 'Cairo', size: 10, bold: true, color: { argb: 'FF1E3A5F' } } as never;
+      cell.font = excelBodyFont(style, { bold: true, color: { argb: `FF${headerHex}` } }) as never;
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } } as never;
-      cell.alignment = { horizontal: 'center', vertical: 'middle' };
-      cell.border = THIN_BORDER as never;
+      cell.alignment = excelBodyAlignment(style) as never;
+      cell.border = excelCellBorders(style) as never;
     }
   }
-  ws.autoFilter = `A2:${colLetter(lastCol)}${Math.max(2, lastData)}`;
+  if (style.autoFilter) ws.autoFilter = `A2:${colLetter(lastCol)}${Math.max(2, lastData)}`;
 
   // ورقة ثانية: المؤشرات والتحليل (لا تمس صيغ الورقة الأولى الحية)
   const analysis = computeFlowmeterAnalysis({
@@ -208,7 +254,7 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
   aws.getColumn(4).width = 22;
   aws.getColumn(5).width = 22;
   const titleRow = aws.addRow([`المؤشرات والتحليل — ${params.year}-${String(params.month).padStart(2, '0')}`]);
-  titleRow.getCell(1).font = { name: 'Cairo', size: 13, bold: true, color: { argb: 'FF1E3A5F' } } as never;
+  titleRow.getCell(1).font = { name: style.headerFontName, size: 13, bold: true, color: { argb: `FF${headerHex}` } } as never;
   const summaryRows: Array<[string, string | number]> = [
     ['إجمالي كمية الشهر', analysis.total],
     ['المتوسط اليومي (أيام معبأة)', analysis.dailyAverage],
@@ -223,15 +269,15 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
   ];
   for (const [label, value] of summaryRows) {
     const row = aws.addRow([label, value]);
-    row.getCell(1).font = { name: 'Cairo', size: 11, bold: true } as never;
-    row.getCell(2).font = { name: 'Cairo', size: 11 } as never;
+    row.getCell(1).font = { name: style.headerFontName, size: 11, bold: true } as never;
+    row.getCell(2).font = { name: style.headerFontName, size: 11 } as never;
   }
   aws.addRow([]);
   const rankHeader = aws.addRow(['ترتيب المناطق', 'إجمالي الشهر', 'النسبة من الإجمالي %', 'الأيام المعبأة', 'التغير عن الشهر السابق %']);
   rankHeader.eachCell((cell) => {
-    cell.fill = HEADER_FILL as never;
-    cell.font = HEADER_FONT as never;
-    cell.alignment = { horizontal: 'center', vertical: 'middle' };
+    cell.fill = excelHeaderFill(headerHex) as never;
+    cell.font = excelHeaderFont(style) as never;
+    cell.alignment = excelHeaderAlignment(style) as never;
   });
   for (const r of analysis.ranking) {
     aws.addRow([r.name, r.total, r.sharePercent, r.filledDays, r.changePercent ?? '—']);
@@ -239,16 +285,16 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
   aws.addRow([]);
   const dailyHeader = aws.addRow(['التاريخ', 'إجمالي الكمية اليومي', 'عدد المناطق المعبأة']);
   dailyHeader.eachCell((cell) => {
-    cell.fill = HEADER_FILL as never;
-    cell.font = HEADER_FONT as never;
-    cell.alignment = { horizontal: 'center', vertical: 'middle' };
+    cell.fill = excelHeaderFill(headerHex) as never;
+    cell.font = excelHeaderFont(style) as never;
+    cell.alignment = excelHeaderAlignment(style) as never;
   });
   for (const d of analysis.dailyTotals) {
     aws.addRow([d.date, d.total, d.filledRegions]);
   }
   aws.addRow([]);
   const insightsTitle = aws.addRow(['تحليل وتنبيهات تلقائية']);
-  insightsTitle.getCell(1).font = { name: 'Cairo', size: 11, bold: true } as never;
+  insightsTitle.getCell(1).font = { name: style.headerFontName, size: 11, bold: true } as never;
   for (const line of buildFlowmeterInsights(analysis)) {
     const row = aws.addRow([line]);
     row.getCell(1).alignment = { wrapText: true, vertical: 'middle' };
@@ -265,24 +311,45 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
 export async function exportCodeTemplateToExcelBlob(params: {
   definition: CodeTemplateDefinition;
   values: Record<string, Record<string, string>>;
+  styleConfig?: Partial<ExcelTableStyleConfig>;
 }): Promise<Blob> {
+  const { style, headerHex } = resolveStyle(params.styleConfig);
   const ExcelJS = await loadExcelJS();
   const workbook = new ExcelJS.Workbook();
   const { definition, values } = params;
   const ws = workbook.addWorksheet(definition.name.slice(0, 31) || 'قالب', {
-    views: [{ rightToLeft: true, state: 'frozen', xSplit: 1, ySplit: 1, showGridLines: true }],
+    views: [
+      {
+        rightToLeft: resolveSheetRightToLeft(style, 'ar'),
+        ...(style.freezeHeader || style.freezeColumns > 0
+          ? {
+              state: 'frozen' as const,
+              xSplit: Math.max(1, style.freezeColumns),
+              ySplit: style.freezeHeader ? 1 : 0,
+            }
+          : {}),
+        showGridLines: style.showGridlines,
+      },
+    ],
+  });
+  applyExcelPrintSetup(ws as never, style, {
+    fallbackTitle: definition.name,
+    headerRowCount: 1,
   });
   const header = ws.addRow(['الصف / المنطقة', ...definition.columns.map((c) => c.name)]);
-  header.height = 28;
+  header.height = Math.max(28, style.headerFontSize * 2.4);
   header.eachCell((cell) => {
-    cell.fill = HEADER_FILL as never;
-    cell.font = HEADER_FONT as never;
-    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-    cell.border = THIN_BORDER as never;
+    cell.fill = excelHeaderFill(headerHex) as never;
+    cell.font = excelHeaderFont(style) as never;
+    cell.alignment = excelHeaderAlignment(style) as never;
+    cell.border = excelHeaderBorders(style, headerHex) as never;
   });
-  ws.getColumn(1).width = 32;
+  ws.getColumn(1).width = scaledColumnWidth(32, style);
   definition.columns.forEach((col, i) => {
-    ws.getColumn(i + 2).width = col.type === 'image' ? Math.max(20, FLOATING_IMAGE_COLUMN_WIDTH) : 18;
+    ws.getColumn(i + 2).width =
+      col.type === 'image'
+        ? scaledColumnWidth(20, style, FLOATING_IMAGE_COLUMN_WIDTH)
+        : scaledColumnWidth(18, style);
   });
   const rows = definition.rows.length > 0 ? definition.rows : ['صف 1'];
   rows.forEach((rowLabel, idx) => {
@@ -300,20 +367,26 @@ export async function exportCodeTemplateToExcelBlob(params: {
       }
     });
     const row = ws.addRow(rowValues);
-    row.height = pending.length ? FLOATING_IMAGE_ROW_HEIGHT : 24;
+    row.height = pending.length ? Math.max(FLOATING_IMAGE_ROW_HEIGHT, style.rowHeight) : style.rowHeight;
     row.eachCell((cell) => {
-      cell.font = { name: 'Cairo', size: 10 } as never;
-      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-      cell.border = THIN_BORDER as never;
+      cell.font = excelBodyFont(style) as never;
+      cell.alignment = excelBodyAlignment(style) as never;
+      cell.border = excelCellBorders(style) as never;
+      const fmt = excelNumberFormatCode(style);
+      if (fmt && typeof cell.value === 'number') cell.numFmt = fmt;
+      if (style.zebraStriping && idx % 2 === 1) cell.fill = excelZebraFill(style) as never;
     });
     for (const img of pending) {
       addFloatingCellImage(workbook, ws as never, img.dataUrl, img.col, idx + 1);
     }
   });
+  if (style.autoFilter) {
+    ws.autoFilter = `A1:${colLetter(definition.columns.length + 1)}${rows.length + 1}`;
+  }
   if (definition.indicators.length > 0) {
     ws.addRow([]);
     const title = ws.addRow(['المؤشرات']);
-    title.getCell(1).font = { name: 'Cairo', size: 11, bold: true } as never;
+    title.getCell(1).font = { name: style.headerFontName, size: 11, bold: true } as never;
     for (const ind of definition.indicators) {
       const col = definition.columns.find((c) => c.name === ind.column || c.id === ind.column);
       const nums = rows.map((r) => {

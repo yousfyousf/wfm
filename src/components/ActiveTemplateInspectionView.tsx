@@ -2032,6 +2032,7 @@ export const ActiveTemplateInspectionView: React.FC<
             setSearchQuery('');
             setQuickFilterMode('all');
           }}
+          excelStyle={excelStyleConfig}
           todayReportsCount={todayReportsCount}
           delayedReportsCount={delayedReportsCount}
           highlightedReportId={highlightedReportId}

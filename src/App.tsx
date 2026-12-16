@@ -6235,6 +6235,8 @@ export default function App() {
                 isOnline={isOnline}
                 pendingSyncCount={syncQueue.length}
                 lowSpecMode={appearance.lowSpecMode}
+                excelStyle={excelStyleConfig}
+                activeAccentColor={appearance.accentColor}
               />
 
               <ReportsAnalyticsSection

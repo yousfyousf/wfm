@@ -12,9 +12,24 @@ import {
 } from './reportLogic';
 import {
   DEFAULT_EXCEL_STYLE_CONFIG,
+  excelNumberFormatCode,
+  normalizeExcelStyleConfig,
   resolveEffectiveExcelHeaderColor,
+  resolveSheetRightToLeft,
   type ExcelTableStyleConfig,
 } from './excelStyleConfig';
+import {
+  applyExcelPrintSetup,
+  excelBodyAlignment,
+  excelBodyFont,
+  excelCellBorders,
+  excelHeaderAlignment,
+  excelHeaderBorders,
+  excelHeaderFill,
+  excelHeaderFont,
+  excelZebraFill,
+  scaledColumnWidth,
+} from './excelStyleApply';
 import type { SupportedLanguage } from './i18n';
 import {
   addFloatingCellImage,
@@ -57,7 +72,7 @@ export interface ExcelExportOptions {
   columnOrder?: string[];
   columnTitles?: Record<string, string>;
   hiddenColumns?: string[];
-  styleConfig?: ExcelTableStyleConfig;
+  styleConfig?: Partial<ExcelTableStyleConfig>;
   activeAccentColor?: string;
   language?: SupportedLanguage;
   programName?: string;
@@ -139,14 +154,25 @@ function appendFlowmeterMatrixWorksheet(params: {
   const totalColIdx = leadingCols + 1 + dates.length * subCols;
   const totalColLetter = getExcelColumnLetter(totalColIdx);
 
+  const freezeCols = Math.max(leadingCols, effStyle.freezeColumns);
   const ws = workbook.addWorksheet(safeName, {
     views: [
       {
         rightToLeft,
-        ...(effStyle.freezeHeader ? { state: 'frozen', xSplit: leadingCols, ySplit: 2 } : {}),
+        ...(effStyle.freezeHeader || effStyle.freezeColumns > 0
+          ? {
+              state: 'frozen' as const,
+              xSplit: freezeCols,
+              ySplit: effStyle.freezeHeader ? 2 : 0,
+            }
+          : {}),
         showGridLines: effStyle.showGridlines,
       },
     ],
+  });
+  applyExcelPrintSetup(ws, effStyle, {
+    fallbackTitle: options.programName,
+    headerRowCount: 2,
   });
 
   const monthHeaderLabel = options.selectedMonth
@@ -173,8 +199,8 @@ function appendFlowmeterMatrixWorksheet(params: {
 
   const r1 = ws.addRow(row1Values);
   const r2 = ws.addRow(row2Values);
-  r1.height = 28;
-  r2.height = 28;
+  r1.height = Math.max(28, effStyle.headerFontSize * 2.4);
+  r2.height = Math.max(28, effStyle.headerFontSize * 2.4);
 
   // Merge leading columns (CITY + name for daily-pumping) and each date header block
   for (let lc = 1; lc <= leadingCols; lc += 1) {
@@ -189,64 +215,37 @@ function appendFlowmeterMatrixWorksheet(params: {
     }
   });
 
-  const headerBorder: Partial<ExcelJS.Borders> = {
-    top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-    bottom: { style: 'medium', color: { argb: 'FF94A3B8' } },
-    left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-    right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-  };
-  const cellBorders: Partial<ExcelJS.Borders> = effStyle.showGridlines
-    ? {
-        top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-      }
-    : {
-        bottom: { style: 'hair', color: { argb: 'FFE2E8F0' } },
-      };
+  const headerBorder = excelHeaderBorders(effStyle, headerHex);
+  const cellBorders = excelCellBorders(effStyle);
 
   [r1, r2].forEach((hdrRow) => {
     for (let c = 1; c <= totalColIdx; c += 1) {
       const cell = hdrRow.getCell(c);
-      cell.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: `FF${headerHex}` },
-      };
-      cell.font = {
-        name: 'Cairo',
-        size: 11,
-        bold: true,
-        color: { argb: 'FFFFFFFF' },
-      };
-      cell.alignment = {
-        horizontal: 'center',
-        vertical: 'middle',
-        wrapText: true,
-      };
+      cell.fill = excelHeaderFill(headerHex);
+      cell.font = excelHeaderFont(effStyle);
+      cell.alignment = excelHeaderAlignment(effStyle);
       cell.border = headerBorder;
     }
   });
 
-  ws.getColumn(1).width = isDailyPumping ? 18 : 34;
+  ws.getColumn(1).width = scaledColumnWidth(isDailyPumping ? 18 : 34, effStyle);
   if (isDailyPumping) {
-    ws.getColumn(2).width = 34;
+    ws.getColumn(2).width = scaledColumnWidth(34, effStyle);
   }
   dates.forEach((_d, dIdx) => {
     const startCol = leadingCols + 1 + dIdx * subCols;
     if (isDailyPumping) {
-      ws.getColumn(startCol).width = 14; // قبل
-      ws.getColumn(startCol + 1).width = 14; // بعد
-      ws.getColumn(startCol + 2).width = 16; // الكمية
-      ws.getColumn(startCol + 3).width = 19; // صورة الفلوميتر
+      ws.getColumn(startCol).width = scaledColumnWidth(14, effStyle); // قبل
+      ws.getColumn(startCol + 1).width = scaledColumnWidth(14, effStyle); // بعد
+      ws.getColumn(startCol + 2).width = scaledColumnWidth(16, effStyle); // الكمية
+      ws.getColumn(startCol + 3).width = scaledColumnWidth(19, effStyle, FLOATING_IMAGE_COLUMN_WIDTH); // صورة الفلوميتر
     } else {
-      ws.getColumn(startCol).width = 19; // photo cell width
-      ws.getColumn(startCol + 1).width = 16; // reading
-      ws.getColumn(startCol + 2).width = 17; // consumed
+      ws.getColumn(startCol).width = scaledColumnWidth(19, effStyle, FLOATING_IMAGE_COLUMN_WIDTH); // photo cell width
+      ws.getColumn(startCol + 1).width = scaledColumnWidth(16, effStyle); // reading
+      ws.getColumn(startCol + 2).width = scaledColumnWidth(17, effStyle); // consumed
     }
   });
-  ws.getColumn(totalColIdx).width = 16;
+  ws.getColumn(totalColIdx).width = scaledColumnWidth(16, effStyle);
 
   matrix.locations.forEach((loc, idx) => {
     const excelRowNum = 3 + idx;
@@ -321,7 +320,7 @@ function appendFlowmeterMatrixWorksheet(params: {
     );
 
     const row = ws.addRow(rowValues);
-    row.height = pendingImages.length > 0 ? FLOATING_IMAGE_ROW_HEIGHT : 24;
+    row.height = pendingImages.length > 0 ? Math.max(FLOATING_IMAGE_ROW_HEIGHT, effStyle.rowHeight) : effStyle.rowHeight;
 
     for (let c = 1; c <= totalColIdx; c += 1) {
       const cell = row.getCell(c);
@@ -331,8 +330,8 @@ function appendFlowmeterMatrixWorksheet(params: {
       const isNegativeCell = negativeDeltaCols.has(c);
 
       cell.font = {
-        name: 'Cairo',
-        size: 10,
+        name: effStyle.headerFontName,
+        size: effStyle.bodyFontSize,
         bold: isLocCol || isTotalCol || isNegativeCell,
         italic: isCarriedCell,
         color: {
@@ -346,10 +345,18 @@ function appendFlowmeterMatrixWorksheet(params: {
         },
       };
       cell.alignment = {
-        horizontal: isLocCol ? (rightToLeft ? 'right' : 'left') : 'center',
+        horizontal: isLocCol
+          ? rightToLeft
+            ? 'right'
+            : 'left'
+          : effStyle.textAlign,
         vertical: 'middle',
-        wrapText: true,
+        wrapText: effStyle.wrapText,
       };
+      if (typeof cell.value === 'number' || (cell.value && typeof cell.value === 'object')) {
+        const fmt = excelNumberFormatCode(effStyle);
+        if (fmt && !isLocCol) cell.numFmt = fmt;
+      }
       cell.border = cellBorders;
       if (isNegativeCell) {
         // تنبيه واضح: القراءة بعد < قبل
@@ -359,11 +366,7 @@ function appendFlowmeterMatrixWorksheet(params: {
           fgColor: { argb: 'FFFEE2E2' },
         };
       } else if (effStyle.zebraStriping && idx % 2 === 1) {
-        cell.fill = {
-          type: 'pattern',
-          pattern: 'solid',
-          fgColor: { argb: 'FFF8FAFC' },
-        };
+        cell.fill = excelZebraFill(effStyle);
       }
     }
 
@@ -408,35 +411,30 @@ function appendFlowmeterMatrixWorksheet(params: {
     });
 
     const totalsRow = ws.addRow(totalsValues);
-    totalsRow.height = 26;
+    totalsRow.height = Math.max(26, effStyle.rowHeight);
     for (let c = 1; c <= totalColIdx; c += 1) {
       const cell = totalsRow.getCell(c);
-      cell.font = {
-        name: 'Cairo',
-        size: 10,
+      cell.font = excelBodyFont(effStyle, {
         bold: true,
         color: { argb: `FF${headerHex}` },
-      };
+      });
       cell.fill = {
         type: 'pattern',
         pattern: 'solid',
         fgColor: { argb: 'FFE2E8F0' },
       };
-      cell.alignment = {
-        horizontal: 'center',
-        vertical: 'middle',
-      };
+      cell.alignment = excelBodyAlignment(effStyle);
       cell.border = {
         top: { style: 'medium', color: { argb: `FF${headerHex}` } },
         bottom: { style: 'double', color: { argb: `FF${headerHex}` } },
-        left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        left: cellBorders.left,
+        right: cellBorders.right,
       };
     }
   }
 
   const lastFilterRow = Math.max(2, 2 + matrix.locations.length);
-  ws.autoFilter = `A2:${totalColLetter}${lastFilterRow}`;
+  if (effStyle.autoFilter) ws.autoFilter = `A2:${totalColLetter}${lastFilterRow}`;
 }
 
 export async function exportReportsToExcelBlob(
@@ -455,14 +453,16 @@ export async function exportReportsToExcelBlob(
   workbook.created = new Date();
 
   const isSummary = options.exportFormat === 'summary';
-  const effStyle: ExcelTableStyleConfig = options.styleConfig ?? DEFAULT_EXCEL_STYLE_CONFIG;
+  const effStyle: ExcelTableStyleConfig = normalizeExcelStyleConfig(
+    options.styleConfig ?? DEFAULT_EXCEL_STYLE_CONFIG
+  );
   const headerHex = resolveEffectiveExcelHeaderColor(
     effStyle,
     options.activeAccentColor
   )
     .replace('#', '')
     .toUpperCase();
-  const rightToLeft = options.language !== 'en';
+  const rightToLeft = resolveSheetRightToLeft(effStyle, options.language);
 
   const sheetEntries = groupReportsByExportMode(
     reports,
@@ -520,14 +520,24 @@ export async function exportReportsToExcelBlob(
       views: [
         {
           rightToLeft,
-          ...(effStyle.freezeHeader ? { state: 'frozen', ySplit: 1 } : {}),
+          ...(effStyle.freezeHeader || effStyle.freezeColumns > 0
+            ? {
+                state: 'frozen' as const,
+                xSplit: effStyle.freezeColumns,
+                ySplit: effStyle.freezeHeader ? 1 : 0,
+              }
+            : {}),
           showGridLines: effStyle.showGridlines,
         },
       ],
     });
+    applyExcelPrintSetup(ws, effStyle, {
+      fallbackTitle: options.programName,
+      headerRowCount: 1,
+    });
 
     const headerRow = ws.addRow(allHeaders);
-    headerRow.height = 30;
+    headerRow.height = Math.max(30, effStyle.headerFontSize * 2.6);
     const summaryWidths = [6, 14, 16, 20, 15, 16, 21, 15, 17];
     const measuredColWidths = allHeaders.map((hdr, idx) => {
       const colMeta = !isSummary ? resolvedColumns[idx] : undefined;
@@ -546,45 +556,23 @@ export async function exportReportsToExcelBlob(
         : base;
     });
 
-    const cellBorders: Partial<ExcelJS.Borders> = effStyle.showGridlines
-      ? {
-          top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-          bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-          left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-          right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        }
-      : {
-          bottom: { style: 'hair', color: { argb: 'FFE2E8F0' } },
-        };
+    const cellBorders = excelCellBorders(effStyle);
 
     headerRow.eachCell((cell, colNum) => {
-      cell.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: `FF${headerHex}` },
-      };
-      cell.font = {
-        name: 'Cairo',
-        size: 11,
-        bold: true,
-        color: { argb: 'FFFFFFFF' },
-      };
-      cell.alignment = {
-        horizontal: 'center',
-        vertical: 'middle',
-        wrapText: true,
-      };
-      cell.border = effStyle.showGridlines
-        ? {
-            top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-            bottom: { style: 'medium', color: { argb: 'FF94A3B8' } },
-            left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-            right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-          }
-        : {
-            bottom: { style: 'medium', color: { argb: `FF${headerHex}` } },
-          };
-      ws.getColumn(colNum).width = measuredColWidths[colNum - 1] ?? 18;
+      cell.fill = excelHeaderFill(headerHex);
+      cell.font = excelHeaderFont(effStyle);
+      cell.alignment = excelHeaderAlignment(effStyle);
+      cell.border = excelHeaderBorders(effStyle, headerHex);
+      const colMeta = !isSummary ? resolvedColumns[colNum - 1] : undefined;
+      const isImageCol =
+        colMeta?.key === 'صورة قبل' ||
+        colMeta?.key === 'صورة بعد' ||
+        (colMeta?.isCustom && colMeta.customType === 'image');
+      ws.getColumn(colNum).width = scaledColumnWidth(
+        measuredColWidths[colNum - 1] ?? 18,
+        effStyle,
+        isImageCol ? FLOATING_IMAGE_COLUMN_WIDTH : 0
+      );
     });
 
     rows.forEach((rec, index) => {
@@ -695,27 +683,27 @@ export async function exportReportsToExcelBlob(
       const hasImages =
         !isSummary &&
         (Boolean(rec.beforeImageDataUrl || rec.afterImageDataUrl) || hasCustomImage);
-      row.height = hasImages ? FLOATING_IMAGE_ROW_HEIGHT : 24;
+      row.height = hasImages
+        ? Math.max(FLOATING_IMAGE_ROW_HEIGHT, effStyle.rowHeight)
+        : effStyle.rowHeight;
 
       const woColIdx = resolvedColumns.findIndex((c) => c.key === 'أمر العمل \\ العملية');
       row.eachCell((cell, colNum) => {
-        cell.font = {
-          name: 'Cairo',
-          size: 10,
-          color: { argb: 'FF0F172A' },
-        };
-        cell.alignment = {
-          horizontal: 'center',
-          vertical: 'middle',
-          wrapText: true,
-        };
+        cell.font = excelBodyFont(effStyle);
+        cell.alignment = excelBodyAlignment(effStyle);
         cell.border = cellBorders;
         if (effStyle.zebraStriping && seq % 2 === 0) {
-          cell.fill = {
-            type: 'pattern',
-            pattern: 'solid',
-            fgColor: { argb: 'FFF8FAFC' },
-          };
+          cell.fill = excelZebraFill(effStyle);
+        }
+        const numFmt = excelNumberFormatCode(effStyle);
+        if (
+          numFmt &&
+          (typeof cell.value === 'number' ||
+            (cell.value !== null &&
+              typeof cell.value === 'object' &&
+              'formula' in (cell.value as unknown as Record<string, unknown>)))
+        ) {
+          cell.numFmt = numFmt;
         }
         const colMeta = !isSummary ? resolvedColumns[colNum - 1] : undefined;
         if (
@@ -756,7 +744,16 @@ export async function exportReportsToExcelBlob(
 
     if (effStyle.autoColumnWidth) {
       measuredColWidths.forEach((w, idx) => {
-        ws.getColumn(idx + 1).width = w;
+        const colMeta = !isSummary ? resolvedColumns[idx] : undefined;
+        const isImageCol =
+          colMeta?.key === 'صورة قبل' ||
+          colMeta?.key === 'صورة بعد' ||
+          (colMeta?.isCustom && colMeta.customType === 'image');
+        ws.getColumn(idx + 1).width = scaledColumnWidth(
+          w,
+          effStyle,
+          isImageCol ? FLOATING_IMAGE_COLUMN_WIDTH : 0
+        );
       });
     }
 
@@ -781,34 +778,29 @@ export async function exportReportsToExcelBlob(
         return '';
       });
       const totalsRow = ws.addRow(totalsValues);
-      totalsRow.height = 26;
+      totalsRow.height = Math.max(26, effStyle.rowHeight);
       totalsRow.eachCell((cell) => {
-        cell.font = {
-          name: 'Cairo',
-          size: 10,
+        cell.font = excelBodyFont(effStyle, {
           bold: true,
           color: { argb: `FF${headerHex}` },
-        };
+        });
         cell.fill = {
           type: 'pattern',
           pattern: 'solid',
           fgColor: { argb: 'FFE2E8F0' },
         };
-        cell.alignment = {
-          horizontal: 'center',
-          vertical: 'middle',
-        };
+        cell.alignment = excelBodyAlignment(effStyle);
         cell.border = {
           top: { style: 'medium', color: { argb: `FF${headerHex}` } },
           bottom: { style: 'double', color: { argb: `FF${headerHex}` } },
-          left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-          right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          left: cellBorders.left,
+          right: cellBorders.right,
         };
       });
     }
 
     const lastRow = Math.max(1, rows.length + 1);
-    ws.autoFilter = `A1:${lastColLetter}${lastRow}`;
+    if (effStyle.autoFilter) ws.autoFilter = `A1:${lastColLetter}${lastRow}`;
   }
 
   const rawBuffer = await workbook.xlsx.writeBuffer();

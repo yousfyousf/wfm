@@ -27,6 +27,29 @@ export interface TemplateExcelStyleSchema {
   freezeHeader?: boolean;
   autoColumnWidth?: boolean;
   includeSummaryRow?: boolean;
+  headerFontName?: 'Cairo' | 'Calibri' | 'Arial' | 'Tahoma';
+  headerFontSize?: number;
+  headerBold?: boolean;
+  headerFontColor?: string;
+  bodyFontSize?: number;
+  borderStyle?: 'thin' | 'medium' | 'hair' | 'none';
+  borderColor?: string;
+  zebraColor?: string;
+  textAlign?: 'center' | 'right' | 'left';
+  wrapText?: boolean;
+  sheetDirection?: 'auto' | 'rtl' | 'ltr';
+  rowHeight?: number;
+  columnWidthScale?: number;
+  freezeColumns?: number;
+  autoFilter?: boolean;
+  numberFormat?: 'general' | 'thousands' | 'two_decimals';
+  printTitle?: string;
+  printFooter?: string;
+  pageNumbers?: boolean;
+  printOrientation?: 'landscape' | 'portrait';
+  paperSize?: 'A4' | 'A3' | 'Letter';
+  fitToPage?: boolean;
+  repeatHeaderRow?: boolean;
 }
 
 export interface TemplateAnalyticsPanelItem {
@@ -134,25 +157,49 @@ function sanitizeCustomColumnsSchema(raw: unknown): TemplateCustomColumnSchema[]
 function sanitizeExcelStyleSchema(raw: unknown): TemplateExcelStyleSchema | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const s = raw as Record<string, unknown>;
-  const presetRaw = s.presetId;
-  const presetId =
-    presetRaw === 'formal' ||
-    presetRaw === 'zebra' ||
-    presetRaw === 'summary_totals' ||
-    presetRaw === 'clean_minimal'
-      ? presetRaw
-      : 'formal';
-  const rawColor = typeof s.headerColor === 'string' ? s.headerColor.trim() : '';
-  const headerColor = HEX_COLOR_RE.test(rawColor) ? rawColor : '#1E3A5F';
+  const pick = <T extends string>(v: unknown, allowed: readonly T[], fb: T): T =>
+    typeof v === 'string' && (allowed as readonly string[]).includes(v) ? (v as T) : fb;
+  const bool = (v: unknown, fb: boolean) => (typeof v === 'boolean' ? v : fb);
+  const num = (v: unknown, fb: number, min: number, max: number) => {
+    const n = typeof v === 'number' ? v : Number(v);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fb;
+  };
+  const color = (v: unknown, fb: string) => {
+    const c = typeof v === 'string' ? v.trim() : '';
+    return HEX_COLOR_RE.test(c) ? c : fb;
+  };
   return {
-    presetId,
-    headerColor,
-    syncHeaderWithTheme: typeof s.syncHeaderWithTheme === 'boolean' ? s.syncHeaderWithTheme : false,
-    showGridlines: typeof s.showGridlines === 'boolean' ? s.showGridlines : true,
-    zebraStriping: typeof s.zebraStriping === 'boolean' ? s.zebraStriping : true,
-    freezeHeader: typeof s.freezeHeader === 'boolean' ? s.freezeHeader : true,
-    autoColumnWidth: typeof s.autoColumnWidth === 'boolean' ? s.autoColumnWidth : true,
-    includeSummaryRow: typeof s.includeSummaryRow === 'boolean' ? s.includeSummaryRow : false,
+    presetId: pick(s.presetId, ['formal', 'zebra', 'summary_totals', 'clean_minimal'] as const, 'formal'),
+    headerColor: color(s.headerColor, '#1E3A5F'),
+    syncHeaderWithTheme: bool(s.syncHeaderWithTheme, false),
+    showGridlines: bool(s.showGridlines, true),
+    zebraStriping: bool(s.zebraStriping, true),
+    freezeHeader: bool(s.freezeHeader, true),
+    autoColumnWidth: bool(s.autoColumnWidth, true),
+    includeSummaryRow: bool(s.includeSummaryRow, false),
+    headerFontName: pick(s.headerFontName, ['Cairo', 'Calibri', 'Arial', 'Tahoma'] as const, 'Cairo'),
+    headerFontSize: Math.round(num(s.headerFontSize, 11, 9, 18)),
+    headerBold: bool(s.headerBold, true),
+    headerFontColor: color(s.headerFontColor, '#FFFFFF'),
+    bodyFontSize: Math.round(num(s.bodyFontSize, 10, 8, 16)),
+    borderStyle: pick(s.borderStyle, ['thin', 'medium', 'hair', 'none'] as const, 'thin'),
+    borderColor: color(s.borderColor, '#CBD5E1'),
+    zebraColor: color(s.zebraColor, '#F8FAFC'),
+    textAlign: pick(s.textAlign, ['center', 'right', 'left'] as const, 'center'),
+    wrapText: bool(s.wrapText, true),
+    sheetDirection: pick(s.sheetDirection, ['auto', 'rtl', 'ltr'] as const, 'auto'),
+    rowHeight: Math.round(num(s.rowHeight, 24, 16, 48)),
+    columnWidthScale: Math.round(num(s.columnWidthScale, 1, 0.6, 1.8) * 100) / 100,
+    freezeColumns: Math.round(num(s.freezeColumns, 0, 0, 3)),
+    autoFilter: bool(s.autoFilter, true),
+    numberFormat: pick(s.numberFormat, ['general', 'thousands', 'two_decimals'] as const, 'general'),
+    printTitle: sanitizeTextField(s.printTitle, 80),
+    printFooter: sanitizeTextField(s.printFooter, 80),
+    pageNumbers: bool(s.pageNumbers, true),
+    printOrientation: pick(s.printOrientation, ['landscape', 'portrait'] as const, 'landscape'),
+    paperSize: pick(s.paperSize, ['A4', 'A3', 'Letter'] as const, 'A4'),
+    fitToPage: bool(s.fitToPage, true),
+    repeatHeaderRow: bool(s.repeatHeaderRow, true),
   };
 }
 

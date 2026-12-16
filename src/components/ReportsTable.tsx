@@ -57,6 +57,15 @@ import {
   isFlowmeterTemplate,
 } from '../utils/flowmeterLogic';
 import type { BulkEditSnapshot } from '../utils/bulkEditLogic';
+import {
+  DEFAULT_EXCEL_STYLE_CONFIG,
+  excelStyleCssVars,
+  formatNumberForStyle,
+  normalizeExcelStyleConfig,
+  resolveEffectiveExcelHeaderColor,
+  resolveSheetRightToLeft,
+  type ExcelTableStyleConfig,
+} from '../utils/excelStyleConfig';
 import { BulkEditModal } from './BulkEditModal';
 import {
   applyDynamicColumnFilters,
@@ -164,6 +173,9 @@ interface ReportsTableProps {
   programName?: string;
   isFlowmeterMode?: boolean;
   lowSpecMode?: boolean;
+  /** تنسيق Excel الحالي: يُطبق فوراً على اللوحة كما يُطبق على التصدير */
+  excelStyle?: ExcelTableStyleConfig;
+  activeAccentColor?: string;
 }
 
 function parseRecordTimestamp(rec: ReportRecord): number {
@@ -249,9 +261,21 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   programName,
   isFlowmeterMode = false,
   lowSpecMode = false,
+  excelStyle: excelStyleProp,
+  activeAccentColor,
 }) => {
   const { language, isRtl } = useLanguage();
   const isEn = language === 'en';
+  const excelStyle = normalizeExcelStyleConfig(
+    excelStyleProp ?? DEFAULT_EXCEL_STYLE_CONFIG
+  );
+  const excelHeaderColor = resolveEffectiveExcelHeaderColor(
+    excelStyle,
+    activeAccentColor
+  );
+  const excelTableDir = resolveSheetRightToLeft(excelStyle, language)
+    ? 'rtl'
+    : 'ltr';
   const excelInputRef = useRef<HTMLInputElement>(null);
   const [visibleLimit, setVisibleLimit] = useState<number>(5);
   const [collapseNonEssentialCols, setCollapseNonEssentialCols] = useState<boolean>(() =>
@@ -2312,7 +2336,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                           : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
                       }`}
                     >
-                      {rec.assignmentDelayMinutes} {isEn ? 'm' : 'د'} {isExceeded ? (isEn ? '· Overdue' : '· تجاوز') : ''}
+                      {formatNumberForStyle(rec.assignmentDelayMinutes || 0, excelStyle)} {isEn ? 'm' : 'د'} {isExceeded ? (isEn ? '· Overdue' : '· تجاوز') : ''}
                     </span>
                   </div>
 
@@ -2531,13 +2555,30 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               </span>
             </div>
 
+            {excelStyle.printTitle && (
+              <div
+                data-testid="reports-table-print-title"
+                className="text-center text-sm font-bold text-slate-800 dark:text-slate-100 pb-2"
+              >
+                {excelStyle.printTitle}
+              </div>
+            )}
             <div
               data-testid="reports-table-scroll-container"
+              dir={excelTableDir}
               className="glass-subtle w-full max-w-full overflow-x-auto overscroll-x-contain scroll-smooth touch-pan-x [-webkit-overflow-scrolling:touch] rounded-xl"
             >
-              <table className="w-full min-w-max text-[11.5px] text-center border-collapse">
+              <table
+                data-xl-style="true"
+                data-testid="reports-board-table"
+                data-xl-freeze-header={excelStyle.freezeHeader ? 'true' : 'false'}
+                data-xl-freeze-cols={excelStyle.freezeColumns}
+                data-xl-zebra={excelStyle.zebraStriping ? 'true' : 'false'}
+                className="w-full min-w-max text-center border-collapse"
+                style={excelStyleCssVars(excelStyle, excelHeaderColor) as React.CSSProperties}
+              >
                 <thead>
-                  <tr className="text-white" style={{ backgroundColor: 'var(--app-accent, #1E3A5F)' }}>
+                  <tr>
                     <th className="px-2.5 py-2.5 w-10 text-center">
                       <input
                         type="checkbox"
@@ -2554,6 +2595,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                         className="px-2.5 py-2.5 font-semibold whitespace-nowrap text-center"
                       >
                         {displayColumnTitle(col)}
+                        {excelStyle.autoFilter ? ' ▾' : ''}
                       </th>
                     ))}
                     {isFlowmeterActive && (
@@ -2595,6 +2637,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                         id={`report-row-${rec.id}`}
                         {...rowMotionProps}
                         data-highlighted={highlightedReportId === rec.id ? 'true' : undefined}
+                        data-selected={isSelected ? 'true' : undefined}
                         className={rowClassName}
                       >
                         <td className="px-2.5 py-2.5 text-center">
@@ -2736,7 +2779,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                                 return (
                                   <td key={col.key} className="px-2 py-2.5 font-mono-num font-bold whitespace-nowrap">
                                     <span className="text-red-700 dark:text-red-400">
-                                      {rec.assignmentDelayMinutes} {isEn ? 'm · Overdue' : 'د · تجاوز'}
+                                      {formatNumberForStyle(rec.assignmentDelayMinutes || 0, excelStyle)} {isEn ? 'm · Overdue' : 'د · تجاوز'}
                                     </span>
                                   </td>
                                 );
@@ -2744,7 +2787,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                               return (
                                 <td key={col.key} className="px-2 py-2.5 font-mono-num font-bold whitespace-nowrap">
                                   <span className="text-sky-700 dark:text-sky-400">
-                                    {rec.assignmentDelayMinutes} {isEn ? 'm' : 'د'}
+                                    {formatNumberForStyle(rec.assignmentDelayMinutes || 0, excelStyle)} {isEn ? 'm' : 'د'}
                                   </span>
                                 </td>
                               );
@@ -2930,8 +2973,47 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                     );
                   })}
                 </tbody>
-                {isFlowmeterActive && flowmeterCarryResult && (
+                {((isFlowmeterActive && flowmeterCarryResult) ||
+                  excelStyle.includeSummaryRow) && (
                   <tfoot>
+                    {excelStyle.includeSummaryRow && (
+                      <tr
+                        data-testid="reports-board-summary-row"
+                        className="font-bold border-t-2"
+                        style={{
+                          backgroundColor: '#E2E8F0',
+                          color: excelHeaderColor,
+                          borderColor: excelHeaderColor,
+                        }}
+                      >
+                        <td className="px-3 py-2 text-start" colSpan={2}>
+                          {isEn ? 'Total' : 'الإجمالي'} —{' '}
+                          {formatNumberForStyle(totalCount, excelStyle)}{' '}
+                          {isEn ? 'records' : 'سجل'}
+                        </td>
+                        <td
+                          className="px-2 py-2"
+                          colSpan={Math.max(1, displayedColumns.length - 1)}
+                        >
+                          {isEn ? 'Avg assignment delay' : 'متوسط دقائق الإسناد'}:{' '}
+                          {formatNumberForStyle(
+                            totalCount > 0
+                              ? Math.round(
+                                  sortedReports.reduce(
+                                    (sum, r) =>
+                                      sum + (Number(r.assignmentDelayMinutes) || 0),
+                                    0
+                                  ) / totalCount
+                                )
+                              : 0,
+                            excelStyle
+                          )}{' '}
+                          {isEn ? 'min' : 'دقيقة'}
+                        </td>
+                        <td className="px-2 py-2" />
+                      </tr>
+                    )}
+                    {isFlowmeterActive && flowmeterCarryResult && (
                     <tr className="bg-sky-500/15 font-bold text-slate-900 dark:text-slate-100 border-t-2 border-sky-500/40">
                       <td colSpan={displayedColumns.length + 1} className="px-3 py-2 text-start">
                         TOTAL — {isEn ? 'Net Water Distribution Quantity' : 'إجمالي كمية المياه الموزعة (الفروقات اليومية)'}
@@ -2950,6 +3032,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                           : ''}
                       </td>
                     </tr>
+                    )}
                   </tfoot>
                 )}
               </table>
