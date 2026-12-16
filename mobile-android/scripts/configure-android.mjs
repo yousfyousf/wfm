@@ -274,6 +274,39 @@ export function patchAppBuildGradle(targetAndroidDir = androidDir) {
     gradle = gradle.replace(/buildTypes\s*\{/, `${lintOptionsBlock}\n    buildTypes {`);
   }
 
+  // Release signing with ONE fixed keystore, so every published APK can be
+  // installed over the previous one without uninstalling (which would wipe
+  // the user's data). Credentials come only from the environment — never
+  // from the repo:
+  //   ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD,
+  //   ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+  // Without them the release build stays unsigned and local debug builds
+  // keep working exactly as before. CI sets them from GitHub Actions
+  // secrets and fails loudly if they are missing (see build-exe-apk.yml).
+  const signingMarker = '// wfm-release-signing (injected by configure-android.mjs)';
+  if (!gradle.includes(signingMarker)) {
+    const signingBlock = `
+    ${signingMarker}
+    signingConfigs {
+        release {
+            def keystorePath = System.getenv('ANDROID_KEYSTORE_PATH')
+            if (keystorePath) {
+                storeFile file(keystorePath)
+                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }`;
+    gradle = gradle.replace(/buildTypes\s*\{/, `${signingBlock}\n    buildTypes {`);
+    // Attach the config to the release build type only when a keystore is
+    // actually provided, so unsigned local release builds do not break.
+    gradle = gradle.replace(
+      /(release\s*\{\n)(\s*minifyEnabled)/,
+      `$1            if (System.getenv('ANDROID_KEYSTORE_PATH')) {\n                signingConfig signingConfigs.release\n            }\n$2`
+    );
+  }
+
   fs.writeFileSync(buildGradlePath, gradle, 'utf-8');
   console.log(`Updated Android app/build.gradle to versionCode ${dynamicCode} / versionName ${appVersion} with compileOptions and lintOptions.`);
 }

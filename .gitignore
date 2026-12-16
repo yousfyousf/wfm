@@ -44,3 +44,10 @@ rust-backend/target/
 .commit_msg*.txt
 *.tmp
 server-data/
+
+# Android release signing — NEVER commit the keystore or its passwords.
+# Losing/leaking it breaks or compromises every future APK update.
+*.keystore
+*.jks
+keystore.properties
+android-signing-secrets*.txt

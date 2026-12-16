@@ -325,16 +325,43 @@ jobs:
           node scripts/configure-android.mjs
           npx cap sync android
 
-      - name: Compile Android APK
+      # Release APKs MUST be signed with the one fixed keystore from
+      # secrets; a debug-signed APK (new key every CI run) cannot be
+      # installed over the previous version and forces users to uninstall
+      # and lose their data. Fail loudly instead of publishing that.
+      - name: Restore Android release keystore from secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -e
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing GitHub Actions secret $name — release APK signing is not configured. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD (Settings > Secrets and variables > Actions). Refusing to publish a debug-signed APK."
+              exit 1
+            fi
+          done
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/wfm-release.keystore"
+          test -s "$RUNNER_TEMP/wfm-release.keystore"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/wfm-release.keystore" >> "$GITHUB_ENV"
+
+      - name: Compile signed Android release APK
         working-directory: mobile-android/android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace --max-workers=2
+          ./gradlew assembleRelease --no-daemon --stacktrace --max-workers=2
           mkdir -p ../out
-          APK_PATH=$(find app/build/outputs/apk/debug -type f -name "*.apk" | head -n 1)
-          cp "${APK_PATH:-app/build/outputs/apk/debug/app-debug.apk}" ../out/BalaghatTracker-Android.apk
+          APK_PATH=$(find app/build/outputs/apk/release -type f -name "*.apk" | head -n 1)
+          cp "${APK_PATH:-app/build/outputs/apk/release/app-release.apk}" ../out/BalaghatTracker-Android.apk
           test -s ../out/BalaghatTracker-Android.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs ../out/BalaghatTracker-Android.apk
 
       - name: Upload APK to the release
         env:
