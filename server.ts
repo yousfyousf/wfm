@@ -3997,6 +3997,13 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
   });
 
+  // Unknown API routes must answer JSON 404, not fall through to the SPA
+  // HTML fallback (which returned 200 text/html for GET /api/<unknown>).
+  app.use('/api', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(404).json({ ok: false, code: 'not_found', error: 'المسار المطلوب غير موجود.' });
+  });
+
   if (!serverEnv.isProduction) {
     app.use((req, res, next) => {
       const accept = String(req.headers.accept || '');
