@@ -43,6 +43,9 @@ interface SettingsResponse {
     webhookConfigured: boolean;
     alertSendingConfigured: boolean;
     alertTemplateConfigured: boolean;
+    companionConfigured?: boolean;
+    telegramConfigured?: boolean;
+    dailyEmailConfigured?: boolean;
     health: {
       pending: number;
       failed: number;
@@ -302,6 +305,24 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
               ? 'Configured (text, 24h window)'
               : 'مُعدّ (نص، نافذة 24 ساعة)',
           isEn ? 'Not configured (token/phone id missing)' : 'غير مُعدّ (التوكن/معرف الرقم مفقود)'
+        )}
+        {statusRow(
+          isEn ? 'Companion device (group notifications)' : 'الجهاز المرافق (إشعارات الجروب)',
+          Boolean(connection?.companionConfigured),
+          isEn ? 'Configured (device key set)' : 'مُعدّ (مفتاح الجهاز مضبوط)',
+          isEn ? 'Not configured (COMPANION_DEVICE_KEY missing)' : 'غير مُعدّ (COMPANION_DEVICE_KEY مفقود)'
+        )}
+        {statusRow(
+          isEn ? 'Telegram (free daily Excel + alerts)' : 'تيليجرام (Excel يومي وتنبيهات مجاناً)',
+          Boolean(connection?.telegramConfigured),
+          isEn ? 'Configured' : 'مُعدّ',
+          isEn ? 'Not configured (bot token/chat id missing)' : 'غير مُعدّ (توكن البوت/معرف المحادثة مفقود)'
+        )}
+        {statusRow(
+          isEn ? 'Daily Excel by email' : 'Excel اليومي بالبريد',
+          Boolean(connection?.dailyEmailConfigured),
+          isEn ? 'Configured' : 'مُعدّ',
+          isEn ? 'Not configured (DAILY_EXPORT_EMAIL missing)' : 'غير مُعدّ (DAILY_EXPORT_EMAIL مفقود)'
         )}
         <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
           {isEn ? 'Last import' : 'آخر استيراد'}:{' '}

@@ -16,6 +16,8 @@ export interface SendEmailSummaryInput {
   subject?: unknown;
   body?: unknown;
   html?: unknown;
+  /** Optional file attachments (e.g. the daily Excel). Server-built only. */
+  attachments?: Array<{ filename: string; content: Buffer }>;
 }
 
 export interface SendEmailSummaryOutcome {
@@ -128,6 +130,14 @@ export function createEmailSummarySender(deps?: {
             subject,
             text: body,
             html,
+            ...(input.attachments?.length
+              ? {
+                  attachments: input.attachments.map((attachment) => ({
+                    filename: attachment.filename,
+                    content: attachment.content.toString('base64'),
+                  })),
+                }
+              : {}),
           }),
           signal: controller.signal,
         });
@@ -196,6 +206,14 @@ export function createEmailSummarySender(deps?: {
           subject,
           text: body,
           html,
+          ...(input.attachments?.length
+            ? {
+                attachments: input.attachments.map((attachment) => ({
+                  filename: attachment.filename,
+                  content: attachment.content,
+                })),
+              }
+            : {}),
         });
         return {
           ok: true,

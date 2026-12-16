@@ -91,6 +91,21 @@ import {
   FLOWMETER_MONTHLY_TEMPLATE_ID,
 } from './server/whatsappCommands.js';
 import {
+  isTelegramConfigured,
+  parseTelegramUpdate,
+  sendTelegramDocument,
+  sendTelegramMessage,
+  telegramEnv,
+  verifyTelegramWebhookSecret,
+} from './server/telegramChannel.js';
+import {
+  isCompanionConfigured,
+  isCompanionGroupAllowed,
+  looksLikeReportMessage,
+  parseCompanionPayload,
+  verifyCompanionDeviceKey,
+} from './server/companionIntake.js';
+import {
   createMediaStore,
   parseByteRange,
   toPublicMediaMeta,
@@ -481,9 +496,19 @@ async function startServer() {
   let lastWhatsAppAlertAt = 0;
   const alertSupervisorOnFailure = (reason: string) => {
     const settings = whatsAppSettingsStore.get();
-    if (!settings.alertsEnabled || !settings.alertPhone) return;
+    if (!settings.alertsEnabled) return;
+    const telegram = telegramEnv();
+    if (!settings.alertPhone && !isTelegramConfigured(telegram)) return;
     if (Date.now() - lastWhatsAppAlertAt < 5 * 60 * 1000) return;
     lastWhatsAppAlertAt = Date.now();
+    // Free channel first-class: Telegram needs no template/24h window.
+    if (isTelegramConfigured(telegram)) {
+      void sendTelegramMessage({
+        text: `تنبيه نظام المتابعة: حدثت مشكلة في تسجيل/استيراد البلاغات. ${reason}`,
+        env: telegram,
+      }).catch(() => undefined);
+    }
+    if (!settings.alertPhone) return;
     void sendWhatsAppAlert({
       toPhone: settings.alertPhone,
       text: `تنبيه نظام المتابعة: حدثت مشكلة في تسجيل/استيراد بلاغات واتساب. ${reason}`,
@@ -3718,6 +3743,12 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   // ones stay pending and trigger a verify alert instead.
   const notifySupervisorWhatsApp = (text: string) => {
     const settings = whatsAppSettingsStore.get();
+    // Telegram (free, no template) mirrors every supervisor confirmation /
+    // alert so the free path works even without WhatsApp Business API.
+    const telegram = telegramEnv();
+    if (isTelegramConfigured(telegram)) {
+      void sendTelegramMessage({ text, env: telegram }).catch(() => undefined);
+    }
     if (!settings.alertPhone) return;
     void sendWhatsAppAlert({
       toPhone: settings.alertPhone,
@@ -3725,20 +3756,42 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       env: whatsAppAlertEnv(),
     }).catch(() => undefined);
   };
-  const autoRegisterWhatsAppMessage = (message: {
-    messageId: string;
-    from: string;
-    senderName: string;
-    text: string;
-  }) => {
+  type AutoRegisterOutcome = {
+    status: 'registered' | 'duplicate' | 'needs_review' | 'pending' | 'refused' | 'failed';
+    detail: string;
+  };
+  const autoRegisterWhatsAppMessage = (
+    message: {
+      messageId: string;
+      from: string;
+      senderName: string;
+      text: string;
+    },
+    options?: {
+      /**
+       * Supervisor commands are executed only for the verified supervisor
+       * WhatsApp number. Companion (group notification, sender = display
+       * name) and Telegram intake pass false: a display name is not proof
+       * of identity, so commands there are treated as plain reports /
+       * sent to review instead of being executed.
+       */
+      allowCommands?: boolean;
+      /** Custom reply channel; default is WhatsApp back to the sender. */
+      reply?: (text: string) => void;
+    }
+  ): AutoRegisterOutcome => {
     const settings = whatsAppSettingsStore.get();
-    const replyToSender = (text: string) => {
-      void sendWhatsAppAlert({
-        toPhone: message.from,
-        text,
-        env: whatsAppAlertEnv(),
-      }).catch(() => undefined);
-    };
+    const allowCommands = options?.allowCommands !== false;
+    const replyToSender =
+      options?.reply ||
+      ((text: string) => {
+        if (!message.from) return;
+        void sendWhatsAppAlert({
+          toPhone: message.from,
+          text,
+          env: whatsAppAlertEnv(),
+        }).catch(() => undefined);
+      });
     const markImportImported = () => {
       const item = whatsAppImportStore
         .list()
@@ -3760,14 +3813,28 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     // passive auto-registration is off — they are direct instructions.
     const flowmeterCommand = isFlowmeterCommand(message.text);
     const reportCommand = !flowmeterCommand && isReportCommand(message.text);
-    if (flowmeterCommand || reportCommand) {
+    if ((flowmeterCommand || reportCommand) && !allowCommands) {
+      // Group-notification / Telegram intake: sender identity is a display
+      // name, not a verified number. A flowmeter command is never executed
+      // from here; it waits for review and the supervisor is alerted. A
+      // report command simply falls through as a normal report message.
+      if (flowmeterCommand) {
+        notifySupervisorWhatsApp(
+          'تنبيه نظام المتابعة: وصل أمر قراءة فلوميتر عبر الجروب/تيليجرام ولم يُنفَّذ تلقائياً (الأوامر تُنفَّذ من رقم المشرف فقط)؛ الرسالة بانتظار المراجعة في البرنامج.'
+        );
+        return {
+          status: 'needs_review',
+          detail: 'أمر فلوميتر من الجروب: لم يُنفَّذ تلقائياً وبانتظار المراجعة.',
+        };
+      }
+    } else if (flowmeterCommand || reportCommand) {
       const supervisorDigits = settings.alertPhone.replace(/\D/g, '');
       const senderDigits = message.from.replace(/\D/g, '');
       if (!supervisorDigits) {
         replyToSender(
           'أوامر التسجيل غير مفعّلة بعد: يلزم ضبط رقم المشرف المربوط في لوحة التحكم (إعدادات واتساب) أولاً.'
         );
-        return;
+        return { status: 'refused', detail: 'رقم المشرف المربوط غير مضبوط بعد.' };
       }
       if (!senderDigits.endsWith(supervisorDigits.slice(-9))) {
         replyToSender(
@@ -3776,7 +3843,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         notifySupervisorWhatsApp(
           `تنبيه نظام المتابعة: وصل أمر تسجيل واتساب من رقم غير مربوط (${message.from}) وتم رفضه ولم يُنفَّذ.`
         );
-        return;
+        return { status: 'refused', detail: 'أمر من رقم غير مربوط بالمشرف؛ تم الرفض.' };
       }
       if (flowmeterCommand) {
         try {
@@ -3785,7 +3852,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
           });
           if (!parsed.ok || !parsed.data) {
             replyToSender(flowmeterCommandHelpText(parsed));
-            return;
+            return { status: 'needs_review', detail: flowmeterCommandHelpText(parsed) };
           }
           const data = parsed.data;
           const supervisorWorkspace = resolveSupervisorWorkspace();
@@ -3803,7 +3870,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
               `لم يتم التسجيل: توجد قراءة مسجلة مسبقاً لمنطقة «${data.region}» بتاريخ ${data.date} (قبل: ${duplicate.customValues?.flowmeter_reading_before ?? '-'}، بعد: ${duplicate.customValues?.flowmeter_reading ?? '-'}، الكمية: ${duplicate.customValues?.flowmeter_quantity ?? '-'}). لن يتم تكرارها أو استبدالها تلقائياً؛ عدّلها من قالب القراءة في البرنامج إن لزم.`
             );
             markImportImported();
-            return;
+            return { status: 'duplicate', detail: 'قراءة فلوميتر مسجلة مسبقاً لنفس المنطقة والتاريخ.' };
           }
           const record = buildFlowmeterWorkspaceRecord(data, {
             operatorName: message.senderName || 'المشرف (واتساب)',
@@ -3820,21 +3887,24 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
             },
           });
           markImportImported();
-          replyToSender(
-            `تم تسجيل قراءة الفلوميتر بنجاح في قالب القراءة:\nالمنطقة: ${data.region}\nالتاريخ: ${data.date}\nقبل: ${data.before}\nبعد: ${data.after}\nالكمية المحسوبة: ${data.quantity}`
-          );
+          const confirmation = `تم تسجيل قراءة الفلوميتر بنجاح في قالب القراءة:\nالمنطقة: ${data.region}\nالتاريخ: ${data.date}\nقبل: ${data.before}\nبعد: ${data.after}\nالكمية المحسوبة: ${data.quantity}`;
+          replyToSender(confirmation);
+          return { status: 'registered', detail: confirmation };
         } catch (err) {
           whatsAppImportStore.recordFailure(
             `فشل تنفيذ أمر قراءة الفلوميتر: ${err instanceof Error ? err.message : 'خطأ غير معروف'}`
           );
           replyToSender('تعذر تنفيذ أمر تسجيل القراءة حالياً؛ حاول مرة أخرى أو سجّلها من البرنامج.');
+          return { status: 'failed', detail: 'تعذر تنفيذ أمر تسجيل القراءة حالياً.' };
         }
-        return;
       }
       // Report command from the supervisor: fall through to the report
       // registration below (confirmation goes back to the supervisor).
     } else if (!settings.autoRegisterEnabled) {
-      return;
+      return {
+        status: 'pending',
+        detail: 'التسجيل التلقائي معطّل من لوحة التحكم؛ الرسالة محفوظة بانتظار المراجعة.',
+      };
     }
     try {
       const { text: commandText, commanded } = stripRegisterCommand(message.text);
@@ -3845,18 +3915,17 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       if (parsed.needsReview) {
         // Ask the sender for exactly what is missing — never guess.
         const clarification = `لم أستطع تسجيل البلاغ بعد؛ البيانات الناقصة: ${parsed.missingFields.join('، ') || 'بيانات غير واضحة'}. يرجى إرسالها بصيغة واضحة مثال:\nأمر العمل: WO-12345\nالموقع: الروضة\nنوع البلاغ: تسرب مياه\nوقت الاستلام: 08:10\nوقت الإسناد: 08:20\nثم اكتب «سجّلها».`;
-        void sendWhatsAppAlert({
-          toPhone: message.from,
-          text: clarification,
-          env: whatsAppAlertEnv(),
-        }).catch(() => undefined);
+        replyToSender(clarification);
         const supervisorDigits = settings.alertPhone.replace(/\D/g, '');
-        if (!message.from.replace(/\D/g, '').endsWith(supervisorDigits.slice(-9))) {
+        const senderIsSupervisor =
+          Boolean(supervisorDigits) &&
+          message.from.replace(/\D/g, '').endsWith(supervisorDigits.slice(-9));
+        if (!senderIsSupervisor) {
           notifySupervisorWhatsApp(
-            `تنبيه نظام المتابعة: وصلت رسالة واتساب${commanded ? ' بأمر «سجّلها»' : ''} لم تُسجَّل لعدم اكتمال بياناتها (${parsed.missingFields.join('، ') || 'ثقة منخفضة'})، وطُلب توضيح من المرسل. الرسالة بانتظار المراجعة في البرنامج.`
+            `تنبيه نظام المتابعة: وصلت رسالة بلاغ${commanded ? ' بأمر «سجّلها»' : ''} لم تُسجَّل لعدم اكتمال بياناتها (${parsed.missingFields.join('، ') || 'ثقة منخفضة'}). الرسالة بانتظار المراجعة في البرنامج.`
           );
         }
-        return;
+        return { status: 'needs_review', detail: clarification };
       }
       const record = parsedToReportRecord(parsed, {
         name: message.senderName || 'استيراد واتساب',
@@ -3873,9 +3942,9 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
             )
         : undefined;
       const targetKey = supervisorWorkspace?.userKey;
-      const existing = targetKey
-        ? (userWorkspacesStore.getWorkspace(targetKey) as { reports?: Array<{ workOrder?: string }> } | null)
-        : null;
+      const existing = userWorkspacesStore.getWorkspace(
+        targetKey || 'whatsapp-cloud-import'
+      ) as { reports?: Array<{ workOrder?: string }> } | null;
       const duplicate = (existing?.reports || []).some(
         (r) => r.workOrder && r.workOrder === record.workOrder
       );
@@ -3898,28 +3967,273 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
           ? `تأكيد نظام المتابعة: بلاغ ${record.workOrder} مسجل مسبقاً ولم يُكرَّر.`
           : `تم تسجيل البلاغ بنجاح:\nأمر العمل: ${record.workOrder}\nالموقع: ${record.location}\nالنوع: ${record.reportType || '-'}\nالمقاول: ${record.contractor || '-'}\nوقت الاستلام: ${record.whatsappReceivedTime || '-'} · وقت الإسناد: ${record.assignmentTime || '-'} · التأخير: ${record.assignmentDelayMinutes} دقيقة${record.assignmentIssue ? `\nسبب التأخير: ${record.assignmentIssue}` : ''}`;
         const supervisorDigits = settings.alertPhone.replace(/\D/g, '');
-        if (!message.from.replace(/\D/g, '').endsWith(supervisorDigits.slice(-9))) {
-          void sendWhatsAppAlert({
-            toPhone: message.from,
-            text: confirmationText,
-            env: whatsAppAlertEnv(),
-          }).catch(() => undefined);
-        }
+        const senderIsSupervisor =
+          Boolean(supervisorDigits) &&
+          message.from.replace(/\D/g, '').endsWith(supervisorDigits.slice(-9));
+        if (!senderIsSupervisor) replyToSender(confirmationText);
         notifySupervisorWhatsApp(
           duplicate
             ? `تأكيد نظام المتابعة: بلاغ ${record.workOrder} مسجل مسبقاً ولم يُكرَّر.`
-            : `تم تسجيل بلاغ جديد تلقائياً من واتساب:\nأمر العمل: ${record.workOrder}\nالموقع: ${record.location}\nالنوع: ${record.reportType || '-'}\nالمقاول: ${record.contractor || '-'}\nوقت الاستلام: ${record.whatsappReceivedTime || '-'} · وقت الإسناد: ${record.assignmentTime || '-'} · التأخير: ${record.assignmentDelayMinutes} دقيقة${record.assignmentIssue ? `\nسبب التأخير: ${record.assignmentIssue}` : ''}`
+            : `تم تسجيل بلاغ جديد تلقائياً:\nأمر العمل: ${record.workOrder}\nالموقع: ${record.location}\nالنوع: ${record.reportType || '-'}\nالمقاول: ${record.contractor || '-'}\nوقت الاستلام: ${record.whatsappReceivedTime || '-'} · وقت الإسناد: ${record.assignmentTime || '-'} · التأخير: ${record.assignmentDelayMinutes} دقيقة${record.assignmentIssue ? `\nسبب التأخير: ${record.assignmentIssue}` : ''}`
         );
       }
+      return {
+        status: duplicate ? 'duplicate' : 'registered',
+        detail: duplicate
+          ? `بلاغ ${record.workOrder} مسجل مسبقاً ولم يُكرَّر.`
+          : `تم تسجيل البلاغ ${record.workOrder} (${record.location}) بنجاح.`,
+      };
     } catch (err) {
       whatsAppImportStore.recordFailure(
         `فشل التسجيل التلقائي: ${err instanceof Error ? err.message : 'خطأ غير معروف'}`
       );
-      alertSupervisorOnFailure('فشل التسجيل التلقائي لبلاغ واتساب؛ يرجى التأكد في البرنامج.');
+      alertSupervisorOnFailure('فشل التسجيل التلقائي لبلاغ؛ يرجى التأكد في البرنامج.');
+      return { status: 'failed', detail: 'فشل التسجيل التلقائي؛ تم تنبيه المشرف.' };
     }
   };
 
+  // ---- Free group capture: companion device + Telegram (no WhatsApp
+  // automation, no unofficial libraries, no paid service) ----
+  // Companion: Android app on the second number's device forwards the
+  // WhatsApp group notifications it already receives (explicit
+  // NotificationListenerService permission) with a per-device key.
+  app.get('/api/companion/health', (req, res) => {
+    if (!isCompanionConfigured()) {
+      res.status(503).json({
+        ok: false,
+        error: 'استقبال الجهاز المرافق غير مُعدّ على الخادم (COMPANION_DEVICE_KEY).',
+      });
+      return;
+    }
+    if (!verifyCompanionDeviceKey(req.headers['x-device-key'])) {
+      res.status(401).json({ ok: false, error: 'مفتاح الجهاز غير صحيح.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      serverTime: new Date().toISOString(),
+      autoRegisterEnabled: whatsAppSettingsStore.get().autoRegisterEnabled,
+      groupAllowlistConfigured: Boolean((process.env.COMPANION_GROUP_NAMES || '').trim()),
+      telegramConfigured: isTelegramConfigured(telegramEnv()),
+    });
+  });
+
+  app.post('/api/companion/messages', async (req, res) => {
+    if (!isCompanionConfigured()) {
+      res.status(503).json({
+        ok: false,
+        error: 'استقبال الجهاز المرافق غير مُعدّ على الخادم (COMPANION_DEVICE_KEY).',
+      });
+      return;
+    }
+    if (!verifyCompanionDeviceKey(req.headers['x-device-key'])) {
+      if (!takeRateLimitSlot(`companion-auth:${getRequestIp(req)}`, 20, 10 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'محاولات كثيرة؛ انتظر قليلاً.' });
+        return;
+      }
+      whatsAppImportStore.recordFailure('رفض رسالة جهاز مرافق: مفتاح جهاز غير صحيح.');
+      alertSupervisorOnFailure('وصلت رسالة بمفتاح جهاز مرافق غير صحيح وتم رفضها.');
+      res.status(401).json({ ok: false, error: 'مفتاح الجهاز غير صحيح.' });
+      return;
+    }
+    if (!takeRateLimitSlot(`companion:${getRequestIp(req)}`, 300, 10 * 60 * 1000)) {
+      res.status(429).json({ ok: false, error: 'تجاوز حد الإرسال المؤقت.' });
+      return;
+    }
+    const messages = parseCompanionPayload(req.body);
+    if (messages.length === 0) {
+      res.status(400).json({ ok: false, error: 'لا توجد رسالة صالحة في الطلب.' });
+      return;
+    }
+    await whatsAppImportStore.refreshFromDurable();
+    const knownIds = new Set(
+      whatsAppImportStore.list().map((i) => i.messageId).filter(Boolean)
+    );
+    const results: Array<{ messageId: string; status: string; detail: string }> = [];
+    for (const message of messages) {
+      if (!isCompanionGroupAllowed(message.groupName)) {
+        results.push({
+          messageId: message.messageId,
+          status: 'ignored',
+          detail: `الجروب «${message.groupName || 'بدون اسم'}» غير مدرج في قائمة الجروبات المسموحة.`,
+        });
+        continue;
+      }
+      if (!looksLikeReportMessage(message.text)) {
+        // Ordinary group chatter: never stored, never alerted.
+        results.push({
+          messageId: message.messageId,
+          status: 'ignored',
+          detail: 'رسالة جروب عادية لا تشبه بلاغاً؛ تم تجاهلها دون حفظ.',
+        });
+        continue;
+      }
+      if (knownIds.has(message.messageId)) {
+        results.push({
+          messageId: message.messageId,
+          status: 'duplicate',
+          detail: 'هذه الرسالة وصلت من قبل ولم تُكرَّر.',
+        });
+        continue;
+      }
+      knownIds.add(message.messageId);
+      whatsAppImportStore.addMessages([
+        {
+          messageId: message.messageId,
+          from: message.groupName ? `جروب: ${message.groupName}`.slice(0, 40) : 'جهاز مرافق',
+          senderName: message.senderName,
+          text: message.text,
+        },
+      ]);
+      const outcome = autoRegisterWhatsAppMessage(
+        {
+          messageId: message.messageId,
+          from: '',
+          senderName: message.senderName,
+          text: message.text,
+        },
+        { allowCommands: false, reply: () => undefined }
+      );
+      results.push({ messageId: message.messageId, ...outcome });
+    }
+    await whatsAppImportStore.flushPersistence().catch(() => undefined);
+    res.json({ ok: true, results });
+  });
+
+  // Optional Telegram group intake (official Bot API, free). Only the
+  // configured chat is accepted for registration; /start or /id replies
+  // with the chat id so setup needs no third-party tool.
+  app.post('/api/telegram/webhook', async (req, res) => {
+    const telegram = telegramEnv();
+    if (!telegram.botToken || !telegram.webhookSecret) {
+      res.status(503).json({ ok: false, error: 'Telegram webhook is not configured.' });
+      return;
+    }
+    if (!verifyTelegramWebhookSecret(req.headers['x-telegram-bot-api-secret-token'], telegram)) {
+      res.status(403).json({ ok: false, error: 'Invalid secret token.' });
+      return;
+    }
+    const inbound = parseTelegramUpdate(req.body);
+    if (!inbound) {
+      res.json({ ok: true, ignored: true });
+      return;
+    }
+    const reply = (text: string) => {
+      void sendTelegramMessage({ chatId: inbound.chatId, text, env: telegram }).catch(
+        () => undefined
+      );
+    };
+    if (/^\/(start|id)\b/i.test(inbound.text)) {
+      reply(
+        `معرف هذه المحادثة (chat_id) هو: ${inbound.chatId}\nضعه في TELEGRAM_CHAT_ID على الخادم لتفعيل الاستقبال والتقارير اليومية هنا.`
+      );
+      res.json({ ok: true });
+      return;
+    }
+    if (!telegram.chatId || inbound.chatId !== telegram.chatId) {
+      res.json({ ok: true, ignored: true });
+      return;
+    }
+    if (!looksLikeReportMessage(inbound.text)) {
+      res.json({ ok: true, ignored: true });
+      return;
+    }
+    await whatsAppImportStore.refreshFromDurable();
+    const known = whatsAppImportStore.list().some((i) => i.messageId === inbound.messageId);
+    if (known) {
+      res.json({ ok: true, duplicate: true });
+      return;
+    }
+    whatsAppImportStore.addMessages([
+      {
+        messageId: inbound.messageId,
+        from: inbound.chatTitle ? `تيليجرام: ${inbound.chatTitle}`.slice(0, 40) : 'تيليجرام',
+        senderName: inbound.senderName,
+        text: inbound.text,
+      },
+    ]);
+    const outcome = autoRegisterWhatsAppMessage(
+      {
+        messageId: inbound.messageId,
+        from: '',
+        senderName: inbound.senderName,
+        text: inbound.text,
+      },
+      { allowCommands: false, reply }
+    );
+    await whatsAppImportStore.flushPersistence().catch(() => undefined);
+    res.json({ ok: true, ...outcome });
+  });
+
   let dailyExportRunning = false;
+  /**
+   * Deliver an Excel file over every configured channel: WhatsApp
+   * (official API, when configured), Telegram (free Bot API) and email
+   * with attachment (existing SMTP/Resend setup; DAILY_EXPORT_EMAIL).
+   * Success = at least one configured channel delivered. Unconfigured
+   * channels are skipped, not failures — so Telegram alone is a complete
+   * free replacement for the WhatsApp send.
+   */
+  const deliverExcelToSupervisor = async (params: {
+    buffer: Buffer;
+    filename: string;
+    caption: string;
+  }): Promise<{ ok: boolean; error?: string; channels: string[] }> => {
+    const settings = whatsAppSettingsStore.get();
+    const attempts: Array<{ channel: string; ok: boolean; error?: string }> = [];
+    const telegram = telegramEnv();
+    if (isTelegramConfigured(telegram)) {
+      const outcome = await sendTelegramDocument({
+        buffer: params.buffer,
+        filename: params.filename,
+        caption: params.caption,
+        env: telegram,
+      });
+      attempts.push({ channel: 'telegram', ...outcome });
+    }
+    const dailyEmail = (process.env.DAILY_EXPORT_EMAIL || '').trim();
+    if (dailyEmail) {
+      const outcome = await emailSummarySender.sendSummaryEmail({
+        recipient: dailyEmail,
+        subject: params.filename.replace(/\.xlsx$/i, ''),
+        body: params.caption,
+        attachments: [{ filename: params.filename, content: params.buffer }],
+      });
+      attempts.push({
+        channel: 'email',
+        ok: outcome.ok,
+        ...(outcome.ok ? {} : { error: outcome.message }),
+      });
+    }
+    if (settings.alertPhone && isWhatsAppAlertConfigured(whatsAppAlertEnv())) {
+      const outcome = await sendWhatsAppDocument({
+        toPhone: settings.alertPhone,
+        buffer: params.buffer,
+        filename: params.filename,
+        caption: params.caption,
+        env: {
+          ...whatsAppAlertEnv(),
+          exportTemplateName: process.env.WHATSAPP_EXPORT_TEMPLATE || undefined,
+        },
+      });
+      attempts.push({ channel: 'whatsapp', ...outcome });
+    }
+    const delivered = attempts.filter((attempt) => attempt.ok).map((a) => a.channel);
+    if (delivered.length > 0) return { ok: true, channels: delivered };
+    if (attempts.length === 0) {
+      return {
+        ok: false,
+        channels: [],
+        error:
+          'لا توجد قناة إرسال مُعدّة: اضبط تيليجرام (TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID) أو البريد (DAILY_EXPORT_EMAIL مع SMTP/Resend) أو WhatsApp Business API.',
+      };
+    }
+    return {
+      ok: false,
+      channels: [],
+      error: attempts.map((a) => `${a.channel}: ${a.error || 'فشل'}`).join(' | ').slice(0, 300),
+    };
+  };
   const runDailyWhatsAppExport = async (forDate: string) => {
     if (dailyExportRunning) return { ok: false, error: 'التصدير اليومي يعمل بالفعل.' };
     dailyExportRunning = true;
@@ -3936,15 +4250,10 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         allReports as Parameters<typeof buildDailySummaryExcel>[0],
         forDate
       );
-      const outcome = await sendWhatsAppDocument({
-        toPhone: settings.alertPhone,
+      const outcome = await deliverExcelToSupervisor({
         buffer: built.buffer,
         filename: built.filename,
         caption: `متابعة البلاغات اليومية من ${built.fromDate} إلى ${built.toDate}: ${built.count} بلاغ (الأعمدة التسعة المعتادة).`,
-        env: {
-          ...whatsAppAlertEnv(),
-          exportTemplateName: process.env.WHATSAPP_EXPORT_TEMPLATE || undefined,
-        },
       });
       whatsAppSettingsStore.update({
         lastDailyExportAt: new Date().toISOString(),
@@ -3987,15 +4296,10 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         allReports as Parameters<typeof buildFullMonthExcel>[0],
         monthYear
       );
-      const outcome = await sendWhatsAppDocument({
-        toPhone: settings.alertPhone,
+      const outcome = await deliverExcelToSupervisor({
         buffer: built.buffer,
         filename: built.filename,
         caption: `تقرير الشهر الكامل ${monthYear} بكل الأعمدة: ${built.count} بلاغ.`,
-        env: {
-          ...whatsAppAlertEnv(),
-          exportTemplateName: process.env.WHATSAPP_EXPORT_TEMPLATE || undefined,
-        },
       });
       whatsAppSettingsStore.update({
         lastMonthlyExportAt: new Date().toISOString(),
@@ -4072,6 +4376,9 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         webhookConfigured: whatsAppWebhookConfigured,
         alertSendingConfigured: isWhatsAppAlertConfigured(env),
         alertTemplateConfigured: Boolean(env.templateName),
+        companionConfigured: isCompanionConfigured(),
+        telegramConfigured: isTelegramConfigured(telegramEnv()),
+        dailyEmailConfigured: Boolean((process.env.DAILY_EXPORT_EMAIL || '').trim()),
         health: whatsAppImportStore.health(whatsAppWebhookConfigured),
         lastError: items.find((i) => i.status === 'failed')?.error || null,
       },

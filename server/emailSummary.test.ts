@@ -86,3 +86,23 @@ test('sends via SMTP transport when SMTP credentials are configured', async () =
   assert.equal((sentOptions as Record<string, unknown> | null)?.to, 'target@example.com');
   assert.equal((sentOptions as Record<string, unknown> | null)?.from, 'sender@gmail.com');
 });
+
+test('sends Excel attachment via Resend as base64', async () => {
+  let parsed: { attachments?: Array<{ filename: string; content: string }> } = {};
+  const sender = createEmailSummarySender({
+    getEnv: () => ({ RESEND_API_KEY: 're_test', EMAIL_FROM: 'noreply@example.com' }),
+    fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      parsed = JSON.parse(String(init?.body || '{}')) as typeof parsed;
+      return new Response(JSON.stringify({ id: 'email_2' }), { status: 200 });
+    }) as typeof fetch,
+  });
+  const outcome = await sender.sendSummaryEmail({
+    recipient: 'supervisor@example.com',
+    subject: 'متابعة البلاغات اليومية',
+    body: 'مرفق تقرير اليوم',
+    attachments: [{ filename: 'daily.xlsx', content: Buffer.from('xlsx') }],
+  });
+  assert.equal(outcome.ok, true);
+  assert.equal(parsed.attachments?.[0]?.filename, 'daily.xlsx');
+  assert.equal(parsed.attachments?.[0]?.content, Buffer.from('xlsx').toString('base64'));
+});
