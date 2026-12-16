@@ -38,6 +38,8 @@ import {
   createUserApprovalStore,
   createUserRegistrationStore,
   hashDeviceSecret,
+  hashOperatorPassword,
+  verifyOperatorPasswordHash,
   isValidOperatorPassword,
   OPERATOR_PASSWORD_MIN_LENGTH,
   toPublicTelemetryEvent,
@@ -384,17 +386,19 @@ async function startServer() {
     );
   }
   socialStore.ensureWelcomePost();
+  // Durable (SQL) persistence failure must not make editing impossible in
+  // publishes without SQL (AI Studio): the change is already applied and
+  // saved locally/in-memory, so succeed with an explicit warning header
+  // instead of a blocking 503. Durability across republishes still needs
+  // SQL_* (documented); nothing is silently pretended to be durable.
   const flushSocialOr503 = async (res: express.Response): Promise<boolean> => {
     try {
       await socialStore.flushPersistence();
-      return true;
-    } catch {
-      res.status(503).json({
-        ok: false,
-        error: 'تعذر الحفظ الدائم حالياً، حاول مرة أخرى بعد قليل.',
-      });
-      return false;
+    } catch (err) {
+      console.error('Social durable persistence failed; change kept locally only:', err instanceof Error ? err.message : err);
+      res.setHeader('X-Persistence-Warning', 'local-only; configure SQL_* for durability across republishes');
     }
+    return true;
   };
 
   const isHttpsRequest = (req: express.Request): boolean => {
@@ -1495,6 +1499,65 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
   });
 
+  // ---- Owner dashboard password (OTP first time only) ----
+  // The scrypt hash lives in a server-signed credential blob kept by the
+  // owner's browser, so it survives republishes without a database and can
+  // never be forged/tampered (HMAC with the dashboard signing secret).
+  // Plaintext passwords are never stored or returned. A new device without
+  // the blob uses OTP again (also the forgot-password path), then sets a
+  // fresh password/blob.
+  const signOwnerCredential = (email: string, passwordHash: string): string => {
+    const payload = Buffer.from(JSON.stringify({ v: 1, email, hash: passwordHash, iat: Date.now() }), 'utf8').toString('base64url');
+    const sig = crypto.createHmac('sha256', serverEnv.dashboardSigningSecret).update(`owner-cred.${payload}`).digest('base64url');
+    return `cred_v1.${payload}.${sig}`;
+  };
+  const parseOwnerCredential = (blob: unknown): { email: string; hash: string } | null => {
+    if (typeof blob !== 'string') return null;
+    const parts = blob.split('.');
+    if (parts.length !== 3 || parts[0] !== 'cred_v1') return null;
+    const expected = crypto.createHmac('sha256', serverEnv.dashboardSigningSecret).update(`owner-cred.${parts[1]}`).digest('base64url');
+    const a = Buffer.from(parts[2]); const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    try {
+      const c = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { email?: unknown; hash?: unknown };
+      if (typeof c.email !== 'string' || typeof c.hash !== 'string') return null;
+      return { email: c.email, hash: c.hash };
+    } catch { return null; }
+  };
+
+  app.post('/api/dashboard/set-password', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const auth = requireOwnerSession(req, res);
+    if (!auth) return;
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!isValidOperatorPassword(password)) {
+      res.status(400).json({ ok: false, error: `كلمة السر يجب أن تكون ${OPERATOR_PASSWORD_MIN_LENGTH} أحرف على الأقل.` });
+      return;
+    }
+    res.json({ ok: true, credential: signOwnerCredential(auth.email, hashOperatorPassword(password)) });
+  });
+
+  app.post('/api/dashboard/password-login', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!takeRateLimitSlot(`dashboard-password-login:${getRequestIp(req)}:${email}`, 10, 15 * 60 * 1000)) {
+      res.status(429).json({ ok: false, error: 'تم تجاوز عدد المحاولات. يرجى المحاولة لاحقاً.' });
+      return;
+    }
+    const cred = parseOwnerCredential(req.body?.credential);
+    const ok = email === OWNER_EMAIL && cred?.email === email && verifyOperatorPasswordHash(cred?.hash ?? '', password);
+    if (!ok) {
+      res.status(401).json({ ok: false, error: 'البريد الإلكتروني أو كلمة السر غير صحيحة، أو يلزم التحقق بـOTP على هذا الجهاز أولاً.' });
+      return;
+    }
+    const requestedTtlMs = resolveRequestedTtlMs(req.body?.stayDays);
+    const sessionToken = ownerSessionStore.createSession(email, { ttlMs: requestedTtlMs, isOwner: true });
+    const createdInfo = ownerSessionStore.getSession(sessionToken);
+    setOwnerSessionCookie(req, res, sessionToken, resolveCookieMaxAgeSeconds(createdInfo));
+    res.json({ ok: true, isOwner: true, email, sessionToken, expiresAt: createdInfo?.expiresAt, isContinuous: Boolean(createdInfo?.isContinuous), sessionTtlDays: createdInfo?.isContinuous ? 0 : Math.max(1, Math.round((createdInfo?.ttlMs || 0) / 86_400_000)), version: APP_VERSION });
+  });
+
   // Join Requests Store & Endpoints
   const joinRequestsFilePath = path.join(serverDataDir, 'join-requests.json');
   let joinRequests: Array<{
@@ -1657,6 +1720,22 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     } catch {
       res.status(500).json({ ok: false, error: 'تعذر التحقق من حالة الطلب.' });
     }
+  });
+
+  app.get('/api/dashboard/system-status', (req, res) => {
+    const auth = requireOwnerSession(req, res);
+    if (!auth) return;
+    res.json({
+      ok: true,
+      version: APP_VERSION,
+      nodeEnv: serverEnv.nodeEnv,
+      uptimeSeconds: Math.round(process.uptime()),
+      dashboardSecretConfigured: serverEnv.isDashboardSecretConfigured,
+      sqlConfigured: serverEnv.sqlConfigured,
+      emailConfigured: serverEnv.emailConfigured,
+      geminiConfigured: serverEnv.geminiConfigured,
+      dataDirWritable: (() => { try { fs.accessSync(serverDataDir, fs.constants.W_OK); return true; } catch { return false; } })(),
+    });
   });
 
   app.get('/api/dashboard/session', (req, res) => {

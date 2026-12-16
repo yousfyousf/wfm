@@ -168,10 +168,24 @@ export function resolveServerEnvConfig(
   const resolvedSecretPath =
     options?.secretFilePath || path.join(resolveServerDataDir(env), '.dashboard-signing-secret');
   const explicitDashboardSecret = cleanOptionalEnv(env.DASHBOARD_SECRET_KEY);
-  const isDashboardSecretConfigured = explicitDashboardSecret.length > 0;
-  const dashboardSigningSecret = isDashboardSecretConfigured
-    ? explicitDashboardSecret
-    : getOrCreatePersistentSecret(resolvedSecretPath);
+  // AI Studio / Cloud Run publishes do not set DASHBOARD_SECRET_KEY, and the
+  // container filesystem (where the fallback secret file lives) is wiped on
+  // every publish, which used to invalidate every continuous dashboard
+  // session. Derive a stable signing secret from another server-side secret
+  // that the publish environment already provides (e.g. GEMINI_API_KEY in
+  // AI Studio) using domain-separated HMAC, so sessions survive republishes
+  // without exposing or reusing the source secret directly. Rotating that
+  // source secret intentionally invalidates dashboard sessions.
+  const stableSourceSecret =
+    cleanOptionalEnv(env.GEMINI_API_KEY, 'MY_GEMINI_API_KEY') ||
+    cleanOptionalEnv(env.RESEND_API_KEY) ||
+    cleanOptionalEnv(env.SMTP_PASS) ||
+    cleanOptionalEnv(env.COMPOSIO_API_KEY);
+  const derivedDashboardSecret = stableSourceSecret
+    ? crypto.createHmac('sha256', stableSourceSecret).update('wfm-dashboard-session-signing-v1').digest('hex')
+    : '';
+  const isDashboardSecretConfigured = explicitDashboardSecret.length > 0 || derivedDashboardSecret.length > 0;
+  const dashboardSigningSecret = explicitDashboardSecret || derivedDashboardSecret || getOrCreatePersistentSecret(resolvedSecretPath);
 
   const explicitOrigins = parseCsvEnvList([env.ALLOWED_ORIGINS, env.ALLOWED_ORIGIN]);
   const appUrlClean = cleanOptionalEnv(env.APP_URL, 'MY_APP_URL');

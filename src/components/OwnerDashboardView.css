@@ -1,0 +1,347 @@
+/* Owner dashboard — clean light layout (scoped; does not affect the main app).
+   Identity colors preserved: navy #1E3A5F accent, emerald highlights.
+   Dark mode follows the existing appearance system (html.dark). */
+
+.owner-dashboard {
+  background-color: #f5f7fa;
+  background-image: none;
+  color: #0f172a;
+}
+
+html.dark .owner-dashboard {
+  background-color: #0a1120;
+  color: #e2e8f0;
+}
+
+.owner-dashboard .dash-container {
+  max-width: 1440px;
+  margin-inline: auto;
+}
+
+/* Flat cards: white surface, hairline border, whisper shadow (no glass blur) */
+.owner-dashboard .glass-surface {
+  background: #ffffff;
+  border: 1px solid #e5ebf3;
+  border-radius: 16px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.owner-dashboard .glass-subtle {
+  background: #f8fafc;
+  border: 1px solid #e5ebf3;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+html.dark .owner-dashboard .glass-surface {
+  background: #0f1a2e;
+  border-color: #1e2c44;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+html.dark .owner-dashboard .glass-subtle {
+  background: #13203a;
+  border-color: #223453;
+}
+
+/* Clean top header: logo + title on one side, ghost actions on the other */
+.owner-dashboard .dash-header {
+  border-radius: 16px;
+}
+
+.owner-dashboard .dash-header .glass-subtle {
+  background: transparent;
+  border-color: #e5ebf3;
+}
+
+.owner-dashboard .dash-header .glass-subtle:hover {
+  background: #f1f5f9;
+}
+
+html.dark .owner-dashboard .dash-header .glass-subtle {
+  border-color: #223453;
+}
+
+html.dark .owner-dashboard .dash-header .glass-subtle:hover {
+  background: #16263f;
+}
+
+/* Layout: sidebar + main on desktop, single column below lg */
+.owner-dashboard .dash-layout {
+  display: block;
+}
+
+.owner-dashboard .dash-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.owner-dashboard .dash-sidebar {
+  display: none;
+}
+
+@media (min-width: 1024px) {
+  .owner-dashboard .dash-layout {
+    display: grid;
+    grid-template-columns: 264px minmax(0, 1fr);
+    gap: 1.5rem;
+    align-items: start;
+  }
+
+  .owner-dashboard .dash-main {
+    gap: 1.25rem;
+  }
+
+  .owner-dashboard .dash-sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    position: sticky;
+    top: 1.5rem;
+    background: #ffffff;
+    border: 1px solid #e5ebf3;
+    border-radius: 16px;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+    padding: 1rem 0.75rem;
+  }
+
+  html.dark .owner-dashboard .dash-sidebar {
+    background: #0f1a2e;
+    border-color: #1e2c44;
+  }
+
+  /* Sidebar replaces the horizontal tab bar on desktop */
+  .owner-dashboard [data-testid='dashboard-view-switcher'] {
+    display: none;
+  }
+}
+
+.owner-dashboard .dash-sidebar-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #94a3b8;
+  padding: 0.25rem 0.75rem 0.5rem;
+}
+
+.owner-dashboard .dash-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  width: 100%;
+  min-height: 42px;
+  padding: 0.5rem 0.75rem;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #475569;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.owner-dashboard .dash-nav-item:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.owner-dashboard .dash-nav-item[data-active='true'] {
+  background: #1e3a5f;
+  color: #ffffff;
+}
+
+html.dark .owner-dashboard .dash-nav-item {
+  color: #94a3b8;
+}
+
+html.dark .owner-dashboard .dash-nav-item:hover {
+  background: #16263f;
+  color: #f1f5f9;
+}
+
+html.dark .owner-dashboard .dash-nav-item[data-active='true'] {
+  background: #059669;
+  color: #ffffff;
+}
+
+.owner-dashboard .dash-nav-badge {
+  margin-inline-start: auto;
+  padding: 0.0625rem 0.4375rem;
+  border-radius: 999px;
+  background: #eef2f7;
+  color: #64748b;
+  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.owner-dashboard .dash-nav-item[data-active='true'] .dash-nav-badge {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+html.dark .owner-dashboard .dash-nav-badge {
+  background: #1b2c4a;
+  color: #94a3b8;
+}
+
+.owner-dashboard .dash-sidebar-footer {
+  margin-top: 0.75rem;
+  padding: 0.75rem;
+  border-top: 1px solid #e5ebf3;
+  font-size: 11px;
+  color: #94a3b8;
+  line-height: 1.7;
+}
+
+html.dark .owner-dashboard .dash-sidebar-footer {
+  border-top-color: #1e2c44;
+}
+
+/* KPI cards */
+.owner-dashboard .dash-kpi {
+  padding: 1.25rem;
+}
+
+.owner-dashboard .dash-kpi-value {
+  font-size: 1.875rem;
+  line-height: 1.15;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.owner-dashboard .dash-sparkline {
+  display: block;
+  width: 100%;
+  height: 34px;
+  margin-top: 0.625rem;
+}
+
+.owner-dashboard .dash-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.0625rem 0.4375rem;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.owner-dashboard .dash-delta[data-dir='up'] {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.owner-dashboard .dash-delta[data-dir='down'] {
+  background: #fff1f2;
+  color: #be123c;
+}
+
+html.dark .owner-dashboard .dash-delta[data-dir='up'] {
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+}
+
+html.dark .owner-dashboard .dash-delta[data-dir='down'] {
+  background: rgba(244, 63, 94, 0.14);
+  color: #fda4af;
+}
+
+/* Overview: main chart + recent activity */
+.owner-dashboard .dash-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+
+@media (min-width: 1280px) {
+  .owner-dashboard .dash-overview {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    gap: 1.25rem;
+  }
+}
+
+.owner-dashboard .dash-card-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+html.dark .owner-dashboard .dash-card-title {
+  color: #f1f5f9;
+}
+
+.owner-dashboard .dash-card-subtitle {
+  font-size: 12px;
+  color: #94a3b8;
+  margin-top: 0.125rem;
+}
+
+.owner-dashboard .dash-activity-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.625rem;
+  padding: 0.625rem 0;
+  border-bottom: 1px solid #eef2f7;
+}
+
+.owner-dashboard .dash-activity-item:last-child {
+  border-bottom: none;
+}
+
+html.dark .owner-dashboard .dash-activity-item {
+  border-bottom-color: #1b2c4a;
+}
+
+.owner-dashboard .dash-activity-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  margin-top: 6px;
+  background: #10b981;
+}
+
+/* Tables inside sections: quieter header row, clearer type */
+.owner-dashboard table thead th {
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748b;
+}
+
+html.dark .owner-dashboard table thead th {
+  color: #94a3b8;
+}
+
+/* Mobile tab bar: single scrollable row instead of wrapping pills */
+@media (max-width: 1023.5px) {
+  .owner-dashboard [data-testid='dashboard-view-switcher'] {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .owner-dashboard [data-testid='dashboard-view-switcher']::-webkit-scrollbar {
+    display: none;
+  }
+
+  .owner-dashboard [data-testid='dashboard-view-switcher'] > button {
+    flex: 0 0 auto;
+  }
+}
+
+@media print {
+  .owner-dashboard .dash-sidebar {
+    display: none !important;
+  }
+
+  .owner-dashboard .dash-layout {
+    display: block;
+  }
+}

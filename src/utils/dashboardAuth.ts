@@ -28,6 +28,7 @@ export interface PersistedOwnerSession {
 
 export interface DashboardSessionChangedDetail {
   authenticated: boolean;
+  isOwner?: boolean;
   email?: string;
   expiresAt?: string | null;
   stayDays?: DashboardSessionStayDays;
@@ -307,6 +308,7 @@ export async function checkDashboardServerSession(options?: {
       if (options?.emitOnVerify) {
         emitDashboardSessionChanged({
           authenticated: true,
+          isOwner: Boolean(outcome.data.isOwner),
           email: outcome.data.email,
           expiresAt: outcome.data.expiresAt || null,
           stayDays,
@@ -525,6 +527,7 @@ export async function verifyDashboardOtpCode(params: {
 
   emitDashboardSessionChanged({
     authenticated: true,
+    isOwner: Boolean(outcome.data?.isOwner),
     email: outcome.data?.email || cleanEmail,
     expiresAt: outcome.data?.expiresAt || null,
     stayDays: params.stayDays,
@@ -648,6 +651,7 @@ export async function checkDashboardAccessRequestStatus(params: {
     });
     emitDashboardSessionChanged({
       authenticated: true,
+      isOwner: false,
       email: outcome.data?.email || OWNER_EMAIL,
       expiresAt: outcome.data?.expiresAt || null,
       stayDays: params.stayDays,
@@ -708,6 +712,7 @@ export async function extendDashboardSessionDuration(params: {
   }
   emitDashboardSessionChanged({
     authenticated: true,
+    isOwner: (outcome.data.email || persisted?.email) === OWNER_EMAIL,
     email: outcome.data.email || persisted?.email,
     expiresAt,
     stayDays: params.stayDays,
@@ -736,4 +741,37 @@ export async function logoutDashboardServerSession(tokenOverride?: string | null
       timeoutMs: 8_000,
     }
   ).catch(() => undefined);
+}
+
+// ---- Owner password login (OTP first time / recovery only) ----
+export const OWNER_CREDENTIAL_KEY = 'balaghat_owner_credential_v1';
+export function loadOwnerCredential(): string | null {
+  if (typeof window === 'undefined') return null;
+  const v = getSecureTokenSync(OWNER_CREDENTIAL_KEY);
+  return v && v.startsWith('cred_v1.') ? v : null;
+}
+export async function setOwnerDashboardPassword(password: string): Promise<{ ok: boolean; error?: string }> {
+  const persisted = loadPersistedDashboardSession();
+  const outcome = await postJsonToBackendEndpoints<{ ok?: boolean; credential?: string; error?: string }>(
+    '/api/dashboard/set-password',
+    { password },
+    { headers: persisted?.token ? { Authorization: `Bearer ${persisted.token}` } : undefined, timeoutMs: 15_000 }
+  );
+  if (!outcome.ok || !outcome.data?.credential) return { ok: false, error: outcome.error || outcome.data?.error };
+  setSecureToken(OWNER_CREDENTIAL_KEY, outcome.data.credential);
+  return { ok: true };
+}
+export async function loginDashboardWithPassword(params: { email: string; password: string; stayDays: DashboardSessionStayDays }): Promise<DashboardOtpVerifyResult> {
+  const credential = loadOwnerCredential();
+  const outcome = await postJsonToBackendEndpoints<{ ok?: boolean; isOwner?: boolean; email?: string; sessionToken?: string; expiresAt?: string; isContinuous?: boolean; error?: string }>(
+    '/api/dashboard/password-login',
+    { email: params.email.trim().toLowerCase(), password: params.password, credential, stayDays: params.stayDays },
+    { timeoutMs: 15_000 }
+  );
+  const token = outcome.data?.sessionToken || null;
+  if (!outcome.ok || !token) return { ok: false, token: null, stayDays: params.stayDays, error: outcome.error || outcome.data?.error };
+  const isContinuous = outcome.data?.isContinuous ?? params.stayDays === 0;
+  savePersistedDashboardSession({ token, stayDays: params.stayDays, isContinuous, expiresAt: outcome.data?.expiresAt, email: outcome.data?.email });
+  emitDashboardSessionChanged({ authenticated: true, isOwner: true, email: outcome.data?.email, expiresAt: outcome.data?.expiresAt || null, stayDays: params.stayDays, isContinuous, reason: 'login' });
+  return { ok: true, isOwner: true, token, email: outcome.data?.email, expiresAt: outcome.data?.expiresAt, isContinuous, stayDays: params.stayDays };
 }

@@ -20,6 +20,9 @@ import {
   sanitizeOtpDigits,
   submitDashboardAccessRequest,
   verifyDashboardOtpCode,
+  loadOwnerCredential,
+  loginDashboardWithPassword,
+  setOwnerDashboardPassword,
   type DashboardSessionStayDays,
 } from '../utils/dashboardAuth';
 import { useLanguage } from '../utils/i18n';
@@ -46,10 +49,11 @@ export const DashboardLoginModal: React.FC<DashboardLoginModalProps> = ({
   const { language, isRtl } = useLanguage();
   const isEn = language === 'en';
 
-  const [loginMode, setLoginMode] = useState<'otp' | 'request'>('otp');
-  const [step, setStep] = useState<'email' | 'otp'>('email');
+  const [loginMode, setLoginMode] = useState<'password' | 'otp' | 'request'>(() => (loadOwnerCredential() ? 'password' : 'otp'));
+  const [step, setStep] = useState<'email' | 'otp' | 'set-password'>('email');
   const [emailInput, setEmailInput] = useState('');
   const [otpCode, setOtpCode] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
   const [sessionStayDays, setSessionStayDays] = useState<DashboardSessionStayDays>(0);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -132,6 +136,11 @@ export const DashboardLoginModal: React.FC<DashboardLoginModalProps> = ({
         return;
       }
       setOtpCode('');
+      if (res.isOwner && !loadOwnerCredential()) {
+        setStep('set-password');
+        setInfoMsg(isEn ? 'Set a dashboard password for next logins (OTP only first time).' : 'عيّن كلمة سر للداشبورد للدخول بعد كده من غير OTP.');
+        return;
+      }
       setInfoMsg(null);
       onClose();
       onOpenDashboard();
@@ -140,6 +149,22 @@ export const DashboardLoginModal: React.FC<DashboardLoginModalProps> = ({
     }
   };
 
+  const handlePasswordLogin = async (e: React.FormEvent) => {
+    e.preventDefault(); if (busy) return; setBusy(true); setErrorMsg(null);
+    try {
+      const res = await loginDashboardWithPassword({ email: emailInput || OWNER_EMAIL, password: passwordInput, stayDays: sessionStayDays });
+      if (!res.ok) { setErrorMsg(res.error || (isEn ? 'Wrong email or password.' : 'البريد أو كلمة السر غير صحيحة.')); return; }
+      setPasswordInput(''); onClose(); onOpenDashboard();
+    } finally { setBusy(false); }
+  };
+  const handleSetPassword = async (e: React.FormEvent) => {
+    e.preventDefault(); if (busy) return; setBusy(true); setErrorMsg(null);
+    try {
+      const res = await setOwnerDashboardPassword(passwordInput);
+      if (!res.ok) { setErrorMsg(res.error || (isEn ? 'Could not set password.' : 'تعذر تعيين كلمة السر.')); return; }
+      setPasswordInput(''); onClose(); onOpenDashboard();
+    } finally { setBusy(false); }
+  };
   const handleSubmitJoinRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (reqBusy) return;
@@ -297,7 +322,15 @@ export const DashboardLoginModal: React.FC<DashboardLoginModalProps> = ({
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+              <div className="grid grid-cols-3 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+                <button
+                  type="button"
+                  data-testid="direct-login-mode-password"
+                  onClick={() => { setLoginMode('password'); setErrorMsg(null); }}
+                  className={`min-h-[38px] rounded-lg px-2.5 py-1.5 text-xs font-bold transition-colors cursor-pointer ${loginMode === 'password' ? 'bg-[#1E3A5F] text-white shadow-2xs dark:bg-emerald-600' : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'}`}
+                >
+                  {isEn ? 'Email + Password' : 'الإيميل وكلمة السر'}
+                </button>
                 <button
                   type="button"
                   data-testid="direct-login-mode-otp"
@@ -311,7 +344,7 @@ export const DashboardLoginModal: React.FC<DashboardLoginModalProps> = ({
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  {isEn ? 'Owner Login (OTP)' : 'دخول المالك (OTP)'}
+                  {isEn ? 'OTP (first / recovery)' : 'OTP (أول مرة / استرجاع)'}
                 </button>
                 <button
                   type="button"
@@ -353,7 +386,20 @@ export const DashboardLoginModal: React.FC<DashboardLoginModalProps> = ({
                 </div>
               )}
 
-              {loginMode === 'request' ? (
+              {loginMode === 'password' || step === 'set-password' ? (
+                <form onSubmit={step === 'set-password' ? handleSetPassword : handlePasswordLogin} className="space-y-3.5" data-testid="direct-login-password-form">
+                  {step !== 'set-password' && (
+                    <input type="email" required dir="ltr" autoComplete="email" value={emailInput} onChange={(e) => setEmailInput(e.target.value)} placeholder={OWNER_EMAIL} className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-sm text-left text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none" />
+                  )}
+                  <input type="password" required dir="ltr" autoComplete={step === 'set-password' ? 'new-password' : 'current-password'} value={passwordInput} onChange={(e) => setPasswordInput(e.target.value)} placeholder={isEn ? 'Dashboard password' : 'كلمة سر الداشبورد'} className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-sm text-left text-slate-900 dark:text-white focus:border-emerald-500 focus:outline-none" />
+                  <button type="submit" disabled={busy} data-testid="direct-dashboard-password-btn" className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-4 py-2 text-xs sm:text-sm disabled:opacity-50 cursor-pointer">
+                    {step === 'set-password' ? (isEn ? 'Save password & open dashboard' : 'حفظ كلمة السر وفتح الداشبورد') : (isEn ? 'Login & open dashboard' : 'دخول وفتح الداشبورد')}
+                  </button>
+                  {step === 'set-password' && (
+                    <button type="button" onClick={() => { onClose(); onOpenDashboard(); }} className="w-full text-[11px] font-semibold text-slate-500 hover:underline cursor-pointer">{isEn ? 'Skip for now' : 'تخطي الآن'}</button>
+                  )}
+                </form>
+              ) : loginMode === 'request' ? (
                 <form
                   onSubmit={handleSubmitJoinRequest}
                   className="space-y-3"

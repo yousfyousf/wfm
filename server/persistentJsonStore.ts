@@ -14,6 +14,10 @@ export function resolveServerDataDir(
       return path.resolve(raw.trim());
     }
   }
+  // Cloud Run (incl. AI Studio publishes) has a read-only/ephemeral app dir;
+  // /tmp is the writable location. Without this, local saves fail and the
+  // social store surfaced 503 on every edit.
+  if (env.K_SERVICE) return path.resolve('/tmp/wfm-data');
   return path.resolve(fallbackDir);
 }
 

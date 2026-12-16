@@ -302,11 +302,14 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
   };
 
   const canManagePost = (post: SocialPostItem) => {
-    if (post.isPinned) return isOwner;
+    // Welcome/pinned/admin posts: owner only, even if isPinned is missing in
+    // older stored data. Edit affordance must never show to normal users
+    // for someone else's post (server also enforces 403).
+    if (post.isPinned || post.authorKey === 'system_admin' || post.id === 'post_system_welcome_pinned_v1') return isOwner;
     return (
       isOwner ||
-      (myUserKey && post.authorKey === myUserKey) ||
-      post.authorDeviceId === myDeviceId
+      Boolean(myUserKey && post.authorKey === myUserKey) ||
+      Boolean(myDeviceId && post.authorDeviceId && post.authorDeviceId === myDeviceId)
     );
   };
 

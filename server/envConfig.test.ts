@@ -104,3 +104,20 @@ test('env parser utilities handle edge values gracefully', () => {
   assert.equal(parseBooleanEnv([undefined, 'true'], false), true);
   assert.deepEqual(parseCsvEnvList([' a , b ', 'b, c']), ['a', 'b', 'c']);
 });
+
+test('dashboard signing secret is stable across republishes when only GEMINI_API_KEY is set (AI Studio)', async () => {
+  const { createOwnerSessionStore } = await import('./securityUtils');
+  const env = { GEMINI_API_KEY: 'test-gemini-key-for-derivation-only' };
+  const a = resolveServerEnvConfig(env);
+  const b = resolveServerEnvConfig(env);
+  assert.equal(a.dashboardSigningSecret, b.dashboardSigningSecret);
+  assert.notEqual(a.dashboardSigningSecret, env.GEMINI_API_KEY);
+  assert.equal(a.isDashboardSecretEphemeral, false);
+  // Continuous (ttlMs=0) session issued before "republish" validates after,
+  // even with a wiped session file, because the derived secret is stable.
+  const before = createOwnerSessionStore({ signingSecret: a.dashboardSigningSecret, ttlMs: 0 });
+  const tok = before.createSession('owner@example.com', { ttlMs: 0, isOwner: true });
+  const after = createOwnerSessionStore({ signingSecret: b.dashboardSigningSecret, ttlMs: 0 });
+  const info = after.getSession(tok);
+  assert.ok(info && info.isContinuous && info.isOwner);
+});

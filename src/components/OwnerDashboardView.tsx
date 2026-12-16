@@ -56,6 +56,9 @@ import {
   Pin,
   Send,
   Loader2,
+  Sun,
+  Moon,
+  LayoutDashboard,
 } from 'lucide-react';
 import { compressImageFileToDataUrl } from '../utils/socialClient';
 import { CURRENT_APP_VERSION, loadOperatorProfile } from '../utils/operatorProfile';
@@ -72,7 +75,6 @@ import {
   PieChart,
   Pie,
 } from 'recharts';
-import { FlameCharacter, type FlameCharacterState } from './FlameCharacter';
 import { loadActivityLogs } from '../utils/activityLog';
 import {
   flushSyncQueue,
@@ -156,6 +158,7 @@ import {
   verifyDashboardOtpCode,
   type DashboardSessionStayDays,
 } from '../utils/dashboardAuth';
+import './OwnerDashboardView.css';
 
 interface TelemetryEventItem {
   id?: string;
@@ -413,6 +416,43 @@ function triggerBlobDownload(blob: Blob, filename: string) {
   URL.revokeObjectURL(url);
 }
 
+/** Tiny inline sparkline from real series values (no fabricated data). */
+const DashboardSparkline: React.FC<{ values: number[]; stroke: string; label: string }> = ({
+  values,
+  stroke,
+  label,
+}) => {
+  if (values.length < 2) return null;
+  const max = Math.max(...values, 1);
+  const min = Math.min(...values, 0);
+  const range = max - min || 1;
+  const pts = values.map((v, i) => [
+    (i / (values.length - 1)) * 100,
+    30 - ((v - min) / range) * 26,
+  ]);
+  const line = pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+  return (
+    <svg
+      className="dash-sparkline"
+      viewBox="0 0 100 32"
+      preserveAspectRatio="none"
+      role="img"
+      aria-label={label}
+    >
+      <polygon points={`0,32 ${line} 100,32`} fill={stroke} opacity={0.12} />
+      <polyline
+        points={line}
+        fill="none"
+        stroke={stroke}
+        strokeWidth={2}
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
+      />
+    </svg>
+  );
+};
+
 export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   onBackToApp,
   onPullUserWorkspace,
@@ -549,6 +589,48 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       .map(([name, value]) => ({ name, value }))
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [allAggregatedReports]);
+
+  // Last-14-days activity derived from real telemetry events (KPI sparklines + main chart).
+  const dailyActivitySeries = useMemo(() => {
+    const days: Array<{ key: string; label: string; actions: number; devices: Set<string> }> = [];
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    for (let i = 13; i >= 0; i -= 1) {
+      const d = new Date(today.getTime() - i * 86_400_000);
+      days.push({
+        key: `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`,
+        label: d.toLocaleDateString(dateLocale, { day: 'numeric', month: 'short' }),
+        actions: 0,
+        devices: new Set<string>(),
+      });
+    }
+    const byKey = new Map(days.map((d) => [d.key, d]));
+    for (const ev of events) {
+      const t = new Date(ev.timestamp);
+      if (!Number.isFinite(t.getTime())) continue;
+      const bucket = byKey.get(`${t.getFullYear()}-${t.getMonth()}-${t.getDate()}`);
+      if (!bucket) continue;
+      bucket.actions += 1;
+      if (ev.deviceId) bucket.devices.add(ev.deviceId);
+    }
+    return days.map((d) => ({ label: d.label, actions: d.actions, devices: d.devices.size }));
+  }, [events, dateLocale]);
+
+  const actionsDeltaPct = useMemo(() => {
+    const prev = dailyActivitySeries.slice(0, 7).reduce((sum, d) => sum + d.actions, 0);
+    const curr = dailyActivitySeries.slice(7).reduce((sum, d) => sum + d.actions, 0);
+    if (prev === 0) return null;
+    return Math.round(((curr - prev) / prev) * 100);
+  }, [dailyActivitySeries]);
+
+  const recentActivity = useMemo(
+    () =>
+      [...events]
+        .filter((ev) => Number.isFinite(new Date(ev.timestamp).getTime()))
+        .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+        .slice(0, 6),
+    [events]
+  );
   const [userSearchFilter, setUserSearchFilter] = useState('');
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'banned'>('all');
   const [userProgramFilter, setUserProgramFilter] = useState<string>('ALL');
@@ -619,6 +701,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [searchFilter, setSearchFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState<ActionCategory>('ALL');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [systemStatus, setSystemStatus] = useState<{ sqlConfigured?: boolean; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean } | null>(null);
 
   // Modal details / editing / deletion state
   const [selectedEvent, setSelectedEvent] = useState<TelemetryEventItem | null>(null);
@@ -1061,6 +1144,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         joinRequestsOutcome,
         userApprovalsOutcome,
         profanityOutcome,
+        systemStatusOutcome,
       ] = await Promise.all([
         getJsonFromBackendEndpoints<{
           ok?: boolean;
@@ -1144,7 +1228,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
+        getJsonFromBackendEndpoints<{ ok?: boolean; sqlConfigured?: boolean; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean }>('/api/dashboard/system-status', {
+          headers: authHeaders,
+          timeoutMs: 15_000,
+        }),
       ]);
+      if (systemStatusOutcome?.ok && systemStatusOutcome.data) setSystemStatus(systemStatusOutcome.data);
 
       if (
         outcome.statusCode === 401 ||
@@ -3360,38 +3449,49 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     { key: 'SECURITY', label: isEn ? 'Ban / Unban' : 'حظر / فك حظر' },
   ];
 
+  const dashboardNavItems: Array<{
+    key: typeof activeView;
+    icon: React.ComponentType<{ className?: string }>;
+    label: string;
+    badge: string;
+  }> = [
+    { key: 'events', icon: ClipboardList, label: isEn ? 'Operations Log' : 'سجل الحركات', badge: String(events.length) },
+    { key: 'users', icon: Users, label: isEn ? 'User Workspaces' : 'بيانات المستخدمين', badge: String(userWorkspaces.length) },
+    { key: 'templates', icon: LayoutTemplate, label: isEn ? 'Templates' : 'القوالب', badge: String(templates.length) },
+    { key: 'analytics', icon: Activity, label: isEn ? 'Analytics & Charts' : 'التحليلات والرسوم', badge: String(allAggregatedReports.length) },
+    { key: 'posts', icon: Layers, label: isEn ? 'Manage Posts' : 'إدارة البوستات', badge: String(posts.length) },
+    { key: 'chats', icon: Mail, label: isEn ? 'Manage Chats' : 'إدارة الشاتات', badge: String(chats.length) },
+    {
+      key: 'profanity',
+      icon: ShieldAlert,
+      label: isEn ? 'Posts & Chat Filters' : 'فلاتر المحتوى',
+      badge: `${scopedProfanity.posts.enabled ? '✓' : '×'} / ${scopedProfanity.chat.enabled ? '✓' : '×'}`,
+    },
+    { key: 'requests', icon: UserPlus, label: isEn ? 'Access Requests' : 'طلبات الدخول', badge: String(joinRequests.filter((r) => r.status === 'pending').length) },
+    { key: 'userApprovals', icon: UserCheck, label: isEn ? 'User Approvals' : 'موافقة المستخدمين', badge: String(userApprovals.filter((r) => r.status === 'pending').length) },
+  ];
+
   // Authenticated Dashboard View (strictly mobile + APK responsive)
   return (
     <MotionConfig reducedMotion="user">
     <div
-      className="min-h-dvh app-ambient-canvas app-window-enter text-slate-900 dark:text-slate-100 px-3 py-4 sm:p-6 lg:p-8 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-x-hidden transition-colors"
+      className="owner-dashboard min-h-dvh app-ambient-canvas app-window-enter text-slate-900 dark:text-slate-100 px-3 py-4 sm:p-6 lg:p-8 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-x-hidden transition-colors"
       dir={isRtl ? 'rtl' : 'ltr'}
     >
-      <div className="max-w-7xl mx-auto space-y-4 sm:space-y-6">
+      <div className="dash-container space-y-4 sm:space-y-6">
         {/* Top Navbar */}
-        <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 glass-surface rounded-2xl p-4 sm:px-6 sm:py-4">
-          <div className="flex items-start sm:items-center gap-3 min-w-0">
+        <header className="dash-header flex flex-col md:flex-row md:items-center md:justify-between gap-4 glass-surface rounded-2xl p-4 sm:px-6 sm:py-4">
+          <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1 basis-64">
             <div className="flex items-center gap-2">
               <BrandLogoIcon
                 iconId={appearance.brandIcon}
                 accentColor={appearance.accentColor}
                 size="md"
               />
-              <div
-                className="flex items-center gap-1.5 px-2 py-1 rounded-xl glass-subtle border border-emerald-500/25 shadow-sm"
-                title={isEn ? 'Interactive companion Wameed active' : 'الشخصية التفاعلية «وميض» نشطة'}
-              >
-                <FlameCharacter
-                  archetype="wameed"
-                  state="idle"
-                  size={36}
-                  lowSpecMode={appearance.lowSpecMode}
-                />
-              </div>
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
+                <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-snug">
                   {isEn ? 'Central Operations & Monitoring Dashboard' : 'لوحة التحكم والمتابعة المركزية'}
                 </h1>
                 <span
@@ -3401,7 +3501,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   v{CURRENT_APP_VERSION}
                 </span>
               </div>
-              <p className="text-xs text-slate-600 dark:text-slate-400 truncate mt-0.5">
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
                 {isEn ? 'Authorized Owner:' : 'المالك المعتمد:'}{' '}
                 <span className="font-mono text-slate-800 dark:text-slate-300" dir="ltr">
                   {OWNER_EMAIL}
@@ -3456,6 +3556,22 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   ? 'Muted'
                   : 'صامت'}
               </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="dashboard-theme-toggle-btn"
+              onClick={() => toggleLightDark()}
+              title={appearanceDarkMode ? (isEn ? 'Switch to light mode' : 'التبديل إلى الوضع الفاتح') : isEn ? 'Switch to dark mode' : 'التبديل إلى الوضع الداكن'}
+              aria-label={appearanceDarkMode ? (isEn ? 'Switch to light mode' : 'التبديل إلى الوضع الفاتح') : isEn ? 'Switch to dark mode' : 'التبديل إلى الوضع الداكن'}
+              className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl glass-subtle px-3 py-2 text-xs font-bold text-slate-800 dark:text-slate-200 hover:opacity-90 transition-colors cursor-pointer"
+            >
+              {appearanceDarkMode ? (
+                <Sun className="w-4 h-4 shrink-0 text-amber-500" />
+              ) : (
+                <Moon className="w-4 h-4 shrink-0 text-indigo-500" />
+              )}
+              <span>{appearanceDarkMode ? (isEn ? 'Light' : 'فاتح') : isEn ? 'Dark' : 'داكن'}</span>
             </button>
 
             <AppearanceTriggerButton
@@ -3536,7 +3652,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             )}
 
             <div
-              className="flex items-center gap-1.5 rounded-xl glass-subtle px-2.5 py-1.5"
+              className="col-span-2 sm:col-span-1 flex items-center justify-center gap-1.5 rounded-xl glass-subtle px-2.5 py-1.5"
               title={
                 sessionExpiresAt && sessionStayDays !== 0
                   ? `${isEn ? 'Expires:' : 'صالح حتى:'} ${new Date(sessionExpiresAt).toLocaleDateString(dateLocale)}`
@@ -3598,39 +3714,101 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           </div>
         )}
 
+        <div className="dash-layout">
+          <aside className="dash-sidebar" aria-label={isEn ? 'Dashboard sections' : 'أقسام لوحة التحكم'}>
+            <div className="dash-sidebar-title flex items-center gap-1.5">
+              <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
+              <span>{isEn ? 'Dashboard' : 'لوحة التحكم'}</span>
+            </div>
+            <nav className="flex flex-col gap-1">
+              {dashboardNavItems.map((item) => {
+                const NavIcon = item.icon;
+                const isActive = activeView === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    data-testid={`dashboard-side-${item.key}`}
+                    data-active={isActive}
+                    aria-current={isActive ? 'page' : undefined}
+                    onClick={() => setActiveView(item.key)}
+                    className="dash-nav-item"
+                  >
+                    <NavIcon className="w-4 h-4 shrink-0" />
+                    <span className="leading-snug">{item.label}</span>
+                    <span className="dash-nav-badge">{item.badge}</span>
+                  </button>
+                );
+              })}
+            </nav>
+            <div className="dash-sidebar-footer">
+              <div className="font-mono" dir="ltr">
+                {OWNER_EMAIL}
+              </div>
+              <div>
+                {isEn ? 'Version' : 'الإصدار'} v{CURRENT_APP_VERSION}
+                {lastUpdated
+                  ? ` · ${isEn ? 'Updated' : 'آخر تحديث'} ${lastUpdated.toLocaleTimeString(dateLocale)}`
+                  : ''}
+              </div>
+              {systemStatus && (
+                <div data-testid="dashboard-system-status">
+                  {isEn ? 'System' : 'النظام'}: SQL {systemStatus.sqlConfigured ? '✓' : '—'} · {isEn ? 'Email' : 'البريد'} {systemStatus.emailConfigured ? '✓' : '—'} · Gemini {systemStatus.geminiConfigured ? '✓' : '—'} · {isEn ? 'Session secret' : 'سر الجلسة'} {systemStatus.dashboardSecretConfigured ? '✓' : '—'}
+                </div>
+              )}
+            </div>
+          </aside>
+
+          <div className="dash-main">
         {/* Metric Cards */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-          <div className="rounded-2xl glass-surface p-3.5 sm:p-5">
+          <div className="dash-kpi rounded-2xl glass-surface p-3.5 sm:p-5">
             <div className="flex items-center justify-between mb-1.5">
               <span className="text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300">
                 {isEn ? 'Connected Devices' : 'الأجهزة المتصلة'}
               </span>
               <Smartphone className="w-4 h-4 text-emerald-500 shrink-0" />
             </div>
-            <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+            <div className="dash-kpi-value font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
               {uniqueDevices}
             </div>
             <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 truncate">
               {isEn ? 'Active field devices' : 'أجهزة ميدانية نشطة'}
             </div>
+            <DashboardSparkline
+              values={dailyActivitySeries.map((d) => d.devices)}
+              stroke="#10b981"
+              label={isEn ? 'Active devices, last 14 days' : 'الأجهزة النشطة خلال آخر 14 يوماً'}
+            />
           </div>
 
-          <div className="rounded-2xl glass-surface p-3.5 sm:p-5">
+          <div className="dash-kpi rounded-2xl glass-surface p-3.5 sm:p-5">
             <div className="flex items-center justify-between mb-1.5">
               <span className="text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300">
                 {isEn ? 'Total Actions' : 'إجمالي الحركات'}
               </span>
               <Activity className="w-4 h-4 text-sky-500 shrink-0" />
             </div>
-            <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+            <div className="dash-kpi-value font-mono tabular-nums text-slate-900 dark:text-white">
               {totalActions}
             </div>
-            <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 truncate">
-              {isEn ? 'Creates, updates & deletes' : 'إضافات وتعديلات وحذف'}
+            <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 flex items-center gap-1.5 flex-wrap">
+              <span className="truncate">{isEn ? 'Creates, updates & deletes' : 'إضافات وتعديلات وحذف'}</span>
+              {actionsDeltaPct !== null && (
+                <span className="dash-delta" data-dir={actionsDeltaPct >= 0 ? 'up' : 'down'}>
+                  {actionsDeltaPct >= 0 ? '▲' : '▼'} {Math.abs(actionsDeltaPct)}%
+                  <span className="font-semibold opacity-80">{isEn ? 'vs prev. week' : 'مقارنة بالأسبوع السابق'}</span>
+                </span>
+              )}
             </div>
+            <DashboardSparkline
+              values={dailyActivitySeries.map((d) => d.actions)}
+              stroke="#0284c7"
+              label={isEn ? 'Actions, last 14 days' : 'الحركات خلال آخر 14 يوماً'}
+            />
           </div>
 
-          <div className="rounded-2xl glass-surface p-3.5 sm:p-5">
+          <div className="dash-kpi rounded-2xl glass-surface p-3.5 sm:p-5">
             <div className="flex items-center justify-between mb-1.5">
               <span className="text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300">
                 {isEn ? 'Central Database' : 'حالة القاعدة المركزية'}
@@ -3644,16 +3822,21 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 truncate">
               {isEn ? 'Auto-refresh every 5s' : 'تحديث تلقائي كل 5 ثوانٍ'}
             </div>
+            <DashboardSparkline
+              values={monthlyChartData.map((d) => d.value)}
+              stroke="#6366f1"
+              label={isEn ? 'Reports by month' : 'البلاغات حسب الشهر'}
+            />
           </div>
 
-          <div className="rounded-2xl glass-surface p-3.5 sm:p-5">
+          <div className="dash-kpi rounded-2xl glass-surface p-3.5 sm:p-5">
             <div className="flex items-center justify-between mb-1.5">
               <span className="text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300">
                 {isEn ? 'System Version' : 'إصدار النظام'}
               </span>
               <Shield className="w-4 h-4 text-amber-500 shrink-0" />
             </div>
-            <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-300">
+            <div className="dash-kpi-value font-mono tabular-nums text-amber-600 dark:text-amber-300">
               v{CURRENT_APP_VERSION}
             </div>
             <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 truncate font-mono tabular-nums">
@@ -3661,6 +3844,74 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             </div>
           </div>
         </div>
+
+        {activeView === 'events' && (
+          <div className="dash-overview">
+            <section className="rounded-2xl glass-surface p-4 sm:p-5" aria-label={isEn ? 'Activity chart' : 'رسم النشاط'}>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h2 className="dash-card-title">{isEn ? 'Operations activity' : 'نشاط العمليات'}</h2>
+                  <p className="dash-card-subtitle">
+                    {isEn ? 'Actions per day · last 14 days' : 'عدد الحركات يومياً · آخر 14 يوماً'}
+                  </p>
+                </div>
+                <span className="text-xs font-mono font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                  {dailyActivitySeries.reduce((sum, d) => sum + d.actions, 0)}{' '}
+                  {isEn ? 'actions' : 'حركة'}
+                </span>
+              </div>
+              <div className="w-full h-56 sm:h-64 mt-3" dir="ltr">
+                {events.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                    {isEn ? 'No activity data yet' : 'لا توجد بيانات نشاط بعد'}
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={dailyActivitySeries} margin={{ top: 8, right: 8, left: -24, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" opacity={0.18} vertical={false} />
+                      <XAxis dataKey="label" tick={{ fontSize: 10 }} interval="preserveStartEnd" />
+                      <YAxis tick={{ fontSize: 10 }} allowDecimals={false} />
+                      <Tooltip
+                        formatter={(value: any) => [value, isEn ? 'Actions' : 'الحركات']}
+                        contentStyle={{ borderRadius: 10, fontSize: 12 }}
+                      />
+                      <Bar dataKey="actions" fill={appearanceDarkMode ? '#38bdf8' : '#1E3A5F'} radius={[5, 5, 0, 0]} maxBarSize={28} isAnimationActive={false} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </section>
+
+            <section className="rounded-2xl glass-surface p-4 sm:p-5" aria-label={isEn ? 'Recent activity' : 'أحدث النشاط'}>
+              <h2 className="dash-card-title">{isEn ? 'Recent activity' : 'أحدث النشاط'}</h2>
+              <p className="dash-card-subtitle">{isEn ? 'Latest recorded actions' : 'آخر الحركات المسجلة'}</p>
+              {recentActivity.length === 0 ? (
+                <p className="text-xs text-slate-400 py-8 text-center">
+                  {isEn ? 'No recent activity' : 'لا يوجد نشاط حديث'}
+                </p>
+              ) : (
+                <div className="mt-2">
+                  {recentActivity.map((ev, idx) => (
+                    <div key={ev.eventId || ev.id || `${ev.timestamp}-${idx}`} className="dash-activity-item">
+                      <span className="dash-activity-dot" aria-hidden="true" />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                          {ev.operatorName || (isEn ? 'Unknown operator' : 'مشغّل غير معروف')}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {ev.actionSummary || ev.actionType}
+                        </div>
+                      </div>
+                      <span className="text-[10px] text-slate-400 shrink-0 whitespace-nowrap">
+                        {formatRelativeTimeLocalized(ev.timestamp, isEn)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
 
         {/* View Mode Switcher: Telemetry Events vs Per-User Data Pull */}
         <div
@@ -6931,6 +7182,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             )}
           </section>
         )}
+          </div>
+        </div>
       </div>
 
       {/* Event Details & Edit Modal (Scrollable & Responsive) */}

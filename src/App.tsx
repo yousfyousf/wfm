@@ -866,7 +866,7 @@ export default function App() {
     void revalidateSession();
 
     const unsub = subscribeDashboardSessionChanged((detail) => {
-      setIsDashboardOwnerVerified(Boolean(detail.authenticated));
+      setIsDashboardOwnerVerified(Boolean(detail.authenticated && detail.isOwner));
       setDashboardSessionMeta({
         email: detail.authenticated ? detail.email || null : null,
         expiresAt: detail.authenticated ? detail.expiresAt || null : null,
