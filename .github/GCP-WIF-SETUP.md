@@ -58,9 +58,41 @@
 - `DASHBOARD_SECRET_KEY` — أي string طويل
 - `RESEND_API_KEY` — لو عايز ترسل إيميلات
 - `GEMINI_API_KEY` — لو عايز AI
-- `SQL_HOST`, `SQL_PORT`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DATABASE` — لو عندك database
+- `SQL_HOST`, `SQL_PORT`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME` — لو عندك database
 
 ---
 
 ## بعد كده:
 `git push origin main` → GitHub Actions يبني وينشر لـ Cloud Run تلقائياً ✅
+
+## Secret Manager (اختياري — موصى به)
+بدل تمرير الأسرار كمتغيرات بيئة عادية في Cloud Run، أنشئها في Secret Manager
+ثم فعّل متغير المستودع `USE_SECRET_MANAGER=true` (Settings → Secrets and
+variables → Actions → Variables). أسماء الأسرار المتوقعة في workflow النشر:
+`dashboard-secret-key`, `resend-api-key`, `smtp-pass`, `composio-api-key`,
+`sql-password`, `gemini-api-key`, `sync-webhook-url` (كلها `:latest`).
+امنح حساب الخدمة الذي يشغّل خدمة Cloud Run دور
+`roles/secretmanager.secretAccessor` على هذه الأسرار فقط، وامنح حساب
+النشر `roles/secretmanager.viewer` عند الحاجة. بدون تفعيل المتغير يستمر
+النشر الحالي بمتغيرات البيئة كما هو.
+
+
+## Community persistence (بوستات ورسائل المجتمع) — مطلوب حتى لا تختفي عند التحديث
+
+نظام ملفات حاوية Cloud Run مؤقت، وكل instance له نسخته. بدون قاعدة بيانات
+ستختفي البوستات/الرسائل أو ترجع لنسخة قديمة عند كل نشر أو إعادة تشغيل.
+
+الحل المدمج في الكود: عند ضبط أسرار Cloud SQL التالية في GitHub Actions
+يُحفظ المجتمع (بوستات، تعليقات، محادثات، ملفات شخصية، ملاحظات، وسجل
+المحذوفات) في جدول Postgres اسمه `wfm_social_store` يُنشأ تلقائياً،
+وينجو من النشر وإعادة التشغيل وتعدد الـinstances:
+
+- `SQL_HOST` — عنوان/اسم اتصال Cloud SQL Postgres (أو IP)
+- `SQL_PORT` — غالباً `5432`
+- `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME`
+
+تأكد أن حساب Cloud Run له صلاحية الوصول لقاعدة البيانات (Cloud SQL Client
++ شبكة/موصّل مناسب)، وأن المستخدم له صلاحية CREATE TABLE في القاعدة.
+عند أول تشغيل تُدمج أي بيانات محلية موجودة في القاعدة تلقائياً.
+بديل آخر: تركيب volume دائم (مثل GCS FUSE) وضبط `DATA_DIR` على مساره،
+مع `--max-instances=1` لتجنب اختلاف النسخ بين الـinstances.
