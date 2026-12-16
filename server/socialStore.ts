@@ -143,16 +143,38 @@ export function toPublicPost(post: StoredPost): PublicPost {
   return { ...rest, authorKey: pseudonymizeLegacyKey(rest.authorKey) };
 }
 
+export type SocialCollectionName = 'profiles' | 'posts' | 'chats' | 'comments' | 'tombstones' | 'notes';
+
+export interface SocialDurableAdapter {
+  load(): Promise<Partial<Record<SocialCollectionName, unknown>>>;
+  save(collection: SocialCollectionName, data: unknown): Promise<void>;
+}
+
 export function createSocialStore(options?: {
   profilesFilePath?: string;
   postsFilePath?: string;
   chatsFilePath?: string;
   commentsFilePath?: string;
+  tombstonesFilePath?: string;
+  durableAdapter?: SocialDurableAdapter;
 }) {
   const profilesFilePath = options?.profilesFilePath;
   const postsFilePath = options?.postsFilePath;
   const chatsFilePath = options?.chatsFilePath;
   const commentsFilePath = options?.commentsFilePath;
+  const tombstonesFilePath =
+    options?.tombstonesFilePath ||
+    (postsFilePath ? postsFilePath.replace(/social-posts\.json$/, 'social-tombstones.json') : undefined);
+  const durableAdapter = options?.durableAdapter;
+  const tombstones: Record<'posts' | 'comments' | 'chats', Set<string>> = {
+    posts: new Set(),
+    comments: new Set(),
+    chats: new Set(),
+  };
+  let pendingPersistence: Promise<void> = Promise.resolve();
+  let persistenceError: Error | null = null;
+  let lastDurableRefreshAt = 0;
+  let durableReady = false;
 
   const profiles = new Map<string, StoredUserProfile>();
   let posts: StoredPost[] = [];
@@ -165,17 +187,70 @@ export function createSocialStore(options?: {
     return Array.isArray(parsed) ? parsed : [];
   };
 
-  const writeJsonArray = (filePath: string | undefined, data: unknown[]) => {
+  const collectionForFile = (filePath?: string): SocialCollectionName | undefined => {
+    if (filePath && filePath === profilesFilePath) return 'profiles';
+    if (filePath && filePath === postsFilePath) return 'posts';
+    if (filePath && filePath === chatsFilePath) return 'chats';
+    if (filePath && filePath === commentsFilePath) return 'comments';
+    if (filePath && filePath === tombstonesFilePath) return 'tombstones';
+    return undefined;
+  };
+
+  const scheduleDurableSave = (collection: SocialCollectionName, data: unknown) => {
+    if (!durableAdapter) return;
+    const snapshot = JSON.parse(JSON.stringify(data)) as unknown;
+    pendingPersistence = pendingPersistence
+      .then(() => durableAdapter.save(collection, snapshot))
+      .catch((err) => {
+        persistenceError = err instanceof Error ? err : new Error(String(err));
+      });
+  };
+
+  const writeJsonArray = (filePath: string | undefined, data: unknown, explicitCollection?: SocialCollectionName) => {
+    const collection = explicitCollection || collectionForFile(filePath);
+    if (collection) scheduleDurableSave(collection, data);
     if (!filePath) return;
     try {
       atomicWriteJsonSync(filePath, data);
-    } catch {
-      // ignore write errors
+    } catch (err) {
+      // Never silently pretend data was saved: flushPersistence() surfaces this.
+      if (!durableAdapter) {
+        persistenceError = err instanceof Error ? err : new Error(String(err));
+      } else {
+        console.warn('Social store local cache write failed; durable adapter remains authoritative.');
+      }
     }
   };
 
-  const loadFromDisk = () => {
-    for (const item of readJsonArray(profilesFilePath).slice(0, MAX_PROFILES)) {
+  const persistTombstones = () => {
+    writeJsonArray(tombstonesFilePath, {
+      posts: [...tombstones.posts],
+      comments: [...tombstones.comments],
+      chats: [...tombstones.chats],
+    }, 'tombstones');
+  };
+
+  const flushPersistence = async (): Promise<void> => {
+    await pendingPersistence;
+    if (persistenceError) {
+      const err = persistenceError;
+      persistenceError = null;
+      throw err;
+    }
+  };
+
+  const loadFromDisk = (raw?: Partial<Record<SocialCollectionName, unknown>>) => {
+    profiles.clear();
+    const rawArray = (collection: SocialCollectionName, filePath?: string): unknown[] =>
+      Array.isArray(raw?.[collection]) ? (raw[collection] as unknown[]) : readJsonArray(filePath);
+    const rawTombstones = (raw?.tombstones && typeof raw.tombstones === 'object' && !Array.isArray(raw.tombstones)
+      ? (raw.tombstones as Record<string, unknown>)
+      : (() => { const { data } = tombstonesFilePath ? readJsonWithBackupFallback<unknown>(tombstonesFilePath) : { data: null }; return data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : {}; })());
+    for (const key of ['posts', 'comments', 'chats'] as const) {
+      const list = Array.isArray(rawTombstones[key]) ? rawTombstones[key] as unknown[] : [];
+      for (const id of list) { const clean = sanitizeTextField(id, 80); if (clean) tombstones[key].add(clean); }
+    }
+    for (const item of rawArray('profiles', profilesFilePath).slice(0, MAX_PROFILES)) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
       const p = item as Record<string, unknown>;
       const userKey = sanitizeTextField(p.userKey, 80);
@@ -195,7 +270,7 @@ export function createSocialStore(options?: {
       });
     }
 
-    posts = readJsonArray(postsFilePath)
+    posts = rawArray('posts', postsFilePath)
       .slice(0, MAX_POSTS)
       .filter((item): item is Record<string, unknown> =>
         Boolean(item && typeof item === 'object' && !Array.isArray(item))
@@ -218,6 +293,7 @@ export function createSocialStore(options?: {
           authorPhone: sanitizePhoneField(p.authorPhone, 30),
           ...(p.authorBio ? { authorBio: sanitizeTextField(p.authorBio, 300) } : {}),
           ...(authorAvatarDataUrl ? { authorAvatarDataUrl } : {}),
+          ...(sanitizeTextField(p.title, 120) ? { title: sanitizeTextField(p.title, 120) } : {}),
           text: sanitizeTextField(p.text, 1500),
           ...(imageDataUrl ? { imageDataUrl } : {}),
           ...(isPinned ? { isPinned: true } : {}),
@@ -230,9 +306,9 @@ export function createSocialStore(options?: {
             : {}),
         };
       })
-      .filter((p) => Boolean(p.text || p.imageDataUrl));
+      .filter((p) => Boolean(p.title || p.text || p.imageDataUrl) && !tombstones.posts.has(p.id));
 
-    chatMessages = readJsonArray(chatsFilePath)
+    chatMessages = rawArray('chats', chatsFilePath)
       .slice(0, MAX_CHAT_MESSAGES)
       .filter((item): item is Record<string, unknown> =>
         Boolean(item && typeof item === 'object' && !Array.isArray(item))
@@ -254,9 +330,9 @@ export function createSocialStore(options?: {
           ? { readAt: new Date(m.readAt).toISOString() }
           : {}),
       }))
-      .filter((m) => Boolean(m.senderKey && m.recipientKey && m.text));
+      .filter((m) => Boolean(m.senderKey && m.recipientKey && m.text) && !tombstones.chats.has(m.id));
 
-    postComments = readJsonArray(commentsFilePath)
+    postComments = rawArray('comments', commentsFilePath)
       .slice(0, MAX_POST_COMMENTS)
       .filter((item): item is Record<string, unknown> =>
         Boolean(item && typeof item === 'object' && !Array.isArray(item))
@@ -274,10 +350,120 @@ export function createSocialStore(options?: {
             ? new Date(c.createdAt).toISOString()
             : new Date().toISOString(),
       }))
-      .filter((c) => Boolean(c.postId && c.text));
+      .filter((c) => Boolean(c.postId && c.text) && !tombstones.comments.has(c.id));
   };
 
   loadFromDisk();
+
+  const snapshotRaw = (): Partial<Record<SocialCollectionName, unknown>> => ({
+    profiles: Array.from(profiles.values()),
+    posts: [...posts],
+    chats: [...chatMessages],
+    comments: [...postComments],
+    tombstones: {
+      posts: [...tombstones.posts],
+      comments: [...tombstones.comments],
+      chats: [...tombstones.chats],
+    },
+  });
+
+  const itemTime = (item: Record<string, unknown>): number => {
+    for (const key of ['updatedAt', 'readAt', 'createdAt']) {
+      const t = typeof item[key] === 'string' ? Date.parse(item[key] as string) : NaN;
+      if (!Number.isNaN(t)) return t;
+    }
+    return 0;
+  };
+
+  /** Union-merge two snapshots: newer item wins, tombstones always win.
+      An old instance/client snapshot can therefore never resurrect deleted
+      content or overwrite newer edits. */
+  const mergeSnapshots = (
+    a: Partial<Record<SocialCollectionName, unknown>>,
+    b: Partial<Record<SocialCollectionName, unknown>>
+  ): Partial<Record<SocialCollectionName, unknown>> => {
+    const mergeList = (key: SocialCollectionName, idField: string): unknown[] => {
+      const byId = new Map<string, Record<string, unknown>>();
+      for (const source of [a, b]) {
+        const list = Array.isArray(source[key]) ? (source[key] as unknown[]) : [];
+        for (const raw of list) {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+          const item = raw as Record<string, unknown>;
+          const id = sanitizeTextField(item[idField], 80);
+          if (!id) continue;
+          const existing = byId.get(id);
+          if (!existing || itemTime(item) >= itemTime(existing)) byId.set(id, item);
+        }
+      }
+      return [...byId.values()];
+    };
+    const tomb = (src: Partial<Record<SocialCollectionName, unknown>>, key: string): string[] => {
+      const t = src.tombstones && typeof src.tombstones === 'object' && !Array.isArray(src.tombstones)
+        ? (src.tombstones as Record<string, unknown>) : {};
+      return Array.isArray(t[key]) ? (t[key] as unknown[]).map((x) => sanitizeTextField(x, 80)).filter(Boolean) : [];
+    };
+    const mergedTombstones = {
+      posts: [...new Set([...tomb(a, 'posts'), ...tomb(b, 'posts')])],
+      comments: [...new Set([...tomb(a, 'comments'), ...tomb(b, 'comments')])],
+      chats: [...new Set([...tomb(a, 'chats'), ...tomb(b, 'chats')])],
+    };
+    const drop = (list: unknown[], ids: string[]) => {
+      const dead = new Set(ids);
+      return list.filter((x) => !dead.has(sanitizeTextField((x as Record<string, unknown>).id, 80)));
+    };
+    return {
+      profiles: mergeList('profiles', 'userKey'),
+      posts: drop(mergeList('posts', 'id'), mergedTombstones.posts),
+      chats: drop(mergeList('chats', 'id'), mergedTombstones.chats),
+      comments: drop(mergeList('comments', 'id'), mergedTombstones.comments),
+      tombstones: mergedTombstones,
+    };
+  };
+
+  const persistAllCollections = () => {
+    writeJsonArray(profilesFilePath, Array.from(profiles.values()), 'profiles');
+    writeJsonArray(postsFilePath, posts, 'posts');
+    writeJsonArray(chatsFilePath, chatMessages, 'chats');
+    writeJsonArray(commentsFilePath, postComments, 'comments');
+    persistTombstones();
+  };
+
+  /** Load durable (database) state and merge with local files. Call before serving. */
+  const initDurable = async (): Promise<{ durable: boolean }> => {
+    if (!durableAdapter) return { durable: false };
+    const remote = await durableAdapter.load();
+    const merged = mergeSnapshots(snapshotRaw(), remote);
+    loadFromDisk(merged);
+    durableReady = true;
+    lastDurableRefreshAt = Date.now();
+    persistAllCollections();
+    await flushPersistence();
+    return { durable: true };
+  };
+
+  /** Pull other instances' changes (throttled). Safe to call before reads. */
+  const refreshFromDurable = async (force = false): Promise<void> => {
+    if (!durableAdapter || !durableReady) return;
+    if (!force && Date.now() - lastDurableRefreshAt < 1500) return;
+    lastDurableRefreshAt = Date.now();
+    try {
+      const remote = await durableAdapter.load();
+      const before = JSON.stringify(snapshotRaw());
+      const merged = mergeSnapshots(snapshotRaw(), remote);
+      if (JSON.stringify(merged) !== before) {
+        loadFromDisk(merged);
+        persistAllCollections();
+      }
+    } catch (err) {
+      console.warn('Social store durable refresh failed; serving last known state.', err instanceof Error ? err.message : '');
+    }
+  };
+
+  const persistenceStatus = () => ({
+    durable: Boolean(durableAdapter),
+    durableReady,
+    hasPendingError: Boolean(persistenceError),
+  });
 
   // ---------------- Profiles ----------------
   const upsertProfile = (params: {
@@ -340,7 +526,7 @@ export function createSocialStore(options?: {
     }
     if (existing && existing.userKey !== userKey) profiles.delete(existing.userKey);
     profiles.set(userKey, saved);
-    writeJsonArray(profilesFilePath, Array.from(profiles.values()));
+    writeJsonArray(profilesFilePath, Array.from(profiles.values()), 'profiles');
     return saved;
   };
 
@@ -392,42 +578,10 @@ export function createSocialStore(options?: {
     });
   };
 
-  const ensureWelcomePost = (): StoredPost => {
-    const existingIdx = posts.findIndex((p) => p.id === WELCOME_PINNED_POST_ID);
-    if (existingIdx >= 0) {
-      const existing = posts[existingIdx];
-      let dirty = false;
-      const isSystemWelcome = existing.authorKey === 'system_admin' || existing.id === WELCOME_PINNED_POST_ID;
-      const nextAuthorName = isSystemWelcome ? 'إدارة نظام المتابعة' : existing.authorName;
-      const nextText = isSystemWelcome
-        ? WELCOME_PINNED_POST_TEXT
-        : existing.text?.trim()
-        ? existing.text
-        : WELCOME_PINNED_POST_TEXT;
-      const nextBio = isSystemWelcome ? 'إعلان ترحيبي مثبت' : existing.authorBio;
-      const updated: StoredPost = {
-        ...existing,
-        authorName: nextAuthorName,
-        authorBio: nextBio,
-        isPinned: true,
-        text: nextText,
-      };
-      if (
-        !existing.isPinned ||
-        existing.authorName !== nextAuthorName ||
-        existing.text !== nextText ||
-        existing.authorBio !== nextBio
-      ) {
-        dirty = true;
-      }
-      if (dirty) {
-        posts[existingIdx] = updated;
-        posts = sortPostsWithPinnedFirst(posts);
-        writeJsonArray(postsFilePath, posts);
-      }
-      return updated;
-    }
-
+  const ensureWelcomePost = (): StoredPost | null => {
+    const existing = posts.find((p) => p.id === WELCOME_PINNED_POST_ID);
+    if (existing) return existing; // owner edits are authoritative; never revert on restart/update
+    if (tombstones.posts.has(WELCOME_PINNED_POST_ID)) return null; // owner deleted it; do not resurrect
     const welcomePost: StoredPost = {
       id: WELCOME_PINNED_POST_ID,
       authorKey: 'system_admin',
@@ -440,7 +594,7 @@ export function createSocialStore(options?: {
       createdAt: new Date().toISOString(),
     };
     posts = sortPostsWithPinnedFirst([welcomePost, ...posts]);
-    writeJsonArray(postsFilePath, posts);
+    writeJsonArray(postsFilePath, posts, 'posts');
     return welcomePost;
   };
 
@@ -542,7 +696,7 @@ export function createSocialStore(options?: {
       posts = [...pinned, ...regular];
     }
     posts = sortPostsWithPinnedFirst(posts);
-    writeJsonArray(postsFilePath, posts);
+    writeJsonArray(postsFilePath, posts, 'posts');
     return post;
   };
 
@@ -628,7 +782,7 @@ export function createSocialStore(options?: {
 
     posts[idx] = updated;
     posts = sortPostsWithPinnedFirst(posts);
-    writeJsonArray(postsFilePath, posts);
+    writeJsonArray(postsFilePath, posts, 'posts');
     return { ok: true, status: 200, post: updated };
   };
 
@@ -643,29 +797,27 @@ export function createSocialStore(options?: {
     const idx = posts.findIndex((p) => p.id === cleanId);
     if (idx < 0) return { ok: false, status: 404, error: 'البوست غير موجود.' };
 
-    const target = posts[idx];
-    if ((target.isPinned || target.id === WELCOME_PINNED_POST_ID) && !params.isOwner) {
-      return { ok: false, status: 403, error: 'لا يمكن حذف المنشور الترحيبي المثبت.' };
+    if (!params.isOwner) {
+      return { ok: false, status: 403, error: 'حذف المنشورات صلاحية الداش بورد (المالك) فقط.' };
     }
-    const isAuthor = isMatchingPostAuthor(target, params);
-    if (!isAuthor && !params.isOwner) {
-      return { ok: false, status: 403, error: 'لا تملك صلاحية حذف بوست لمستخدم آخر.' };
-    }
-
     posts.splice(idx, 1);
-    writeJsonArray(postsFilePath, posts);
+    tombstones.posts.add(cleanId);
+    persistTombstones();
+    writeJsonArray(postsFilePath, posts, 'posts');
     // حماية التعليقات المرتبطة: عند حذف البوست تُنظف تعليقاته (بدون فقدان بقية التعليقات)
+    for (const c of postComments.filter((c) => c.postId === cleanId)) tombstones.comments.add(c.id);
+    persistTombstones();
     const remainingComments = postComments.filter((c) => c.postId !== cleanId);
     if (remainingComments.length !== postComments.length) {
       postComments = remainingComments;
-      writeJsonArray(commentsFilePath, postComments);
+      writeJsonArray(commentsFilePath, postComments, 'comments');
     }
     return { ok: true, status: 200 };
   };
 
   // ---------------- Post Comments (تعليقات البوستات) ----------------
   const writeCommentsToDisk = () => {
-    writeJsonArray(commentsFilePath, postComments);
+    writeJsonArray(commentsFilePath, postComments, 'comments');
   };
 
   const isMatchingCommentAuthor = (
@@ -771,13 +923,12 @@ export function createSocialStore(options?: {
     const idx = postComments.findIndex((c) => c.id === cleanCommentId && c.postId === cleanPostId);
     if (idx < 0) return { ok: false, status: 404, error: 'التعليق غير موجود.' };
 
-    const target = postComments[idx];
-    const isAuthor = isMatchingCommentAuthor(target, params);
-    if (!isAuthor && !params.isOwner) {
-      return { ok: false, status: 403, error: 'لا تملك صلاحية حذف تعليق مستخدم آخر.' };
+    if (!params.isOwner) {
+      return { ok: false, status: 403, error: 'حذف التعليقات صلاحية الداش بورد (المالك) فقط.' };
     }
-
     postComments.splice(idx, 1);
+    tombstones.comments.add(cleanCommentId);
+    persistTombstones();
     writeCommentsToDisk();
     return { ok: true, status: 200 };
   };
@@ -891,7 +1042,7 @@ export function createSocialStore(options?: {
     if (chatMessages.length > MAX_CHAT_MESSAGES) {
       chatMessages = chatMessages.slice(-MAX_CHAT_MESSAGES);
     }
-    writeJsonArray(chatsFilePath, chatMessages);
+    writeJsonArray(chatsFilePath, chatMessages, 'chats');
     return msg;
   };
 
@@ -920,7 +1071,7 @@ export function createSocialStore(options?: {
       text: nextText,
     };
     chatMessages[idx] = updated;
-    writeJsonArray(chatsFilePath, chatMessages);
+    writeJsonArray(chatsFilePath, chatMessages, 'chats');
     return { ok: true, status: 200, message: updated };
   };
 
@@ -929,7 +1080,9 @@ export function createSocialStore(options?: {
     const beforeLen = chatMessages.length;
     chatMessages = chatMessages.filter((m) => m.id !== cleanId);
     if (chatMessages.length !== beforeLen) {
-      writeJsonArray(chatsFilePath, chatMessages);
+      tombstones.chats.add(cleanId);
+      persistTombstones();
+      writeJsonArray(chatsFilePath, chatMessages, 'chats');
       return true;
     }
     return false;
@@ -945,7 +1098,7 @@ export function createSocialStore(options?: {
       }
       return m;
     });
-    if (count > 0) writeJsonArray(chatsFilePath, chatMessages);
+    if (count > 0) writeJsonArray(chatsFilePath, chatMessages, 'chats');
     return count;
   };
 
@@ -973,5 +1126,9 @@ export function createSocialStore(options?: {
     deleteChatMessage,
     sendMessage,
     markThreadRead,
+    initDurable,
+    refreshFromDurable,
+    flushPersistence,
+    persistenceStatus,
   };
 }

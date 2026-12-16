@@ -49,6 +49,7 @@ import {
   resolveCanonicalUserKey,
   toPublicPost,
 } from './server/socialStore.js';
+import { createPostgresSocialAdapter } from './server/socialDurableStore.js';
 import {
   atomicWriteJsonSync,
   atomicWriteTextSync,
@@ -355,13 +356,43 @@ async function startServer() {
   const templatesStore = createTemplatesStore({
     persistFilePath: path.join(serverDataDir, 'templates.json'),
   });
+  const socialDurableAdapter = createPostgresSocialAdapter();
   const socialStore = createSocialStore({
     profilesFilePath: path.join(serverDataDir, 'social-profiles.json'),
     postsFilePath: path.join(serverDataDir, 'social-posts.json'),
     chatsFilePath: path.join(serverDataDir, 'social-chats.json'),
     commentsFilePath: path.join(serverDataDir, 'social-comments.json'),
+    tombstonesFilePath: path.join(serverDataDir, 'social-tombstones.json'),
+    ...(socialDurableAdapter ? { durableAdapter: socialDurableAdapter } : {}),
   });
+  if (socialDurableAdapter) {
+    try {
+      await socialStore.initDurable();
+      console.log('Community store: durable Postgres storage active (survives deploys/restarts).');
+    } catch (err) {
+      console.error(
+        'Community store: Postgres configured but unreachable; serving local cache only until it recovers.',
+        err instanceof Error ? err.message : err
+      );
+    }
+  } else if (process.env.K_SERVICE) {
+    console.warn(
+      'Community store: no SQL database configured on Cloud Run; posts/messages live in the ephemeral container filesystem and WILL be lost on deploy/restart. Set SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME (Cloud SQL) or mount a persistent volume at DATA_DIR.'
+    );
+  }
   socialStore.ensureWelcomePost();
+  const flushSocialOr503 = async (res: express.Response): Promise<boolean> => {
+    try {
+      await socialStore.flushPersistence();
+      return true;
+    } catch {
+      res.status(503).json({
+        ok: false,
+        error: 'تعذر الحفظ الدائم حالياً، حاول مرة أخرى بعد قليل.',
+      });
+      return false;
+    }
+  };
 
   const isHttpsRequest = (req: express.Request): boolean => {
     const xfProto = typeof req.headers['x-forwarded-proto'] === 'string'
@@ -1445,6 +1476,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
       res.json({
         ok: true,
+        isOwner: isOwnerSession,
         email,
         sessionToken,
         expiresAt: createdInfo?.expiresAt,
@@ -1640,6 +1672,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({
       ok: true,
       authenticated: true,
+      isOwner: Boolean(auth.session.isOwner),
       email: auth.session.email,
       createdAt: auth.session.createdAt,
       expiresAt: auth.session.expiresAt,
@@ -2729,7 +2762,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   // ---------------- User Profiles, Posts Feed, & Participant-Isolated Chat ----------------
-  app.get('/api/profile', (req, res) => {
+  app.get('/api/profile', async (req, res) => {
+    await socialStore.refreshFromDurable();
     const actor = requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const profile = socialStore.getProfile({
@@ -2755,7 +2789,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true, profile: publicProfile });
   });
 
-  app.put('/api/profile', (req, res) => {
+  app.put('/api/profile', async (req, res) => {
     try {
       const actor = requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
@@ -2782,6 +2816,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       const { operatorPhone: _phone, ...publicProfile } = saved as typeof saved & {
         operatorPhone?: string;
       };
+      if (!(await flushSocialOr503(res))) return;
       res.json({ ok: true, profile: publicProfile });
     } catch (err) {
       if ((err as { code?: string })?.code === 'profile_capacity_reached') {
@@ -2792,19 +2827,21 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
   });
 
-  app.get('/api/directory/profiles', (req, res) => {
+  app.get('/api/directory/profiles', async (req, res) => {
+    await socialStore.refreshFromDurable();
     const actor = requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     res.json({ ok: true, profiles: socialStore.listDirectoryProfiles() });
   });
 
-  app.get('/api/posts', (req, res) => {
+  app.get('/api/posts', async (req, res) => {
+    await socialStore.refreshFromDurable();
     const actor = requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     res.json({ ok: true, posts: socialStore.listPosts() });
   });
 
-  app.post('/api/posts', (req, res) => {
+  app.post('/api/posts', async (req, res) => {
     try {
       const actor = requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
@@ -2824,10 +2861,12 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         deviceId: actor.deviceId,
         operatorName: actor.operatorName,
         operatorPhone: actor.operatorPhone,
+        title: actor.body.title,
         text: actor.body.text,
         imageDataUrl: actor.body.imageDataUrl,
         clientTempId: actor.body.clientTempId,
       });
+      if (!(await flushSocialOr503(res))) return;
       res.json({ ok: true, post: toPublicPost(created) });
     } catch (err) {
       res.status(400).json({
@@ -2837,7 +2876,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
   });
 
-  app.patch('/api/posts/:id', (req, res) => {
+  app.patch('/api/posts/:id', async (req, res) => {
     const actor = requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const outcome = socialStore.updatePost({
@@ -2846,6 +2885,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       callerDeviceId: actor.deviceId,
       callerPhone: actor.operatorPhone,
       isOwner: actor.isOwner,
+      title: actor.body.title,
       text: actor.body.text,
       imageDataUrl: actor.body.imageDataUrl,
       removeImage: actor.body.removeImage === true,
@@ -2854,10 +2894,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(outcome.status).json({ ok: false, error: outcome.error });
       return;
     }
+    if (!(await flushSocialOr503(res))) return;
     res.json({ ok: true, post: toPublicPost(outcome.post) });
   });
 
-  app.delete('/api/posts/:id', (req, res) => {
+  app.delete('/api/posts/:id', async (req, res) => {
     const actor = requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const outcome = socialStore.deletePost({
@@ -2871,11 +2912,13 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(outcome.status).json({ ok: false, error: outcome.error });
       return;
     }
+    if (!(await flushSocialOr503(res))) return;
     res.json({ ok: true, deletedId: req.params.id });
   });
 
   // ---------------- Post Comments (تعليقات البوستات) ----------------
-  app.get('/api/posts/:id/comments', (req, res) => {
+  app.get('/api/posts/:id/comments', async (req, res) => {
+    await socialStore.refreshFromDurable();
     const actor = requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const cleanId = sanitizeTextField(req.params.id, 64);
@@ -2886,7 +2929,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true, postId: cleanId, comments: socialStore.listCommentsForPost(cleanId) });
   });
 
-  app.post('/api/posts/:id/comments', (req, res) => {
+  app.post('/api/posts/:id/comments', async (req, res) => {
     try {
       const actor = requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
@@ -2910,6 +2953,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         text: actor.body.text,
         clientTempId: actor.body.clientTempId,
       });
+      if (!(await flushSocialOr503(res))) return;
       res.status(201).json({ ok: true, comment: created });
     } catch (err) {
       res.status(400).json({
@@ -2919,7 +2963,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
   });
 
-  app.delete('/api/posts/:id/comments/:commentId', (req, res) => {
+  app.delete('/api/posts/:id/comments/:commentId', async (req, res) => {
     const actor = requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const outcome = socialStore.deleteComment({
@@ -2934,10 +2978,12 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(outcome.status).json({ ok: false, error: outcome.error });
       return;
     }
+    if (!(await flushSocialOr503(res))) return;
     res.json({ ok: true, deletedId: req.params.commentId });
   });
 
-  app.get('/api/chat/threads', (req, res) => {
+  app.get('/api/chat/threads', async (req, res) => {
+    await socialStore.refreshFromDurable();
     const actor = requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     if (actor.callerKey === 'unknown_user') {
@@ -2951,7 +2997,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
   });
 
-  app.get('/api/chat/messages', (req, res) => {
+  app.get('/api/chat/messages', async (req, res) => {
+    await socialStore.refreshFromDurable();
     const actor = requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const peerKey = typeof req.query.peerKey === 'string' ? req.query.peerKey : '';
@@ -2971,7 +3018,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
   });
 
-  app.post('/api/chat/messages', (req, res) => {
+  app.post('/api/chat/messages', async (req, res) => {
     try {
       const actor = requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
@@ -3010,6 +3057,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         text: actor.body.text,
         clientTempId: actor.body.clientTempId,
       });
+      if (!(await flushSocialOr503(res))) return;
       res.json({ ok: true, message });
     } catch (err) {
       res.status(400).json({
@@ -3019,7 +3067,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
   });
 
-  app.post('/api/chat/read', (req, res) => {
+  app.post('/api/chat/read', async (req, res) => {
     const actor = requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
     const peerKey = sanitizeTextField(actor.body.peerKey, 80);
@@ -3028,6 +3076,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       return;
     }
     const updatedCount = socialStore.markThreadRead(actor.callerKey, peerKey);
+    if (!(await flushSocialOr503(res))) return;
     res.json({ ok: true, updatedCount });
   });
 
@@ -3104,15 +3153,43 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
   };
 
-  const writeUserNotesMap = (map: Record<string, ReturnType<typeof sanitizeStoredNotesArray>>) => {
+  let notesCache: Record<string, ReturnType<typeof sanitizeStoredNotesArray>> | null = null;
+  const loadNotesCache = async () => {
+    if (notesCache) return notesCache;
+    notesCache = readUserNotesMap();
+    if (socialDurableAdapter) {
+      try {
+        const remote = await socialDurableAdapter.load();
+        const remoteNotes = remote.notes;
+        if (remoteNotes && typeof remoteNotes === 'object' && !Array.isArray(remoteNotes)) {
+          for (const [k, v] of Object.entries(remoteNotes as Record<string, unknown>)) {
+            if (!k || k === '__proto__' || k === 'constructor') continue;
+            const incoming = sanitizeStoredNotesArray(v);
+            const byId = new Map((notesCache[k] || []).map((n) => [n.id, n]));
+            for (const n of incoming) {
+              const ex = byId.get(n.id);
+              if (!ex || Date.parse(n.updatedAt) >= Date.parse(ex.updatedAt)) byId.set(n.id, n);
+            }
+            notesCache[k] = [...byId.values()].slice(0, 200);
+          }
+        }
+      } catch {
+        // local cache remains available; next save retries durable write
+      }
+    }
+    return notesCache;
+  };
+  const writeUserNotesMap = async (map: Record<string, ReturnType<typeof sanitizeStoredNotesArray>>) => {
+    notesCache = map;
     try {
       atomicWriteJsonSync(userNotesFilePath, map);
     } catch {
-      // ignore disk write issues
+      if (!socialDurableAdapter) throw new Error('notes local write failed');
     }
+    if (socialDurableAdapter) await socialDurableAdapter.save('notes', map);
   };
 
-  app.get('/api/notes', (req, res) => {
+  app.get('/api/notes', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const actor = requireOperatorOrOwnerSession(req, res);
     if (!actor) return;
@@ -3120,7 +3197,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.json({ ok: true, notes: [] });
       return;
     }
-    const allNotes = readUserNotesMap();
+    const allNotes = await loadNotesCache();
     res.json({
       ok: true,
       callerKey: actor.callerKey,
@@ -3128,7 +3205,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
   });
 
-  app.put('/api/notes', (req, res) => {
+  app.put('/api/notes', async (req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
       const actor = requireOperatorOrOwnerSession(req, res);
@@ -3141,14 +3218,29 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         res.status(429).json({ ok: false, error: 'تم تجاوز حد مزامنة الملاحظات المؤقت.' });
         return;
       }
-      const nextNotes = sanitizeStoredNotesArray(actor.body.notes);
-      const allNotes = readUserNotesMap();
+      const incomingNotes = sanitizeStoredNotesArray(actor.body.notes);
+      const deletedIds = new Set(
+        (Array.isArray(actor.body.deletedNoteIds) ? actor.body.deletedNoteIds : [])
+          .map((x: unknown) => sanitizeTextField(x, 80))
+          .filter(Boolean)
+      );
+      const allNotes = await loadNotesCache();
       if (!(actor.callerKey in allNotes) && Object.keys(allNotes).length >= 1000) {
         res.status(507).json({ ok: false, error: 'بلغت مزامنة الملاحظات حدها الأقصى.' });
         return;
       }
+      // Merge instead of replace: a stale client cannot revert newer notes.
+      const byId = new Map((allNotes[actor.callerKey] || []).map((n) => [n.id, n]));
+      for (const n of incomingNotes) {
+        const ex = byId.get(n.id);
+        if (!ex || Date.parse(n.updatedAt) >= Date.parse(ex.updatedAt)) byId.set(n.id, n);
+      }
+      for (const id of deletedIds) byId.delete(id);
+      const nextNotes = [...byId.values()]
+        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+        .slice(0, 200);
       allNotes[actor.callerKey] = nextNotes;
-      writeUserNotesMap(allNotes);
+      await writeUserNotesMap(allNotes);
       res.json({
         ok: true,
         callerKey: actor.callerKey,
@@ -3160,7 +3252,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   // ---------------- Owner Dashboard: Posts, Chats, & Moderation ----------------
-  app.get('/api/dashboard/posts', (req, res) => {
+  app.get('/api/dashboard/posts', async (req, res) => {
+    await socialStore.refreshFromDurable();
     res.setHeader('Cache-Control', 'no-store');
     if (!requireOwnerSession(req, res)) return;
     res.json({
@@ -3169,7 +3262,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
   });
 
-  app.post('/api/dashboard/posts', (req, res) => {
+  app.post('/api/dashboard/posts', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!requireOwnerSession(req, res)) return;
     try {
@@ -3184,6 +3277,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         imageDataUrl,
         isPinned: Boolean(isPinned),
       });
+      if (!(await flushSocialOr503(res))) return;
       res.status(201).json({ ok: true, post });
     } catch (err) {
       res.status(400).json({
@@ -3193,7 +3287,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
   });
 
-  app.get('/api/dashboard/chats', (req, res) => {
+  app.get('/api/dashboard/chats', async (req, res) => {
+    await socialStore.refreshFromDurable();
     res.setHeader('Cache-Control', 'no-store');
     if (!requireOwnerSession(req, res)) return;
     res.json({
@@ -3202,7 +3297,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
   });
 
-  app.delete('/api/dashboard/posts/:id', (req, res) => {
+  app.delete('/api/dashboard/posts/:id', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!requireOwnerSession(req, res)) return;
     const outcome = socialStore.deletePost({
@@ -3214,10 +3309,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(outcome.status).json({ ok: false, error: outcome.error || 'تعذر حذف البوست.' });
       return;
     }
+    if (!(await flushSocialOr503(res))) return;
     res.json({ ok: true, deletedId: req.params.id });
   });
 
-  app.patch('/api/dashboard/posts/:id', (req, res) => {
+  app.patch('/api/dashboard/posts/:id', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!requireOwnerSession(req, res)) return;
     const { title, authorName, isPinned, text, imageDataUrl, removeImage } = req.body || {};
@@ -3236,24 +3332,27 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(outcome.status).json({ ok: false, error: outcome.error || 'تعذر تعديل البوست.' });
       return;
     }
+    if (!(await flushSocialOr503(res))) return;
     res.json({ ok: true, post: outcome.post });
   });
 
   // إدارة التعليقات من الداشبورد (عرض + حذف) دون فقدانها
-  app.get('/api/dashboard/posts/:id/comments', (req, res) => {
+  app.get('/api/dashboard/posts/:id/comments', async (req, res) => {
+    await socialStore.refreshFromDurable();
     res.setHeader('Cache-Control', 'no-store');
     if (!requireOwnerSession(req, res)) return;
     const cleanId = sanitizeTextField(req.params.id, 64);
     res.json({ ok: true, postId: cleanId, comments: socialStore.listCommentsForPost(cleanId) });
   });
 
-  app.get('/api/dashboard/comments', (req, res) => {
+  app.get('/api/dashboard/comments', async (req, res) => {
+    await socialStore.refreshFromDurable();
     res.setHeader('Cache-Control', 'no-store');
     if (!requireOwnerSession(req, res)) return;
     res.json({ ok: true, comments: socialStore.listAllPostComments() });
   });
 
-  app.delete('/api/dashboard/posts/:id/comments/:commentId', (req, res) => {
+  app.delete('/api/dashboard/posts/:id/comments/:commentId', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!requireOwnerSession(req, res)) return;
     const outcome = socialStore.deleteComment({
@@ -3266,10 +3365,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(outcome.status).json({ ok: false, error: outcome.error || 'تعذر حذف التعليق.' });
       return;
     }
+    if (!(await flushSocialOr503(res))) return;
     res.json({ ok: true, deletedId: req.params.commentId });
   });
 
-  app.patch('/api/dashboard/chats/:id', (req, res) => {
+  app.patch('/api/dashboard/chats/:id', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!requireOwnerSession(req, res)) return;
     const { text } = (req.body || {}) as { text?: unknown };
@@ -3281,10 +3381,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(outcome.status).json({ ok: false, error: outcome.error || 'تعذر تعديل الرسالة.' });
       return;
     }
+    if (!(await flushSocialOr503(res))) return;
     res.json({ ok: true, message: outcome.message });
   });
 
-  app.delete('/api/dashboard/chats/:id', (req, res) => {
+  app.delete('/api/dashboard/chats/:id', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!requireOwnerSession(req, res)) return;
     const ok = socialStore.deleteChatMessage(req.params.id);
@@ -3292,6 +3393,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(404).json({ ok: false, error: 'الرسالة غير موجودة.' });
       return;
     }
+    if (!(await flushSocialOr503(res))) return;
     res.json({ ok: true, deletedId: req.params.id });
   });
 

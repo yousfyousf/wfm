@@ -51,6 +51,12 @@ jobs:
           VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL || 'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
           VITE_SHARED_CLOUD_BACKEND: ${{ vars.VITE_SHARED_CLOUD_BACKEND || 'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
 
+      - name: Warn if community persistence is not configured
+        run: |
+          if [ -z "${{ secrets.SQL_HOST }}" ]; then
+            echo "::warning::SQL_HOST is not set: community posts/messages will live in the ephemeral Cloud Run filesystem and be LOST on deploy/restart. Configure Cloud SQL secrets (SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME) — see .github/GCP-WIF-SETUP.md (Community persistence)."
+          fi
+
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@v2
         with:
