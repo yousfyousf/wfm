@@ -2,20 +2,8 @@ import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { describe, expect, test } from 'vitest';
 import { AppearanceModal } from '../../src/components/AppearanceModal';
-import { FlameCharacter } from '../../src/components/FlameCharacter';
-import { InAppAssistant } from '../../src/components/InAppAssistant';
 import { DEFAULT_APPEARANCE } from '../../src/utils/appearance';
-import { resetCompanionPreferences } from '../../src/utils/companionConfig';
 import { applyCursorAttributesToDocument, isCustomCursorSupportedRuntime } from '../../src/utils/cursor';
-import {
-  clampFlamePosition,
-  getDefaultFlamePosition,
-  getResponsiveCompanionSize,
-  loadCompanionOnboardingState,
-  resetCompanionOnboardingState,
-  saveCompanionOnboardingState,
-  snapFlamePositionToSideEdge,
-} from '../../src/utils/inAppAssistantLogic';
 import { InternalChatView } from '../../src/components/InternalChatView';
 import { OneDriveSettingsModal } from '../../src/components/OneDriveSettingsModal';
 import { PostsFeedView } from '../../src/components/PostsFeedView';
@@ -82,54 +70,6 @@ describe('UI Environment [Android Mobile Touch / Capacitor APK WebView — 390x8
     });
   });
 
-  test('renders mobile-sized Wameed (62px), clears two-row mobile header, and snaps cleanly to side edges', () => {
-    withEmulatedUiEnvironment('android', ({ profile }) => {
-      resetCompanionPreferences();
-      const mobileSize = getResponsiveCompanionSize(profile.viewport.width, false);
-      expect(mobileSize).toBe(62);
-
-      const flameHtml = renderToString(
-        React.createElement(FlameCharacter, {
-          archetype: 'wameed',
-          state: 'idle',
-          size: mobileSize,
-          accentColor: '#0ea5e9',
-          isDark: true,
-          language: 'ar',
-        })
-      );
-      expect(flameHtml).toContain('data-testid="companion-avatar-image"');
-      expect(flameHtml).toContain('width="62" height="62"');
-      expect(flameHtml).not.toContain('data-testid="companion-flame-body"');
-
-      const assistantHtml = renderToString(
-        React.createElement(InAppAssistant, {
-          reports: [],
-          isOwner: false,
-          currentVersion: '2.0.27',
-          language: 'ar',
-          isVisible: true,
-        })
-      );
-      expect(assistantHtml).toContain('data-testid="in-app-assistant-toggle-btn"');
-      expect(assistantHtml).toContain('width:62px;height:62px');
-
-      // Top clamp on 390px keeps companion clear of mobile wrapped navigation header (y >= 168)
-      const topClamped = clampFlamePosition(20, 10, profile.viewport.width, profile.viewport.height, mobileSize);
-      expect(topClamped.y).toBeGreaterThanOrEqual(168);
-
-      // Dragging near screen center snaps to left (10) or right (390 - 62 - 10 = 318)
-      const leftSnap = snapFlamePositionToSideEdge(140, 420, profile.viewport.width, profile.viewport.height, mobileSize);
-      expect(leftSnap.x).toBe(10);
-
-      const rightSnap = snapFlamePositionToSideEdge(250, 420, profile.viewport.width, profile.viewport.height, mobileSize);
-      expect(rightSnap.x).toBe(390 - 62 - 10);
-
-      const defaultPos = getDefaultFlamePosition(profile.viewport.width, profile.viewport.height, true, mobileSize);
-      expect(defaultPos.x).toBe(10);
-    });
-  });
-
   test('preserves standalone Capacitor session state, Android WebView setup, and profile/onboarding persistence', () => {
     withEmulatedUiEnvironment('android', ({ windowMock, localStorage }) => {
       expect(isStandaloneApp(windowMock as never)).toBe(true);
@@ -149,13 +89,6 @@ describe('UI Environment [Android Mobile Touch / Capacitor APK WebView — 390x8
       expect(loadedProfile.name).toBe('أحمد الميداني');
       expect(loadedProfile.hasCompletedOnboarding).toBe(true);
       expect(localStorage.getItem(STORAGE_OPERATOR_PROFILE_KEY)).toBeTruthy();
-
-      // Companion onboarding state persists cleanly across reloads on Android
-      resetCompanionOnboardingState();
-      expect(loadCompanionOnboardingState().completed).toBe(false);
-      saveCompanionOnboardingState({ completed: true, skipped: false });
-      expect(loadCompanionOnboardingState().completed).toBe(true);
-      resetCompanionOnboardingState();
 
       // Verify Android WebView viewport/RTL script rules remain enforced
       const androidConfigScript = readProjectTextFile('mobile-android/scripts/configure-android.mjs');

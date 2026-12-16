@@ -153,7 +153,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.42';
+const APP_VERSION = '2.0.43';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -2504,8 +2504,6 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         hiddenColumns: body.hiddenColumns,
         analyticsPanels: body.analyticsPanels,
         appearance: body.appearance,
-        companionPrefs: body.companionPrefs,
-        companionPosition: body.companionPosition,
         preferencesUpdatedAt: body.preferencesUpdatedAt,
         reports: body.reports,
         customColumns: body.customColumns,
@@ -2825,13 +2823,20 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       uid?: unknown;
     };
     const workspace = userWorkspacesStore.getWorkspace(cleanKey);
+    const approval = userApprovalStore.getStatus(cleanKey);
     const reason = sanitizeTextField(body.reason, 300) || 'تم حظر المستخدم من لوحة تحكم المالك';
     const operatorName =
-      sanitizeTextField(body.operatorName, 100) || workspace?.operatorName || 'مستخدم_عام';
+      sanitizeTextField(body.operatorName, 100) ||
+      workspace?.operatorName ||
+      approval?.operatorName ||
+      'مستخدم_عام';
     const operatorPhone =
-      sanitizePhoneField(body.operatorPhone, 30) || workspace?.operatorPhone || '';
+      sanitizePhoneField(body.operatorPhone, 30) ||
+      workspace?.operatorPhone ||
+      approval?.operatorPhone ||
+      '';
     const deviceId =
-      sanitizeTextField(body.deviceId, 64) || workspace?.deviceId || cleanKey;
+      sanitizeTextField(body.deviceId, 64) || workspace?.deviceId || approval?.deviceId || cleanKey;
 
     const ban = bannedUsersStore.banUser({
       userKey: cleanKey,
@@ -2896,7 +2901,18 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.get(['/api/dashboard/sync-requests', '/api/dashboard/user-requests'], (req, res) => {
     if (!requireOwnerSession(req, res)) return;
-    const requests = userApprovalStore.listRequests();
+    const requests = userApprovalStore.listRequests().map((r) => {
+      const ban = bannedUsersStore.isBanned({
+        userKey: r.userKey,
+        deviceId: r.deviceId,
+        operatorPhone: r.operatorPhone,
+      });
+      return {
+        ...r,
+        isBanned: Boolean(ban),
+        ...(ban ? { bannedAt: ban.bannedAt, bannedReason: ban.reason } : {}),
+      };
+    });
     res.json({ ok: true, requests });
   });
 
@@ -2904,6 +2920,21 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     const owner = requireOwnerSession(req, res);
     if (!owner) return;
     const body = (req.body || {}) as { transfer?: unknown };
+    const approvalEntry = userApprovalStore.getStatus(req.params.userKey);
+    const activeBan = bannedUsersStore.isBanned({
+      userKey: req.params.userKey,
+      deviceId: approvalEntry?.deviceId,
+      operatorPhone: approvalEntry?.operatorPhone,
+    });
+    if (activeBan) {
+      res.status(403).json({
+        ok: false,
+        banned: true,
+        code: 'user_banned',
+        error: 'هذا المستخدم محظور. فك الحظر أولاً ثم وافق على المزامنة.',
+      });
+      return;
+    }
     const result = userApprovalStore.approveUserResult(req.params.userKey, owner.email, {
       transfer: body.transfer === true,
     });
@@ -2975,6 +3006,16 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     const operatorName = typeof body.operatorName === 'string' ? body.operatorName.trim() : '';
     const operatorPhone = typeof body.operatorPhone === 'string' ? body.operatorPhone.trim() : '';
     const deviceId = sanitizeTextField(body.deviceId, 64) || userKey;
+    const activeBan = bannedUsersStore.isBanned({ userKey, deviceId, operatorPhone });
+    if (activeBan) {
+      res.status(403).json({
+        ok: false,
+        banned: true,
+        code: 'user_banned',
+        error: 'هذا المستخدم محظور من المزامنة ولا يمكنه إرسال طلب جديد.',
+      });
+      return;
+    }
     const existing = userApprovalStore.getByDeviceId(deviceId);
     const sameBoundSecret = Boolean(
       existing &&
@@ -3035,7 +3076,22 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
     const entry = userApprovalStore.getByDeviceId(userKey);
     if (!entry) {
+      const ban = bannedUsersStore.isBanned({ userKey, deviceId: userKey });
+      if (ban) {
+        res.json({ ok: true, status: 'banned', approved: false, banned: true });
+        return;
+      }
       res.json({ ok: true, status: 'none', approved: false });
+      return;
+    }
+    if (
+      bannedUsersStore.isBanned({
+        userKey: entry.userKey,
+        deviceId: userKey,
+        operatorPhone: entry.operatorPhone,
+      })
+    ) {
+      res.json({ ok: true, status: 'banned', approved: false, banned: true });
       return;
     }
     const rawSecret = req.headers['x-device-secret'];
@@ -3135,14 +3191,75 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true, user: entry });
   });
 
+  // Delete ANY user (sync-approved or not): removes the sync identity and
+  // workspace(s) and leaves a durable ban tombstone, so re-syncing data
+  // from their device cannot recreate them. Only an owner unban followed
+  // by a fresh sync request + approval can bring the person back.
   app.delete('/api/dashboard/users/:userKey', (req, res) => {
-    if (!requireOwnerSession(req, res)) return;
-    const deleted = userWorkspacesStore.deleteWorkspace(req.params.userKey);
-    if (!deleted) {
-      res.status(404).json({ ok: false, error: 'ملف المستخدم المطلوب غير موجود.' });
+    const owner = requireOwnerSession(req, res);
+    if (!owner) return;
+    const cleanKey = sanitizeTextField(req.params.userKey, 120);
+    if (!cleanKey) {
+      res.status(400).json({ ok: false, error: 'معرف المستخدم غير صالح.' });
       return;
     }
-    res.json({ ok: true, deletedKey: req.params.userKey });
+    const approval = userApprovalStore.getStatus(cleanKey);
+    const workspace = userWorkspacesStore.getWorkspace(cleanKey);
+    const existingBan = bannedUsersStore.isBanned({
+      userKey: cleanKey,
+      deviceId: approval?.deviceId || workspace?.deviceId,
+      operatorPhone: approval?.operatorPhone || workspace?.operatorPhone,
+    });
+    if (!approval && !workspace && !existingBan) {
+      res.status(404).json({ ok: false, error: 'المستخدم المطلوب غير موجود.' });
+      return;
+    }
+    const operatorName = approval?.operatorName || workspace?.operatorName || 'مستخدم_عام';
+    const operatorPhone = approval?.operatorPhone || workspace?.operatorPhone || '';
+    const deviceId = approval?.deviceId || workspace?.deviceId || cleanKey;
+    const ban = bannedUsersStore.banUser({
+      userKey: approval?.userKey || cleanKey,
+      deviceId,
+      operatorName,
+      operatorPhone,
+      reason: 'حُذف وحُظر من لوحة تحكم المالك — لا يرجع تلقائياً',
+      bannedBy: owner.email,
+    });
+    const deletedApproval = userApprovalStore.deleteUser(cleanKey);
+    // Delete the workspace under every key this identity may have synced
+    // with (approval key, device key, same phone), not just the URL key.
+    const phoneDigits = operatorPhone.replace(/\D/g, '');
+    const workspaceKeys = new Set<string>([cleanKey, deviceId]);
+    if (approval?.userKey) workspaceKeys.add(approval.userKey);
+    for (const summary of userWorkspacesStore.listSummaries()) {
+      if (
+        summary.deviceId === deviceId ||
+        (phoneDigits && summary.operatorPhone.replace(/\D/g, '') === phoneDigits)
+      ) {
+        workspaceKeys.add(summary.userKey);
+      }
+    }
+    let deletedWorkspaces = 0;
+    for (const key of workspaceKeys) {
+      if (userWorkspacesStore.deleteWorkspace(key)) deletedWorkspaces += 1;
+    }
+    telemetryStore.recordEvent({
+      deviceId,
+      operatorName,
+      operatorPhone,
+      actionType: 'BAN_USER',
+      actionSummary: `حذف وحظر المستخدم (${operatorName}) من الداشبورد — لا يرجع تلقائياً`,
+      version: APP_VERSION,
+      metadata: { targetUserKey: ban.userKey, deletedBy: owner.email },
+    });
+    res.json({
+      ok: true,
+      deletedKey: cleanKey,
+      deletedApproval: Boolean(deletedApproval),
+      deletedWorkspaces,
+      banned: true,
+      ban,
+    });
   });
 
   app.delete('/api/dashboard/users/:userKey/reports/:reportId', (req, res) => {

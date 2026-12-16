@@ -13,7 +13,7 @@ import {
  * password; the owner approves that sync request in the dashboard. Until
  * then no operator token is issued and no workspace/community data syncs.
  */
-export type UserApprovalStatus = 'none' | 'pending' | 'approved' | 'suspended';
+export type UserApprovalStatus = 'none' | 'pending' | 'approved' | 'suspended' | 'banned';
 export type SyncApprovalStatus = UserApprovalStatus;
 
 export interface UserApprovalRequest {

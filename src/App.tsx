@@ -146,7 +146,6 @@ import {
 const OwnerDashboardView = lazy(() =>
   import('./components/OwnerDashboardView.tsx').then((m) => ({ default: m.OwnerDashboardView }))
 );
-import { InAppAssistant } from './components/InAppAssistant';
 import { useLanguage } from './utils/i18n';
 import { CustomColumnsModal } from './components/CustomColumnsModal';
 const ComprehensiveAnalyticsView = lazy(() =>
@@ -4783,103 +4782,6 @@ export default function App() {
     }
   };
 
-  const handleAssistantAction = useCallback(
-    (actionKey: string) => {
-      switch (actionKey) {
-        case 'new_report':
-          setActiveTab('workspace');
-          setTimeout(() => {
-            document.getElementById('report-form')?.scrollIntoView({ behavior: 'smooth' });
-            const input = (document.getElementById('field-workOrder') ||
-              document.getElementById('field-location')) as HTMLInputElement | null;
-            input?.focus();
-          }, 120);
-          break;
-        case 'excel_style':
-          setExcelStyleModalOpen(true);
-          break;
-        case 'program_customizer':
-          setProgramCustomizerOpen(true);
-          break;
-        case 'open_profile':
-          setActiveTab('profile');
-          break;
-        case 'open_posts':
-          setActiveTab('posts');
-          break;
-        case 'open_chat':
-          setActiveTab('chat');
-          break;
-        case 'open_notes':
-          setActiveTab('notes');
-          break;
-        case 'export_excel':
-          setActiveTab('workspace');
-          void handleExportExcel();
-          break;
-        case 'export_pdf':
-          setPdfPreviewFormat('detailed');
-          setPdfCardsRecords(null);
-          setPdfFilterContext(undefined);
-          setPdfAutoPrintTrigger(0);
-          setPdfPreviewOpen(true);
-          break;
-        case 'change_theme':
-          setAppearanceModalOpen(true);
-          break;
-        case 'check_updates':
-          setUpdateModalOpen(true);
-          break;
-        case 'search_table':
-          setActiveTab('workspace');
-          setTimeout(() => {
-            document.getElementById('reports-table')?.scrollIntoView({ behavior: 'smooth' });
-            const input = document.getElementById('search-reports') as HTMLInputElement | null;
-            input?.focus();
-          }, 120);
-          break;
-        case 'history_table':
-          setActiveTab('workspace');
-          setTimeout(() => {
-            document.getElementById('reports-table')?.scrollIntoView({ behavior: 'smooth' });
-          }, 120);
-          break;
-        case 'view_analytics':
-          setActiveTab('analytics');
-          break;
-        case 'show_delayed':
-          setActiveTab('workspace');
-          setQuickFilterMode('delayed');
-          setTimeout(() => {
-            document.getElementById('reports-table')?.scrollIntoView({ behavior: 'smooth' });
-          }, 120);
-          break;
-        case 'import_excel':
-          setActiveTab('workspace');
-          setTimeout(() => {
-            document
-              .querySelector<HTMLInputElement>('[data-testid="excel-import-input"]')
-              ?.click();
-          }, 160);
-          break;
-        case 'open_excel_tab':
-          setActiveTab('excel');
-          break;
-        case 'manage_users':
-          if (isDashboardOwnerVerified) {
-            setIsDashboardView(true);
-          } else {
-            setDashboardLoginModalOpen(true);
-          }
-          break;
-        default:
-          break;
-      }
-    },
-    [handleExportExcel, isDashboardOwnerVerified]
-  );
-
-
   const buildSelectedMonthExcelBlob = async (
     format: 'detailed' | 'summary' = shareExportFormat
   ): Promise<Blob> => {
@@ -5515,22 +5417,6 @@ export default function App() {
 
           return { addedCount, totalCount: nextTotalCount };
         }}
-      />
-      <InAppAssistant
-        reports={reports}
-        isOwner={isDashboardOwnerVerified}
-        currentVersion={CURRENT_APP_VERSION}
-        accentColor={appearance.accentColor}
-        isDark={isDarkMode}
-        isOnline={isOnline}
-        lowSpecMode={appearance.lowSpecMode}
-        language={language}
-        programName={programName}
-        columnTitles={columnTitles}
-        templateKind={isMainFlowmeterMode ? 'flowmeter' : 'reports'}
-        screenSection={activeTab}
-        selectedMonth={selectedMonth}
-        onTriggerAction={handleAssistantAction}
       />
       </Suspense>
   );
@@ -7859,23 +7745,6 @@ export default function App() {
         }}
       />
 
-      <InAppAssistant
-        reports={reports}
-        isOwner={isDashboardOwnerVerified}
-        currentVersion={CURRENT_APP_VERSION}
-        accentColor={appearance.accentColor}
-        isDark={isDarkMode}
-        isOnline={isOnline}
-        lowSpecMode={appearance.lowSpecMode}
-        language={language}
-        programName={programName}
-        columnTitles={columnTitles}
-        templateKind={isMainFlowmeterMode ? 'flowmeter' : 'reports'}
-        screenSection={activeTab}
-        selectedMonth={selectedMonth}
-        onOpenReportDetails={(rep) => handleEditRecord(rep)}
-        onTriggerAction={handleAssistantAction}
-      />
     </MotionConfig>
   );
 }

@@ -526,6 +526,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       hasPassword?: boolean;
       passwordResetRequired?: boolean;
       deviceCount?: number;
+      isBanned?: boolean;
+      bannedAt?: string;
+      bannedReason?: string;
     }>
   >([]);
   const [syncRequestBusyId, setSyncRequestBusyId] = useState<string | null>(null);
@@ -2134,6 +2137,105 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     }
   };
 
+  const handleBlockSyncUser = async (reqItem: (typeof syncRequests)[number]) => {
+    if (!isAuthenticated || syncRequestBusyId) return;
+    const label = reqItem.operatorName || reqItem.userKey;
+    const confirmed = window.confirm(
+      isEn
+        ? `Block (${label})? They will not be able to sync or send a new sync request until you unblock them.`
+        : `حظر (${label})؟ لن يستطيع المزامنة أو إرسال طلب مزامنة جديد حتى تفك الحظر عنه.`
+    );
+    if (!confirmed) return;
+    setSyncRequestBusyId(reqItem.userKey);
+    try {
+      const outcome = await banDashboardUser(
+        reqItem.userKey,
+        {
+          deviceId: reqItem.deviceId,
+          operatorName: reqItem.operatorName,
+          operatorPhone: reqItem.operatorPhone,
+          reason: isEn ? 'Blocked by owner from dashboard' : 'حظر من المالك من الداشبورد',
+        },
+        buildAuthHeaders()
+      );
+      if (outcome.statusCode === 401) {
+        resetAuthToLoginGuard(isEn ? 'Session ended.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
+        return;
+      }
+      if (outcome.ok) {
+        setSyncRequests((prev) =>
+          prev.map((r) => (r.userKey === reqItem.userKey ? { ...r, isBanned: true } : r))
+        );
+        showToast('success', isEn ? `Blocked (${label}).` : `تم حظر (${label}) ومنعه من المزامنة.`);
+      } else {
+        showToast('error', outcome.error || (isEn ? 'Could not block user.' : 'تعذر حظر المستخدم.'));
+      }
+    } finally {
+      setSyncRequestBusyId(null);
+    }
+  };
+
+  const handleUnblockSyncUser = async (reqItem: (typeof syncRequests)[number]) => {
+    if (!isAuthenticated || syncRequestBusyId) return;
+    const label = reqItem.operatorName || reqItem.userKey;
+    setSyncRequestBusyId(reqItem.userKey);
+    try {
+      const outcome = await unbanDashboardUser(reqItem.userKey, buildAuthHeaders());
+      if (outcome.statusCode === 401) {
+        resetAuthToLoginGuard(isEn ? 'Session ended.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
+        return;
+      }
+      if (outcome.ok) {
+        setSyncRequests((prev) =>
+          prev.map((r) =>
+            r.userKey === reqItem.userKey
+              ? { ...r, isBanned: false, bannedAt: undefined, bannedReason: undefined }
+              : r
+          )
+        );
+        showToast('success', isEn ? `Unblocked (${label}).` : `تم فك الحظر عن (${label}).`);
+      } else {
+        showToast('error', outcome.error || (isEn ? 'Could not unblock user.' : 'تعذر فك الحظر.'));
+      }
+    } finally {
+      setSyncRequestBusyId(null);
+    }
+  };
+
+  const handleDeleteSyncUser = async (reqItem: (typeof syncRequests)[number]) => {
+    if (!isAuthenticated || syncRequestBusyId) return;
+    const label = reqItem.operatorName || reqItem.userKey;
+    const confirmed = window.confirm(
+      isEn
+        ? `Delete (${label}) completely? Their sync identity and server data are removed and they are blocked, so re-syncing cannot bring them back. Only unblocking + a new sync request you approve can restore them.`
+        : `حذف (${label}) نهائياً؟ تُحذف هويته للمزامنة وبياناته من الخادم ويُحظر، فلا يرجع تلقائياً حتى لو حاولت بياناته التزامن. لا يعود إلا بفك الحظر ثم طلب مزامنة جديد توافق عليه.`
+    );
+    if (!confirmed) return;
+    setSyncRequestBusyId(reqItem.userKey);
+    try {
+      const outcome = await deleteJsonFromBackendEndpoints<{ ok?: boolean; error?: string }>(
+        `/api/dashboard/users/${encodeURIComponent(reqItem.userKey)}`,
+        { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+      );
+      if (outcome.statusCode === 401) {
+        resetAuthToLoginGuard(isEn ? 'Session ended.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.');
+        return;
+      }
+      if (outcome.ok) {
+        setSyncRequests((prev) => prev.filter((r) => r.userKey !== reqItem.userKey));
+        setUserWorkspaces((prev) => prev.filter((u) => u.userKey !== reqItem.userKey));
+        showToast(
+          'success',
+          isEn ? `Deleted and blocked (${label}).` : `تم حذف وحظر (${label}) ولن يرجع تلقائياً.`
+        );
+      } else {
+        showToast('error', outcome.error || (isEn ? 'Could not delete user.' : 'تعذر حذف المستخدم.'));
+      }
+    } finally {
+      setSyncRequestBusyId(null);
+    }
+  };
+
   const handleResetUserPassword = async (
     userKey: string,
     mode: 'reset' | 'force-change'
@@ -2462,11 +2564,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         return;
       }
       setUserWorkspaces((prev) => prev.filter((u) => u.userKey !== userKey));
+      setSyncRequests((prev) => prev.filter((r) => r.userKey !== userKey));
       if (selectedUserWorkspace?.userKey === userKey) {
         setSelectedUserWorkspace(null);
       }
       setConfirmDeleteUserKey(null);
-      setSyncStatusBanner(isEn ? 'User workspace deleted from server.' : 'تم حذف نسخة المستخدم من الخادم بنجاح.');
+      setSyncStatusBanner(isEn ? 'User deleted and blocked; re-syncing cannot bring them back.' : 'تم حذف وحظر المستخدم، ولن يرجع تلقائياً بالمزامنة.');
     } finally {
       setLoadingUserKey(null);
     }
@@ -4215,6 +4318,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             ? 'Pending Review'
                             : 'قيد المراجعة'}
                         </span>
+                        {reqItem.isBanned && (
+                          <span
+                            data-testid={`sync-request-banned-${reqItem.userKey}`}
+                            className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-600 text-white"
+                          >
+                            {isEn ? 'Blocked' : 'محظور'}
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] text-slate-500 space-y-0.5">
                         <div>
@@ -4304,6 +4415,36 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         className="px-3 py-1.5 rounded-lg bg-slate-600 hover:bg-slate-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
                       >
                         {isEn ? 'Reset password' : 'إعادة تعيين كلمة السر'}
+                      </button>
+                      {reqItem.isBanned ? (
+                        <button
+                          type="button"
+                          disabled={syncRequestBusyId === reqItem.userKey}
+                          data-testid={`unblock-sync-user-${reqItem.userKey}`}
+                          onClick={() => void handleUnblockSyncUser(reqItem)}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
+                        >
+                          {isEn ? 'Unblock' : 'فك الحظر'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={syncRequestBusyId === reqItem.userKey}
+                          data-testid={`block-sync-user-${reqItem.userKey}`}
+                          onClick={() => void handleBlockSyncUser(reqItem)}
+                          className="px-3 py-1.5 rounded-lg bg-rose-800 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
+                        >
+                          {isEn ? 'Block' : 'حظر'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={syncRequestBusyId === reqItem.userKey}
+                        data-testid={`delete-sync-user-${reqItem.userKey}`}
+                        onClick={() => void handleDeleteSyncUser(reqItem)}
+                        className="px-3 py-1.5 rounded-lg border border-rose-500 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-bold disabled:opacity-45 cursor-pointer"
+                      >
+                        {isEn ? 'Delete user' : 'حذف المستخدم'}
                       </button>
                     </div>
                   </div>
@@ -6042,7 +6183,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                               type="button"
                               onClick={() => setConfirmDeleteUserKey(user.userKey)}
                               className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-rose-300 dark:border-rose-700/60 px-2 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                              title={isEn ? 'Delete this user workspace from server' : 'حذف بيانات هذا المستخدم من الخادم'}
+                              title={isEn ? 'Delete and block this user (cannot return by re-syncing)' : 'حذف وحظر هذا المستخدم نهائياً (لا يرجع بالمزامنة)'}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>

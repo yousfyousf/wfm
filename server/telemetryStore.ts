@@ -811,34 +811,6 @@ export interface StoredAppearanceSnapshot {
   updatedAt?: string;
 }
 
-export interface StoredCompanionPrefsSnapshot {
-  isVisible?: boolean;
-  selectedCharacterId?: string;
-  avatarShape?: string;
-  avatarPresetId?: string;
-  companionName?: string;
-  userNickname?: string;
-  colorMode?: 'theme' | 'preset' | 'custom';
-  presetColor?: string;
-  customColor?: string;
-  interactionWay?: 'friendly_fun' | 'practical_ops' | 'quiet_edge';
-  autonomousMove?: boolean;
-  speaks?: boolean;
-  soundEnabled?: boolean;
-  typingSoundEnabled?: boolean;
-  showNameTag?: boolean;
-  updatedAt?: string;
-}
-
-export interface StoredCompanionPositionSnapshot {
-  side: 'left' | 'right';
-  x: number;
-  y: number;
-  yRatio?: number;
-  viewportWidth?: number;
-  updatedAt?: string;
-}
-
 export interface StoredAnalyticsPanelSnapshot {
   id: string;
   visible: boolean;
@@ -857,8 +829,6 @@ export interface StoredUserWorkspace {
   hiddenColumns?: string[];
   analyticsPanels?: StoredAnalyticsPanelSnapshot[];
   appearance?: StoredAppearanceSnapshot;
-  companionPrefs?: StoredCompanionPrefsSnapshot;
-  companionPosition?: StoredCompanionPositionSnapshot;
   preferencesUpdatedAt?: string;
   lastSyncedAt: string;
   reports: StoredWorkspaceReport[];
@@ -1352,79 +1322,6 @@ function sanitizeAppearanceSnapshot(raw: unknown): StoredAppearanceSnapshot | un
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-function sanitizeCompanionPrefsSnapshot(
-  raw: unknown
-): StoredCompanionPrefsSnapshot | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const rec = raw as Record<string, unknown>;
-  const out: StoredCompanionPrefsSnapshot = {};
-
-  if (typeof rec.isVisible === 'boolean') out.isVisible = rec.isVisible;
-  if (typeof rec.selectedCharacterId === 'string') {
-    const clean = sanitizeTextField(rec.selectedCharacterId, 60);
-    if (clean) out.selectedCharacterId = clean;
-  }
-  if (typeof rec.avatarShape === 'string') {
-    const clean = sanitizeTextField(rec.avatarShape, 32);
-    if (clean) out.avatarShape = clean;
-  }
-  if (typeof rec.avatarPresetId === 'string') {
-    const clean = sanitizeTextField(rec.avatarPresetId, 60);
-    if (clean) out.avatarPresetId = clean;
-  }
-  if (typeof rec.companionName === 'string') {
-    out.companionName = sanitizeTextField(rec.companionName, 30);
-  }
-  if (typeof rec.userNickname === 'string') {
-    out.userNickname = sanitizeTextField(rec.userNickname, 30);
-  }
-  if (rec.colorMode === 'theme' || rec.colorMode === 'preset' || rec.colorMode === 'custom') {
-    out.colorMode = rec.colorMode;
-  }
-  if (typeof rec.presetColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(rec.presetColor.trim())) {
-    out.presetColor = rec.presetColor.trim();
-  }
-  if (typeof rec.customColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(rec.customColor.trim())) {
-    out.customColor = rec.customColor.trim();
-  }
-  if (
-    rec.interactionWay === 'friendly_fun' ||
-    rec.interactionWay === 'practical_ops' ||
-    rec.interactionWay === 'quiet_edge'
-  ) {
-    out.interactionWay = rec.interactionWay;
-  }
-  if (typeof rec.autonomousMove === 'boolean') out.autonomousMove = rec.autonomousMove;
-  if (typeof rec.speaks === 'boolean') out.speaks = rec.speaks;
-  if (typeof rec.soundEnabled === 'boolean') out.soundEnabled = rec.soundEnabled;
-  if (typeof rec.typingSoundEnabled === 'boolean') out.typingSoundEnabled = rec.typingSoundEnabled;
-  if (typeof rec.showNameTag === 'boolean') out.showNameTag = rec.showNameTag;
-  const updatedAt = sanitizeSafeIsoTimestamp(rec.updatedAt);
-  if (updatedAt) out.updatedAt = updatedAt;
-
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-function sanitizeCompanionPositionSnapshot(
-  raw: unknown
-): StoredCompanionPositionSnapshot | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const rec = raw as Record<string, unknown>;
-  const side: 'left' | 'right' = rec.side === 'left' ? 'left' : rec.side === 'right' ? 'right' : 'left';
-  const x = typeof rec.x === 'number' && Number.isFinite(rec.x) ? Math.max(0, Math.min(8000, Math.round(rec.x))) : 18;
-  const y = typeof rec.y === 'number' && Number.isFinite(rec.y) ? Math.max(0, Math.min(8000, Math.round(rec.y))) : 400;
-  const out: StoredCompanionPositionSnapshot = { side, x, y };
-  if (typeof rec.yRatio === 'number' && Number.isFinite(rec.yRatio)) {
-    out.yRatio = Math.max(0, Math.min(1, Number(rec.yRatio.toFixed(4))));
-  }
-  if (typeof rec.viewportWidth === 'number' && Number.isFinite(rec.viewportWidth)) {
-    out.viewportWidth = Math.max(240, Math.min(8000, Math.round(rec.viewportWidth)));
-  }
-  const updatedAt = sanitizeSafeIsoTimestamp(rec.updatedAt);
-  if (updatedAt) out.updatedAt = updatedAt;
-  return out;
-}
-
 function pickNewerSection<T extends { updatedAt?: string }>(
   candidates: Array<T | undefined>
 ): T | undefined {
@@ -1468,8 +1365,6 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
           const cleanHiddenColumns = sanitizeStringArrayList(w.hiddenColumns, 100, 80);
           const cleanAnalyticsPanels = sanitizeAnalyticsPanelsSnapshot(w.analyticsPanels);
           const cleanAppearance = sanitizeAppearanceSnapshot(w.appearance);
-          const cleanCompanionPrefs = sanitizeCompanionPrefsSnapshot(w.companionPrefs);
-          const cleanCompanionPosition = sanitizeCompanionPositionSnapshot(w.companionPosition);
           const cleanPrefsUpdatedAt = sanitizeSafeIsoTimestamp(w.preferencesUpdatedAt);
           const ownerDeletedReportIds = sanitizeIdList(w.ownerDeletedReportIds);
           const pendingDualDeleteIds = sanitizeIdList(w.pendingDualDeleteIds);
@@ -1489,8 +1384,6 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
             ...(cleanHiddenColumns ? { hiddenColumns: cleanHiddenColumns } : {}),
             ...(cleanAnalyticsPanels ? { analyticsPanels: cleanAnalyticsPanels } : {}),
             ...(cleanAppearance ? { appearance: cleanAppearance } : {}),
-            ...(cleanCompanionPrefs ? { companionPrefs: cleanCompanionPrefs } : {}),
-            ...(cleanCompanionPosition ? { companionPosition: cleanCompanionPosition } : {}),
             ...(cleanPrefsUpdatedAt ? { preferencesUpdatedAt: cleanPrefsUpdatedAt } : {}),
             lastSyncedAt: sanitizeTextField(w.lastSyncedAt, 40) || new Date().toISOString(),
             reports,
@@ -1534,8 +1427,6 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     hiddenColumns?: unknown;
     analyticsPanels?: unknown;
     appearance?: unknown;
-    companionPrefs?: unknown;
-    companionPosition?: unknown;
     preferencesUpdatedAt?: unknown;
     reports?: unknown;
     customColumns?: unknown;
@@ -1616,8 +1507,6 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     const incomingHiddenColumns = sanitizeStringArrayList(params.hiddenColumns, 100, 80);
     const incomingAnalyticsPanels = sanitizeAnalyticsPanelsSnapshot(params.analyticsPanels);
     const incomingAppearance = sanitizeAppearanceSnapshot(params.appearance);
-    const incomingCompanionPrefs = sanitizeCompanionPrefsSnapshot(params.companionPrefs);
-    const incomingCompanionPosition = sanitizeCompanionPositionSnapshot(params.companionPosition);
 
     const firstSiblingProgram = siblingMatches.find((s) => s.programName)?.programName;
     const firstSiblingTitles = siblingMatches.find((s) => s.columnTitles)?.columnTitles;
@@ -1645,14 +1534,6 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     const mergedAppearance = pickNewerSection([
       ...allKnownWorkspaces.map((w) => w.appearance),
       incomingAppearance,
-    ]);
-    const mergedCompanionPrefs = pickNewerSection([
-      ...allKnownWorkspaces.map((w) => w.companionPrefs),
-      incomingCompanionPrefs,
-    ]);
-    const mergedCompanionPosition = pickNewerSection([
-      ...allKnownWorkspaces.map((w) => w.companionPosition),
-      incomingCompanionPosition,
     ]);
     const mergedPrefsUpdatedAt =
       incomingPrefsMs >= existingPrefsMs
@@ -1818,8 +1699,6 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
       ...(cleanHiddenColumns ? { hiddenColumns: cleanHiddenColumns } : {}),
       ...(cleanAnalyticsPanels ? { analyticsPanels: cleanAnalyticsPanels } : {}),
       ...(mergedAppearance ? { appearance: mergedAppearance } : {}),
-      ...(mergedCompanionPrefs ? { companionPrefs: mergedCompanionPrefs } : {}),
-      ...(mergedCompanionPosition ? { companionPosition: mergedCompanionPosition } : {}),
       ...(mergedPrefsUpdatedAt ? { preferencesUpdatedAt: mergedPrefsUpdatedAt } : {}),
       lastSyncedAt,
       reports,
@@ -1981,8 +1860,6 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     hiddenColumns?: string[];
     analyticsPanels?: StoredAnalyticsPanelSnapshot[];
     appearance?: StoredAppearanceSnapshot;
-    companionPrefs?: StoredCompanionPrefsSnapshot;
-    companionPosition?: StoredCompanionPositionSnapshot;
     preferencesUpdatedAt?: string;
     lastSyncedAt?: string;
     reports: StoredWorkspaceReport[];
@@ -2076,8 +1953,6 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     const latestHiddenColumns = prefOrderedWorkspaces.find((w) => Array.isArray(w.hiddenColumns))?.hiddenColumns;
     const latestAnalyticsPanels = prefOrderedWorkspaces.find((w) => Array.isArray(w.analyticsPanels) && w.analyticsPanels.length > 0)?.analyticsPanels;
     const latestAppearance = pickNewerSection(matchingWorkspaces.map((w) => w.appearance));
-    const latestCompanionPrefs = pickNewerSection(matchingWorkspaces.map((w) => w.companionPrefs));
-    const latestCompanionPosition = pickNewerSection(matchingWorkspaces.map((w) => w.companionPosition));
     const latestPrefsUpdatedAt = prefOrderedWorkspaces[0].preferencesUpdatedAt || prefOrderedWorkspaces[0].lastSyncedAt;
 
     for (const w of prefOrderedWorkspaces) {
@@ -2181,8 +2056,6 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
       ...(latestHiddenColumns ? { hiddenColumns: latestHiddenColumns } : {}),
       ...(latestAnalyticsPanels ? { analyticsPanels: latestAnalyticsPanels } : {}),
       ...(latestAppearance ? { appearance: latestAppearance } : {}),
-      ...(latestCompanionPrefs ? { companionPrefs: latestCompanionPrefs } : {}),
-      ...(latestCompanionPosition ? { companionPosition: latestCompanionPosition } : {}),
       ...(latestPrefsUpdatedAt ? { preferencesUpdatedAt: latestPrefsUpdatedAt } : {}),
       lastSyncedAt: matchingWorkspaces[0].lastSyncedAt,
       reports: restoredReports,
@@ -2219,11 +2092,6 @@ export interface StoredBanEntry {
 }
 
 const MAX_BANNED_USERS = 500;
-
-function normalizePhoneDigits(raw?: unknown): string {
-  const clean = sanitizePhoneField(raw, 30).replace(/\D/g, '');
-  return clean.length >= 6 ? clean : '';
-}
 
 export function createBannedUsersStore(options?: {
   persistFilePath?: string;
@@ -2362,13 +2230,13 @@ export function createBannedUsersStore(options?: {
     const key = sanitizeTextField(params.userKey, 80).toLowerCase();
     const device = sanitizeTextField(params.deviceId, 64).toLowerCase();
     const uid = sanitizeTextField(params.uid, 128).toLowerCase();
-    const phoneDigits = normalizePhoneDigits(params.operatorPhone);
+    const phoneDigits = normalizeCanonicalPhoneForMatch(params.operatorPhone);
 
     for (const entry of bans.values()) {
       const entryKey = entry.userKey.toLowerCase();
       const entryDevice = (entry.deviceId || '').toLowerCase();
       const entryUid = (entry.uid || '').toLowerCase();
-      const entryPhone = normalizePhoneDigits(entry.operatorPhone);
+      const entryPhone = normalizeCanonicalPhoneForMatch(entry.operatorPhone);
 
       if (
         key &&
@@ -3385,6 +3253,22 @@ export function createUserApprovalStore(options?: {
     saveToDisk();
   };
 
+  /**
+   * Owner deletion of a sync identity (pending, approved or suspended):
+   * removes the approval record entirely. The server pairs this with a
+   * durable ban tombstone so re-syncing data cannot recreate the user;
+   * only an owner unban + a fresh request + approval can bring them back.
+   */
+  const deleteUser = (rawUserKey: string): StoredUserApproval | null => {
+    const key = sanitizeTextField(rawUserKey, 120);
+    if (!key) return null;
+    const entry = approvals.get(key) || getByDeviceId(key);
+    if (!entry) return null;
+    approvals.delete(entry.userKey);
+    saveToDisk();
+    return entry;
+  };
+
   const listRequests = (): PublicUserApproval[] =>
     Array.from(approvals.values())
       .sort((a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime())
@@ -3419,6 +3303,7 @@ export function createUserApprovalStore(options?: {
     ownerResetPassword,
     markLogin,
     toPublicApproval,
+    deleteUser,
     listRequests,
     exportRaw,
     importMerge,

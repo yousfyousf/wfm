@@ -2,15 +2,8 @@ import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { describe, expect, test } from 'vitest';
 import { AppearanceModal } from '../../src/components/AppearanceModal';
-import { FlameCharacter } from '../../src/components/FlameCharacter';
-import { InAppAssistant } from '../../src/components/InAppAssistant';
 import { DEFAULT_APPEARANCE } from '../../src/utils/appearance';
-import { resetCompanionPreferences } from '../../src/utils/companionConfig';
 import { applyCursorAttributesToDocument, isCustomCursorSupportedRuntime } from '../../src/utils/cursor';
-import {
-  getResponsiveCompanionSize,
-  snapFlamePositionToSideEdge,
-} from '../../src/utils/inAppAssistantLogic';
 import { OneDriveSettingsModal } from '../../src/components/OneDriveSettingsModal';
 import { UserExcelSheetPanel } from '../../src/components/UserExcelSheetPanel';
 import {
@@ -53,64 +46,13 @@ describe('UI Environment [Windows Desktop / Electron EXE & Portable / WebView2 â
     });
   });
 
-  test('renders unified Windows top header bar, enlarged Wameed avatar (88px), and side-edge snapping', () => {
-    withEmulatedUiEnvironment('windows', ({ profile }) => {
-      resetCompanionPreferences();
-      // Even at tighter Windows desktop window sizes (>=768), isDesktopApp enlarges Wameed to 88px
-      expect(getResponsiveCompanionSize(profile.viewport.width, true)).toBe(88);
-      expect(getResponsiveCompanionSize(900, true)).toBe(88);
-
-      const flameHtml = renderToString(
-        React.createElement(FlameCharacter, {
-          archetype: 'wameed',
-          state: 'idle',
-          size: 88,
-          accentColor: '#0ea5e9',
-          isDark: true,
-          language: 'ar',
-          showStatusBadge: true,
-        })
-      );
-      expect(flameHtml).toContain('data-testid="companion-avatar-image"');
-      expect(flameHtml).toContain('wameed_ethereal_avatar.png');
-      expect(flameHtml).toContain('width="88" height="88"');
-      expect(flameHtml).not.toContain('data-testid="companion-flame-body"');
-
-      const assistantHtml = renderToString(
-        React.createElement(InAppAssistant, {
-          reports: [],
-          isOwner: false,
-          currentVersion: '2.0.27',
-          language: 'ar',
-          isVisible: true,
-        })
-      );
-      expect(assistantHtml).toContain('data-testid="in-app-assistant-toggle-btn"');
-      expect(assistantHtml).toContain('width:88px;height:88px');
-
-      const snappedLeft = snapFlamePositionToSideEdge(
-        600,
-        360,
-        profile.viewport.width,
-        profile.viewport.height,
-        88
-      );
-      expect(snappedLeft.x).toBe(18);
-
-      const snappedRight = snapFlamePositionToSideEdge(
-        690,
-        360,
-        profile.viewport.width,
-        profile.viewport.height,
-        88
-      );
-      expect(snappedRight.x).toBe(profile.viewport.width - 88 - 18);
-
-      // Verify compact integrated top header structure in App.tsx
+  test('renders unified Windows top header bar', () => {
+    withEmulatedUiEnvironment('windows', () => {
       const appSource = readProjectTextFile('src/App.tsx');
       expect(appSource).toContain('<header');
       expect(appSource).toContain('AppearanceTriggerButton');
       expect(appSource).toContain('data-testid="nav-workspace-btn"');
+      expect(appSource).not.toContain('InAppAssistant');
     });
   });
 

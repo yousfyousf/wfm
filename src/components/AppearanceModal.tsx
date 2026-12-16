@@ -1,26 +1,20 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bell,
   Check,
-  Eye,
-  EyeOff,
-  FileSpreadsheet,
   History,
   Languages,
   Lock,
-  MapPin,
   MousePointer2,
   Moon,
   Palette,
   PlugZap,
-  Plus,
   RotateCcw,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Sun,
-  Trash2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -46,37 +40,7 @@ import {
   isCustomCursorSupportedRuntime,
   type CustomCursorStyle,
 } from '../utils/cursor';
-import {
-  AVATAR_PRESETS,
-  AVATAR_SHAPES,
-  BUILT_IN_CHARACTERS,
-  COMPANION_PRESET_COLORS,
-  type BuiltInCharacterId,
-  type CompanionColorMode,
-  type InteractionWay,
-  addCustomCharacter,
-  applyAvatarPreset,
-  markDailyCompanionTaskDone,
-  playCompanionChime,
-  removeCustomCharacter,
-  requestRestoreCompanionDefaultPosition,
-  resetCompanionPreferences,
-  resolveActiveCharacterDefinition,
-  resolveActiveCompanionName,
-  resolveEffectiveCompanionColor,
-  selectCompanionCharacter,
-  setCompanionAvatarShape,
-  useCompanionPreferences,
-} from '../utils/companionConfig';
-import {
-  getDanceReactionSpeech,
-  getHighFiveReactionSpeech,
-  getPetReactionSpeech,
-  getWaterReactionSpeech,
-} from '../utils/inAppAssistantLogic';
 import { BrandLogoIcon } from './BrandLogoIcon';
-import { CompanionMiniGames } from './CompanionMiniGames';
-import { FlameCharacter, type FlameCharacterState } from './FlameCharacter';
 import { useLanguage } from '../utils/i18n';
 
 interface AppearanceTriggerButtonProps {
@@ -96,8 +60,8 @@ export const AppearanceTriggerButton: React.FC<AppearanceTriggerButtonProps> = (
   const isEn = language === 'en';
   const shortLabel = isEn ? 'Settings' : 'الإعدادات';
   const fullLabel = isEn
-    ? 'Settings: Appearance, Language, Friend & Tools'
-    : 'الإعدادات: المظهر واللغة والصديق والأدوات';
+    ? 'Settings: Appearance, Language & Tools'
+    : 'الإعدادات: المظهر واللغة والأدوات';
   return (
     <button
       type="button"
@@ -114,7 +78,7 @@ export const AppearanceTriggerButton: React.FC<AppearanceTriggerButtonProps> = (
   );
 };
 
-export type SettingsModalTabId = 'appearance' | 'companion' | 'tools';
+export type SettingsModalTabId = 'appearance' | 'tools';
 
 interface AppearanceModalProps {
   isOpen: boolean;
@@ -196,44 +160,6 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
     }
   }, [isOpen, initialTab]);
 
-  // Live Companion Settings Store (Synced across entire app via events)
-  const { prefs, setPrefs, updatePrefs } = useCompanionPreferences();
-  const activeCharDef = useMemo(() => resolveActiveCharacterDefinition(prefs), [prefs]);
-  const activeCompanionName = useMemo(
-    () => resolveActiveCompanionName(prefs, language),
-    [prefs, language]
-  );
-  const effectiveCompanionColor = useMemo(
-    () => resolveEffectiveCompanionColor(prefs, appearance.accentColor),
-    [prefs, appearance.accentColor]
-  );
-
-  const [previewMood, setPreviewMood] = useState<FlameCharacterState>('idle');
-  const [stageSpeech, setStageSpeech] = useState<string | null>(null);
-  const [stageTurnCount, setStageTurnCount] = useState(0);
-  const stageTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (stageTimerRef.current) window.clearTimeout(stageTimerRef.current);
-    };
-  }, []);
-
-  const triggerStageReaction = useCallback(
-    (mood: FlameCharacterState, speech?: string, durationMs = 4200) => {
-      if (stageTimerRef.current) window.clearTimeout(stageTimerRef.current);
-      setPreviewMood(mood);
-      if (speech) setStageSpeech(speech);
-      setStageTurnCount((c) => c + 1);
-      if (mood !== 'idle') {
-        stageTimerRef.current = window.setTimeout(() => {
-          setPreviewMood('idle');
-        }, durationMs);
-      }
-    },
-    []
-  );
-
   const [autoCapabilityNotice, setAutoCapabilityNotice] = useState<DeviceCapabilityEvaluation>(
     () =>
       controlledAutoLowSpecEval ||
@@ -251,14 +177,6 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
       );
     }
   }, [isOpen, controlledAutoLowSpecEval]);
-
-  // Custom Character Builder State
-  const [showCustomForm, setShowCustomForm] = useState(false);
-  const [customNameInput, setCustomNameInput] = useState('');
-  const [customNicknameInput, setCustomNicknameInput] = useState('');
-  const [customShapeInput, setCustomShapeInput] = useState<BuiltInCharacterId>('wameed');
-  const [customColorModeInput, setCustomColorModeInput] = useState<CompanionColorMode>('theme');
-  const [customColorInput, setCustomColorInput] = useState('#0ea5e9');
 
   if (!isOpen) return null;
 
@@ -281,13 +199,13 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             <div className="min-w-0">
               <h2 id="appearance-modal-title" className="text-sm sm:text-base font-bold truncate">
                 {isEn
-                  ? 'System Settings: Appearance, Friend & Tools'
-                  : 'إعدادات النظام: المظهر، الصديق، والأدوات'}
+                  ? 'System Settings: Appearance & Tools'
+                  : 'إعدادات النظام: المظهر والأدوات'}
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                 {isEn
-                  ? 'Applied immediately across workspace, Owner Dashboard, and your floating friend'
-                  : 'يُطبق فوراً على البرنامج ولوحة المالك واللغة والصديق التفاعلي'}
+                  ? 'Applied immediately across workspace and Owner Dashboard'
+                  : 'يُطبق فوراً على البرنامج ولوحة المالك واللغة'}
               </p>
             </div>
           </div>
@@ -304,7 +222,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
         {/* Top Settings Modal Section Tabs */}
         <div
           className={`grid ${
-            hasToolsSection ? 'grid-cols-3' : 'grid-cols-2'
+            hasToolsSection ? 'grid-cols-2' : 'grid-cols-1'
           } gap-1.5 px-4 sm:px-6 py-2.5 bg-slate-100/70 dark:bg-slate-900/70 border-b border-slate-200/70 dark:border-white/10 shrink-0`}
         >
           <button
@@ -326,25 +244,6 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             <span className="truncate">{isEn ? 'Theme & Language' : 'المظهر واللغة والأداء'}</span>
           </button>
 
-          <button
-            type="button"
-            data-testid="settings-tab-companion"
-            data-section="friend"
-            onClick={() => setActiveSectionTab('companion')}
-            className={`flex items-center justify-center gap-1.5 rounded-xl py-2 px-2.5 text-xs font-bold transition-all cursor-pointer ${
-              activeSectionTab === 'companion'
-                ? 'text-white shadow-xs'
-                : 'text-slate-700 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-800/70'
-            }`}
-            style={
-              activeSectionTab === 'companion'
-                ? { backgroundColor: appearance.accentColor }
-                : undefined
-            }
-          >
-            <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{isEn ? 'Friend' : 'الصديق'}</span>
-          </button>
 
           {hasToolsSection && (
             <button
@@ -453,8 +352,8 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 font-normal">
                       {isEn
-                        ? 'Switches labels, RTL/LTR layout, and companion replies immediately'
-                        : 'يبدّل الواجهة والاتجاه (RTL / LTR) وردود الصديق التفاعلي فوراً'}
+                        ? 'Switches labels and RTL/LTR layout immediately'
+                        : 'يبدّل الواجهة والاتجاه (RTL / LTR) فوراً'}
                     </div>
                   </div>
                 </div>
@@ -714,8 +613,8 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                       {isEn
-                        ? 'Reduces heavy blur and idle animations while keeping the interactive companion crisp and visible.'
-                        : 'تخفيف المؤثرات الثقيلة والضبابية مع ضمان ثبات الأداء وبقاء الشخصية التفاعلية ظاهرة بوضوح.'}
+                        ? 'Reduces heavy blur and idle animations for smoother performance.'
+                        : 'تخفيف المؤثرات الثقيلة والضبابية مع ضمان ثبات الأداء.'}
                     </p>
                   </div>
                   <button
@@ -958,864 +857,6 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                 </div>
               </div>
             </>
-          ) : activeSectionTab === 'companion' ? (
-            <div className="space-y-4 text-xs" data-testid="companion-settings-panel">
-              {/* Live Interactive Friend Stage + Visibility + Restore Position */}
-              <div
-                className="rounded-2xl glass-subtle p-4 border border-slate-200/70 dark:border-white/10 space-y-3"
-                data-testid="friend-live-stage"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="relative w-24 h-24 rounded-2xl bg-gradient-to-b from-sky-50/90 to-white/80 dark:from-slate-900/90 dark:to-slate-950/90 border border-slate-200/80 dark:border-white/10 flex items-center justify-center shrink-0">
-                      <FlameCharacter
-                        state={previewMood}
-                        archetype={activeCharDef.baseShape}
-                        size={86}
-                        accentColor={effectiveCompanionColor}
-                        isDark={isDarkMode}
-                        lowSpecMode={appearance.lowSpecMode}
-                        language={language}
-                        characterName={activeCompanionName}
-                        showStatusBadge={true}
-                      />
-                    </div>
-                    <div className="min-w-0 space-y-1">
-                      <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                        {activeCompanionName}
-                      </h3>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {isEn ? activeCharDef.taglineEn : activeCharDef.taglineAr}
-                      </p>
-                      <span className="inline-block text-[10px] font-semibold px-2 py-0.5 rounded-md bg-sky-500/10 text-sky-700 dark:text-sky-300">
-                        {prefs.isVisible
-                          ? isEn
-                            ? 'Visible on Screen'
-                            : 'ظاهر على الشاشة'
-                          : isEn
-                          ? 'Hidden from Screen'
-                          : 'مخفي حالياً'}
-                      </span>
-                      {stageSpeech && (
-                        <p
-                          data-testid="friend-stage-speech"
-                          className="text-[11px] font-bold text-slate-800 dark:text-slate-100 bg-transparent border-0 shadow-none pt-0.5"
-                        >
-                          {stageSpeech}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      data-testid="companion-visible-toggle"
-                      onClick={() => {
-                        const nextVisible = !prefs.isVisible;
-                        updatePrefs((prev) => ({ ...prev, isVisible: nextVisible }));
-                        onNotify?.(
-                          isEn
-                            ? nextVisible
-                              ? 'Friend is now visible'
-                              : 'Friend hidden'
-                            : nextVisible
-                            ? 'تم إظهار الصديق التفاعلي'
-                            : 'تم إخفاء الصديق التفاعلي مؤقتاً'
-                        );
-                      }}
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 font-bold border transition-colors cursor-pointer ${
-                        prefs.isVisible
-                          ? 'border-emerald-500/50 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                          : 'border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      {prefs.isVisible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                      <span>
-                        {prefs.isVisible
-                          ? isEn
-                            ? 'Hide Friend'
-                            : 'إخفاء الصديق'
-                          : isEn
-                          ? 'Show Friend'
-                          : 'إظهار الصديق'}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      data-testid="companion-restore-default-pos-btn"
-                      onClick={() => {
-                        const restored = requestRestoreCompanionDefaultPosition();
-                        setPrefs(restored);
-                        triggerStageReaction(
-                          'success',
-                          isEn
-                            ? 'Back in a safe spot on screen!'
-                            : 'عدت إلى موضعي الآمن على الشاشة! ✨'
-                        );
-                        onNotify?.(
-                          isEn
-                            ? 'Friend shown & restored to default safe position'
-                            : 'تم إظهار الصديق واستعادة موضعه الافتراضي الآمن'
-                        );
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-xl accent-btn text-white px-3 py-2 font-bold shadow-xs cursor-pointer"
-                    >
-                      <MapPin className="w-3.5 h-3.5" />
-                      <span>
-                        {isEn ? 'Show & Restore Default Position' : 'إظهار واستعادة الموضع الافتراضي'}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Live Mood Preview Switcher (All Wameed Expressions) */}
-                <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/70 dark:border-white/10">
-                  <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                    {isEn ? 'Preview Mood:' : 'معاينة الحالة:'}
-                  </span>
-                  {(
-                    [
-                      { id: 'idle' as FlameCharacterState, ar: 'هادئ', en: 'Calm' },
-                      { id: 'hover' as FlameCharacterState, ar: 'يرحب', en: 'Welcoming' },
-                      { id: 'petting' as FlameCharacterState, ar: 'مسح (قلوب)', en: 'Pet (Hearts)' },
-                      { id: 'watering' as FlameCharacterState, ar: 'ماء (قطرات)', en: 'Water Drops' },
-                      { id: 'success' as FlameCharacterState, ar: 'سعيد', en: 'Happy' },
-                      { id: 'playing' as FlameCharacterState, ar: 'يلعب', en: 'Playing' },
-                      { id: 'dancing' as FlameCharacterState, ar: 'يرقص', en: 'Dancing' },
-                      { id: 'sparks' as FlameCharacterState, ar: 'يرمي شرارات', en: 'Sparks' },
-                      { id: 'flip' as FlameCharacterState, ar: 'يتشقلب', en: 'Flip' },
-                      { id: 'humming' as FlameCharacterState, ar: 'يدندن', en: 'Humming' },
-                      { id: 'story' as FlameCharacterState, ar: 'يحكي شرارة', en: 'Story' },
-                      { id: 'angry' as FlameCharacterState, ar: 'غاضب', en: 'Angry' },
-                      { id: 'hiding' as FlameCharacterState, ar: 'يختفي', en: 'Hiding' },
-                      { id: 'bored' as FlameCharacterState, ar: 'ملل', en: 'Bored' },
-                      { id: 'sleeping' as FlameCharacterState, ar: 'نائم', en: 'Sleeping' },
-                    ] as const
-                  ).map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      data-testid={`preview-mood-${m.id}`}
-                      onClick={() => setPreviewMood(m.id)}
-                      className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
-                        previewMood === m.id
-                          ? 'text-white'
-                          : 'bg-white/70 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300'
-                      }`}
-                      style={
-                        previewMood === m.id
-                          ? { backgroundColor: m.id === 'angry' ? '#ea580c' : effectiveCompanionColor }
-                          : undefined
-                      }
-                    >
-                      {isEn ? m.en : m.ar}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* All Companion Direct Interactions (Pet+Hearts, High-Five, Dance, Water) & Mini-Games Inside Settings -> الصديق */}
-              <div
-                className="rounded-2xl glass-subtle p-3.5 border border-slate-200/70 dark:border-white/10"
-                data-testid="friend-interactions-section"
-              >
-                <CompanionMiniGames
-                  language={language}
-                  companionName={activeCompanionName}
-                  userNickname={prefs.userNickname}
-                  accentColor={effectiveCompanionColor}
-                  dailyTasksDone={prefs.dailyTasksDone}
-                  onPet={() => {
-                    playCompanionChime('pet', prefs.soundEnabled);
-                    const updated = markDailyCompanionTaskDone(prefs, 'pet');
-                    setPrefs(updated);
-                    const msg = getPetReactionSpeech(
-                      language,
-                      prefs.interactionWay,
-                      prefs.userNickname,
-                      stageTurnCount
-                    );
-                    triggerStageReaction('petting', msg, 2800);
-                  }}
-                  onHighFive={() => {
-                    playCompanionChime('high_five', prefs.soundEnabled);
-                    const updated = markDailyCompanionTaskDone(prefs, 'high_five');
-                    setPrefs(updated);
-                    const msg = getHighFiveReactionSpeech(
-                      language,
-                      prefs.interactionWay,
-                      prefs.userNickname,
-                      stageTurnCount
-                    );
-                    triggerStageReaction('success', msg, 2400);
-                  }}
-                  onDance={() => {
-                    playCompanionChime('dance', prefs.soundEnabled);
-                    const updated = markDailyCompanionTaskDone(prefs, 'play_game');
-                    setPrefs(updated);
-                    const msg = getDanceReactionSpeech(
-                      language,
-                      prefs.interactionWay,
-                      prefs.userNickname,
-                      stageTurnCount
-                    );
-                    triggerStageReaction('dancing', msg, 3000);
-                  }}
-                  onWater={() => {
-                    playCompanionChime('water', prefs.soundEnabled);
-                    const updated = markDailyCompanionTaskDone(prefs, 'water');
-                    setPrefs(updated);
-                    const msg = getWaterReactionSpeech(
-                      language,
-                      prefs.interactionWay,
-                      prefs.userNickname,
-                      stageTurnCount
-                    );
-                    triggerStageReaction('watering', msg, 2800);
-                  }}
-                  onMoodTrigger={(mood) => {
-                    if (mood === 'angry') {
-                      playCompanionChime('angry', prefs.soundEnabled);
-                      triggerStageReaction('angry', isEn ? "Don't make me angry!" : 'لا تزعلني! 🔥', 4200);
-                    } else if (mood === 'sparks') {
-                      playCompanionChime('sparks', prefs.soundEnabled);
-                      triggerStageReaction('sparks', isEn ? 'Throwing joyful sparks! ✦' : 'يرمي شرارات مضيئة! ✦', 4200);
-                    } else if (mood === 'flip') {
-                      playCompanionChime('ball', prefs.soundEnabled);
-                      triggerStageReaction('flip', isEn ? 'Wheee! Dizzy flip!' : 'دوران وتشقلب سريع! 🌀', 4200);
-                    } else if (mood === 'humming') {
-                      playCompanionChime('dance', prefs.soundEnabled);
-                      triggerStageReaction('humming', isEn ? 'Humming softly ♪' : 'يدندن بلحن هادئ ♪', 4200);
-                    } else if (mood === 'story') {
-                      playCompanionChime('switch', prefs.soundEnabled);
-                      triggerStageReaction(
-                        'story',
-                        isEn
-                          ? 'Once upon a bright night, a spark lit the field...'
-                          : 'يحكي شرارة: كل بلاغ منجز اليوم يصنع فرقاً مضيئاً في الميدان ✨',
-                        3200
-                      );
-                    } else {
-                      setPreviewMood(mood);
-                    }
-                  }}
-                  onGameRoundComplete={(won) => {
-                    playCompanionChime(won ? 'win' : 'switch', prefs.soundEnabled);
-                    const updated = markDailyCompanionTaskDone(prefs, 'play_game');
-                    setPrefs(updated);
-                    triggerStageReaction(
-                      won ? 'success' : 'playing',
-                      won
-                        ? isEn
-                          ? 'Awesome round! You won! 🏆'
-                          : 'جولة رائعة! أحسنت الفوز! 🏆'
-                        : isEn
-                        ? 'Good game! Want another round?'
-                        : 'لعب ممتع! نجرب جولة أخرى؟',
-                      2200
-                    );
-                  }}
-                />
-              </div>
-
-              {/* Curated Avatar Presets Library (Wameed Ethereal Sprite First & Default) */}
-              <div
-                className="rounded-2xl glass-subtle p-3.5 space-y-2.5 border border-slate-200/70 dark:border-white/10"
-                data-testid="avatar-presets-gallery"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h4 className="font-bold text-slate-800 dark:text-slate-100">
-                      {isEn ? 'Avatar Presets Library' : 'مكتبة الأفاتار الجاهزة (Avatar Presets)'}
-                    </h4>
-                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                      {isEn
-                        ? 'Wameed Ethereal stays default #1 — pick any halo or emblem preset anytime.'
-                        : 'تظل شخصية «وميض» المعتمدة الخيار الأساسي الأول، مع أشكال وهالات إضافية جاهزة للتخصيص.'}
-                    </p>
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                  {AVATAR_PRESETS.map((preset) => {
-                    const active = prefs.avatarPresetId === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        data-testid={`avatar-preset-${preset.id}`}
-                        onClick={() => {
-                          setPrefs(applyAvatarPreset(prefs, preset.id));
-                          onNotify?.(
-                            isEn
-                              ? `Activated avatar preset: ${preset.nameEn}`
-                              : `تم تفعيل أفاتار: ${preset.nameAr}`
-                          );
-                        }}
-                        className={`rounded-xl p-2.5 border text-start transition-all cursor-pointer flex items-center gap-2.5 ${
-                          active
-                            ? 'border-sky-500 bg-sky-50/75 dark:bg-sky-950/40 shadow-xs'
-                            : 'bg-white/60 dark:bg-slate-900/50 border-slate-200/70 dark:border-white/10 hover:opacity-90'
-                        }`}
-                      >
-                        <FlameCharacter
-                          state="idle"
-                          archetype={preset.baseShape}
-                          size={40}
-                          accentColor={preset.accentHex}
-                          isDark={isDarkMode}
-                          lowSpecMode={appearance.lowSpecMode}
-                          language={language}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <p className="font-bold text-slate-900 dark:text-slate-100 truncate">
-                            {isEn ? preset.nameEn : preset.nameAr}
-                          </p>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400 line-clamp-2 leading-tight">
-                            {isEn ? preset.descEn : preset.descAr}
-                          </p>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Character Picker (5 Built-In + Custom Characters) */}
-              <div className="rounded-2xl glass-subtle p-3.5 space-y-2.5 border border-slate-200/70 dark:border-white/10">
-                <div className="flex items-center justify-between gap-2">
-                  <h4 className="font-bold text-slate-800 dark:text-slate-100">
-                    {isEn ? 'Choose Character' : 'اختيار الشخصية'}
-                  </h4>
-                  <button
-                    type="button"
-                    data-testid="toggle-custom-character-form-btn"
-                    onClick={() => setShowCustomForm((s) => !s)}
-                    className="inline-flex items-center gap-1 rounded-xl bg-sky-500/12 border border-sky-500/30 px-2.5 py-1 text-[11px] font-bold text-sky-700 dark:text-sky-300 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>{isEn ? 'Create Custom Character' : 'شخصية مخصصة'}</span>
-                  </button>
-                </div>
-
-                {showCustomForm && (
-                  <div className="rounded-xl bg-white/85 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 p-3 space-y-2.5">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                          {isEn ? 'Custom Character Name' : 'اسم الشخصية المخصصة'}
-                        </label>
-                        <input
-                          type="text"
-                          value={customNameInput}
-                          onChange={(e) => setCustomNameInput(e.target.value)}
-                          maxLength={24}
-                          data-testid="custom-character-name-input"
-                          placeholder={isEn ? 'e.g. Najm' : 'مثال: نجم الميدان'}
-                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                          {isEn ? 'Your Nickname (Optional)' : 'اسمك عنده (اختياري)'}
-                        </label>
-                        <input
-                          type="text"
-                          value={customNicknameInput}
-                          onChange={(e) => setCustomNicknameInput(e.target.value)}
-                          maxLength={24}
-                          data-testid="custom-character-nickname-input"
-                          placeholder={isEn ? 'Leave empty to omit' : 'اتركه فارغاً لعدم ذكر اسم'}
-                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <select
-                        value={customShapeInput}
-                        onChange={(e) => setCustomShapeInput(e.target.value as BuiltInCharacterId)}
-                        data-testid="custom-character-shape-select"
-                        className="flex-1 min-w-[140px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                      >
-                        {AVATAR_SHAPES.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {isEn ? s.labelEn : s.labelAr}
-                          </option>
-                        ))}
-                      </select>
-
-                      <select
-                        value={customColorModeInput}
-                        onChange={(e) => setCustomColorModeInput(e.target.value as CompanionColorMode)}
-                        data-testid="custom-character-colormode-select"
-                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                      >
-                        <option value="theme">{isEn ? 'Follow Theme' : 'يتبع الثيم'}</option>
-                        <option value="preset">{isEn ? 'Fixed Preset' : 'لون ثابت'}</option>
-                        <option value="custom">{isEn ? 'Custom Color' : 'لون مخصص'}</option>
-                      </select>
-
-                      {customColorModeInput !== 'theme' && (
-                        <input
-                          type="color"
-                          value={customColorInput}
-                          onChange={(e) => setCustomColorInput(e.target.value)}
-                          aria-label={isEn ? 'Character color' : 'لون الشخصية'}
-                          className="w-9 h-8 rounded border border-slate-300 dark:border-slate-700 cursor-pointer bg-transparent"
-                        />
-                      )}
-
-                      <button
-                        type="button"
-                        data-testid="save-custom-character-btn"
-                        onClick={() => {
-                          if (!customNameInput.trim()) return;
-                          const next = addCustomCharacter(prefs, {
-                            name: customNameInput,
-                            baseShape: customShapeInput,
-                            colorMode: customColorModeInput,
-                            color: customColorInput,
-                            userNickname: customNicknameInput,
-                          });
-                          setPrefs(next);
-                          setCustomNameInput('');
-                          setCustomNicknameInput('');
-                          setShowCustomForm(false);
-                          onNotify?.(isEn ? 'Custom character created!' : 'تم إنشاء الشخصية المخصصة وتفعيلها');
-                        }}
-                        className="rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3 py-1.5 text-[11px] cursor-pointer"
-                      >
-                        {isEn ? 'Save & Activate' : 'حفظ وتفعيل'}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                  {BUILT_IN_CHARACTERS.map((char) => {
-                    const active = prefs.selectedCharacterId === char.id;
-                    return (
-                      <button
-                        key={char.id}
-                        type="button"
-                        data-testid={`select-character-${char.id}`}
-                        onClick={() => {
-                          setPrefs(selectCompanionCharacter(prefs, char.id));
-                          onNotify?.(
-                            isEn
-                              ? `Switched companion to ${char.nameEn}`
-                              : `تم اختيار شخصية «${char.nameAr}»`
-                          );
-                        }}
-                        className={`rounded-xl p-2.5 border text-start transition-all cursor-pointer flex items-center gap-2.5 ${
-                          active
-                            ? 'border-sky-500 bg-sky-50/75 dark:bg-sky-950/40 shadow-xs'
-                            : 'bg-white/60 dark:bg-slate-900/50 border-slate-200/70 dark:border-white/10 hover:opacity-90'
-                        }`}
-                      >
-                        <FlameCharacter
-                          state="idle"
-                          archetype={char.baseShape}
-                          size={36}
-                          accentColor={
-                            prefs.colorMode === 'theme' ? char.defaultColor : effectiveCompanionColor
-                          }
-                          isDark={isDarkMode}
-                          lowSpecMode={appearance.lowSpecMode}
-                          language={language}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <p className="font-bold text-slate-900 dark:text-slate-100 truncate">
-                            {isEn ? char.nameEn : char.nameAr}
-                          </p>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400 line-clamp-2 leading-tight">
-                            {isEn ? char.taglineEn : char.taglineAr}
-                          </p>
-                        </div>
-                      </button>
-                    );
-                  })}
-
-                  {prefs.customCharacters.map((customChar) => {
-                    const active = prefs.selectedCharacterId === customChar.id;
-                    return (
-                      <div
-                        key={customChar.id}
-                        className={`rounded-xl p-2.5 border flex items-center gap-1.5 ${
-                          active
-                            ? 'border-sky-500 bg-sky-50/75 dark:bg-sky-950/40'
-                            : 'bg-white/60 dark:bg-slate-900/50 border-slate-200/70 dark:border-white/10'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPrefs(selectCompanionCharacter(prefs, customChar.id));
-                          }}
-                          className="flex items-center gap-2 min-w-0 flex-1 text-start cursor-pointer"
-                        >
-                          <FlameCharacter
-                            state="idle"
-                            archetype={customChar.baseShape}
-                            size={36}
-                            accentColor={
-                              customChar.colorMode === 'theme'
-                                ? appearance.accentColor
-                                : customChar.color
-                            }
-                            isDark={isDarkMode}
-                            lowSpecMode={appearance.lowSpecMode}
-                            language={language}
-                          />
-                          <div className="min-w-0">
-                            <p className="font-bold text-slate-900 dark:text-slate-100 truncate">
-                              {isEn ? customChar.nameEn : customChar.nameAr}
-                            </p>
-                            <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                              {isEn ? 'Custom Character' : 'شخصية مخصصة'}
-                            </p>
-                          </div>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setPrefs(removeCustomCharacter(prefs, customChar.id))
-                          }
-                          aria-label={isEn ? 'Remove custom character' : 'حذف الشخصية'}
-                          className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 cursor-pointer shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Avatar Shape Picker (Switch SVG Shape for Active Character) */}
-              <div className="rounded-2xl glass-subtle p-3.5 space-y-2.5 border border-slate-200/70 dark:border-white/10">
-                <h4 className="font-bold text-slate-800 dark:text-slate-100">
-                  {isEn ? 'Avatar Shape (All Shapes Share Full Features)' : 'شكل الأفاتار للشخصية الحالية (نفس الإمكانيات الكاملة للجميع)'}
-                </h4>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                  {AVATAR_SHAPES.map((shape) => {
-                    const selected = activeCharDef.baseShape === shape.id;
-                    return (
-                      <button
-                        key={shape.id}
-                        type="button"
-                        data-testid={`select-avatar-shape-${shape.id}`}
-                        onClick={() => {
-                          setPrefs(setCompanionAvatarShape(prefs, shape.id));
-                          onNotify?.(
-                            isEn
-                              ? `Shape changed to ${shape.labelEn}`
-                              : `تم تغيير شكل الأفاتار إلى: ${shape.labelAr}`
-                          );
-                        }}
-                        className={`rounded-xl p-2 border flex flex-col items-center justify-center gap-1.5 text-center transition-all cursor-pointer ${
-                          selected
-                            ? 'border-sky-500 bg-sky-50/75 dark:bg-sky-950/40 shadow-xs'
-                            : 'bg-white/60 dark:bg-slate-900/50 border-slate-200/70 dark:border-white/10 hover:opacity-90'
-                        }`}
-                      >
-                        <FlameCharacter
-                          state="idle"
-                          archetype={shape.id}
-                          size={34}
-                          accentColor={effectiveCompanionColor}
-                          isDark={isDarkMode}
-                          lowSpecMode={appearance.lowSpecMode}
-                          language={language}
-                        />
-                        <span className="text-[10px] font-bold text-slate-800 dark:text-slate-200 line-clamp-1">
-                          {isEn ? shape.labelEn : shape.labelAr}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Names & Optional User Nickname */}
-              <div className="rounded-2xl glass-subtle p-3.5 space-y-2.5 border border-slate-200/70 dark:border-white/10">
-                <h4 className="font-bold text-slate-800 dark:text-slate-100">
-                  {isEn ? 'Names & Personal Greeting' : 'الأسماء والنداء الشخصي'}
-                </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                      {isEn ? 'Character Name' : 'اسم الشخصية'}
-                    </label>
-                    <input
-                      type="text"
-                      value={prefs.companionName}
-                      onChange={(e) =>
-                        updatePrefs((prev) => ({
-                          ...prev,
-                          companionName: e.target.value.slice(0, 26),
-                        }))
-                      }
-                      maxLength={26}
-                      data-testid="companion-name-custom-input"
-                      placeholder={isEn ? activeCharDef.nameEn : activeCharDef.nameAr}
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                      {isEn ? 'Your Name to Companion (Optional)' : 'اسمك عنده (اختياري — يُترك فارغاً إذا لم ترغب)'}
-                    </label>
-                    <input
-                      type="text"
-                      value={prefs.userNickname}
-                      onChange={(e) =>
-                        updatePrefs((prev) => ({
-                          ...prev,
-                          userNickname: e.target.value.slice(0, 24),
-                        }))
-                      }
-                      maxLength={24}
-                      data-testid="companion-user-nickname-input"
-                      placeholder={isEn ? 'Leave empty to omit' : 'اتركه فارغاً لعدم ذكر اسم'}
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Color Style & Interaction Way */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="rounded-2xl glass-subtle p-3.5 space-y-2.5 border border-slate-200/70 dark:border-white/10">
-                  <h4 className="font-bold text-slate-800 dark:text-slate-100">
-                    {isEn ? 'Companion Color Mode' : 'نمط لون الشخصية'}
-                  </h4>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(
-                      [
-                        { id: 'theme' as CompanionColorMode, ar: 'يتبع الثيم', en: 'Follow Theme' },
-                        { id: 'preset' as CompanionColorMode, ar: 'لون ثابت', en: 'Preset' },
-                        { id: 'custom' as CompanionColorMode, ar: 'لون مخصص', en: 'Custom' },
-                      ] as const
-                    ).map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        data-testid={`color-mode-${m.id}`}
-                        onClick={() => updatePrefs((prev) => ({ ...prev, colorMode: m.id }))}
-                        className={`py-1.5 px-2 rounded-xl text-[10px] font-bold cursor-pointer ${
-                          prefs.colorMode === m.id
-                            ? 'text-white'
-                            : 'bg-white/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                        }`}
-                        style={
-                          prefs.colorMode === m.id
-                            ? { backgroundColor: effectiveCompanionColor }
-                            : undefined
-                        }
-                      >
-                        {isEn ? m.en : m.ar}
-                      </button>
-                    ))}
-                  </div>
-
-                  {prefs.colorMode === 'preset' && (
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {COMPANION_PRESET_COLORS.map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => updatePrefs((prev) => ({ ...prev, presetColor: c.hex }))}
-                          title={isEn ? c.labelEn : c.labelAr}
-                          aria-label={isEn ? c.labelEn : c.labelAr}
-                          style={{ backgroundColor: c.hex }}
-                          className={`w-7 h-7 rounded-full border-2 cursor-pointer transition-transform ${
-                            prefs.presetColor.toLowerCase() === c.hex
-                              ? 'border-white dark:border-slate-900 scale-110 ring-2 ring-sky-500'
-                              : 'border-transparent'
-                          }`}
-                        />
-                      ))}
-                    </div>
-                  )}
-
-                  {prefs.colorMode === 'custom' && (
-                    <div className="flex items-center gap-2 pt-1">
-                      <input
-                        type="color"
-                        value={prefs.customColor}
-                        onChange={(e) =>
-                          updatePrefs((prev) => ({ ...prev, customColor: e.target.value }))
-                        }
-                        aria-label={isEn ? 'Pick custom hex color' : 'اختر لوناً مخصصاً'}
-                        className="w-10 h-8 rounded cursor-pointer border border-slate-300 dark:border-slate-700 bg-transparent"
-                      />
-                      <input
-                        type="text"
-                        value={prefs.customColor}
-                        onChange={(e) =>
-                          updatePrefs((prev) => ({ ...prev, customColor: e.target.value }))
-                        }
-                        maxLength={7}
-                        className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:text-slate-100"
-                      />
-                    </div>
-                  )}
-                </div>
-
-                <div className="rounded-2xl glass-subtle p-3.5 space-y-2 border border-slate-200/70 dark:border-white/10">
-                  <h4 className="font-bold text-slate-800 dark:text-slate-100">
-                    {isEn ? 'Interaction Style' : 'أسلوب التفاعل'}
-                  </h4>
-                  <div className="space-y-1.5">
-                    {(
-                      [
-                        {
-                          id: 'friendly_fun' as InteractionWay,
-                          titleAr: 'ودود ومرح',
-                          titleEn: 'Friendly & Playful',
-                        },
-                        {
-                          id: 'practical_ops' as InteractionWay,
-                          titleAr: 'عملي ومختصر',
-                          titleEn: 'Practical & Direct',
-                        },
-                        {
-                          id: 'quiet_edge' as InteractionWay,
-                          titleAr: 'هادئ على الحافة',
-                          titleEn: 'Quiet Edge',
-                        },
-                      ] as const
-                    ).map((way) => {
-                      const active = prefs.interactionWay === way.id;
-                      return (
-                        <button
-                          key={way.id}
-                          type="button"
-                          data-testid={`interaction-way-${way.id}`}
-                          onClick={() =>
-                            updatePrefs((prev) => ({
-                              ...prev,
-                              interactionWay: way.id,
-                              autonomousMove: way.id === 'quiet_edge' ? false : prev.autonomousMove,
-                            }))
-                          }
-                          className={`w-full rounded-xl px-3 py-1.5 border text-start text-[11px] font-bold transition-colors cursor-pointer ${
-                            active
-                              ? 'border-sky-500 bg-sky-50/75 dark:bg-sky-950/40 text-sky-800 dark:text-sky-200'
-                              : 'bg-white/60 dark:bg-slate-900/50 border-slate-200/70 dark:border-white/10 text-slate-700 dark:text-slate-300'
-                          }`}
-                        >
-                          {isEn ? way.titleEn : way.titleAr}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-
-              {/* Behavior Switches + Low-Spec Quick Sync + Full Reset */}
-              <div className="rounded-2xl glass-subtle p-3.5 space-y-3 border border-slate-200/70 dark:border-white/10">
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {(
-                    [
-                      {
-                        key: 'speaks' as const,
-                        labelAr: 'يتكلم',
-                        labelEn: 'Speaks',
-                        val: prefs.speaks,
-                      },
-                      {
-                        key: 'autonomousMove' as const,
-                        labelAr: 'يتحرك وحده',
-                        labelEn: 'Auto-Move',
-                        val: prefs.autonomousMove,
-                      },
-                      {
-                        key: 'soundEnabled' as const,
-                        labelAr: 'أصوات لطيفة',
-                        labelEn: 'Gentle Sound',
-                        val: prefs.soundEnabled,
-                      },
-                      {
-                        key: 'typingSoundEnabled' as const,
-                        labelAr: 'صوت الكتابة الهادئ',
-                        labelEn: 'Calm Typing Sound',
-                        val: prefs.typingSoundEnabled,
-                      },
-                      {
-                        key: 'showNameTag' as const,
-                        labelAr: 'اسم أسفل الرفيق',
-                        labelEn: 'Name Tag',
-                        val: prefs.showNameTag,
-                      },
-                    ] as const
-                  ).map((toggle) => (
-                    <button
-                      key={toggle.key}
-                      type="button"
-                      data-testid={`toggle-${toggle.key}`}
-                      onClick={() =>
-                        updatePrefs((prev) => ({
-                          ...prev,
-                          [toggle.key]: !prev[toggle.key],
-                        }))
-                      }
-                      className={`rounded-xl px-2.5 py-2 border text-[11px] font-bold flex items-center justify-between cursor-pointer ${
-                        toggle.val
-                          ? 'border-emerald-500/60 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                          : 'bg-white/60 dark:bg-slate-900/50 border-slate-200/70 dark:border-white/10 text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      <span className="truncate">{isEn ? toggle.labelEn : toggle.labelAr}</span>
-                      <span>{toggle.val ? '✓' : '—'}</span>
-                    </button>
-                  ))}
-
-                  <button
-                    type="button"
-                    data-testid="companion-low-spec-quick-toggle"
-                    onClick={() =>
-                      onUpdateAppearance({
-                        lowSpecMode: !appearance.lowSpecMode,
-                        lowSpecModeSource: 'manual',
-                      })
-                    }
-                    className={`rounded-xl px-2.5 py-2 border text-[11px] font-bold flex items-center justify-between cursor-pointer ${
-                      appearance.lowSpecMode
-                        ? 'border-amber-500/60 bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                        : 'bg-white/60 dark:bg-slate-900/50 border-slate-200/70 dark:border-white/10 text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    <span className="truncate">
-                      {isEn ? 'Low-Spec Mode' : 'وضع الأجهزة الضعيفة'}
-                    </span>
-                    <span>{appearance.lowSpecMode ? '✓' : '—'}</span>
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  data-testid="reset-companion-defaults-btn"
-                  onClick={() => {
-                    const clean = resetCompanionPreferences();
-                    setPrefs(clean);
-                    requestRestoreCompanionDefaultPosition();
-                    onNotify?.(
-                      isEn
-                        ? 'Companion preferences reset to defaults'
-                        : 'تمت استعادة الإعدادات الافتراضية للشخصية'
-                    );
-                  }}
-                  className="w-full min-h-[40px] rounded-xl border border-rose-300 dark:border-rose-800/70 bg-rose-50/70 dark:bg-rose-950/35 text-rose-700 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 hover:opacity-90 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>{isEn ? 'Reset Companion Defaults' : 'إعادة الإعدادات الافتراضية للشخصية'}</span>
-                </button>
-              </div>
-            </div>
           ) : (
             <div className="space-y-3.5 text-xs" data-testid="settings-tools-panel">
               <div className="rounded-2xl glass-subtle p-3.5 border border-slate-200/70 dark:border-white/10">
