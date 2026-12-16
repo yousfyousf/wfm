@@ -40,6 +40,11 @@ import {
   type FlowmeterGroupMap,
 } from '../utils/flowmeterLogic';
 import { extractFlowmeterReadingFromImage } from '../utils/flowmeterVisionClient';
+import {
+  collectRecordFieldSuggestions,
+  collectSuggestions,
+  filterRankedSuggestions,
+} from '../utils/cellSuggestions';
 
 interface ReportFormProps {
   draft: ReportDraft;
@@ -218,22 +223,86 @@ export const ReportForm: React.FC<ReportFormProps> = ({
     confidence?: number;
   }>({ status: 'idle' });
 
-  const locationSuggestions = useMemo(() => {
-    if (!locationFocused || !knownLocations || knownLocations.length === 0) {
-      return [];
-    }
-    const query = draft.location.trim().toLowerCase();
-    if (!query) {
-      return knownLocations.slice(0, 100);
-    }
-    const matches = knownLocations.filter((loc) =>
-      loc.toLowerCase().includes(query)
+  // اقتراحات من البيانات الفعلية المسجلة (تشمل المستورد من Excel بعد حفظه)،
+  // مرتبة بالأكثر تكراراً ثم الأحدث؛ فئات القالب الافتراضية تأتي بعد الفعلي.
+  const recordTs = (r: ReportRecord) => Date.parse(r.updatedAt || r.createdAt || '') || 0;
+  const rankedLocations = useMemo(
+    () =>
+      collectSuggestions([
+        ...knownLocations.map((value) => ({ value, timestamp: 0 })),
+        ...existingReports.map((r) => ({ value: r.location, timestamp: recordTs(r) })),
+      ], { limit: 200 }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [knownLocations, existingReports]
+  );
+  const contractorSuggestions = useMemo(
+    () =>
+      collectRecordFieldSuggestions(existingReports, (r) => r.contractor, {
+        getTimestamp: recordTs,
+        extraValues: DEFAULT_CONTRACTORS,
+        limit: 100,
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [existingReports]
+  );
+  const reportTypeSuggestions = useMemo(
+    () =>
+      collectRecordFieldSuggestions(existingReports, (r) => r.reportType, {
+        getTimestamp: recordTs,
+        extraValues: DEFAULT_REPORT_TYPES,
+        limit: 100,
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [existingReports]
+  );
+  const meterIdSuggestions = useMemo(
+    () =>
+      collectSuggestions([
+        ...Object.values(sharedFlowmeterGroups || {}),
+        ...existingReports.map((r) => ({
+          value: r.customValues?.[FLOWMETER_METER_ID_CUSTOM_KEY],
+          timestamp: recordTs(r),
+        })),
+      ], { limit: 100 }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [existingReports, sharedFlowmeterGroups]
+  );
+  // قراءات سابقة فعلية لنفس المنطقة/الموقع في وضع الفلوميتر
+  const previousReadingSuggestions = useMemo(() => {
+    const loc = draft.location.trim().toLowerCase();
+    if (!loc) return [];
+    return collectRecordFieldSuggestions(
+      existingReports.filter((r) => (r.location || '').trim().toLowerCase() === loc),
+      (r) =>
+        r.customValues?.[FLOWMETER_READING_CUSTOM_KEY] ??
+        (readingColId ? r.customValues?.[readingColId] : undefined),
+      { getTimestamp: recordTs, limit: 12 }
     );
-    if (matches.length === 1 && matches[0].trim().toLowerCase() === query) {
-      return [];
-    }
-    return matches.slice(0, 100);
-  }, [locationFocused, knownLocations, draft.location]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [existingReports, draft.location, readingColId]);
+  const readingNotesSuggestions = useMemo(
+    () =>
+      collectRecordFieldSuggestions(existingReports, (r) => r.reportIssue, {
+        getTimestamp: recordTs,
+        limit: 50,
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [existingReports]
+  );
+  const customColumnSuggestions = (col: CustomColumn) =>
+    collectRecordFieldSuggestions(
+      existingReports,
+      (r) => r.customValues?.[col.id] ?? r.customValues?.[col.name],
+      { getTimestamp: recordTs, limit: 100 }
+    );
+
+  const locationSuggestions = useMemo(() => {
+    if (!locationFocused || rankedLocations.length === 0) return [];
+    const query = draft.location.trim();
+    if (!query) return rankedLocations.slice(0, 100);
+    const matches = filterRankedSuggestions(rankedLocations, query, 100);
+    return matches;
+  }, [locationFocused, rankedLocations, draft.location]);
 
   const reportIssueSuggestions = reportIssueFocused
     ? filterIssueSuggestions(knownReportIssues, draft.reportIssue)
@@ -836,9 +905,15 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                               });
                               onChangeSharedFlowmeterGroup(trimmedLoc, nextGroup);
                             }}
+                            list="flowmeter-meter-ids-list"
                             placeholder={isEn ? 'e.g., FM-WEST-1' : 'مثال: عداد الغزالة الرئيسي'}
                             className="flex-1 min-w-0 rounded border border-slate-300 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-800 dark:text-slate-100"
                           />
+                          <datalist id="flowmeter-meter-ids-list">
+                            {meterIdSuggestions.map((v) => (
+                              <option key={v} value={v} />
+                            ))}
+                          </datalist>
                         </div>
                       )}
                     </div>
@@ -1003,6 +1078,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                       <input
                         id="field-flowmeter-reading"
                         data-testid="flowmeter-reading-input"
+                        list="flowmeter-previous-readings-list"
                         type="number"
                         step="any"
                         dir="ltr"
@@ -1031,10 +1107,19 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                             : '1000'
                         }
                       />
+                      <datalist id="flowmeter-previous-readings-list">
+                        {previousReadingSuggestions.map((v) => (
+                          <option key={v} value={v} label={isEn ? 'Previous reading' : 'قراءة سابقة لنفس المنطقة'} />
+                        ))}
+                      </datalist>
                       <p className="mt-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                         {isEn
                           ? 'Empty = Auto carry-forward (0 consumed)'
                           : 'اتركه فارغاً للترحيل التلقائي، أو صحّح أي رقم مباشرة.'}
+                        {previousReadingSuggestions.length > 0 &&
+                          (isEn
+                            ? ' Previous readings for this area are suggested while typing.'
+                            : ' وتظهر قراءات سابقة لنفس المنطقة كاقتراحات أثناء الكتابة.')}
                       </p>
                     </div>
 
@@ -1096,11 +1181,17 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                       </label>
                       <input
                         id="field-report-issue"
+                        list="flowmeter-reading-notes-list"
                         value={draft.reportIssue}
                         onChange={(e) => onChange({ reportIssue: e.target.value })}
                         className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15"
                         placeholder={isEn ? 'Optional operational note...' : 'أي ملاحظة عن العداد أو الضخ...'}
                       />
+                      <datalist id="flowmeter-reading-notes-list">
+                        {readingNotesSuggestions.map((v) => (
+                          <option key={v} value={v} />
+                        ))}
+                      </datalist>
                     </div>
                   </div>
                 </>
@@ -1131,7 +1222,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               }
             />
             <datalist id="contractors-list">
-              {DEFAULT_CONTRACTORS.map((c) => (
+              {contractorSuggestions.map((c) => (
                 <option key={c} value={c} />
               ))}
             </datalist>
@@ -1160,7 +1251,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               }
             />
             <datalist id="report-types-list">
-              {DEFAULT_REPORT_TYPES.map((t) => (
+              {reportTypeSuggestions.map((t) => (
                 <option key={t} value={t} />
               ))}
             </datalist>
@@ -1750,6 +1841,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                       </label>
                       <input
                         id={`field-custom-${col.id}`}
+                        list={`custom-suggestions-${col.id}`}
                         type="number"
                         dir="ltr"
                         inputMode="decimal"
@@ -1758,6 +1850,11 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                         className="w-full font-mono-num text-left rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
                         placeholder="0"
                       />
+                      <datalist id={`custom-suggestions-${col.id}`}>
+                        {customColumnSuggestions(col).map((v) => (
+                          <option key={v} value={v} />
+                        ))}
+                      </datalist>
                     </div>
                   );
                 }
@@ -1772,12 +1869,18 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                     </label>
                     <input
                       id={`field-custom-${col.id}`}
+                      list={`custom-suggestions-${col.id}`}
                       type="text"
                       value={val}
                       onChange={(e) => updateCustomVal(e.target.value)}
                       className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
                       placeholder={isEn ? `Enter ${title}...` : `أدخل ${title}...`}
                     />
+                    <datalist id={`custom-suggestions-${col.id}`}>
+                      {customColumnSuggestions(col).map((v) => (
+                        <option key={v} value={v} />
+                      ))}
+                    </datalist>
                   </div>
                 );
               })}

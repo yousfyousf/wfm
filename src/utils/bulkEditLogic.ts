@@ -11,6 +11,7 @@ import {
   FLOWMETER_READING_CUSTOM_KEY,
   parseNumericReading,
 } from './flowmeterLogic';
+import { collectSuggestions } from './cellSuggestions';
 
 export interface BulkEditableColumnOption {
   key: string;
@@ -159,31 +160,20 @@ export function collectExistingValuesForColumn(params: {
   sampleRows?: Array<Record<string, unknown>>;
   limit?: number;
 }): string[] {
-  const seen = new Map<string, string>();
-  const maxItems = params.limit ?? 24;
-
-  const pushCandidate = (raw: unknown) => {
-    if (raw === null || raw === undefined) return;
-    const str = String(raw).trim();
-    if (!str) return;
-    const norm = str.toLowerCase();
-    if (!seen.has(norm)) {
-      seen.set(norm, str);
-    }
-  };
-
+  // قيم فعلية فقط (سجلات + صفوف قالب/Excel)، مرتبة بالأكثر تكراراً ثم الأحدث
+  const entries: Array<{ value: unknown; timestamp: number }> = [];
   for (const row of params.sampleRows || []) {
     if (!row || typeof row !== 'object') continue;
-    pushCandidate(row[params.columnKey]);
-    if (params.columnLabel) pushCandidate(row[params.columnLabel]);
+    entries.push({ value: row[params.columnKey], timestamp: 0 });
+    if (params.columnLabel) entries.push({ value: row[params.columnLabel], timestamp: 0 });
   }
-
   for (const rec of params.records || []) {
-    pushCandidate(readColumnValueFromRecord(rec, params.columnKey, params.columnLabel));
-    if (seen.size >= maxItems) break;
+    entries.push({
+      value: readColumnValueFromRecord(rec, params.columnKey, params.columnLabel),
+      timestamp: Date.parse(rec.updatedAt || rec.createdAt || '') || 0,
+    });
   }
-
-  return Array.from(seen.values()).slice(0, maxItems);
+  return collectSuggestions(entries, { limit: params.limit ?? 24 });
 }
 
 function normalizeTimeHHMM(raw: string): string | null {

@@ -8,6 +8,7 @@ import {
   type BulkEditSnapshot,
 } from '../utils/bulkEditLogic';
 import { useLanguage } from '../utils/i18n';
+import { filterRankedSuggestions } from '../utils/cellSuggestions';
 
 interface BulkEditModalProps {
   isOpen: boolean;
@@ -87,6 +88,11 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
       limit: 24,
     });
   }, [activeColumn, allReferenceRecords, targetRecords, templateSampleRows]);
+
+  // أثناء الكتابة تُرشَّح القيم الفعلية الموجودة لنفس العمود (البادئة أولاً)
+  const typedValueSuggestions = newValue.trim()
+    ? filterRankedSuggestions(existingValueSuggestions, newValue, 24)
+    : existingValueSuggestions;
 
   if (!isOpen) return null;
 
@@ -214,6 +220,7 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
             <input
               id="bulk-edit-value-input"
               data-testid="bulk-edit-value-input"
+              list="bulk-edit-existing-values-list"
               type={activeColumn?.type === 'number' ? 'text' : 'text'}
               inputMode={activeColumn?.type === 'number' ? 'decimal' : 'text'}
               disabled={allowEmpty}
@@ -235,7 +242,12 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
             />
           </div>
 
-          {existingValueSuggestions.length > 0 && !allowEmpty && (
+          <datalist id="bulk-edit-existing-values-list">
+            {typedValueSuggestions.map((val) => (
+              <option key={val} value={val} />
+            ))}
+          </datalist>
+          {typedValueSuggestions.length > 0 && !allowEmpty && (
             <div className="space-y-1.5" data-testid="bulk-edit-existing-values-box">
               <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 dark:text-slate-300">
                 <Sparkles className="w-3.5 h-3.5 text-sky-500 shrink-0" />

@@ -21,6 +21,10 @@ import {
 } from '../utils/flowmeterExcelImport';
 import { buildFlowmeterInsights, computeFlowmeterAnalysis, previousMonthKey } from '../utils/flowmeterAnalysis';
 import { triggerBlobDownload } from '../utils/whatsappShare';
+import {
+  collectFlowmeterReadingSuggestions,
+  collectFlowmeterRegionSuggestions,
+} from '../utils/cellSuggestions';
 
 const MAX_PHOTO_BYTES = 350_000;
 
@@ -96,6 +100,24 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   const [importMode, setImportMode] = useState<FlowmeterImportMode>('merge');
 
   const monthKey = `${year}-${String(month).padStart(2, '0')}`;
+  // اقتراحات من القراءات الفعلية المخزنة (تشمل المستورد من Excel): مناطق مستخدمة أولاً
+  const regionSuggestions = useMemo(
+    () =>
+      collectFlowmeterRegionSuggestions(
+        stored.data,
+        FLOWMETER_MONTHLY_REGIONS.map((r) => r.name),
+        { limit: 200 }
+      ),
+    [stored.data]
+  );
+  const beforeSuggestions = useMemo(
+    () => collectFlowmeterReadingSuggestions(stored.data, formRegion, 'before'),
+    [stored.data, formRegion]
+  );
+  const afterSuggestions = useMemo(
+    () => collectFlowmeterReadingSuggestions(stored.data, formRegion, 'after'),
+    [stored.data, formRegion]
+  );
   const dates = useMemo(() => monthDayDates(year, month), [year, month]);
   const data: FlowmeterMonthData = stored.data[monthKey] || {};
   const photos = stored.photos[monthKey] || {};
@@ -571,8 +593,10 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
               className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold"
             />
             <datalist id="flowmeter-regions-list">
-              {FLOWMETER_MONTHLY_REGIONS.map((r) => (
-                <option key={r.name} value={r.name}>{r.city}</option>
+              {regionSuggestions.map((name) => (
+                <option key={name} value={name}>
+                  {FLOWMETER_MONTHLY_REGIONS.find((r) => r.name === name)?.city || ''}
+                </option>
               ))}
             </datalist>
           </div>
@@ -592,6 +616,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
             <input
               id="flowmeter-form-before"
               data-testid="flowmeter-form-before"
+              list="flowmeter-before-suggestions"
               type="number"
               step="any"
               min="0"
@@ -607,6 +632,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
             <input
               id="flowmeter-form-after"
               data-testid="flowmeter-form-after"
+              list="flowmeter-after-suggestions"
               type="number"
               step="any"
               min="0"
@@ -619,6 +645,21 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           </div>
         </div>
 
+        <datalist id="flowmeter-before-suggestions">
+          {beforeSuggestions.map((v) => (
+            <option key={v} value={v} label="قراءة سابقة لنفس المنطقة" />
+          ))}
+        </datalist>
+        <datalist id="flowmeter-after-suggestions">
+          {afterSuggestions.map((v) => (
+            <option key={v} value={v} label="قراءة سابقة لنفس المنطقة" />
+          ))}
+        </datalist>
+        {(beforeSuggestions.length > 0 || afterSuggestions.length > 0) && (
+          <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+            أثناء الكتابة في «قبل/بعد» تظهر قراءات سابقة فعلية لمنطقة «{formRegion}» كاقتراحات للاختيار منها.
+          </p>
+        )}
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <input
             ref={formPhotoInput}

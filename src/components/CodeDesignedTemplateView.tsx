@@ -5,6 +5,7 @@ import { computeCodeIndicator } from '../utils/flowmeterMonthlyTemplate';
 import { exportCodeTemplateToExcelBlob } from '../utils/flowmeterMonthlyExcel';
 import { triggerBlobDownload } from '../utils/whatsappShare';
 import { compressPhotoToDataUrl } from './FlowmeterMonthlyTemplateView';
+import { collectGridColumnSuggestions } from '../utils/cellSuggestions';
 
 export const CodeDesignedTemplateView: React.FC<{
   templateTabId: string;
@@ -127,6 +128,7 @@ export const CodeDesignedTemplateView: React.FC<{
                         </>
                       ) : (
                         <input
+                          list={col.type === 'text' || col.type === 'number' ? `code-suggestions-${col.id}` : undefined}
                           type={col.type === 'number' ? 'number' : col.type === 'date' ? 'date' : col.type === 'time' ? 'time' : 'text'}
                           step={col.type === 'number' ? 'any' : undefined}
                           aria-label={`${col.name} ${rowLabel}`}
@@ -145,6 +147,16 @@ export const CodeDesignedTemplateView: React.FC<{
           </tbody>
         </table>
       </div>
+
+      {definition.columns
+        .filter((col) => col.type === 'text' || col.type === 'number')
+        .map((col) => (
+          <datalist key={col.id} id={`code-suggestions-${col.id}`}>
+            {collectGridColumnSuggestions(values, col.id, rows, { limit: 100 }).map((v) => (
+              <option key={v} value={v} />
+            ))}
+          </datalist>
+        ))}
 
       {definition.indicators.length > 0 && (
         <div data-testid="code-template-indicators" className="glass-surface rounded-2xl p-4 space-y-2">

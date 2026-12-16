@@ -59,7 +59,8 @@ test('collectExistingValuesForColumn pulls unique values strictly from records a
     sampleRows: [{ الموقع: 'الشملي' }, { الموقع: 'الغزالة' }],
   });
 
-  assert.deepEqual(existing, ['الشملي', 'الغزالة', 'حائل']);
+  // مرتبة بالأكثر تكراراً في البيانات الفعلية: الغزالة (عينة + 3 سجلات) ثم حائل (2) ثم الشملي (عينة فقط)
+  assert.deepEqual(existing, ['الغزالة', 'حائل', 'الشملي']);
 
   // Empty data yields empty suggestions (no invented fallback values)
   const emptyVals = collectExistingValuesForColumn({
