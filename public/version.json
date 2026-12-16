@@ -1,9 +1,9 @@
 {
-  "version": "2.0.30",
-  "releaseTitle": "الإصدار v2.0.30 — قوالب المشاركة بإضافة المالك + تفعيل اختياري لكل مستخدم",
-  "releaseNotes": "Release v2.0.30: Owner can add templates directly from dashboard; shared templates default inactive (opt-in only) — each user chooses which template to apply («كل قالب على روحه»); added template creation UI with category, program name, description",
+  "version": "2.0.31",
+  "releaseTitle": "الإصدار v2.0.31 — قالب قراءة الفلوميتر والاعتماد مرة واحدة وإصلاحات المنصات",
+  "releaseNotes": "قالب قراءة الفلوميتر والمؤشرات والتحليل والاستيراد الذكي، إصلاحات أمان ومزامنة المجتمع، اعتماد مرة واحدة مع كلمة سر، اقتراحات خلايا وتحديد متعدد، صور Excel عائمة متوافقة",
   "exeDownloadUrl": "/api/download-exe",
   "apkDownloadUrl": "/api/download-apk",
-  "publishedDate": "2026-12-15",
-  "publishedAt": "2026-12-15T16:00:00Z"
+  "publishedDate": "2026-12-16",
+  "publishedAt": "2026-12-16T10:43:06Z"
 }
