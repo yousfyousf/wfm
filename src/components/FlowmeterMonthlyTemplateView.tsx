@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Camera, Download, Droplets, Eraser, Pencil, Save, Search, Trash2 } from 'lucide-react';
+import { AlertTriangle, BarChart3, Camera, Download, Droplets, Eraser, Lightbulb, Pencil, Save, Search, Trash2, TrendingDown, TrendingUp } from 'lucide-react';
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
   FLOWMETER_MONTHLY_REGIONS,
   computeRegionIndicators,
@@ -12,6 +13,7 @@ import {
   type FlowmeterMonthData,
 } from '../utils/flowmeterMonthlyTemplate';
 import { exportFlowmeterMonthlyToExcelBlob } from '../utils/flowmeterMonthlyExcel';
+import { buildFlowmeterInsights, computeFlowmeterAnalysis, previousMonthKey } from '../utils/flowmeterAnalysis';
 import { triggerBlobDownload } from '../utils/whatsappShare';
 
 const MAX_PHOTO_BYTES = 350_000;
@@ -80,6 +82,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [readingsSearch, setReadingsSearch] = useState('');
   const [showMonthlyTable, setShowMonthlyTable] = useState(false);
+  const [showAllRegionsChart, setShowAllRegionsChart] = useState(false);
 
   const monthKey = `${year}-${String(month).padStart(2, '0')}`;
   const dates = useMemo(() => monthDayDates(year, month), [year, month]);
@@ -235,6 +238,8 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
         regions: FLOWMETER_MONTHLY_REGIONS,
         data,
         photos,
+        previousData: stored.data[previousMonthKey(year, month).key],
+        previousDates: monthDayDates(previousMonthKey(year, month).year, previousMonthKey(year, month).month),
       });
       triggerBlobDownload(blob, `قراءة-الفلوميتر-والكمية-${monthKey}.xlsx`);
       onNotify?.('success', 'تم تصدير Excel بصيغ حية ومؤشرات وصور القراءة المضمّنة.');
@@ -249,6 +254,50 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     (sum, r) => sum + computeRegionIndicators(data[r.name], dates).total,
     0
   );
+
+  const prevMonth = previousMonthKey(year, month);
+  const analysis = useMemo(
+    () =>
+      computeFlowmeterAnalysis({
+        data,
+        dates,
+        previousData: stored.data[prevMonth.key],
+        previousDates: monthDayDates(prevMonth.year, prevMonth.month),
+      }),
+    // data/dates تتغير مع الشهر والتعبئة؛ stored.data يشمل الشهر السابق
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [stored.data, monthKey]
+  );
+  const insights = useMemo(() => buildFlowmeterInsights(analysis), [analysis]);
+  const fmtNum = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  const chartTick = { fill: '#94a3b8', fontSize: 11 };
+  const chartTooltipStyle = {
+    backgroundColor: '#0f172a',
+    border: '1px solid #334155',
+    borderRadius: 12,
+    color: '#f8fafc',
+    fontSize: 12,
+  } as const;
+  const rankingChartData = (showAllRegionsChart ? analysis.ranking : analysis.ranking.slice(0, 10)).map(
+    (r) => ({ name: r.name, total: r.total, sharePercent: r.sharePercent })
+  );
+  const summaryCards: Array<{ label: string; value: string; hint: string; danger?: boolean }> = [
+    { label: 'إجمالي كمية الشهر', value: fmtNum(analysis.total), hint: `${analysis.readingsCount} قراءة مسجلة` },
+    { label: 'المتوسط اليومي', value: fmtNum(analysis.dailyAverage), hint: `على ${analysis.filledDaysCount} يوم معبأ` },
+    {
+      label: 'أعلى منطقة',
+      value: analysis.topRegion ? analysis.topRegion.name : '—',
+      hint: analysis.topRegion ? `${fmtNum(analysis.topRegion.total)} (${fmtNum(analysis.topRegion.sharePercent)}% من الإجمالي)` : 'لا توجد قراءات بعد',
+    },
+    { label: 'نسبة اكتمال التعبئة', value: `${analysis.completionPercent}%`, hint: 'من كل المناطق × أيام الشهر' },
+    { label: 'المناطق المعبأة', value: `${analysis.filledRegions}/${analysis.regionsCount}`, hint: `${analysis.unfilledRegions.length} منطقة لم تُعبأ` },
+    {
+      label: 'قراءات سالبة / شاذة',
+      value: `${analysis.negatives.length} / ${analysis.spikes.length}`,
+      hint: 'سالبة (بعد < قبل) / قفزات فوق متوسط المنطقة',
+      danger: analysis.negatives.length + analysis.spikes.length > 0,
+    },
+  ];
 
   return (
     <div data-testid="flowmeter-monthly-view" className="space-y-4">
@@ -631,13 +680,149 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
 
       )}
 
+      {/* المؤشرات والتحليل */}
+      <div data-testid="flowmeter-analysis" className="glass-surface rounded-2xl p-4 space-y-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <BarChart3 className="w-4 h-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+          <div className="text-sm font-bold">المؤشرات والتحليل — {monthKey}</div>
+          {analysis.previous.hasData && analysis.previous.changePercent !== null && (
+            <span
+              data-testid="flowmeter-prev-month-change"
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold border ${
+                analysis.previous.changePercent >= 0
+                  ? 'border-emerald-400/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-rose-400/50 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+              }`}
+            >
+              {analysis.previous.changePercent >= 0 ? <TrendingUp className="w-3.5 h-3.5" /> : <TrendingDown className="w-3.5 h-3.5" />}
+              {analysis.previous.changePercent >= 0 ? '+' : ''}{fmtNum(analysis.previous.changePercent)}% عن الشهر السابق ({prevMonth.key})
+            </span>
+          )}
+          {!analysis.previous.hasData && (
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              لا توجد بيانات للشهر السابق ({prevMonth.key}) محلياً للمقارنة بعد.
+            </span>
+          )}
+        </div>
+
+        <div data-testid="flowmeter-summary-cards" className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+          {summaryCards.map((card) => (
+            <div
+              key={card.label}
+              className={`rounded-2xl border p-3 space-y-1 ${
+                card.danger
+                  ? 'border-rose-400/50 bg-rose-500/10'
+                  : 'border-slate-200 dark:border-slate-700 bg-white/60 dark:bg-slate-900/60'
+              }`}
+            >
+              <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">{card.label}</div>
+              <div className="text-base font-black text-slate-900 dark:text-slate-50 break-words">{card.value}</div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400">{card.hint}</div>
+            </div>
+          ))}
+        </div>
+
+        {analysis.readingsCount === 0 ? (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            لا توجد قراءات في هذا الشهر بعد؛ سجّل أول قراءة من النموذج بالأعلى لتظهر الرسوم والتحليل هنا.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3 space-y-2">
+              <div className="text-xs font-bold">اتجاه إجمالي الكمية اليومي عبر الشهر</div>
+              <div dir="ltr" className="h-[260px] w-full" data-testid="flowmeter-daily-chart">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={analysis.dailyTotals} margin={{ top: 10, right: 12, left: 0, bottom: 4 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#64748b" strokeOpacity={0.25} />
+                    <XAxis dataKey="day" tick={chartTick} label={{ value: 'اليوم', position: 'insideBottom', offset: -2, fill: '#94a3b8', fontSize: 11 }} />
+                    <YAxis tick={chartTick} width={56} />
+                    <Tooltip
+                      contentStyle={chartTooltipStyle}
+                      formatter={(value: unknown, _name: unknown, item: { payload?: { date?: string; filledRegions?: number } }) => [
+                        `${fmtNum(Number(value))} (${item.payload?.filledRegions ?? 0} منطقة)`,
+                        item.payload?.date ?? 'الكمية',
+                      ]}
+                    />
+                    <Area type="monotone" dataKey="total" name="الكمية اليومية" stroke="#0ea5e9" fill="#0ea5e9" fillOpacity={0.25} strokeWidth={2} isAnimationActive={false} />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+              {analysis.peakDay && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  يوم الذروة {analysis.peakDay.date} بإجمالي {fmtNum(analysis.peakDay.total)}
+                  {analysis.lowDay && analysis.lowDay.date !== analysis.peakDay.date
+                    ? ` · أقل يوم معبأ ${analysis.lowDay.date} بإجمالي ${fmtNum(analysis.lowDay.total)}`
+                    : ''}
+                </p>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="text-xs font-bold">
+                  مقارنة إجمالي المناطق — {showAllRegionsChart ? `كل المناطق (${analysis.ranking.length})` : 'أعلى 10 مناطق'}
+                </div>
+                <button
+                  type="button"
+                  data-testid="flowmeter-toggle-all-regions-chart-btn"
+                  onClick={() => setShowAllRegionsChart((v) => !v)}
+                  className="ms-auto rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[10px] font-bold text-sky-700 dark:text-sky-300"
+                >
+                  {showAllRegionsChart ? 'عرض أعلى 10 فقط' : 'عرض كل المناطق'}
+                </button>
+              </div>
+              <div
+                dir="ltr"
+                className="w-full"
+                style={{ height: showAllRegionsChart ? 720 : 300 }}
+                data-testid="flowmeter-regions-chart"
+              >
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={rankingChartData} layout="vertical" margin={{ top: 4, right: 16, left: 8, bottom: 4 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#64748b" strokeOpacity={0.25} />
+                    <XAxis type="number" tick={chartTick} />
+                    <YAxis type="category" dataKey="name" tick={{ ...chartTick, fontSize: 10 }} width={150} />
+                    <Tooltip
+                      contentStyle={chartTooltipStyle}
+                      formatter={(value: unknown, _name: unknown, item: { payload?: { sharePercent?: number } }) => [
+                        `${fmtNum(Number(value))} (${fmtNum(item.payload?.sharePercent ?? 0)}% من الإجمالي)`,
+                        'إجمالي الشهر',
+                      ]}
+                    />
+                    <Bar dataKey="total" name="إجمالي الشهر" radius={[0, 6, 6, 0]} isAnimationActive={false}>
+                      {rankingChartData.map((entry, idx) => (
+                        <Cell key={entry.name} fill={entry.total < 0 ? '#f43f5e' : idx === 0 ? '#10b981' : '#0ea5e9'} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div data-testid="flowmeter-insights" className="rounded-2xl border border-amber-400/40 bg-amber-500/10 p-3 space-y-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-200">
+            <Lightbulb className="w-4 h-4" aria-hidden="true" /> تحليل وتنبيهات تلقائية
+          </div>
+          <ul className="space-y-1.5 text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+            {insights.map((line) => (
+              <li key={line} className="flex gap-2">
+                <span aria-hidden="true" className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+                <span>{line}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+
       <div data-testid="flowmeter-region-indicators" className="glass-surface rounded-2xl p-4 space-y-3">
         <div className="text-xs font-bold">مؤشرات كل منطقة — {monthKey}</div>
         <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
           <table className="w-full text-[11px] border-collapse">
             <thead className="bg-slate-800 text-white">
               <tr>
-                {['المنطقة', 'إجمالي الشهر', 'المتوسط اليومي', 'أعلى يوم', 'الأيام المعبأة', 'نسبة الاكتمال', 'آخر قراءة'].map((h) => (
+                {['المنطقة', 'إجمالي الشهر', 'النسبة من الإجمالي', 'المتوسط اليومي', 'أعلى يوم', 'الأيام المعبأة', 'نسبة الاكتمال', 'آخر قراءة', 'التغير عن الشهر السابق'].map((h) => (
                   <th key={h} className="px-3 py-2 border border-slate-700 text-start whitespace-nowrap">{h}</th>
                 ))}
               </tr>
@@ -645,15 +830,20 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
             <tbody className="bg-white dark:bg-slate-900">
               {FLOWMETER_MONTHLY_REGIONS.map((region) => {
                 const ind = computeRegionIndicators(data[region.name], dates);
+                const rank = analysis.ranking.find((r) => r.name === region.name);
                 return (
                   <tr key={region.name}>
                     <td className="px-3 py-1.5 border border-slate-200 dark:border-slate-800 font-semibold whitespace-nowrap">{region.name}</td>
                     <td className="px-3 py-1.5 border border-slate-200 dark:border-slate-800 font-mono-num">{ind.total}</td>
+                    <td className="px-3 py-1.5 border border-slate-200 dark:border-slate-800 font-mono-num">{rank ? `${fmtNum(rank.sharePercent)}%` : '—'}</td>
                     <td className="px-3 py-1.5 border border-slate-200 dark:border-slate-800 font-mono-num">{Math.round(ind.dailyAverage * 100) / 100}</td>
                     <td className="px-3 py-1.5 border border-slate-200 dark:border-slate-800 font-mono-num">{ind.maxDay ? `${ind.maxDay.quantity} (${ind.maxDay.date})` : '—'}</td>
                     <td className="px-3 py-1.5 border border-slate-200 dark:border-slate-800 font-mono-num">{ind.filledDays}/{dates.length}</td>
                     <td className="px-3 py-1.5 border border-slate-200 dark:border-slate-800 font-mono-num">{ind.completionPercent}%</td>
                     <td className="px-3 py-1.5 border border-slate-200 dark:border-slate-800 font-mono-num">{ind.lastReading ? `${ind.lastReading.value} (${ind.lastReading.date})` : '—'}</td>
+                    <td className={`px-3 py-1.5 border border-slate-200 dark:border-slate-800 font-mono-num font-bold ${rank?.changePercent != null && rank.changePercent < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-300'}`}>
+                      {rank?.changePercent != null ? `${rank.changePercent >= 0 ? '+' : ''}${fmtNum(rank.changePercent)}%` : '—'}
+                    </td>
                   </tr>
                 );
               })}

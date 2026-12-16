@@ -1,4 +1,5 @@
 import { loadExcelJS } from './exceljsLazy';
+import { buildFlowmeterInsights, computeFlowmeterAnalysis } from './flowmeterAnalysis';
 import type { CodeTemplateDefinition } from './templatesClient';
 import {
   computeCodeIndicator,
@@ -41,6 +42,8 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
   regions: readonly FlowmeterRegion[];
   data: FlowmeterMonthData;
   photos: Record<string, string>;
+  previousData?: FlowmeterMonthData;
+  previousDates?: string[];
 }): Promise<Blob> {
   const ExcelJS = await loadExcelJS();
   const workbook = new ExcelJS.Workbook();
@@ -190,6 +193,70 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
     }
   }
   ws.autoFilter = `A2:${colLetter(lastCol)}${Math.max(2, lastData)}`;
+
+  // ورقة ثانية: المؤشرات والتحليل (لا تمس صيغ الورقة الأولى الحية)
+  const analysis = computeFlowmeterAnalysis({
+    data: params.data,
+    dates,
+    regions: params.regions,
+    previousData: params.previousData,
+    previousDates: params.previousDates,
+  });
+  const aws = workbook.addWorksheet('المؤشرات والتحليل', {
+    views: [{ rightToLeft: true, showGridLines: true }],
+  });
+  aws.getColumn(1).width = 42;
+  aws.getColumn(2).width = 22;
+  aws.getColumn(3).width = 22;
+  aws.getColumn(4).width = 22;
+  aws.getColumn(5).width = 22;
+  const titleRow = aws.addRow([`المؤشرات والتحليل — ${params.year}-${String(params.month).padStart(2, '0')}`]);
+  titleRow.getCell(1).font = { name: 'Cairo', size: 13, bold: true, color: { argb: 'FF1E3A5F' } } as never;
+  const summaryRows: Array<[string, string | number]> = [
+    ['إجمالي كمية الشهر', analysis.total],
+    ['المتوسط اليومي (أيام معبأة)', analysis.dailyAverage],
+    ['أعلى منطقة', analysis.topRegion ? `${analysis.topRegion.name} (${analysis.topRegion.total})` : '—'],
+    ['نسبة اكتمال التعبئة %', analysis.completionPercent],
+    ['المناطق المعبأة', `${analysis.filledRegions}/${analysis.regionsCount}`],
+    ['قراءات سالبة', analysis.negatives.length],
+    ['قفزات شاذة', analysis.spikes.length],
+    ['يوم الذروة', analysis.peakDay ? `${analysis.peakDay.date} (${analysis.peakDay.total})` : '—'],
+    ['إجمالي الشهر السابق', analysis.previous.hasData ? analysis.previous.total : 'لا توجد بيانات'],
+    ['نسبة التغير عن الشهر السابق %', analysis.previous.changePercent ?? '—'],
+  ];
+  for (const [label, value] of summaryRows) {
+    const row = aws.addRow([label, value]);
+    row.getCell(1).font = { name: 'Cairo', size: 11, bold: true } as never;
+    row.getCell(2).font = { name: 'Cairo', size: 11 } as never;
+  }
+  aws.addRow([]);
+  const rankHeader = aws.addRow(['ترتيب المناطق', 'إجمالي الشهر', 'النسبة من الإجمالي %', 'الأيام المعبأة', 'التغير عن الشهر السابق %']);
+  rankHeader.eachCell((cell) => {
+    cell.fill = HEADER_FILL as never;
+    cell.font = HEADER_FONT as never;
+    cell.alignment = { horizontal: 'center', vertical: 'middle' };
+  });
+  for (const r of analysis.ranking) {
+    aws.addRow([r.name, r.total, r.sharePercent, r.filledDays, r.changePercent ?? '—']);
+  }
+  aws.addRow([]);
+  const dailyHeader = aws.addRow(['التاريخ', 'إجمالي الكمية اليومي', 'عدد المناطق المعبأة']);
+  dailyHeader.eachCell((cell) => {
+    cell.fill = HEADER_FILL as never;
+    cell.font = HEADER_FONT as never;
+    cell.alignment = { horizontal: 'center', vertical: 'middle' };
+  });
+  for (const d of analysis.dailyTotals) {
+    aws.addRow([d.date, d.total, d.filledRegions]);
+  }
+  aws.addRow([]);
+  const insightsTitle = aws.addRow(['تحليل وتنبيهات تلقائية']);
+  insightsTitle.getCell(1).font = { name: 'Cairo', size: 11, bold: true } as never;
+  for (const line of buildFlowmeterInsights(analysis)) {
+    const row = aws.addRow([line]);
+    row.getCell(1).alignment = { wrapText: true, vertical: 'middle' };
+    row.height = 30;
+  }
 
   const buffer = await workbook.xlsx.writeBuffer();
   return new Blob([buffer as ArrayBuffer], {
