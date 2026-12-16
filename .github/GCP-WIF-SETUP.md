@@ -58,9 +58,20 @@
 - `DASHBOARD_SECRET_KEY` — أي string طويل
 - `RESEND_API_KEY` — لو عايز ترسل إيميلات
 - `GEMINI_API_KEY` — لو عايز AI
-- `SQL_HOST`, `SQL_PORT`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DATABASE` — لو عندك database
+- `SQL_HOST`, `SQL_PORT`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME` — لو عندك database
 
 ---
 
 ## بعد كده:
 `git push origin main` → GitHub Actions يبني وينشر لـ Cloud Run تلقائياً ✅
+
+## Secret Manager (اختياري — موصى به)
+بدل تمرير الأسرار كمتغيرات بيئة عادية في Cloud Run، أنشئها في Secret Manager
+ثم فعّل متغير المستودع `USE_SECRET_MANAGER=true` (Settings → Secrets and
+variables → Actions → Variables). أسماء الأسرار المتوقعة في workflow النشر:
+`dashboard-secret-key`, `resend-api-key`, `smtp-pass`, `composio-api-key`,
+`sql-password`, `gemini-api-key`, `sync-webhook-url` (كلها `:latest`).
+امنح حساب الخدمة الذي يشغّل خدمة Cloud Run دور
+`roles/secretmanager.secretAccessor` على هذه الأسرار فقط، وامنح حساب
+النشر `roles/secretmanager.viewer` عند الحاجة. بدون تفعيل المتغير يستمر
+النشر الحالي بمتغيرات البيئة كما هو.

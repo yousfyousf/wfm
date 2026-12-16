@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-${{ github.ref }}
@@ -34,7 +34,7 @@ jobs:
           node-version: "22"
 
       - name: Install dependencies
-        run: npm install --legacy-peer-deps --no-audit --no-fund
+        run: npm ci --legacy-peer-deps --no-audit --no-fund
 
       - name: Security audit (block high-severity vulnerabilities)
         run: |
@@ -66,6 +66,8 @@ jobs:
           test -s dist/index.html
 
   prepare-release:
+    permissions:
+      contents: write
     name: Prepare GitHub release
     needs: test-web
     runs-on: ubuntu-latest
@@ -88,8 +90,8 @@ jobs:
           else
             TAG="latest-build"
             TITLE="أحدث نسخة ${VERSION} — بناء رقم ${GITHUB_RUN_NUMBER}"
-            # Replace the previous automatic build so only the newest files remain.
-            gh release delete "$TAG" --cleanup-tag --yes || true
+            # Never delete the previous release before new builds succeed:
+            # assets are replaced in place via `gh release upload --clobber`.
           fi
 
           sed 's/^          //' > notes.md <<'EOF'
@@ -109,9 +111,9 @@ jobs:
           > الملفات تُرفع تلقائياً خلال دقائق من بدء البناء. إذا لم تجد ملفاً بعد، انتظر قليلاً ثم حدّث الصفحة.
           EOF
 
-          # Retry: right after deleting the old release GitHub may still see its tag.
           for attempt in 1 2 3 4 5; do
             if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release edit "$TAG" --title "$TITLE" --notes-file notes.md --latest || true
               break
             fi
             if gh release create "$TAG" --target "$GITHUB_SHA" --title "$TITLE" --notes-file notes.md --latest; then
@@ -126,6 +128,8 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
   windows-electron:
+    permissions:
+      contents: write
     name: Windows installer (Electron)
     needs: prepare-release
     runs-on: windows-latest
@@ -142,9 +146,10 @@ jobs:
           node-version: "22"
 
       - name: Install web app dependencies
-        run: npm install --legacy-peer-deps --no-audit --no-fund
+        run: npm ci --legacy-peer-deps --no-audit --no-fund
 
       - name: Build web bundle for desktop
+        shell: bash
         env:
           VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL || 'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
           VITE_SHARED_CLOUD_BACKEND: ${{ vars.VITE_SHARED_CLOUD_BACKEND || 'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
@@ -160,7 +165,7 @@ jobs:
 
       - name: Install Electron build tools
         working-directory: desktop-electron
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Use the tag as app version
         if: startsWith(github.ref, 'refs/tags/v')
@@ -200,6 +205,8 @@ jobs:
           done
 
   windows-pyqt6:
+    permissions:
+      contents: write
     name: Windows EXE (Python PyQt6)
     needs: prepare-release
     runs-on: windows-latest
@@ -244,6 +251,8 @@ jobs:
           done
 
   android-apk:
+    permissions:
+      contents: write
     name: Android APK (Capacitor)
     needs: prepare-release
     runs-on: ubuntu-latest
@@ -257,7 +266,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v5
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Setup Java 17
         uses: actions/setup-java@v5
@@ -292,7 +301,7 @@ jobs:
           VITE_BACKEND_URL: ${{ vars.VITE_BACKEND_URL || 'https://ais-dev-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
           VITE_SHARED_CLOUD_BACKEND: ${{ vars.VITE_SHARED_CLOUD_BACKEND || 'https://ais-pre-5xgoswgywaamau2vi3qkdp-456117033054.europe-west2.run.app' }}
         run: |
-          npm install --legacy-peer-deps --no-audit --no-fund
+          npm ci --legacy-peer-deps --no-audit --no-fund
           npm run build
 
       - name: Run Android APK & Background Resume verification tests
@@ -303,7 +312,7 @@ jobs:
       - name: Install Capacitor & configure Android project
         working-directory: mobile-android
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           npx cap add android || true
           node scripts/configure-android.mjs
           npx cap sync android
