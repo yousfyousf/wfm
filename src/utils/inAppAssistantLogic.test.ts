@@ -452,3 +452,82 @@ test('Mobile 390x844 layout keeps companion and speech bubble strictly below wra
 });
 
 
+
+test('assistant answers contextual stats from real reports without inventing numbers', () => {
+  const res = processAssistantQuery('ملخص البلاغات', mockUserContext);
+  assert.equal(res.intentId, 'stats');
+  assert.ok(res.text.includes('إجمالي البلاغات: 2'));
+  assert.ok(res.text.includes('المتأخرة'));
+  assert.ok(res.text.includes('1'));
+  assert.equal(res.serviceAction?.actionKey, 'view_analytics');
+
+  const empty = processAssistantQuery('كم بلاغ عندي؟', {
+    ...mockUserContext,
+    reports: [],
+  });
+  assert.ok(empty.text.includes('لا توجد بلاغات'));
+});
+
+test('assistant delayed intent returns worst cards and a filter action', () => {
+  const res = processAssistantQuery('البلاغات المتأخرة', mockUserContext);
+  assert.equal(res.intentId, 'delayed');
+  assert.equal(res.reportCards?.length, 1);
+  assert.equal(res.reportCards?.[0].id, '1002');
+  assert.equal(res.serviceAction?.actionKey, 'show_delayed');
+
+  const top = processAssistantQuery('أعلى منطقة؟', mockUserContext);
+  assert.equal(top.intentId, 'top');
+  assert.ok(top.text.includes('من أصل 2'));
+});
+
+test('assistant understands flowmeter, import, images, formatting, community', () => {
+  assert.equal(
+    processAssistantQuery('كيف يعمل قالب الفلوميتر؟', mockUserContext).intentId,
+    'flowmeter'
+  );
+  assert.equal(
+    processAssistantQuery('القوالب الكودية', mockUserContext).intentId,
+    'flowmeter'
+  );
+  const imp = processAssistantQuery('استيراد Excel', mockUserContext);
+  assert.equal(imp.serviceAction?.actionKey, 'import_excel');
+  const img = processAssistantQuery('صور Excel العائمة تكبر مع الخلية؟', mockUserContext);
+  assert.equal(img.intentId, 'excel_images');
+  assert.ok(img.text.includes('twoCellAnchor'));
+  const fmt = processAssistantQuery('تنسيق Excel والحدود والطباعة', mockUserContext);
+  assert.equal(fmt.serviceAction?.actionKey, 'excel_style');
+  assert.equal(
+    processAssistantQuery('ما هو المجتمع؟', mockUserContext).serviceAction?.actionKey,
+    'open_posts'
+  );
+  const dash = processAssistantQuery('ما هو الداش بورد؟', mockUserContext);
+  assert.equal(dash.intentId, 'dashboard');
+  assert.equal(dash.serviceAction, undefined);
+});
+
+test('assistant never deletes directly and follows up on previous intent', () => {
+  const del = processAssistantQuery('احذف بلاغ 1001', mockOwnerContext);
+  assert.equal(del.intentId, 'delete_guard');
+  assert.equal(del.serviceAction, undefined);
+  assert.ok(del.text.includes('تأكيد') || del.text.includes('أكّد'));
+
+  const more = processAssistantQuery('كمّل', {
+    ...mockUserContext,
+    lastIntentId: 'flowmeter',
+  });
+  assert.ok(more.text.includes('الكمية اليومية'));
+});
+
+test('assistant normalization handles Arabic variants and digits', () => {
+  const res = processAssistantQuery('بَلاغ ١٠٠١', mockOwnerContext);
+  assert.ok(res.reportCards?.some((r) => r.id === '1001'));
+  const greet = processAssistantQuery('مرحباً', mockUserContext);
+  assert.equal(greet.intentId, 'greeting');
+  assert.ok(greet.text.includes('2 بلاغ'));
+  const en = processAssistantQuery('how many reports do I have?', {
+    ...mockUserContext,
+    language: 'en',
+  });
+  assert.equal(en.intentId, 'stats');
+  assert.ok(en.text.includes('Total reports: 2'));
+});

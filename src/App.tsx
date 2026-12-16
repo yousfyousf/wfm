@@ -4612,11 +4612,36 @@ export default function App() {
         case 'view_analytics':
           setActiveTab('analytics');
           break;
+        case 'show_delayed':
+          setActiveTab('workspace');
+          setQuickFilterMode('delayed');
+          setTimeout(() => {
+            document.getElementById('reports-table')?.scrollIntoView({ behavior: 'smooth' });
+          }, 120);
+          break;
+        case 'import_excel':
+          setActiveTab('workspace');
+          setTimeout(() => {
+            document
+              .querySelector<HTMLInputElement>('[data-testid="excel-import-input"]')
+              ?.click();
+          }, 160);
+          break;
+        case 'open_excel_tab':
+          setActiveTab('excel');
+          break;
+        case 'manage_users':
+          if (isDashboardOwnerVerified) {
+            setIsDashboardView(true);
+          } else {
+            setDashboardLoginModalOpen(true);
+          }
+          break;
         default:
           break;
       }
     },
-    [handleExportExcel]
+    [handleExportExcel, isDashboardOwnerVerified]
   );
 
 
@@ -5249,6 +5274,8 @@ export default function App() {
         language={language}
         programName={programName}
         columnTitles={columnTitles}
+        screenSection={activeTab}
+        selectedMonth={selectedMonth}
         onTriggerAction={handleAssistantAction}
       />
     </>
@@ -7602,6 +7629,8 @@ export default function App() {
         language={language}
         programName={programName}
         columnTitles={columnTitles}
+        screenSection={activeTab}
+        selectedMonth={selectedMonth}
         onOpenReportDetails={(rep) => handleEditRecord(rep)}
         onTriggerAction={handleAssistantAction}
       />

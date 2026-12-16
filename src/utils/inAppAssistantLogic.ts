@@ -18,7 +18,10 @@ export interface AssistantServiceAction {
     | 'program_customizer'
     | 'open_profile'
     | 'open_posts'
-    | 'open_chat';
+    | 'open_chat'
+    | 'show_delayed'
+    | 'import_excel'
+    | 'open_excel_tab';
   actionTitle: string;
   doItLabel: string;
   showMeLabel: string;
@@ -57,9 +60,15 @@ export interface AssistantContext {
   programName?: string;
   columnTitles?: Record<string, string>;
   turnCount?: number;
+  /** القسم الحالي على الشاشة (workspace/analytics/excel/posts/...) */
+  screenSection?: string;
+  selectedMonth?: string;
+  /** نية الرد السابق لأسئلة المتابعة مثل «كمّل» */
+  lastIntentId?: string;
 }
 
 export interface AssistantIntentResult {
+  intentId?: string;
   text: string;
   reportCards?: ReportRecord[];
   suggestionChips?: string[];
@@ -1232,11 +1241,159 @@ export const FEATURE_KNOWLEDGE_BASE: KnowledgeBaseItem[] = [
   },
 ];
 
+
+/**
+ * تطبيع سؤال المستخدم للمطابقة: تشكيل، ة/ه، ى/ي، همزات، أرقام عربية،
+ * وعلامات ترقيم — حتى يفهم الصديق الصياغات العامية والمختلفة إملائياً.
+ */
+export function normalizeAssistantQuery(raw: string): string {
+  return (raw || '')
+    .toLowerCase()
+    .replace(/[ً-ٰٟ]/g, '')
+    .replace(/[إأآا]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[؟?!.،,؛:«»"']/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export interface AssistantReportStats {
+  total: number;
+  delayed: number;
+  onTime: number;
+  today: number;
+  thisMonth: number;
+  avgDelayMinutes: number;
+  worstDelayMinutes: number;
+  missingPhotos: number;
+  topLocation: { name: string; count: number } | null;
+  topContractor: { name: string; count: number } | null;
+  delayedReports: ReportRecord[];
+}
+
+/** إحصائيات حقيقية من سجلات الشاشة الحالية — لا أرقام مخترعة. */
+export function computeAssistantReportStats(
+  reports: ReportRecord[],
+  now: Date = new Date()
+): AssistantReportStats {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const todayKey = `${pad(now.getDate())}-${pad(now.getMonth() + 1)}-${now.getFullYear()}`;
+  const monthKey = `${pad(now.getMonth() + 1)}-${now.getFullYear()}`;
+  const delayedReports = reports
+    .filter((r) => (Number(r.assignmentDelayMinutes) || 0) > 15)
+    .sort(
+      (a, b) =>
+        (Number(b.assignmentDelayMinutes) || 0) -
+        (Number(a.assignmentDelayMinutes) || 0)
+    );
+  const countBy = (pick: (r: ReportRecord) => string) => {
+    const map = new Map<string, number>();
+    for (const r of reports) {
+      const key = (pick(r) || '').trim();
+      if (key) map.set(key, (map.get(key) || 0) + 1);
+    }
+    let best: { name: string; count: number } | null = null;
+    for (const [name, count] of map) {
+      if (!best || count > best.count) best = { name, count };
+    }
+    return best;
+  };
+  const totalDelay = reports.reduce(
+    (sum, r) => sum + (Number(r.assignmentDelayMinutes) || 0),
+    0
+  );
+  return {
+    total: reports.length,
+    delayed: delayedReports.length,
+    onTime: reports.length - delayedReports.length,
+    today: reports.filter((r) => r.operationDate === todayKey).length,
+    thisMonth: reports.filter(
+      (r) =>
+        r.monthYear === monthKey ||
+        (r.operationDate || '').endsWith(monthKey)
+    ).length,
+    avgDelayMinutes:
+      reports.length > 0 ? Math.round(totalDelay / reports.length) : 0,
+    worstDelayMinutes: delayedReports[0]
+      ? Number(delayedReports[0].assignmentDelayMinutes) || 0
+      : 0,
+    missingPhotos: reports.filter(
+      (r) => !r.beforeImageDataUrl && !r.afterImageDataUrl
+    ).length,
+    topLocation: countBy((r) => r.location),
+    topContractor: countBy((r) => r.contractor),
+    delayedReports,
+  };
+}
+
+function makeServiceAction(params: {
+  actionKey: AssistantServiceAction['actionKey'];
+  lang: SupportedLanguage;
+  titleAr: string;
+  titleEn: string;
+  doAr: string;
+  doEn: string;
+  selector: string;
+  targetAr: string;
+  targetEn: string;
+  promptAr: string;
+  promptEn: string;
+}): AssistantServiceAction {
+  const en = params.lang === 'en';
+  return {
+    actionKey: params.actionKey,
+    actionTitle: en ? params.titleEn : params.titleAr,
+    doItLabel: en ? params.doEn : params.doAr,
+    showMeLabel: en ? 'Point to it' : 'دلّني على مكانه',
+    targetSelector: params.selector,
+    targetName: en ? params.targetEn : params.targetAr,
+    actionPrompt: en ? params.promptEn : params.promptAr,
+  };
+}
+
+const FOLLOW_UP_DETAILS: Record<string, { ar: string; en: string }> = {
+  stats: {
+    ar: 'تفصيل أكثر: البلاغ المتأخر هو ما تجاوز إسناده 15 دقيقة، ويطلب البرنامج توثيق سبب التأخير. من التحليلات الشاملة ترى أداء كل مقاول ونوع بلاغ عبر الشهور، ومن اللوحة تقدر تصفّي «المتأخرة» فقط.',
+    en: 'More detail: a report counts as delayed past 15 assignment minutes and needs a documented reason. Comprehensive Analytics breaks this down by contractor and type across months.',
+  },
+  delayed: {
+    ar: 'نصيحة عملية: راجع أسباب التأخير المتكررة في عمود «مشكلة الإسناد»، وصدّر المتأخرة وحدها بعد تصفيتها من اللوحة لمتابعتها مع المقاول.',
+    en: 'Practical tip: review recurring delay reasons, then filter delayed-only on the board and export that list for contractor follow-up.',
+  },
+  flowmeter: {
+    ar: 'تفاصيل الفلوميتر: الكمية اليومية = بعد − قبل بصيغة حية في Excel، والقراءة المرحّلة تظهر مائلة، والسالبة تُعلَّم بالأحمر. قسم المؤشرات يعرض الإجمالي والمتوسط وأعلى منطقة ويوم الذروة ومقارنة الشهر السابق، والاستيراد الذكي يقرأ ملف الشهر ويراجعه معك قبل الحفظ.',
+    en: 'Flowmeter details: daily quantity = after − before as a live Excel formula, carried readings are italic, negatives flagged red. Indicators show totals, averages, top region, peak day and previous-month change; smart import reviews the file with you before saving.',
+  },
+  import_excel: {
+    ar: 'عند الاستيراد يراجع البرنامج الصفوف المكررة والتواريخ والأوقات قبل الدمج، ولا يستبدل سجلاتك بصمت. ملف الفلوميتر الشهري له استيراد ذكي خاص داخل قالب الفلوميتر.',
+    en: 'Import reviews duplicates, dates and times before merging and never silently replaces your records. Monthly flowmeter files have their own smart import inside the flowmeter template.',
+  },
+  excel_images: {
+    ar: 'الصورة مرتبطة بخليتها بمرساة قياسية twoCellAnchor وبصيغة PNG/JPEG المتوافقة مع إصدارات Excel القديمة والحديثة، فتظهر عند من ترسل لهم الملف وتكبر وتصغر مع عرض العمود وارتفاع الصف.',
+    en: 'Images are anchored to their cell with a standard twoCellAnchor in PNG/JPEG, compatible with old and new Excel, and resize with column width and row height.',
+  },
+  excel_style: {
+    ar: 'كل خيار تنسيق يظهر فوراً على لوحة البلاغات ويُحفظ، ثم يخرج نفسه في ملف Excel: الخطوط والحدود والمحاذاة والتجميد والفلاتر وتنسيق الأرقام وإعدادات الطباعة.',
+    en: 'Every formatting option previews live on the board, is saved, and is written identically into the exported Excel file.',
+  },
+  community: {
+    ar: 'المجتمع منفصل عن بيانات البلاغات: البوستات للتحديثات والصور الميدانية، والمحادثات خاصة بين طرفين، والملاحظات للبحث السريع. حذف بوستات الآخرين صلاحية الداش بورد فقط.',
+    en: 'Community is separate from report data: posts for updates/photos, private 1-to-1 chat, searchable notes. Deleting others\u2019 posts is dashboard-only.',
+  },
+};
+
+
 export function processAssistantQuery(
   queryRaw: string,
   context: AssistantContext
 ): AssistantIntentResult {
-  const query = queryRaw.trim().toLowerCase();
+  const query = normalizeAssistantQuery(queryRaw);
+  const stats = computeAssistantReportStats(context.reports || []);
   const lang: SupportedLanguage = context.language || 'ar';
   const aName = context.assistantName || (lang === 'en' ? 'Wameed' : 'وميض');
   const activeProgram =
@@ -1249,16 +1406,16 @@ export function processAssistantQuery(
     if (lang === 'en') {
       const welcomeChips = context.isOwner
         ? [
-            'System Workflow Diagram',
+            'Reports summary',
+            'Delayed reports',
             'Dashboard Templates',
-            'Deletion isolation rules',
             'Customize Excel Table',
           ]
         : [
-            'System Workflow Diagram',
+            'Reports summary',
+            'Delayed reports',
             'Customize Excel Table',
-            'Program Name & Presets',
-            'Profile & Restore',
+            'Flowmeter template',
           ];
 
       const welcomeText =
@@ -1276,16 +1433,16 @@ export function processAssistantQuery(
 
     const welcomeChips = context.isOwner
       ? [
-          'طريقة عمل النظام',
+          'ملخص البلاغات',
+          'البلاغات المتأخرة',
           'إدارة القوالب في الداش بورد',
-          'طريقتا الحذف وعزل البيانات',
           'تخصيص شكل جدول الإكسيل',
         ]
       : [
-          'طريقة عمل النظام',
+          'ملخص البلاغات',
+          'البلاغات المتأخرة',
+          'قالب الفلوميتر',
           'تخصيص شكل جدول الإكسيل',
-          'تخصيص اسم البرنامج والحقول',
-          'الملف الشخصي والاسترجاع',
         ];
 
     const welcomeTextAr =
@@ -1301,16 +1458,392 @@ export function processAssistantQuery(
     };
   }
 
+  const has = (...words: string[]) =>
+    words.some((w) => query.includes(normalizeAssistantQuery(w)));
+  const chipsAr = ['ملخص البلاغات', 'البلاغات المتأخرة', 'قالب الفلوميتر', 'تخصيص شكل جدول الإكسيل'];
+  const chipsEn = ['Reports summary', 'Delayed reports', 'Flowmeter template', 'Customize Excel Table'];
+
+  // تحية / شكر / مساعدة
+  if (
+    /^(مرحبا|هلا|السلام|سلام|صباح|مساء|اهلا|hello|hi|hey)(?=\s|$)/.test(query) &&
+    query.length <= 40
+  ) {
+    const snapshot =
+      stats.total > 0
+        ? lang === 'en'
+          ? ` You currently have ${stats.total} reports (${stats.delayed} delayed, ${stats.today} today).`
+          : ` عندك حالياً ${stats.total} بلاغ (${stats.delayed} متأخر، ${stats.today} اليوم).`
+        : lang === 'en'
+          ? ' No reports yet — ask me how to add the first one.'
+          : ' لا توجد بلاغات بعد — اسألني كيف تضيف أول بلاغ.';
+    return {
+      intentId: 'greeting',
+      text:
+        pickNaturalPhrase(
+          query,
+          lang === 'en'
+            ? [`${greeting} I'm ${aName}, your friend here.`, `${greeting} Great to see you! I'm ${aName}.`]
+            : [`${greeting} أنا ${aName}، صديقك هنا.`, `${greeting} نورت! معك ${aName}.`],
+          turn
+        ) + snapshot,
+      suggestionChips: lang === 'en' ? chipsEn : chipsAr,
+    };
+  }
+  if (has('شكرا', 'تسلم', 'مشكور', 'thank')) {
+    return {
+      intentId: 'thanks',
+      text: pickNaturalPhrase(
+        query,
+        lang === 'en'
+          ? ['Anytime! Ask me about reports, flowmeter, or Excel whenever you need.', 'Glad to help — that is what friends are for.']
+          : ['في أي وقت! اسألني عن البلاغات أو الفلوميتر أو تنسيق Excel متى احتجت.', 'يسعدني أساعدك، هذا شغل الأصدقاء.'],
+        turn
+      ),
+      suggestionChips: lang === 'en' ? chipsEn : chipsAr,
+    };
+  }
+  if (has('مساعده', 'تقدر تعمل', 'ماذا تستطيع', 'ايش تقدر', 'what can you do', 'help me', 'ساعدني')) {
+    return {
+      intentId: 'help',
+      text:
+        lang === 'en'
+          ? `I can:\n• Summarize your reports and delayed ones with real numbers\n• Find a report by work order, contractor or location\n• Explain flowmeter readings, smart import and indicators\n• Open Excel formatting, export, analytics, posts or chat for you\n• Explain templates, community and the dashboard\nJust ask in Arabic or English.`
+          : `أقدر أساعدك في:\n• ملخص بلاغاتك والمتأخر منها بأرقام حقيقية من شاشتك\n• البحث عن بلاغ برقم أمر العمل أو المقاول أو الموقع\n• شرح قراءات الفلوميتر والاستيراد الذكي والمؤشرات\n• فتح تنسيق Excel أو التصدير أو التحليلات أو البوستات بنقرة\n• شرح القوالب والمجتمع والداش بورد\nاسألني بالعربي أو الإنجليزي.`,
+      suggestionChips: lang === 'en' ? chipsEn : chipsAr,
+    };
+  }
+
+  // سؤال متابعة على الرد السابق
+  if (/^(كمل|اكمل|والمزيد|المزيد|وبعدين|تفاصيل|more|continue|details)/.test(query)) {
+    const detail = context.lastIntentId
+      ? FOLLOW_UP_DETAILS[context.lastIntentId]
+      : undefined;
+    return {
+      intentId: context.lastIntentId || 'follow_up',
+      text: detail
+        ? lang === 'en'
+          ? detail.en
+          : detail.ar
+        : lang === 'en'
+          ? 'Tell me which topic to expand: reports, flowmeter, Excel formatting, or community?'
+          : 'قلّي أي موضوع أكمّل فيه: البلاغات، الفلوميتر، تنسيق Excel، ولا المجتمع؟',
+      suggestionChips: lang === 'en' ? chipsEn : chipsAr,
+    };
+  }
+
+  // طلب حذف مباشر: لا تنفيذ من الصديق دون تأكيد داخل اللوحة
+  if (
+    /(احذف|امسح|شيل|delete|remove)/.test(query) &&
+    has('بلاغ', 'سجل', 'report', 'record') &&
+    !has('طريقتا', 'كيف', 'how')
+  ) {
+    return {
+      intentId: 'delete_guard',
+      text:
+        lang === 'en'
+          ? 'I will not delete anything from here. Open the report on the board, tap Delete, and confirm in the dialog — that confirmation protects your data. Dashboard deletion modes stay owner-only.'
+          : 'لن أحذف أي شيء من هنا. افتح البلاغ في اللوحة واضغط حذف ثم أكّد في نافذة التأكيد — هذا التأكيد يحمي بياناتك. وخيارات حذف الداش بورد للمالك فقط.',
+      suggestionChips: lang === 'en' ? chipsEn : chipsAr,
+    };
+  }
+
+  // ملخص سياقي بأرقام الشاشة الحالية
+  if (
+    has(
+      'ملخص البلاغات', 'كم بلاغ', 'عدد البلاغات', 'كم عدد', 'احصائيات سريعه',
+      'ملخص سريع', 'وضع البلاغات', 'reports summary', 'how many reports',
+      'quick summary', 'report stats'
+    )
+  ) {
+    if (stats.total === 0) {
+      return {
+        intentId: 'stats',
+        text:
+          lang === 'en'
+            ? 'No reports on this screen yet, so there is nothing to summarize. Add a report or import an Excel file and I will summarize real numbers.'
+            : 'لا توجد بلاغات في هذه الشاشة بعد، فلا شيء ألخصه. أضف بلاغاً أو استورد ملف Excel وسألخص لك أرقاماً حقيقية.',
+        suggestionChips: lang === 'en' ? ['Add a new report', 'Import Excel'] : ['إضافة بلاغ جديد', 'استيراد Excel'],
+      };
+    }
+    const top =
+      stats.topLocation && stats.topContractor
+        ? lang === 'en'
+          ? `\n• Top location: ${stats.topLocation.name} (${stats.topLocation.count})\n• Top contractor: ${stats.topContractor.name} (${stats.topContractor.count})`
+          : `\n• أعلى منطقة: ${stats.topLocation.name} (${stats.topLocation.count})\n• أكثر مقاول: ${stats.topContractor.name} (${stats.topContractor.count})`
+        : '';
+    return {
+      intentId: 'stats',
+      text:
+        lang === 'en'
+          ? `Here is your current picture${context.selectedMonth ? ` (${context.selectedMonth})` : ''}:\n• Total reports: ${stats.total}\n• Delayed (>15m): ${stats.delayed} · On time: ${stats.onTime}\n• Today: ${stats.today} · This month: ${stats.thisMonth}\n• Average assignment delay: ${stats.avgDelayMinutes}m\n• Reports without photos: ${stats.missingPhotos}${top}`
+          : `هذه صورتك الحالية${context.selectedMonth ? ` (${context.selectedMonth})` : ''}:\n• إجمالي البلاغات: ${stats.total}\n• المتأخرة (أكثر من 15 د): ${stats.delayed} · في الوقت: ${stats.onTime}\n• اليوم: ${stats.today} · هذا الشهر: ${stats.thisMonth}\n• متوسط دقائق الإسناد: ${stats.avgDelayMinutes} دقيقة\n• بلاغات بلا صور: ${stats.missingPhotos}${top}`,
+      serviceAction: makeServiceAction({
+        actionKey: 'view_analytics',
+        lang,
+        titleAr: 'فتح التحليلات الشاملة',
+        titleEn: 'Open Analytics',
+        doAr: 'اعرض التحليلات',
+        doEn: 'View analytics',
+        selector: '[data-action="tab-analytics"]',
+        targetAr: 'تبويب التحليلات الشاملة',
+        targetEn: 'Analytics tab',
+        promptAr: 'تحب تشوف التفاصيل في التحليلات؟',
+        promptEn: 'Want the full breakdown in Analytics?',
+      }),
+      suggestionChips:
+        lang === 'en'
+          ? ['Delayed reports', 'Export Excel', 'Customize Excel Table']
+          : ['البلاغات المتأخرة', 'تصدير Excel', 'تخصيص شكل جدول الإكسيل'],
+    };
+  }
+
+  // المتأخرة / أعلى منطقة أو مقاول
+  if (has('اعلى منطقه', 'اكثر منطقه', 'top location', 'اعلى مقاول', 'اكثر مقاول', 'top contractor')) {
+    const wantsContractor = has('مقاول', 'contractor');
+    const top = wantsContractor ? stats.topContractor : stats.topLocation;
+    return {
+      intentId: 'top',
+      text: top
+        ? lang === 'en'
+          ? `Top ${wantsContractor ? 'contractor' : 'location'} on this screen: ${top.name} with ${top.count} of ${stats.total} reports.`
+          : `أعلى ${wantsContractor ? 'مقاول' : 'منطقة'} في هذه الشاشة: ${top.name} بعدد ${top.count} من أصل ${stats.total} بلاغ.`
+        : lang === 'en'
+          ? 'No reports yet to rank.'
+          : 'لا توجد بلاغات بعد للترتيب.',
+      suggestionChips: lang === 'en' ? chipsEn : chipsAr,
+    };
+  }
+  if (
+    has('المتاخره', 'متاخر', 'تاخير', 'delayed', 'overdue') &&
+    !has('كيف يحسب', 'يحسب التاخير', 'how is delay')
+  ) {
+    if (stats.delayed === 0) {
+      return {
+        intentId: 'delayed',
+        text:
+          lang === 'en'
+            ? `Good news: none of the ${stats.total} reports here exceeded 15 assignment minutes.`
+            : `خبر حلو: لا يوجد بلاغ متأخر بين ${stats.total} بلاغ هنا، كلها أُسندت خلال 15 دقيقة.`,
+        suggestionChips: lang === 'en' ? chipsEn : chipsAr,
+      };
+    }
+    return {
+      intentId: 'delayed',
+      text:
+        lang === 'en'
+          ? `${stats.delayed} of ${stats.total} reports are delayed (worst: ${stats.worstDelayMinutes}m). Here are the worst ones:`
+          : `عندك ${stats.delayed} بلاغ متأخر من أصل ${stats.total} (الأسوأ: ${stats.worstDelayMinutes} دقيقة). هذه أشدها:`,
+      reportCards: stats.delayedReports.slice(0, 5),
+      serviceAction: makeServiceAction({
+        actionKey: 'show_delayed',
+        lang,
+        titleAr: 'عرض المتأخرة في اللوحة',
+        titleEn: 'Show delayed on board',
+        doAr: 'صفِّ المتأخرة الآن',
+        doEn: 'Filter delayed now',
+        selector: '[data-action="reports-table"]',
+        targetAr: 'لوحة البلاغات',
+        targetEn: 'Reports board',
+        promptAr: 'أصفّي اللوحة على المتأخرة فقط؟',
+        promptEn: 'Filter the board to delayed only?',
+      }),
+      suggestionChips:
+        lang === 'en'
+          ? ['Reports summary', 'Export Excel']
+          : ['ملخص البلاغات', 'تصدير Excel'],
+    };
+  }
+
+  // الفلوميتر والقوالب الكودية
+  if (
+    has(
+      'فلوميتر', 'فولميتر', 'فولوميتر', 'قراءه العداد', 'قراءات', 'الكميه المستهلكه',
+      'كميات الضخ', 'flowmeter', 'قالب كودي', 'القوالب الكوديه', 'code template'
+    )
+  ) {
+    return {
+      intentId: 'flowmeter',
+      text:
+        lang === 'en'
+          ? 'The flowmeter template is a monthly grid: each region has before/after readings per day, quantity = after − before, a reading photo, and an indicators section (total, daily average, top region, peak day, completion, previous-month change). Smart import reads a monthly Excel file and reviews it with you before saving; export keeps live formulas and cell-anchored photos. Code templates (JSON) define their own rows/columns/indicators and export the same way.'
+          : 'قالب الفلوميتر جدول شهري: لكل منطقة قراءة قبل/بعد لكل يوم، والكمية = بعد − قبل، وصورة قراءة، وقسم مؤشرات (الإجمالي، المتوسط اليومي، أعلى منطقة، يوم الذروة، نسبة الاكتمال، مقارنة الشهر السابق). الاستيراد الذكي يقرأ ملف Excel الشهري ويراجعه معك قبل الحفظ، والتصدير بصيغ حية وصور مرتبطة بخلاياها. والقوالب الكودية JSON تعرّف صفوفها وأعمدتها ومؤشراتها وتُصدَّر بنفس الأسلوب.',
+      serviceAction: makeServiceAction({
+        actionKey: 'program_customizer',
+        lang,
+        titleAr: 'فتح القوالب والتخصيص',
+        titleEn: 'Open templates & customization',
+        doAr: 'افتح القوالب',
+        doEn: 'Open templates',
+        selector: '[data-action="theme-settings"]',
+        targetAr: 'زر الإعدادات والقوالب',
+        targetEn: 'Settings & templates button',
+        promptAr: 'أفتح لك إدارة القوالب؟',
+        promptEn: 'Open template management?',
+      }),
+      suggestionChips:
+        lang === 'en'
+          ? ['Import Excel', 'Excel photos', 'Reports summary']
+          : ['استيراد Excel', 'صور Excel العائمة', 'ملخص البلاغات'],
+    };
+  }
+
+  // استيراد Excel
+  if (has('استيراد', 'ارفع ملف', 'رفع ملف', 'import') && !has('قالب')) {
+    return {
+      intentId: 'import_excel',
+      text:
+        lang === 'en'
+          ? 'Import Excel from the board toolbar: the app reviews duplicates, dates and times with you before merging, and never silently replaces records. Monthly flowmeter files use the smart import inside the flowmeter template.'
+          : 'استورد من زر «استيراد Excel» في شريط اللوحة: البرنامج يراجع المكرر والتواريخ والأوقات معك قبل الدمج، ولا يستبدل سجلاتك بصمت. وملف الفلوميتر الشهري له استيراد ذكي داخل قالب الفلوميتر.',
+      serviceAction: makeServiceAction({
+        actionKey: 'import_excel',
+        lang,
+        titleAr: 'استيراد ملف Excel',
+        titleEn: 'Import Excel file',
+        doAr: 'اختر ملفاً الآن',
+        doEn: 'Pick a file now',
+        selector: '[data-action="import-excel"]',
+        targetAr: 'زر استيراد Excel',
+        targetEn: 'Import Excel button',
+        promptAr: 'أفتح لك اختيار الملف؟',
+        promptEn: 'Open the file picker?',
+      }),
+      suggestionChips:
+        lang === 'en'
+          ? ['Flowmeter template', 'Export Excel']
+          : ['قالب الفلوميتر', 'تصدير Excel'],
+    };
+  }
+
+  // صور Excel العائمة والتوافق
+  if (
+    has('صوره', 'صور') &&
+    has('اكسيل', 'excel', 'عائمه', 'خليه', 'تكبر', 'تصغر', 'قديم', 'تظهر')
+  ) {
+    return {
+      intentId: 'excel_images',
+      text:
+        lang === 'en'
+          ? 'Exported photos (before/after, flowmeter reading, template images) are floating images anchored to their cell with a standard twoCellAnchor in PNG/JPEG, so they show in old and new Excel versions and grow/shrink/move with column width and row height.'
+          : 'الصور المُصدَّرة (قبل/بعد، صورة قراءة الفلوميتر، صور القوالب) صور عائمة مرتبطة بخليتها بمرساة قياسية twoCellAnchor وبصيغة PNG/JPEG، فتظهر في إصدارات Excel القديمة والحديثة، وتكبر وتصغر وتتحرك مع عرض العمود وارتفاع الصف.',
+      serviceAction: makeServiceAction({
+        actionKey: 'export_excel',
+        lang,
+        titleAr: 'تصدير Excel بالصور',
+        titleEn: 'Export Excel with photos',
+        doAr: 'صدّر الآن',
+        doEn: 'Export now',
+        selector: '[data-action="export-excel"]',
+        targetAr: 'زر تصدير Excel',
+        targetEn: 'Export Excel button',
+        promptAr: 'تجرّب التصدير الآن؟',
+        promptEn: 'Try an export now?',
+      }),
+      suggestionChips:
+        lang === 'en'
+          ? ['Customize Excel Table', 'Flowmeter template']
+          : ['تخصيص شكل جدول الإكسيل', 'قالب الفلوميتر'],
+    };
+  }
+
+  // تنسيق Excel بتفاصيله الجديدة
+  if (
+    has('تنسيق', 'حدود', 'طباعه', 'تجميد', 'فلاتر', 'خط الترويسه', 'formatting', 'borders', 'print setup') &&
+    has('اكسيل', 'excel', 'جدول', 'حدود', 'طباعه', 'تجميد', 'فلاتر')
+  ) {
+    return {
+      intentId: 'excel_style',
+      text:
+        lang === 'en'
+          ? 'Excel formatting now covers header font/size/bold/color, border thickness and color, zebra color, alignment and wrap, RTL/LTR, row height, column width, frozen columns, AutoFilter, number format, totals row, and print setup (title, footer, page numbers, orientation, paper size, fit-to-page, repeated header). Every option previews live on the board, is saved, and is written into the exported file.'
+          : 'تنسيق Excel يشمل الآن خط الترويسة وحجمه وعريضه ولونه، سماكة الحدود ولونها، لون الصفوف المتناوبة، المحاذاة والالتفاف، اتجاه RTL/LTR، ارتفاع الصفوف وعرض الأعمدة، تجميد الأعمدة، الفلاتر التلقائية، تنسيق الأرقام، صف الإجماليات، وإعدادات الطباعة (عنوان، تذييل، ترقيم صفحات، اتجاه وحجم ورقة، ملاءمة للصفحة، تكرار الترويسة). كل خيار يظهر فوراً على اللوحة ويُحفظ ويخرج نفسه في الملف المُصدَّر.',
+      serviceAction: makeServiceAction({
+        actionKey: 'excel_style',
+        lang,
+        titleAr: 'فتح تنسيق Excel',
+        titleEn: 'Open Excel formatting',
+        doAr: 'افتح التنسيق',
+        doEn: 'Open formatting',
+        selector: '[data-action="tab-excel"]',
+        targetAr: 'تبويب تنسيق Excel',
+        targetEn: 'Excel formatting tab',
+        promptAr: 'أفتح لك خيارات التنسيق؟',
+        promptEn: 'Open the formatting options?',
+      }),
+      suggestionChips:
+        lang === 'en'
+          ? ['Export Excel', 'Excel photos']
+          : ['تصدير Excel', 'صور Excel العائمة'],
+    };
+  }
+
+  // المجتمع والداش بورد (شرح عام آمن)
+  if (has('المجتمع', 'ملاحظات', 'community', 'notes')) {
+    return {
+      intentId: 'community',
+      text:
+        lang === 'en'
+          ? 'Community has three parts: Posts for team updates and field photos, private Messages between two people, and searchable Notes. It is separate from report data; deleting other people\u2019 posts is dashboard-only.'
+          : 'المجتمع ثلاث أجزاء: البوستات لتحديثات الفريق والصور الميدانية، والمحادثات الخاصة بين طرفين، والملاحظات القابلة للبحث. وهو منفصل عن بيانات البلاغات، وحذف بوستات الآخرين صلاحية الداش بورد فقط.',
+      serviceAction: makeServiceAction({
+        actionKey: 'open_posts',
+        lang,
+        titleAr: 'فتح البوستات',
+        titleEn: 'Open Posts',
+        doAr: 'افتح البوستات',
+        doEn: 'Open posts',
+        selector: '[data-action="tab-posts"]',
+        targetAr: 'تبويب البوستات',
+        targetEn: 'Posts tab',
+        promptAr: 'نروح للبوستات؟',
+        promptEn: 'Head to Posts?',
+      }),
+      suggestionChips:
+        lang === 'en' ? ['Messages', 'Reports summary'] : ['المحادثات', 'ملخص البلاغات'],
+    };
+  }
+  if (has('الداش بورد', 'داشبورد', 'لوحه المالك', 'dashboard') && !has('القوالب', 'حظر', 'الحذف', 'templates', 'ban')) {
+    return {
+      intentId: 'dashboard',
+      text: context.isOwner
+        ? lang === 'en'
+          ? 'The Owner Dashboard oversees users, shared templates, community posts/comments, and deletion modes. Your dashboard login stays persistent until you log out yourself.'
+          : 'الداش بورد يشرف على المستخدمين والقوالب المشتركة وبوستات وتعليقات المجتمع وطريقتي الحذف. وتسجيل دخولك للداش بورد يبقى مستمراً حتى تسجّل الخروج بنفسك.'
+        : lang === 'en'
+          ? 'The dashboard is the owner\u2019s oversight area (users, shared templates, community moderation). Your own workspace, reports and templates stay fully yours here.'
+          : 'الداش بورد منطقة إشراف المالك (المستخدمون، القوالب المشتركة، إدارة المجتمع). ومساحتك وبلاغاتك وقوالبك هنا ملكك بالكامل.',
+      serviceAction: context.isOwner
+        ? makeServiceAction({
+            actionKey: 'manage_users',
+            lang,
+            titleAr: 'فتح الداش بورد',
+            titleEn: 'Open Dashboard',
+            doAr: 'افتح الداش بورد',
+            doEn: 'Open dashboard',
+            selector: '[data-action="tab-workspace"]',
+            targetAr: 'الداش بورد',
+            targetEn: 'Dashboard',
+            promptAr: 'أفتح الداش بورد؟',
+            promptEn: 'Open the dashboard?',
+          })
+        : undefined,
+      suggestionChips: lang === 'en' ? chipsEn : chipsAr,
+    };
+  }
+
+
   // System workflow diagram check
   if (
-    query.includes('طريقة عمل النظام') ||
-    query.includes('مخطط النظام') ||
-    query.includes('كيف يعمل النظام') ||
-    query.includes('سير العمل') ||
-    query.includes('workflow') ||
-    query.includes('architecture') ||
-    query.includes('system diagram') ||
-    query.includes('how it works')
+    has(
+      'طريقة عمل النظام',
+      'مخطط النظام',
+      'كيف يعمل النظام',
+      'سير العمل',
+      'workflow',
+      'architecture',
+      'system diagram',
+      'how it works'
+    )
   ) {
     if (lang === 'en') {
       return {
@@ -1329,21 +1862,18 @@ export function processAssistantQuery(
 
   // Owner-only Firewall (bans, dual deletion, Dashboard Templates tab)
   const asksAboutDashboardTemplates =
-    query.includes('القوالب') ||
-    query.includes('قسم القوالب') ||
-    query.includes('إدارة القوالب') ||
-    query.includes('templates') ||
-    query.includes('template manager');
+    (query.includes(normalizeAssistantQuery('القوالب')) ||
+      query.includes(normalizeAssistantQuery('قسم القوالب')) ||
+      query.includes(normalizeAssistantQuery('إدارة القوالب')) ||
+      query.includes('templates') ||
+      query.includes('template manager')) &&
+    !has('فلوميتر', 'كوديه', 'استيراد', 'flowmeter', 'code template');
 
   const isAskingAboutOwnerFeatures =
-    query.includes('حظر') ||
-    query.includes('ban') ||
-    query.includes('block user') ||
-    query.includes('طريقتا الحذف') ||
-    query.includes('من عندي ومن عند المستخدم') ||
+    has('حظر', 'ban', 'block user', 'طريقتا الحذف', 'من عندي ومن عند المستخدم') ||
     query.includes('dashboard_only') ||
     query.includes('dashboard_and_user') ||
-    (asksAboutDashboardTemplates && !query.includes('اسم البرنامج'));
+    (asksAboutDashboardTemplates && !has('اسم البرنامج'));
 
   if (isAskingAboutOwnerFeatures && !context.isOwner) {
     if (lang === 'en') {
@@ -1369,77 +1899,89 @@ export function processAssistantQuery(
     };
   }
 
-  // Search Knowledge Base
+  // Search Knowledge Base (best keyword score wins, not first match)
+  let bestKb: (typeof FEATURE_KNOWLEDGE_BASE)[number] | null = null;
+  let bestScore = 0;
   for (const kb of FEATURE_KNOWLEDGE_BASE) {
-    if (kb.isOwnerOnly && !context.isOwner) {
-      continue;
+    if (kb.isOwnerOnly && !context.isOwner) continue;
+    let score = 0;
+    for (const kw of kb.keywords) {
+      const nkw = normalizeAssistantQuery(kw);
+      if (nkw && query.includes(nkw)) score += nkw.length;
     }
+    if (score > bestScore) {
+      bestScore = score;
+      bestKb = kb;
+    }
+  }
+  if (bestKb) {
+    const kb = bestKb;
+    const title = lang === 'en' ? kb.titleEn : kb.titleAr;
+    const rawAnswer = pickNaturalPhrase(
+      query,
+      lang === 'en' ? kb.answerEnVariants : kb.answerArVariants,
+      turn
+    );
+    const answer = rawAnswer.replace(/\{version\}/g, context.currentVersion || '2.0.12');
+    let promptText = `**${title}**\n\n${answer}`;
 
-    if (kb.keywords.some((kw) => query.includes(kw))) {
-      const title = lang === 'en' ? kb.titleEn : kb.titleAr;
-      const rawAnswer = pickNaturalPhrase(
-        query,
-        lang === 'en' ? kb.answerEnVariants : kb.answerArVariants,
+    let serviceAction: AssistantServiceAction | undefined;
+    if (kb.actionKey) {
+      const actionPrompt = pickNaturalPhrase(
+        query + '_prompt',
+        lang === 'en' ? kb.promptEnVariants || ['How should we proceed?'] : kb.promptArVariants || ['تحب نبدأ دلوقتي؟'],
         turn
       );
-      const answer = rawAnswer.replace(/\{version\}/g, context.currentVersion || '2.0.12');
-      let promptText = `**${title}**\n\n${answer}`;
-
-      let serviceAction: AssistantServiceAction | undefined;
-      if (kb.actionKey) {
-        const actionPrompt = pickNaturalPhrase(
-          query + '_prompt',
-          lang === 'en' ? kb.promptEnVariants || ['How should we proceed?'] : kb.promptArVariants || ['تحب نبدأ دلوقتي؟'],
-          turn
-        );
-        serviceAction = {
-          actionKey: kb.actionKey,
-          actionTitle: lang === 'en' ? kb.actionTitleEn! : kb.actionTitleAr!,
-          doItLabel: lang === 'en' ? kb.doItLabelEn || 'Open now' : kb.doItLabelAr || 'افتحها الآن',
-          showMeLabel: lang === 'en' ? kb.showMeLabelEn || 'Point to it' : kb.showMeLabelAr || 'شاورلي فين',
-          targetSelector: kb.targetSelector || '',
-          targetName: lang === 'en' ? kb.targetNameEn! : kb.targetNameAr!,
-          actionPrompt,
-        };
-        promptText += `\n\n${actionPrompt}`;
-      }
-
-      const wantsLocationGuide =
-        /(أين|فين|وين|مكان|شاور|دلني|دلّني|وريني|ورّيني|where is|show me|point to|locate)/i.test(
-          query
-        );
-
-      return {
-        text: promptText,
-        serviceAction,
-        suggestionChips: lang === 'en' ? kb.chipsEn : kb.chipsAr,
-        autoGuide: Boolean(wantsLocationGuide && serviceAction?.targetSelector),
+      serviceAction = {
+        actionKey: kb.actionKey,
+        actionTitle: lang === 'en' ? kb.actionTitleEn! : kb.actionTitleAr!,
+        doItLabel: lang === 'en' ? kb.doItLabelEn || 'Open now' : kb.doItLabelAr || 'افتحها الآن',
+        showMeLabel: lang === 'en' ? kb.showMeLabelEn || 'Point to it' : kb.showMeLabelAr || 'شاورلي فين',
+        targetSelector: kb.targetSelector || '',
+        targetName: lang === 'en' ? kb.targetNameEn! : kb.targetNameAr!,
+        actionPrompt,
       };
+      promptText += `\n\n${actionPrompt}`;
     }
+
+    const wantsLocationGuide =
+      /(اين|فين|وين|مكان|شاور|دلني|وريني|where is|show me|point to|locate)/i.test(query);
+
+    return {
+      intentId: kb.actionKey || 'knowledge',
+      text: promptText,
+      serviceAction,
+      suggestionChips: lang === 'en' ? kb.chipsEn : kb.chipsAr,
+      autoGuide: Boolean(wantsLocationGuide && serviceAction?.targetSelector),
+    };
   }
 
   // Search Reports
   const cleanTerm = query
-    .replace(/بحث عن بلاغ|بلاغ رقم|رقم البلاغ|بلاغ|أمر عمل|المقاول|تقرير رقم|search report|report #|report id|wo #/gi, '')
+    .replace(/بحث عن بلاغ|بلاغ رقم|رقم البلاغ|بلاغ|امر عمل|المقاول|تقرير رقم|search report|report #|report id|wo #/gi, '')
     .trim();
   const searchKeyword = cleanTerm.length >= 2 ? cleanTerm : query;
 
   const matchedReports = context.reports.filter((r) => {
-    const idMatch = String(r.id || '').toLowerCase().includes(searchKeyword);
-    const woMatch = String(r.workOrder || '').toLowerCase().includes(searchKeyword);
-    const contractorMatch = String(r.contractor || '').toLowerCase().includes(searchKeyword);
-    const issueMatch =
-      String(r.reportIssue || '').toLowerCase().includes(searchKeyword) ||
-      String(r.assignmentIssue || '').toLowerCase().includes(searchKeyword);
-    const locMatch = String(r.location || '').toLowerCase().includes(searchKeyword);
-    const typeMatch = String(r.reportType || '').toLowerCase().includes(searchKeyword);
-    return idMatch || woMatch || contractorMatch || issueMatch || locMatch || typeMatch;
+    const fields = [
+      r.id,
+      r.workOrder,
+      r.contractor,
+      r.reportIssue,
+      r.assignmentIssue,
+      r.location,
+      r.reportType,
+    ];
+    return fields.some((f) =>
+      normalizeAssistantQuery(String(f || '')).includes(searchKeyword)
+    );
   });
 
   if (matchedReports.length === 1) {
     const rep = matchedReports[0];
     if (lang === 'en') {
       return {
+        intentId: 'report_search',
         text: `Found a match for "${queryRaw}":\n${formatReportSummary(rep, 'en')}`,
         reportCards: [rep],
         suggestionChips: ['Open Report Details', 'Search another record', 'Customize Excel Table'],

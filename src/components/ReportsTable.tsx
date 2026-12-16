@@ -1132,6 +1132,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
 
           <button
             type="button"
+            data-action="import-excel"
             onClick={() => excelInputRef.current?.click()}
             className="glass-subtle min-w-0 min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:opacity-90 transition-opacity"
           >
