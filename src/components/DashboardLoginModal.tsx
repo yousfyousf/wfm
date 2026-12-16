@@ -50,7 +50,7 @@ export const DashboardLoginModal: React.FC<DashboardLoginModalProps> = ({
   const [step, setStep] = useState<'email' | 'otp'>('email');
   const [emailInput, setEmailInput] = useState('');
   const [otpCode, setOtpCode] = useState('');
-  const [sessionStayDays, setSessionStayDays] = useState<DashboardSessionStayDays>(7);
+  const [sessionStayDays, setSessionStayDays] = useState<DashboardSessionStayDays>(0);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
@@ -566,10 +566,10 @@ export const DashboardLoginModal: React.FC<DashboardLoginModalProps> = ({
                       onChange={(e) => setSessionStayDays(Number(e.target.value) as DashboardSessionStayDays)}
                       className="w-full min-h-[38px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100"
                     >
-                      <option value={7}>{isEn ? '7 Days (Recommended)' : '7 أيام متواصلة (موصى به)'}</option>
-                      <option value={4}>{isEn ? '4 Days' : '4 أيام متواصلة'}</option>
+                      <option value={0}>{isEn ? 'Continuous (Until Sign Out · Recommended)' : 'مفتوحة باستمرار (حتى تسجيل الخروج · موصى به)'}</option>
                       <option value={30}>{isEn ? '30 Days' : '30 يوماً متواصلة'}</option>
-                      <option value={0}>{isEn ? 'Continuous (Until Sign Out)' : 'مفتوحة باستمرار (حتى تسجيل الخروج)'}</option>
+                      <option value={7}>{isEn ? '7 Days' : '7 أيام متواصلة'}</option>
+                      <option value={4}>{isEn ? '4 Days' : '4 أيام متواصلة'}</option>
                     </select>
                   </div>
 

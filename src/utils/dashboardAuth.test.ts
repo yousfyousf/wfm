@@ -304,3 +304,83 @@ test('cross-platform navigation bar updates preserve Electron file:// & Android 
     }
   }
 });
+
+test('preserves continuous and non-expired multi-day dashboard sessions on transient auth redirects or restarted backend', async () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevFetch = globalThis.fetch;
+  const localStorage = createMemoryStorage();
+  const sessionStorage = createMemoryStorage();
+
+  try {
+    resetBackendClientStateForTests();
+    (globalThis as { window?: unknown }).window = {
+      location: {
+        protocol: 'https:',
+        host: 'ais-dev-test.run.app',
+        hostname: 'ais-dev-test.run.app',
+        pathname: '/dashboard',
+        hash: '',
+        search: '',
+        href: 'https://ais-dev-test.run.app/dashboard',
+      },
+      localStorage,
+      sessionStorage,
+      dispatchEvent: () => true,
+    };
+
+    // 1) Continuous session stays open even if same-origin redirects and secondary returns authenticated:false
+    savePersistedDashboardSession({
+      token: 'sess_v2.continuous_token_1234567890',
+      stayDays: 0,
+      isContinuous: true,
+      email: 'youssef.i.ahmed.dev@gmail.com',
+    });
+
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      const urlStr = String(url);
+      if (urlStr.startsWith('/api/dashboard/session')) {
+        return new Response('<!DOCTYPE html><html>__cookie_check</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, authenticated: false }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const contCheck = await checkDashboardServerSession();
+    assert.equal(contCheck.authenticated, true);
+    assert.equal(contCheck.isContinuous, true);
+    assert.ok(loadPersistedDashboardSession()?.token);
+
+    // 2) Valid non-expired multi-day session is also preserved if backend returns HTTP 200 authenticated:false
+    savePersistedDashboardSession({
+      token: 'sess_v2.multiday_token_1234567890',
+      stayDays: 7,
+      isContinuous: false,
+      expiresAt: new Date(Date.now() + 5 * 86_400_000).toISOString(),
+      email: 'youssef.i.ahmed.dev@gmail.com',
+    });
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ ok: true, authenticated: false }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+
+    const multiDayCheck = await checkDashboardServerSession();
+    assert.equal(multiDayCheck.authenticated, true);
+    assert.equal(multiDayCheck.offlineOrUnreachable, true);
+    assert.equal(loadPersistedDashboardSession()?.token, 'sess_v2.multiday_token_1234567890');
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetBackendClientStateForTests();
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
+});
