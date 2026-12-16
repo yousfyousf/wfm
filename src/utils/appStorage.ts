@@ -295,6 +295,15 @@ export interface SafeUpgradeMigrationResult {
 }
 
 export const PRE_UPGRADE_BACKUP_KEY = 'balaghat_pre_upgrade_backup_v1';
+/** النسخة الكاملة من نسخة ما قبل الترقية في IndexedDB (حصة أكبر بكثير). */
+export const IDB_PRE_UPGRADE_BACKUP_KEY = 'balaghat_idb_pre_upgrade_backup_v1';
+/**
+ * حد قيمة المفتاح الواحد داخل نسخة localStorage الاحتياطية. القيم الأكبر
+ * (صور قراءات الفلوميتر base64، بلاغات بصور) كانت تكرر البيانات الضخمة
+ * داخل نفس الحصة الضيقة فتمتلئ وتمنع أي حفظ جديد؛ تُحفظ كاملة في
+ * IndexedDB بدلاً من ذلك ويُسجل اسمها في oversizedKeys.
+ */
+export const PRE_UPGRADE_BACKUP_MAX_VALUE_CHARS = 262_144;
 
 /** مفاتيح لا تُستعاد تلقائياً من نسخة ما قبل الترقية (قفل/تشفير/طوابير). */
 const NEVER_AUTO_RESTORE_KEYS = new Set([
@@ -331,6 +340,7 @@ export function createPreUpgradeBackup(
   if (!store) return { created: false, keys: [] };
   const collect = (onlyPreserved: boolean) => {
     const data: Record<string, string> = {};
+    const oversizedKeys: string[] = [];
     const keys = onlyPreserved
       ? [...PRESERVED_UPGRADE_KEYS]
       : Array.from({ length: store.length }, (_, i) => store.key(i)).filter(
@@ -340,16 +350,46 @@ export function createPreUpgradeBackup(
       if (key === PRE_UPGRADE_BACKUP_KEY) continue;
       try {
         const val = store.getItem(key);
-        if (val !== null) data[key] = val;
+        if (val === null) continue;
+        if (val.length > PRE_UPGRADE_BACKUP_MAX_VALUE_CHARS) {
+          oversizedKeys.push(key);
+        } else {
+          data[key] = val;
+        }
       } catch {
         // ignore unreadable keys
       }
     }
-    return data;
+    return { data, oversizedKeys };
   };
+  // النسخة الكاملة (بما فيها القيم الضخمة) تذهب إلى IndexedDB حيث الحصة
+  // واسعة؛ نسخة localStorage تبقى خفيفة للاستعادة المتزامنة للمفاتيح الصغيرة
+  try {
+    const full = collect(false);
+    const fullData: Record<string, string> = { ...full.data };
+    for (const key of full.oversizedKeys) {
+      const val = store.getItem(key);
+      if (val !== null) fullData[key] = val;
+    }
+    if (Object.keys(fullData).length > 0) {
+      void saveIdbValue(
+        IDB_PRE_UPGRADE_BACKUP_KEY,
+        JSON.stringify({
+          fromVersion,
+          toVersion,
+          createdAt: new Date().toISOString(),
+          data: fullData,
+        })
+      );
+    }
+  } catch {
+    // ignore: localStorage backup below still applies
+  }
   for (const onlyPreserved of [false, true]) {
-    const data = collect(onlyPreserved);
-    if (Object.keys(data).length === 0) return { created: false, keys: [] };
+    const { data, oversizedKeys } = collect(onlyPreserved);
+    if (Object.keys(data).length === 0 && oversizedKeys.length === 0) {
+      return { created: false, keys: [] };
+    }
     try {
       store.setItem(
         PRE_UPGRADE_BACKUP_KEY,
@@ -358,9 +398,10 @@ export function createPreUpgradeBackup(
           toVersion,
           createdAt: new Date().toISOString(),
           data,
+          ...(oversizedKeys.length > 0 ? { oversizedKeys } : {}),
         })
       );
-      return { created: true, keys: Object.keys(data) };
+      return { created: true, keys: [...Object.keys(data), ...oversizedKeys] };
     } catch {
       // quota: retry with preserved keys only
     }

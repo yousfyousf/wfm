@@ -43,21 +43,20 @@ import { CellSelectionBar } from './CellSelectionBar';
 import { copyTextToClipboard } from '../utils/bulkExport';
 import { compressPhotoToDataUrl } from '../utils/photoCompress';
 export { compressPhotoToDataUrl } from '../utils/photoCompress';
+import {
+  flowmeterLegacyKey,
+  loadFlowmeterStored,
+  mergeFlowmeterStates,
+  parseFlowmeterStoredRaw,
+  saveFlowmeterStored,
+  type FlowmeterStoredState,
+} from '../utils/flowmeterStorage';
 
-interface StoredState {
-  data: Record<string, FlowmeterMonthData>;
-  photos: Record<string, Record<string, string>>;
-}
+type StoredState = FlowmeterStoredState;
 
 function loadStored(key: string): StoredState {
   try {
-    const raw = localStorage.getItem(key);
-    if (raw) {
-      const parsed = JSON.parse(raw) as StoredState;
-      if (parsed && typeof parsed === 'object') {
-        return { data: parsed.data || {}, photos: parsed.photos || {} };
-      }
-    }
+    return parseFlowmeterStoredRaw(localStorage.getItem(key)) || { data: {}, photos: {} };
   } catch { /* ignore */ }
   return { data: {}, photos: {} };
 }
@@ -69,8 +68,12 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
-  const storageKey = `balaghat_flowmeter_monthly_${templateTabId}_v1`;
+  const storageKey = flowmeterLegacyKey(templateTabId);
   const [stored, setStored] = useState<StoredState>(() => loadStored(storageKey));
+  // لا حفظ قبل اكتمال التحميل من IndexedDB/الاسترجاع، حتى لا تُكتب حالة
+  // فارغة فوق قراءات موجودة فتظهر صفراً
+  const [hydratedKey, setHydratedKey] = useState<string | null>(null);
+  const saveFailureNotifiedRef = useRef(false);
   const [exporting, setExporting] = useState(false);
   const fileInputs = useRef<Record<string, HTMLInputElement | null>>({});
   const formPhotoInput = useRef<HTMLInputElement | null>(null);
@@ -155,14 +158,55 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
       window.removeEventListener('balaghat:template-reports-restored', mergeSyncedReadings);
   }, []);
 
+  // تحميل من IndexedDB مع ترحيل آمن من localStorage واسترجاع المفاتيح
+  // اليتيمة/نسخة ما قبل الترقية؛ يندمج مع أي تعديل حدث أثناء التحميل
+  const loadedKeyRef = useRef(storageKey);
   useEffect(() => {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(stored));
-    } catch {
-      onNotify?.('error', 'مساحة التخزين المحلية ممتلئة؛ احذف بعض الصور أو صدّر Excel كنسخة احتياطية.');
+    let cancelled = false;
+    setHydratedKey(null);
+    if (loadedKeyRef.current !== storageKey) {
+      // تبديل تبويب: ابدأ من بيانات هذا التبويب لا من حالة التبويب السابق
+      loadedKeyRef.current = storageKey;
+      setStored(loadStored(storageKey));
     }
+    void loadFlowmeterStored(templateTabId)
+      .then((result) => {
+        if (cancelled) return;
+        setStored((prev) => mergeFlowmeterStates(prev, result.state));
+        if (result.recoveredFrom.length > 0) {
+          onNotify?.('success', 'تم استرجاع قراءات فلوميتر سابقة من النسخة الاحتياطية المحلية وعرضها.');
+        }
+      })
+      .catch(() => {
+        // يبقى المعروض من localStorage كما هو
+      })
+      .finally(() => {
+        if (!cancelled) setHydratedKey(storageKey);
+      });
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stored, storageKey]);
+  }, [storageKey, templateTabId]);
+
+  useEffect(() => {
+    if (hydratedKey !== storageKey) return;
+    const timer = window.setTimeout(() => {
+      void saveFlowmeterStored(templateTabId, stored).then((result) => {
+        if (result.ok) {
+          saveFailureNotifiedRef.current = false;
+        } else if (!result.refusedEmptyOverwrite && !saveFailureNotifiedRef.current) {
+          saveFailureNotifiedRef.current = true;
+          onNotify?.(
+            'error',
+            'تعذر حفظ قراءات الفلوميتر محلياً (التخزين ممتلئ)؛ صدّر Excel كنسخة احتياطية قبل إغلاق التطبيق.'
+          );
+        }
+      });
+    }, 300);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stored, storageKey, hydratedKey]);
 
   const setEntry = (region: string, date: string, field: 'before' | 'after', raw: string) => {
     const value = raw.trim() === '' ? null : Number(raw);
