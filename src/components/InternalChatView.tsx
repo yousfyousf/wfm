@@ -29,7 +29,10 @@ import {
   sendChatMessage,
 } from '../utils/socialClient';
 import { containsProfanity } from '../utils/profanityFilter';
-import { getNetworkQualitySnapshot } from '../utils/telemetrySync';
+import {
+  areAllBackendEndpointsCoolingDown,
+  getNetworkQualitySnapshot,
+} from '../utils/telemetrySync';
 import { toUserFacingError } from '../utils/userFacingError';
 import { useLanguage } from '../utils/i18n';
 import {
@@ -211,6 +214,9 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
     const pollOnce = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      // Skip background polls while every backend origin is in failure
+      // cooldown; polling resumes on the first tick after expiry.
+      if (areAllBackendEndpointsCoolingDown()) return;
       void fetchChatMessages(selectedPeerKey).then((res) => {
         if (res.ok) setMessages(res.messages);
       });

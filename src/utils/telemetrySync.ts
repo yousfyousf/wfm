@@ -623,7 +623,7 @@ export function resolvePrimaryCloudUrl(apiPath: string): string {
   return `${PRIMARY_CLOUD_BACKEND}${normalizedPath}`;
 }
 
-export function resolveApiEndpoints(apiPath: string): string[] {
+function resolveOrderedApiEndpoints(apiPath: string): string[] {
   const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
   const endpoints: string[] = [];
   const runtime = detectClientRuntimeKind();
@@ -695,19 +695,61 @@ export function resolveApiEndpoints(apiPath: string): string[] {
     }
   }
 
-  // Deprioritize endpoints currently in adaptive backoff cooldown
+  return ordered;
+}
+
+function endpointCooldownRetryAt(endpoint: string): number {
+  return adaptiveBackoffMap.get(getEndpointOriginKey(endpoint))?.nextRetryAt ?? 0;
+}
+
+/**
+ * Endpoints a request should actually try, honoring adaptive backoff.
+ *
+ * Previously cooling-down endpoints were merely deprioritized, so when every
+ * backend was unreachable each logical request still fired one doomed fetch
+ * per origin (same-origin + 4 cloud backends), and the 8–25s pollers /
+ * 10s queue retry multiplied that into hundreds of failed requests.
+ *
+ * Now: cooling endpoints are skipped while any ready endpoint remains.
+ * When all endpoints are cooling down, only the one whose cooldown expires
+ * first is returned as a single probe. A failed probe re-arms that origin
+ * with a longer delay (1.5s doubling, capped at 60s), so probes rotate
+ * across origins; a success clears the origin's backoff, and the browser
+ * 'online' event resets all backoff immediately. Worst case, recovery via
+ * a cooling origin is delayed until its cooldown expires (<= 60s) — the
+ * sync queues keep retrying meanwhile, and user-initiated actions still
+ * probe one endpoint instead of becoming no-ops.
+ */
+export function resolveApiEndpoints(apiPath: string): string[] {
+  const ordered = resolveOrderedApiEndpoints(apiPath);
+  if (ordered.length <= 1) return ordered;
   const now = Date.now();
-  const ready: string[] = [];
-  const cooling: string[] = [];
-  for (const ep of ordered) {
-    const bo = adaptiveBackoffMap.get(getEndpointOriginKey(ep));
-    if (bo && now < bo.nextRetryAt) {
-      cooling.push(ep);
-    } else {
-      ready.push(ep);
+  const ready = ordered.filter((ep) => now >= endpointCooldownRetryAt(ep));
+  if (ready.length > 0) return ready;
+  let probe = ordered[0];
+  let probeRetryAt = endpointCooldownRetryAt(probe);
+  for (const ep of ordered.slice(1)) {
+    const retryAt = endpointCooldownRetryAt(ep);
+    if (retryAt < probeRetryAt) {
+      probe = ep;
+      probeRetryAt = retryAt;
     }
   }
-  return [...ready, ...cooling];
+  return [probe];
+}
+
+/**
+ * True while every backend origin is in adaptive-backoff cooldown.
+ * Background pollers/retry timers use this to skip a tick entirely instead
+ * of issuing requests that are certain to fail; the next tick after the
+ * earliest cooldown expires (<= 60s) probes again. User-initiated actions
+ * are not gated by this.
+ */
+export function areAllBackendEndpointsCoolingDown(): boolean {
+  const ordered = resolveOrderedApiEndpoints('/api/health-check');
+  if (ordered.length === 0) return false;
+  const now = Date.now();
+  return ordered.every((ep) => now < endpointCooldownRetryAt(ep));
 }
 
 function resolveFetchCredentialsForEndpoint(endpoint: string): RequestCredentials {
@@ -955,13 +997,15 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
     timeoutMs?: number;
     headers?: Record<string, string>;
     skipOperatorTokenRetry?: boolean;
+    endpointOverride?: string[];
   }
 ): Promise<BackendRequestOutcome<T>> {
-  const endpoints = resolveApiEndpoints(apiPath);
+  const endpoints = options?.endpointOverride ?? resolveApiEndpoints(apiPath);
   const timeoutMs = options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   let lastStatusCode: number | undefined;
   let lastError = 'تعذر الاتصال بالخادم المركزي';
   let sawNonRetriableClientError = false;
+  let sawReachableResponse = false;
   const cachedOpHeaders = shouldAttachOperatorTokenHeader(apiPath)
     ? getCachedOperatorTokenHeader()
     : {};
@@ -984,6 +1028,9 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
         timeoutMs,
       });
       lastStatusCode = res.status;
+      if (!res.authBlocked && res.status < 500 && res.status !== 429) {
+        sawReachableResponse = true;
+      }
 
       let parsed: Record<string, unknown> | null = null;
       if (res.text) {
@@ -1136,6 +1183,24 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
     }
   }
 
+  // Cooldown probing: if an attempted origin actually answered with a
+  // non-5xx/non-429 HTTP response, connectivity exists, so origins that
+  // were skipped only because of cooldown deserve one attempt too (e.g.
+  // probe 404s because that deployment lacks the route, another has it).
+  // When nothing answered (unreachable) or only 5xx/429 came back, do not
+  // fall through — that is exactly the retry noise cooldown exists to stop.
+  if (!options?.endpointOverride && sawReachableResponse) {
+    const untried = resolveOrderedApiEndpoints(apiPath).filter(
+      (ep) => !endpoints.includes(ep)
+    );
+    if (untried.length > 0) {
+      return sendJsonWithMethodToBackendEndpoints<T>(method, apiPath, payload, {
+        ...options,
+        endpointOverride: untried,
+      });
+    }
+  }
+
   return {
     ok: false,
     statusCode: lastStatusCode ?? 503,
@@ -1193,13 +1258,15 @@ async function executeGetJsonFromBackendEndpoints<T = Record<string, unknown>>(
     timeoutMs?: number;
     headers?: Record<string, string>;
     skipOperatorTokenRetry?: boolean;
+    endpointOverride?: string[];
   }
 ): Promise<BackendRequestOutcome<T>> {
-  const endpoints = resolveApiEndpoints(apiPath);
+  const endpoints = options?.endpointOverride ?? resolveApiEndpoints(apiPath);
   const netSnap = getNetworkQualitySnapshot();
   const timeoutMs = options?.timeoutMs ?? netSnap.recommendedTimeoutMs;
   let lastStatusCode: number | undefined;
   let lastError = 'تعذر الاتصال بالخادم المركزي';
+  let sawReachableResponse = false;
   const cachedOpHeaders = shouldAttachOperatorTokenHeader(apiPath)
     ? getCachedOperatorTokenHeader()
     : {};
@@ -1218,6 +1285,9 @@ async function executeGetJsonFromBackendEndpoints<T = Record<string, unknown>>(
         timeoutMs,
       });
       lastStatusCode = res.status;
+      if (!res.authBlocked && res.status < 500 && res.status !== 429) {
+        sawReachableResponse = true;
+      }
 
       let parsed: Record<string, unknown> | null = null;
       if (res.text) {
@@ -1353,6 +1423,19 @@ async function executeGetJsonFromBackendEndpoints<T = Record<string, unknown>>(
         ok: false,
         durationMs: Date.now() - startedAt,
         reason: lastError,
+      });
+    }
+  }
+
+  // Same reachable-probe fallthrough as the write path above.
+  if (!options?.endpointOverride && sawReachableResponse) {
+    const untried = resolveOrderedApiEndpoints(apiPath).filter(
+      (ep) => !endpoints.includes(ep)
+    );
+    if (untried.length > 0) {
+      return executeGetJsonFromBackendEndpoints<T>(apiPath, {
+        ...options,
+        endpointOverride: untried,
       });
     }
   }

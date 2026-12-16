@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PRIMARY_CLOUD_BACKEND,
+  areAllBackendEndpointsCoolingDown,
   clearSyncDiagnostics,
   detectClientRuntimeKind,
   formatSyncDiagnosticSummary,
@@ -357,3 +358,143 @@ test('getNetworkQualitySnapshot detects weak 2g/3g/saveData connections to defer
   }
 });
 
+
+test('when every backend is unreachable, retries collapse to a single probe endpoint during cooldown', async () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevFetch = globalThis.fetch;
+  let fetchCount = 0;
+
+  try {
+    resetBackendClientStateForTests();
+    (globalThis as { window?: unknown }).window = {
+      location: { protocol: 'https:', host: 'localhost', hostname: 'localhost', port: '' },
+      Capacitor: { isNativePlatform: () => true },
+    };
+    globalThis.fetch = (async () => {
+      fetchCount += 1;
+      throw new TypeError('Failed to fetch');
+    }) as typeof fetch;
+
+    const allEndpoints = resolveApiEndpoints('/api/posts');
+    assert.ok(allEndpoints.length >= 4, `expected multiple cloud endpoints, got ${allEndpoints.length}`);
+    assert.equal(areAllBackendEndpointsCoolingDown(), false);
+
+    // First attempt tries each origin once (fallback discovery intact).
+    const first = await postJsonToBackendEndpoints('/api/posts', { text: 'x' });
+    assert.equal(first.ok, false);
+    assert.equal(first.retriable, true);
+    assert.equal(fetchCount, allEndpoints.length);
+
+    // Every origin is now in adaptive-backoff cooldown: background pollers
+    // can skip ticks, and a repeated request probes only one endpoint
+    // instead of firing one doomed fetch per backend origin.
+    assert.equal(areAllBackendEndpointsCoolingDown(), true);
+    assert.equal(resolveApiEndpoints('/api/posts').length, 1);
+
+    const second = await postJsonToBackendEndpoints('/api/posts', { text: 'x' });
+    assert.equal(second.ok, false);
+    assert.equal(fetchCount, allEndpoints.length + 1);
+
+    // 'online' recovery path: resetting backoff restores the full list.
+    resetAdaptiveNetworkBackoff();
+    assert.equal(areAllBackendEndpointsCoolingDown(), false);
+    assert.equal(resolveApiEndpoints('/api/posts').length, allEndpoints.length);
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetBackendClientStateForTests();
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+
+test('a cooling origin is skipped while a ready origin remains', async () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevFetch = globalThis.fetch;
+  const attempted: string[] = [];
+
+  try {
+    resetBackendClientStateForTests();
+    (globalThis as { window?: unknown }).window = {
+      location: { protocol: 'https:', host: 'localhost', hostname: 'localhost', port: '' },
+      Capacitor: { isNativePlatform: () => true },
+    };
+    globalThis.fetch = (async (input: unknown) => {
+      const url = String(input);
+      attempted.push(url);
+      if (url.startsWith(PRIMARY_CLOUD_BACKEND)) {
+        return new Response(JSON.stringify({ ok: false, error: 'upstream_busy' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const first = await postJsonToBackendEndpoints('/api/posts', { text: 'x' });
+    assert.equal(first.ok, true);
+    assert.equal(getOriginBackoffState(PRIMARY_CLOUD_BACKEND).inCooldown, true);
+
+    // Next request must not waste an attempt on the cooling primary.
+    attempted.length = 0;
+    const second = await postJsonToBackendEndpoints('/api/posts', { text: 'y' });
+    assert.equal(second.ok, true);
+    assert.equal(attempted.length, 1);
+    assert.ok(!attempted[0].startsWith(PRIMARY_CLOUD_BACKEND));
+    assert.equal(areAllBackendEndpointsCoolingDown(), false);
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetBackendClientStateForTests();
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+
+test('a reachable probe response (404) falls through to cooldown-skipped origins', async () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevFetch = globalThis.fetch;
+  let phase: 'down' | 'partial' = 'down';
+  let fetchCount = 0;
+
+  try {
+    resetBackendClientStateForTests();
+    (globalThis as { window?: unknown }).window = {
+      location: { protocol: 'https:', host: 'localhost', hostname: 'localhost', port: '' },
+      Capacitor: { isNativePlatform: () => true },
+    };
+    globalThis.fetch = (async (input: unknown) => {
+      fetchCount += 1;
+      const url = String(input);
+      if (phase === 'down') {
+        return new Response('Server Error', { status: 500 });
+      }
+      if (url.startsWith(PRIMARY_CLOUD_BACKEND)) {
+        return new Response('Not found', { status: 404 });
+      }
+      return new Response(JSON.stringify({ ok: true, latestVersion: '2.0.21' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    // All origins 500 -> all enter cooldown.
+    const down = await getJsonFromBackendEndpoints('/api/github-updates');
+    assert.equal(down.ok, false);
+    assert.equal(areAllBackendEndpointsCoolingDown(), true);
+    const afterDown = fetchCount;
+
+    // Probe answers 404 (reachable, route missing there): the request must
+    // still reach the next origin instead of failing on the probe alone.
+    phase = 'partial';
+    const recovered = await getJsonFromBackendEndpoints('/api/github-updates');
+    assert.equal(recovered.ok, true);
+    assert.equal(fetchCount - afterDown, 2); // probe 404 + next origin success
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetBackendClientStateForTests();
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});

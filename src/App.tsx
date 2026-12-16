@@ -82,6 +82,7 @@ import { DelayReasonPromptModal } from './components/DelayReasonPromptModal';
 import {
   OPERATOR_SESSION_STORAGE_KEY,
   ackPendingDualDeletes,
+  areAllBackendEndpointsCoolingDown,
   ensureOperatorSessionToken,
   flushTelemetryQueue,
   formatSyncDiagnosticSummary,
@@ -800,6 +801,9 @@ export default function App() {
     }, 2400);
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
+      // Skip ticks while every backend origin is in failure cooldown;
+      // the first tick after cooldown expiry probes again.
+      if (areAllBackendEndpointsCoolingDown()) return;
       void pollCommunityUpdates();
     }, 25_000);
     const onFocusOrOnline = () => {
@@ -3857,9 +3861,12 @@ export default function App() {
   useEffect(() => {
     if (syncQueue.length === 0) return;
     const retryTimer = window.setInterval(() => {
-      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-        void flushSyncQueue();
-      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      // Same cooldown gate as the community poller: don't hammer
+      // unreachable backends every 10s; retry resumes after cooldown
+      // expiry, on 'online' (backoff reset), or on user action.
+      if (areAllBackendEndpointsCoolingDown()) return;
+      void flushSyncQueue();
     }, 10000);
     return () => window.clearInterval(retryTimer);
   }, [syncQueue.length]);
