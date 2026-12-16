@@ -46,8 +46,27 @@ export interface TemplateTrialUser {
   triedAt: string;
 }
 
+export interface TemplateCodeDefinitionSchema {
+  name: string;
+  description?: string;
+  columns: Array<{
+    id: string;
+    name: string;
+    type: 'text' | 'number' | 'date' | 'time' | 'image';
+    required?: boolean;
+  }>;
+  rows: string[];
+  indicators: Array<{
+    column: string;
+    kind: 'sum' | 'average' | 'max' | 'min' | 'count' | 'completion';
+    label?: string;
+  }>;
+}
+
 export interface StoredTemplate {
   id: string;
+  kind?: 'flowmeter_monthly' | 'code';
+  codeDefinition?: TemplateCodeDefinitionSchema;
   name: string;
   description: string;
   category: TemplateCategory;
@@ -162,6 +181,65 @@ function sanitizeAnalyticsLayoutSchema(raw: unknown): TemplateAnalyticsLayoutSch
   return panels.length > 0 ? { panels } : undefined;
 }
 
+function sanitizeTemplateKind(raw: unknown): 'flowmeter_monthly' | 'code' | undefined {
+  return raw === 'flowmeter_monthly' || raw === 'code' ? raw : undefined;
+}
+
+function sanitizeCodeDefinitionSchema(raw: unknown): TemplateCodeDefinitionSchema | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const name = sanitizeTextField(obj.name, 90);
+  if (!name || !Array.isArray(obj.columns) || obj.columns.length === 0 || obj.columns.length > 30) {
+    return undefined;
+  }
+  const columns: TemplateCodeDefinitionSchema['columns'] = [];
+  const seen = new Set<string>();
+  for (const item of obj.columns) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return undefined;
+    const col = item as Record<string, unknown>;
+    const colName = sanitizeTextField(col.name, 60);
+    const t = col.type;
+    if (!colName || seen.has(colName)) return undefined;
+    if (t !== 'text' && t !== 'number' && t !== 'date' && t !== 'time' && t !== 'image') return undefined;
+    seen.add(colName);
+    columns.push({
+      id: sanitizeTextField(col.id, 60) || `col_${columns.length + 1}`,
+      name: colName,
+      type: t,
+      required: col.required === true,
+    });
+  }
+  const rows: string[] = [];
+  if (Array.isArray(obj.rows)) {
+    for (const r of obj.rows.slice(0, 200)) {
+      const label = sanitizeTextField(r, 90);
+      if (label && !rows.includes(label)) rows.push(label);
+    }
+  }
+  const indicators: TemplateCodeDefinitionSchema['indicators'] = [];
+  if (Array.isArray(obj.indicators)) {
+    for (const item of obj.indicators.slice(0, 12)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const ind = item as Record<string, unknown>;
+      const column = sanitizeTextField(ind.column, 60);
+      const kind = ind.kind;
+      if (!columns.some((c) => c.name === column || c.id === column)) continue;
+      if (
+        kind !== 'sum' && kind !== 'average' && kind !== 'max' &&
+        kind !== 'min' && kind !== 'count' && kind !== 'completion'
+      ) continue;
+      indicators.push({ column, kind, label: sanitizeTextField(ind.label, 60) || undefined });
+    }
+  }
+  return {
+    name,
+    description: sanitizeTextField(obj.description, 300) || undefined,
+    columns,
+    rows,
+    indicators,
+  };
+}
+
 function sanitizeCategory(raw: unknown): TemplateCategory {
   if (
     raw === 'complaints' ||
@@ -242,6 +320,37 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
     triedBy: [],
   });
 
+  templates.set('builtin_flowmeter_monthly_quantities', {
+    id: 'builtin_flowmeter_monthly_quantities',
+    kind: 'flowmeter_monthly',
+    name: 'قراءة الفلوميتر + الكمية',
+    description: 'قالب اختياري لقراءة الفلوميتر والكمية لشهر كامل: قبل/بعد/الكمية لكل يوم و37 منطقة، صورة قراءة ومؤشرات لكل منطقة، وتصدير Excel بصيغ حية.',
+    category: 'pumping',
+    programName: 'قراءة الفلوميتر + الكمية',
+    columnTitles: { 'الموقع': 'اسم المدينة/ قرية', 'تاريخ العملية': 'التاريخ' },
+    customColumns: [
+      { id: 'flowmeter_reading_before', name: 'قبل', type: 'number' },
+      { id: 'flowmeter_reading', name: 'بعد', type: 'number' },
+      { id: 'flowmeter_quantity', name: 'الكمية', type: 'number' },
+      { id: 'flowmeter_photo', name: 'صورة القراءة', type: 'image' },
+    ],
+    excelStyle: {
+      presetId: 'summary_totals',
+      headerColor: '#1E3A5F',
+      freezeHeader: true,
+      autoColumnWidth: true,
+      includeSummaryRow: true,
+    },
+    createdByName: 'إدارة نظام المتابعة',
+    createdByPhone: '',
+    createdByDeviceId: 'system_builtin',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-12-16T00:00:00.000Z',
+    isActive: true,
+    trialsCount: 0,
+    triedBy: [],
+  });
+
   const loadFromDisk = () => {
     if (!persistFilePath) return;
     try {
@@ -256,6 +365,10 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
         const triedBy = sanitizeTriedBy(t.triedBy);
         templates.set(id, {
           id,
+          ...(sanitizeTemplateKind(t.kind) ? { kind: sanitizeTemplateKind(t.kind) } : {}),
+          ...(sanitizeTemplateKind(t.kind) === 'code' && sanitizeCodeDefinitionSchema(t.codeDefinition)
+            ? { codeDefinition: sanitizeCodeDefinitionSchema(t.codeDefinition) }
+            : {}),
           name,
           description: sanitizeTextField(t.description, 300),
           category: sanitizeCategory(t.category),
@@ -319,6 +432,8 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
     customColumns?: unknown;
     excelStyle?: unknown;
     analyticsLayout?: unknown;
+    kind?: unknown;
+    codeDefinition?: unknown;
     isActive?: unknown;
     createdByName?: unknown;
     createdByPhone?: unknown;
@@ -334,8 +449,12 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
     const analyticsLayout = sanitizeAnalyticsLayoutSchema(params.analyticsLayout);
 
     // Guarantee strict isolation: UI schema & style fields ONLY — never reports, bios, avatars, posts, chats.
+    const kind = sanitizeTemplateKind(params.kind);
+    const codeDefinition = kind === 'code' ? sanitizeCodeDefinitionSchema(params.codeDefinition) : undefined;
     const created: StoredTemplate = {
       id,
+      ...(kind ? { kind } : {}),
+      ...(codeDefinition ? { codeDefinition } : {}),
       name: cleanName,
       description: sanitizeTextField(params.description, 300),
       category: sanitizeCategory(params.category),

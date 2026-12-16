@@ -17,8 +17,27 @@ export type SharedTemplateCategory =
   | 'excel_style'
   | 'custom';
 
+export interface CodeTemplateDefinition {
+  name: string;
+  description?: string;
+  columns: Array<{
+    id: string;
+    name: string;
+    type: 'text' | 'number' | 'date' | 'time' | 'image';
+    required?: boolean;
+  }>;
+  rows: string[];
+  indicators: Array<{
+    column: string;
+    kind: 'sum' | 'average' | 'max' | 'min' | 'count' | 'completion';
+    label?: string;
+  }>;
+}
+
 export interface PublicSharedTemplate {
   id: string;
+  kind?: 'flowmeter_monthly' | 'code';
+  codeDefinition?: CodeTemplateDefinition;
   name: string;
   description: string;
   category: SharedTemplateCategory;
