@@ -36,13 +36,30 @@ export function patchAndroidManifest(manifestInput, options = {}) {
     'orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation'
   );
 
+  // Least-privilege: photo/file picking goes through the WebView file
+  // chooser (SAF / photo picker / camera intent), exports are written to
+  // the app CACHE dir via @capacitor/filesystem, and APK updates are opened
+  // in the browser — none of those need storage, media, or install
+  // permissions. Strip them if an older configure run added them.
+  const obsoletePermissions = [
+    'android.permission.READ_MEDIA_IMAGES',
+    'android.permission.READ_EXTERNAL_STORAGE',
+    'android.permission.WRITE_EXTERNAL_STORAGE',
+    'android.permission.REQUEST_INSTALL_PACKAGES',
+  ];
+  for (const permName of obsoletePermissions) {
+    manifest = manifest.replace(
+      new RegExp(
+        `\\s*<uses-permission\\s+android:name="${permName.replace(/\./g, '\\.')}"[^>]*/>`,
+        'g'
+      ),
+      ''
+    );
+  }
+
   const requiredPermissions = [
     '<uses-permission android:name="android.permission.INTERNET" />',
     '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
-    '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
-    '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
-    '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />',
-    '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
   ];
 
   for (const perm of requiredPermissions) {
@@ -120,14 +137,33 @@ function findMainActivityFile(baseDir) {
 
 export function configureLocalProperties(targetAndroidDir = androidDir) {
   const localPropsPath = path.join(targetAndroidDir, 'local.properties');
-  const envSdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || '/usr/local/lib/android/sdk';
-  const sanitizedSdk = envSdk.replace(/\\/g, '/');
+  // Never invent an SDK path: writing a non-existent sdk.dir (the old
+  // '/usr/local/lib/android/sdk' default) breaks local builds on machines
+  // where Android Studio manages the SDK elsewhere. Only write a path we
+  // know exists; Gradle/Android Studio can resolve the rest.
+  const envSdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || '';
+  const fallbackSdk = '/usr/local/lib/android/sdk';
+  const sdkDir = envSdk || (fs.existsSync(fallbackSdk) ? fallbackSdk : '');
+  if (!sdkDir) {
+    console.warn(
+      'ANDROID_HOME/ANDROID_SDK_ROOT not set and no default SDK found; ' +
+        'leaving local.properties untouched (set ANDROID_HOME or open the project in Android Studio).'
+    );
+    return;
+  }
+  const sanitizedSdk = sdkDir.replace(/\\/g, '/');
   if (!fs.existsSync(localPropsPath)) {
     fs.writeFileSync(localPropsPath, `sdk.dir=${sanitizedSdk}\n`, 'utf-8');
     console.log(`Created local.properties with sdk.dir=${sanitizedSdk}`);
   } else {
     const existing = fs.readFileSync(localPropsPath, 'utf-8');
-    if (!existing.includes('sdk.dir=')) {
+    if (/^sdk\.dir=.*$/m.test(existing)) {
+      const updated = existing.replace(/^sdk\.dir=.*$/m, `sdk.dir=${sanitizedSdk}`);
+      if (updated !== existing) {
+        fs.writeFileSync(localPropsPath, updated, 'utf-8');
+        console.log(`Updated local.properties sdk.dir=${sanitizedSdk}`);
+      }
+    } else {
       fs.writeFileSync(localPropsPath, `${existing.trim()}\nsdk.dir=${sanitizedSdk}\n`, 'utf-8');
       console.log(`Updated local.properties with sdk.dir=${sanitizedSdk}`);
     }
@@ -187,14 +223,26 @@ export function patchAppBuildGradle(targetAndroidDir = androidDir) {
   const buildGradlePath = path.join(targetAndroidDir, 'app', 'build.gradle');
   if (!fs.existsSync(buildGradlePath)) return;
 
-  let appVersion = '2.0.30';
-  try {
-    const mobilePkg = JSON.parse(fs.readFileSync(path.join(mobileRoot, 'package.json'), 'utf-8'));
-    if (mobilePkg && typeof mobilePkg.version === 'string' && mobilePkg.version.trim()) {
-      appVersion = mobilePkg.version.trim();
+  // Version source of truth: mobile-android/package.json, then the root
+  // package.json. No hardcoded release number (it silently goes stale).
+  let appVersion = '';
+  for (const pkgPath of [
+    path.join(mobileRoot, 'package.json'),
+    path.join(mobileRoot, '..', 'package.json'),
+  ]) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+      if (pkg && typeof pkg.version === 'string' && pkg.version.trim()) {
+        appVersion = pkg.version.trim();
+        break;
+      }
+    } catch {
+      // try the next manifest
     }
-  } catch {
-    // keep default fallback
+  }
+  if (!appVersion) {
+    console.warn('Could not read app version from package.json; leaving build.gradle version untouched.');
+    return;
   }
   const verParts = appVersion.split('.').map((p) => Number.parseInt(p, 10) || 0);
   const dynamicCode = Math.max(
@@ -274,29 +322,28 @@ export function runConfigureAndroid() {
     console.log('Updated strings.xml with Arabic app name (نظام المتابعة).');
   }
 
-  // Sync unified Blue Shield launcher icon PNG (512x512) into Android mipmap directories
-  const sourceIconPng = path.join(mobileRoot, '..', 'desktop-electron', 'assets', 'icon.png');
+  // Sync pre-sized launcher icons + splash screens (generated from
+  // desktop-electron/assets/icon.png) into the Android res directories.
+  // Per-density sizes keep the APK small and the adaptive-icon foreground
+  // inside its safe zone; copying the raw 512x512 PNG into every density
+  // (the old behaviour) bloated the APK and got cropped by launcher masks.
+  const bundledResDir = path.join(mobileRoot, 'assets', 'android-res');
   const androidResDir = path.join(androidDir, 'app', 'src', 'main', 'res');
-  if (fs.existsSync(sourceIconPng) && fs.existsSync(androidResDir)) {
-    const mipmapDirs = [
-      'mipmap-mdpi',
-      'mipmap-hdpi',
-      'mipmap-xhdpi',
-      'mipmap-xxhdpi',
-      'mipmap-xxxhdpi',
-    ];
-    for (const dirName of mipmapDirs) {
+  if (fs.existsSync(bundledResDir) && fs.existsSync(androidResDir)) {
+    let copied = 0;
+    for (const dirName of fs.readdirSync(bundledResDir)) {
+      const sourceDir = path.join(bundledResDir, dirName);
       const targetDir = path.join(androidResDir, dirName);
-      if (fs.existsSync(targetDir)) {
-        for (const iconFile of ['ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png']) {
-          const dest = path.join(targetDir, iconFile);
-          if (fs.existsSync(dest)) {
-            fs.copyFileSync(sourceIconPng, dest);
-          }
+      if (!fs.statSync(sourceDir).isDirectory() || !fs.existsSync(targetDir)) continue;
+      for (const fileName of fs.readdirSync(sourceDir)) {
+        const dest = path.join(targetDir, fileName);
+        if (fs.existsSync(dest)) {
+          fs.copyFileSync(path.join(sourceDir, fileName), dest);
+          copied += 1;
         }
       }
     }
-    console.log('Synced unified Blue Shield icon into Android mipmap resources.');
+    console.log(`Synced ${copied} launcher icon / splash resources into Android res.`);
   }
 
   patchAppBuildGradle(androidDir);

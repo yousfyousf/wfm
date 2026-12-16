@@ -6,10 +6,12 @@
     "cap:add": "npx cap add android",
     "cap:configure": "node scripts/configure-android.mjs",
     "cap:sync": "npx cap sync android",
-    "apk:debug": "cd android && ./gradlew assembleDebug"
+    "apk:debug": "cd android && ./gradlew assembleDebug",
+    "apk:build": "node scripts/build-apk.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^6.2.0",
+    "@capacitor/app": "^6.0.3",
     "@capacitor/core": "^6.2.0",
     "@capacitor/filesystem": "^6.0.1",
     "@capacitor/share": "^6.0.1"

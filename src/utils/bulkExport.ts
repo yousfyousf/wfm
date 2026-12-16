@@ -2,6 +2,7 @@ import type * as ExcelJS from 'exceljs';
 import {loadExcelJS} from './exceljsLazy';
 import type { ActivityLogEntry } from './activityLog';
 import type { CustomColumn, ReportRecord } from './reportLogic';
+import { triggerBlobDownload } from './whatsappShare';
 
 export interface TelemetryExportItem {
   id: string;
@@ -64,14 +65,9 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
 
 export function triggerDownloadFromBlob(blob: Blob, filename: string): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  // Delegates to triggerBlobDownload so Capacitor Android (no WebView
+  // download listener for blob: URLs) uses Filesystem + Share instead.
+  triggerBlobDownload(blob, filename);
 }
 
 function escapeCsvCell(val: unknown): string {

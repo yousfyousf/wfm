@@ -11,7 +11,7 @@
     "build:electron": "vite build --mode electron",
     "build:android": "vite build --mode android",
     "dist:win": "npm run build:electron && npm --prefix desktop-electron install && npm --prefix desktop-electron run dist:win",
-    "apk:build": "cd mobile-android && npm run cap:sync && npm run apk:debug",
+    "apk:build": "node mobile-android/scripts/build-apk.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "bump": "node scripts/bump-version.js",
