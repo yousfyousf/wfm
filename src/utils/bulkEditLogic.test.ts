@@ -134,3 +134,38 @@ test('applyBulkEditToReports updates 60 selected/filtered rows immediately, upda
     reports[55].customValues?.[FLOWMETER_READING_CUSTOM_KEY]
   );
 });
+
+test('applyMultiCellEditToReports fills/clears across columns with one undo snapshot', async () => {
+  const { applyMultiCellEditToReports, undoBulkEditSnapshot: undo } = await import('./bulkEditLogic');
+  const rows = makeManyReports(3);
+  const result = applyMultiCellEditToReports({
+    allReports: rows,
+    assignments: [
+      { recordId: rows[0].id, columnKey: 'الموقع', value: 'الشنان' },
+      { recordId: rows[1].id, columnKey: 'الموقع', value: 'الشنان' },
+      { recordId: rows[1].id, columnKey: 'مشكلة البلاغ', value: '' },
+    ],
+    columnMeta: {
+      'الموقع': { label: 'الموقع', type: 'text' },
+      'مشكلة البلاغ': { label: 'مشكلة البلاغ', type: 'text' },
+    },
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(result.updatedRecords.length, 2);
+  assert.equal(result.nextReports[0].location, 'الشنان');
+  assert.equal(result.nextReports[1].reportIssue, '');
+  assert.equal(result.snapshot.previousRecords.length, 2);
+
+  const undone = undo(result.nextReports, result.snapshot);
+  assert.equal(undone.restoredCount, 2);
+  assert.equal(undone.nextReports[0].location, rows[0].location);
+  assert.equal(undone.nextReports[1].reportIssue, rows[1].reportIssue);
+
+  const invalid = applyMultiCellEditToReports({
+    allReports: rows,
+    assignments: [{ recordId: rows[0].id, columnKey: 'تاريخ العملية', value: 'ليس تاريخاً' }],
+    columnMeta: { 'تاريخ العملية': { label: 'تاريخ العملية', type: 'date' } },
+  });
+  assert.ok(invalid.error);
+  assert.equal(invalid.nextReports, rows); // لا تطبيق جزئي عند الخطأ
+});

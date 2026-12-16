@@ -25,6 +25,20 @@ import {
   collectFlowmeterReadingSuggestions,
   collectFlowmeterRegionSuggestions,
 } from '../utils/cellSuggestions';
+import {
+  allCells,
+  applyCellClick,
+  cellKey,
+  cellsToSelection,
+  columnCells,
+  parseClipboardGrid,
+  rowCells,
+  selectionCoords,
+  selectionToTsv,
+  type CellCoord,
+} from '../utils/cellSelection';
+import { CellSelectionBar } from './CellSelectionBar';
+import { copyTextToClipboard } from '../utils/bulkExport';
 
 const MAX_PHOTO_BYTES = 350_000;
 
@@ -98,6 +112,9 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   const [importPreview, setImportPreview] = useState<FlowmeterImportPreview | null>(null);
   const [importFileName, setImportFileName] = useState('');
   const [importMode, setImportMode] = useState<FlowmeterImportMode>('merge');
+  // تحديد خلايا الجدول الشهري: صف = منطقة، عمود = (يوم × قبل/بعد)
+  const [cellSelection, setCellSelection] = useState<Set<string>>(new Set());
+  const [cellAnchor, setCellAnchor] = useState<CellCoord | null>(null);
 
   const monthKey = `${year}-${String(month).padStart(2, '0')}`;
   // اقتراحات من القراءات الفعلية المخزنة (تشمل المستورد من Excel): مناطق مستخدمة أولاً
@@ -141,6 +158,64 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
       monthData[region] = regionData;
       return { ...prev, data: { ...prev.data, [monthKey]: monthData } };
     });
+  };
+
+  const flowCellValue = (row: number, col: number): string => {
+    const region = FLOWMETER_MONTHLY_REGIONS[row]?.name;
+    const date = dates[Math.floor(col / 2)];
+    if (!region || !date) return '';
+    const entry = data[region]?.[date];
+    const v = entry?.[col % 2 === 0 ? 'before' : 'after'];
+    return v === null || v === undefined ? '' : String(v);
+  };
+
+  const handleFlowCellClick = (row: number, col: number, e: React.MouseEvent) => {
+    const mode = e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'toggle' : 'single';
+    if (mode === 'single' && (e.target as HTMLElement).tagName === 'INPUT') return;
+    const next = applyCellClick(cellSelection, cellAnchor, { row, col }, mode);
+    setCellSelection(next.selection);
+    setCellAnchor(next.anchor);
+  };
+
+  /** تعبئة/لصق/مسح جماعي لخلايا قراءات محددة — أرقام فقط، وحفظ واحد. */
+  const applyFlowCellValues = (
+    assignments: Array<{ row: number; col: number; raw: string }>,
+    verb: string
+  ) => {
+    const valid: Array<{ region: string; date: string; field: 'before' | 'after'; value: number | null }> = [];
+    let invalid = 0;
+    for (const a of assignments) {
+      const region = FLOWMETER_MONTHLY_REGIONS[a.row]?.name;
+      const date = dates[Math.floor(a.col / 2)];
+      if (!region || !date) continue;
+      const raw = a.raw.trim();
+      const value = raw === '' ? null : Number(raw);
+      if (value !== null && !Number.isFinite(value)) {
+        invalid += 1;
+        continue;
+      }
+      valid.push({ region, date, field: a.col % 2 === 0 ? 'before' : 'after', value });
+    }
+    if (valid.length === 0) {
+      onNotify?.('error', 'لا توجد خلايا قراءة قابلة للتطبيق؛ التعبئة في جدول القراءات أرقام فقط.');
+      return;
+    }
+    setStored((prev) => {
+      const monthData = { ...(prev.data[monthKey] || {}) };
+      for (const v of valid) {
+        const regionData = { ...(monthData[v.region] || {}) };
+        regionData[v.date] = {
+          ...(regionData[v.date] || { before: null, after: null }),
+          [v.field]: v.value,
+        };
+        monthData[v.region] = regionData;
+      }
+      return { ...prev, data: { ...prev.data, [monthKey]: monthData } };
+    });
+    onNotify?.(
+      'success',
+      `${verb} ${valid.length} خلية قراءة في شهر ${monthKey} وحُفظت محلياً${invalid ? ` (تُخطي ${invalid} قيمة غير رقمية)` : ''}.`
+    );
   };
 
   const setPhoto = async (region: string, file: File | undefined) => {
@@ -798,43 +873,148 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
       </button>
 
       {showMonthlyTable && (
+      <>
+      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+        تحديد متعدد في الجدول الشهري: Ctrl+نقرة لإضافة خلايا قراءة، Shift+نقرة لنطاق، نقرة على اسم
+        المنطقة لتحديد صفها كاملاً، وعلى «قبل/بعد» أو التاريخ لتحديد العمود — ثم نسخ/تعبئة/لصق/مسح بتأكيد.
+      </p>
+      <CellSelectionBar
+        count={cellSelection.size}
+        unitLabel="خلية قراءة"
+        fillPlaceholder="رقم التعبئة / الصق أرقاماً"
+        onCopy={() => {
+          const tsv = selectionToTsv(cellSelection, flowCellValue);
+          void copyTextToClipboard(tsv).then((ok) =>
+            onNotify?.(ok ? 'success' : 'error', ok ? `تم نسخ ${cellSelection.size} خلية قراءة (TSV).` : 'تعذر النسخ.')
+          );
+        }}
+        onFill={(value) => {
+          const coords = selectionCoords(cellSelection);
+          if (coords.length === 0) return;
+          const grid = parseClipboardGrid(value);
+          if (grid.length === 1 && grid[0].length === 1) {
+            applyFlowCellValues(coords.map((c) => ({ ...c, raw: grid[0][0] })), 'تمت تعبئة');
+          } else {
+            const anchor = coords[0];
+            const assignments: Array<{ row: number; col: number; raw: string }> = [];
+            grid.forEach((line, dr) =>
+              line.forEach((raw, dc) =>
+                assignments.push({ row: anchor.row + dr, col: anchor.col + dc, raw })
+              )
+            );
+            applyFlowCellValues(assignments, 'تم لصق');
+          }
+        }}
+        onClearCells={() =>
+          applyFlowCellValues(selectionCoords(cellSelection).map((c) => ({ ...c, raw: '' })), 'تم مسح')
+        }
+        onDeselect={() => setCellSelection(new Set())}
+      />
       <div className="overflow-auto max-h-[70vh] rounded-2xl border border-slate-200 dark:border-slate-700">
         <table className="text-[11px] border-collapse min-w-max">
           <thead className="sticky top-0 z-20 bg-slate-800 text-white">
             <tr>
-              <th rowSpan={2} className="px-3 py-2 border border-slate-700 sticky start-0 bg-slate-800 z-30">CITY</th>
+              <th rowSpan={2} className="px-3 py-2 border border-slate-700 sticky start-0 bg-slate-800 z-30">
+                <button
+                  type="button"
+                  data-testid="flowmeter-select-all-cells-btn"
+                  title="تحديد كل خلايا القراءات في الشهر"
+                  onClick={() =>
+                    setCellSelection(
+                      cellsToSelection(allCells(FLOWMETER_MONTHLY_REGIONS.length, dates.length * 2))
+                    )
+                  }
+                  className="hover:underline"
+                >
+                  CITY ☐
+                </button>
+              </th>
               <th rowSpan={2} className="px-3 py-2 border border-slate-700 sticky start-[9rem] bg-slate-800 z-30">اسم المدينة/ قرية</th>
-              {dates.map((d) => (
-                <th key={d} colSpan={3} className="px-2 py-1.5 border border-slate-700 text-center font-mono-num">{d}</th>
+              {dates.map((d, dateIdx) => (
+                <th key={d} colSpan={3} className="px-2 py-1.5 border border-slate-700 text-center font-mono-num">
+                  <button
+                    type="button"
+                    title={`تحديد عمودي قبل/بعد ليوم ${d} لكل المناطق`}
+                    onClick={() =>
+                      setCellSelection(
+                        cellsToSelection([
+                          ...columnCells(dateIdx * 2, FLOWMETER_MONTHLY_REGIONS.length),
+                          ...columnCells(dateIdx * 2 + 1, FLOWMETER_MONTHLY_REGIONS.length),
+                        ])
+                      )
+                    }
+                    className="hover:underline"
+                  >
+                    {d}
+                  </button>
+                </th>
               ))}
               <th rowSpan={2} className="px-3 py-2 border border-slate-700">TOTAL</th>
               <th rowSpan={2} className="px-3 py-2 border border-slate-700">صورة القراءة</th>
             </tr>
             <tr>
-              {dates.map((d) => (
+              {dates.map((d, dateIdx) => (
                 <React.Fragment key={`${d}-sub`}>
-                  <th className="px-2 py-1 border border-slate-700">قبل</th>
-                  <th className="px-2 py-1 border border-slate-700">بعد</th>
+                  {(['قبل', 'بعد'] as const).map((label, fieldIdx) => (
+                    <th key={label} className="px-2 py-1 border border-slate-700">
+                      <button
+                        type="button"
+                        title={`تحديد عمود «${label}» ليوم ${d} لكل المناطق`}
+                        onClick={() =>
+                          setCellSelection(
+                            cellsToSelection(
+                              columnCells(dateIdx * 2 + fieldIdx, FLOWMETER_MONTHLY_REGIONS.length)
+                            )
+                          )
+                        }
+                        className="hover:underline"
+                      >
+                        {label}
+                      </button>
+                    </th>
+                  ))}
                   <th className="px-2 py-1 border border-slate-700">الكمية</th>
                 </React.Fragment>
               ))}
             </tr>
           </thead>
           <tbody className="bg-white dark:bg-slate-900">
-            {FLOWMETER_MONTHLY_REGIONS.map((region) => {
+            {FLOWMETER_MONTHLY_REGIONS.map((region, regionIdx) => {
               const indicators = computeRegionIndicators(data[region.name], dates);
               const photo = photos[region.name];
               return (
                 <tr key={region.name} className="hover:bg-slate-50 dark:hover:bg-slate-800/60">
                   <td className="px-3 py-1.5 border border-slate-200 dark:border-slate-800 sticky start-0 bg-white dark:bg-slate-900 whitespace-nowrap" dir="ltr">{region.city || '—'}</td>
-                  <td className="px-3 py-1.5 border border-slate-200 dark:border-slate-800 sticky start-[9rem] bg-white dark:bg-slate-900 font-semibold whitespace-nowrap">{region.name}</td>
-                  {dates.map((date) => {
+                  <td className="px-3 py-1.5 border border-slate-200 dark:border-slate-800 sticky start-[9rem] bg-white dark:bg-slate-900 font-semibold whitespace-nowrap">
+                    <button
+                      type="button"
+                      data-testid={`flowmeter-select-region-row-${regionIdx}`}
+                      title={`تحديد كل قراءات منطقة «${region.name}» في الشهر`}
+                      onClick={() =>
+                        setCellSelection(cellsToSelection(rowCells(regionIdx, dates.length * 2)))
+                      }
+                      className="hover:underline"
+                    >
+                      {region.name}
+                    </button>
+                  </td>
+                  {dates.map((date, dateIdx) => {
                     const entry = data[region.name]?.[date];
                     const qty = flowmeterQuantity(entry);
                     return (
                       <React.Fragment key={`${region.name}-${date}`}>
-                        {(['before', 'after'] as const).map((field) => (
-                          <td key={field} className="px-1 py-1 border border-slate-200 dark:border-slate-800 text-center">
+                        {(['before', 'after'] as const).map((field, fieldIdx) => {
+                          const colIdx = dateIdx * 2 + fieldIdx;
+                          const isCellSelected = cellSelection.has(cellKey(regionIdx, colIdx));
+                          return (
+                          <td
+                            key={field}
+                            data-selected={isCellSelected ? 'true' : undefined}
+                            onClick={(e) => handleFlowCellClick(regionIdx, colIdx, e)}
+                            className={`px-1 py-1 border border-slate-200 dark:border-slate-800 text-center ${
+                              isCellSelected ? 'bg-sky-500/20 ring-2 ring-inset ring-sky-500' : ''
+                            }`}
+                          >
                             <input
                               type="number"
                               step="any"
@@ -847,7 +1027,8 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                               className="w-20 text-center rounded border border-slate-200 dark:border-slate-700 bg-transparent px-1 py-0.5 font-mono-num focus:border-sky-500 focus:outline-none"
                             />
                           </td>
-                        ))}
+                          );
+                        })}
                         <td className={`px-2 py-1 border border-slate-200 dark:border-slate-800 text-center font-mono-num font-bold ${qty !== null && qty < 0 ? 'text-rose-600' : 'text-sky-700 dark:text-sky-300'}`}>
                           {qty ?? '—'}
                         </td>
@@ -893,7 +1074,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           </tbody>
         </table>
       </div>
-
+      </>
       )}
 
       {/* المؤشرات والتحليل */}

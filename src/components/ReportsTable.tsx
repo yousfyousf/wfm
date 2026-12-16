@@ -56,7 +56,26 @@ import {
   applyFlowmeterCarryForward,
   isFlowmeterTemplate,
 } from '../utils/flowmeterLogic';
-import type { BulkEditSnapshot } from '../utils/bulkEditLogic';
+import {
+  applyMultiCellEditToReports,
+  collectBulkEditableColumns,
+  collectExistingValuesForColumn,
+  readReportColumnValue,
+  type BulkEditSnapshot,
+  type MultiCellAssignment,
+} from '../utils/bulkEditLogic';
+import {
+  applyCellClick,
+  cellKey,
+  cellsToSelection,
+  columnCells,
+  parseClipboardGrid,
+  rowCells,
+  selectionCoords,
+  selectionToTsv,
+  type CellCoord,
+} from '../utils/cellSelection';
+import { CellSelectionBar } from './CellSelectionBar';
 import {
   DEFAULT_EXCEL_STYLE_CONFIG,
   excelStyleCssVars,
@@ -285,6 +304,11 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   const [columnPickerOpen, setColumnPickerOpen] = useState<boolean>(false);
   const [sortBy, setSortBy] = useState<ReportsSortOption>('newest');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  // تحديد خلايا متعددة داخل الجدول (صف مرئي × عمود معروض)
+  const [cellSelection, setCellSelection] = useState<Set<string>>(new Set());
+  const [cellAnchor, setCellAnchor] = useState<CellCoord | null>(null);
+  const cellDraggingRef = useRef(false);
+  const reportsTableRef = useRef<HTMLTableElement | null>(null);
   const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState<boolean>(false);
   const [pendingDeleteRecord, setPendingDeleteRecord] = useState<ReportRecord | null>(null);
   const [bulkEditModalOpen, setBulkEditModalOpen] = useState<boolean>(false);
@@ -714,6 +738,185 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
   const handleSelectAllFiltered = () => {
     setSelectedIds(new Set(sortedReports.map((r) => r.id)));
   };
+
+  const editableCellColumns = useMemo(
+    () =>
+      collectBulkEditableColumns({
+        columnTitles,
+        customColumns,
+        hiddenColumns,
+        isFlowmeterMode: isFlowmeterActive,
+        language,
+      }),
+    [columnTitles, customColumns, hiddenColumns, isFlowmeterActive, language]
+  );
+  const editableCellColumnKeys = useMemo(
+    () => new Set(editableCellColumns.map((c) => c.key)),
+    [editableCellColumns]
+  );
+
+  // إلغاء تحديد الخلايا عند تغيّر الصفوف/الأعمدة المعروضة حتى لا يشير لغير مقصوده
+  const cellScopeSignature = useMemo(
+    () =>
+      `${visibleReports.map((r) => r.id).join(',')}|${displayedColumns.map((c) => c.key).join(',')}`,
+    [visibleReports, displayedColumns]
+  );
+  const lastCellScopeRef = useRef(cellScopeSignature);
+  useEffect(() => {
+    if (lastCellScopeRef.current !== cellScopeSignature) {
+      lastCellScopeRef.current = cellScopeSignature;
+      setCellSelection(new Set());
+      setCellAnchor(null);
+    }
+  }, [cellScopeSignature]);
+
+  // تظليل الخلايا المحددة في DOM الجدول دون تغيير بنية خلايا العرض
+  useEffect(() => {
+    const table = reportsTableRef.current;
+    if (!table) return;
+    table.querySelectorAll('td[data-cell-selected="true"]').forEach((td) => {
+      td.removeAttribute('data-cell-selected');
+      (td as HTMLElement).style.backgroundColor = '';
+      (td as HTMLElement).style.boxShadow = '';
+    });
+    for (const coord of selectionCoords(cellSelection)) {
+      const tr = table.rows[coord.row + 1];
+      const td = tr?.cells[coord.col + 1];
+      if (td) {
+        td.setAttribute('data-cell-selected', 'true');
+        td.style.backgroundColor = 'rgba(14,165,233,0.22)';
+        td.style.boxShadow = 'inset 0 0 0 2px rgb(14,165,233)';
+      }
+    }
+  }, [cellSelection, cellScopeSignature]);
+
+  useEffect(() => {
+    const stopDrag = () => {
+      cellDraggingRef.current = false;
+    };
+    window.addEventListener('mouseup', stopDrag);
+    return () => window.removeEventListener('mouseup', stopDrag);
+  }, []);
+
+  const cellCoordFromEvent = (e: React.MouseEvent): CellCoord | null => {
+    const target = e.target as HTMLElement;
+    if (target.closest('button, input, a, select, textarea, label')) return null;
+    const td = target.closest('td');
+    const tr = target.closest('tr');
+    if (!td || !tr) return null;
+    const row = (tr as HTMLTableRowElement).rowIndex - 1;
+    const col = (td as HTMLTableCellElement).cellIndex - 1;
+    if (row < 0 || row >= visibleReports.length) return null;
+    if (col < 0 || col >= displayedColumns.length) return null;
+    return { row, col };
+  };
+
+  const handleTableCellMouseDown = (e: React.MouseEvent) => {
+    const coord = cellCoordFromEvent(e);
+    if (!coord) return;
+    // نقرة على خلية الرقم (م) تحدد الصف كاملاً
+    if (displayedColumns[coord.col]?.key === 'م' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      setCellSelection(cellsToSelection(rowCells(coord.row, displayedColumns.length)));
+      setCellAnchor({ row: coord.row, col: 0 });
+      return;
+    }
+    const mode = e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'toggle' : 'single';
+    const next = applyCellClick(cellSelection, cellAnchor, coord, mode);
+    setCellSelection(next.selection);
+    setCellAnchor(next.anchor);
+    cellDraggingRef.current = mode !== 'toggle';
+  };
+
+  const handleTableCellMouseOver = (e: React.MouseEvent) => {
+    if (!cellDraggingRef.current || !(e.buttons & 1) || !cellAnchor) return;
+    const coord = cellCoordFromEvent(e);
+    if (!coord) return;
+    setCellSelection(
+      applyCellClick(cellSelection, cellAnchor, coord, 'range').selection
+    );
+  };
+
+  const handleTableHeaderClick = (e: React.MouseEvent) => {
+    const target = e.target as HTMLElement;
+    if (target.closest('input, button')) return;
+    const th = target.closest('th');
+    if (!th) return;
+    const col = (th as HTMLTableCellElement).cellIndex - 1;
+    if (col < 0 || col >= displayedColumns.length) return;
+    setCellSelection(cellsToSelection(columnCells(col, visibleReports.length)));
+    setCellAnchor({ row: 0, col });
+  };
+
+  const reportCellValue = (row: number, col: number): string => {
+    const rec = visibleReports[row];
+    const column = displayedColumns[col];
+    if (!rec || !column) return '';
+    if (column.key === 'م') return String(row + 1);
+    if (column.key === 'التسجيل&للاسناد') return String(rec.assignmentDelayMinutes ?? '');
+    if (column.key === 'صورة قبل') return rec.beforeImageDataUrl ? 'صورة قبل' : '';
+    if (column.key === 'صورة بعد') return rec.afterImageDataUrl ? 'صورة بعد' : '';
+    return readReportColumnValue(rec, column.key, column.title);
+  };
+
+  const applyCellAssignments = (assignments: MultiCellAssignment[], verb: string) => {
+    if (!onBulkUpdateReports) {
+      onNotify?.('error', isEn ? 'Bulk update is not available here.' : 'التعديل الجماعي غير متاح في هذه الشاشة.');
+      return;
+    }
+    const editable = assignments.filter((a) => editableCellColumnKeys.has(a.columnKey));
+    if (editable.length === 0) {
+      onNotify?.(
+        'error',
+        isEn
+          ? 'Selected cells are not editable (photos/sequence/delay are read-only).'
+          : 'الخلايا المحددة غير قابلة للتحرير (الصور/الرقم/مدة الإسناد للعرض فقط).'
+      );
+      return;
+    }
+    const columnMeta: Record<string, { label: string; type: (typeof editableCellColumns)[number]['type'] }> = {};
+    for (const c of editableCellColumns) columnMeta[c.key] = { label: c.label, type: c.type };
+    const result = applyMultiCellEditToReports({
+      allReports: reports,
+      assignments: editable,
+      columnMeta,
+      maxDelayThreshold: alertSettings.maxDelayMinutesThreshold,
+    });
+    if (result.error) {
+      onNotify?.('error', result.error);
+      return;
+    }
+    onBulkUpdateReports(result.updatedRecords, result.snapshot);
+    onNotify?.(
+      'success',
+      isEn
+        ? `${verb} ${editable.length} cells across ${result.updatedRecords.length} rows (undo available).`
+        : `${verb} ${editable.length} خلية في ${result.updatedRecords.length} صف — ويمكن التراجع من زر «تراجع».`
+    );
+  };
+
+  const selectedCellAssignments = (value: string): MultiCellAssignment[] =>
+    selectionCoords(cellSelection)
+      .filter((c) => visibleReports[c.row] && displayedColumns[c.col])
+      .map((c) => ({
+        recordId: visibleReports[c.row].id,
+        columnKey: displayedColumns[c.col].key,
+        value,
+      }));
+
+  const cellFillSuggestions = useMemo(() => {
+    const coords = selectionCoords(cellSelection);
+    const cols = new Set(coords.map((c) => c.col));
+    if (coords.length === 0 || cols.size !== 1) return [];
+    const column = displayedColumns[coords[0].col];
+    if (!column || !editableCellColumnKeys.has(column.key)) return [];
+    return collectExistingValuesForColumn({
+      records: reports,
+      columnKey: column.key,
+      columnLabel: column.title,
+      sampleRows: templateSampleRows,
+      limit: 50,
+    });
+  }, [cellSelection, displayedColumns, editableCellColumnKeys, reports, templateSampleRows]);
 
   const handleCopyWorkOrder = async (workOrder: string, id: string) => {
     const ok = await copyTextToClipboard(workOrder);
@@ -2005,6 +2208,61 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
           )}
         </div>
 
+      {/* شريط تحديد الخلايا المتعدد */}
+      {cellSelection.size > 0 && (
+        <div className="mb-4">
+          <CellSelectionBar
+            count={cellSelection.size}
+            fillSuggestions={cellFillSuggestions}
+            hint={
+              isEn
+                ? 'Ctrl+click adds cells, Shift+click or drag selects a range, header click selects the column, # cell selects the row. Paste TSV from Excel into the fill box to paste a grid.'
+                : 'Ctrl+نقرة لإضافة خلايا، Shift+نقرة أو السحب لنطاق، نقرة على عنوان العمود لتحديده كاملاً، وخلية «م» لتحديد الصف. الصق شبكة TSV من Excel في خانة التعبئة للصقها كاملة.'
+            }
+            onCopy={() => {
+              const tsv = selectionToTsv(cellSelection, reportCellValue);
+              void copyTextToClipboard(tsv).then((ok) =>
+                onNotify?.(
+                  ok ? 'success' : 'error',
+                  ok
+                    ? isEn
+                      ? `Copied ${cellSelection.size} cells (TSV).`
+                      : `تم نسخ ${cellSelection.size} خلية (TSV يصلح للصق في Excel).`
+                    : isEn
+                      ? 'Copy failed.'
+                      : 'تعذر النسخ.'
+                )
+              );
+            }}
+            onFill={(value) => {
+              const coords = selectionCoords(cellSelection);
+              if (coords.length === 0) return;
+              const grid = parseClipboardGrid(value);
+              if (grid.length === 1 && grid[0].length === 1) {
+                applyCellAssignments(selectedCellAssignments(grid[0][0]), isEn ? 'Filled' : 'تمت تعبئة');
+              } else {
+                const anchor = coords[0];
+                const assignments: MultiCellAssignment[] = [];
+                grid.forEach((line, dr) =>
+                  line.forEach((cellValue, dc) => {
+                    const rec = visibleReports[anchor.row + dr];
+                    const column = displayedColumns[anchor.col + dc];
+                    if (rec && column) {
+                      assignments.push({ recordId: rec.id, columnKey: column.key, value: cellValue });
+                    }
+                  })
+                );
+                applyCellAssignments(assignments, isEn ? 'Pasted into' : 'تم اللصق في');
+              }
+            }}
+            onClearCells={() =>
+              applyCellAssignments(selectedCellAssignments(''), isEn ? 'Cleared' : 'تم مسح')
+            }
+            onDeselect={() => setCellSelection(new Set())}
+          />
+        </div>
+      )}
+
       {/* Bulk Selection Bar */}
       {selectedIds.size > 0 && (
         <div
@@ -2570,6 +2828,9 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
               className="glass-subtle w-full max-w-full overflow-x-auto overscroll-x-contain scroll-smooth touch-pan-x [-webkit-overflow-scrolling:touch] rounded-xl"
             >
               <table
+                ref={reportsTableRef}
+                onMouseDown={handleTableCellMouseDown}
+                onMouseOver={handleTableCellMouseOver}
                 data-xl-style="true"
                 data-testid="reports-board-table"
                 data-xl-freeze-header={excelStyle.freezeHeader ? 'true' : 'false'}
@@ -2578,7 +2839,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                 className="w-full min-w-max text-center border-collapse"
                 style={excelStyleCssVars(excelStyle, excelHeaderColor) as React.CSSProperties}
               >
-                <thead>
+                <thead onClick={handleTableHeaderClick}>
                   <tr>
                     <th className="px-2.5 py-2.5 w-10 text-center">
                       <input
@@ -2593,7 +2854,8 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                     {displayedColumns.map((col) => (
                       <th
                         key={col.key}
-                        className="px-2.5 py-2.5 font-semibold whitespace-nowrap text-center"
+                        title={isEn ? 'Click to select this column' : 'انقر لتحديد هذا العمود كاملاً'}
+                        className="px-2.5 py-2.5 font-semibold whitespace-nowrap text-center cursor-pointer"
                       >
                         {displayColumnTitle(col)}
                         {excelStyle.autoFilter ? ' ▾' : ''}

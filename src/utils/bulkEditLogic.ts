@@ -419,3 +419,104 @@ export function undoBulkEditSnapshot(
   });
   return { nextReports, restoredCount };
 }
+
+/** قراءة قيمة عمود من سجل (لنسخ الخلايا المحددة واقتراحاتها). */
+export function readReportColumnValue(
+  rec: ReportRecord,
+  columnKey: string,
+  customColName?: string
+): string {
+  return readColumnValueFromRecord(rec, columnKey, customColName);
+}
+
+export interface MultiCellAssignment {
+  recordId: string;
+  columnKey: string;
+  value: string;
+}
+
+/**
+ * تطبيق تعبئة/لصق/مسح على خلايا محددة عبر أعمدة متعددة، مع لقطة تراجع واحدة
+ * تحفظ السجلات الأصلية كلها. يعيد استخدام تحقق applyBulkEditToReports لكل
+ * مجموعة (عمود+قيمة) فلا تتجاوز أي قاعدة حفظ حالية.
+ */
+export function applyMultiCellEditToReports(params: {
+  allReports: ReportRecord[];
+  assignments: MultiCellAssignment[];
+  columnMeta: Record<string, { label: string; type?: CustomColumnType }>;
+  maxDelayThreshold?: number;
+}): BulkEditApplyResult {
+  const emptySnapshot: BulkEditSnapshot = {
+    id: `cells_${Date.now().toString(36)}`,
+    columnKey: 'multi-cell',
+    columnLabel: 'خلايا محددة',
+    newValue: '',
+    appliedAt: new Date().toISOString(),
+    affectedCount: 0,
+    previousRecords: [],
+  };
+  if (params.assignments.length === 0) {
+    return {
+      nextReports: params.allReports,
+      updatedRecords: [],
+      snapshot: emptySnapshot,
+      error: 'يرجى تحديد خلية قابلة للتحرير واحدة على الأقل.',
+    };
+  }
+
+  const groups = new Map<string, { columnKey: string; value: string; ids: string[] }>();
+  for (const a of params.assignments) {
+    const key = `${a.columnKey}${a.value}`;
+    const group = groups.get(key) || { columnKey: a.columnKey, value: a.value, ids: [] };
+    if (!group.ids.includes(a.recordId)) group.ids.push(a.recordId);
+    groups.set(key, group);
+  }
+
+  let current = params.allReports;
+  const affectedIds = new Set<string>();
+  const columnLabels = new Set<string>();
+  for (const group of groups.values()) {
+    const meta = params.columnMeta[group.columnKey];
+    const result = applyBulkEditToReports({
+      allReports: current,
+      targetIds: group.ids,
+      columnKey: group.columnKey,
+      columnLabel: meta?.label || group.columnKey,
+      columnType: meta?.type,
+      newValue: group.value,
+      allowEmpty: group.value.trim() === '',
+      maxDelayThreshold: params.maxDelayThreshold,
+    });
+    if (result.error) {
+      return {
+        nextReports: params.allReports,
+        updatedRecords: [],
+        snapshot: emptySnapshot,
+        error: result.error,
+      };
+    }
+    current = result.nextReports;
+    for (const id of group.ids) affectedIds.add(id);
+    columnLabels.add(meta?.label || group.columnKey);
+  }
+
+  const previousRecords = params.allReports
+    .filter((r) => affectedIds.has(r.id))
+    .map((r) => ({ ...r, customValues: r.customValues ? { ...r.customValues } : undefined }));
+  const updatedRecords = current.filter((r) => affectedIds.has(r.id));
+  const distinctValues = [...new Set(params.assignments.map((a) => a.value.trim()))];
+
+  return {
+    nextReports: current,
+    updatedRecords,
+    snapshot: {
+      id: emptySnapshot.id,
+      columnKey: 'multi-cell',
+      columnLabel: `خلايا محددة (${[...columnLabels].join('، ')})`,
+      newValue: distinctValues.length === 1 ? distinctValues[0] : 'قيم متعددة (لصق)',
+      appliedAt: emptySnapshot.appliedAt,
+      affectedCount: updatedRecords.length,
+      previousRecords,
+    },
+  };
+}
