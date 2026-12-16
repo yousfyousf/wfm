@@ -329,3 +329,81 @@ export function computeCodeIndicator(
     default: return 0;
   }
 }
+
+// ---------- نموذج تسجيل قراءة (مشابه لنموذج البلاغات) ----------
+
+export interface FlowmeterReadingFormInput {
+  region: string;
+  date: string;
+  before: string;
+  after: string;
+}
+
+export interface FlowmeterReadingRecord {
+  region: string;
+  date: string;
+  before: number | null;
+  after: number | null;
+  quantity: number | null;
+}
+
+export function validateFlowmeterReadingForm(
+  input: FlowmeterReadingFormInput,
+  regions: readonly FlowmeterRegion[] = FLOWMETER_MONTHLY_REGIONS
+): string[] {
+  const errors: string[] = [];
+  if (!input.region.trim()) errors.push('اختر المنطقة/المدينة.');
+  else if (!regions.some((r) => r.name === input.region)) errors.push('المنطقة المختارة غير موجودة في قائمة المناطق.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) {
+    errors.push('أدخل تاريخ القراءة.');
+  } else {
+    const [y, m, d] = input.date.split('-').map(Number);
+    if (m < 1 || m > 12 || d < 1 || d > daysInMonth(y, m)) errors.push('تاريخ القراءة غير صالح.');
+  }
+  for (const [label, raw] of [['قراءة قبل', input.before], ['قراءة بعد', input.after]] as const) {
+    if (raw.trim() === '') errors.push(`أدخل ${label}.`);
+    else if (!Number.isFinite(Number(raw))) errors.push(`${label} يجب أن تكون رقماً.`);
+    else if (Number(raw) < 0) errors.push(`${label} لا يمكن أن تكون سالبة.`);
+  }
+  return errors;
+}
+
+export function upsertFlowmeterReading(
+  data: FlowmeterMonthData,
+  region: string,
+  date: string,
+  entry: FlowmeterDayEntry
+): { data: FlowmeterMonthData; replaced: boolean } {
+  const existing = data[region]?.[date];
+  const replaced = !!existing && (existing.before !== null || existing.after !== null);
+  return {
+    replaced,
+    data: {
+      ...data,
+      [region]: { ...(data[region] || {}), [date]: { before: entry.before, after: entry.after } },
+    },
+  };
+}
+
+export function deleteFlowmeterReading(
+  data: FlowmeterMonthData,
+  region: string,
+  date: string
+): FlowmeterMonthData {
+  if (!data[region]?.[date]) return data;
+  const regionData = { ...data[region] };
+  delete regionData[date];
+  return { ...data, [region]: regionData };
+}
+
+export function listFlowmeterReadings(data: FlowmeterMonthData): FlowmeterReadingRecord[] {
+  const records: FlowmeterReadingRecord[] = [];
+  for (const [region, byDate] of Object.entries(data)) {
+    for (const [date, entry] of Object.entries(byDate || {})) {
+      if (entry && (entry.before !== null || entry.after !== null)) {
+        records.push({ region, date, before: entry.before, after: entry.after, quantity: flowmeterQuantity(entry) });
+      }
+    }
+  }
+  return records.sort((a, b) => b.date.localeCompare(a.date) || a.region.localeCompare(b.region, 'ar'));
+}

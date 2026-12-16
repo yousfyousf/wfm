@@ -105,3 +105,31 @@ test('code indicators compute correctly', () => {
   assert.equal(computeCodeIndicator([10, null, 20], 'max', 3), 20);
   assert.equal(computeCodeIndicator([10, null, 20], 'completion', 3), 67);
 });
+
+test('reading form validation: required fields and valid date', async () => {
+  const { validateFlowmeterReadingForm } = await import('./flowmeterMonthlyTemplate');
+  assert.ok(validateFlowmeterReadingForm({ region: '', date: '', before: '', after: '' }).length >= 4);
+  assert.deepEqual(
+    validateFlowmeterReadingForm({ region: 'الغزالة FS', date: '2026-12-05', before: '100', after: '145' }),
+    []
+  );
+  assert.ok(validateFlowmeterReadingForm({ region: 'الغزالة FS', date: '2026-02-30', before: '-1', after: 'x' }).length >= 3);
+  assert.ok(validateFlowmeterReadingForm({ region: 'منطقة غير موجودة', date: '2026-12-05', before: '1', after: '2' }).length >= 1);
+});
+
+test('upsert/list/delete readings share the monthly data used by table and export', async () => {
+  const { upsertFlowmeterReading, listFlowmeterReadings, deleteFlowmeterReading } =
+    await import('./flowmeterMonthlyTemplate');
+  const first = upsertFlowmeterReading({}, 'الروضة FS', '2026-12-02', { before: 100, after: 130 });
+  assert.equal(first.replaced, false);
+  const second = upsertFlowmeterReading(first.data, 'الروضة FS', '2026-12-02', { before: 100, after: 140 });
+  assert.equal(second.replaced, true);
+  const third = upsertFlowmeterReading(second.data, 'الغزالة FS', '2026-12-03', { before: 500, after: 560 });
+  const list = listFlowmeterReadings(third.data);
+  assert.equal(list.length, 2);
+  assert.equal(list[0].region, 'الغزالة FS');
+  assert.equal(list[0].quantity, 60);
+  assert.equal(list[1].quantity, 40);
+  const afterDelete = deleteFlowmeterReading(third.data, 'الروضة FS', '2026-12-02');
+  assert.equal(listFlowmeterReadings(afterDelete).length, 1);
+});
