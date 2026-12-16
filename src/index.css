@@ -380,3 +380,69 @@ table[data-xl-style="true"]:not([data-xl-freeze-cols="0"]) tbody td:nth-child(2)
 table[data-xl-style="true"]:not([data-xl-freeze-cols="0"]) tbody td:nth-child(2) {
   background-color: var(--glass-bg, Canvas);
 }
+
+/* تحسين أنيميشن الواجهة: انتقالات ناعمة خفيفة دون إبطاء.
+   تُعطَّل تلقائياً مع prefers-reduced-motion (أعلاه) والوضع الخفيف. */
+html {
+  scroll-behavior: smooth;
+}
+button,
+a,
+[role="button"],
+select,
+input,
+textarea {
+  transition:
+    transform 0.15s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease,
+    opacity 0.15s ease;
+}
+button:not(:disabled):active,
+[role="button"]:active {
+  transform: scale(0.98);
+}
+button:focus-visible,
+a:focus-visible,
+[role="button"]:focus-visible {
+  outline: 2px solid var(--app-accent, #0ea5e9);
+  outline-offset: 2px;
+}
+.ui-card-hover {
+  transition:
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.22s ease;
+  will-change: transform;
+}
+@media (hover: hover) and (pointer: fine) {
+  .ui-card-hover:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
+  }
+}
+@keyframes uiFadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.ui-fade-slide-in {
+  animation: uiFadeSlideIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.low-spec-mode button,
+.low-spec-mode a,
+.low-spec-mode [role="button"],
+.low-spec-mode .ui-card-hover,
+.low-spec-mode .ui-fade-slide-in {
+  transition: none !important;
+  animation: none !important;
+}
+.low-spec-mode button:not(:disabled):active,
+.low-spec-mode .ui-card-hover:hover {
+  transform: none !important;
+}

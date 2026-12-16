@@ -66,7 +66,7 @@ export const ExcelStyleControls: React.FC<ExcelStyleControlsProps> = ({
   return (
     <div className="space-y-4" data-testid="excel-style-controls">
       {/* Toggles */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+      <div className="ui-fade-slide-in grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
         {toggles.map((opt) => (
           <label
             key={opt.key}
@@ -87,7 +87,7 @@ export const ExcelStyleControls: React.FC<ExcelStyleControlsProps> = ({
       </div>
 
       {/* Fonts, borders, alignment */}
-      <div className="glass-subtle rounded-xl p-4 space-y-3">
+      <div className="ui-fade-slide-in glass-subtle rounded-xl p-4 space-y-3" style={{ animationDelay: "60ms" }}>
         <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
           {isEn ? 'Fonts, Borders & Alignment' : 'الخطوط والحدود والمحاذاة'}
         </div>
@@ -211,7 +211,7 @@ export const ExcelStyleControls: React.FC<ExcelStyleControlsProps> = ({
       </div>
 
       {/* Dimensions, freeze, numbers */}
-      <div className="glass-subtle rounded-xl p-4 space-y-3">
+      <div className="ui-fade-slide-in glass-subtle rounded-xl p-4 space-y-3" style={{ animationDelay: "120ms" }}>
         <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
           {isEn ? 'Dimensions, Freeze & Numbers' : 'الأبعاد والتجميد والأرقام'}
         </div>
@@ -278,7 +278,7 @@ export const ExcelStyleControls: React.FC<ExcelStyleControlsProps> = ({
       </div>
 
       {/* Print setup */}
-      <div className="glass-subtle rounded-xl p-4 space-y-3">
+      <div className="ui-fade-slide-in glass-subtle rounded-xl p-4 space-y-3" style={{ animationDelay: "180ms" }}>
         <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
           {isEn ? 'Print Setup' : 'إعدادات الطباعة والتقرير'}
         </div>
