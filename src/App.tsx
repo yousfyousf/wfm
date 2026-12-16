@@ -483,10 +483,8 @@ export default function App() {
       const tabsRaw = localStorage.getItem('balaghat_applied_template_tabs_v1');
       const tabs = tabsRaw ? (JSON.parse(tabsRaw) as Array<{ id: string }>) : [];
       const hidden = localStorage.getItem(HIDE_DEFAULT_WORKSPACE_KEY) === 'true';
-      const pinned = localStorage.getItem(PINNED_PRIMARY_TAB_KEY) || 'workspace';
-      if (pinned && pinned !== 'workspace' && Array.isArray(tabs) && tabs.some((t) => t.id === pinned)) {
-        return pinned;
-      }
+      // لوحة البلاغات هي اللوحة الأساسية عند الفتح دائماً، إلا إذا حذفها
+      // المستخدم بعد إضافة قالب آخر (عندها تُفتح أول لوحة قالب).
       if (hidden && Array.isArray(tabs) && tabs.length > 0) {
         return tabs[0].id;
       }

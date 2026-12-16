@@ -104,6 +104,9 @@ import {
   type FlowmeterGroupMap,
 } from '../utils/flowmeterLogic';
 import { isDailyPumpingTemplate } from '../utils/dailyPumpingTemplate';
+import { isFlowmeterMonthlyTemplate } from '../utils/flowmeterMonthlyTemplate';
+import { FlowmeterMonthlyTemplateView } from './FlowmeterMonthlyTemplateView';
+import { CodeDesignedTemplateView } from './CodeDesignedTemplateView';
 import { buildPumpingKpiCards } from '../utils/templateKpiContext';
 import {
   prepareDraftForDynamicSubmit,
@@ -1631,7 +1634,14 @@ export const ActiveTemplateInspectionView: React.FC<
           <button
             type="button"
             data-testid="template-remove-tab-btn"
-            onClick={() => onRemoveTab(templateTab.id)}
+            onClick={() => {
+              const ok = window.confirm(
+                isEn
+                  ? `Delete template "${templateTab.name}" from the bar? Saved records stay preserved.`
+                  : `حذف قالب «${templateTab.name}» من الشريط؟ ستبقى السجلات المحفوظة كما هي.`
+              );
+              if (ok) onRemoveTab(templateTab.id);
+            }}
             title={
               isEn
                 ? 'Remove tab from bar (keeps saved records)'
@@ -1667,6 +1677,16 @@ export const ActiveTemplateInspectionView: React.FC<
         </div>
       )}
 
+      {isFlowmeterMonthlyTemplate(tpl) ? (
+        <FlowmeterMonthlyTemplateView templateTabId={templateTab.id} onNotify={onNotify} />
+      ) : tpl.kind === 'code' && tpl.codeDefinition ? (
+        <CodeDesignedTemplateView
+          templateTabId={templateTab.id}
+          definition={tpl.codeDefinition}
+          onNotify={onNotify}
+        />
+      ) : (
+      <>
       {/* Template-owned KPI strip (no Reports Board leakage) + Dynamic ReportForm + ReportsTable + ReportsAnalyticsSection */}
       <div
         className="min-w-0 space-y-5"
@@ -2030,6 +2050,8 @@ export const ActiveTemplateInspectionView: React.FC<
           onRequestSaveFile={setPendingSaveFileRequest}
         />
       </div>
+      </>
+      )}
 
       {/* Supporting Modals for Template Workspace */}
       <ExcelImportReviewModal
