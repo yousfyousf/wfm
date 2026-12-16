@@ -39,6 +39,12 @@ interface SettingsResponse {
     lastMonthlyExportCount?: number;
     lastAlertAt?: string;
     lastAlertError?: string;
+    companionGroupNames?: string[];
+    dailyExportEmail?: string;
+    telegramChatId?: string;
+    telegramTokenConfigured?: boolean;
+    companionKeyConfigured?: boolean;
+    companionLastSeenAt?: string;
   };
   connection?: {
     companionConfigured?: boolean;
@@ -64,6 +70,12 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
   const [monthlyExportEnabled, setMonthlyExportEnabled] = useState(false);
   const [autoRegisterEnabled, setAutoRegisterEnabled] = useState(true);
   const [confirmationsEnabled, setConfirmationsEnabled] = useState(true);
+  const [groupNames, setGroupNames] = useState('');
+  const [dailyExportEmail, setDailyExportEmail] = useState('');
+  const [telegramChatId, setTelegramChatId] = useState('');
+  const [telegramBotToken, setTelegramBotToken] = useState('');
+  const [publicUrl, setPublicUrl] = useState('');
+  const [newDeviceKey, setNewDeviceKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -81,6 +93,9 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
       setMonthlyExportEnabled(outcome.data.settings?.monthlyExportEnabled === true);
       setAutoRegisterEnabled(outcome.data.settings?.autoRegisterEnabled !== false);
       setConfirmationsEnabled(outcome.data.settings?.confirmationsEnabled !== false);
+      setGroupNames((outcome.data.settings?.companionGroupNames || []).join('\n'));
+      setDailyExportEmail(outcome.data.settings?.dailyExportEmail || '');
+      setTelegramChatId(outcome.data.settings?.telegramChatId || '');
     }
   }, []);
 
@@ -94,7 +109,13 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
     try {
       const outcome = await patchJsonToBackendEndpoints<SettingsResponse>(
         '/api/dashboard/whatsapp-settings',
-        { alertPhone, alertsEnabled, dailyExportEnabled, dailyExportHour, dailyExportMinute, monthlyExportEnabled, autoRegisterEnabled, confirmationsEnabled }
+        {
+          alertPhone, alertsEnabled, dailyExportEnabled, dailyExportHour, dailyExportMinute,
+          monthlyExportEnabled, autoRegisterEnabled, confirmationsEnabled,
+          companionGroupNames: groupNames.split(/\r?\n/).map((g) => g.trim()).filter(Boolean),
+          dailyExportEmail, telegramChatId,
+          ...(telegramBotToken.trim() ? { telegramBotToken: telegramBotToken.trim() } : {}),
+        }
       );
       setNotice(
         outcome.ok
@@ -105,10 +126,40 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
             ? 'Could not save settings.'
             : 'تعذر حفظ الإعدادات.'
       );
+      setTelegramBotToken('');
       await load();
     } finally {
       setBusy(false);
     }
+  };
+
+  const generateDeviceKey = async () => {
+    setBusy(true); setNotice(null);
+    try {
+      const outcome = await postJsonToBackendEndpoints<{ ok: boolean; deviceKey?: string; error?: string }>(
+        '/api/dashboard/whatsapp-settings/companion-key', {}
+      );
+      if (outcome.ok && outcome.data?.deviceKey) {
+        setNewDeviceKey(outcome.data.deviceKey);
+        setNotice(isEn ? 'Copy this key into the companion app now — it is shown once.' : 'انسخ هذا المفتاح الآن والصقه في التطبيق المرافق — يظهر مرة واحدة فقط.');
+      } else {
+        setNotice(outcome.data?.error || (isEn ? 'Could not generate the key.' : 'تعذر توليد المفتاح.'));
+      }
+      await load();
+    } finally { setBusy(false); }
+  };
+
+  const setupTelegramWebhook = async () => {
+    setBusy(true); setNotice(null);
+    try {
+      const outcome = await postJsonToBackendEndpoints<{ ok: boolean; error?: string }>(
+        '/api/dashboard/whatsapp-settings/telegram-webhook', { publicUrl }
+      );
+      setNotice(outcome.ok
+        ? (isEn ? 'Telegram receiving is linked.' : 'تم ربط استقبال تيليجرام بنجاح.')
+        : outcome.data?.error || (isEn ? 'Telegram linking failed.' : 'فشل ربط تيليجرام.'));
+      await load();
+    } finally { setBusy(false); }
   };
 
   const testAlert = async () => {
@@ -200,7 +251,7 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
             : 'جاهز'
           : isEn
             ? 'Needs one-time activation in the publishing settings'
-            : 'يحتاج تفعيلاً مرة واحدة من إعدادات النشر'}
+            : 'أكمل خطوات التفعيل بالأسفل'}
       </span>
     </p>
   );
@@ -255,6 +306,63 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
           className={`${inputClass} mt-1.5 text-left`}
         />
       </label>
+
+      <div className="space-y-3 rounded-2xl border border-sky-500/30 bg-sky-500/[0.06] p-3.5">
+        <h4 className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
+          {isEn ? 'Free activation (saved here, survives updates)' : 'التفعيل المجاني (يُحفظ هنا ويبقى بعد التحديثات)'}
+        </h4>
+        <label className="block text-xs font-extrabold text-slate-600 dark:text-slate-300">
+          {isEn ? 'WhatsApp groups to capture — one exact group name per line' : 'جروبات واتساب المطلوب تسجيل بلاغاتها — اسم الجروب بالضبط، كل جروب في سطر'}
+          <textarea data-testid="companion-group-names" value={groupNames} onChange={(e) => setGroupNames(e.target.value)} rows={3}
+            placeholder={isEn ? 'Reports group name' : 'مثال: بلاغات الروضة'} className={`${inputClass} mt-1.5`} />
+        </label>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block text-xs font-extrabold text-slate-600 dark:text-slate-300">
+            {isEn ? 'Daily Excel email' : 'بريد استلام Excel اليومي'}
+            <input data-testid="daily-export-email" type="email" value={dailyExportEmail} onChange={(e) => setDailyExportEmail(e.target.value)} dir="ltr" placeholder="name@example.com" className={`${inputClass} mt-1.5 text-left`} />
+          </label>
+          <label className="block text-xs font-extrabold text-slate-600 dark:text-slate-300">
+            {isEn ? 'Telegram chat id' : 'معرف محادثة تيليجرام'}
+            <input data-testid="telegram-chat-id" value={telegramChatId} onChange={(e) => setTelegramChatId(e.target.value)} dir="ltr" placeholder="123456789" className={`${inputClass} mt-1.5 text-left`} />
+          </label>
+        </div>
+        <label className="block text-xs font-extrabold text-slate-600 dark:text-slate-300">
+          {isEn ? 'Telegram bot token (from @BotFather, stored encrypted)' : 'توكن بوت تيليجرام (من @BotFather، يُحفظ مشفّراً)'}
+          <input data-testid="telegram-bot-token" type="password" autoComplete="off" value={telegramBotToken} onChange={(e) => setTelegramBotToken(e.target.value)} dir="ltr"
+            placeholder={data?.settings?.telegramTokenConfigured ? (isEn ? 'Saved — leave empty to keep it' : 'محفوظ — اتركه فارغاً للإبقاء عليه') : '123456:ABC...'}
+            className={`${inputClass} mt-1.5 text-left`} />
+        </label>
+        <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+          {isEn
+            ? 'Telegram in 3 steps: open @BotFather, send /newbot and copy the token here; message your bot once; then save and use the test alert. For the chat id, link receiving below and send /id to the bot.'
+            : 'تيليجرام في ٣ خطوات: افتح @BotFather وأرسل /newbot وانسخ التوكن هنا، ثم راسل البوت مرة واحدة، واحفظ وجرّب التنبيه التجريبي. ولمعرفة معرف المحادثة اربط الاستقبال بالأسفل وأرسل /id للبوت.'}
+        </p>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="min-w-56 flex-1 text-xs font-extrabold text-slate-600 dark:text-slate-300">
+            {isEn ? 'Published app link (for Telegram receiving)' : 'رابط البرنامج المنشور (لاستقبال تيليجرام)'}
+            <input data-testid="telegram-public-url" value={publicUrl} onChange={(e) => setPublicUrl(e.target.value)} dir="ltr" placeholder="https://…" className={`${inputClass} mt-1.5 text-left`} />
+          </label>
+          <button type="button" data-testid="telegram-webhook-btn" onClick={() => void setupTelegramWebhook()} disabled={busy || !publicUrl.trim()}
+            className="glass-subtle rounded-2xl px-3.5 py-2 text-xs font-extrabold text-slate-700 dark:text-slate-200 disabled:opacity-50">
+            {isEn ? 'Link Telegram receiving' : 'ربط استقبال تيليجرام'}
+          </button>
+          <button type="button" data-testid="companion-key-btn" onClick={() => void generateDeviceKey()} disabled={busy}
+            className="glass-subtle rounded-2xl px-3.5 py-2 text-xs font-extrabold text-slate-700 dark:text-slate-200 disabled:opacity-50">
+            {data?.settings?.companionKeyConfigured
+              ? (isEn ? 'Generate a new companion key' : 'توليد مفتاح مرافق جديد')
+              : (isEn ? 'Generate companion key' : 'توليد مفتاح التطبيق المرافق')}
+          </button>
+        </div>
+        {newDeviceKey && (
+          <p className="break-all rounded-2xl bg-amber-500/15 px-3.5 py-2.5 text-xs font-bold text-amber-800 dark:text-amber-200" dir="ltr">{newDeviceKey}</p>
+        )}
+        <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
+          {isEn ? 'Companion last seen' : 'آخر ظهور للتطبيق المرافق'}:{' '}
+          {data?.settings?.companionLastSeenAt
+            ? new Date(data.settings.companionLastSeenAt).toLocaleString(isEn ? 'en-US' : 'ar-SA')
+            : isEn ? 'Not connected yet' : 'لم يتصل بعد'}
+        </p>
+      </div>
 
       <div className="space-y-2">
         <label className="flex cursor-pointer items-center gap-2 text-sm font-bold text-slate-700 dark:text-slate-200">

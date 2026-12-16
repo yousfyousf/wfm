@@ -82,12 +82,18 @@ export function normalizeGroupName(name: string): string {
  */
 export function isCompanionGroupAllowed(
   groupName: string,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  selectedGroups?: string[]
 ): boolean {
-  const allowed = (env.COMPANION_GROUP_NAMES || '')
-    .split(',')
-    .map(normalizeGroupName)
-    .filter(Boolean);
+  // Groups selected by the owner in the dashboard are authoritative;
+  // the env allowlist is only a fallback for older deployments.
+  const selected = (selectedGroups || []).map(normalizeGroupName).filter(Boolean);
+  const allowed = selected.length > 0
+    ? selected
+    : (env.COMPANION_GROUP_NAMES || '')
+        .split(',')
+        .map(normalizeGroupName)
+        .filter(Boolean);
   if (allowed.length === 0) return true;
   return allowed.includes(normalizeGroupName(groupName));
 }

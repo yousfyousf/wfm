@@ -554,3 +554,96 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .app-ambient-canvas { transition: none !important; }
 }
+
+/* ── v2.0.37 reference design system ─────────────────────────────────────
+   Deep-navy professional dashboard spirit from the reference image:
+   layered navy surfaces, sky→violet gradients, KPI cards with progress
+   glow, line/bar chart panels, elegant mobile shell. Visual only — no
+   labels, data, permissions, sync behaviour or Excel shape change.
+   Performance: gradients are static, blur is reduced, and the existing
+   html.is-scrolling rules still disable blur/animation while scrolling. */
+:root {
+  --wfm-navy-950: #050b18;
+  --wfm-navy-900: #081426;
+  --wfm-navy-800: #0c1d38;
+  --wfm-navy-700: #12294d;
+  --wfm-sky: #38bdf8;
+  --wfm-violet: #8b5cf6;
+  --wfm-mint: #2dd4bf;
+  --wfm-card-radius: 1.25rem;
+}
+html.dark {
+  --app-bg-base: #050b18;
+  --glass-bg: rgba(11, 25, 48, 0.82);
+  --glass-subtle-bg: rgba(18, 41, 77, 0.55);
+  --glass-border: rgba(125, 211, 252, 0.16);
+  --glass-blur: 8px;
+}
+html.dark .app-ambient-canvas {
+  background-color: var(--wfm-navy-950);
+  background-image:
+    radial-gradient(980px 520px at 88% -8%, rgba(56, 189, 248, 0.22), transparent 62%),
+    radial-gradient(820px 500px at 4% 10%, rgba(139, 92, 246, 0.18), transparent 60%),
+    radial-gradient(760px 520px at 55% 105%, rgba(45, 212, 191, 0.12), transparent 64%),
+    linear-gradient(165deg, #071224 0%, #050b18 55%, #0a1226 100%);
+}
+.glass-surface {
+  border-radius: var(--wfm-card-radius);
+}
+html.dark .glass-surface {
+  background: linear-gradient(160deg, rgba(16, 38, 72, 0.88), rgba(7, 18, 38, 0.92));
+  border-color: rgba(125, 211, 252, 0.16);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(186, 230, 253, 0.09);
+}
+html.dark .glass-subtle {
+  background: linear-gradient(160deg, rgba(22, 48, 88, 0.58), rgba(10, 26, 52, 0.62));
+  border-color: rgba(125, 211, 252, 0.13);
+}
+/* KPI cards: reference-style top glow + gradient progress feel */
+.ops-kpi-grid > div {
+  position: relative;
+  overflow: hidden;
+  border-radius: 1.25rem;
+}
+.ops-kpi-grid > div::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background: linear-gradient(90deg, var(--wfm-sky), var(--wfm-violet), var(--wfm-mint));
+  opacity: 0.9;
+}
+html.dark .ops-kpi-grid > div {
+  background: linear-gradient(155deg, rgba(18, 44, 82, 0.94), rgba(7, 18, 38, 0.96));
+  border-color: rgba(125, 211, 252, 0.20);
+}
+/* Chart panels + tables keep crisp navy hierarchy in dark mode */
+html.dark .ops-board {
+  background: linear-gradient(165deg, rgba(13, 34, 66, 0.94), rgba(6, 16, 34, 0.97));
+  border-color: rgba(125, 211, 252, 0.18);
+  border-radius: 1.25rem;
+}
+html.dark input,
+html.dark select,
+html.dark textarea {
+  color-scheme: dark;
+}
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid rgba(56, 189, 248, 0.75);
+  outline-offset: 1px;
+}
+/* Mobile shell: comfortable touch targets + safe-area breathing room */
+@media (max-width: 767px) {
+  .glass-surface { border-radius: 1.1rem; }
+  button, [role="button"] { min-height: 2.5rem; }
+  .ops-kpi-grid { gap: 0.65rem; }
+}
+.low-spec-mode .glass-surface,
+.low-spec-mode .ops-kpi-grid > div {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ops-kpi-grid > div::before { transition: none; }
+}

@@ -40,6 +40,18 @@ export interface WhatsAppSettings {
   lastMonthlyExportCount?: number;
   lastAlertAt?: string;
   lastAlertError?: string;
+  /** Groups the owner selected in the dashboard for automatic capture. */
+  companionGroupNames: string[];
+  /** Daily/monthly Excel recipient entered in the dashboard (free email). */
+  dailyExportEmail: string;
+  /** Telegram chat that receives confirmations + daily Excel. */
+  telegramChatId: string;
+  /** AES-GCM ciphertext only; never returned to the client. */
+  telegramBotTokenEnc?: string;
+  telegramWebhookSecretEnc?: string;
+  /** SHA-256 of the companion device key; the key itself is shown once. */
+  companionDeviceKeyHash?: string;
+  companionLastSeenAt?: string;
   updatedAt: string;
 }
 
@@ -86,6 +98,28 @@ export function sanitizeWhatsAppSettings(raw: unknown): WhatsAppSettings {
       ? { lastMonthlyExportCount: Math.max(0, Math.floor(Number(m.lastMonthlyExportCount))) }
       : {}),
     ...(typeof m.lastAlertAt === 'string' ? { lastAlertAt: m.lastAlertAt } : {}),
+    companionGroupNames: Array.isArray(m.companionGroupNames)
+      ? [...new Set(m.companionGroupNames.map((g) => sanitizeTextField(g, 120)).filter(Boolean))].slice(0, 20)
+      : [],
+    dailyExportEmail: (() => {
+      const email = sanitizeTextField(m.dailyExportEmail, 160).trim().toLowerCase();
+      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : '';
+    })(),
+    telegramChatId: /^-?\d{1,20}$/.test(String(m.telegramChatId || '').trim())
+      ? String(m.telegramChatId).trim()
+      : '',
+    ...(sanitizeTextField(m.telegramBotTokenEnc, 600)
+      ? { telegramBotTokenEnc: sanitizeTextField(m.telegramBotTokenEnc, 600) }
+      : {}),
+    ...(sanitizeTextField(m.telegramWebhookSecretEnc, 600)
+      ? { telegramWebhookSecretEnc: sanitizeTextField(m.telegramWebhookSecretEnc, 600) }
+      : {}),
+    ...(typeof m.companionDeviceKeyHash === 'string' && /^[a-f0-9]{64}$/.test(m.companionDeviceKeyHash)
+      ? { companionDeviceKeyHash: m.companionDeviceKeyHash }
+      : {}),
+    ...(typeof m.companionLastSeenAt === 'string' && !Number.isNaN(Date.parse(m.companionLastSeenAt))
+      ? { companionLastSeenAt: new Date(m.companionLastSeenAt).toISOString() }
+      : {}),
     ...(sanitizeTextField(m.lastAlertError, 300)
       ? { lastAlertError: sanitizeTextField(m.lastAlertError, 300) }
       : {}),
@@ -138,7 +172,19 @@ export function createWhatsAppSettingsStore(options?: {
       if (!durableAdapter?.loadCollection) return;
       try {
         const raw = await durableAdapter.loadCollection('whatsappSettings');
-        if (raw) settings = sanitizeWhatsAppSettings(raw);
+        if (!raw) return;
+        const remote = sanitizeWhatsAppSettings(raw);
+        // Newest wins: a stale durable copy (another instance that had
+        // not flushed yet) must never revert newer dashboard settings,
+        // selected groups, or automation activation after an update.
+        if (Date.parse(remote.updatedAt) > Date.parse(settings.updatedAt)) {
+          settings = remote;
+          if (filePath) {
+            try { atomicWriteJsonSync(filePath, settings); } catch { /* durable stays authoritative */ }
+          }
+        } else if (Date.parse(settings.updatedAt) > Date.parse(remote.updatedAt)) {
+          persist();
+        }
       } catch {
         // local cache remains
       }

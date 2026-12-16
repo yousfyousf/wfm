@@ -345,3 +345,39 @@ html.dark .owner-dashboard table thead th {
     display: block;
   }
 }
+
+/* v2.0.37: reference dark-navy dashboard (sidebar, KPI, charts) */
+html.dark .owner-dashboard {
+  background-color: #050b18;
+  background-image:
+    radial-gradient(980px 520px at 88% -8%, rgba(56, 189, 248, 0.20), transparent 62%),
+    radial-gradient(820px 500px at 4% 10%, rgba(139, 92, 246, 0.16), transparent 60%),
+    linear-gradient(165deg, #071224 0%, #050b18 55%, #0a1226 100%);
+}
+html.dark .owner-dashboard .glass-surface {
+  background: linear-gradient(160deg, rgba(16, 38, 72, 0.92), rgba(7, 18, 38, 0.95));
+  border-color: rgba(125, 211, 252, 0.16);
+  border-radius: 20px;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(186, 230, 253, 0.09);
+}
+html.dark .owner-dashboard .dash-sidebar {
+  background: linear-gradient(175deg, rgba(13, 34, 66, 0.96), rgba(6, 16, 34, 0.98));
+  border-color: rgba(125, 211, 252, 0.18);
+  border-radius: 20px;
+}
+html.dark .owner-dashboard .dash-nav-item[data-active='true'] {
+  background: linear-gradient(120deg, #0284c7, #6366f1 60%, #8b5cf6);
+  box-shadow: 0 10px 24px rgba(99, 102, 241, 0.38);
+}
+.owner-dashboard .dash-kpi {
+  position: relative;
+  overflow: hidden;
+}
+.owner-dashboard .dash-kpi::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background: linear-gradient(90deg, #38bdf8, #8b5cf6, #2dd4bf);
+}
+html.dark .owner-dashboard .dash-kpi-value { color: #f0f9ff; }

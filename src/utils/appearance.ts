@@ -435,8 +435,10 @@ export const BRAND_ICON_OPTIONS: Array<{ id: BrandIconId; label: string; labelEn
 ];
 
 export const DEFAULT_APPEARANCE: AppearancePreferences = {
-  preset: 'violet-glass',
-  accentColor: '#8b5cf6',
+  // v2.0.37 reference design: deep-navy professional dark by default.
+  // A saved user choice (light or any preset) is always respected.
+  preset: 'dark-glass',
+  accentColor: '#0ea5e9',
   brandIcon: 'shield',
   glassIntensity: 'balanced',
   lowSpecMode: false,
@@ -492,7 +494,7 @@ export function normalizeAppearance(
   fallbackSystemDark?: boolean
 ): AppearancePreferences {
   const defaultPreset: ThemePresetId =
-    fallbackSystemDark === false ? 'light-glass' : 'violet-glass';
+    fallbackSystemDark === false ? 'light-glass' : 'dark-glass';
   const presetCandidate = raw?.preset;
   const validPreset = THEME_PRESETS.some((p) => p.id === presetCandidate)
     ? (presetCandidate as ThemePresetId)
@@ -553,8 +555,7 @@ export function loadAppearancePreferences(): AppearancePreferences {
           accentColor: '#0ea5e9',
         };
       } else {
-        const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
-        resolved = normalizeAppearance(undefined, prefersDark);
+        resolved = { ...DEFAULT_APPEARANCE };
       }
     }
 

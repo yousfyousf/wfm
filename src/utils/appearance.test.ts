@@ -79,7 +79,7 @@ test('normalizeAppearance handles valid presets, invalid fallbacks, and system t
 
   const emptyDark = normalizeAppearance(undefined, true);
   assert.deepEqual(emptyDark, DEFAULT_APPEARANCE);
-  assert.equal(DEFAULT_APPEARANCE.preset, 'violet-glass');
+  assert.equal(DEFAULT_APPEARANCE.preset, 'dark-glass');
   assert.equal(DEFAULT_APPEARANCE.cursorStyle, 'system');
   assert.equal(DEFAULT_APPEARANCE.cursorEnabled, false);
   assert.equal(DEFAULT_APPEARANCE.statCardPalette, 'default');

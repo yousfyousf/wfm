@@ -109,6 +109,14 @@ import {
 } from './server/mediaStore.js';
 import { createPostgresSocialAdapter } from './server/socialDurableStore.js';
 import {
+  decryptAutomationSecret,
+  encryptAutomationSecret,
+  generateCompanionDeviceKey,
+  generateWebhookSecret,
+  hashCompanionDeviceKey,
+  verifyCompanionDeviceKeyHash,
+} from './server/automationSecrets.js';
+import {
   buildFullBackupEnvelope,
   parseFullBackupEnvelope,
 } from './server/fullBackup.js';
@@ -145,7 +153,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.36';
+const APP_VERSION = '2.0.37';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -505,6 +513,50 @@ async function startServer() {
   });
   void whatsAppSettingsStore.refreshFromDurable().catch(() => undefined);
 
+  // Free automation activation from the dashboard (v2.0.37): selected
+  // groups, daily-email recipient, Telegram chat/token and the companion
+  // device key live in the durable settings collection, so activation
+  // survives updates/republishes without editing publish env vars.
+  // Env vars remain a fallback for older deployments. Secrets are stored
+  // encrypted (token) or hashed (device key) and never returned.
+  const resolvedTelegramEnv = () => {
+    const settings = whatsAppSettingsStore.get();
+    const fromEnv = telegramEnv();
+    return {
+      botToken:
+        decryptAutomationSecret(settings.telegramBotTokenEnc, serverEnv.dashboardSigningSecret) ||
+        fromEnv.botToken,
+      chatId: settings.telegramChatId || fromEnv.chatId,
+      webhookSecret:
+        decryptAutomationSecret(settings.telegramWebhookSecretEnc, serverEnv.dashboardSigningSecret) ||
+        fromEnv.webhookSecret,
+    };
+  };
+  const companionConfigured = () =>
+    isCompanionConfigured() || Boolean(whatsAppSettingsStore.get().companionDeviceKeyHash);
+  const verifyCompanionKey = (provided: string | string[] | undefined) =>
+    verifyCompanionDeviceKey(provided) ||
+    verifyCompanionDeviceKeyHash(provided, whatsAppSettingsStore.get().companionDeviceKeyHash);
+  const touchCompanionSeen = () => {
+    const last = whatsAppSettingsStore.get().companionLastSeenAt;
+    if (!last || Date.now() - Date.parse(last) > 60_000) {
+      whatsAppSettingsStore.update({ companionLastSeenAt: new Date().toISOString() });
+    }
+  };
+  const publicAutomationSettings = () => {
+    const settings = whatsAppSettingsStore.get();
+    const { telegramBotTokenEnc, telegramWebhookSecretEnc, companionDeviceKeyHash, ...rest } =
+      settings;
+    return {
+      ...rest,
+      telegramTokenConfigured: Boolean(
+        decryptAutomationSecret(telegramBotTokenEnc, serverEnv.dashboardSigningSecret) ||
+          telegramEnv().botToken
+      ),
+      companionKeyConfigured: Boolean(companionDeviceKeyHash || isCompanionConfigured()),
+    };
+  };
+
   // Supervisor alert on registration/import failure — free channels only
   // (Telegram; v2.0.36 removed the potentially-paid WhatsApp Business API
   // path from the UI/settings and from sending). Fire-and-forget with a
@@ -513,7 +565,7 @@ async function startServer() {
   const alertSupervisorOnFailure = (reason: string) => {
     const settings = whatsAppSettingsStore.get();
     if (!settings.alertsEnabled) return;
-    const telegram = telegramEnv();
+    const telegram = resolvedTelegramEnv();
     if (!isTelegramConfigured(telegram)) return;
     if (Date.now() - lastSupervisorAlertAt < 5 * 60 * 1000) return;
     lastSupervisorAlertAt = Date.now();
@@ -3820,7 +3872,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   // doubtful ones stay pending and trigger a verify alert instead.
   const notifySupervisorFree = (text: string) => {
     // Confirmations/alerts go over the free Telegram channel only.
-    const telegram = telegramEnv();
+    const telegram = resolvedTelegramEnv();
     if (isTelegramConfigured(telegram)) {
       void sendTelegramMessage({ text, env: telegram }).catch(() => undefined);
     }
@@ -4064,35 +4116,36 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   // WhatsApp group notifications it already receives (explicit
   // NotificationListenerService permission) with a per-device key.
   app.get('/api/companion/health', (req, res) => {
-    if (!isCompanionConfigured()) {
+    if (!companionConfigured()) {
       res.status(503).json({
         ok: false,
-        error: 'استقبال الجهاز المرافق غير مُعدّ على الخادم (COMPANION_DEVICE_KEY).',
+        error: 'استقبال الجهاز المرافق غير مفعّل بعد: ولّد مفتاح الجهاز من الداشبورد أولاً.',
       });
       return;
     }
-    if (!verifyCompanionDeviceKey(req.headers['x-device-key'])) {
+    if (!verifyCompanionKey(req.headers['x-device-key'])) {
       res.status(401).json({ ok: false, error: 'مفتاح الجهاز غير صحيح.' });
       return;
     }
+    touchCompanionSeen();
     res.json({
       ok: true,
       serverTime: new Date().toISOString(),
       autoRegisterEnabled: whatsAppSettingsStore.get().autoRegisterEnabled,
-      groupAllowlistConfigured: Boolean((process.env.COMPANION_GROUP_NAMES || '').trim()),
-      telegramConfigured: isTelegramConfigured(telegramEnv()),
+      groupAllowlistConfigured: whatsAppSettingsStore.get().companionGroupNames.length > 0 || Boolean((process.env.COMPANION_GROUP_NAMES || '').trim()),
+      telegramConfigured: isTelegramConfigured(resolvedTelegramEnv()),
     });
   });
 
   app.post('/api/companion/messages', async (req, res) => {
-    if (!isCompanionConfigured()) {
+    if (!companionConfigured()) {
       res.status(503).json({
         ok: false,
-        error: 'استقبال الجهاز المرافق غير مُعدّ على الخادم (COMPANION_DEVICE_KEY).',
+        error: 'استقبال الجهاز المرافق غير مفعّل بعد: ولّد مفتاح الجهاز من الداشبورد أولاً.',
       });
       return;
     }
-    if (!verifyCompanionDeviceKey(req.headers['x-device-key'])) {
+    if (!verifyCompanionKey(req.headers['x-device-key'])) {
       if (!takeRateLimitSlot(`companion-auth:${getRequestIp(req)}`, 20, 10 * 60 * 1000)) {
         res.status(429).json({ ok: false, error: 'محاولات كثيرة؛ انتظر قليلاً.' });
         return;
@@ -4117,7 +4170,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     );
     const results: Array<{ messageId: string; status: string; detail: string }> = [];
     for (const message of messages) {
-      if (!isCompanionGroupAllowed(message.groupName)) {
+      if (!isCompanionGroupAllowed(message.groupName, process.env, whatsAppSettingsStore.get().companionGroupNames)) {
         results.push({
           messageId: message.messageId,
           status: 'ignored',
@@ -4162,6 +4215,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       );
       results.push({ messageId: message.messageId, ...outcome });
     }
+    touchCompanionSeen();
     await whatsAppImportStore.flushPersistence().catch(() => undefined);
     res.json({ ok: true, results });
   });
@@ -4170,7 +4224,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   // configured chat is accepted for registration; /start or /id replies
   // with the chat id so setup needs no third-party tool.
   app.post('/api/telegram/webhook', async (req, res) => {
-    const telegram = telegramEnv();
+    const telegram = resolvedTelegramEnv();
     if (!telegram.botToken || !telegram.webhookSecret) {
       res.status(503).json({ ok: false, error: 'Telegram webhook is not configured.' });
       return;
@@ -4244,7 +4298,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     caption: string;
   }): Promise<{ ok: boolean; error?: string; channels: string[] }> => {
     const attempts: Array<{ channel: string; ok: boolean; error?: string }> = [];
-    const telegram = telegramEnv();
+    const telegram = resolvedTelegramEnv();
     if (isTelegramConfigured(telegram)) {
       const outcome = await sendTelegramDocument({
         buffer: params.buffer,
@@ -4254,7 +4308,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       });
       attempts.push({ channel: 'telegram', ...outcome });
     }
-    const dailyEmail = (process.env.DAILY_EXPORT_EMAIL || '').trim();
+    const dailyEmail = whatsAppSettingsStore.get().dailyExportEmail || (process.env.DAILY_EXPORT_EMAIL || '').trim();
     if (dailyEmail) {
       const outcome = await emailSummarySender.sendSummaryEmail({
         recipient: dailyEmail,
@@ -4275,7 +4329,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         ok: false,
         channels: [],
         error:
-          'لا توجد قناة إرسال مجانية مُعدّة بعد: فعّل تيليجرام أو البريد من إعدادات النشر (مرة واحدة)، ثم أعد المحاولة.',
+          'لا توجد قناة إرسال مجانية مفعّلة بعد: أدخل توكن تيليجرام ومعرف المحادثة أو بريد التقرير اليومي من الداشبورد، ثم أعد المحاولة.',
       };
     }
     return {
@@ -4420,11 +4474,14 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     const items = whatsAppImportStore.list();
     res.json({
       ok: true,
-      settings: whatsAppSettingsStore.get(),
+      settings: publicAutomationSettings(),
       connection: {
-        companionConfigured: isCompanionConfigured(),
-        telegramConfigured: isTelegramConfigured(telegramEnv()),
-        dailyEmailConfigured: Boolean((process.env.DAILY_EXPORT_EMAIL || '').trim()),
+        companionConfigured: companionConfigured(),
+        telegramConfigured: isTelegramConfigured(resolvedTelegramEnv()),
+        dailyEmailConfigured: Boolean(
+          whatsAppSettingsStore.get().dailyExportEmail ||
+            (process.env.DAILY_EXPORT_EMAIL || '').trim()
+        ),
         health: whatsAppImportStore.health(whatsAppWebhookConfigured),
         lastError: items.find((i) => i.status === 'failed')?.error || null,
       },
@@ -4457,18 +4514,104 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       ...(body.confirmationsEnabled !== undefined
         ? { confirmationsEnabled: body.confirmationsEnabled === true }
         : {}),
+      ...(Array.isArray(body.companionGroupNames)
+        ? { companionGroupNames: body.companionGroupNames.map((g) => String(g)) }
+        : typeof body.companionGroupNames === 'string'
+          ? { companionGroupNames: body.companionGroupNames.split(/\r?\n|,/).map((g) => g.trim()).filter(Boolean) }
+          : {}),
+      ...(body.dailyExportEmail !== undefined
+        ? { dailyExportEmail: String(body.dailyExportEmail) }
+        : {}),
+      ...(body.telegramChatId !== undefined
+        ? { telegramChatId: String(body.telegramChatId) }
+        : {}),
+      ...(typeof body.telegramBotToken === 'string' && body.telegramBotToken.trim()
+        ? {
+            telegramBotTokenEnc: encryptAutomationSecret(
+              body.telegramBotToken,
+              serverEnv.dashboardSigningSecret
+            ),
+          }
+        : body.clearTelegramBotToken === true
+          ? { telegramBotTokenEnc: undefined }
+          : {}),
+    });
+    void settings;
+    await whatsAppSettingsStore.flushPersistence().catch(() => undefined);
+    res.json({ ok: true, settings: publicAutomationSettings() });
+  });
+
+  app.post('/api/dashboard/whatsapp-settings/companion-key', async (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const deviceKey = generateCompanionDeviceKey();
+    whatsAppSettingsStore.update({ companionDeviceKeyHash: hashCompanionDeviceKey(deviceKey) });
+    await whatsAppSettingsStore.flushPersistence().catch(() => undefined);
+    // Shown once to the owner to paste into the companion app; only the
+    // hash is stored, so it cannot be read back later.
+    res.json({ ok: true, deviceKey, settings: publicAutomationSettings() });
+  });
+
+  app.post('/api/dashboard/whatsapp-settings/telegram-webhook', async (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const publicUrl = String((req.body || {}).publicUrl || '').trim().replace(/\/$/, '');
+    let parsed: URL;
+    try {
+      parsed = new URL(publicUrl);
+    } catch {
+      res.status(400).json({ ok: false, error: 'أدخل رابط البرنامج المنشور كاملاً ويبدأ بـ https://' });
+      return;
+    }
+    if (parsed.protocol !== 'https:') {
+      res.status(400).json({ ok: false, error: 'رابط البرنامج يجب أن يبدأ بـ https://' });
+      return;
+    }
+    const telegram = resolvedTelegramEnv();
+    if (!telegram.botToken) {
+      res.status(400).json({ ok: false, error: 'احفظ توكن بوت تيليجرام أولاً.' });
+      return;
+    }
+    const webhookSecret = generateWebhookSecret();
+    try {
+      const outcome = await fetch(`https://api.telegram.org/bot${telegram.botToken}/setWebhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: `${parsed.origin}/api/telegram/webhook`,
+          secret_token: webhookSecret,
+        }),
+      });
+      const payload = (await outcome.json().catch(() => ({}))) as { ok?: boolean; description?: string };
+      if (!outcome.ok || payload.ok === false) {
+        res.status(400).json({
+          ok: false,
+          error: `رفض تيليجرام ربط الاستقبال: ${(payload.description || outcome.status).toString().slice(0, 200)}`,
+        });
+        return;
+      }
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: `تعذر الاتصال بتيليجرام: ${err instanceof Error ? err.message : 'خطأ شبكة'}`,
+      });
+      return;
+    }
+    whatsAppSettingsStore.update({
+      telegramWebhookSecretEnc: encryptAutomationSecret(
+        webhookSecret,
+        serverEnv.dashboardSigningSecret
+      ),
     });
     await whatsAppSettingsStore.flushPersistence().catch(() => undefined);
-    res.json({ ok: true, settings });
+    res.json({ ok: true, settings: publicAutomationSettings() });
   });
 
   app.post('/api/dashboard/whatsapp-settings/test-alert', async (req, res) => {
     if (!requireOwnerSession(req, res)) return;
-    const telegram = telegramEnv();
+    const telegram = resolvedTelegramEnv();
     if (!isTelegramConfigured(telegram)) {
       res.status(400).json({
         ok: false,
-        error: 'تيليجرام غير مفعّل بعد. فعّله مرة واحدة من إعدادات النشر ثم أعد المحاولة.',
+        error: 'تيليجرام غير مفعّل بعد. أدخل التوكن ومعرف المحادثة من الداشبورد ثم أعد المحاولة.',
       });
       return;
     }
