@@ -2057,6 +2057,7 @@ export const ActiveTemplateInspectionView: React.FC<
 
       {/* Supporting Modals for Template Workspace */}
       <ExcelImportReviewModal
+        templateKind={isFlowmeterActive ? 'flowmeter' : 'custom'}
         isOpen={Boolean(pendingImportReview)}
         fileName={pendingImportReview?.fileName || ''}
         reviewRows={pendingImportReview?.reviewRows || []}

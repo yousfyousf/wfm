@@ -6912,6 +6912,7 @@ export default function App() {
       />
 
       <ExcelImportReviewModal
+        templateKind={isMainFlowmeterMode ? 'flowmeter' : 'reports'}
         isOpen={Boolean(pendingImportReview)}
         fileName={pendingImportReview?.fileName || ''}
         reviewRows={pendingImportReview?.reviewRows || []}
