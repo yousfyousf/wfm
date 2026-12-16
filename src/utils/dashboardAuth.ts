@@ -71,7 +71,7 @@ export interface DashboardJoinRequestResult {
 
 export function normalizeDashboardStayDays(raw: unknown): DashboardSessionStayDays {
   const num = Number(raw);
-  return num === 0 || num === 4 || num === 7 || num === 30 ? num : 7;
+  return num === 0 || num === 4 || num === 7 || num === 30 ? num : 0;
 }
 
 export function isValidEmailAddress(raw: string): boolean {
@@ -280,6 +280,7 @@ export async function checkDashboardServerSession(options?: {
       authenticated?: boolean;
       isOwner?: boolean;
       email?: string;
+      sessionToken?: string;
       expiresAt?: string;
       isContinuous?: boolean;
       sessionTtlDays?: number;
@@ -289,15 +290,16 @@ export async function checkDashboardServerSession(options?: {
     });
 
     if (outcome.ok && outcome.data?.authenticated) {
+      const resolvedToken = outcome.data.sessionToken || activeToken;
       const stayDays =
         outcome.data.isContinuous || outcome.data.sessionTtlDays === 0
           ? 0
-          : normalizeDashboardStayDays(outcome.data.sessionTtlDays ?? persisted?.stayDays ?? 7);
-      if (activeToken) {
+          : normalizeDashboardStayDays(outcome.data.sessionTtlDays ?? persisted?.stayDays ?? 0);
+      if (resolvedToken) {
         savePersistedDashboardSession({
-          token: activeToken,
+          token: resolvedToken,
           stayDays,
-          isContinuous: Boolean(outcome.data.isContinuous),
+          isContinuous: Boolean(outcome.data.isContinuous || stayDays === 0),
           expiresAt: outcome.data.expiresAt,
           email: outcome.data.email,
         });
@@ -308,7 +310,7 @@ export async function checkDashboardServerSession(options?: {
           email: outcome.data.email,
           expiresAt: outcome.data.expiresAt || null,
           stayDays,
-          isContinuous: Boolean(outcome.data.isContinuous),
+          isContinuous: Boolean(outcome.data.isContinuous || stayDays === 0),
           reason: 'restored',
         });
       }
@@ -318,29 +320,31 @@ export async function checkDashboardServerSession(options?: {
         offlineOrUnreachable: false,
         email: outcome.data.email,
         expiresAt: outcome.data.expiresAt,
-        isContinuous: Boolean(outcome.data.isContinuous),
+        isContinuous: Boolean(outcome.data.isContinuous || stayDays === 0),
         stayDays,
-        token: activeToken,
+        token: resolvedToken,
       };
     }
 
     if (outcome.statusCode === 401 || (outcome.ok && outcome.data?.authenticated === false)) {
       // «مفتوحة باستمرار حتى تسجيل الخروج» — a continuous session must NEVER be
-      // auto-logged-out. A server 401 here can only mean the request was
-      // transiently unauthenticated (e.g. slow/cold Cloud Run instance while the
-      // cookie jar is empty) or an expired server-side copy; the persisted
-      // continuous session stays authoritative so the dashboard remains open
-      // seamlessly (offline-first) until the user explicitly signs out.
+      // auto-logged-out. Also preserve a still-valid multi-day session if the server
+      // transiently recycled (HTTP 200 authenticated: false without explicit logout).
       const isContinuousSession = Boolean(persisted?.isContinuous || persisted?.stayDays === 0);
-      if (isContinuousSession && persisted?.token) {
+      const isStillValidMultiDay = Boolean(
+        persisted?.token &&
+          !isDashboardSessionExpired(persisted) &&
+          outcome.statusCode !== 401
+      );
+      if ((isContinuousSession || isStillValidMultiDay) && persisted?.token) {
         return {
           authenticated: true,
           isOwner: persisted.email === OWNER_EMAIL,
           offlineOrUnreachable: true,
           email: persisted.email,
           expiresAt: persisted.expiresAt,
-          isContinuous: true,
-          stayDays: 0,
+          isContinuous: isContinuousSession,
+          stayDays: persisted.stayDays,
           token: persisted.token,
         };
       }
@@ -352,23 +356,54 @@ export async function checkDashboardServerSession(options?: {
       return {
         authenticated: false,
         offlineOrUnreachable: false,
-        stayDays: 7,
+        stayDays: 0,
         token: null,
+      };
+    }
+
+    if (
+      persisted?.token &&
+      (persisted.isContinuous || persisted.stayDays === 0 || !isDashboardSessionExpired(persisted))
+    ) {
+      return {
+        authenticated: true,
+        offlineOrUnreachable: true,
+        email: persisted.email,
+        expiresAt: persisted.expiresAt,
+        isContinuous: Boolean(persisted.isContinuous || persisted.stayDays === 0),
+        stayDays: persisted.stayDays,
+        token: persisted.token,
+        error: outcome.error,
       };
     }
 
     return {
       authenticated: false,
       offlineOrUnreachable: true,
-      stayDays: persisted?.stayDays ?? 7,
+      stayDays: persisted?.stayDays ?? 0,
       token: activeToken,
       error: outcome.error,
     };
   } catch (err) {
+    if (
+      persisted?.token &&
+      (persisted.isContinuous || persisted.stayDays === 0 || !isDashboardSessionExpired(persisted))
+    ) {
+      return {
+        authenticated: true,
+        offlineOrUnreachable: true,
+        email: persisted.email,
+        expiresAt: persisted.expiresAt,
+        isContinuous: Boolean(persisted.isContinuous || persisted.stayDays === 0),
+        stayDays: persisted.stayDays,
+        token: persisted.token,
+        error: err instanceof Error ? err.message : undefined,
+      };
+    }
     return {
       authenticated: false,
       offlineOrUnreachable: true,
-      stayDays: persisted?.stayDays ?? 7,
+      stayDays: persisted?.stayDays ?? 0,
       token: activeToken,
       error: err instanceof Error ? err.message : undefined,
     };

@@ -212,6 +212,47 @@ test('createOwnerSessionStore persists hashed sessions across reloads and revoke
   }
 });
 
+test('createOwnerSessionStore signed sess_v2 tokens survive empty session file restarts and honor revocations', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'balaghat-sess-v2-'));
+  const filePath = path.join(tmpDir, 'sessions.json');
+  const signingSecret = 'dashboard-hmac-signing-secret-0123456789abcdef';
+  try {
+    const store1 = createOwnerSessionStore({
+      persistFilePath: filePath,
+      maxSessions: 5,
+      signingSecret,
+    });
+    const tok = store1.createSession('owner@example.com', { ttlMs: 0 });
+    assert.ok(tok.startsWith('sess_v2.'));
+    assert.equal(store1.getSession(tok)?.isContinuous, true);
+
+    // Simulate Cloud Run container restart / scale-out with fresh sessions.json
+    fs.rmSync(filePath, { force: true });
+    const store2 = createOwnerSessionStore({
+      persistFilePath: filePath,
+      maxSessions: 5,
+      signingSecret,
+    });
+    const rehydrated = store2.getSession(tok);
+    assert.ok(rehydrated);
+    assert.equal(rehydrated.email, 'owner@example.com');
+    assert.equal(rehydrated.isContinuous, true);
+
+    // Revocation must persist across future container reloads via .revoked.json
+    assert.equal(store2.revokeSession(tok), true);
+    assert.equal(store2.getSession(tok), null);
+
+    const store3 = createOwnerSessionStore({
+      persistFilePath: filePath,
+      maxSessions: 5,
+      signingSecret,
+    });
+    assert.equal(store3.getSession(tok), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('createTelemetryStore omits raw IP in public events and persists edits/deletes', () => {
   const store = createTelemetryStore();
   const recorded = store.recordEvent({
