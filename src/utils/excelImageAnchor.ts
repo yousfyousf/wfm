@@ -16,7 +16,48 @@ export const FLOATING_IMAGE_COLUMN_WIDTH = 19;
 export const FLOATING_IMAGE_ROW_HEIGHT = 68;
 
 export function getImageExtension(dataUrl: string): 'png' | 'jpeg' {
+  // الكشف من توقيع البايتات نفسه لا من وسم MIME فقط
+  const base64 = dataUrl.split(',')[1] || '';
+  if (base64.startsWith('iVBOR')) return 'png';
+  if (base64.startsWith('/9j/')) return 'jpeg';
   return dataUrl.startsWith('data:image/png') ? 'png' : 'jpeg';
+}
+
+/** PNG/JPEG فقط: الصيغ التي تقرأها إصدارات Excel القديمة والحديثة. */
+export function isExcelCompatibleImage(dataUrl: string): boolean {
+  return /^data:image\/(png|jpe?g);base64,/i.test(dataUrl || '');
+}
+
+/**
+ * يحوّل أي صورة أخرى (WebP/GIF/BMP...) إلى JPEG عبر canvas في المتصفح
+ * حتى تظهر عند من يستلم الملف بإصدار Excel أقدم. PNG/JPEG تمر كما هي.
+ */
+export async function ensureExcelCompatibleImage(
+  dataUrl: string
+): Promise<string> {
+  if (!dataUrl || isExcelCompatibleImage(dataUrl)) return dataUrl;
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return dataUrl;
+  }
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = reject;
+      el.src = dataUrl;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, img.naturalWidth || img.width);
+    canvas.height = Math.max(1, img.naturalHeight || img.height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return dataUrl;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0);
+    return canvas.toDataURL('image/jpeg', 0.88);
+  } catch {
+    return dataUrl;
+  }
 }
 
 /**

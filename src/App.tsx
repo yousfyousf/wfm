@@ -162,6 +162,15 @@ import {
   saveReports,
 } from './utils/appStorage';
 import {
+  addTombstone,
+  clearTombstone,
+  filterTombstoned,
+  filterTombstonedSchemas,
+  tombstoneIdSet,
+  DELETED_CUSTOM_COLUMNS_KEY,
+  DELETED_TEMPLATE_TABS_KEY,
+} from './utils/deletionTombstones';
+import {
   buildMonthExcelFilename,
   buildWhatsAppProtocolUrl,
   buildWhatsAppSummaryMessage,
@@ -1929,6 +1938,8 @@ export default function App() {
     if (res.column) {
       const addedCol = res.column;
       const typeLabel = CUSTOM_COLUMN_TYPE_LABELS[colType];
+      clearTombstone(DELETED_CUSTOM_COLUMNS_KEY, addedCol.id);
+      clearTombstone(DELETED_CUSTOM_COLUMNS_KEY, addedCol.name);
       setCustomColumns([...customColumns, addedCol]);
       setColumnOrder((prev) => [...prev, addedCol.id]);
       const storedProfile = loadOperatorProfile();
@@ -2016,6 +2027,7 @@ export default function App() {
 
   const handleDeleteCustomColumn = (columnId: string) => {
     const prevCol = customColumns.find((c) => c.id === columnId);
+    addTombstone(DELETED_CUSTOM_COLUMNS_KEY, columnId, prevCol?.name);
     setCustomColumns(removeCustomColumn(columnId, customColumns));
     setColumnOrder((prev) => prev.filter((k) => k !== columnId && k !== prevCol?.name));
     setColumnTitles((prev) => {
@@ -2088,22 +2100,67 @@ export default function App() {
         if (Array.isArray(idbActivityLogs) && idbActivityLogs.length > 0) {
           setActivityLogs((prev) => mergePreservedActivityLogs(prev, idbActivityLogs));
         }
+        // شواهد الحذف: المحذوف لا يرجع من نسخة IDB أقدم من الحذف
         if (Array.isArray(idbCustomCols) && idbCustomCols.length > 0) {
-          setCustomColumns((prev) => mergePreservedCustomColumns(prev, idbCustomCols));
+          const aliveCols = filterTombstoned(idbCustomCols, DELETED_CUSTOM_COLUMNS_KEY);
+          if (aliveCols.length > 0) {
+            setCustomColumns((prev) =>
+              filterTombstoned(
+                mergePreservedCustomColumns(prev, aliveCols),
+                DELETED_CUSTOM_COLUMNS_KEY
+              )
+            );
+          }
         }
         if (Array.isArray(idbTemplates) && idbTemplates.length > 0) {
-          setAppliedTemplateTabs((prev) => (prev.length > 0 ? prev : idbTemplates));
+          const aliveTemplates = filterTombstoned(idbTemplates, DELETED_TEMPLATE_TABS_KEY);
+          // localStorage هو المرجع إن وُجدت قائمته (حتى لو فارغة بعد حذف الكل)
+          const lsTabsRaw = (() => {
+            try {
+              return window.localStorage.getItem('balaghat_applied_template_tabs_v1');
+            } catch {
+              return null;
+            }
+          })();
+          if (lsTabsRaw === null && aliveTemplates.length > 0) {
+            setAppliedTemplateTabs((prev) => (prev.length > 0 ? prev : aliveTemplates));
+          }
         }
         if (idbSchemas && typeof idbSchemas === 'object' && Object.keys(idbSchemas).length > 0) {
-          setTemplateSchemasMap((prev) => ({ ...idbSchemas, ...prev }));
+          setTemplateSchemasMap((prev) => ({
+            ...filterTombstonedSchemas(idbSchemas),
+            ...prev,
+          }));
         }
-        if (Array.isArray(idbOrder) && idbOrder.length > 0) {
+        // ترتيب/عناوين/إخفاء الأعمدة: تعديل المستخدم في localStorage هو المرجع،
+        // وIDB للاسترداد فقط عند غياب القيمة المحلية (حتى لا يرجع تعديل محذوف)
+        const lsHas = (key: string) => {
+          try {
+            return window.localStorage.getItem(key) !== null;
+          } catch {
+            return false;
+          }
+        };
+        if (
+          Array.isArray(idbOrder) &&
+          idbOrder.length > 0 &&
+          !lsHas(STORAGE_CUSTOM_EXCEL_ORDER_KEY)
+        ) {
           setColumnOrder(idbOrder);
         }
-        if (idbTitles && typeof idbTitles === 'object' && Object.keys(idbTitles).length > 0) {
+        if (
+          idbTitles &&
+          typeof idbTitles === 'object' &&
+          Object.keys(idbTitles).length > 0 &&
+          !lsHas(STORAGE_COLUMN_TITLES_KEY)
+        ) {
           setColumnTitles((prev) => ({ ...idbTitles, ...prev }));
         }
-        if (Array.isArray(idbHiddenCols) && idbHiddenCols.length > 0) {
+        if (
+          Array.isArray(idbHiddenCols) &&
+          idbHiddenCols.length > 0 &&
+          !lsHas(STORAGE_HIDDEN_EXCEL_COLUMNS_KEY)
+        ) {
           setHiddenColumns((prev) => (prev.length > 0 ? prev : idbHiddenCols));
         }
         if (Array.isArray(idbSyncQueue) && idbSyncQueue.length > 0) {
@@ -2828,13 +2885,23 @@ export default function App() {
         }
       }
 
-      if (normalizedTemplates.length > 0 || mode === 'replace') {
+      const aliveTemplates =
+        mode === 'merge'
+          ? filterTombstoned(normalizedTemplates, DELETED_TEMPLATE_TABS_KEY)
+          : normalizedTemplates;
+      if (mode === 'replace') {
+        // استبدال صريح: القوالب المستعادة تعود بقرار المستخدم
+        for (const t of normalizedTemplates) {
+          clearTombstone(DELETED_TEMPLATE_TABS_KEY, t.id);
+        }
+      }
+      if (aliveTemplates.length > 0 || mode === 'replace') {
         setAppliedTemplateTabs((prev) => {
           if (mode === 'replace') {
-            return normalizedTemplates;
+            return aliveTemplates;
           }
           const byId = new Map(prev.map((t) => [t.id, t]));
-          for (const t of normalizedTemplates) {
+          for (const t of aliveTemplates) {
             if (!byId.has(t.id)) {
               byId.set(t.id, t);
             }
@@ -2846,14 +2913,19 @@ export default function App() {
       if (payload.templateSchemas && typeof payload.templateSchemas === 'object') {
         const incomingSchemas = payload.templateSchemas as Record<string, TemplateWorkspaceSchema>;
         setTemplateSchemasMap((prev) =>
-          mode === 'replace' ? incomingSchemas : { ...incomingSchemas, ...prev }
+          mode === 'replace'
+            ? incomingSchemas
+            : { ...filterTombstonedSchemas(incomingSchemas), ...prev }
         );
       }
 
       if (payload.templateReports && typeof payload.templateReports === 'object' && typeof window !== 'undefined') {
         const blocked = new Set(blockedIds);
+        const deletedTabIds =
+          mode === 'merge' ? tombstoneIdSet(DELETED_TEMPLATE_TABS_KEY) : new Set<string>();
         for (const [tabId, rawList] of Object.entries(payload.templateReports)) {
           if (!Array.isArray(rawList)) continue;
+          if (deletedTabIds.has(tabId)) continue;
           const incomingList = (rawList as unknown as ReportRecord[]).filter(
             (r) => r && typeof r.id === 'string' && !blocked.has(r.id)
           );
@@ -2961,7 +3033,12 @@ export default function App() {
           name: c.name,
           type: normalizeCustomColumnType(c.type),
         }));
-        setCustomColumns((prev) => mergePreservedCustomColumns(prev, normalizedCols));
+        setCustomColumns((prev) =>
+          filterTombstoned(
+            mergePreservedCustomColumns(prev, normalizedCols),
+            DELETED_CUSTOM_COLUMNS_KEY
+          )
+        );
       }
       if (
         result.programName &&
@@ -3314,6 +3391,8 @@ export default function App() {
       const normalized = normalizeAndEnsureTemplateCompatibility(rawTpl);
       const tpl = toApplicableSharedTemplate(normalized, rawTpl.id);
       const { tabs, targetTabId } = upsertAppliedTemplateTab(appliedTemplateTabsRef.current, tpl);
+      clearTombstone(DELETED_TEMPLATE_TABS_KEY, targetTabId);
+      clearTombstone(DELETED_TEMPLATE_TABS_KEY, tpl.id);
       appliedTemplateTabsRef.current = tabs;
       setAppliedTemplateTabs(tabs);
       setTemplateSchemasMap((prevMap) => ({
@@ -6581,7 +6660,18 @@ export default function App() {
                     });
                   }}
                   onRemoveTab={(id) => {
+                    const removedTab = appliedTemplateTabsRef.current.find((p) => p.id === id);
+                    // شاهد حذف دائم: لا يرجع القالب من IDB أو مزامنة أقدم
+                    addTombstone(DELETED_TEMPLATE_TABS_KEY, id, removedTab?.name);
                     const nextTabs = appliedTemplateTabsRef.current.filter((p) => p.id !== id);
+                    appliedTemplateTabsRef.current = nextTabs;
+                    try {
+                      localStorage.setItem(
+                        'balaghat_applied_template_tabs_v1',
+                        JSON.stringify(nextTabs)
+                      );
+                    } catch {}
+                    void saveIdbValue(IDB_CUSTOM_TEMPLATES_KEY, nextTabs);
                     setAppliedTemplateTabs(nextTabs);
                     setTemplateSchemasMap((prevMap) => {
                       const next = { ...prevMap };
@@ -7311,6 +7401,7 @@ export default function App() {
             appliedTemplateTabsRef.current,
             generatedTpl
           );
+          clearTombstone(DELETED_TEMPLATE_TABS_KEY, targetTabId);
           appliedTemplateTabsRef.current = tabs;
           setAppliedTemplateTabs(tabs);
           setTemplateSchemasMap((prevMap) => ({

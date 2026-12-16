@@ -21,6 +21,7 @@ import {
 } from './excelStyleApply';
 import {
   addFloatingCellImage,
+  ensureExcelCompatibleImage,
   FLOATING_IMAGE_COLUMN_WIDTH,
   FLOATING_IMAGE_ROW_HEIGHT,
   normalizeFloatingCellAnchors,
@@ -75,6 +76,11 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
   styleConfig?: Partial<ExcelTableStyleConfig>;
 }): Promise<Blob> {
   const { style, headerHex } = resolveStyle(params.styleConfig);
+  const photos: Record<string, string> = {};
+  for (const [k, v] of Object.entries(params.photos)) {
+    photos[k] = v ? await ensureExcelCompatibleImage(v) : v;
+  }
+  params = { ...params, photos };
   const ExcelJS = await loadExcelJS();
   const workbook = new ExcelJS.Workbook();
   const dates = monthDayDates(params.year, params.month);
@@ -316,7 +322,17 @@ export async function exportCodeTemplateToExcelBlob(params: {
   const { style, headerHex } = resolveStyle(params.styleConfig);
   const ExcelJS = await loadExcelJS();
   const workbook = new ExcelJS.Workbook();
-  const { definition, values } = params;
+  const { definition } = params;
+  const values: Record<string, Record<string, string>> = {};
+  for (const [row, cols] of Object.entries(params.values)) {
+    values[row] = {};
+    for (const [k, v] of Object.entries(cols)) {
+      values[row][k] =
+        typeof v === 'string' && v.startsWith('data:image/')
+          ? await ensureExcelCompatibleImage(v)
+          : v;
+    }
+  }
   const ws = workbook.addWorksheet(definition.name.slice(0, 31) || 'قالب', {
     views: [
       {

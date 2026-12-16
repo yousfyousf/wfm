@@ -33,6 +33,8 @@ import {
 import type { SupportedLanguage } from './i18n';
 import {
   addFloatingCellImage,
+  ensureExcelCompatibleImage,
+  isExcelCompatibleImage,
   FLOATING_IMAGE_COLUMN_WIDTH,
   FLOATING_IMAGE_ROW_HEIGHT,
   normalizeFloatingCellAnchors,
@@ -438,10 +440,41 @@ function appendFlowmeterMatrixWorksheet(params: {
 }
 
 export async function exportReportsToExcelBlob(
-  reports: ReportRecord[],
+  inputReports: ReportRecord[],
   customColumns: CustomColumn[] = [],
   targetMonthOrOptions?: string | ExcelExportOptions
 ): Promise<Blob> {
+  // توافق الإصدارات القديمة: أي صورة غير PNG/JPEG تُحوَّل إلى JPEG
+  const reports: ReportRecord[] = await Promise.all(
+    inputReports.map(async (rec) => {
+      const needsFix =
+        (rec.beforeImageDataUrl && !isExcelCompatibleImage(rec.beforeImageDataUrl)) ||
+        (rec.afterImageDataUrl && !isExcelCompatibleImage(rec.afterImageDataUrl)) ||
+        Object.values(rec.customValues || {}).some(
+          (v) =>
+            typeof v === 'string' &&
+            v.startsWith('data:image/') &&
+            !isExcelCompatibleImage(v)
+        );
+      if (!needsFix) return rec;
+      const customValues = { ...(rec.customValues || {}) };
+      for (const [k, v] of Object.entries(customValues)) {
+        if (typeof v === 'string' && v.startsWith('data:image/')) {
+          customValues[k] = await ensureExcelCompatibleImage(v);
+        }
+      }
+      return {
+        ...rec,
+        beforeImageDataUrl: rec.beforeImageDataUrl
+          ? await ensureExcelCompatibleImage(rec.beforeImageDataUrl)
+          : rec.beforeImageDataUrl,
+        afterImageDataUrl: rec.afterImageDataUrl
+          ? await ensureExcelCompatibleImage(rec.afterImageDataUrl)
+          : rec.afterImageDataUrl,
+        customValues,
+      };
+    })
+  );
   const ExcelJSModule = await loadExcelJS();
   const workbook = new ExcelJSModule.Workbook();
   const options: ExcelExportOptions =

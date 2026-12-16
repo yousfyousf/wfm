@@ -129,3 +129,24 @@ test('normalizeFloatingCellAnchors converts fixed oneCellAnchor to twoCell', asy
   assert.equal(anchor.fromCol, 3);
   assert.equal(anchor.fromRow, 4);
 });
+
+test('exported file uses only old-Excel-compatible image parts', async () => {
+  const blob = await exportReportsToExcelBlob(
+    [makeReport({ beforeImageDataUrl: PNG, afterImageDataUrl: PNG })],
+    [],
+    { mode: 'selected_month', selectedMonth: '12-2026' }
+  );
+  const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+  const names = Object.keys(zip.files);
+  const media = names.filter((n) => n.startsWith('xl/media/') && !n.endsWith('/'));
+  assert.ok(media.length >= 2);
+  for (const m of media) {
+    assert.match(m, /\.(png|jpe?g)$/i, `compatible media type: ${m}`);
+  }
+  // لا ميزات حديثة: لا صور داخل خلية (richData/cellImages) ولا WebP
+  assert.equal(names.some((n) => /richData|cellImages/i.test(n)), false);
+  assert.equal(names.some((n) => /\.webp$/i.test(n)), false);
+  const contentTypes = await zip.file('[Content_Types].xml')!.async('string');
+  assert.equal(/webp/i.test(contentTypes), false);
+  assertFloatingCellAnchors(await drawingXmls(blob), 2);
+});

@@ -278,6 +278,10 @@ const PRESERVED_UPGRADE_KEYS = [
   'balaghat_hidden_excel_columns_v1',
   'balaghat_operator_profile_v1',
   'balaghat_installed_published_at_v1',
+  'balaghat_deleted_template_tabs_v1',
+  'balaghat_deleted_custom_columns_v1',
+  'balaghat_deleted_report_ids_v1',
+  'balaghat_excel_table_style_v2',
 ] as const;
 
 export interface SafeUpgradeMigrationResult {
@@ -286,6 +290,115 @@ export interface SafeUpgradeMigrationResult {
   isFreshInstall: boolean;
   migrated: boolean;
   preservedKeys: string[];
+  backupCreated: boolean;
+  restoredKeys: string[];
+}
+
+export const PRE_UPGRADE_BACKUP_KEY = 'balaghat_pre_upgrade_backup_v1';
+
+/** مفاتيح لا تُستعاد تلقائياً من نسخة ما قبل الترقية (قفل/تشفير/طوابير). */
+const NEVER_AUTO_RESTORE_KEYS = new Set([
+  'balaghat_reports_v1',
+  'balaghat_reports_encrypted_v1',
+  'balaghat_data_lock_meta_v1',
+  'balaghat_sync_queue_v1',
+  PRE_UPGRADE_BACKUP_KEY,
+  STORAGE_APP_VERSION_MARKER_KEY,
+]);
+
+type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'length' | 'key'>;
+
+function resolveStorage(storage?: StorageLike | null): StorageLike | null {
+  if (storage) return storage;
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * نسخة احتياطية من كل مفاتيح balaghat_* قبل أي ترحيل/تحديث،
+ * حتى لا يفقد المستخدم بياناته المسجلة عند تحديث البرنامج.
+ * عند ضيق المساحة تُحفظ المفاتيح الأساسية فقط.
+ */
+export function createPreUpgradeBackup(
+  fromVersion: string | null,
+  toVersion: string,
+  storage?: StorageLike | null
+): { created: boolean; keys: string[] } {
+  const store = resolveStorage(storage);
+  if (!store) return { created: false, keys: [] };
+  const collect = (onlyPreserved: boolean) => {
+    const data: Record<string, string> = {};
+    const keys = onlyPreserved
+      ? [...PRESERVED_UPGRADE_KEYS]
+      : Array.from({ length: store.length }, (_, i) => store.key(i)).filter(
+          (k): k is string => Boolean(k && k.startsWith('balaghat_'))
+        );
+    for (const key of keys) {
+      if (key === PRE_UPGRADE_BACKUP_KEY) continue;
+      try {
+        const val = store.getItem(key);
+        if (val !== null) data[key] = val;
+      } catch {
+        // ignore unreadable keys
+      }
+    }
+    return data;
+  };
+  for (const onlyPreserved of [false, true]) {
+    const data = collect(onlyPreserved);
+    if (Object.keys(data).length === 0) return { created: false, keys: [] };
+    try {
+      store.setItem(
+        PRE_UPGRADE_BACKUP_KEY,
+        JSON.stringify({
+          fromVersion,
+          toVersion,
+          createdAt: new Date().toISOString(),
+          data,
+        })
+      );
+      return { created: true, keys: Object.keys(data) };
+    } catch {
+      // quota: retry with preserved keys only
+    }
+  }
+  return { created: false, keys: [] };
+}
+
+/**
+ * يستعيد من نسخة ما قبل الترقية المفاتيح المفقودة فقط،
+ * ولا يكتب فوق أي قيمة حالية للمستخدم أبداً.
+ */
+export function restoreMissingKeysFromPreUpgradeBackup(
+  storage?: StorageLike | null
+): string[] {
+  const store = resolveStorage(storage);
+  if (!store) return [];
+  let data: Record<string, string> = {};
+  try {
+    const raw = store.getItem(PRE_UPGRADE_BACKUP_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as { data?: Record<string, string> };
+    data = parsed.data || {};
+  } catch {
+    return [];
+  }
+  const restored: string[] = [];
+  for (const [key, val] of Object.entries(data)) {
+    if (NEVER_AUTO_RESTORE_KEYS.has(key)) continue;
+    try {
+      if (store.getItem(key) === null && typeof val === 'string') {
+        store.setItem(key, val);
+        restored.push(key);
+      }
+    } catch {
+      // ignore quota errors
+    }
+  }
+  return restored;
 }
 
 /**
@@ -304,6 +417,8 @@ export function runSafeUpgradeMigrationIfNeeded(
       isFreshInstall: true,
       migrated: false,
       preservedKeys: [],
+      backupCreated: false,
+      restoredKeys: [],
     };
   }
 
@@ -330,6 +445,14 @@ export function runSafeUpgradeMigrationIfNeeded(
   const isFreshInstall = !previousVersion && !hasExistingData;
   const migrated = Boolean(previousVersion !== cleanCurrent && (previousVersion || hasExistingData));
 
+  // قبل أي ترحيل: نسخة احتياطية كاملة، ولا حذف ولا استبدال لبيانات المستخدم
+  let backupCreated = false;
+  if (migrated && hasExistingData) {
+    backupCreated = createPreUpgradeBackup(previousVersion, cleanCurrent).created;
+  }
+  // إن فقد التحديث مفاتيح، تُستعاد المفقودة فقط من النسخة دون مساس بالحالي
+  const restoredKeys = restoreMissingKeysFromPreUpgradeBackup();
+
   try {
     localStorage.setItem(STORAGE_APP_VERSION_MARKER_KEY, cleanCurrent);
   } catch {
@@ -342,6 +465,8 @@ export function runSafeUpgradeMigrationIfNeeded(
     isFreshInstall,
     migrated,
     preservedKeys,
+    backupCreated,
+    restoredKeys,
   };
 }
 
