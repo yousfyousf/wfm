@@ -24,6 +24,7 @@ import {
   type VersionManifest,
   type VersionNotificationPayload,
 } from './versionTracker';
+import { createPreUpgradeBackup } from './appStorage';
 
 export {
   CURRENT_APP_VERSION,
@@ -938,6 +939,14 @@ export async function performInAppUpdate(
       } catch {
         // ignore service worker update errors
       }
+    }
+
+    // نسخة احتياطية من بيانات المستخدم قبل أي تنظيف/إعادة تشغيل للتحديث:
+    // التحديث يمسح Cache Storage فقط ولا يمس localStorage/IndexedDB
+    try {
+      createPreUpgradeBackup(currentVer, targetVer);
+    } catch {
+      // ignore backup errors; user data itself is never cleared here
     }
 
     report(70, 'جاري تنظيف الملفات المؤقتة وتحديث النسخة المحلية...');

@@ -18,6 +18,7 @@ import {
   type ExcelTableStyleConfig,
 } from '../utils/excelStyleConfig';
 import { useLanguage } from '../utils/i18n';
+import { ExcelStyleControls } from './ExcelStyleControls';
 import { ACCENT_SWATCHES } from '../utils/appearance';
 import { publishUiTemplate } from '../utils/templatesClient';
 import type { CustomColumn } from '../utils/reportLogic';
@@ -290,6 +291,8 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
                           onChange({
                             ...preset.config,
                             syncHeaderWithTheme: config.syncHeaderWithTheme,
+                            printTitle: config.printTitle,
+                            printFooter: config.printFooter,
                           })
                         }
                         className={`text-start rounded-xl p-3 border transition-all ${
@@ -374,127 +377,18 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
                 )}
               </div>
 
-              {/* Behavior Switches */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                {[
-                  {
-                    key: 'showGridlines' as const,
-                    ar: 'إظهار حدود الشبكة للخلايا',
-                    en: 'Show cell gridlines & borders',
-                  },
-                  {
-                    key: 'zebraStriping' as const,
-                    ar: 'تظليل الصفوف المتناوبة (Zebra)',
-                    en: 'Alternating row shading',
-                  },
-                  {
-                    key: 'freezeHeader' as const,
-                    ar: 'تجميد صف الترويسة عند التمرير',
-                    en: 'Freeze top header row',
-                  },
-                  {
-                    key: 'autoColumnWidth' as const,
-                    ar: 'توسيع عرض الأعمدة تلقائياً',
-                    en: 'Auto-fit column widths',
-                  },
-                  {
-                    key: 'includeSummaryRow' as const,
-                    ar: 'إضافة صف الإجمالي والمتوسط بالأسفل',
-                    en: 'Append Summary & Totals row',
-                  },
-                ].map((opt) => (
-                  <label
-                    key={opt.key}
-                    className="flex items-center justify-between gap-2 glass-subtle rounded-xl px-3.5 py-2.5 cursor-pointer"
-                  >
-                    <span className="font-semibold text-slate-800 dark:text-slate-200">
-                      {isEn ? opt.en : opt.ar}
-                    </span>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(config[opt.key])}
-                      onChange={(e) =>
-                        onChange({ ...config, [opt.key]: e.target.checked })
-                      }
-                      className="w-4 h-4 accent-sky-600 rounded"
-                    />
-                  </label>
-                ))}
-              </div>
-
-              {/* Live Mini Preview */}
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                  {isEn ? 'Live Export Preview:' : 'معاينة فورية لشكل الجدول في Excel:'}
-                </div>
-                <div className="rounded-xl overflow-hidden border border-slate-300 dark:border-slate-600/80 bg-white text-slate-900 shadow-md text-[11px]">
-                  <table className="w-full border-collapse">
-                    <thead>
-                      <tr style={{ backgroundColor: effectiveHeaderColor, color: '#ffffff' }}>
-                        <th className="py-2 px-2 text-center font-bold">#</th>
-                        <th className="py-2 px-2 text-center font-bold">
-                          {columnTitles['المقاول'] || (isEn ? 'Entity' : 'المقاول')}
-                        </th>
-                        <th className="py-2 px-2 text-center font-bold">
-                          {columnTitles['أمر العمل \\ العملية'] ||
-                            (isEn ? 'Order #' : 'أمر العمل')}
-                        </th>
-                        <th className="py-2 px-2 text-center font-bold">
-                          {isEn ? 'Delay' : 'الإسناد'}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {[1, 2, 3].map((rowIdx) => (
-                        <tr
-                          key={rowIdx}
-                          style={{
-                            backgroundColor:
-                              config.zebraStriping && rowIdx % 2 === 0
-                                ? '#F8FAFC'
-                                : '#FFFFFF',
-                            borderBottom: config.showGridlines
-                              ? '1px solid #CBD5E1'
-                              : '1px solid #F1F5F9',
-                          }}
-                        >
-                          <td className="py-1.5 px-2 text-center font-mono-num">{rowIdx}</td>
-                          <td className="py-1.5 px-2 text-center">
-                            {isEn ? `Contractor ${rowIdx}` : `مقاول ${rowIdx}`}
-                          </td>
-                          <td className="py-1.5 px-2 text-center font-mono-num">
-                            WO-20{rowIdx}4
-                          </td>
-                          <td className="py-1.5 px-2 text-center font-mono-num">
-                            {rowIdx * 4}m
-                          </td>
-                        </tr>
-                      ))}
-                      {config.includeSummaryRow && (
-                        <tr
-                          style={{
-                            backgroundColor: '#E2E8F0',
-                            color: effectiveHeaderColor,
-                            borderTop: `2px solid ${effectiveHeaderColor}`,
-                          }}
-                          className="font-bold"
-                        >
-                          <td className="py-1.5 px-2 text-center">
-                            {isEn ? 'Total' : 'الإجمالي'}
-                          </td>
-                          <td className="py-1.5 px-2 text-center">
-                            {isEn ? '3 records' : '3 سجل'}
-                          </td>
-                          <td className="py-1.5 px-2 text-center" />
-                          <td className="py-1.5 px-2 text-center font-mono-num">
-                            {isEn ? 'Avg: 8m' : 'متوسط: 8 د'}
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+              <ExcelStyleControls
+                config={config}
+                effectiveHeaderColor={effectiveHeaderColor}
+                isEn={isEn}
+                onChange={onChange}
+                previewHeaders={[
+                  '#',
+                  columnTitles['المقاول'] || (isEn ? 'Entity' : 'المقاول'),
+                  columnTitles['أمر العمل \\ العملية'] || (isEn ? 'Order #' : 'أمر العمل'),
+                  isEn ? 'Delay' : 'الإسناد',
+                ]}
+              />
 
               {/* Save as Shared System Template */}
               <div className="glass-subtle rounded-xl p-3.5 space-y-3">

@@ -9,6 +9,7 @@ import {
   Loader2,
   Phone,
   ShieldCheck,
+  KeyRound,
   User,
   UserCheck,
   X,
@@ -31,7 +32,10 @@ interface UserRegistrationModalProps {
   profile: OperatorProfile;
   isFirstTime?: boolean;
   onSave: (nextProfile: OperatorProfile) => void;
-  onSaved?: (nextProfile: OperatorProfile) => void | Promise<void>;
+  onSaved?: (
+    nextProfile: OperatorProfile,
+    credentials?: { password: string; mode: 'register' | 'login' }
+  ) => void | Promise<{ ok: boolean; error?: string } | void>;
   onRestoreFromDashboard?: (
     result: WorkspaceRestoreResult
   ) => { addedCount: number; totalCount: number };
@@ -54,6 +58,9 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
   const [autoCheckUpdates, setAutoCheckUpdates] = useState(
     profile.autoCheckUpdates ?? true
   );
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [authMode, setAuthMode] = useState<'register' | 'login'>('register');
   const [errorMessage, setErrorMessage] = useState('');
   const [isRestoring, setIsRestoring] = useState(false);
   const [restoreStatus, setRestoreStatus] = useState<string | null>(null);
@@ -63,12 +70,17 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
       setName(profile.name || '');
       setPhone(profile.phone || '');
       setAutoCheckUpdates(profile.autoCheckUpdates ?? true);
+      setPassword('');
+      setConfirmPassword('');
+      setAuthMode('register');
       setErrorMessage('');
       setRestoreStatus(null);
     }
   }, [isOpen, profile]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const validation = validateOperatorProfile({ name, phone });
     if (!validation.isValid) {
@@ -80,6 +92,20 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
       return;
     }
 
+    if (isFirstTime) {
+      if (password.length < 6) {
+        setErrorMessage(
+          isEn
+            ? 'Password must be at least 6 characters.'
+            : 'يلزم أن تكون كلمة السر 6 أحرف على الأقل.'
+        );
+        return;
+      }
+      if (authMode === 'register' && password !== confirmPassword) {
+        setErrorMessage(isEn ? 'Passwords do not match.' : 'كلمتا السر غير متطابقتين.');
+        return;
+      }
+    }
     const nextProfile = {
       name: name.trim(),
       phone: phone.trim(),
@@ -88,7 +114,25 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
       hideSplashOnStartup: profile.hideSplashOnStartup ?? false,
     };
     onSave(nextProfile);
-    void onSaved?.(nextProfile);
+    setIsSubmitting(true);
+    try {
+      const outcome = await onSaved?.(
+        nextProfile,
+        isFirstTime ? { password, mode: authMode } : undefined
+      );
+      if (outcome && !outcome.ok) {
+        // Wrong credentials etc.: stay open so the user can correct them.
+        setErrorMessage(
+          outcome.error ||
+            (isEn ? 'Incorrect login data.' : 'بيانات الدخول غير صحيحة.')
+        );
+        return;
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+    setPassword('');
+    setConfirmPassword('');
     onClose();
   };
 
@@ -215,7 +259,7 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
             </div>
 
             <form
-              onSubmit={handleSubmit}
+              onSubmit={(e) => void handleSubmit(e)}
               className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5"
             >
               <div className="rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/60 dark:bg-sky-950/25 p-4 space-y-3.5">
@@ -300,6 +344,110 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {isFirstTime && (
+                  <>
+                    <div
+                      className="grid grid-cols-2 gap-2 pt-1"
+                      role="tablist"
+                      aria-label={isEn ? 'Registration or login' : 'تسجيل أو دخول'}
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={authMode === 'register'}
+                        data-testid="user-reg-mode-register"
+                        onClick={() => setAuthMode('register')}
+                        className={`min-h-[44px] rounded-lg px-3 py-2 text-xs font-bold border transition-colors cursor-pointer ${
+                          authMode === 'register'
+                            ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                        }`}
+                      >
+                        {isEn ? 'First-time registration' : 'تسجيل أول مرة'}
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={authMode === 'login'}
+                        data-testid="user-reg-mode-login"
+                        onClick={() => setAuthMode('login')}
+                        className={`min-h-[44px] rounded-lg px-3 py-2 text-xs font-bold border transition-colors cursor-pointer ${
+                          authMode === 'login'
+                            ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                        }`}
+                      >
+                        {isEn ? 'Login (new device)' : 'دخول ببياناتي (جهاز جديد)'}
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {authMode === 'register'
+                        ? isEn
+                          ? 'Register once with name, phone and password. The owner approves you once; later logins need no new approval.'
+                          : 'سجّل مرة واحدة بالاسم والجوال وكلمة السر. يوافق المالك مرة واحدة فقط، والدخول بعدها دون موافقة جديدة.'
+                        : isEn
+                          ? 'Already approved? Enter the same name, phone and password to log in from this device directly — no new owner approval.'
+                          : 'معتمد من قبل؟ أدخل نفس الاسم والجوال وكلمة السر للدخول من هذا الجهاز مباشرة — دون موافقة جديدة من المالك.'}
+                    </p>
+                    <div className={`grid grid-cols-1 ${authMode === 'register' ? 'sm:grid-cols-2' : ''} gap-3`}>
+                      <div>
+                        <label
+                          htmlFor="user-reg-password-input"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                        >
+                          {isEn ? 'Password' : 'كلمة السر'} <span className="text-rose-500">*</span>
+                        </label>
+                        <div className="relative">
+                          <KeyRound
+                            className={`w-4 h-4 text-slate-400 absolute ${
+                              isRtl ? 'right-3' : 'left-3'
+                            } top-1/2 -translate-y-1/2 pointer-events-none`}
+                          />
+                          <input
+                            id="user-reg-password-input"
+                            data-testid="user-reg-password-input"
+                            type="password"
+                            autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
+                            value={password}
+                            onChange={(e) => {
+                              setPassword(e.target.value);
+                              if (errorMessage) setErrorMessage('');
+                            }}
+                            className={`w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 ${
+                              isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3'
+                            } py-2 text-base sm:text-xs text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none`}
+                            required
+                          />
+                        </div>
+                      </div>
+                      {authMode === 'register' && (
+                        <div>
+                          <label
+                            htmlFor="user-reg-confirm-password-input"
+                            className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                          >
+                            {isEn ? 'Confirm password' : 'تأكيد كلمة السر'}{' '}
+                            <span className="text-rose-500">*</span>
+                          </label>
+                          <input
+                            id="user-reg-confirm-password-input"
+                            data-testid="user-reg-confirm-password-input"
+                            type="password"
+                            autoComplete="new-password"
+                            value={confirmPassword}
+                            onChange={(e) => {
+                              setConfirmPassword(e.target.value);
+                              if (errorMessage) setErrorMessage('');
+                            }}
+                            className="w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-base sm:text-xs text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none"
+                            required
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
 
                 {errorMessage && (
                   <p
@@ -413,11 +561,16 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                 )}
                 <button
                   type="submit"
+                  disabled={isSubmitting}
                   data-testid="user-reg-submit-btn"
                   className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#1E3A5F] px-5 py-2 text-xs font-semibold text-white hover:bg-[#162D4A] transition-colors shadow-xs"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  {isFirstTime
+                  {isFirstTime && authMode === 'login'
+                    ? isEn
+                      ? 'Log In'
+                      : 'تسجيل الدخول'
+                    : isFirstTime
                     ? isEn
                       ? 'Save & Start Using System'
                       : 'حفظ والبدء في استخدام النظام'

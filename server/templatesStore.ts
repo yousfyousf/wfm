@@ -27,6 +27,29 @@ export interface TemplateExcelStyleSchema {
   freezeHeader?: boolean;
   autoColumnWidth?: boolean;
   includeSummaryRow?: boolean;
+  headerFontName?: 'Cairo' | 'Calibri' | 'Arial' | 'Tahoma';
+  headerFontSize?: number;
+  headerBold?: boolean;
+  headerFontColor?: string;
+  bodyFontSize?: number;
+  borderStyle?: 'thin' | 'medium' | 'hair' | 'none';
+  borderColor?: string;
+  zebraColor?: string;
+  textAlign?: 'center' | 'right' | 'left';
+  wrapText?: boolean;
+  sheetDirection?: 'auto' | 'rtl' | 'ltr';
+  rowHeight?: number;
+  columnWidthScale?: number;
+  freezeColumns?: number;
+  autoFilter?: boolean;
+  numberFormat?: 'general' | 'thousands' | 'two_decimals';
+  printTitle?: string;
+  printFooter?: string;
+  pageNumbers?: boolean;
+  printOrientation?: 'landscape' | 'portrait';
+  paperSize?: 'A4' | 'A3' | 'Letter';
+  fitToPage?: boolean;
+  repeatHeaderRow?: boolean;
 }
 
 export interface TemplateAnalyticsPanelItem {
@@ -46,8 +69,27 @@ export interface TemplateTrialUser {
   triedAt: string;
 }
 
+export interface TemplateCodeDefinitionSchema {
+  name: string;
+  description?: string;
+  columns: Array<{
+    id: string;
+    name: string;
+    type: 'text' | 'number' | 'date' | 'time' | 'image';
+    required?: boolean;
+  }>;
+  rows: string[];
+  indicators: Array<{
+    column: string;
+    kind: 'sum' | 'average' | 'max' | 'min' | 'count' | 'completion';
+    label?: string;
+  }>;
+}
+
 export interface StoredTemplate {
   id: string;
+  kind?: 'flowmeter_monthly' | 'code';
+  codeDefinition?: TemplateCodeDefinitionSchema;
   name: string;
   description: string;
   category: TemplateCategory;
@@ -115,25 +157,49 @@ function sanitizeCustomColumnsSchema(raw: unknown): TemplateCustomColumnSchema[]
 function sanitizeExcelStyleSchema(raw: unknown): TemplateExcelStyleSchema | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const s = raw as Record<string, unknown>;
-  const presetRaw = s.presetId;
-  const presetId =
-    presetRaw === 'formal' ||
-    presetRaw === 'zebra' ||
-    presetRaw === 'summary_totals' ||
-    presetRaw === 'clean_minimal'
-      ? presetRaw
-      : 'formal';
-  const rawColor = typeof s.headerColor === 'string' ? s.headerColor.trim() : '';
-  const headerColor = HEX_COLOR_RE.test(rawColor) ? rawColor : '#1E3A5F';
+  const pick = <T extends string>(v: unknown, allowed: readonly T[], fb: T): T =>
+    typeof v === 'string' && (allowed as readonly string[]).includes(v) ? (v as T) : fb;
+  const bool = (v: unknown, fb: boolean) => (typeof v === 'boolean' ? v : fb);
+  const num = (v: unknown, fb: number, min: number, max: number) => {
+    const n = typeof v === 'number' ? v : Number(v);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fb;
+  };
+  const color = (v: unknown, fb: string) => {
+    const c = typeof v === 'string' ? v.trim() : '';
+    return HEX_COLOR_RE.test(c) ? c : fb;
+  };
   return {
-    presetId,
-    headerColor,
-    syncHeaderWithTheme: typeof s.syncHeaderWithTheme === 'boolean' ? s.syncHeaderWithTheme : false,
-    showGridlines: typeof s.showGridlines === 'boolean' ? s.showGridlines : true,
-    zebraStriping: typeof s.zebraStriping === 'boolean' ? s.zebraStriping : true,
-    freezeHeader: typeof s.freezeHeader === 'boolean' ? s.freezeHeader : true,
-    autoColumnWidth: typeof s.autoColumnWidth === 'boolean' ? s.autoColumnWidth : true,
-    includeSummaryRow: typeof s.includeSummaryRow === 'boolean' ? s.includeSummaryRow : false,
+    presetId: pick(s.presetId, ['formal', 'zebra', 'summary_totals', 'clean_minimal'] as const, 'formal'),
+    headerColor: color(s.headerColor, '#1E3A5F'),
+    syncHeaderWithTheme: bool(s.syncHeaderWithTheme, false),
+    showGridlines: bool(s.showGridlines, true),
+    zebraStriping: bool(s.zebraStriping, true),
+    freezeHeader: bool(s.freezeHeader, true),
+    autoColumnWidth: bool(s.autoColumnWidth, true),
+    includeSummaryRow: bool(s.includeSummaryRow, false),
+    headerFontName: pick(s.headerFontName, ['Cairo', 'Calibri', 'Arial', 'Tahoma'] as const, 'Cairo'),
+    headerFontSize: Math.round(num(s.headerFontSize, 11, 9, 18)),
+    headerBold: bool(s.headerBold, true),
+    headerFontColor: color(s.headerFontColor, '#FFFFFF'),
+    bodyFontSize: Math.round(num(s.bodyFontSize, 10, 8, 16)),
+    borderStyle: pick(s.borderStyle, ['thin', 'medium', 'hair', 'none'] as const, 'thin'),
+    borderColor: color(s.borderColor, '#CBD5E1'),
+    zebraColor: color(s.zebraColor, '#F8FAFC'),
+    textAlign: pick(s.textAlign, ['center', 'right', 'left'] as const, 'center'),
+    wrapText: bool(s.wrapText, true),
+    sheetDirection: pick(s.sheetDirection, ['auto', 'rtl', 'ltr'] as const, 'auto'),
+    rowHeight: Math.round(num(s.rowHeight, 24, 16, 48)),
+    columnWidthScale: Math.round(num(s.columnWidthScale, 1, 0.6, 1.8) * 100) / 100,
+    freezeColumns: Math.round(num(s.freezeColumns, 0, 0, 3)),
+    autoFilter: bool(s.autoFilter, true),
+    numberFormat: pick(s.numberFormat, ['general', 'thousands', 'two_decimals'] as const, 'general'),
+    printTitle: sanitizeTextField(s.printTitle, 80),
+    printFooter: sanitizeTextField(s.printFooter, 80),
+    pageNumbers: bool(s.pageNumbers, true),
+    printOrientation: pick(s.printOrientation, ['landscape', 'portrait'] as const, 'landscape'),
+    paperSize: pick(s.paperSize, ['A4', 'A3', 'Letter'] as const, 'A4'),
+    fitToPage: bool(s.fitToPage, true),
+    repeatHeaderRow: bool(s.repeatHeaderRow, true),
   };
 }
 
@@ -160,6 +226,65 @@ function sanitizeAnalyticsLayoutSchema(raw: unknown): TemplateAnalyticsLayoutSch
     });
   }
   return panels.length > 0 ? { panels } : undefined;
+}
+
+function sanitizeTemplateKind(raw: unknown): 'flowmeter_monthly' | 'code' | undefined {
+  return raw === 'flowmeter_monthly' || raw === 'code' ? raw : undefined;
+}
+
+function sanitizeCodeDefinitionSchema(raw: unknown): TemplateCodeDefinitionSchema | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const name = sanitizeTextField(obj.name, 90);
+  if (!name || !Array.isArray(obj.columns) || obj.columns.length === 0 || obj.columns.length > 30) {
+    return undefined;
+  }
+  const columns: TemplateCodeDefinitionSchema['columns'] = [];
+  const seen = new Set<string>();
+  for (const item of obj.columns) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return undefined;
+    const col = item as Record<string, unknown>;
+    const colName = sanitizeTextField(col.name, 60);
+    const t = col.type;
+    if (!colName || seen.has(colName)) return undefined;
+    if (t !== 'text' && t !== 'number' && t !== 'date' && t !== 'time' && t !== 'image') return undefined;
+    seen.add(colName);
+    columns.push({
+      id: sanitizeTextField(col.id, 60) || `col_${columns.length + 1}`,
+      name: colName,
+      type: t,
+      required: col.required === true,
+    });
+  }
+  const rows: string[] = [];
+  if (Array.isArray(obj.rows)) {
+    for (const r of obj.rows.slice(0, 200)) {
+      const label = sanitizeTextField(r, 90);
+      if (label && !rows.includes(label)) rows.push(label);
+    }
+  }
+  const indicators: TemplateCodeDefinitionSchema['indicators'] = [];
+  if (Array.isArray(obj.indicators)) {
+    for (const item of obj.indicators.slice(0, 12)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const ind = item as Record<string, unknown>;
+      const column = sanitizeTextField(ind.column, 60);
+      const kind = ind.kind;
+      if (!columns.some((c) => c.name === column || c.id === column)) continue;
+      if (
+        kind !== 'sum' && kind !== 'average' && kind !== 'max' &&
+        kind !== 'min' && kind !== 'count' && kind !== 'completion'
+      ) continue;
+      indicators.push({ column, kind, label: sanitizeTextField(ind.label, 60) || undefined });
+    }
+  }
+  return {
+    name,
+    description: sanitizeTextField(obj.description, 300) || undefined,
+    columns,
+    rows,
+    indicators,
+  };
 }
 
 function sanitizeCategory(raw: unknown): TemplateCategory {
@@ -242,6 +367,37 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
     triedBy: [],
   });
 
+  templates.set('builtin_flowmeter_monthly_quantities', {
+    id: 'builtin_flowmeter_monthly_quantities',
+    kind: 'flowmeter_monthly',
+    name: 'قراءة الفلوميتر + الكمية',
+    description: 'قالب اختياري لقراءة الفلوميتر والكمية لشهر كامل: قبل/بعد/الكمية لكل يوم و37 منطقة، صورة قراءة ومؤشرات لكل منطقة، وتصدير Excel بصيغ حية.',
+    category: 'pumping',
+    programName: 'قراءة الفلوميتر + الكمية',
+    columnTitles: { 'الموقع': 'اسم المدينة/ قرية', 'تاريخ العملية': 'التاريخ' },
+    customColumns: [
+      { id: 'flowmeter_reading_before', name: 'قبل', type: 'number' },
+      { id: 'flowmeter_reading', name: 'بعد', type: 'number' },
+      { id: 'flowmeter_quantity', name: 'الكمية', type: 'number' },
+      { id: 'flowmeter_photo', name: 'صورة القراءة', type: 'image' },
+    ],
+    excelStyle: {
+      presetId: 'summary_totals',
+      headerColor: '#1E3A5F',
+      freezeHeader: true,
+      autoColumnWidth: true,
+      includeSummaryRow: true,
+    },
+    createdByName: 'إدارة نظام المتابعة',
+    createdByPhone: '',
+    createdByDeviceId: 'system_builtin',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-12-16T00:00:00.000Z',
+    isActive: true,
+    trialsCount: 0,
+    triedBy: [],
+  });
+
   const loadFromDisk = () => {
     if (!persistFilePath) return;
     try {
@@ -256,6 +412,10 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
         const triedBy = sanitizeTriedBy(t.triedBy);
         templates.set(id, {
           id,
+          ...(sanitizeTemplateKind(t.kind) ? { kind: sanitizeTemplateKind(t.kind) } : {}),
+          ...(sanitizeTemplateKind(t.kind) === 'code' && sanitizeCodeDefinitionSchema(t.codeDefinition)
+            ? { codeDefinition: sanitizeCodeDefinitionSchema(t.codeDefinition) }
+            : {}),
           name,
           description: sanitizeTextField(t.description, 300),
           category: sanitizeCategory(t.category),
@@ -319,6 +479,8 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
     customColumns?: unknown;
     excelStyle?: unknown;
     analyticsLayout?: unknown;
+    kind?: unknown;
+    codeDefinition?: unknown;
     isActive?: unknown;
     createdByName?: unknown;
     createdByPhone?: unknown;
@@ -334,8 +496,12 @@ export function createTemplatesStore(options?: { persistFilePath?: string }) {
     const analyticsLayout = sanitizeAnalyticsLayoutSchema(params.analyticsLayout);
 
     // Guarantee strict isolation: UI schema & style fields ONLY — never reports, bios, avatars, posts, chats.
+    const kind = sanitizeTemplateKind(params.kind);
+    const codeDefinition = kind === 'code' ? sanitizeCodeDefinitionSchema(params.codeDefinition) : undefined;
     const created: StoredTemplate = {
       id,
+      ...(kind ? { kind } : {}),
+      ...(codeDefinition ? { codeDefinition } : {}),
       name: cleanName,
       description: sanitizeTextField(params.description, 300),
       category: sanitizeCategory(params.category),

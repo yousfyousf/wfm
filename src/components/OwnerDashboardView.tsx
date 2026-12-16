@@ -449,6 +449,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   );
   const [extendingSession, setExtendingSession] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [isOwnerSession, setIsOwnerSession] = useState<boolean>(true);
   const [isCheckingSession, setIsCheckingSession] = useState<boolean>(true);
 
   // Login form state
@@ -481,9 +482,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       operatorPhone?: string;
       status: 'pending' | 'approved' | 'suspended';
       requestedAt?: string;
+      registeredAt?: string;
+      lastLoginAt?: string;
       createdAt?: string;
       decidedAt?: string;
       updatedAt?: string;
+      hasPassword?: boolean;
+      passwordResetRequired?: boolean;
+      deviceCount?: number;
     }>
   >([]);
   const [userApprovalBusyId, setUserApprovalBusyId] = useState<string | null>(null);
@@ -506,6 +512,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [userWorkspaces, setUserWorkspaces] = useState<UserWorkspaceSummaryItem[]>([]);
   const [posts, setPosts] = useState<any[]>([]);
   const [chats, setChats] = useState<any[]>([]);
+  const [postComments, setPostComments] = useState<any[]>([]);
 
   const allAggregatedReports = useMemo(() => {
     const map = new Map<string, { id: string; contractor: string; monthYear: string }>();
@@ -765,6 +772,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           setSessionStayDays(res.stayDays);
           setSessionExpiresAt(res.expiresAt || null);
           isAuthenticatedRef.current = true;
+          setIsOwnerSession(Boolean(res.isOwner));
           setIsAuthenticated(true);
         } else if (!res.offlineOrUnreachable) {
           sessionTokenRef.current = null;
@@ -903,6 +911,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       setInfoMsg(null);
       sessionTokenRef.current = outcome.token;
       isAuthenticatedRef.current = true;
+      setIsOwnerSession(Boolean(outcome.isOwner));
       setSessionToken(outcome.token);
       setIsAuthenticated(true);
     } catch (err) {
@@ -994,6 +1003,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     setIsAuthenticated(false);
     setEvents([]);
     setUserWorkspaces([]);
+    setPosts([]);
+    setChats([]);
+    setPostComments([]);
+    setJoinRequests([]);
+    setUserApprovals([]);
+    setTemplates([]);
+    setRegisteredUsers([]);
     setSelectedUserWorkspace(null);
     setPullConfirmTarget(null);
     setBanModalTarget(null);
@@ -1041,6 +1057,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         templatesOutcome,
         postsOutcome,
         chatsOutcome,
+        commentsOutcome,
         joinRequestsOutcome,
         userApprovalsOutcome,
         profanityOutcome,
@@ -1082,6 +1099,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         }),
         getJsonFromBackendEndpoints<{
           ok?: boolean;
+          comments?: any[];
+          error?: string;
+        }>('/api/dashboard/comments', {
+          headers: authHeaders,
+          timeoutMs: 20_000,
+        }),
+        getJsonFromBackendEndpoints<{
+          ok?: boolean;
           requests?: any[];
         }>('/api/dashboard/join-requests', {
           headers: authHeaders,
@@ -1096,9 +1121,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             operatorPhone?: string;
             status: 'pending' | 'approved' | 'suspended';
             requestedAt?: string;
+            registeredAt?: string;
+            lastLoginAt?: string;
             createdAt?: string;
             decidedAt?: string;
             updatedAt?: string;
+            hasPassword?: boolean;
+            passwordResetRequired?: boolean;
+            deviceCount?: number;
           }>;
         }>('/api/dashboard/user-requests', {
           headers: authHeaders,
@@ -1179,6 +1209,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           }
         }
         setChats(nextChats);
+      }
+      if (commentsOutcome?.ok && Array.isArray(commentsOutcome.data?.comments)) {
+        setPostComments(commentsOutcome.data.comments);
       }
       if (joinRequestsOutcome?.ok && Array.isArray(joinRequestsOutcome.data?.requests)) {
         setJoinRequests(joinRequestsOutcome.data!.requests);
@@ -1368,6 +1401,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     setIsAuthenticated(false);
     setEvents([]);
     setUserWorkspaces([]);
+    setPosts([]);
+    setChats([]);
+    setPostComments([]);
+    setJoinRequests([]);
+    setUserApprovals([]);
+    setTemplates([]);
+    setRegisteredUsers([]);
     setSelectedUserWorkspace(null);
     setPullConfirmTarget(null);
     setBanModalTarget(null);
@@ -1889,11 +1929,26 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     if (!isAuthenticated || userApprovalBusyId) return;
     setUserApprovalBusyId(userKey);
     try {
-      const res = await postJsonToBackendEndpoints<{ ok?: boolean; userKey?: string; status?: string; error?: string }>(
+      let res = await postJsonToBackendEndpoints<{ ok?: boolean; userKey?: string; status?: string; error?: string; code?: string }>(
         `/api/dashboard/users/${encodeURIComponent(userKey)}/approve`,
         {},
         { headers: buildAuthHeaders(), timeoutMs: 15_000 }
       );
+      if (
+        res.statusCode === 409 &&
+        res.data?.code === 'duplicate_phone_transfer_required' &&
+        window.confirm(
+          isEn
+            ? 'Another approved device uses the same phone number. Transfer the identity to this device and suspend the old one?'
+            : 'يوجد جهاز معتمد آخر بنفس رقم الهاتف. هل تريد نقل الهوية إلى هذا الجهاز وإيقاف القديم؟'
+        )
+      ) {
+        res = await postJsonToBackendEndpoints<{ ok?: boolean; userKey?: string; status?: string; error?: string; code?: string }>(
+          `/api/dashboard/users/${encodeURIComponent(userKey)}/approve`,
+          { transfer: true },
+          { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+        );
+      }
       if (res.statusCode === 401) {
         resetAuthToLoginGuard(
           isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.'
@@ -1935,6 +1990,68 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         showToast('info', isEn ? 'User suspended.' : 'تم إيقاف المستخدم.');
       } else {
         showToast('error', res.error || (isEn ? 'Could not suspend user.' : 'تعذر إيقاف المستخدم.'));
+      }
+    } finally {
+      setUserApprovalBusyId(null);
+    }
+  };
+
+  const handleResetUserPassword = async (
+    userKey: string,
+    mode: 'reset' | 'force-change'
+  ) => {
+    if (!isAuthenticated || userApprovalBusyId) return;
+    const confirmed = window.confirm(
+      mode === 'reset'
+        ? isEn
+          ? 'Reset this user password? They must set a new one on their approved device before logging in. The current password cannot be viewed.'
+          : 'إعادة تعيين كلمة سر هذا المستخدم؟ سيعيّن كلمة جديدة على جهازه المعتمد قبل الدخول. لا يمكن عرض كلمة السر الحالية.'
+        : isEn
+          ? 'Force this user to change their password at next login?'
+          : 'إلزام هذا المستخدم بتغيير كلمة السر عند الدخول التالي؟'
+    );
+    if (!confirmed) return;
+    setUserApprovalBusyId(userKey);
+    try {
+      const res = await postJsonToBackendEndpoints<{
+        ok?: boolean;
+        error?: string;
+        user?: { hasPassword?: boolean; passwordResetRequired?: boolean };
+      }>(
+        `/api/dashboard/users/${encodeURIComponent(userKey)}/password/reset`,
+        { mode },
+        { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+      );
+      if (res.statusCode === 401) {
+        resetAuthToLoginGuard(
+          isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.'
+        );
+        return;
+      }
+      if (res.ok) {
+        setUserApprovals((prev) =>
+          prev.map((r) =>
+            r.userKey === userKey
+              ? {
+                  ...r,
+                  hasPassword: res.data?.user?.hasPassword ?? (mode === 'force-change' ? r.hasPassword : false),
+                  passwordResetRequired: true,
+                }
+              : r
+          )
+        );
+        showToast(
+          'success',
+          mode === 'reset'
+            ? isEn
+              ? 'Password reset. The user will set a new one at login.'
+              : 'تمت إعادة تعيين كلمة السر. سيعيّن المستخدم كلمة جديدة عند الدخول.'
+            : isEn
+              ? 'User must change password at next login.'
+              : 'سيُلزم المستخدم بتغيير كلمة السر عند الدخول التالي.'
+        );
+      } else {
+        showToast('error', res.error || (isEn ? 'Could not reset password.' : 'تعذر إعادة تعيين كلمة السر.'));
       }
     } finally {
       setUserApprovalBusyId(null);
@@ -2823,6 +2940,28 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           </motion.div>
         </div>
       </MotionConfig>
+    );
+  }
+
+
+  if (isAuthenticated && !isOwnerSession) {
+    return (
+      <div className="min-h-dvh app-ambient-canvas flex items-center justify-center p-6" dir={isRtl ? 'rtl' : 'ltr'}>
+        <div className="w-full max-w-md rounded-2xl glass-surface p-6 text-center space-y-4" data-testid="dashboard-owner-only-guard">
+          <Lock className="w-8 h-8 text-rose-500 mx-auto" />
+          <h1 className="text-base font-bold text-slate-900 dark:text-white">
+            {isEn ? 'Owner dashboard only' : 'الداش بورد للمالك فقط'}
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            {isEn
+              ? 'Your registered account does not have owner dashboard permissions, including deleting community posts or messages.'
+              : 'حسابك المسجّل ليس له صلاحيات الداش بورد، بما فيها حذف بوستات أو رسائل المجتمع.'}
+          </p>
+          <button type="button" onClick={handleLogout} className="accent-btn rounded-xl px-4 py-2 text-xs font-bold text-white">
+            {isEn ? 'Sign out' : 'تسجيل الخروج'}
+          </button>
+        </div>
+      </div>
     );
   }
 
@@ -3851,25 +3990,59 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                             : 'قيد المراجعة'}
                         </span>
                       </div>
-                      <div className="text-[11px] font-mono text-slate-500">
-                        {isEn ? 'Device:' : 'الجهاز:'}{' '}
-                        {reqItem.deviceId ? `${reqItem.deviceId.slice(0, 16)}…` : '—'}
-                        {' '}{isEn ? 'Requested at:' : 'تاريخ الطلب:'}{' '}
-                        {(() => {
-                          const rawTs =
-                            reqItem.requestedAt ||
-                            reqItem.createdAt ||
-                            reqItem.decidedAt ||
-                            reqItem.updatedAt;
-                          if (!rawTs) return '—';
-                          const parsed = new Date(rawTs);
-                          return Number.isNaN(parsed.getTime())
-                            ? '—'
-                            : parsed.toLocaleString(dateLocale);
-                        })()}
+                      <div className="text-[11px] text-slate-500 space-y-0.5">
+                        <div>
+                          <span
+                            data-testid={`user-password-state-${reqItem.userKey}`}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                              reqItem.hasPassword
+                                ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {reqItem.hasPassword
+                              ? isEn
+                                ? 'Password registered'
+                                : 'كلمة السر مسجلة'
+                              : isEn
+                                ? 'Password not registered'
+                                : 'كلمة السر غير مسجلة'}
+                          </span>
+                          {reqItem.passwordResetRequired && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 ms-1.5">
+                              {isEn ? 'Password change required' : 'يلزم تغيير كلمة السر'}
+                            </span>
+                          )}
+                          <span className="ms-2 font-mono">
+                            {isEn ? 'Devices:' : 'الأجهزة:'} {reqItem.deviceCount ?? 1}
+                          </span>
+                        </div>
+                        <div className="font-mono">
+                          {isEn ? 'Registered:' : 'تاريخ التسجيل:'}{' '}
+                          {(() => {
+                            const rawTs =
+                              reqItem.registeredAt ||
+                              reqItem.requestedAt ||
+                              reqItem.createdAt;
+                            if (!rawTs) return '—';
+                            const parsed = new Date(rawTs);
+                            return Number.isNaN(parsed.getTime())
+                              ? '—'
+                              : parsed.toLocaleString(dateLocale);
+                          })()}
+                          {' · '}
+                          {isEn ? 'Last login:' : 'آخر دخول:'}{' '}
+                          {(() => {
+                            if (!reqItem.lastLoginAt) return '—';
+                            const parsed = new Date(reqItem.lastLoginAt);
+                            return Number.isNaN(parsed.getTime())
+                              ? '—'
+                              : parsed.toLocaleString(dateLocale);
+                          })()}
+                        </div>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         type="button"
                         disabled={userApprovalBusyId === reqItem.userKey || reqItem.status === 'approved'}
@@ -3887,6 +4060,24 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                         className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
                       >
                         {isEn ? 'Suspend' : 'إيقاف'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={userApprovalBusyId === reqItem.userKey || !reqItem.hasPassword}
+                        data-testid={`force-password-change-${reqItem.userKey}`}
+                        onClick={() => void handleResetUserPassword(reqItem.userKey, 'force-change')}
+                        className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
+                      >
+                        {isEn ? 'Force password change' : 'إلزام تغيير كلمة السر'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={userApprovalBusyId === reqItem.userKey || !reqItem.hasPassword}
+                        data-testid={`reset-user-password-${reqItem.userKey}`}
+                        onClick={() => void handleResetUserPassword(reqItem.userKey, 'reset')}
+                        className="px-3 py-1.5 rounded-lg bg-slate-600 hover:bg-slate-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
+                      >
+                        {isEn ? 'Reset password' : 'إعادة تعيين كلمة السر'}
                       </button>
                     </div>
                   </div>
@@ -4198,6 +4389,44 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   </p>
                 );
               })()}
+            </div>
+            <div className="space-y-3 border-t border-slate-200/70 dark:border-slate-700/70 pt-4" data-testid="dashboard-comments-section">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                {isEn ? `Post Comments (${postComments.length})` : `تعليقات البوستات (${postComments.length})`}
+              </h3>
+              {postComments.length === 0 ? (
+                <p className="text-xs text-slate-500 italic">{isEn ? 'No comments yet.' : 'لا توجد تعليقات بعد.'}</p>
+              ) : postComments.map((c) => (
+                <div key={c.id} className="glass-subtle rounded-xl p-3 flex items-start justify-between gap-3 border border-slate-200 dark:border-slate-800">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold text-slate-700 dark:text-slate-200">{c.authorName || 'مستخدم'} · {new Date(c.createdAt).toLocaleString(dateLocale)}</p>
+                    <p className="text-xs text-slate-800 dark:text-slate-100 whitespace-pre-wrap">{c.text}</p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid={`dashboard-delete-comment-${c.id}`}
+                    disabled={moderationBusy}
+                    onClick={async () => {
+                      if (!window.confirm(isEn ? 'Delete this comment permanently?' : 'حذف هذا التعليق نهائياً؟')) return;
+                      setModerationBusy(true);
+                      const res = await deleteJsonFromBackendEndpoints<{ ok: boolean; error?: string }>(
+                        `/api/dashboard/posts/${encodeURIComponent(c.postId)}/comments/${encodeURIComponent(c.id)}`,
+                        { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+                      );
+                      setModerationBusy(false);
+                      if (res.ok) {
+                        setPostComments((prev) => prev.filter((x) => x.id !== c.id));
+                        showToast('success', isEn ? 'Comment deleted.' : 'تم حذف التعليق نهائياً.');
+                      } else {
+                        showToast('error', res.error || (isEn ? 'Could not delete comment.' : 'تعذر حذف التعليق.'));
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/25 cursor-pointer shrink-0"
+                  >
+                    {isEn ? 'Delete' : 'حذف نهائي'}
+                  </button>
+                </div>
+              ))}
             </div>
           </section>
         ) : activeView === 'chats' ? (

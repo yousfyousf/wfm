@@ -94,7 +94,7 @@ export function buildWhatsAppWebUrl(
   return `https://wa.me/?text=${encodedText}`;
 }
 
-export function triggerBlobDownload(blob: Blob, filename: string): void {
+function triggerAnchorDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -103,6 +103,34 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
   a.click();
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+  // Capacitor Android WebView has no download listener: an <a download>
+  // click on a blob: URL silently does nothing, so plain Excel/JSON
+  // exports were lost in the APK. Route through the native Filesystem +
+  // Share sheet instead (the user can save to Files/Drive/WhatsApp).
+  const cap =
+    typeof window !== 'undefined'
+      ? (window as unknown as { Capacitor?: { Plugins?: CapacitorPlugins } })
+          .Capacitor
+      : undefined;
+  if (cap?.Plugins?.Filesystem && cap?.Plugins?.Share) {
+    void shareExcelBlobNatively({
+      blob,
+      filename,
+      title: filename,
+      text: filename,
+    })
+      .then((outcome) => {
+        if (!outcome.shared && outcome.method !== 'cancelled') {
+          triggerAnchorDownload(blob, filename);
+        }
+      })
+      .catch(() => triggerAnchorDownload(blob, filename));
+    return;
+  }
+  triggerAnchorDownload(blob, filename);
 }
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {

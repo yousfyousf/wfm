@@ -13,9 +13,11 @@ import {
   type AnalyticsPanelConfigItem,
 } from './analyticsConfig';
 import type {
+  CodeTemplateDefinition,
   PublicSharedTemplate,
   SharedTemplateCategory,
 } from './templatesClient';
+import { validateCodeTemplateDefinition } from './flowmeterMonthlyTemplate';
 import {
   FLOWMETER_PHOTO_CUSTOM_KEY,
   FLOWMETER_READING_CUSTOM_KEY,
@@ -69,6 +71,8 @@ export interface PortableTemplateSchema {
     panels: AnalyticsPanelConfigItem[];
   };
   sampleRows?: Array<Record<string, unknown>>;
+  kind?: 'flowmeter_monthly' | 'code';
+  codeDefinition?: CodeTemplateDefinition;
 }
 
 export interface ImportedTemplateSummary {
@@ -386,6 +390,12 @@ export function normalizeAndEnsureTemplateCompatibility(
     ...(Array.isArray(input.sampleRows) && input.sampleRows.length > 0
       ? { sampleRows: input.sampleRows }
       : {}),
+    ...(input.kind === 'flowmeter_monthly' || input.kind === 'code'
+      ? { kind: input.kind }
+      : {}),
+    ...(input.kind === 'code' && validateCodeTemplateDefinition(input.codeDefinition).ok
+      ? { codeDefinition: validateCodeTemplateDefinition(input.codeDefinition).definition }
+      : {}),
   };
 }
 
@@ -473,6 +483,8 @@ export function toApplicableSharedTemplate(
     ...(normalized.sampleRows && normalized.sampleRows.length > 0
       ? { sampleRows: normalized.sampleRows }
       : {}),
+    ...(normalized.kind ? { kind: normalized.kind } : {}),
+    ...(normalized.codeDefinition ? { codeDefinition: normalized.codeDefinition } : {}),
     createdByName: 'قالب مستورد',
     createdAt: normalized.exportedAt,
     updatedAt: normalized.exportedAt,

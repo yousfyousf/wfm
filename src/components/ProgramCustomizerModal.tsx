@@ -50,6 +50,11 @@ import {
   type ScratchTemplateColumnInput,
   type TemplateRollbackSnapshot,
 } from '../utils/templateSchema';
+import {
+  FLOWMETER_MONTHLY_BUILTIN_TEMPLATE,
+  canHideReportsBoard,
+} from '../utils/flowmeterMonthlyTemplate';
+import { CodeTemplateDesigner } from './CodeTemplateDesigner';
 
 const EDITABLE_CORE_FIELDS = [
   { key: 'المقاول', ar: 'المقاول / الجهة', en: 'Contractor / Entity' },
@@ -1162,6 +1167,59 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
                 </button>
               </div>
 
+              {/* Optional Flowmeter Monthly Template (قراءة الفلوميتر + الكمية) */}
+              <div
+                data-testid="builtin-flowmeter-monthly-card"
+                className="glass-subtle rounded-2xl p-4 space-y-3 border border-emerald-500/40 bg-emerald-500/10"
+              >
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                  <Droplets className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>
+                    {isEn
+                      ? 'Optional Template: «Flowmeter Reading + Quantity» (37 regions)'
+                      : 'قالب اختياري — «قراءة الفلوميتر + الكمية» (37 منطقة)'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {isEn
+                    ? 'Fill before/after readings for every day of a month; quantity is calculated automatically, with a reading photo and indicators per region, and Excel export with live formulas. Add it only if you want it, and delete it from its board anytime.'
+                    : 'عبّئ قراءات قبل/بعد لكل يوم في الشهر والكمية تُحسب تلقائياً، مع صورة قراءة ومؤشرات لكل منطقة وتصدير Excel بصيغ حية. أضفه فقط إذا أردته، واحذفه من لوحته في أي وقت.'}
+                </p>
+                <button
+                  type="button"
+                  data-testid="activate-flowmeter-monthly-btn"
+                  onClick={() => {
+                    snapshotCurrentForRollback(FLOWMETER_MONTHLY_BUILTIN_TEMPLATE.name);
+                    onApplySharedTemplate(FLOWMETER_MONTHLY_BUILTIN_TEMPLATE);
+                    setFeedback({
+                      type: 'success',
+                      text: isEn
+                        ? 'Added the Flowmeter Reading + Quantity template.'
+                        : 'تمت إضافة قالب «قراءة الفلوميتر + الكمية».',
+                    });
+                    onClose();
+                  }}
+                  className="accent-btn inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{isEn ? 'Add Flowmeter Monthly Template' : 'إضافة قالب قراءة الفلوميتر الشهري'}</span>
+                </button>
+              </div>
+
+              {/* Design a template with code (safe declarative JSON) */}
+              <CodeTemplateDesigner
+                isEn={isEn}
+                onApplyTemplate={(tpl) => {
+                  snapshotCurrentForRollback(tpl.name);
+                  onApplySharedTemplate(tpl);
+                  setFeedback({
+                    type: 'success',
+                    text: isEn ? `Added code-designed template "${tpl.name}".` : `تمت إضافة القالب المصمم بالكود «${tpl.name}».`,
+                  });
+                  onClose();
+                }}
+              />
+
               {/* Create Custom Template From Scratch Section */}
               <div
                 data-testid="create-template-scratch-section"
@@ -1514,8 +1572,18 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
                     <button
                       type="button"
                       data-testid="toggle-default-workspace-visibility-btn"
-                      disabled={!isDefaultWorkspaceHidden && !hasTemplateTabs}
-                      onClick={() => onToggleDefaultWorkspaceHidden(!isDefaultWorkspaceHidden)}
+                      disabled={!isDefaultWorkspaceHidden && !canHideReportsBoard(hasTemplateTabs ? 1 : 0)}
+                      onClick={() => {
+                        if (!isDefaultWorkspaceHidden) {
+                          const ok = window.confirm(
+                            isEn
+                              ? 'Delete the Reports Board tab? This is only possible because another template board exists, and records stay preserved and restorable.'
+                              : 'حذف تبويب «لوحة البلاغات»؟ هذا ممكن فقط لوجود قالب آخر، وستبقى السجلات محفوظة وقابلة للاستعادة.'
+                          );
+                          if (!ok) return;
+                        }
+                        onToggleDefaultWorkspaceHidden(!isDefaultWorkspaceHidden);
+                      }}
                       className={`rounded-lg px-3 py-1.5 text-xs font-bold border transition-colors cursor-pointer ${
                         isDefaultWorkspaceHidden
                           ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
@@ -1527,8 +1595,8 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
                           ? 'Restore Reports Board Tab'
                           : 'استعادة تبويب «لوحة البلاغات»'
                         : isEn
-                        ? 'Hide Reports Board Tab'
-                        : 'إخفاء تبويب «لوحة البلاغات»'}
+                        ? 'Delete Reports Board Tab'
+                        : 'حذف تبويب «لوحة البلاغات»'}
                     </button>
                     {onPinPrimaryTab && pinnedPrimaryTabId !== 'workspace' && !isDefaultWorkspaceHidden && (
                       <button

@@ -1,6 +1,5 @@
 import type * as ExcelJS from 'exceljs';
 import { loadExcelJS } from './exceljsLazy';
-import JSZip from 'jszip';
 import {
   EXCEL_COLUMNS,
   formatArabicMonthLabel,
@@ -13,10 +12,33 @@ import {
 } from './reportLogic';
 import {
   DEFAULT_EXCEL_STYLE_CONFIG,
+  excelNumberFormatCode,
+  normalizeExcelStyleConfig,
   resolveEffectiveExcelHeaderColor,
+  resolveSheetRightToLeft,
   type ExcelTableStyleConfig,
 } from './excelStyleConfig';
+import {
+  applyExcelPrintSetup,
+  excelBodyAlignment,
+  excelBodyFont,
+  excelCellBorders,
+  excelHeaderAlignment,
+  excelHeaderBorders,
+  excelHeaderFill,
+  excelHeaderFont,
+  excelZebraFill,
+  scaledColumnWidth,
+} from './excelStyleApply';
 import type { SupportedLanguage } from './i18n';
+import {
+  addFloatingCellImage,
+  ensureExcelCompatibleImage,
+  isExcelCompatibleImage,
+  FLOATING_IMAGE_COLUMN_WIDTH,
+  FLOATING_IMAGE_ROW_HEIGHT,
+  normalizeFloatingCellAnchors,
+} from './excelImageAnchor';
 import {
   buildFlowmeterMonthlyMatrix,
   formatDateToIsoYmd,
@@ -32,11 +54,6 @@ const COLUMN_WIDTHS = [6, 14, 22, 16, 20, 15, 15, 19, 15, 16, 22, 16, 28, 19, 19
 
 function assignmentFormula(rowIdx: number): string {
   return `IFERROR(ROUND(((DATE(VALUE(RIGHT(I${rowIdx},4)),VALUE(MID(I${rowIdx},4,2)),VALUE(LEFT(I${rowIdx},2)))+TIMEVALUE(J${rowIdx}))-(DATE(VALUE(RIGHT(F${rowIdx},4)),VALUE(MID(F${rowIdx},4,2)),VALUE(LEFT(F${rowIdx},2)))+TIMEVALUE(G${rowIdx})))*1440,0),0)`;
-}
-
-function getImageExtension(dataUrl: string): 'png' | 'jpeg' {
-  if (dataUrl.startsWith('data:image/png')) return 'png';
-  return 'jpeg';
 }
 
 function getExcelColumnLetter(colNum: number): string {
@@ -57,7 +74,7 @@ export interface ExcelExportOptions {
   columnOrder?: string[];
   columnTitles?: Record<string, string>;
   hiddenColumns?: string[];
-  styleConfig?: ExcelTableStyleConfig;
+  styleConfig?: Partial<ExcelTableStyleConfig>;
   activeAccentColor?: string;
   language?: SupportedLanguage;
   programName?: string;
@@ -139,14 +156,25 @@ function appendFlowmeterMatrixWorksheet(params: {
   const totalColIdx = leadingCols + 1 + dates.length * subCols;
   const totalColLetter = getExcelColumnLetter(totalColIdx);
 
+  const freezeCols = Math.max(leadingCols, effStyle.freezeColumns);
   const ws = workbook.addWorksheet(safeName, {
     views: [
       {
         rightToLeft,
-        ...(effStyle.freezeHeader ? { state: 'frozen', xSplit: leadingCols, ySplit: 2 } : {}),
+        ...(effStyle.freezeHeader || effStyle.freezeColumns > 0
+          ? {
+              state: 'frozen' as const,
+              xSplit: freezeCols,
+              ySplit: effStyle.freezeHeader ? 2 : 0,
+            }
+          : {}),
         showGridLines: effStyle.showGridlines,
       },
     ],
+  });
+  applyExcelPrintSetup(ws, effStyle, {
+    fallbackTitle: options.programName,
+    headerRowCount: 2,
   });
 
   const monthHeaderLabel = options.selectedMonth
@@ -173,8 +201,8 @@ function appendFlowmeterMatrixWorksheet(params: {
 
   const r1 = ws.addRow(row1Values);
   const r2 = ws.addRow(row2Values);
-  r1.height = 28;
-  r2.height = 28;
+  r1.height = Math.max(28, effStyle.headerFontSize * 2.4);
+  r2.height = Math.max(28, effStyle.headerFontSize * 2.4);
 
   // Merge leading columns (CITY + name for daily-pumping) and each date header block
   for (let lc = 1; lc <= leadingCols; lc += 1) {
@@ -189,64 +217,37 @@ function appendFlowmeterMatrixWorksheet(params: {
     }
   });
 
-  const headerBorder: Partial<ExcelJS.Borders> = {
-    top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-    bottom: { style: 'medium', color: { argb: 'FF94A3B8' } },
-    left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-    right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-  };
-  const cellBorders: Partial<ExcelJS.Borders> = effStyle.showGridlines
-    ? {
-        top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-      }
-    : {
-        bottom: { style: 'hair', color: { argb: 'FFE2E8F0' } },
-      };
+  const headerBorder = excelHeaderBorders(effStyle, headerHex);
+  const cellBorders = excelCellBorders(effStyle);
 
   [r1, r2].forEach((hdrRow) => {
     for (let c = 1; c <= totalColIdx; c += 1) {
       const cell = hdrRow.getCell(c);
-      cell.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: `FF${headerHex}` },
-      };
-      cell.font = {
-        name: 'Cairo',
-        size: 11,
-        bold: true,
-        color: { argb: 'FFFFFFFF' },
-      };
-      cell.alignment = {
-        horizontal: 'center',
-        vertical: 'middle',
-        wrapText: true,
-      };
+      cell.fill = excelHeaderFill(headerHex);
+      cell.font = excelHeaderFont(effStyle);
+      cell.alignment = excelHeaderAlignment(effStyle);
       cell.border = headerBorder;
     }
   });
 
-  ws.getColumn(1).width = isDailyPumping ? 18 : 34;
+  ws.getColumn(1).width = scaledColumnWidth(isDailyPumping ? 18 : 34, effStyle);
   if (isDailyPumping) {
-    ws.getColumn(2).width = 34;
+    ws.getColumn(2).width = scaledColumnWidth(34, effStyle);
   }
   dates.forEach((_d, dIdx) => {
     const startCol = leadingCols + 1 + dIdx * subCols;
     if (isDailyPumping) {
-      ws.getColumn(startCol).width = 14; // قبل
-      ws.getColumn(startCol + 1).width = 14; // بعد
-      ws.getColumn(startCol + 2).width = 16; // الكمية
-      ws.getColumn(startCol + 3).width = 19; // صورة الفلوميتر
+      ws.getColumn(startCol).width = scaledColumnWidth(14, effStyle); // قبل
+      ws.getColumn(startCol + 1).width = scaledColumnWidth(14, effStyle); // بعد
+      ws.getColumn(startCol + 2).width = scaledColumnWidth(16, effStyle); // الكمية
+      ws.getColumn(startCol + 3).width = scaledColumnWidth(19, effStyle, FLOATING_IMAGE_COLUMN_WIDTH); // صورة الفلوميتر
     } else {
-      ws.getColumn(startCol).width = 19; // photo cell width
-      ws.getColumn(startCol + 1).width = 16; // reading
-      ws.getColumn(startCol + 2).width = 17; // consumed
+      ws.getColumn(startCol).width = scaledColumnWidth(19, effStyle, FLOATING_IMAGE_COLUMN_WIDTH); // photo cell width
+      ws.getColumn(startCol + 1).width = scaledColumnWidth(16, effStyle); // reading
+      ws.getColumn(startCol + 2).width = scaledColumnWidth(17, effStyle); // consumed
     }
   });
-  ws.getColumn(totalColIdx).width = 16;
+  ws.getColumn(totalColIdx).width = scaledColumnWidth(16, effStyle);
 
   matrix.locations.forEach((loc, idx) => {
     const excelRowNum = 3 + idx;
@@ -321,7 +322,7 @@ function appendFlowmeterMatrixWorksheet(params: {
     );
 
     const row = ws.addRow(rowValues);
-    row.height = pendingImages.length > 0 ? 68 : 24;
+    row.height = pendingImages.length > 0 ? Math.max(FLOATING_IMAGE_ROW_HEIGHT, effStyle.rowHeight) : effStyle.rowHeight;
 
     for (let c = 1; c <= totalColIdx; c += 1) {
       const cell = row.getCell(c);
@@ -331,8 +332,8 @@ function appendFlowmeterMatrixWorksheet(params: {
       const isNegativeCell = negativeDeltaCols.has(c);
 
       cell.font = {
-        name: 'Cairo',
-        size: 10,
+        name: effStyle.headerFontName,
+        size: effStyle.bodyFontSize,
         bold: isLocCol || isTotalCol || isNegativeCell,
         italic: isCarriedCell,
         color: {
@@ -346,10 +347,18 @@ function appendFlowmeterMatrixWorksheet(params: {
         },
       };
       cell.alignment = {
-        horizontal: isLocCol ? (rightToLeft ? 'right' : 'left') : 'center',
+        horizontal: isLocCol
+          ? rightToLeft
+            ? 'right'
+            : 'left'
+          : effStyle.textAlign,
         vertical: 'middle',
-        wrapText: true,
+        wrapText: effStyle.wrapText,
       };
+      if (typeof cell.value === 'number' || (cell.value && typeof cell.value === 'object')) {
+        const fmt = excelNumberFormatCode(effStyle);
+        if (fmt && !isLocCol) cell.numFmt = fmt;
+      }
       cell.border = cellBorders;
       if (isNegativeCell) {
         // تنبيه واضح: القراءة بعد < قبل
@@ -359,28 +368,16 @@ function appendFlowmeterMatrixWorksheet(params: {
           fgColor: { argb: 'FFFEE2E2' },
         };
       } else if (effStyle.zebraStriping && idx % 2 === 1) {
-        cell.fill = {
-          type: 'pattern',
-          pattern: 'solid',
-          fgColor: { argb: 'FFF8FAFC' },
-        };
+        cell.fill = excelZebraFill(effStyle);
       }
     }
 
     for (const img of pendingImages) {
-      const imgId = workbook.addImage({
-        base64: img.dataUrl,
-        extension: getImageExtension(img.dataUrl),
-      });
-      ws.addImage(imgId, {
-        tl: { col: img.colIdxZeroBased + 0.05, row: excelRowNum - 1 + 0.06 },
-        br: { col: img.colIdxZeroBased + 0.95, row: excelRowNum - 1 + 0.94 },
-        editAs: 'twoCell',
-      } as unknown as Parameters<typeof ws.addImage>[1]);
-      // تضخيم ارتفاع الصف ليتسع للصورة العائمة
+      addFloatingCellImage(workbook, ws, img.dataUrl, img.colIdxZeroBased, excelRowNum - 1);
+      // تضخيم ارتفاع الصف ليتسع للصورة العائمة المرتبطة بالخلية
       const imgRow = ws.getRow(excelRowNum);
-      if ((imgRow.height || 0) < 68) {
-        imgRow.height = 68;
+      if ((imgRow.height || 0) < FLOATING_IMAGE_ROW_HEIGHT) {
+        imgRow.height = FLOATING_IMAGE_ROW_HEIGHT;
       }
     }
   });
@@ -416,42 +413,68 @@ function appendFlowmeterMatrixWorksheet(params: {
     });
 
     const totalsRow = ws.addRow(totalsValues);
-    totalsRow.height = 26;
+    totalsRow.height = Math.max(26, effStyle.rowHeight);
     for (let c = 1; c <= totalColIdx; c += 1) {
       const cell = totalsRow.getCell(c);
-      cell.font = {
-        name: 'Cairo',
-        size: 10,
+      cell.font = excelBodyFont(effStyle, {
         bold: true,
         color: { argb: `FF${headerHex}` },
-      };
+      });
       cell.fill = {
         type: 'pattern',
         pattern: 'solid',
         fgColor: { argb: 'FFE2E8F0' },
       };
-      cell.alignment = {
-        horizontal: 'center',
-        vertical: 'middle',
-      };
+      cell.alignment = excelBodyAlignment(effStyle);
       cell.border = {
         top: { style: 'medium', color: { argb: `FF${headerHex}` } },
         bottom: { style: 'double', color: { argb: `FF${headerHex}` } },
-        left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        left: cellBorders.left,
+        right: cellBorders.right,
       };
     }
   }
 
   const lastFilterRow = Math.max(2, 2 + matrix.locations.length);
-  ws.autoFilter = `A2:${totalColLetter}${lastFilterRow}`;
+  if (effStyle.autoFilter) ws.autoFilter = `A2:${totalColLetter}${lastFilterRow}`;
 }
 
 export async function exportReportsToExcelBlob(
-  reports: ReportRecord[],
+  inputReports: ReportRecord[],
   customColumns: CustomColumn[] = [],
   targetMonthOrOptions?: string | ExcelExportOptions
 ): Promise<Blob> {
+  // توافق الإصدارات القديمة: أي صورة غير PNG/JPEG تُحوَّل إلى JPEG
+  const reports: ReportRecord[] = await Promise.all(
+    inputReports.map(async (rec) => {
+      const needsFix =
+        (rec.beforeImageDataUrl && !isExcelCompatibleImage(rec.beforeImageDataUrl)) ||
+        (rec.afterImageDataUrl && !isExcelCompatibleImage(rec.afterImageDataUrl)) ||
+        Object.values(rec.customValues || {}).some(
+          (v) =>
+            typeof v === 'string' &&
+            v.startsWith('data:image/') &&
+            !isExcelCompatibleImage(v)
+        );
+      if (!needsFix) return rec;
+      const customValues = { ...(rec.customValues || {}) };
+      for (const [k, v] of Object.entries(customValues)) {
+        if (typeof v === 'string' && v.startsWith('data:image/')) {
+          customValues[k] = await ensureExcelCompatibleImage(v);
+        }
+      }
+      return {
+        ...rec,
+        beforeImageDataUrl: rec.beforeImageDataUrl
+          ? await ensureExcelCompatibleImage(rec.beforeImageDataUrl)
+          : rec.beforeImageDataUrl,
+        afterImageDataUrl: rec.afterImageDataUrl
+          ? await ensureExcelCompatibleImage(rec.afterImageDataUrl)
+          : rec.afterImageDataUrl,
+        customValues,
+      };
+    })
+  );
   const ExcelJSModule = await loadExcelJS();
   const workbook = new ExcelJSModule.Workbook();
   const options: ExcelExportOptions =
@@ -463,14 +486,16 @@ export async function exportReportsToExcelBlob(
   workbook.created = new Date();
 
   const isSummary = options.exportFormat === 'summary';
-  const effStyle: ExcelTableStyleConfig = options.styleConfig ?? DEFAULT_EXCEL_STYLE_CONFIG;
+  const effStyle: ExcelTableStyleConfig = normalizeExcelStyleConfig(
+    options.styleConfig ?? DEFAULT_EXCEL_STYLE_CONFIG
+  );
   const headerHex = resolveEffectiveExcelHeaderColor(
     effStyle,
     options.activeAccentColor
   )
     .replace('#', '')
     .toUpperCase();
-  const rightToLeft = options.language !== 'en';
+  const rightToLeft = resolveSheetRightToLeft(effStyle, options.language);
 
   const sheetEntries = groupReportsByExportMode(
     reports,
@@ -528,63 +553,59 @@ export async function exportReportsToExcelBlob(
       views: [
         {
           rightToLeft,
-          ...(effStyle.freezeHeader ? { state: 'frozen', ySplit: 1 } : {}),
+          ...(effStyle.freezeHeader || effStyle.freezeColumns > 0
+            ? {
+                state: 'frozen' as const,
+                xSplit: effStyle.freezeColumns,
+                ySplit: effStyle.freezeHeader ? 1 : 0,
+              }
+            : {}),
           showGridLines: effStyle.showGridlines,
         },
       ],
     });
+    applyExcelPrintSetup(ws, effStyle, {
+      fallbackTitle: options.programName,
+      headerRowCount: 1,
+    });
 
     const headerRow = ws.addRow(allHeaders);
-    headerRow.height = 30;
+    headerRow.height = Math.max(30, effStyle.headerFontSize * 2.6);
     const summaryWidths = [6, 14, 16, 20, 15, 16, 21, 15, 17];
     const measuredColWidths = allHeaders.map((hdr, idx) => {
+      const colMeta = !isSummary ? resolvedColumns[idx] : undefined;
+      const isImageCol =
+        colMeta?.key === 'صورة قبل' ||
+        colMeta?.key === 'صورة بعد' ||
+        (colMeta?.isCustom && colMeta.customType === 'image');
       const base = isSummary
         ? (summaryWidths[idx] ?? 16)
-        : (COLUMN_WIDTHS[idx] ?? 18);
+        : Math.max(
+            COLUMN_WIDTHS[idx] ?? 18,
+            isImageCol ? FLOATING_IMAGE_COLUMN_WIDTH : 0
+          );
       return effStyle.autoColumnWidth
         ? Math.max(base, Math.min(36, String(hdr || '').length + 5))
         : base;
     });
 
-    const cellBorders: Partial<ExcelJS.Borders> = effStyle.showGridlines
-      ? {
-          top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-          bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-          left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-          right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-        }
-      : {
-          bottom: { style: 'hair', color: { argb: 'FFE2E8F0' } },
-        };
+    const cellBorders = excelCellBorders(effStyle);
 
     headerRow.eachCell((cell, colNum) => {
-      cell.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: `FF${headerHex}` },
-      };
-      cell.font = {
-        name: 'Cairo',
-        size: 11,
-        bold: true,
-        color: { argb: 'FFFFFFFF' },
-      };
-      cell.alignment = {
-        horizontal: 'center',
-        vertical: 'middle',
-        wrapText: true,
-      };
-      cell.border = effStyle.showGridlines
-        ? {
-            top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-            bottom: { style: 'medium', color: { argb: 'FF94A3B8' } },
-            left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-            right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-          }
-        : {
-            bottom: { style: 'medium', color: { argb: `FF${headerHex}` } },
-          };
-      ws.getColumn(colNum).width = measuredColWidths[colNum - 1] ?? 18;
+      cell.fill = excelHeaderFill(headerHex);
+      cell.font = excelHeaderFont(effStyle);
+      cell.alignment = excelHeaderAlignment(effStyle);
+      cell.border = excelHeaderBorders(effStyle, headerHex);
+      const colMeta = !isSummary ? resolvedColumns[colNum - 1] : undefined;
+      const isImageCol =
+        colMeta?.key === 'صورة قبل' ||
+        colMeta?.key === 'صورة بعد' ||
+        (colMeta?.isCustom && colMeta.customType === 'image');
+      ws.getColumn(colNum).width = scaledColumnWidth(
+        measuredColWidths[colNum - 1] ?? 18,
+        effStyle,
+        isImageCol ? FLOATING_IMAGE_COLUMN_WIDTH : 0
+      );
     });
 
     rows.forEach((rec, index) => {
@@ -695,27 +716,27 @@ export async function exportReportsToExcelBlob(
       const hasImages =
         !isSummary &&
         (Boolean(rec.beforeImageDataUrl || rec.afterImageDataUrl) || hasCustomImage);
-      row.height = hasImages ? 68 : 24;
+      row.height = hasImages
+        ? Math.max(FLOATING_IMAGE_ROW_HEIGHT, effStyle.rowHeight)
+        : effStyle.rowHeight;
 
       const woColIdx = resolvedColumns.findIndex((c) => c.key === 'أمر العمل \\ العملية');
       row.eachCell((cell, colNum) => {
-        cell.font = {
-          name: 'Cairo',
-          size: 10,
-          color: { argb: 'FF0F172A' },
-        };
-        cell.alignment = {
-          horizontal: 'center',
-          vertical: 'middle',
-          wrapText: true,
-        };
+        cell.font = excelBodyFont(effStyle);
+        cell.alignment = excelBodyAlignment(effStyle);
         cell.border = cellBorders;
         if (effStyle.zebraStriping && seq % 2 === 0) {
-          cell.fill = {
-            type: 'pattern',
-            pattern: 'solid',
-            fgColor: { argb: 'FFF8FAFC' },
-          };
+          cell.fill = excelZebraFill(effStyle);
+        }
+        const numFmt = excelNumberFormatCode(effStyle);
+        if (
+          numFmt &&
+          (typeof cell.value === 'number' ||
+            (cell.value !== null &&
+              typeof cell.value === 'object' &&
+              'formula' in (cell.value as unknown as Record<string, unknown>)))
+        ) {
+          cell.numFmt = numFmt;
         }
         const colMeta = !isSummary ? resolvedColumns[colNum - 1] : undefined;
         if (
@@ -733,27 +754,11 @@ export async function exportReportsToExcelBlob(
       const afterColIdx = resolvedColumns.findIndex((c) => c.key === 'صورة بعد');
 
       if (!isSummary && beforeColIdx !== -1 && rec.beforeImageDataUrl) {
-        const imgId = workbook.addImage({
-          base64: rec.beforeImageDataUrl,
-          extension: getImageExtension(rec.beforeImageDataUrl),
-        });
-        ws.addImage(imgId, {
-          tl: { col: beforeColIdx + 0.05, row: excelRowNum - 1 + 0.06 },
-          br: { col: beforeColIdx + 0.95, row: excelRowNum - 1 + 0.94 },
-          editAs: 'twoCell',
-        } as unknown as Parameters<typeof ws.addImage>[1]);
+        addFloatingCellImage(workbook, ws, rec.beforeImageDataUrl, beforeColIdx, excelRowNum - 1);
       }
 
       if (!isSummary && afterColIdx !== -1 && rec.afterImageDataUrl) {
-        const imgId = workbook.addImage({
-          base64: rec.afterImageDataUrl,
-          extension: getImageExtension(rec.afterImageDataUrl),
-        });
-        ws.addImage(imgId, {
-          tl: { col: afterColIdx + 0.05, row: excelRowNum - 1 + 0.06 },
-          br: { col: afterColIdx + 0.95, row: excelRowNum - 1 + 0.94 },
-          editAs: 'twoCell',
-        } as unknown as Parameters<typeof ws.addImage>[1]);
+        addFloatingCellImage(workbook, ws, rec.afterImageDataUrl, afterColIdx, excelRowNum - 1);
       }
 
       if (!isSummary) {
@@ -763,16 +768,8 @@ export async function exportReportsToExcelBlob(
             rec.customValues?.[col.customId || col.key] ??
             rec.customValues?.[col.title] ??
             '';
-          if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) {
-            const imgId = workbook.addImage({
-              base64: dataUrl,
-              extension: getImageExtension(dataUrl),
-            });
-            ws.addImage(imgId, {
-              tl: { col: colIdx + 0.05, row: excelRowNum - 1 + 0.06 },
-              br: { col: colIdx + 0.95, row: excelRowNum - 1 + 0.94 },
-              editAs: 'twoCell',
-            } as unknown as Parameters<typeof ws.addImage>[1]);
+          if (typeof dataUrl === 'string') {
+            addFloatingCellImage(workbook, ws, dataUrl, colIdx, excelRowNum - 1);
           }
         });
       }
@@ -780,7 +777,16 @@ export async function exportReportsToExcelBlob(
 
     if (effStyle.autoColumnWidth) {
       measuredColWidths.forEach((w, idx) => {
-        ws.getColumn(idx + 1).width = w;
+        const colMeta = !isSummary ? resolvedColumns[idx] : undefined;
+        const isImageCol =
+          colMeta?.key === 'صورة قبل' ||
+          colMeta?.key === 'صورة بعد' ||
+          (colMeta?.isCustom && colMeta.customType === 'image');
+        ws.getColumn(idx + 1).width = scaledColumnWidth(
+          w,
+          effStyle,
+          isImageCol ? FLOATING_IMAGE_COLUMN_WIDTH : 0
+        );
       });
     }
 
@@ -805,34 +811,29 @@ export async function exportReportsToExcelBlob(
         return '';
       });
       const totalsRow = ws.addRow(totalsValues);
-      totalsRow.height = 26;
+      totalsRow.height = Math.max(26, effStyle.rowHeight);
       totalsRow.eachCell((cell) => {
-        cell.font = {
-          name: 'Cairo',
-          size: 10,
+        cell.font = excelBodyFont(effStyle, {
           bold: true,
           color: { argb: `FF${headerHex}` },
-        };
+        });
         cell.fill = {
           type: 'pattern',
           pattern: 'solid',
           fgColor: { argb: 'FFE2E8F0' },
         };
-        cell.alignment = {
-          horizontal: 'center',
-          vertical: 'middle',
-        };
+        cell.alignment = excelBodyAlignment(effStyle);
         cell.border = {
           top: { style: 'medium', color: { argb: `FF${headerHex}` } },
           bottom: { style: 'double', color: { argb: `FF${headerHex}` } },
-          left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-          right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          left: cellBorders.left,
+          right: cellBorders.right,
         };
       });
     }
 
     const lastRow = Math.max(1, rows.length + 1);
-    ws.autoFilter = `A1:${lastColLetter}${lastRow}`;
+    if (effStyle.autoFilter) ws.autoFilter = `A1:${lastColLetter}${lastRow}`;
   }
 
   const rawBuffer = await workbook.xlsx.writeBuffer();
@@ -840,76 +841,4 @@ export async function exportReportsToExcelBlob(
   return new Blob([normalizedBuffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
-}
-
-// Ensures every drawing image uses Excel 2007/2010/2012/2019/365 compatible
-// floating twoCellAnchor (Move and size with cells) with non-zero xfrm extents
-// and without Excel 2016+/365-only creationId or in-cell richData tags.
-async function normalizeFloatingCellAnchors(
-  rawBuffer: ArrayBuffer | Uint8Array
-): Promise<ArrayBuffer> {
-  const zip = await JSZip.loadAsync(rawBuffer);
-  const drawingPaths = Object.keys(zip.files).filter((name) =>
-    /^xl\/drawings\/drawing\d+\.xml$/i.test(name)
-  );
-
-  if (drawingPaths.length === 0) {
-    if (rawBuffer instanceof Uint8Array) {
-      return rawBuffer.slice().buffer;
-    }
-    return rawBuffer;
-  }
-
-  // Cell N/O dimensions: width ~19 chars (~1,314,450 EMUs), row height 68pt (863,600 EMUs)
-  const PAD_X = 47625;
-  const PAD_Y = 47625;
-  const END_X = 1238250;
-  const END_Y = 815975;
-  const EXT_CX = END_X - PAD_X;
-  const EXT_CY = END_Y - PAD_Y;
-
-  for (const dPath of drawingPaths) {
-    const file = zip.file(dPath);
-    if (!file) continue;
-    let xml = await file.async('string');
-
-    // Normalize <xdr:twoCellAnchor ...> blocks to bind both corners inside the same cell
-    xml = xml.replace(
-      /<xdr:twoCellAnchor\b[^>]*>([\s\S]*?)<\/xdr:twoCellAnchor>/g,
-      (_full, inner: string) => {
-        const fromColMatch = /<xdr:from>[\s\S]*?<xdr:col>(\d+)<\/xdr:col>[\s\S]*?<xdr:row>(\d+)<\/xdr:row>[\s\S]*?<\/xdr:from>/.exec(
-          inner
-        );
-        if (!fromColMatch) {
-          return `<xdr:twoCellAnchor editAs="twoCell">${inner}</xdr:twoCellAnchor>`;
-        }
-        const col = fromColMatch[1];
-        const row = fromColMatch[2];
-
-        const updated = inner
-          .replace(
-            /<xdr:from>[\s\S]*?<\/xdr:from>/,
-            `<xdr:from><xdr:col>${col}</xdr:col><xdr:colOff>${PAD_X}</xdr:colOff><xdr:row>${row}</xdr:row><xdr:rowOff>${PAD_Y}</xdr:rowOff></xdr:from>`
-          )
-          .replace(
-            /<xdr:to>[\s\S]*?<\/xdr:to>/,
-            `<xdr:to><xdr:col>${col}</xdr:col><xdr:colOff>${END_X}</xdr:colOff><xdr:row>${row}</xdr:row><xdr:rowOff>${END_Y}</xdr:rowOff></xdr:to>`
-          )
-          .replace(
-            /<a:xfrm><a:off x="0" y="0"\s*\/><a:ext cx="0" cy="0"\s*\/><\/a:xfrm>/g,
-            `<a:xfrm><a:off x="0" y="0"/><a:ext cx="${EXT_CX}" cy="${EXT_CY}"/></a:xfrm>`
-          )
-          .replace(
-            /<a:extLst><a:ext uri="\{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236\}">[\s\S]*?<\/a:ext><\/a:extLst>/g,
-            ''
-          );
-
-        return `<xdr:twoCellAnchor editAs="twoCell">${updated}</xdr:twoCellAnchor>`;
-      }
-    );
-
-    zip.file(dPath, xml);
-  }
-
-  return zip.generateAsync({ type: 'arraybuffer' });
 }

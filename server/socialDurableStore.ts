@@ -1,0 +1,62 @@
+import { createPool, isSqlConfigured } from '../src/db/index.ts';
+import type { SocialCollectionName, SocialDurableAdapter } from './socialStore.js';
+
+/**
+ * Durable social/community storage in Postgres (Cloud SQL).
+ *
+ * Why: Cloud Run container filesystems are ephemeral and every instance has
+ * its own copy, so JSON files under .data lose posts/messages on deploy,
+ * restart, or when a request lands on a different instance. When SQL_* env
+ * vars are configured, community collections live in this table instead and
+ * survive updates; local JSON files remain only as a cache/fallback.
+ */
+export function createPostgresSocialAdapter(): SocialDurableAdapter | null {
+  if (!isSqlConfigured()) return null;
+  const pool = createPool();
+  if (!pool) return null;
+  let tableReady: Promise<void> | null = null;
+  const ensureTable = () => {
+    if (!tableReady) {
+      tableReady = pool
+        .query(
+          `CREATE TABLE IF NOT EXISTS wfm_social_store (
+             collection TEXT PRIMARY KEY,
+             payload JSONB NOT NULL,
+             version BIGINT NOT NULL DEFAULT 1,
+             updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+           )`
+        )
+        .then(() => undefined)
+        .catch((err) => {
+          tableReady = null;
+          throw err;
+        });
+    }
+    return tableReady;
+  };
+  return {
+    async load() {
+      await ensureTable();
+      const res = await pool.query<{ collection: string; payload: unknown }>(
+        'SELECT collection, payload FROM wfm_social_store'
+      );
+      const out: Partial<Record<SocialCollectionName, unknown>> = {};
+      for (const row of res.rows) {
+        out[row.collection as SocialCollectionName] = row.payload;
+      }
+      return out;
+    },
+    async save(collection, data) {
+      await ensureTable();
+      await pool.query(
+        `INSERT INTO wfm_social_store (collection, payload, version, updated_at)
+         VALUES ($1, $2::jsonb, 1, now())
+         ON CONFLICT (collection) DO UPDATE
+           SET payload = EXCLUDED.payload,
+               version = wfm_social_store.version + 1,
+               updated_at = now()`,
+        [collection, JSON.stringify(data)]
+      );
+    },
+  };
+}

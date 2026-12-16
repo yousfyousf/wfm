@@ -19,7 +19,7 @@ test('normalizeCanonicalPhoneDigits standardizes Egyptian/Saudi/Arabic-numeral n
   assert.equal(normalizeCanonicalPhoneDigits('00966501234567'), '966501234567');
 });
 
-test('cross-device author can update and delete their own post via matching phone number', () => {
+test('cross-device author can update own post, but only owner dashboard can delete any post', () => {
   const store = createSocialStore();
 
   const created = store.createPost({
@@ -51,12 +51,21 @@ test('cross-device author can update and delete their own post via matching phon
   assert.equal(forbiddenDel.ok, false);
   assert.equal(forbiddenDel.status, 403);
 
-  // Author on dev_B can delete
-  const allowedDel = store.deletePost({
+  // Even the author cannot delete: deletion is owner-dashboard only
+  const authorDel = store.deletePost({
     postId: created.id,
     callerKey: 'dev_B',
     callerDeviceId: 'dev_B',
     callerPhone: '+966501234567',
+  });
+  assert.equal(authorDel.ok, false);
+  assert.equal(authorDel.status, 403);
+  assert.equal(store.listPosts().length, 1);
+
+  const allowedDel = store.deletePost({
+    postId: created.id,
+    callerKey: 'owner',
+    isOwner: true,
   });
   assert.equal(allowedDel.ok, true);
   assert.equal(store.listPosts().length, 0);
@@ -166,7 +175,7 @@ test('createSocialStore enforces separate posts vs chat filter scopes and dedupl
   }
 });
 
-test('ensureWelcomePost seeds pinned welcome post once without duplicates, enforces official copy, and updates legacy posts in-place', () => {
+test('ensureWelcomePost seeds once, preserves owner edits across restarts, and never resurrects after owner deletion', () => {
   const store = createSocialStore();
   assert.equal(store.listPosts().length, 0);
 
@@ -175,6 +184,7 @@ test('ensureWelcomePost seeds pinned welcome post once without duplicates, enfor
 
   const w1 = store.ensureWelcomePost();
   const w2 = store.ensureWelcomePost();
+  assert.ok(w1 && w2);
   assert.equal(w1.id, WELCOME_PINNED_POST_ID);
   assert.equal(w1.authorName, 'إدارة نظام المتابعة');
   assert.equal(w1.isPinned, true);
@@ -182,17 +192,17 @@ test('ensureWelcomePost seeds pinned welcome post once without duplicates, enfor
   assert.equal(w2.id, w1.id);
   assert.equal(store.listPosts().length, 1);
 
-  // Legacy welcome post updated via ensureWelcomePost migrates cleanly in-place
+  // Owner edit must survive ensureWelcomePost (restart/update) unchanged
   store.updatePost({
     postId: WELCOME_PINNED_POST_ID,
     callerKey: 'system_admin',
     isOwner: true,
-    text: 'نص قديم للترحيب',
+    text: 'نص ترحيبي عدّله المالك',
   });
   const migrated = store.ensureWelcomePost();
+  assert.ok(migrated);
   assert.equal(migrated.id, WELCOME_PINNED_POST_ID);
-  assert.equal(migrated.authorName, 'إدارة نظام المتابعة');
-  assert.equal(migrated.text, WELCOME_PINNED_POST_TEXT);
+  assert.equal(migrated.text, 'نص ترحيبي عدّله المالك');
   assert.equal(store.listPosts().length, 1);
 
   const userPost = store.createPost({
@@ -269,3 +279,59 @@ test('owner dashboard can publish complete posts and add/change/remove images wh
   assert.equal(addedBack.post?.imageDataUrl, imgA);
 });
 
+
+test('posts keep title (incl. title-only) across reload from disk files', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wfm-social-'));
+  const files = {
+    profilesFilePath: path.join(dir, 'social-profiles.json'),
+    postsFilePath: path.join(dir, 'social-posts.json'),
+    chatsFilePath: path.join(dir, 'social-chats.json'),
+    commentsFilePath: path.join(dir, 'social-comments.json'),
+  };
+  const a = createSocialStore(files);
+  a.createPost({ isOwner: true, title: 'عنوان فقط', text: '' });
+  a.createPost({ deviceId: 'd1', operatorName: 'سعد', title: 'عنوان ونص', text: 'محتوى' });
+  await a.flushPersistence();
+  const b = createSocialStore(files); // simulated server restart
+  const titles = b.listPosts().map((p) => p.title).sort();
+  assert.deepEqual(titles, ['عنوان فقط', 'عنوان ونص']);
+});
+
+test('durable adapter: data survives new instance, deletions never resurrect from stale snapshot, owner-only comment delete', async () => {
+  const backing = new Map<string, unknown>();
+  const adapter = {
+    load: async () => Object.fromEntries(backing),
+    save: async (collection: string, data: unknown) => { backing.set(collection, JSON.parse(JSON.stringify(data))); },
+  };
+  const a = createSocialStore({ durableAdapter: adapter });
+  await a.initDurable();
+  const post = a.createPost({ deviceId: 'd1', operatorName: 'سعد', title: 'بوست دائم', text: 'يبقى بعد التحديث' });
+  const msg = a.sendMessage({ callerKey: 'usr_a', senderName: 'سعد', recipientKey: 'usr_b', recipientName: 'خالد', text: 'رسالة دائمة' });
+  const comment = a.addComment({ postId: post.id, callerKey: 'usr_a', callerName: 'سعد', text: 'تعليق' });
+  await a.flushPersistence();
+
+  // New server instance (deploy/restart) with empty local state
+  const b = createSocialStore({ durableAdapter: adapter });
+  await b.initDurable();
+  assert.equal(b.listPosts().some((p) => p.id === post.id && p.title === 'بوست دائم'), true);
+  assert.equal(b.listAllChatMessages().some((m) => m.id === msg.id), true);
+
+  // Author cannot delete own comment; owner can
+  assert.equal(b.deleteComment({ commentId: comment.id, postId: post.id, callerKey: 'usr_a' }).ok, false);
+  assert.equal(b.deleteComment({ commentId: comment.id, postId: post.id, callerKey: 'owner', isOwner: true }).ok, true);
+  // Owner deletes post; stale instance A still holds it in memory
+  assert.equal(b.deletePost({ postId: post.id, callerKey: 'owner', isOwner: true }).ok, true);
+  await b.flushPersistence();
+  await a.refreshFromDurable(true);
+  assert.equal(a.listPosts().some((p) => p.id === post.id), false);
+  // Stale A writing something else must not resurrect the deleted post
+  a.createPost({ deviceId: 'd2', operatorName: 'خالد', text: 'بوست آخر' });
+  await a.flushPersistence();
+  const c = createSocialStore({ durableAdapter: adapter });
+  await c.initDurable();
+  assert.equal(c.listPosts().some((p) => p.id === post.id), false);
+  assert.equal(c.listPosts().some((p) => p.text === 'بوست آخر'), true);
+});

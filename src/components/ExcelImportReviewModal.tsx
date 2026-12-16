@@ -15,6 +15,8 @@ import {
   type ReportRecord,
 } from '../utils/reportLogic';
 import type { ExcelImportRowReview } from '../utils/excelImport';
+import type { TemplateKind } from '../utils/templateLabels';
+import { collectSuggestions } from '../utils/cellSuggestions';
 
 type RowAction = 'import' | 'overwrite' | 'skip';
 
@@ -41,6 +43,7 @@ interface ExcelImportReviewModalProps {
   imageSyncWarnings?: string[];
   onClose: () => void;
   onConfirm: (payload: ExcelImportResolutionPayload) => void;
+  templateKind?: TemplateKind;
 }
 
 function buildInitialState(
@@ -84,7 +87,9 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
   imageSyncWarnings = [],
   onClose,
   onConfirm,
+  templateKind = 'reports',
 }) => {
+  const isFlowmeter = templateKind === 'flowmeter';
   const effectiveThreshold = maxDelayThreshold > 0 ? maxDelayThreshold : 15;
   const [rowsState, setRowsState] = useState<EditableReviewRowState[]>(() =>
     buildInitialState(reviewRows)
@@ -185,7 +190,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
           customValues: entry.edited.customValues || {},
         },
         {
-          requireDelayReason: true,
+          requireDelayReason: !isFlowmeter,
           maxDelayThreshold: effectiveThreshold,
         }
       );
@@ -340,6 +345,23 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
             </div>
           )}
 
+                {/* اقتراحات من قيم ملف Excel نفسه في نفس العمود */}
+          <datalist id="import-review-contractors">
+            {collectSuggestions(rowsState.map((r) => r.edited.contractor)).map((v) => (
+              <option key={v} value={v} />
+            ))}
+          </datalist>
+          <datalist id="import-review-report-types">
+            {collectSuggestions(rowsState.map((r) => r.edited.reportType)).map((v) => (
+              <option key={v} value={v} />
+            ))}
+          </datalist>
+          <datalist id="import-review-locations">
+            {collectSuggestions(rowsState.map((r) => r.edited.location)).map((v) => (
+              <option key={v} value={v} />
+            ))}
+          </datalist>
+
           {issueRows.map((entry) => {
             const { item, edited, action } = entry;
             const currentErrors =
@@ -351,7 +373,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                       customValues: edited.customValues || {},
                     },
                     {
-                      requireDelayReason: true,
+                      requireDelayReason: !isFlowmeter,
                       maxDelayThreshold: effectiveThreshold,
                     }
                   );
@@ -490,12 +512,15 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                 {/* Editable Fields */}
                 {action !== 'skip' && (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                    {!isFlowmeter && (
+                      <>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
                         المقاول
                       </label>
                       <input
                         type="text"
+                        list="import-review-contractors"
                         value={edited.contractor}
                         onChange={(e) =>
                           updateRowField(item.rowKey, { contractor: e.target.value })
@@ -509,6 +534,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                       </label>
                       <input
                         type="text"
+                        list="import-review-report-types"
                         value={edited.reportType}
                         onChange={(e) =>
                           updateRowField(item.rowKey, { reportType: e.target.value })
@@ -516,12 +542,15 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                         className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
                       />
                     </div>
+                      </>
+                    )}
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        الموقع
+                        {isFlowmeter ? 'المنطقة' : 'الموقع'}
                       </label>
                       <input
                         type="text"
+                        list="import-review-locations"
                         value={edited.location}
                         onChange={(e) =>
                           updateRowField(item.rowKey, { location: e.target.value })
@@ -531,7 +560,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        أمر العمل (14 خانة)
+                        {isFlowmeter ? 'معرف القراءة' : 'أمر العمل (14 خانة)'}
                       </label>
                       <input
                         type="text"
@@ -548,7 +577,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        تاريخ العملية
+                        {isFlowmeter ? 'تاريخ القراءة' : 'تاريخ العملية'}
                       </label>
                       <input
                         type="text"
@@ -582,6 +611,8 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                         className="w-full font-mono-num text-center rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
                       />
                     </div>
+                    {!isFlowmeter && (
+                      <>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
                         تاريخ الإسناد
@@ -618,6 +649,9 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                         className="w-full font-mono-num text-center rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
                       />
                     </div>
+                      </>
+                    )}
+                    {!isFlowmeter && (
                     <div className="col-span-2 sm:col-span-4">
                       <label
                         className={`block text-[11px] font-semibold mb-1 ${
@@ -695,6 +729,7 @@ export const ExcelImportReviewModal: React.FC<ExcelImportReviewModalProps> = ({
                         );
                       })()}
                     </div>
+                    )}
                   </div>
                 )}
 
