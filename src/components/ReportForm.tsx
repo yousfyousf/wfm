@@ -40,6 +40,7 @@ import {
   type FlowmeterGroupMap,
 } from '../utils/flowmeterLogic';
 import { extractFlowmeterReadingFromImage } from '../utils/flowmeterVisionClient';
+import { resolveTemplateLabels } from '../utils/templateLabels';
 import {
   collectRecordFieldSuggestions,
   collectSuggestions,
@@ -636,7 +637,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
         </div>
       )}
 
-      {duplicateWorkOrderRecord && (
+      {duplicateWorkOrderRecord && formModel.mode !== 'flowmeter' && (
         <div
           role="alert"
           data-testid="duplicate-work-order-banner"
@@ -2032,7 +2033,17 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               }
               className="accent-btn flex-1 sm:flex-none min-h-[42px] whitespace-nowrap rounded-xl px-5 py-2 text-sm font-bold text-white disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-sm cursor-pointer"
             >
-              {editingId ? (isEn ? 'Update Report' : 'تحديث البلاغ') : (isEn ? 'Save Report' : 'حفظ البلاغ')}
+              {(() => {
+                const labels = resolveTemplateLabels(
+                  formModel.mode === 'flowmeter'
+                    ? 'flowmeter'
+                    : formModel.mode === 'custom_template'
+                      ? 'custom'
+                      : 'reports',
+                  isEn
+                );
+                return editingId ? labels.saveEdit : labels.saveNew;
+              })()}
             </button>
           </div>
         </div>

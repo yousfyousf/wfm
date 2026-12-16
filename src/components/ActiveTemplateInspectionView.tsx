@@ -1935,6 +1935,7 @@ export const ActiveTemplateInspectionView: React.FC<
           columnTitles={columnTitles}
           hiddenColumns={hiddenColumns}
           isFlowmeterMode={isFlowmeterActive}
+          templateKind={isFlowmeterActive ? 'flowmeter' : 'custom'}
           onNewReportClick={() => {
             document
               .getElementById('report-form')

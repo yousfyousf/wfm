@@ -9,6 +9,7 @@ import {
 } from '../utils/bulkEditLogic';
 import { useLanguage } from '../utils/i18n';
 import { filterRankedSuggestions } from '../utils/cellSuggestions';
+import { resolveTemplateLabels, type TemplateKind } from '../utils/templateLabels';
 
 interface BulkEditModalProps {
   isOpen: boolean;
@@ -17,6 +18,7 @@ interface BulkEditModalProps {
   customColumns?: CustomColumn[];
   hiddenColumns?: string[];
   isFlowmeterMode?: boolean;
+  templateKind?: TemplateKind;
   maxDelayThreshold?: number;
   templateSampleRows?: Array<Record<string, unknown>>;
   allReferenceRecords?: ReportRecord[];
@@ -31,6 +33,7 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
   customColumns,
   hiddenColumns,
   isFlowmeterMode = false,
+  templateKind,
   maxDelayThreshold = 15,
   templateSampleRows,
   allReferenceRecords,
@@ -39,6 +42,10 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
 }) => {
   const { language, isRtl } = useLanguage();
   const isEn = language === 'en';
+  const tplLabels = resolveTemplateLabels(
+    isFlowmeterMode ? 'flowmeter' : templateKind || 'reports',
+    isEn
+  );
 
   const editableColumns = useMemo(
     () =>
@@ -143,10 +150,12 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 id="bulk-edit-modal-title" className="text-sm sm:text-base font-bold truncate">
-                {isEn ? 'Bulk Edit Selected Rows' : 'التعديل الجماعي للصفوف المحددة'}
+                {isEn
+                  ? `Bulk Edit Selected ${tplLabels.nounPlural}`
+                  : `التعديل الجماعي لـ${tplLabels.nounPlural} المحددة`}
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {isEn ? 'Affected rows count:' : 'عدد الصفوف المتأثرة:'}{' '}
+                {isEn ? `Affected ${tplLabels.nounPlural} count:` : `عدد ${tplLabels.nounPlural} المتأثرة:`}{' '}
                 <strong
                   data-testid="bulk-edit-affected-count"
                   className="font-mono-num text-sky-600 dark:text-sky-400"
@@ -315,8 +324,8 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>
               {isEn
-                ? `Apply to ${targetRecords.length} Rows`
-                : `تطبيق التعديل على ${targetRecords.length} صف`}
+                ? `Apply to ${targetRecords.length} ${tplLabels.nounPlural}`
+                : `تطبيق التعديل على ${targetRecords.length} ${tplLabels.noun}`}
             </span>
           </button>
         </div>

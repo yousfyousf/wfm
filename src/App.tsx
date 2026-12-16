@@ -2746,13 +2746,11 @@ export default function App() {
 
   const allAlerts = useMemo(
     () =>
-      evaluateReportAlerts(
-        reports,
-        settings,
-        nowTick,
-        alertsTargetMonth
-      ),
-    [reports, settings, nowTick, alertsTargetMonth]
+      // تنبيهات تأخير الإسناد خاصة بالبلاغات؛ لا تظهر في قالب القراءة
+      isMainFlowmeterMode
+        ? []
+        : evaluateReportAlerts(reports, settings, nowTick, alertsTargetMonth),
+    [reports, settings, nowTick, alertsTargetMonth, isMainFlowmeterMode]
   );
 
   const visibleAlerts = useMemo(() => {
@@ -5353,6 +5351,7 @@ export default function App() {
         language={language}
         programName={programName}
         columnTitles={columnTitles}
+        templateKind={isMainFlowmeterMode ? 'flowmeter' : 'reports'}
         screenSection={activeTab}
         selectedMonth={selectedMonth}
         onTriggerAction={handleAssistantAction}
@@ -6952,6 +6951,7 @@ export default function App() {
       />
 
       <WhatsAppShareModal
+        templateKind={isMainFlowmeterMode ? 'flowmeter' : 'reports'}
         isOpen={whatsAppModalOpen}
         shareIntent={shareModalIntent}
         shareExportFormat={shareExportFormat}
@@ -7720,6 +7720,7 @@ export default function App() {
         language={language}
         programName={programName}
         columnTitles={columnTitles}
+        templateKind={isMainFlowmeterMode ? 'flowmeter' : 'reports'}
         screenSection={activeTab}
         selectedMonth={selectedMonth}
         onOpenReportDetails={(rep) => handleEditRecord(rep)}

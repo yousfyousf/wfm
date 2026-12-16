@@ -68,6 +68,7 @@ export interface InAppAssistantProps {
   language?: SupportedLanguage;
   programName?: string;
   columnTitles?: Record<string, string>;
+  templateKind?: 'reports' | 'flowmeter' | 'custom';
   screenSection?: string;
   selectedMonth?: string;
   onOpenReportDetails?: (report: ReportRecord) => void;
@@ -203,6 +204,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
   language: propLanguage,
   programName,
   columnTitles,
+  templateKind,
   screenSection,
   selectedMonth,
   onOpenReportDetails,
@@ -1099,6 +1101,7 @@ export const InAppAssistant: React.FC<InAppAssistantProps> = ({
         language: activeLang,
         programName,
         columnTitles,
+        templateKind,
         turnCount: nextTurn,
         screenSection,
         selectedMonth,

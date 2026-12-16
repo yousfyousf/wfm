@@ -1,6 +1,7 @@
 import { ReportRecord } from './reportLogic';
 import { SupportedLanguage } from './i18n';
 import type { InteractionWay } from './companionConfig';
+import type { TemplateKind } from './templateLabels';
 
 export interface AssistantServiceAction {
   actionKey:
@@ -59,6 +60,8 @@ export interface AssistantContext {
   language?: SupportedLanguage;
   programName?: string;
   columnTitles?: Record<string, string>;
+  /** نوع القالب الحالي لتسميات الصديق الخاصة به */
+  templateKind?: TemplateKind;
   turnCount?: number;
   /** القسم الحالي على الشاشة (workspace/analytics/excel/posts/...) */
   screenSection?: string;
@@ -1401,22 +1404,27 @@ export function processAssistantQuery(
   const turn = context.turnCount || 0;
   const way: InteractionWay = context.interactionWay || 'friendly_fun';
   const greeting = formatGreetingWithNickname(context.userNickname, lang);
+  const isFlowmeterContext =
+    context.templateKind === 'flowmeter' ||
+    /فلوميتر|فولميتر|فولوميتر|flowmeter/i.test(context.programName || '');
 
   if (!query) {
     if (lang === 'en') {
-      const welcomeChips = context.isOwner
-        ? [
-            'Reports summary',
-            'Delayed reports',
-            'Dashboard Templates',
-            'Customize Excel Table',
-          ]
-        : [
-            'Reports summary',
-            'Delayed reports',
-            'Customize Excel Table',
-            'Flowmeter template',
-          ];
+      const welcomeChips = isFlowmeterContext
+        ? ['Readings summary', 'Flowmeter template', 'Customize Excel Table']
+        : context.isOwner
+          ? [
+              'Reports summary',
+              'Delayed reports',
+              'Dashboard Templates',
+              'Customize Excel Table',
+            ]
+          : [
+              'Reports summary',
+              'Delayed reports',
+              'Customize Excel Table',
+              'Flowmeter template',
+            ];
 
       const welcomeText =
         way === 'practical_ops'
@@ -1431,26 +1439,30 @@ export function processAssistantQuery(
       };
     }
 
-    const welcomeChips = context.isOwner
-      ? [
-          'ملخص البلاغات',
-          'البلاغات المتأخرة',
-          'إدارة القوالب في الداش بورد',
-          'تخصيص شكل جدول الإكسيل',
-        ]
-      : [
-          'ملخص البلاغات',
-          'البلاغات المتأخرة',
-          'قالب الفلوميتر',
-          'تخصيص شكل جدول الإكسيل',
-        ];
+    const welcomeChips = isFlowmeterContext
+      ? ['ملخص القراءات', 'قالب الفلوميتر', 'تخصيص شكل جدول الإكسيل']
+      : context.isOwner
+        ? [
+            'ملخص البلاغات',
+            'البلاغات المتأخرة',
+            'إدارة القوالب في الداش بورد',
+            'تخصيص شكل جدول الإكسيل',
+          ]
+        : [
+            'ملخص البلاغات',
+            'البلاغات المتأخرة',
+            'قالب الفلوميتر',
+            'تخصيص شكل جدول الإكسيل',
+          ];
 
     const welcomeTextAr =
-      way === 'practical_ops'
-        ? `${greeting} معك ${aName} في "${activeProgram}". اكتب رقم بلاغ أو اطلب دلّك على أي أداة.`
-        : way === 'quiet_edge'
-        ? `${greeting} ${aName} معك بهدوء على الطرف وقتما احتجت أي مساعدة.`
-        : `${greeting} أنا ${aName} في "${activeProgram}". اسألني عن أي بلاغ أو أداة، والألعاب داخل «الإعدادات ← الصديق»!`;
+      isFlowmeterContext
+        ? `${greeting} أنا ${aName} في "${activeProgram}". اسألني عن قراءات المناطق والكمية والمؤشرات أو أي أداة!`
+        : way === 'practical_ops'
+          ? `${greeting} معك ${aName} في "${activeProgram}". اكتب رقم بلاغ أو اطلب دلّك على أي أداة.`
+          : way === 'quiet_edge'
+            ? `${greeting} ${aName} معك بهدوء على الطرف وقتما احتجت أي مساعدة.`
+            : `${greeting} أنا ${aName} في "${activeProgram}". اسألني عن أي بلاغ أو أداة، والألعاب داخل «الإعدادات ← الصديق»!`;
 
     return {
       text: welcomeTextAr,
@@ -1460,16 +1472,27 @@ export function processAssistantQuery(
 
   const has = (...words: string[]) =>
     words.some((w) => query.includes(normalizeAssistantQuery(w)));
-  const chipsAr = ['ملخص البلاغات', 'البلاغات المتأخرة', 'قالب الفلوميتر', 'تخصيص شكل جدول الإكسيل'];
-  const chipsEn = ['Reports summary', 'Delayed reports', 'Flowmeter template', 'Customize Excel Table'];
+  const chipsAr = isFlowmeterContext
+    ? ['ملخص القراءات', 'قالب الفلوميتر', 'تخصيص شكل جدول الإكسيل']
+    : ['ملخص البلاغات', 'البلاغات المتأخرة', 'قالب الفلوميتر', 'تخصيص شكل جدول الإكسيل'];
+  const chipsEn = isFlowmeterContext
+    ? ['Readings summary', 'Flowmeter template', 'Customize Excel Table']
+    : ['Reports summary', 'Delayed reports', 'Flowmeter template', 'Customize Excel Table'];
 
   // تحية / شكر / مساعدة
   if (
     /^(مرحبا|هلا|السلام|سلام|صباح|مساء|اهلا|hello|hi|hey)(?=\s|$)/.test(query) &&
     query.length <= 40
   ) {
-    const snapshot =
-      stats.total > 0
+    const snapshot = isFlowmeterContext
+      ? stats.total > 0
+        ? lang === 'en'
+          ? ` You currently have ${stats.total} readings (${stats.today} today).`
+          : ` عندك حالياً ${stats.total} قراءة (${stats.today} اليوم).`
+        : lang === 'en'
+          ? ' No readings yet — ask me how to register the first one.'
+          : ' لا توجد قراءات بعد — اسألني كيف تسجل أول قراءة.'
+      : stats.total > 0
         ? lang === 'en'
           ? ` You currently have ${stats.total} reports (${stats.delayed} delayed, ${stats.today} today).`
           : ` عندك حالياً ${stats.total} بلاغ (${stats.delayed} متأخر، ${stats.today} اليوم).`
@@ -1552,29 +1575,48 @@ export function processAssistantQuery(
     has(
       'ملخص البلاغات', 'كم بلاغ', 'عدد البلاغات', 'كم عدد', 'احصائيات سريعه',
       'ملخص سريع', 'وضع البلاغات', 'reports summary', 'how many reports',
-      'quick summary', 'report stats'
+      'quick summary', 'report stats',
+      'ملخص القراءات', 'كم قراءه', 'عدد القراءات', 'readings summary',
+      'how many readings'
     )
   ) {
     if (stats.total === 0) {
       return {
         intentId: 'stats',
-        text:
-          lang === 'en'
+        text: isFlowmeterContext
+          ? lang === 'en'
+            ? 'No readings on this screen yet. Register a reading (area, before/after) or import an Excel file and I will summarize real numbers.'
+            : 'لا توجد قراءات في هذه الشاشة بعد. سجّل قراءة (منطقة، قبل/بعد) أو استورد ملف Excel وسألخص لك أرقاماً حقيقية.'
+          : lang === 'en'
             ? 'No reports on this screen yet, so there is nothing to summarize. Add a report or import an Excel file and I will summarize real numbers.'
             : 'لا توجد بلاغات في هذه الشاشة بعد، فلا شيء ألخصه. أضف بلاغاً أو استورد ملف Excel وسألخص لك أرقاماً حقيقية.',
-        suggestionChips: lang === 'en' ? ['Add a new report', 'Import Excel'] : ['إضافة بلاغ جديد', 'استيراد Excel'],
+        suggestionChips: isFlowmeterContext
+          ? lang === 'en'
+            ? ['Flowmeter template', 'Import Excel']
+            : ['قالب الفلوميتر', 'استيراد Excel']
+          : lang === 'en'
+            ? ['Add a new report', 'Import Excel']
+            : ['إضافة بلاغ جديد', 'استيراد Excel'],
       };
     }
-    const top =
-      stats.topLocation && stats.topContractor
+    const top = isFlowmeterContext
+      ? stats.topLocation
+        ? lang === 'en'
+          ? `\n• Top area: ${stats.topLocation.name} (${stats.topLocation.count} readings)`
+          : `\n• أعلى منطقة: ${stats.topLocation.name} (${stats.topLocation.count} قراءة)`
+        : ''
+      : stats.topLocation && stats.topContractor
         ? lang === 'en'
           ? `\n• Top location: ${stats.topLocation.name} (${stats.topLocation.count})\n• Top contractor: ${stats.topContractor.name} (${stats.topContractor.count})`
           : `\n• أعلى منطقة: ${stats.topLocation.name} (${stats.topLocation.count})\n• أكثر مقاول: ${stats.topContractor.name} (${stats.topContractor.count})`
         : '';
     return {
       intentId: 'stats',
-      text:
-        lang === 'en'
+      text: isFlowmeterContext
+        ? lang === 'en'
+          ? `Here is your readings picture${context.selectedMonth ? ` (${context.selectedMonth})` : ''}:\n• Total readings: ${stats.total}\n• Today: ${stats.today} · This month: ${stats.thisMonth}\n• Readings without a reading photo: ${stats.missingPhotos}${top}`
+          : `هذه صورة قراءاتك${context.selectedMonth ? ` (${context.selectedMonth})` : ''}:\n• إجمالي القراءات: ${stats.total}\n• اليوم: ${stats.today} · هذا الشهر: ${stats.thisMonth}\n• قراءات بلا صورة قراءة: ${stats.missingPhotos}${top}`
+        : lang === 'en'
           ? `Here is your current picture${context.selectedMonth ? ` (${context.selectedMonth})` : ''}:\n• Total reports: ${stats.total}\n• Delayed (>15m): ${stats.delayed} · On time: ${stats.onTime}\n• Today: ${stats.today} · This month: ${stats.thisMonth}\n• Average assignment delay: ${stats.avgDelayMinutes}m\n• Reports without photos: ${stats.missingPhotos}${top}`
           : `هذه صورتك الحالية${context.selectedMonth ? ` (${context.selectedMonth})` : ''}:\n• إجمالي البلاغات: ${stats.total}\n• المتأخرة (أكثر من 15 د): ${stats.delayed} · في الوقت: ${stats.onTime}\n• اليوم: ${stats.today} · هذا الشهر: ${stats.thisMonth}\n• متوسط دقائق الإسناد: ${stats.avgDelayMinutes} دقيقة\n• بلاغات بلا صور: ${stats.missingPhotos}${top}`,
       serviceAction: makeServiceAction({
@@ -1590,8 +1632,11 @@ export function processAssistantQuery(
         promptAr: 'تحب تشوف التفاصيل في التحليلات؟',
         promptEn: 'Want the full breakdown in Analytics?',
       }),
-      suggestionChips:
-        lang === 'en'
+      suggestionChips: isFlowmeterContext
+        ? lang === 'en'
+          ? ['Flowmeter template', 'Export Excel', 'Customize Excel Table']
+          : ['قالب الفلوميتر', 'تصدير Excel', 'تخصيص شكل جدول الإكسيل']
+        : lang === 'en'
           ? ['Delayed reports', 'Export Excel', 'Customize Excel Table']
           : ['البلاغات المتأخرة', 'تصدير Excel', 'تخصيص شكل جدول الإكسيل'],
     };

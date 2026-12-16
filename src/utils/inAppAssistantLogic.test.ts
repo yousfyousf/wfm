@@ -531,3 +531,18 @@ test('assistant normalization handles Arabic variants and digits', () => {
   assert.equal(en.intentId, 'stats');
   assert.ok(en.text.includes('Total reports: 2'));
 });
+
+test('assistant in flowmeter context speaks readings, not reports/contractors', () => {
+  const flowCtx = { ...mockUserContext, templateKind: 'flowmeter' as const, programName: 'قراءة الفلوميتر + الكمية' };
+  const welcome = processAssistantQuery('', flowCtx);
+  assert.ok(welcome.suggestionChips?.includes('ملخص القراءات'));
+  assert.ok(!welcome.text.includes('بلاغ'));
+  const stats = processAssistantQuery('ملخص القراءات', flowCtx);
+  assert.equal(stats.intentId, 'stats');
+  assert.ok(stats.text.includes('إجمالي القراءات'));
+  assert.ok(!stats.text.includes('مقاول'));
+  assert.ok(!stats.text.includes('إسناد'));
+  const greet = processAssistantQuery('مرحبا', flowCtx);
+  assert.ok(greet.text.includes('قراءة'));
+  assert.ok(!greet.text.includes('متأخر'));
+});
