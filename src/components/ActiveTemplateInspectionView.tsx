@@ -1663,13 +1663,14 @@ export const ActiveTemplateInspectionView: React.FC<
             </div>
           }
         >
-          <FlowmeterMonthlyTemplateView templateTabId={templateTab.id} onNotify={onNotify} />
+          <FlowmeterMonthlyTemplateView templateTabId={templateTab.id} onNotify={onNotify} excelStyle={excelStyleConfig} />
         </Suspense>
       ) : tpl.kind === 'code' && tpl.codeDefinition ? (
         <CodeDesignedTemplateView
           templateTabId={templateTab.id}
           definition={tpl.codeDefinition}
           onNotify={onNotify}
+          excelStyle={excelStyleConfig}
         />
       ) : (
       <>

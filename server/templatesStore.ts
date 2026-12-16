@@ -84,6 +84,20 @@ export interface TemplateCodeDefinitionSchema {
     kind: 'sum' | 'average' | 'max' | 'min' | 'count' | 'completion';
     label?: string;
   }>;
+  page?: {
+    title?: string;
+    subtitle?: string;
+    theme?: 'navy' | 'emerald' | 'violet' | 'slate';
+    density?: 'comfortable' | 'compact';
+    sections: Array<{
+      id: string;
+      type: 'indicators' | 'chart' | 'table' | 'text';
+      title?: string;
+      span?: 1 | 2;
+      text?: string;
+      chart?: { kind: 'bar' | 'line' | 'pie'; column: string; label?: string };
+    }>;
+  };
 }
 
 export interface StoredTemplate {
@@ -278,12 +292,56 @@ function sanitizeCodeDefinitionSchema(raw: unknown): TemplateCodeDefinitionSchem
       indicators.push({ column, kind, label: sanitizeTextField(ind.label, 60) || undefined });
     }
   }
+  let page: TemplateCodeDefinitionSchema['page'];
+  if (obj.page && typeof obj.page === 'object' && !Array.isArray(obj.page)) {
+    const pg = obj.page as Record<string, unknown>;
+    if (Array.isArray(pg.sections) && pg.sections.length > 0 && pg.sections.length <= 12) {
+      const sections: NonNullable<TemplateCodeDefinitionSchema['page']>['sections'] = [];
+      const seenIds = new Set<string>();
+      let valid = true;
+      for (const item of pg.sections) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) { valid = false; break; }
+        const sec = item as Record<string, unknown>;
+        const id = sanitizeTextField(sec.id, 40);
+        const type = sec.type;
+        if (!id || seenIds.has(id)) { valid = false; break; }
+        if (type !== 'indicators' && type !== 'chart' && type !== 'table' && type !== 'text') { valid = false; break; }
+        seenIds.add(id);
+        let chart: { kind: 'bar' | 'line' | 'pie'; column: string; label?: string } | undefined;
+        if (type === 'chart') {
+          const ch = sec.chart as Record<string, unknown> | undefined;
+          const column = sanitizeTextField(ch?.column, 60);
+          const kind = ch?.kind;
+          const col = columns.find((c) => c.name === column || c.id === column);
+          if (!col || col.type !== 'number' || (kind !== 'bar' && kind !== 'line' && kind !== 'pie')) { valid = false; break; }
+          chart = { kind, column, label: sanitizeTextField(ch?.label, 60) || undefined };
+        }
+        sections.push({
+          id, type,
+          title: sanitizeTextField(sec.title, 80) || undefined,
+          span: sec.span === 2 ? 2 : 1,
+          text: type === 'text' ? sanitizeTextField(sec.text, 500) || undefined : undefined,
+          ...(chart ? { chart } : {}),
+        });
+      }
+      if (valid && sections.length > 0) {
+        page = {
+          title: sanitizeTextField(pg.title, 90) || undefined,
+          subtitle: sanitizeTextField(pg.subtitle, 200) || undefined,
+          theme: pg.theme === 'emerald' || pg.theme === 'violet' || pg.theme === 'slate' ? pg.theme : 'navy',
+          density: pg.density === 'compact' ? 'compact' : 'comfortable',
+          sections,
+        };
+      }
+    }
+  }
   return {
     name,
     description: sanitizeTextField(obj.description, 300) || undefined,
     columns,
     rows,
     indicators,
+    ...(page ? { page } : {}),
   };
 }
 

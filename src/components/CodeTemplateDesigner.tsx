@@ -1,4 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
+const CodeDesignedTemplateView = lazy(() =>
+  import('./CodeDesignedTemplateView').then((m) => ({ default: m.CodeDesignedTemplateView }))
+);
 import { CheckCircle2, Code2 } from 'lucide-react';
 import type { PublicSharedTemplate } from '../utils/templatesClient';
 import {
@@ -12,7 +15,7 @@ import {
  */
 export const CodeTemplateDesigner: React.FC<{
   isEn?: boolean;
-  onApplyTemplate: (tpl: PublicSharedTemplate) => void;
+  onApplyTemplate: (tpl: PublicSharedTemplate) => void | Promise<void>;
 }> = ({ isEn = false, onApplyTemplate }) => {
   const [code, setCode] = useState('');
   const [submitted, setSubmitted] = useState(false);
@@ -55,8 +58,8 @@ export const CodeTemplateDesigner: React.FC<{
       </div>
       <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
         {isEn
-          ? 'Paste a declarative JSON definition (name, columns, rows, indicators). For security, arbitrary JavaScript is never executed — the code only describes the template structure.'
-          : 'الصق تعريفاً بصيغة JSON يصف الاسم والأعمدة وأنواعها والصفوف/المناطق والمؤشرات. لأسباب أمنية لا يُنفَّذ أي كود JavaScript عشوائي؛ الكود هنا تعريفي فقط يصف هيكل القالب.'}
+          ? 'Paste declarative JSON that builds the whole page: name, columns, rows, indicators, and page.sections (indicators, bar/line/pie charts, table, text) with theme and span. Preview below before saving. Arbitrary JavaScript is never executed.'
+          : 'الصق JSON تعريفياً يبني الصفحة كاملة: الاسم والأعمدة والصفوف والمؤشرات، وقسم page.sections للمؤشرات والرسوم (أعمدة/خطي/دائري) والجدول والنص، مع السمة وعرض كل قسم. عاين الصفحة بالأسفل قبل الحفظ. لا يُنفَّذ أي JavaScript عشوائي.'}
       </p>
       <textarea
         data-testid="code-template-json-input"
@@ -112,6 +115,23 @@ export const CodeTemplateDesigner: React.FC<{
               ? validation.definition.indicators.map((i) => i.label || `${i.column} (${i.kind})`).join('، ')
               : (isEn ? 'none' : 'لا يوجد')}
           </div>
+          <div>
+            {isEn ? 'Page sections' : 'أقسام الصفحة'}: {validation.definition.page?.sections.length
+              ? validation.definition.page.sections.map((sec) => `${sec.title || sec.id} (${sec.type})`).join('، ')
+              : (isEn ? 'indicators + table (default)' : 'مؤشرات + جدول (افتراضي)')}
+          </div>
+        </div>
+      )}
+      {validation?.ok && validation.definition && (
+        <div data-testid="code-template-page-preview" className="rounded-2xl border border-sky-500/30 p-3 space-y-2">
+          <div className="text-[11px] font-extrabold">{isEn ? 'Page preview before saving' : 'معاينة الصفحة قبل الحفظ'}</div>
+          <Suspense fallback={<div className="text-[11px]">…</div>}>
+            <CodeDesignedTemplateView
+              templateTabId="code-template-preview"
+              definition={validation.definition}
+              preview
+            />
+          </Suspense>
         </div>
       )}
     </div>

@@ -89,6 +89,9 @@ import { Suspense, lazy } from 'react';
 const WhatsAppSettingsCard = lazy(() =>
   import('./WhatsAppSettingsCard').then((m) => ({ default: m.WhatsAppSettingsCard }))
 );
+const CodeTemplateDesigner = lazy(() =>
+  import('./CodeTemplateDesigner').then((m) => ({ default: m.CodeTemplateDesigner }))
+);
 import {
   flushSyncQueue,
   loadSyncQueue,
@@ -120,6 +123,8 @@ import {
   type DashboardReportSnapshot,
 } from '../utils/dashboardExcelExport';
 import { exportReportsToExcelBlob } from '../utils/excelExport';
+import { buildEmployeePerformance } from '../utils/employeePerformance';
+import type { PublicSharedTemplate } from '../utils/templatesClient';
 import {
   normalizeCustomColumnType,
   type CustomColumn,
@@ -581,27 +586,30 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     return Array.from(map.values());
   }, [events, isEn]);
 
-  const contractorChartData = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const r of allAggregatedReports) {
-      const c = r.contractor.trim() || (isEn ? 'Unspecified' : 'غير محدد');
-      counts.set(c, (counts.get(c) ?? 0) + 1);
-    }
-    return Array.from(counts.entries())
-      .map(([name, value]) => ({ name, value }))
-      .sort((a, b) => b.value - a.value);
-  }, [allAggregatedReports, isEn]);
-
-  const monthlyChartData = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const r of allAggregatedReports) {
-      const m = r.monthYear.trim() || new Date().toISOString().slice(0, 7);
-      counts.set(m, (counts.get(m) ?? 0) + 1);
-    }
-    return Array.from(counts.entries())
-      .map(([name, value]) => ({ name, value }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [allAggregatedReports]);
+  const employeePerformance = useMemo(
+    () =>
+      buildEmployeePerformance(
+        events,
+        [
+          ...userWorkspaces.map((u) => ({
+            operatorName: u.operatorName,
+            operatorPhone: u.operatorPhone,
+            reportsCount: u.reportsCount,
+            lastSyncedAt: u.lastSyncedAt,
+          })),
+          ...userApprovals.map((u) => ({
+            operatorName: u.operatorName,
+            operatorPhone: u.operatorPhone,
+            lastLoginAt: u.lastLoginAt,
+          })),
+        ],
+        isEn
+      ),
+    [events, userWorkspaces, userApprovals, isEn]
+  );
+  const [selectedEmployeeKey, setSelectedEmployeeKey] = useState('');
+  const selectedEmployee =
+    employeePerformance.find((e) => e.key === selectedEmployeeKey) || employeePerformance[0] || null;
 
   // Last-14-days activity derived from real telemetry events (KPI sparklines + main chart).
   const dailyActivitySeries = useMemo(() => {
@@ -1793,6 +1801,37 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       }
     } finally {
       setSavingNewTemplate(false);
+    }
+  };
+
+
+  const handleAddCodeTemplateFromDashboard = async (tpl: PublicSharedTemplate) => {
+    if (!tpl.codeDefinition) return;
+    const res = await createOwnerDashboardTemplate(
+      {
+        name: tpl.codeDefinition.name,
+        description: tpl.codeDefinition.description || tpl.description,
+        programName: tpl.codeDefinition.page?.title || tpl.codeDefinition.name,
+        category: 'custom',
+        kind: 'code',
+        codeDefinition: tpl.codeDefinition,
+        customColumns: tpl.codeDefinition.columns.map((c) => ({ id: c.id, name: c.name, type: c.type })),
+        // Owner publishes it from the dashboard, so it appears in the program
+        // gallery; each user still applies it themselves.
+        isActive: true,
+      },
+      buildAuthHeaders() || {}
+    );
+    if (res.ok && res.template) {
+      setTemplates((prev) => [res.template!, ...prev]);
+      showToast(
+        'success',
+        isEn
+          ? `Code template "${res.template.name}" added and visible in the program.`
+          : `تمت إضافة قالب الكود «${res.template.name}» وأصبح ظاهراً في البرنامج.`
+      );
+    } else {
+      showToast('error', res.error || (isEn ? 'Could not add code template.' : 'تعذر إضافة قالب الكود.'));
     }
   };
 
@@ -3623,7 +3662,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     { key: 'events', icon: ClipboardList, label: isEn ? 'Operations Log' : 'سجل الحركات', badge: String(events.length) },
     { key: 'users', icon: Users, label: isEn ? 'User Workspaces' : 'بيانات المستخدمين', badge: String(userWorkspaces.length) },
     { key: 'templates', icon: LayoutTemplate, label: isEn ? 'Templates' : 'القوالب', badge: String(templates.length) },
-    { key: 'analytics', icon: Activity, label: isEn ? 'Analytics & Charts' : 'التحليلات والرسوم', badge: String(allAggregatedReports.length) },
+    { key: 'analytics', icon: Activity, label: isEn ? 'Employee Performance' : 'أداء الموظفين', badge: String(employeePerformance.length) },
     { key: 'posts', icon: Layers, label: isEn ? 'Manage Posts' : 'إدارة البوستات', badge: String(posts.length) },
     { key: 'chats', icon: Mail, label: isEn ? 'Manage Chats' : 'إدارة الشاتات', badge: String(chats.length) },
     {
@@ -4017,9 +4056,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               {isEn ? 'Auto-refresh every 15s' : 'تحديث تلقائي كل 15 ثانية'}
             </div>
             <DashboardSparkline
-              values={monthlyChartData.map((d) => d.value)}
+              values={dailyActivitySeries.map((d) => d.devices)}
               stroke="#6366f1"
-              label={isEn ? 'Reports by month' : 'البلاغات حسب الشهر'}
+              label={isEn ? 'Active devices, last 14 days' : 'الأجهزة النشطة خلال آخر 14 يوماً'}
             />
           </div>
 
@@ -4176,9 +4215,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             }`}
           >
             <Activity className="w-4 h-4 shrink-0" />
-            <span>{isEn ? 'Analytics & Charts' : 'التحليلات والرسوم البيانية'}</span>
+            <span>{isEn ? 'Employee Performance' : 'أداء الموظفين'}</span>
             <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
-              {allAggregatedReports.length}
+              {employeePerformance.length}
             </span>
           </button>
 
@@ -5422,81 +5461,139 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             data-testid="dashboard-analytics-section"
             className="rounded-2xl glass-surface p-4 sm:p-6 space-y-6"
           >
-            <div>
-              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Activity className="w-4 h-4 text-emerald-500 shrink-0" />
-                <span>
+            <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-3">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <span>{isEn ? 'Employee Performance' : 'أداء الموظفين'}</span>
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
                   {isEn
-                    ? 'Reports Performance Analytics & Charts (Recharts)'
-                    : 'تحليلات أداء البلاغات والرسوم البيانية (Recharts)'}
-                </span>
-              </h2>
-              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                {isEn
-                  ? 'Breakdown of field reports by contractor and month for operational insights.'
-                  : 'توزيع البلاغات والعمليات حسب المقاول وحسب الشهر لتحليل الأداء الإداري والتشغيلي بدقة.'}
-              </p>
+                    ? 'Choose an existing employee to see their real productivity from recorded actions.'
+                    : 'اختر موظفاً موجوداً لعرض إنتاجيته الحقيقية من الحركات المسجلة، لا أرقاماً تقديرية.'}
+                </p>
+              </div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">
+                {isEn ? 'Employee' : 'الموظف'}
+                <select
+                  data-testid="employee-performance-select"
+                  value={selectedEmployee?.key || ''}
+                  onChange={(e) => setSelectedEmployeeKey(e.target.value)}
+                  className="mt-1 block min-w-[240px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                >
+                  {employeePerformance.length === 0 && (
+                    <option value="">{isEn ? 'No employees yet' : 'لا يوجد موظفون بعد'}</option>
+                  )}
+                  {employeePerformance.map((e) => (
+                    <option key={e.key} value={e.key}>
+                      {e.name}{e.phone ? ` — ${e.phone}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {/* Contractor Distribution Chart */}
-              <div className="rounded-2xl glass-subtle p-4 sm:p-5 border border-slate-200/80 dark:border-white/10 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
-                    {isEn ? 'Reports by Contractor' : 'توزيع البلاغات حسب المقاول'}
-                  </h3>
-                  <span className="text-[11px] font-mono font-semibold text-emerald-700 dark:text-emerald-300">
-                    {isEn ? `${contractorChartData.length} contractors` : `${contractorChartData.length} مقاول`}
-                  </span>
-                </div>
-                <div className="w-full h-72" dir="ltr">
-                  {contractorChartData.length === 0 ? (
-                    <div className="h-full flex items-center justify-center text-xs text-slate-400">
-                      {isEn ? 'No report data available for chart' : 'لا توجد بيانات بلاغات متاحة للرسم البياني'}
-                    </div>
-                  ) : (
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={contractorChartData} margin={{ top: 10, right: 10, left: -20, bottom: 25 }}>
-                        <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                        <XAxis dataKey="name" tick={{ fontSize: 11 }} angle={-25} textAnchor="end" interval={0} />
-                        <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
-                        <Tooltip />
-                        <Bar dataKey="value" fill="#0F766E" radius={[6, 6, 0, 0]} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  )}
-                </div>
+            {!selectedEmployee ? (
+              <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                {isEn ? 'No employee activity has been recorded yet.' : 'لم تُسجَّل أي حركة موظف بعد.'}
               </div>
-
-              {/* Monthly Distribution Chart */}
-              <div className="rounded-2xl glass-subtle p-4 sm:p-5 border border-slate-200/80 dark:border-white/10 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
-                    {isEn ? 'Reports by Month' : 'توزيع البلاغات حسب الشهر'}
-                  </h3>
-                  <span className="text-[11px] font-mono font-semibold text-sky-700 dark:text-sky-300">
-                    {isEn ? `${monthlyChartData.length} months` : `${monthlyChartData.length} شهر`}
-                  </span>
-                </div>
-                <div className="w-full h-72" dir="ltr">
-                  {monthlyChartData.length === 0 ? (
-                    <div className="h-full flex items-center justify-center text-xs text-slate-400">
-                      {isEn ? 'No monthly data available for chart' : 'لا توجد بيانات شهرية متاحة للرسم البياني'}
+            ) : (
+              <>
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3" data-testid="employee-performance-kpis">
+                  {[
+                    [isEn ? 'Reports created' : 'بلاغات أنشأها', selectedEmployee.createdReports],
+                    [isEn ? 'Reports updated' : 'بلاغات عدّلها', selectedEmployee.updatedReports],
+                    [isEn ? 'Total actions' : 'كل الحركات', selectedEmployee.totalActions],
+                    [isEn ? 'Active days' : 'أيام نشطة', selectedEmployee.activeDays],
+                    [isEn ? 'Unique reports touched' : 'بلاغات مختلفة تعامل معها', selectedEmployee.uniqueReports],
+                    [isEn ? 'Reports in workspace' : 'بلاغات في مساحته', selectedEmployee.workspaceReports],
+                    [isEn ? 'Exports' : 'مرات التصدير', selectedEmployee.exports],
+                    [isEn ? 'Deleted reports' : 'بلاغات حذفها', selectedEmployee.deletedReports],
+                  ].map(([label, value]) => (
+                    <div key={String(label)} className="rounded-2xl glass-subtle p-3.5 border border-slate-200/80 dark:border-white/10">
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">{label}</div>
+                      <div className="mt-1 text-xl font-extrabold tabular-nums text-slate-900 dark:text-white">{value}</div>
                     </div>
-                  ) : (
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={monthlyChartData} margin={{ top: 10, right: 10, left: -20, bottom: 25 }}>
-                        <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                        <XAxis dataKey="name" tick={{ fontSize: 11 }} angle={-25} textAnchor="end" interval={0} />
-                        <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
-                        <Tooltip />
-                        <Bar dataKey="value" fill="#1E3A5F" radius={[6, 6, 0, 0]} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  )}
+                  ))}
                 </div>
-              </div>
-            </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isEn ? 'Last activity:' : 'آخر نشاط:'}{' '}
+                  {selectedEmployee.lastActivityAt
+                    ? new Date(selectedEmployee.lastActivityAt).toLocaleString(dateLocale)
+                    : isEn ? 'Not recorded' : 'غير مسجل'}
+                </p>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <div className="rounded-2xl glass-subtle p-4 sm:p-5 border border-slate-200/80 dark:border-white/10 space-y-4">
+                    <h3 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
+                      {isEn ? 'Last 14 days' : 'آخر 14 يوماً'}
+                    </h3>
+                    <div className="w-full h-72" dir="ltr">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={selectedEmployee.daily} margin={{ top: 10, right: 10, left: -20, bottom: 25 }}>
+                          <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                          <XAxis dataKey="label" tick={{ fontSize: 11 }} angle={-25} textAnchor="end" interval={0} />
+                          <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
+                          <Tooltip />
+                          <Legend />
+                          <Bar dataKey="actions" name={isEn ? 'Actions' : 'الحركات'} fill="#0F766E" radius={[6, 6, 0, 0]} />
+                          <Bar dataKey="created" name={isEn ? 'Created' : 'أُنشئ'} fill="#38BDF8" radius={[6, 6, 0, 0]} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                  <div className="rounded-2xl glass-subtle p-4 sm:p-5 border border-slate-200/80 dark:border-white/10 space-y-4">
+                    <h3 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
+                      {isEn ? 'What they did' : 'ماذا فعل'}
+                    </h3>
+                    <div className="w-full h-72" dir="ltr">
+                      {selectedEmployee.actionBreakdown.length === 0 ? (
+                        <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                          {isEn ? 'No recorded actions yet' : 'لا توجد حركات مسجلة بعد'}
+                        </div>
+                      ) : (
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart data={selectedEmployee.actionBreakdown} margin={{ top: 10, right: 10, left: -20, bottom: 25 }}>
+                            <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                            <XAxis dataKey="name" tick={{ fontSize: 11 }} angle={-25} textAnchor="end" interval={0} />
+                            <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
+                            <Tooltip />
+                            <Bar dataKey="value" fill="#7C3AED" radius={[6, 6, 0, 0]} />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="overflow-x-auto rounded-2xl border border-slate-200/80 dark:border-white/10">
+                  <table className="w-full text-xs" data-testid="employee-performance-table">
+                    <thead className="bg-slate-500/10 text-slate-600 dark:text-slate-300">
+                      <tr>
+                        <th className="p-2.5 text-start">{isEn ? 'Employee' : 'الموظف'}</th>
+                        <th className="p-2.5">{isEn ? 'Created' : 'أنشأ'}</th>
+                        <th className="p-2.5">{isEn ? 'Updated' : 'عدّل'}</th>
+                        <th className="p-2.5">{isEn ? 'Actions' : 'الحركات'}</th>
+                        <th className="p-2.5">{isEn ? 'Active days' : 'أيام نشطة'}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {employeePerformance.map((e) => (
+                        <tr
+                          key={e.key}
+                          onClick={() => setSelectedEmployeeKey(e.key)}
+                          className={`cursor-pointer border-t border-slate-200/60 dark:border-white/5 ${e.key === selectedEmployee.key ? 'bg-emerald-500/10 font-bold' : ''}`}
+                        >
+                          <td className="p-2.5">{e.name}{e.phone ? ` — ${e.phone}` : ''}</td>
+                          <td className="p-2.5 text-center tabular-nums">{e.createdReports}</td>
+                          <td className="p-2.5 text-center tabular-nums">{e.updatedReports}</td>
+                          <td className="p-2.5 text-center tabular-nums">{e.totalActions}</td>
+                          <td className="p-2.5 text-center tabular-nums">{e.activeDays}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
           </section>
         ) : activeView === 'templates' ? (
           <section
@@ -5641,6 +5738,10 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </div>
               </form>
             )}
+
+            <Suspense fallback={<div className="text-xs">…</div>}>
+              <CodeTemplateDesigner isEn={isEn} onApplyTemplate={handleAddCodeTemplateFromDashboard} />
+            </Suspense>
 
             {filteredTemplates.length === 0 ? (
               <div className="py-12 px-4 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-800 text-slate-500 dark:text-slate-400 space-y-1.5">

@@ -270,6 +270,28 @@ export const WhatsAppSettingsCard: React.FC<{ isEn: boolean }> = ({ isEn }) => {
           ? 'Group reports & daily Excel — free'
           : 'بلاغات الجروب وExcel اليومي — مجاناً'}
       </h3>
+      <div className="grid gap-3 sm:grid-cols-2" data-testid="group-reports-explainer">
+        <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/[0.06] p-3.5 space-y-1.5">
+          <h4 className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
+            {isEn ? 'What are “group reports”?' : 'يعني إيه «بلاغات الجروبات»؟'}
+          </h4>
+          <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+            {isEn
+              ? 'The reports people already write in your WhatsApp group. A small free companion app on the second phone reads only that group\u2019s notifications and sends clear reports here to be registered automatically. Nobody in the group changes anything, no paid WhatsApp service is used, and there is no ban risk. Unclear reports wait for your review instead of being guessed.'
+              : 'هي البلاغات اللي الناس بتكتبها أصلاً في جروب واتساب. تطبيق صغير مجاني على موبايل الرقم الثاني يقرأ إشعارات الجروب اللي تحدده فقط، ويرسل البلاغ الواضح هنا فيتسجّل تلقائياً. محدش في الجروب بيغيّر حاجة، ومفيش خدمة واتساب مدفوعة ولا خطر حظر. البلاغ الناقص أو المشكوك فيه يستنى مراجعتك بدل ما البرنامج يخمّن.'}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-sky-500/30 bg-sky-500/[0.06] p-3.5 space-y-1.5">
+          <h4 className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
+            {isEn ? 'What is the “daily Excel”?' : 'ويعني إيه «Excel اليومي»؟'}
+          </h4>
+          <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+            {isEn
+              ? 'Every day at the time you choose (Riyadh time), the program builds «متابعة البلاغات اليومية» — the month\u2019s reports from day 1 through yesterday, sorted by assignment date, in the usual 9 columns — and sends it free on Telegram and/or email. At month end it sends the full month with all columns. You only set the time and where to receive it below.'
+              : 'كل يوم في الوقت اللي تختاره بتوقيت الرياض، البرنامج يجهّز ملف «متابعة البلاغات اليومية»: بلاغات الشهر من يوم 1 لحد امبارح، مرتبة بتاريخ الإسناد، بالأعمدة التسعة المعتادة، ويبعته مجاناً على تيليجرام و/أو البريد. وآخر الشهر يبعت الشهر كامل بكل الأعمدة. إنت بس تظبط الوقت ومكان الاستلام بالأسفل.'}
+          </p>
+        </div>
+      </div>
       <div className="space-y-1.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
         <p>
           {isEn

@@ -32,6 +32,21 @@ export interface CodeTemplateDefinition {
     kind: 'sum' | 'average' | 'max' | 'min' | 'count' | 'completion';
     label?: string;
   }>;
+  /** Full-page declarative layout: indicators, charts, tables and text together. */
+  page?: {
+    title?: string;
+    subtitle?: string;
+    theme?: 'navy' | 'emerald' | 'violet' | 'slate';
+    density?: 'comfortable' | 'compact';
+    sections: Array<{
+      id: string;
+      type: 'indicators' | 'chart' | 'table' | 'text';
+      title?: string;
+      span?: 1 | 2;
+      text?: string;
+      chart?: { kind: 'bar' | 'line' | 'pie'; column: string; label?: string };
+    }>;
+  };
 }
 
 export interface PublicSharedTemplate {
@@ -239,13 +254,17 @@ export async function createOwnerDashboardTemplate(
     programName: string;
     columnTitles?: Record<string, string>;
     customColumns?: Array<{ id: string; name: string; type?: string }>;
+    kind?: 'flowmeter_monthly' | 'code';
+    codeDefinition?: CodeTemplateDefinition;
+    /** Owner-created code templates may be published to the program gallery immediately. */
+    isActive?: boolean;
   },
   ownerHeaders: Record<string, string>
 ): Promise<{ ok: boolean; template?: OwnerManagedTemplate; error?: string }> {
   const outcome = await postJsonToBackendEndpoints<{
     ok: boolean;
     template?: OwnerManagedTemplate;
-  }>('/api/dashboard/templates', { ...params, isActive: false }, { headers: ownerHeaders });
+  }>('/api/dashboard/templates', { ...params, isActive: params.isActive === true }, { headers: ownerHeaders });
   return {
     ok: outcome.ok,
     template: outcome.data?.template,

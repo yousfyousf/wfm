@@ -43,6 +43,7 @@ import { CellSelectionBar } from './CellSelectionBar';
 import { SuggestionInput } from './SuggestionInput';
 import { copyTextToClipboard } from '../utils/bulkExport';
 import { compressPhotoToDataUrl } from '../utils/photoCompress';
+import { adaptExcelStyleForTemplate, type ExcelTableStyleConfig } from '../utils/excelStyleConfig';
 export { compressPhotoToDataUrl } from '../utils/photoCompress';
 import {
   flowmeterLegacyKey,
@@ -65,7 +66,8 @@ function loadStored(key: string): StoredState {
 export const FlowmeterMonthlyTemplateView: React.FC<{
   templateTabId: string;
   onNotify?: (type: 'success' | 'info' | 'error', message: string) => void;
-}> = ({ templateTabId, onNotify }) => {
+  excelStyle?: ExcelTableStyleConfig;
+}> = ({ templateTabId, onNotify, excelStyle }) => {
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
@@ -468,6 +470,10 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
         photos,
         previousData: stored.data[previousMonthKey(year, month).key],
         previousDates: monthDayDates(previousMonthKey(year, month).year, previousMonthKey(year, month).month),
+        styleConfig: adaptExcelStyleForTemplate(excelStyle, {
+          name: 'قراءة الفلوميتر + الكمية',
+          labels: ['المنطقة / المدينة', 'قبل', 'بعد', 'الكمية', 'TOTAL', 'صورة القراءة', 'المؤشرات والتحليل', ...FLOWMETER_MONTHLY_REGIONS.map((r) => r.name)],
+        }),
       });
       triggerBlobDownload(blob, `قراءة-الفلوميتر-والكمية-${monthKey}.xlsx`);
       onNotify?.('success', 'تم تصدير Excel بصيغ حية ومؤشرات وصور القراءة المضمّنة.');

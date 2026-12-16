@@ -72,6 +72,8 @@ test('code template definition: valid example parses', () => {
   assert.equal(outcome.definition?.columns.length, 3);
   assert.equal(outcome.definition?.rows.length, 3);
   assert.equal(outcome.definition?.indicators.length, 3);
+  assert.equal(outcome.definition?.page?.sections.length, 4);
+  assert.deepEqual(outcome.definition?.page?.sections.map((x) => x.type), ['indicators', 'chart', 'text', 'table']);
 });
 
 test('code template definition: strict validation errors', () => {
@@ -143,4 +145,21 @@ test('listFlowmeterReadings orders most recently added first for last-5 view', a
   const list = listFlowmeterReadings(data);
   assert.equal(list.length, 7);
   assert.deepEqual(list.slice(0, 5).map((r) => r.date), ['2026-12-07', '2026-12-06', '2026-12-05', '2026-12-04', '2026-12-03']);
+});
+
+
+test('code template page layout: strict chart/section validation', () => {
+  const base = {
+    name: 'x',
+    columns: [{ id: 'n', name: 'قيمة', type: 'number' }, { id: 't', name: 'نص', type: 'text' }],
+    rows: ['أ'],
+    indicators: [],
+  };
+  assert.equal(validateCodeTemplateDefinition({ ...base, page: { sections: [{ id: 'c', type: 'chart', chart: { kind: 'bar', column: 'نص' } }] } }).ok, false);
+  assert.equal(validateCodeTemplateDefinition({ ...base, page: { sections: [{ id: 'c', type: 'chart', chart: { kind: 'radar', column: 'قيمة' } }] } }).ok, false);
+  assert.equal(validateCodeTemplateDefinition({ ...base, page: { sections: [{ id: 'a', type: 'table' }, { id: 'a', type: 'text', text: 'hi' }] } }).ok, false);
+  assert.equal(validateCodeTemplateDefinition({ ...base, page: { theme: 'neon', sections: [{ id: 'a', type: 'table' }] } }).ok, false);
+  const ok = validateCodeTemplateDefinition({ ...base, page: { theme: 'violet', sections: [{ id: 'c', type: 'chart', span: 2, chart: { kind: 'pie', column: 'قيمة' } }] } });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.definition?.page?.theme, 'violet');
 });

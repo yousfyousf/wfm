@@ -260,6 +260,36 @@ export function normalizeExcelStyleConfig(
   };
 }
 
+/**
+ * Auto-fit a chosen Excel style to a template's own board labels:
+ * long labels get wider columns / wrapped headers, wide boards go landscape
+ * and fit-to-page, and the print title defaults to the template name.
+ * The user's explicit choices (colors, fonts, borders) are preserved.
+ */
+export function adaptExcelStyleForTemplate(
+  config: Partial<ExcelTableStyleConfig> | null | undefined,
+  template: { name?: string; labels?: string[] }
+): ExcelTableStyleConfig {
+  const style = normalizeExcelStyleConfig(config);
+  const labels = (template.labels || []).map((l) => String(l || '').trim()).filter(Boolean);
+  const longest = labels.reduce((m, l) => Math.max(m, l.length), 0);
+  const count = labels.length;
+  return normalizeExcelStyleConfig({
+    ...style,
+    printTitle: style.printTitle || (template.name || '').trim().slice(0, 80),
+    wrapText: longest > 18 ? true : style.wrapText,
+    columnWidthScale: Math.min(
+      1.8,
+      Math.max(style.columnWidthScale, longest > 28 ? 1.45 : longest > 18 ? 1.25 : longest > 12 ? 1.1 : style.columnWidthScale)
+    ),
+    headerFontSize: longest > 28 ? Math.min(style.headerFontSize, 10) : style.headerFontSize,
+    rowHeight: longest > 18 ? Math.max(style.rowHeight, 32) : style.rowHeight,
+    printOrientation: count > 8 ? 'landscape' : style.printOrientation,
+    fitToPage: count > 8 ? true : style.fitToPage,
+    freezeColumns: count > 6 ? Math.max(style.freezeColumns, 1) : style.freezeColumns,
+  });
+}
+
 export function loadExcelStyleConfig(): ExcelTableStyleConfig {
   if (typeof window === 'undefined') return { ...DEFAULT_EXCEL_STYLE_CONFIG };
   try {

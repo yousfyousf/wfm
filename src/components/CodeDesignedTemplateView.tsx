@@ -22,14 +22,20 @@ import {
 import { CellSelectionBar } from './CellSelectionBar';
 import { SuggestionInput } from './SuggestionInput';
 import { copyTextToClipboard } from '../utils/bulkExport';
+import { adaptExcelStyleForTemplate, type ExcelTableStyleConfig } from '../utils/excelStyleConfig';
 
 export const CodeDesignedTemplateView: React.FC<{
   templateTabId: string;
   definition: CodeTemplateDefinition;
   onNotify?: (type: 'success' | 'info' | 'error', message: string) => void;
-}> = ({ templateTabId, definition, onNotify }) => {
+  /** Read-only page preview before saving (designer): no storage, no export. */
+  preview?: boolean;
+  /** Excel formatting chosen for this template in the Excel hub. */
+  excelStyle?: ExcelTableStyleConfig;
+}> = ({ templateTabId, definition, onNotify, preview = false, excelStyle }) => {
   const storageKey = `balaghat_code_template_${templateTabId}_v1`;
   const [values, setValues] = useState<Record<string, Record<string, string>>>(() => {
+    if (preview) return {};
     try {
       const raw = localStorage.getItem(storageKey);
       if (raw) return JSON.parse(raw) as Record<string, Record<string, string>>;
@@ -44,6 +50,7 @@ export const CodeDesignedTemplateView: React.FC<{
   const rows = definition.rows.length > 0 ? definition.rows : ['صف 1'];
 
   useEffect(() => {
+    if (preview) return;
     try {
       localStorage.setItem(storageKey, JSON.stringify(values));
     } catch {
@@ -92,7 +99,18 @@ export const CodeDesignedTemplateView: React.FC<{
   const handleExport = async () => {
     setExporting(true);
     try {
-      const blob = await exportCodeTemplateToExcelBlob({ definition, values });
+      const blob = await exportCodeTemplateToExcelBlob({
+        definition,
+        values,
+        styleConfig: adaptExcelStyleForTemplate(excelStyle, {
+          name: definition.page?.title || definition.name,
+          labels: [
+            ...definition.columns.map((c) => c.name),
+            ...definition.indicators.map((i) => i.label || i.column),
+            ...(definition.page?.sections.map((sec) => sec.title || '') || []),
+          ],
+        }),
+      });
       triggerBlobDownload(blob, `${definition.name}.xlsx`);
       onNotify?.('success', 'تم تصدير Excel للقالب المصمم بالكود.');
     } catch {
@@ -102,25 +120,104 @@ export const CodeDesignedTemplateView: React.FC<{
     }
   };
 
-  return (
-    <div data-testid="code-template-view" className="space-y-4">
-      <div className="glass-surface rounded-2xl p-4 flex flex-wrap items-center gap-3">
-        <div className="text-xs font-bold">{definition.name}</div>
-        {definition.description && (
-          <p className="w-full text-[11px] text-slate-500 dark:text-slate-400">{definition.description}</p>
-        )}
-        <button
-          type="button"
-          data-testid="code-template-export-btn"
-          disabled={exporting}
-          onClick={() => void handleExport()}
-          className="accent-btn ms-auto inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
-        >
-          <Download className="w-3.5 h-3.5" />
-          <span>{exporting ? 'جاري التصدير…' : 'تصدير Excel'}</span>
-        </button>
-      </div>
 
+  const page = definition.page;
+  const themeAccent =
+    page?.theme === 'emerald' ? 'from-emerald-600 to-teal-600'
+    : page?.theme === 'violet' ? 'from-violet-600 to-fuchsia-600'
+    : page?.theme === 'slate' ? 'from-slate-700 to-slate-900'
+    : 'from-sky-600 to-indigo-700';
+  const numericSeries = (column: string) => {
+    const col = definition.columns.find((c) => c.name === column || c.id === column);
+    return rows.map((r) => {
+      const raw = col ? values[r]?.[col.id] ?? '' : '';
+      const n = Number(raw);
+      return { label: r, value: raw !== '' && Number.isFinite(n) ? n : 0 };
+    });
+  };
+  const renderChart = (section: NonNullable<CodeTemplateDefinition['page']>['sections'][number]) => {
+    if (!section.chart) return null;
+    const data = numericSeries(section.chart.column);
+    const max = Math.max(1, ...data.map((d) => d.value));
+    const total = data.reduce((a, d) => a + Math.max(0, d.value), 0);
+    return (
+      <div data-testid={`code-template-chart-${section.id}`} className="glass-surface rounded-2xl p-4 space-y-3">
+        <div className="text-xs font-bold">{section.title || section.chart.label || section.chart.column}</div>
+        {section.chart.kind === 'pie' ? (
+          <div className="flex flex-wrap items-center gap-4">
+            <div
+              aria-hidden
+              className="h-28 w-28 rounded-full shrink-0"
+              style={{
+                background: total > 0
+                  ? `conic-gradient(${data.map((d, i) => {
+                      const start = data.slice(0, i).reduce((a, x) => a + Math.max(0, x.value), 0) / total * 360;
+                      const end = start + Math.max(0, d.value) / total * 360;
+                      const colors = ['#0284c7', '#059669', '#7c3aed', '#d97706', '#e11d48', '#0891b2'];
+                      return `${colors[i % colors.length]} ${start}deg ${end}deg`;
+                    }).join(', ')})`
+                  : '#e2e8f0',
+              }}
+            />
+            <ul className="text-[11px] space-y-1">
+              {data.map((d) => (
+                <li key={d.label}>{d.label}: <strong className="tabular-nums">{d.value}</strong>{total > 0 ? ` (${Math.round(Math.max(0, d.value) / total * 100)}%)` : ''}</li>
+              ))}
+            </ul>
+          </div>
+        ) : section.chart.kind === 'line' ? (
+          <svg viewBox="0 0 320 120" className="w-full h-32" role="img" aria-label={section.title || section.chart.column}>
+            <polyline
+              fill="none" stroke="#0284c7" strokeWidth="3" strokeLinejoin="round" strokeLinecap="round"
+              points={data.map((d, i) => `${data.length > 1 ? i / (data.length - 1) * 300 + 10 : 160},${105 - d.value / max * 90}`).join(' ')}
+            />
+            {data.map((d, i) => (
+              <g key={d.label}>
+                <circle cx={data.length > 1 ? i / (data.length - 1) * 300 + 10 : 160} cy={105 - d.value / max * 90} r="4" fill="#0284c7" />
+                <text x={data.length > 1 ? i / (data.length - 1) * 300 + 10 : 160} y="118" fontSize="8" textAnchor="middle" fill="currentColor">{d.label}</text>
+              </g>
+            ))}
+          </svg>
+        ) : (
+          <div className="space-y-1.5">
+            {data.map((d) => (
+              <div key={d.label} className="grid grid-cols-[7rem_1fr_3rem] items-center gap-2 text-[11px]">
+                <span className="truncate font-semibold">{d.label}</span>
+                <span className="h-4 rounded bg-slate-500/10 overflow-hidden">
+                  <span className={`block h-full rounded bg-gradient-to-r ${themeAccent}`} style={{ width: `${Math.max(0, d.value) / max * 100}%` }} />
+                </span>
+                <span className="tabular-nums font-bold">{d.value}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+  const indicatorsSection = definition.indicators.length > 0 ? (
+<div data-testid="code-template-indicators" className="glass-surface rounded-2xl p-4 space-y-2">
+          <div className="text-xs font-bold">المؤشرات</div>
+          <div className="flex flex-wrap gap-2">
+            {definition.indicators.map((ind, idx) => {
+              const col = definition.columns.find((c) => c.name === ind.column || c.id === ind.column);
+              const nums = rows.map((r) => {
+                const raw = col ? values[r]?.[col.id] ?? '' : '';
+                const n = Number(raw);
+                return raw !== '' && Number.isFinite(n) ? n : null;
+              });
+              const result = computeCodeIndicator(nums, ind.kind, rows.length);
+              return (
+                <span key={idx} className="rounded-lg bg-sky-500/10 border border-sky-500/30 px-3 py-1.5 text-xs font-bold">
+                  {ind.label || `${ind.column} (${ind.kind})`}:{' '}
+                  <span className="font-mono-num">{Math.round(result * 100) / 100}{ind.kind === 'completion' ? '%' : ''}</span>
+                </span>
+              );
+            })}
+          </div>
+        </div>
+  ) : null;
+  const tableSection = (
+    <div className="space-y-3">
       <p className="text-[11px] text-slate-500 dark:text-slate-400">
         تحديد متعدد: Ctrl+نقرة لإضافة خلايا، Shift+نقرة لنطاق، نقرة على عنوان عمود لتحديده كاملاً،
         وعلى اسم الصف لتحديده كاملاً — ثم نسخ/تعبئة/لصق/مسح من الشريط. أثناء الكتابة تظهر قيم سابقة لنفس العمود كاقتراحات.
@@ -303,28 +400,52 @@ export const CodeDesignedTemplateView: React.FC<{
       </div>
 
 
-      {definition.indicators.length > 0 && (
-        <div data-testid="code-template-indicators" className="glass-surface rounded-2xl p-4 space-y-2">
-          <div className="text-xs font-bold">المؤشرات</div>
-          <div className="flex flex-wrap gap-2">
-            {definition.indicators.map((ind, idx) => {
-              const col = definition.columns.find((c) => c.name === ind.column || c.id === ind.column);
-              const nums = rows.map((r) => {
-                const raw = col ? values[r]?.[col.id] ?? '' : '';
-                const n = Number(raw);
-                return raw !== '' && Number.isFinite(n) ? n : null;
-              });
-              const result = computeCodeIndicator(nums, ind.kind, rows.length);
-              return (
-                <span key={idx} className="rounded-lg bg-sky-500/10 border border-sky-500/30 px-3 py-1.5 text-xs font-bold">
-                  {ind.label || `${ind.column} (${ind.kind})`}:{' '}
-                  <span className="font-mono-num">{Math.round(result * 100) / 100}{ind.kind === 'completion' ? '%' : ''}</span>
-                </span>
-              );
-            })}
+    </div>
+  );
+  const defaultSections: NonNullable<CodeTemplateDefinition['page']>['sections'] = [
+    ...(definition.indicators.length > 0 ? [{ id: 'indicators', type: 'indicators' as const, span: 2 as const }] : []),
+    { id: 'table', type: 'table' as const, span: 2 as const },
+  ];
+  const sections = page?.sections?.length ? page.sections : defaultSections;
+
+  return (
+    <div data-testid="code-template-view" className="space-y-4">
+      <div className={`rounded-2xl p-4 flex flex-wrap items-center gap-3 text-white bg-gradient-to-l ${themeAccent}`}>
+        <div className="text-sm font-extrabold">{page?.title || definition.name}</div>
+        {(page?.subtitle || definition.description) && (
+          <p className="w-full text-[11px] text-white/85">{page?.subtitle || definition.description}</p>
+        )}
+        {!preview && (<button
+          type="button"
+          data-testid="code-template-export-btn"
+          disabled={exporting}
+          onClick={() => void handleExport()}
+          className="accent-btn ms-auto inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
+        >
+          <Download className="w-3.5 h-3.5" />
+          <span>{exporting ? 'جاري التصدير…' : 'تصدير Excel'}</span>
+        </button>)}
+      </div>
+
+      <div className={`grid grid-cols-1 lg:grid-cols-2 ${page?.density === 'compact' ? 'gap-2' : 'gap-4'}`}>
+        {sections.map((section) => (
+          <div key={section.id} data-testid={`code-template-section-${section.id}`} className={section.span === 2 ? 'lg:col-span-2' : ''}>
+            {section.type === 'indicators' ? indicatorsSection
+              : section.type === 'chart' ? renderChart(section)
+              : section.type === 'text' ? (
+                <div className="glass-surface rounded-2xl p-4 space-y-1.5 h-full">
+                  {section.title && <div className="text-xs font-bold">{section.title}</div>}
+                  <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">{section.text}</p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {section.title && <div className="text-xs font-bold">{section.title}</div>}
+                  {tableSection}
+                </div>
+              )}
           </div>
-        </div>
-      )}
+        ))}
+      </div>
     </div>
   );
 };

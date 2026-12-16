@@ -153,7 +153,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.39';
+const APP_VERSION = '2.0.40';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -3582,8 +3582,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       customColumns: body.customColumns,
       excelStyle: body.excelStyle,
       analyticsLayout: body.analyticsLayout,
-      // Explicit owner add: still opt-in — starts inactive unless the owner
-      // deliberately enables it, and users must apply it themselves.
+      kind: body.kind,
+      codeDefinition: body.codeDefinition,
+      // Explicit owner add: still opt-in for users — a code template the
+      // owner publishes from the dashboard appears in the program gallery,
+      // and each user still applies it themselves.
       isActive: body.isActive === true,
       createdByName: body.createdByName,
       createdByPhone: body.createdByPhone,

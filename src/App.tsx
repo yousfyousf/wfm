@@ -3393,9 +3393,13 @@ export default function App() {
         label: tab.name,
         isMain: false,
         columnsCount:
-          BASE_EXCEL_SPEC_COLUMNS.length +
-          schema.customColumns.length -
-          schema.hiddenColumns.length,
+          tab.template.kind === 'code' && tab.template.codeDefinition
+            ? tab.template.codeDefinition.columns.length + 1
+            : tab.template.kind === 'flowmeter_monthly'
+              ? 37
+              : BASE_EXCEL_SPEC_COLUMNS.length +
+                schema.customColumns.length -
+                schema.hiddenColumns.length,
         category: tab.template.category,
       });
     }

@@ -402,7 +402,10 @@ export async function exportCodeTemplateToExcelBlob(params: {
   if (definition.indicators.length > 0) {
     ws.addRow([]);
     const title = ws.addRow(['المؤشرات']);
-    title.getCell(1).font = { name: style.headerFontName, size: 11, bold: true } as never;
+    title.getCell(1).font = excelHeaderFont(style) as never;
+    title.getCell(1).fill = excelHeaderFill(headerHex) as never;
+    title.getCell(1).alignment = excelHeaderAlignment(style) as never;
+    title.getCell(1).border = excelHeaderBorders(style, headerHex) as never;
     for (const ind of definition.indicators) {
       const col = definition.columns.find((c) => c.name === ind.column || c.id === ind.column);
       const nums = rows.map((r) => {
@@ -410,10 +413,18 @@ export async function exportCodeTemplateToExcelBlob(params: {
         const n = Number(raw);
         return raw !== '' && Number.isFinite(n) ? n : null;
       });
-      ws.addRow([
+      const indRow = ws.addRow([
         ind.label || `${ind.column} (${ind.kind})`,
         Math.round(computeCodeIndicator(nums, ind.kind, rows.length) * 100) / 100,
       ]);
+      indRow.height = style.rowHeight;
+      indRow.eachCell((cell) => {
+        cell.font = excelBodyFont(style, { bold: true }) as never;
+        cell.alignment = excelBodyAlignment(style) as never;
+        cell.border = excelCellBorders(style) as never;
+        const fmt = excelNumberFormatCode(style);
+        if (fmt && typeof cell.value === 'number') cell.numFmt = fmt;
+      });
     }
   }
   const buffer = await normalizeFloatingCellAnchors(await workbook.xlsx.writeBuffer());

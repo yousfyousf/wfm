@@ -5,6 +5,7 @@ import {
   DEFAULT_EXCEL_STYLE_CONFIG,
   excelStyleCssVars,
   formatNumberForStyle,
+  adaptExcelStyleForTemplate,
   normalizeExcelStyleConfig,
   resolveSheetRightToLeft,
 } from './excelStyleConfig';
@@ -198,4 +199,18 @@ test('exported workbook applies the same style options as the board preview', as
   assert.match(String(ws.headerFooter.oddHeader), /تقرير شهري/);
   assert.match(String(ws.headerFooter.oddFooter), /إدارة التشغيل/);
   assert.match(String(ws.headerFooter.oddFooter), /&P \/ &N/);
+});
+
+
+test('adaptExcelStyleForTemplate auto-fits to template labels', () => {
+  const adapted = adaptExcelStyleForTemplate(
+    { ...DEFAULT_EXCEL_STYLE_CONFIG, headerColor: '#0F766E' },
+    { name: 'قالب المؤشرات', labels: ['مسمى طويل جداً يحتاج التفافاً وعرضاً أكبر للعمود', 'أ', 'ب', 'ج', 'د', 'هـ', 'و', 'ز', 'ح'] }
+  );
+  assert.equal(adapted.headerColor, '#0F766E');
+  assert.equal(adapted.printTitle, 'قالب المؤشرات');
+  assert.equal(adapted.wrapText, true);
+  assert.ok(adapted.columnWidthScale >= 1.45);
+  assert.equal(adapted.printOrientation, 'landscape');
+  assert.equal(adapted.fitToPage, true);
 });

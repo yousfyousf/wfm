@@ -274,11 +274,94 @@ export function validateCodeTemplateDefinition(raw: unknown): CodeTemplateValida
     }
   }
 
+  // Full-page layout: indicators + charts + tables + text in one page.
+  let page: CodeTemplateDefinition['page'];
+  if (obj.page !== undefined) {
+    if (!obj.page || typeof obj.page !== 'object' || Array.isArray(obj.page)) {
+      errors.push('الحقل "page" يجب أن يكون كائناً { title?, theme?, sections: [...] }.');
+    } else {
+      const pg = obj.page as Record<string, unknown>;
+      const theme = pg.theme === undefined ? 'navy' : pg.theme;
+      const density = pg.density === undefined ? 'comfortable' : pg.density;
+      if (!['navy', 'emerald', 'violet', 'slate'].includes(String(theme))) {
+        errors.push('قيمة "page.theme" غير مدعومة (navy, emerald, violet, slate).');
+      }
+      if (!['comfortable', 'compact'].includes(String(density))) {
+        errors.push('قيمة "page.density" غير مدعومة (comfortable, compact).');
+      }
+      const sections: NonNullable<CodeTemplateDefinition['page']>['sections'] = [];
+      if (!Array.isArray(pg.sections) || pg.sections.length === 0) {
+        errors.push('الحقل "page.sections" يجب أن يحتوي قسماً واحداً على الأقل.');
+      } else if (pg.sections.length > 12) {
+        errors.push('الحد الأقصى 12 قسماً في الصفحة.');
+      } else {
+        const seenIds = new Set<string>();
+        pg.sections.forEach((item, idx) => {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            errors.push(`قسم الصفحة رقم ${idx + 1} ليس كائناً.`);
+            return;
+          }
+          const sec = item as Record<string, unknown>;
+          const id = cleanText(sec.id, 40);
+          const type = sec.type;
+          if (!id) errors.push(`قسم الصفحة رقم ${idx + 1} بلا "id".`);
+          else if (seenIds.has(id)) errors.push(`معرّف قسم الصفحة "${id}" مكرر.`);
+          else seenIds.add(id);
+          if (!['indicators', 'chart', 'table', 'text'].includes(String(type))) {
+            errors.push(`نوع قسم الصفحة "${id || idx + 1}" غير مدعوم (indicators, chart, table, text).`);
+            return;
+          }
+          if (sec.span !== undefined && sec.span !== 1 && sec.span !== 2) {
+            errors.push(`قيمة "span" في قسم "${id}" يجب أن تكون 1 أو 2.`);
+            return;
+          }
+          let chart: { kind: 'bar' | 'line' | 'pie'; column: string; label?: string } | undefined;
+          if (type === 'chart') {
+            const ch = sec.chart as Record<string, unknown> | undefined;
+            const column = cleanText(ch?.column, 60);
+            const kind = ch?.kind;
+            const col = columns.find((c) => c.name === column || c.id === column);
+            if (!col) { errors.push(`رسم قسم "${id}" يشير إلى عمود غير موجود: "${column}".`); return; }
+            if (col.type !== 'number') { errors.push(`رسم قسم "${id}" يحتاج عموداً رقمياً، و"${column}" ليس رقمياً.`); return; }
+            if (!['bar', 'line', 'pie'].includes(String(kind))) {
+              errors.push(`نوع رسم قسم "${id}" غير مدعوم (bar, line, pie).`);
+              return;
+            }
+            chart = { kind: kind as 'bar' | 'line' | 'pie', column, label: cleanText(ch?.label, 60) || undefined };
+          }
+          if (type === 'text' && !cleanText(sec.text, 500)) {
+            errors.push(`قسم النص "${id}" يحتاج حقل "text".`);
+            return;
+          }
+          if (id) {
+            sections.push({
+              id,
+              type: type as 'indicators' | 'chart' | 'table' | 'text',
+              title: cleanText(sec.title, 80) || undefined,
+              span: sec.span === 2 ? 2 : 1,
+              text: type === 'text' ? cleanText(sec.text, 500) : undefined,
+              ...(chart ? { chart } : {}),
+            });
+          }
+        });
+      }
+      if (sections.length > 0) {
+        page = {
+          title: cleanText(pg.title, 90) || undefined,
+          subtitle: cleanText(pg.subtitle, 200) || undefined,
+          theme: theme as 'navy' | 'emerald' | 'violet' | 'slate',
+          density: density as 'comfortable' | 'compact',
+          sections,
+        };
+      }
+    }
+  }
+
   if (errors.length > 0) return { ok: false, errors };
   return {
     ok: true,
     errors: [],
-    definition: { name, description, columns, rows, indicators },
+    definition: { name, description, columns, rows, indicators, ...(page ? { page } : {}) },
   };
 }
 
@@ -310,6 +393,18 @@ export const CODE_TEMPLATE_EXAMPLE = JSON.stringify(
       { column: 'المنسوب', kind: 'max', label: 'أعلى منسوب' },
       { column: 'المنسوب', kind: 'completion', label: 'نسبة الاكتمال' },
     ],
+    page: {
+      title: 'لوحة مناسيب الخزانات',
+      subtitle: 'مؤشرات ورسم وجدول في صفحة واحدة يبنيها الكود',
+      theme: 'navy',
+      density: 'comfortable',
+      sections: [
+        { id: 'kpis', type: 'indicators', title: 'المؤشرات', span: 2 },
+        { id: 'chart', type: 'chart', title: 'المنسوب حسب الخزان', span: 2, chart: { kind: 'bar', column: 'المنسوب', label: 'المنسوب' } },
+        { id: 'note', type: 'text', title: 'ملحوظة', span: 2, text: 'عبّئ المنسوب لكل خزان وستتحدث المؤشرات والرسم فوراً.' },
+        { id: 'data', type: 'table', title: 'بيانات الخزانات', span: 2 },
+      ],
+    },
   },
   null,
   2
