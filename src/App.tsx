@@ -832,7 +832,7 @@ export default function App() {
       const res = await checkDashboardServerSession({ timeoutMs: 8_000 });
       if (cancelled) return;
       if (res.authenticated) {
-        setIsDashboardOwnerVerified(true);
+        setIsDashboardOwnerVerified(Boolean(res.isOwner));
         setDashboardSessionMeta({
           email: res.email || null,
           expiresAt: res.expiresAt || null,

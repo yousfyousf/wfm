@@ -449,6 +449,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   );
   const [extendingSession, setExtendingSession] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [isOwnerSession, setIsOwnerSession] = useState<boolean>(true);
   const [isCheckingSession, setIsCheckingSession] = useState<boolean>(true);
 
   // Login form state
@@ -506,6 +507,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [userWorkspaces, setUserWorkspaces] = useState<UserWorkspaceSummaryItem[]>([]);
   const [posts, setPosts] = useState<any[]>([]);
   const [chats, setChats] = useState<any[]>([]);
+  const [postComments, setPostComments] = useState<any[]>([]);
 
   const allAggregatedReports = useMemo(() => {
     const map = new Map<string, { id: string; contractor: string; monthYear: string }>();
@@ -765,6 +767,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           setSessionStayDays(res.stayDays);
           setSessionExpiresAt(res.expiresAt || null);
           isAuthenticatedRef.current = true;
+          setIsOwnerSession(Boolean(res.isOwner));
           setIsAuthenticated(true);
         } else if (!res.offlineOrUnreachable) {
           sessionTokenRef.current = null;
@@ -903,6 +906,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       setInfoMsg(null);
       sessionTokenRef.current = outcome.token;
       isAuthenticatedRef.current = true;
+      setIsOwnerSession(Boolean(outcome.isOwner));
       setSessionToken(outcome.token);
       setIsAuthenticated(true);
     } catch (err) {
@@ -994,6 +998,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     setIsAuthenticated(false);
     setEvents([]);
     setUserWorkspaces([]);
+    setPosts([]);
+    setChats([]);
+    setPostComments([]);
+    setJoinRequests([]);
+    setUserApprovals([]);
+    setTemplates([]);
+    setRegisteredUsers([]);
     setSelectedUserWorkspace(null);
     setPullConfirmTarget(null);
     setBanModalTarget(null);
@@ -1041,6 +1052,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         templatesOutcome,
         postsOutcome,
         chatsOutcome,
+        commentsOutcome,
         joinRequestsOutcome,
         userApprovalsOutcome,
         profanityOutcome,
@@ -1077,6 +1089,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           messages?: any[];
           error?: string;
         }>('/api/dashboard/chats', {
+          headers: authHeaders,
+          timeoutMs: 20_000,
+        }),
+        getJsonFromBackendEndpoints<{
+          ok?: boolean;
+          comments?: any[];
+          error?: string;
+        }>('/api/dashboard/comments', {
           headers: authHeaders,
           timeoutMs: 20_000,
         }),
@@ -1179,6 +1199,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           }
         }
         setChats(nextChats);
+      }
+      if (commentsOutcome?.ok && Array.isArray(commentsOutcome.data?.comments)) {
+        setPostComments(commentsOutcome.data.comments);
       }
       if (joinRequestsOutcome?.ok && Array.isArray(joinRequestsOutcome.data?.requests)) {
         setJoinRequests(joinRequestsOutcome.data!.requests);
@@ -1368,6 +1391,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     setIsAuthenticated(false);
     setEvents([]);
     setUserWorkspaces([]);
+    setPosts([]);
+    setChats([]);
+    setPostComments([]);
+    setJoinRequests([]);
+    setUserApprovals([]);
+    setTemplates([]);
+    setRegisteredUsers([]);
     setSelectedUserWorkspace(null);
     setPullConfirmTarget(null);
     setBanModalTarget(null);
@@ -2841,6 +2871,28 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     );
   }
 
+
+  if (isAuthenticated && !isOwnerSession) {
+    return (
+      <div className="min-h-dvh app-ambient-canvas flex items-center justify-center p-6" dir={isRtl ? 'rtl' : 'ltr'}>
+        <div className="w-full max-w-md rounded-2xl glass-surface p-6 text-center space-y-4" data-testid="dashboard-owner-only-guard">
+          <Lock className="w-8 h-8 text-rose-500 mx-auto" />
+          <h1 className="text-base font-bold text-slate-900 dark:text-white">
+            {isEn ? 'Owner dashboard only' : 'الداش بورد للمالك فقط'}
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            {isEn
+              ? 'Your registered account does not have owner dashboard permissions, including deleting community posts or messages.'
+              : 'حسابك المسجّل ليس له صلاحيات الداش بورد، بما فيها حذف بوستات أو رسائل المجتمع.'}
+          </p>
+          <button type="button" onClick={handleLogout} className="accent-btn rounded-xl px-4 py-2 text-xs font-bold text-white">
+            {isEn ? 'Sign out' : 'تسجيل الخروج'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   // Authentication Guard: ALWAYS shown first and alone until OTP succeeds
   if (!isAuthenticated) {
     return (
@@ -4213,6 +4265,44 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   </p>
                 );
               })()}
+            </div>
+            <div className="space-y-3 border-t border-slate-200/70 dark:border-slate-700/70 pt-4" data-testid="dashboard-comments-section">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                {isEn ? `Post Comments (${postComments.length})` : `تعليقات البوستات (${postComments.length})`}
+              </h3>
+              {postComments.length === 0 ? (
+                <p className="text-xs text-slate-500 italic">{isEn ? 'No comments yet.' : 'لا توجد تعليقات بعد.'}</p>
+              ) : postComments.map((c) => (
+                <div key={c.id} className="glass-subtle rounded-xl p-3 flex items-start justify-between gap-3 border border-slate-200 dark:border-slate-800">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold text-slate-700 dark:text-slate-200">{c.authorName || 'مستخدم'} · {new Date(c.createdAt).toLocaleString(dateLocale)}</p>
+                    <p className="text-xs text-slate-800 dark:text-slate-100 whitespace-pre-wrap">{c.text}</p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid={`dashboard-delete-comment-${c.id}`}
+                    disabled={moderationBusy}
+                    onClick={async () => {
+                      if (!window.confirm(isEn ? 'Delete this comment permanently?' : 'حذف هذا التعليق نهائياً؟')) return;
+                      setModerationBusy(true);
+                      const res = await deleteJsonFromBackendEndpoints<{ ok: boolean; error?: string }>(
+                        `/api/dashboard/posts/${encodeURIComponent(c.postId)}/comments/${encodeURIComponent(c.id)}`,
+                        { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+                      );
+                      setModerationBusy(false);
+                      if (res.ok) {
+                        setPostComments((prev) => prev.filter((x) => x.id !== c.id));
+                        showToast('success', isEn ? 'Comment deleted.' : 'تم حذف التعليق نهائياً.');
+                      } else {
+                        showToast('error', res.error || (isEn ? 'Could not delete comment.' : 'تعذر حذف التعليق.'));
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/25 cursor-pointer shrink-0"
+                  >
+                    {isEn ? 'Delete' : 'حذف نهائي'}
+                  </button>
+                </div>
+              ))}
             </div>
           </section>
         ) : activeView === 'chats' ? (

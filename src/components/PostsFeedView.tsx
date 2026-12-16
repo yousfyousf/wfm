@@ -141,6 +141,18 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
     void loadFeed();
   }, [loadFeed]);
 
+  // Live sync: silently refresh the feed so other users' posts and owner
+  // deletions appear without a manual reload/update.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      void fetchPostsFeed().then((res) => {
+        if (res.ok) setPosts(res.posts);
+      }).catch(() => undefined);
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   useEffect(() => {
     return subscribeOutboxStatus((snap) => {
       setOutboxStatus(snap);
@@ -797,6 +809,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
+                          {isOwner && (
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(post.id)}
@@ -805,6 +818,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
+                          )}
                         </>
                       )}
                     </div>
@@ -899,10 +913,7 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({ operatorProfile, i
                       )}
 
                       {(commentsByPost[post.id] || []).map((comment) => {
-                        const isMyComment =
-                          isOwner ||
-                          (myUserKey && comment.authorKey === myUserKey) ||
-                          comment.authorKey === `dev_${myDeviceId}`;
+                        const isMyComment = isOwner; // deletion is owner-dashboard only
                         return (
                           <div
                             key={comment.id}
