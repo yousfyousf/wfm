@@ -16,6 +16,8 @@ import type { ReportRecord } from '../utils/reportLogic';
 import {
   buildSeries,
   computeKpis,
+  countUndated,
+  defaultPeriodForReports,
   deltaPercent,
   distinctValues,
   filterReports,
@@ -39,6 +41,12 @@ import {
 
 const COLORS = ['#38bdf8', '#a78bfa', '#34d399', '#fbbf24', '#f87171', '#60a5fa', '#2dd4bf', '#f472b6'];
 
+function formatDay(time: number): string {
+  const date = new Date(time);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(date.getDate())}-${pad(date.getMonth() + 1)}-${date.getFullYear()}`;
+}
+
 interface Props {
   reports: ReportRecord[];
   thresholdMinutes: number;
@@ -52,23 +60,41 @@ export const InteractiveIndicators: React.FC<Props> = ({
   isEn,
 }) => {
   const [filters, setFilters] = useState<IndicatorFilters>(DEFAULT_INDICATOR_FILTERS);
+  // Null until the user picks a period: the default adapts to the data
+  // (30 days anchored at the newest report, widened when that would show
+  // only a sliver — or nothing) instead of zeroing older datasets. It also
+  // keeps adapting while reports load asynchronously, until first touched.
+  const [periodChoice, setPeriodChoice] = useState<IndicatorPeriod | null>(null);
   const [hover, setHover] = useState<string | null>(null);
   const [showAllRows, setShowAllRows] = useState(false);
 
+  const smartPeriod = useMemo(() => defaultPeriodForReports(reports), [reports]);
+  const effectiveFilters = useMemo<IndicatorFilters>(
+    () => ({ ...filters, periodDays: periodChoice ?? smartPeriod }),
+    [filters, periodChoice, smartPeriod]
+  );
+  const periodDays = effectiveFilters.periodDays;
+
   const window_ = useMemo(
-    () => periodWindow(reports, filters.periodDays),
-    [reports, filters.periodDays]
+    () => periodWindow(reports, periodDays),
+    [reports, periodDays]
   );
   const current = useMemo(
-    () => filterReports(reports, filters, thresholdMinutes, window_, 'current'),
-    [reports, filters, thresholdMinutes, window_]
+    () => filterReports(reports, effectiveFilters, thresholdMinutes, window_, 'current'),
+    [reports, effectiveFilters, thresholdMinutes, window_]
   );
   const previous = useMemo(
     () =>
       window_.hasPrevious
-        ? filterReports(reports, filters, thresholdMinutes, window_, 'previous')
+        ? filterReports(reports, effectiveFilters, thresholdMinutes, window_, 'previous')
         : [],
-    [reports, filters, thresholdMinutes, window_]
+    [reports, effectiveFilters, thresholdMinutes, window_]
+  );
+  // Undated reports are excluded from a bounded period by definition; count
+  // them visibly instead of letting them silently disappear.
+  const undatedCount = useMemo(
+    () => countUndated(reports, effectiveFilters, thresholdMinutes),
+    [reports, effectiveFilters, thresholdMinutes]
   );
   const kpis = useMemo(() => computeKpis(current, thresholdMinutes), [current, thresholdMinutes]);
   const prevKpis = useMemo(
@@ -76,8 +102,8 @@ export const InteractiveIndicators: React.FC<Props> = ({
     [previous, thresholdMinutes, window_.hasPrevious]
   );
   const series = useMemo(
-    () => buildSeries(current, window_, filters.periodDays, thresholdMinutes, isEn),
-    [current, window_, filters.periodDays, thresholdMinutes, isEn]
+    () => buildSeries(current, window_, periodDays, thresholdMinutes, isEn),
+    [current, window_, periodDays, thresholdMinutes, isEn]
   );
   const byLocation = useMemo(
     () => groupBy(current, 'location', thresholdMinutes),
@@ -92,7 +118,13 @@ export const InteractiveIndicators: React.FC<Props> = ({
   const contractors = useMemo(() => distinctValues(reports, 'contractor'), [reports]);
 
   const set = (patch: Partial<IndicatorFilters>) => {
+    if (patch.periodDays !== undefined) setPeriodChoice(patch.periodDays);
     setFilters((prev) => ({ ...prev, ...patch }));
+    setShowAllRows(false);
+  };
+  const resetFilters = () => {
+    setFilters(DEFAULT_INDICATOR_FILTERS);
+    setPeriodChoice(null);
     setShowAllRows(false);
   };
   const crossFilter = (patch: Partial<IndicatorFilters>) => {
@@ -217,7 +249,7 @@ export const InteractiveIndicators: React.FC<Props> = ({
         <button
           type="button"
           data-testid="indicators-reset-btn"
-          onClick={() => setFilters(DEFAULT_INDICATOR_FILTERS)}
+          onClick={resetFilters}
           className="glass-subtle inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200"
         >
           <RotateCcw className="h-3.5 w-3.5" />
@@ -239,7 +271,7 @@ export const InteractiveIndicators: React.FC<Props> = ({
               data-testid={`indicators-period-${days}`}
               onClick={() => set({ periodDays: days })}
               className={`rounded-lg px-2.5 py-1.5 text-[11px] font-extrabold ${
-                filters.periodDays === days
+                periodDays === days
                   ? 'bg-gradient-to-l from-sky-500 to-violet-500 text-white shadow'
                   : 'text-slate-600 dark:text-slate-300'
               }`}
@@ -313,6 +345,79 @@ export const InteractiveIndicators: React.FC<Props> = ({
           </button>
         ))}
       </div>
+
+      {/* What period is actually shown (anchored at the newest report, not
+          necessarily today) and how many reports have no usable date. */}
+      <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+        <span
+          data-testid="indicators-period-range"
+          className="rounded-full bg-sky-500/10 px-2.5 py-1 text-sky-700 dark:text-sky-300"
+        >
+          {periodDays === 0
+            ? isEn
+              ? 'Showing all periods'
+              : 'عرض كل الفترات'
+            : `${isEn ? 'Period' : 'الفترة'}: ${formatDay(window_.start)} ← ${formatDay(window_.end)} (${isEn ? `last ${periodDays} days up to the newest report` : `آخر ${periodDays} يوماً حتى أحدث بلاغ`})`}
+        </span>
+        {undatedCount > 0 && (
+          <span
+            data-testid="indicators-undated-count"
+            className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-2.5 py-1 text-amber-700 dark:text-amber-300"
+          >
+            {isEn
+              ? `${undatedCount} reports have no valid date`
+              : `${undatedCount} بلاغ بلا تاريخ صالح`}
+            {periodDays !== 0 ? (
+              <>
+                <span className="font-semibold opacity-80">
+                  {isEn ? '(not counted in this period)' : '(غير محسوب في هذه الفترة)'}
+                </span>
+                <button
+                  type="button"
+                  data-testid="indicators-undated-show-all"
+                  onClick={() => set({ periodDays: 0 })}
+                  className="rounded-full bg-amber-500/25 px-2 py-0.5 font-extrabold underline-offset-2 hover:underline"
+                >
+                  {isEn ? 'Show all' : 'عرض الكل'}
+                </button>
+              </>
+            ) : (
+              <span className="font-semibold opacity-80">
+                {isEn ? '(included in the totals)' : '(محسوب في الإجمالي)'}
+              </span>
+            )}
+          </span>
+        )}
+      </div>
+
+      {reports.length > 0 && current.length === 0 && (
+        <div
+          data-testid="indicators-empty-state"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-amber-400/40 bg-amber-500/10 px-3 py-2.5 text-xs font-bold text-amber-800 dark:text-amber-200"
+        >
+          <span>
+            {isEn
+              ? `No reports match these filters, although ${reports.length} exist.`
+              : `لا بلاغات مطابقة لهذه الفلاتر رغم وجود ${reports.length} بلاغاً.`}
+          </span>
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="rounded-full bg-amber-500/25 px-2.5 py-1 font-extrabold underline-offset-2 hover:underline"
+          >
+            {isEn ? 'Reset filters' : 'إعادة تعيين الفلاتر'}
+          </button>
+          {periodDays !== 0 && (
+            <button
+              type="button"
+              onClick={() => set({ periodDays: 0 })}
+              className="rounded-full bg-amber-500/25 px-2.5 py-1 font-extrabold underline-offset-2 hover:underline"
+            >
+              {isEn ? 'Show all periods' : 'عرض كل الفترات'}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* KPI cards with sparklines + previous-period deltas */}
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4" data-testid="indicators-kpi-grid">
@@ -623,7 +728,7 @@ export const InteractiveIndicators: React.FC<Props> = ({
                     key={report.id}
                     className="border-t border-slate-400/10 text-slate-700 hover:bg-sky-500/[0.06] dark:text-slate-200"
                   >
-                    <td className="font-mono-num px-3 py-2">{report.assignmentDate || report.operationDate}</td>
+                    <td className="font-mono-num px-3 py-2">{report.assignmentDate || report.operationDate || '—'}</td>
                     <td className="font-mono-num px-3 py-2">{report.workOrder || '—'}</td>
                     <td className="px-3 py-2">{report.reportType || '—'}</td>
                     <td className="px-3 py-2">{report.location || '—'}</td>
