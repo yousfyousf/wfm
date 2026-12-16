@@ -564,6 +564,14 @@ export async function ensureOperatorSessionToken(opts?: {
       const operatorName = (opts?.operatorName ?? profile.name ?? '').trim();
       if (!deviceId || deviceId === 'server_node') return null;
 
+      // Token this attempt is based on. An explicit credential login can
+      // complete while this silent refresh is in flight and save a fresh
+      // token; that newer token must win over this attempt's verdict —
+      // previously the stale attempt's password_required response cleared
+      // the just-saved login token, leaving community/chat on 401
+      // "يلزم توثيق جلسة المستخدم" right after a successful login.
+      const tokenAtStart = loadMatchingOperatorToken();
+
       const outcome = await sendJsonWithMethodToBackendEndpoints<{
         ok?: boolean;
         operatorToken?: string;
@@ -606,6 +614,13 @@ export async function ensureOperatorSessionToken(opts?: {
             code === 'password_setup_required' ||
             code === 'password_change_required')
         ) {
+          const currentToken = loadMatchingOperatorToken();
+          if (currentToken && currentToken !== tokenAtStart) {
+            // A newer explicit login saved this token while we were in
+            // flight; our verdict was about the pre-login state.
+            clearOperatorPasswordGateRequest();
+            return currentToken;
+          }
           clearOperatorSessionToken();
           emitOperatorPasswordGateRequest(
             code === 'password_setup_required'
@@ -618,6 +633,15 @@ export async function ensureOperatorSessionToken(opts?: {
         return null;
       }
       clearOperatorPasswordGateRequest();
+
+      if (!opts?.password) {
+        const currentToken = loadMatchingOperatorToken();
+        if (currentToken && currentToken !== tokenAtStart && currentToken !== token) {
+          // Newer explicit login won while this silent refresh was in
+          // flight; never overwrite its token with ours.
+          return currentToken;
+        }
+      }
 
       const env: StoredOperatorTokenEnvelope = {
         token,

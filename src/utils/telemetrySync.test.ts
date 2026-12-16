@@ -5,7 +5,9 @@ import {
   areAllBackendEndpointsCoolingDown,
   clearSyncDiagnostics,
   detectClientRuntimeKind,
+  ensureOperatorSessionToken,
   formatSyncDiagnosticSummary,
+  hasCachedOperatorToken,
   getJsonFromBackendEndpoints,
   getLastSyncDiagnostic,
   getNetworkQualitySnapshot,
@@ -16,6 +18,7 @@ import {
   resetAdaptiveNetworkBackoff,
   resetBackendClientStateForTests,
   resolveApiEndpoints,
+  saveOperatorSessionToken,
 } from './telemetrySync';
 
 test('Electron file:// runtime routes requests through backendRequest IPC bridge without failing on origin:null CORS', async () => {
@@ -496,5 +499,60 @@ test('a reachable probe response (404) falls through to cooldown-skipped origins
     resetBackendClientStateForTests();
     if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
     else (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+
+test('stale silent session refresh never clears a token saved by a login that completed mid-flight', async () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  const prevFetch = globalThis.fetch;
+  const store = new Map<string, string>([
+    ['balaghat_device_id_v2', 'dev-qa-race-1'],
+    [
+      'balaghat_operator_profile_v1',
+      JSON.stringify({ name: 'QA', phone: '0500000011', hasCompletedOnboarding: true }),
+    ],
+  ]);
+  const mockLocalStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, String(v)),
+    removeItem: (k: string) => store.delete(k),
+  };
+  try {
+    resetBackendClientStateForTests();
+    (globalThis as { localStorage?: unknown }).localStorage = mockLocalStorage;
+    (globalThis as { window?: unknown }).window = {
+      location: { protocol: 'http:', host: '127.0.0.1:3199', hostname: '127.0.0.1', port: '3199' },
+      localStorage: mockLocalStorage,
+      sessionStorage: mockLocalStorage,
+      addEventListener: () => undefined,
+    };
+    // Silent refresh started before login: server verdict (about the
+    // pre-login, unbound state) arrives after the login saved its token.
+    globalThis.fetch = (async () => {
+      await new Promise((r) => setTimeout(r, 60));
+      return new Response(
+        JSON.stringify({ ok: false, code: 'password_required', error: 'يلزم إدخال كلمة السر' }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const refresh = ensureOperatorSessionToken({ operatorName: 'QA', operatorPhone: '0500000011' });
+    await new Promise((r) => setTimeout(r, 15));
+    saveOperatorSessionToken({
+      token: 'op1.fresh-login-token',
+      deviceId: 'dev-qa-race-1',
+      operatorPhone: '0500000011',
+    });
+
+    assert.equal(await refresh, 'op1.fresh-login-token');
+    assert.equal(hasCachedOperatorToken(), true);
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetBackendClientStateForTests();
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+    if (prevStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
+    else (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
   }
 });
