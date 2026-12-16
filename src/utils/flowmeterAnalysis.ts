@@ -41,7 +41,10 @@ export interface FlowmeterAnalysis {
   /** المتوسط اليومي = الإجمالي ÷ عدد الأيام التي فيها قراءة واحدة على الأقل. */
   dailyAverage: number;
   filledDaysCount: number;
+  /** قراءات كاملة (قبل وبعد معاً) — وحدها تدخل حساب الكمية. */
   readingsCount: number;
+  /** قراءات ناقصة (قبل فقط أو بعد فقط) — بلا كمية حتى تُكمل. */
+  partialReadingsCount: number;
   completionPercent: number;
   filledRegions: number;
   regionsCount: number;
@@ -110,7 +113,16 @@ export function computeFlowmeterAnalysis(params: {
   const negatives: FlowmeterAnomaly[] = [];
   const spikes: FlowmeterAnomaly[] = [];
   let readingsCount = 0;
+  let partialReadingsCount = 0;
   let filledCells = 0;
+  for (const region of regions) {
+    for (const date of dates) {
+      const entry = data[region.name]?.[date];
+      if (entry && (entry.before === null) !== (entry.after === null)) {
+        partialReadingsCount += 1;
+      }
+    }
+  }
 
   const rawRanking = regions.map((region) => {
     const ind = computeRegionIndicators(data[region.name], dates);
@@ -162,6 +174,7 @@ export function computeFlowmeterAnalysis(params: {
     dailyAverage: filledDaily.length > 0 ? round2(total / filledDaily.length) : 0,
     filledDaysCount: filledDaily.length,
     readingsCount,
+    partialReadingsCount,
     completionPercent:
       regions.length > 0 && dates.length > 0
         ? Math.round((filledCells / (regions.length * dates.length)) * 1000) / 10
@@ -197,7 +210,11 @@ function fmt(n: number): string {
 export function buildFlowmeterInsights(analysis: FlowmeterAnalysis): string[] {
   const insights: string[] = [];
   if (analysis.readingsCount === 0) {
-    return ['لا توجد قراءات مسجلة في هذا الشهر بعد؛ سجّل أول قراءة لتظهر المؤشرات والتحليل هنا.'];
+    return [
+      analysis.partialReadingsCount > 0
+        ? `لا توجد قراءات كاملة في هذا الشهر بعد؛ توجد ${analysis.partialReadingsCount} قراءة ناقصة (قبل فقط أو بعد فقط) بلا كمية حتى تُكملها.`
+        : 'لا توجد قراءات مسجلة في هذا الشهر بعد؛ سجّل أول قراءة لتظهر المؤشرات والتحليل هنا.',
+    ];
   }
   if (analysis.topRegion) {
     insights.push(
@@ -216,7 +233,11 @@ export function buildFlowmeterInsights(analysis: FlowmeterAnalysis): string[] {
     insights.push(`أقل يوم معبأ: ${analysis.lowDay.date} بإجمالي يومي ${fmt(analysis.lowDay.total)}.`);
   }
   insights.push(
-    `اكتمال التعبئة ${analysis.completionPercent}% — عُبّئت ${analysis.filledRegions} من ${analysis.regionsCount} منطقة، و${analysis.readingsCount} قراءة في ${analysis.filledDaysCount} يوم.`
+    `اكتمال التعبئة ${analysis.completionPercent}% — عُبّئت ${analysis.filledRegions} من ${analysis.regionsCount} منطقة، و${analysis.readingsCount} قراءة كاملة${
+      analysis.partialReadingsCount > 0
+        ? ` و${analysis.partialReadingsCount} ناقصة بلا كمية`
+        : ''
+    } في ${analysis.filledDaysCount} يوم.`
   );
   if (analysis.unfilledRegions.length > 0) {
     const names = analysis.unfilledRegions.slice(0, 6).join('، ');

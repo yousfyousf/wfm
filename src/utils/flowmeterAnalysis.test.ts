@@ -96,3 +96,37 @@ test('previousMonthKey wraps year boundary', () => {
   assert.deepEqual(previousMonthKey(2026, 1), { year: 2025, month: 12, key: '2025-12' });
   assert.deepEqual(previousMonthKey(2026, 12), { year: 2026, month: 11, key: '2026-11' });
 });
+
+test('partial readings are counted separately from complete readings without changing totals', () => {
+  const data: FlowmeterMonthData = {
+    'منطقة أ': {
+      '2026-12-01': { before: 0, after: 100 },
+      '2026-12-02': { before: 100, after: null },
+      '2026-12-03': { before: null, after: 300 },
+      '2026-12-04': { before: null, after: null },
+    },
+    'منطقة ب': {
+      '2026-12-01': { before: 50, after: 80 },
+    },
+  };
+  const a = computeFlowmeterAnalysis({ data, dates, regions });
+  assert.equal(a.readingsCount, 2); // complete only: quantity-bearing
+  assert.equal(a.partialReadingsCount, 2); // before-only + after-only
+  assert.equal(a.total, 130); // partials contribute no quantity
+  const insights = buildFlowmeterInsights(a);
+  assert.ok(
+    insights.some((s) => s.includes('2 قراءة كاملة') && s.includes('2 ناقصة بلا كمية')),
+    insights.join(' | ')
+  );
+});
+
+test('month with only partial readings reports them instead of claiming no readings', () => {
+  const data: FlowmeterMonthData = {
+    'منطقة أ': { '2026-12-01': { before: 10, after: null } },
+  };
+  const a = computeFlowmeterAnalysis({ data, dates, regions });
+  assert.equal(a.readingsCount, 0);
+  assert.equal(a.partialReadingsCount, 1);
+  const insights = buildFlowmeterInsights(a);
+  assert.ok(insights[0].includes('1 قراءة ناقصة'), insights[0]);
+});

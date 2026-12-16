@@ -235,7 +235,10 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     onNotify?.('success', `تم حذف قراءة «${region}» بتاريخ ${date}.`);
   };
 
-  const readings = listFlowmeterReadings(data).filter((r) => {
+  const allReadings = listFlowmeterReadings(data);
+  const completeReadingsCount = allReadings.filter((r) => r.quantity !== null).length;
+  const partialReadingsCount = allReadings.length - completeReadingsCount;
+  const readings = allReadings.filter((r) => {
     const q = readingsSearch.trim();
     return !q || r.region.includes(q) || r.date.includes(q);
   });
@@ -260,15 +263,19 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     }
   };
 
-  const importExistingCount = importPreview
-    ? listFlowmeterReadings(stored.data[importPreview.monthKey] || {}).length
-    : 0;
+  const importExistingReadings = importPreview
+    ? listFlowmeterReadings(stored.data[importPreview.monthKey] || {})
+    : [];
+  const importExistingCount = importExistingReadings.length;
+  const importExistingPartialCount = importExistingReadings.filter(
+    (r) => r.quantity === null
+  ).length;
 
   const confirmImport = () => {
     if (!importPreview) return;
     if (importMode === 'replace' && importExistingCount > 0) {
       const ok = window.confirm(
-        `استبدال شهر ${importPreview.monthKey} بالكامل سيحذف ${importExistingCount} قراءة مسجلة حالياً ويضع قراءات الملف مكانها. هل أنت متأكد؟`
+        `استبدال شهر ${importPreview.monthKey} بالكامل سيحذف ${importExistingCount} قراءة مسجلة حالياً (${importExistingCount - importExistingPartialCount} كاملة${importExistingPartialCount > 0 ? ` و${importExistingPartialCount} ناقصة` : ''}) ويضع قراءات الملف مكانها. هل أنت متأكد؟`
       );
       if (!ok) return;
     }
@@ -342,7 +349,14 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     (r) => ({ name: r.name, total: r.total, sharePercent: r.sharePercent })
   );
   const summaryCards: Array<{ label: string; value: string; hint: string; danger?: boolean }> = [
-    { label: 'إجمالي كمية الشهر', value: fmtNum(analysis.total), hint: `${analysis.readingsCount} قراءة مسجلة` },
+    {
+      label: 'إجمالي كمية الشهر',
+      value: fmtNum(analysis.total),
+      hint:
+        analysis.partialReadingsCount > 0
+          ? `${analysis.readingsCount} قراءة كاملة + ${analysis.partialReadingsCount} ناقصة (بلا كمية) = ${analysis.readingsCount + analysis.partialReadingsCount} إجمالاً`
+          : `${analysis.readingsCount} قراءة كاملة`,
+    },
     { label: 'المتوسط اليومي', value: fmtNum(analysis.dailyAverage), hint: `على ${analysis.filledDaysCount} يوم معبأ` },
     {
       label: 'أعلى منطقة',
@@ -469,7 +483,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           {importExistingCount > 0 ? (
             <fieldset className="space-y-2">
               <legend className="text-xs font-bold">
-                توجد {importExistingCount} قراءة مسجلة حالياً في شهر {importPreview.monthKey}؛ اختر طريقة الاستيراد:
+                توجد {importExistingCount} قراءة مسجلة حالياً في شهر {importPreview.monthKey} ({importExistingCount - importExistingPartialCount} كاملة{importExistingPartialCount > 0 ? ` و${importExistingPartialCount} ناقصة` : ''})؛ اختر طريقة الاستيراد:
               </legend>
               <label className="flex items-start gap-2 text-xs cursor-pointer">
                 <input type="radio" name="flowmeter-import-mode" value="merge" checked={importMode === 'merge'} onChange={() => setImportMode('merge')} className="mt-0.5" />
@@ -664,7 +678,11 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
       {/* القراءات المسجلة للشهر المختار */}
       <div data-testid="flowmeter-readings-list" className="glass-surface rounded-2xl p-4 space-y-3">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="text-xs font-bold">القراءات المسجلة — {monthKey} ({readings.length})</div>
+          <div className="text-xs font-bold">
+            القراءات المسجلة — {monthKey} ({allReadings.length} إجمالاً: {completeReadingsCount} كاملة
+            {partialReadingsCount > 0 ? ` + ${partialReadingsCount} ناقصة بلا كمية` : ''})
+            {readingsSearch.trim() ? ` · يعرض ${readings.length} مطابقة للبحث` : ''}
+          </div>
           <label className="ms-auto inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5">
             <Search className="w-3.5 h-3.5 text-slate-400" />
             <input
@@ -881,7 +899,9 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
 
         {analysis.readingsCount === 0 ? (
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            لا توجد قراءات في هذا الشهر بعد؛ سجّل أول قراءة من النموذج بالأعلى لتظهر الرسوم والتحليل هنا.
+            {analysis.partialReadingsCount > 0
+              ? `لا توجد قراءات كاملة في هذا الشهر بعد؛ توجد ${analysis.partialReadingsCount} قراءة ناقصة (قبل فقط أو بعد فقط) بلا كمية — أكملها لتظهر الرسوم والتحليل هنا.`
+              : 'لا توجد قراءات في هذا الشهر بعد؛ سجّل أول قراءة من النموذج بالأعلى لتظهر الرسوم والتحليل هنا.'}
           </p>
         ) : (
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
