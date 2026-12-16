@@ -233,6 +233,14 @@ test('createOwnerSessionStore signed sess_v2 tokens survive empty session file r
       maxSessions: 5,
       signingSecret,
     });
+    // Forged/tampered signed tokens must never rehydrate a session.
+    assert.equal(store2.getSession(`${tok.slice(0, -2)}xx`), null);
+    const wrongSecret = createOwnerSessionStore({
+      persistFilePath: filePath, maxSessions: 5,
+      signingSecret: 'another-signing-secret-0123456789abcdef',
+    });
+    assert.equal(wrongSecret.getSession(tok), null);
+
     const rehydrated = store2.getSession(tok);
     assert.ok(rehydrated);
     assert.equal(rehydrated.email, 'owner@example.com');

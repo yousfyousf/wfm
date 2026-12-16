@@ -180,6 +180,58 @@ export function createOwnerSessionStore(options?: {
       : 0;
   const signingSecret = options?.signingSecret?.trim() || '';
   let sessions: StoredOwnerSessionHash[] = [];
+  // Signed (sess_v2) tokens are self-verifying so a continuous dashboard
+  // session survives a container restart that loses sessions.json, as long
+  // as the signing secret is stable. Revocations are persisted separately
+  // (hashes only) so a revoked signed token stays revoked after restarts.
+  const revokedFilePath = persistFilePath
+    ? persistFilePath.endsWith('.json')
+      ? `${persistFilePath.slice(0, -'.json'.length)}.revoked.json`
+      : `${persistFilePath}.revoked.json`
+    : undefined;
+  let revokedHashes = new Set<string>();
+  const loadRevoked = () => {
+    if (!revokedFilePath) return;
+    try {
+      const { data } = readJsonWithBackupFallback<unknown>(revokedFilePath);
+      if (Array.isArray(data)) {
+        revokedHashes = new Set(
+          data.filter((x): x is string => typeof x === 'string' && /^[0-9a-f]{64}$/i.test(x))
+        );
+      }
+    } catch { /* ignore */ }
+  };
+  const saveRevoked = () => {
+    if (!revokedFilePath) return;
+    try {
+      atomicWriteJsonSync(revokedFilePath, [...revokedHashes].slice(-5000), { mode: 0o600 });
+    } catch { /* ignore */ }
+  };
+  interface SignedClaims { v: 2; email: string; iat: number; exp: number; ttlMs: number; isOwner: boolean; jti: string }
+  const signClaims = (claims: SignedClaims): string => {
+    const payload = Buffer.from(JSON.stringify(claims), 'utf8').toString('base64url');
+    const sig = crypto.createHmac('sha256', signingSecret).update(`sess_v2.${payload}`, 'utf8').digest('base64url');
+    return `sess_v2.${payload}.${sig}`;
+  };
+  const verifySignedToken = (token: string): SignedClaims | null => {
+    if (!signingSecret || !token.startsWith('sess_v2.')) return null;
+    const parts = token.split('.');
+    if (parts.length !== 3 || !parts[1] || !parts[2]) return null;
+    const expected = crypto.createHmac('sha256', signingSecret).update(`sess_v2.${parts[1]}`, 'utf8').digest('base64url');
+    const a = Buffer.from(parts[2], 'utf8'); const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    try {
+      const c = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as Partial<SignedClaims>;
+      if (c.v !== 2 || typeof c.email !== 'string' || !c.email.includes('@') ||
+          typeof c.iat !== 'number' || typeof c.exp !== 'number' ||
+          typeof c.ttlMs !== 'number' || typeof c.jti !== 'string' || !c.jti) return null;
+      return { v: 2, email: c.email.trim().toLowerCase(), iat: c.iat, exp: c.exp,
+               ttlMs: Math.max(0, Math.trunc(c.ttlMs)), isOwner: c.isOwner === true, jti: c.jti };
+    } catch { return null; }
+  };
+  const isRevoked = (token: string): boolean =>
+    revokedHashes.has(hashSessionToken(token, signingSecret)) ||
+    revokedHashes.has(hashSessionToken(token));
 
   const isEntryContinuous = (entry: StoredOwnerSessionHash): boolean =>
     entry.ttlMs === 0 || (entry.ttlMs === undefined && entry.expiresAt === NON_EXPIRING_SESSION_ISO);
@@ -295,6 +347,7 @@ export function createOwnerSessionStore(options?: {
   };
 
   loadFromDisk();
+  loadRevoked();
   enforceSessionCaps();
 
   const createSession = (email: string, createOpts?: { ttlMs?: number; isOwner?: boolean }): string => {
@@ -305,7 +358,17 @@ export function createOwnerSessionStore(options?: {
         ? Math.trunc(createOpts.ttlMs)
         : defaultTtlMs;
     const isOwner = email === 'youssef.i.ahmed.dev@gmail.com' || createOpts?.isOwner === true;
-    const token = `sess_${crypto.randomBytes(32).toString('hex')}`;
+    const token = signingSecret
+      ? signClaims({
+          v: 2,
+          email: email.trim().toLowerCase(),
+          iat: nowMs,
+          exp: effectiveTtl === 0 ? 0 : nowMs + effectiveTtl,
+          ttlMs: effectiveTtl,
+          isOwner,
+          jti: crypto.randomBytes(16).toString('hex'),
+        })
+      : `sess_${crypto.randomBytes(32).toString('hex')}`;
     const hash = hashSessionToken(token, signingSecret);
     const nowIso = new Date(nowMs).toISOString();
     const expiresAt =
@@ -370,8 +433,21 @@ export function createOwnerSessionStore(options?: {
     if (pruneExpired(nowMs)) {
       saveToDisk();
     }
+    if (isRevoked(token)) return null;
     const entry = findSessionEntry(token);
-    if (!entry) return null;
+    if (!entry) {
+      const claims = verifySignedToken(token);
+      if (!claims) return null;
+      if (claims.ttlMs > 0 && claims.exp <= nowMs) return null;
+      return {
+        email: claims.email,
+        createdAt: new Date(claims.iat).toISOString(),
+        expiresAt: claims.ttlMs === 0 ? NON_EXPIRING_SESSION_ISO : new Date(claims.exp).toISOString(),
+        ttlMs: claims.ttlMs,
+        isContinuous: claims.ttlMs === 0,
+        isOwner: claims.isOwner,
+      };
+    }
 
     if (!isEntryContinuous(entry)) {
       const expMs = Date.parse(entry.expiresAt);
@@ -400,8 +476,22 @@ export function createOwnerSessionStore(options?: {
 
   const updateSessionTtl = (token: string, nextTtlMs: number): OwnerSessionInfo | null => {
     const nowMs = Date.now();
-    const entry = findSessionEntry(token);
-    if (!entry) return null;
+    if (isRevoked(token)) return null;
+    let entry = findSessionEntry(token);
+    if (!entry) {
+      const claims = verifySignedToken(token);
+      if (!claims || (claims.ttlMs > 0 && claims.exp <= nowMs)) return null;
+      entry = {
+        hash: hashSessionToken(token, signingSecret),
+        email: claims.email,
+        createdAt: new Date(claims.iat).toISOString(),
+        expiresAt: claims.ttlMs === 0 ? NON_EXPIRING_SESSION_ISO : new Date(claims.exp).toISOString(),
+        lastSeenAt: new Date(nowMs).toISOString(),
+        ttlMs: claims.ttlMs,
+        isOwner: claims.isOwner,
+      };
+      sessions.push(entry);
+    }
     if (!isEntryContinuous(entry)) {
       const expMs = Date.parse(entry.expiresAt);
       if (!Number.isFinite(expMs) || expMs <= nowMs) {
@@ -432,11 +522,16 @@ export function createOwnerSessionStore(options?: {
         (cand) => storedBuf.length === cand.length && crypto.timingSafeEqual(storedBuf, cand)
       );
     });
+    const wasSigned = Boolean(verifySignedToken(token));
+    if (wasSigned) {
+      revokedHashes.add(hashSessionToken(token, signingSecret));
+      saveRevoked();
+    }
     if (sessions.length !== prevLen) {
       saveToDisk();
       return true;
     }
-    return false;
+    return wasSigned;
   };
 
   const rotateSession = (
