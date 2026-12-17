@@ -187,7 +187,8 @@ test('free-only: no WhatsApp Business API in UI/settings or sending paths', asyn
 
 test('notification defaults: posts/messages/community only; 15-minute board alert unchanged', async () => {
   const { readFileSync } = await import('node:fs');
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+    + readFileSync(new URL('../src/app/appConstants.tsx', import.meta.url), 'utf8');
   // Default-off: report OS push, daily reminder, daily browser summary.
   assert.ok(app.includes('osPushNotificationsEnabled: false'));
   assert.ok(app.includes('dailyReminderEnabled: false'));

@@ -68,7 +68,7 @@ export function monthToDateRange(throughDate: string): { from: string; to: strin
 
 function reportDayIso(r: ReportRecord): string {
   // Stored assignment dates occur as dd-mm-yyyy (app) and yyyy-mm-dd
-  // (companion/WhatsApp intake); accept both (and the other flexible
+  // (WhatsApp intake); accept both (and the other flexible
   // forms) so the scheduled export never silently drops app reports.
   const dt =
     parseReportDateFlexible(r.assignmentDate) || parseReportDateFlexible(r.operationDate);

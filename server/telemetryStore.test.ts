@@ -660,3 +660,34 @@ test('createUserWorkspacesStore persists and restores customTemplates, templateS
 
 
 
+
+test('telemetry events + user workspaces survive via durable adapter (Neon)', async () => {
+  const collections = new Map<string, unknown>();
+  const adapter = {
+    loadCollection: async (c: string) => collections.get(c) ?? null,
+    save: async (c: string, v: unknown) => { collections.set(c, JSON.parse(JSON.stringify(v))); },
+  };
+  const { createTelemetryStore, createUserWorkspacesStore } = await import('./telemetryStore.ts');
+  const tel1 = createTelemetryStore({ durableAdapter: adapter });
+  tel1.recordEvent({ eventId: 'evt_durable_1', deviceId: 'dev1', operatorName: 'أحمد', operatorPhone: '0551111111', actionSummary: 'إضافة بلاغ', actionType: 'create', version: '2.0.47' });
+  await tel1.flushPersistence();
+  const tel2 = createTelemetryStore({ durableAdapter: adapter });
+  await tel2.initDurable();
+  assert.equal(tel2.listAll().length, 1);
+  tel2.deleteEvent('evt_durable_1');
+  await tel2.flushPersistence();
+  const tel3 = createTelemetryStore({ durableAdapter: adapter });
+  await tel3.initDurable();
+  assert.equal(tel3.listAll().length, 0, 'deleted event must not resurrect from durable copy');
+
+  const ws1 = createUserWorkspacesStore({ durableAdapter: adapter });
+  ws1.upsertWorkspace({
+    ownerKey: 'user_durable', deviceId: 'dev1', operatorName: 'أحمد', operatorPhone: '0551111111',
+    version: '2.0.47',
+    reports: [{ id: 'rep1', contractor: 'مقاول', reportType: 'تسرب عداد', location: 'الروضة', workOrder: 'WO-1', operationDate: '17-12-2026', operationStartTime: '08:00', assignmentDate: '17-12-2026', assignmentTime: '08:10' }],
+  });
+  await ws1.flushPersistence();
+  const ws2 = createUserWorkspacesStore({ durableAdapter: adapter });
+  await ws2.initDurable();
+  assert.equal(ws2.getWorkspace('user_durable')?.reports.length, 1);
+});

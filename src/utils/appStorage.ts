@@ -15,6 +15,17 @@ export interface SavedExcelWorkbook {
 }
 
 const DB_NAME = 'balaghat_tracker_idb_v1';
+
+/**
+ * Large payloads belong in IndexedDB (and, once synced, in the free
+ * Neon/Postgres workspace store), not in the ~5-10MB localStorage quota.
+ * Above this size the localStorage copy is dropped AFTER the IndexedDB
+ * write succeeds; hydration merges IndexedDB back on startup.
+ */
+export const LARGE_LOCAL_STORAGE_DROP_BYTES = 256 * 1024;
+export function shouldDropLocalStorageCopy(serialized: string): boolean {
+  return typeof serialized === 'string' && serialized.length > LARGE_LOCAL_STORAGE_DROP_BYTES;
+}
 const STORE_NAME = 'kv';
 
 function openAppDb(): Promise<IDBDatabase | null> {

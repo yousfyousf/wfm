@@ -44,191 +44,44 @@ function createDurableSaver(
   };
 }
 
-export interface TelemetryFieldChange {
-  field: string;
-  label: string;
-  oldValue: string;
-  newValue: string;
-}
+import {
+  type TelemetryFieldChange,
+  type TelemetryReportSnapshot,
+  type StoredTelemetryEvent,
+  type PublicTelemetryEvent,
+  type TelemetryPatchInput,
+  sanitizeChangesList,
+  sanitizeReportSnapshot,
+  sanitizeTelemetryMetadata,
+  toPublicTelemetryEvent,
+  type SqlTelemetryRow,
+  DISALLOWED_OBJECT_KEYS,
+  MAX_STORED_EVENTS,
+  MAX_DELETED_TOMBSTONES,
+} from './telemetryTypes.js';
+export {
+  type TelemetryFieldChange,
+  type TelemetryReportSnapshot,
+  type StoredTelemetryEvent,
+  type PublicTelemetryEvent,
+  type TelemetryPatchInput,
+  sanitizeChangesList,
+  sanitizeReportSnapshot,
+  sanitizeTelemetryMetadata,
+  toPublicTelemetryEvent,
+  type SqlTelemetryRow,
+} from './telemetryTypes.js';
 
-export interface TelemetryReportSnapshot {
-  id?: string;
-  contractor?: string;
-  reportType?: string;
-  location?: string;
-  workOrder?: string;
-  operationDate?: string;
-  operationStartTime?: string;
-  whatsappReceivedTime?: string;
-  assignmentDate?: string;
-  assignmentTime?: string;
-  assignmentDelayMinutes?: number;
-  reportIssue?: string;
-  assignmentIssue?: string;
-  monthYear?: string;
-}
-
-export interface StoredTelemetryEvent {
-  id: string;
-  eventId?: string;
-  sqlRowId?: number;
-  deviceId: string;
-  operatorName: string;
-  operatorPhone: string;
-  actionSummary: string;
-  actionType: string;
-  version: string;
-  timestamp: string;
-  ip?: string;
-  workOrder?: string;
-  reportId?: string;
-  changes?: TelemetryFieldChange[];
-  report?: TelemetryReportSnapshot;
-  metadata?: Record<string, string | number | boolean>;
-  ownerNotes?: string;
-  editedAt?: string;
-}
-
-export type PublicTelemetryEvent = Omit<StoredTelemetryEvent, 'ip'>;
-
-export interface TelemetryPatchInput {
-  operatorName?: unknown;
-  operatorPhone?: unknown;
-  actionSummary?: unknown;
-  actionType?: unknown;
-  workOrder?: unknown;
-  ownerNotes?: unknown;
-  report?: {
-    contractor?: unknown;
-    reportType?: unknown;
-    location?: unknown;
-    workOrder?: unknown;
-    operationDate?: unknown;
-    operationStartTime?: unknown;
-    whatsappReceivedTime?: unknown;
-    assignmentDate?: unknown;
-    assignmentTime?: unknown;
-    assignmentDelayMinutes?: unknown;
-    reportIssue?: unknown;
-    assignmentIssue?: unknown;
-    monthYear?: unknown;
-  } | null;
-}
-
-const DISALLOWED_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const MAX_STORED_EVENTS = 300;
-const MAX_DELETED_TOMBSTONES = 500;
-
-export function sanitizeChangesList(raw: unknown): TelemetryFieldChange[] | undefined {
-  if (!Array.isArray(raw) || raw.length === 0) return undefined;
-  const cleaned: TelemetryFieldChange[] = [];
-  for (const item of raw.slice(0, 50)) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const rec = item as Record<string, unknown>;
-    const field = sanitizeTextField(rec.field, 64);
-    const label = sanitizeTextField(rec.label || rec.field, 100);
-    const oldValue = sanitizeTextField(rec.oldValue ?? '—', 240);
-    const newValue = sanitizeTextField(rec.newValue ?? '—', 240);
-    if (field || label) {
-      cleaned.push({
-        field: field || label,
-        label: label || field,
-        oldValue: oldValue || '—',
-        newValue: newValue || '—',
-      });
-    }
-  }
-  return cleaned.length > 0 ? cleaned : undefined;
-}
-
-export function sanitizeReportSnapshot(raw: unknown): TelemetryReportSnapshot | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const r = raw as Record<string, unknown>;
-  const snap: TelemetryReportSnapshot = {};
-
-  const assignStr = (key: keyof Omit<TelemetryReportSnapshot, 'assignmentDelayMinutes'>, maxLen: number) => {
-    const val = sanitizeTextField(r[key], maxLen);
-    if (val) snap[key] = val;
-  };
-
-  assignStr('id', 80);
-  assignStr('contractor', 120);
-  assignStr('reportType', 120);
-  assignStr('location', 180);
-  assignStr('workOrder', 100);
-  assignStr('operationDate', 32);
-  assignStr('operationStartTime', 20);
-  assignStr('whatsappReceivedTime', 20);
-  assignStr('assignmentDate', 32);
-  assignStr('assignmentTime', 20);
-  assignStr('reportIssue', 260);
-  assignStr('assignmentIssue', 260);
-  assignStr('monthYear', 24);
-
-  if (typeof r.assignmentDelayMinutes === 'number' && Number.isFinite(r.assignmentDelayMinutes)) {
-    snap.assignmentDelayMinutes = Math.max(0, Math.min(100_000, Math.round(r.assignmentDelayMinutes)));
-  }
-
-  return Object.keys(snap).length > 0 ? snap : undefined;
-}
-
-export function sanitizeTelemetryMetadata(
-  raw: unknown
-): Record<string, string | number | boolean> | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const out: Record<string, string | number | boolean> = {};
-  let count = 0;
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (count >= 20) break;
-    if (DISALLOWED_OBJECT_KEYS.has(k)) continue;
-    if (/(token|secret|password|apikey|webhook|authorization)/i.test(k)) continue;
-    const safeKey = sanitizeTextField(k, 64);
-    if (!safeKey) continue;
-    if (typeof v === 'string') {
-      if (v.startsWith('data:image/')) continue;
-      const safeVal = sanitizeTextField(v, 240);
-      if (safeVal) {
-        out[safeKey] = safeVal;
-        count += 1;
-      }
-    } else if (typeof v === 'number' && Number.isFinite(v)) {
-      out[safeKey] = v;
-      count += 1;
-    } else if (typeof v === 'boolean') {
-      out[safeKey] = v;
-      count += 1;
-    }
-  }
-  return count > 0 ? out : undefined;
-}
-
-export function toPublicTelemetryEvent(ev: StoredTelemetryEvent): PublicTelemetryEvent {
-  const { ip: _omitIp, ...safeEv } = ev;
-  return safeEv;
-}
-
-export interface SqlTelemetryRow {
-  id: number;
-  deviceId: string;
-  operatorName: string;
-  operatorPhone?: string | null;
-  actionSummary: string;
-  actionType: string;
-  version?: string | null;
-  timestamp?: Date | string | null;
-}
-
-export function createTelemetryStore(options?: { persistFilePath?: string }) {
+export function createTelemetryStore(options?: {
+  persistFilePath?: string;
+  durableAdapter?: DurableCollectionAdapter;
+}) {
   const persistFilePath = options?.persistFilePath;
+  const durableSaver = createDurableSaver(options?.durableAdapter, 'telemetryEvents');
   let events: StoredTelemetryEvent[] = [];
   let deletedIds: string[] = [];
 
-  const loadFromDisk = () => {
-    if (!persistFilePath) return;
-    try {
-      const { data: parsed } = readJsonWithBackupFallback<{ events?: unknown; deletedIds?: unknown }>(
-        persistFilePath
-      );
+  const parsePayload = (parsed: { events?: unknown; deletedIds?: unknown } | null) => {
       if (!parsed || typeof parsed !== 'object') return;
 
       if (Array.isArray(parsed.events)) {
@@ -266,21 +119,70 @@ export function createTelemetryStore(options?: { persistFilePath?: string }) {
           .filter(Boolean)
           .slice(-MAX_DELETED_TOMBSTONES);
       }
+  };
+
+  const loadFromDisk = () => {
+    if (!persistFilePath) return;
+    try {
+      const { data: parsed } = readJsonWithBackupFallback<{ events?: unknown; deletedIds?: unknown }>(
+        persistFilePath
+      );
+      parsePayload(parsed);
     } catch {
       // ignore disk read errors
     }
   };
 
+  const snapshotPayload = () => ({
+    events: events.slice(0, MAX_STORED_EVENTS).map(toPublicTelemetryEvent),
+    deletedIds: deletedIds.slice(-MAX_DELETED_TOMBSTONES),
+  });
+
   const saveToDisk = () => {
+    durableSaver.schedule(snapshotPayload());
     if (!persistFilePath) return;
     try {
-      atomicWriteJsonSync(persistFilePath, {
-        events: events.slice(0, MAX_STORED_EVENTS).map(toPublicTelemetryEvent),
-        deletedIds: deletedIds.slice(-MAX_DELETED_TOMBSTONES),
-      });
+      atomicWriteJsonSync(persistFilePath, snapshotPayload());
     } catch {
-      // ignore disk persistence failures
+      // ignore disk persistence failures; durable adapter is authoritative
     }
+  };
+
+  /** Merge the Neon/Postgres copy (other instances / after republish). */
+  const mergeDurable = async (): Promise<boolean> => {
+    if (!options?.durableAdapter) return false;
+    const remote = (await options.durableAdapter.loadCollection('telemetryEvents')) as
+      | { events?: unknown; deletedIds?: unknown }
+      | null;
+    if (!remote) {
+      if (events.length > 0 || deletedIds.length > 0) saveToDisk();
+      return true;
+    }
+    const localEvents = events;
+    const localDeleted = deletedIds;
+    events = [];
+    deletedIds = [];
+    parsePayload(remote);
+    const byId = new Map<string, StoredTelemetryEvent>();
+    for (const ev of [...events, ...localEvents]) {
+      const prev = byId.get(ev.id);
+      if (!prev || Date.parse(ev.editedAt || ev.timestamp) >= Date.parse(prev.editedAt || prev.timestamp))
+        byId.set(ev.id, ev);
+    }
+    deletedIds = [...new Set([...deletedIds, ...localDeleted])].slice(-MAX_DELETED_TOMBSTONES);
+    const dead = new Set(deletedIds);
+    events = [...byId.values()]
+      .filter((ev) => !dead.has(ev.id) && !(ev.eventId && dead.has(ev.eventId)))
+      .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
+      .slice(0, MAX_STORED_EVENTS);
+    saveToDisk();
+    return true;
+  };
+  const initDurable = async (): Promise<{ durable: boolean }> => ({
+    durable: await mergeDurable(),
+  });
+  const refreshFromDurable = async (): Promise<void> => {
+    await mergeDurable().catch(() => undefined);
   };
 
   loadFromDisk();
@@ -741,6 +643,9 @@ export function createTelemetryStore(options?: { persistFilePath?: string }) {
     deleteEvent,
     deleteEvents,
     listAll,
+    initDurable,
+    refreshFromDurable,
+    flushPersistence: () => durableSaver.flush(),
   };
 }
 
@@ -1338,14 +1243,16 @@ function pickNewerSection<T extends { updatedAt?: string }>(
   return best;
 }
 
-export function createUserWorkspacesStore(options?: { persistFilePath?: string }) {
+export function createUserWorkspacesStore(options?: {
+  persistFilePath?: string;
+  durableAdapter?: DurableCollectionAdapter;
+}) {
   const persistFilePath = options?.persistFilePath;
+  const durableSaver = createDurableSaver(options?.durableAdapter, 'userWorkspaces');
   const workspaces = new Map<string, StoredUserWorkspace>();
 
-  const loadFromDisk = () => {
-    if (!persistFilePath) return;
-    try {
-      const { data: parsed } = readJsonWithBackupFallback<unknown>(persistFilePath);
+  const parseWorkspaceList = (parsed: unknown): StoredUserWorkspace[] => {
+    const out: StoredUserWorkspace[] = [];
       if (Array.isArray(parsed)) {
         for (const entry of parsed.slice(0, MAX_USER_WORKSPACES)) {
           if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
@@ -1372,7 +1279,7 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
           const customTemplates = sanitizeTemplatePayloadList(w.customTemplates);
           const templateReports = sanitizeTemplateReportsPayload(w.templateReports);
           const notes = sanitizeNotesPayloadList(w.notes);
-          workspaces.set(userKey, {
+          out.push({
             userKey,
             deviceId,
             operatorName: sanitizeTextField(w.operatorName, 100) || 'مستخدم_عام',
@@ -1398,19 +1305,88 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
           });
         }
       }
+    return out;
+  };
+
+  const loadFromDisk = () => {
+    if (!persistFilePath) return;
+    try {
+      const { data: parsed } = readJsonWithBackupFallback<unknown>(persistFilePath);
+      for (const ws of parseWorkspaceList(parsed)) workspaces.set(ws.userKey, ws);
     } catch {
       // ignore disk load errors
     }
   };
 
   const saveToDisk = () => {
+    const list = Array.from(workspaces.values()).slice(0, MAX_USER_WORKSPACES);
+    durableSaver.schedule(list);
     if (!persistFilePath) return;
     try {
-      const list = Array.from(workspaces.values()).slice(0, MAX_USER_WORKSPACES);
       atomicWriteJsonSync(persistFilePath, list);
     } catch {
-      // ignore disk write errors
+      // ignore disk write errors; durable adapter is authoritative
     }
+  };
+
+  /**
+   * Merge the Neon/Postgres copy: per workspace the newer snapshot wins
+   * for preferences, reports/activity are unioned (newer report wins),
+   * owner deletions from either side stay deleted. This is what makes
+   * synced reports survive Cloud Run republishes and instance changes.
+   */
+  const mergeWorkspacePair = (
+    a: StoredUserWorkspace,
+    b: StoredUserWorkspace
+  ): StoredUserWorkspace => {
+    const newer =
+      Date.parse(b.lastSyncedAt || '') >= Date.parse(a.lastSyncedAt || '') ? b : a;
+    const older = newer === b ? a : b;
+    const ownerDeleted = new Set([
+      ...(a.ownerDeletedReportIds || []),
+      ...(b.ownerDeletedReportIds || []),
+    ]);
+    const reportsById = new Map<string, StoredWorkspaceReport>();
+    for (const rep of [...older.reports, ...newer.reports]) {
+      const prev = reportsById.get(rep.id);
+      if (!prev || getWorkspaceReportTimestampMs(rep) >= getWorkspaceReportTimestampMs(prev))
+        reportsById.set(rep.id, rep);
+    }
+    const logsById = new Map<string, StoredWorkspaceActivityLog>();
+    for (const log of [...older.activityLogs, ...newer.activityLogs]) logsById.set(log.id, log);
+    return {
+      ...older,
+      ...newer,
+      reports: [...reportsById.values()]
+        .filter((r) => !ownerDeleted.has(r.id))
+        .slice(0, MAX_REPORTS_PER_WORKSPACE),
+      activityLogs: [...logsById.values()].slice(-MAX_ACTIVITY_LOGS_PER_WORKSPACE),
+      ...(ownerDeleted.size > 0 ? { ownerDeletedReportIds: [...ownerDeleted] } : {}),
+    };
+  };
+
+  const mergeDurable = async (): Promise<boolean> => {
+    if (!options?.durableAdapter) return false;
+    const remote = await options.durableAdapter.loadCollection('userWorkspaces');
+    if (!remote) {
+      if (workspaces.size > 0) saveToDisk();
+      return true;
+    }
+    for (const remoteWs of parseWorkspaceList(remote)) {
+      const local = workspaces.get(remoteWs.userKey);
+      workspaces.set(
+        remoteWs.userKey,
+        local ? mergeWorkspacePair(local, remoteWs) : remoteWs
+      );
+    }
+    saveToDisk();
+    return true;
+  };
+  const initDurable = async (): Promise<{ durable: boolean }> => ({
+    durable: await mergeDurable(),
+  });
+  const refreshFromDurable = async (): Promise<void> => {
+    await mergeDurable().catch(() => undefined);
   };
 
   loadFromDisk();
@@ -2077,6 +2053,9 @@ export function createUserWorkspacesStore(options?: { persistFilePath?: string }
     deleteWorkspaceReport,
     ackDualDeletes,
     restoreByIdentity,
+    initDurable,
+    refreshFromDurable,
+    flushPersistence: () => durableSaver.flush(),
   };
 }
 

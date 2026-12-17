@@ -1,6 +1,0 @@
-// Top-level build file. Pure-Java app, zero third-party dependencies:
-// only the Android platform APIs (NotificationListenerService,
-// HttpURLConnection, JobScheduler, AndroidKeyStore).
-plugins {
-    id 'com.android.application' version '8.2.1' apply false
-}

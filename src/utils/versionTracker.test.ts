@@ -222,17 +222,17 @@ test('runSafeUpgradeMigrationIfNeeded detects clean fresh install and losslessly
   }
 });
 
-test('all package/public manifests share consistent version 2.0.46 and Capacitor routes updates via HTTPS cloud backend', async () => {
+test('all package/public manifests share consistent version 2.0.47 and Capacitor routes updates via HTTPS cloud backend', async () => {
   const fs = await import('node:fs');
   const path = await import('node:path');
   const readVersion = (rel: string) =>
     JSON.parse(fs.readFileSync(path.join(process.cwd(), rel), 'utf-8')).version;
 
-  assert.equal(CURRENT_APP_VERSION, '2.0.46');
-  assert.equal(readVersion('package.json'), '2.0.46');
-  assert.equal(readVersion('desktop-electron/package.json'), '2.0.46');
-  assert.equal(readVersion('mobile-android/package.json'), '2.0.46');
-  assert.equal(readVersion('public/version.json'), '2.0.46');
+  assert.equal(CURRENT_APP_VERSION, '2.0.47');
+  assert.equal(readVersion('package.json'), '2.0.47');
+  assert.equal(readVersion('desktop-electron/package.json'), '2.0.47');
+  assert.equal(readVersion('mobile-android/package.json'), '2.0.47');
+  assert.equal(readVersion('public/version.json'), '2.0.47');
 
   const prevWindow = (globalThis as { window?: unknown }).window;
   const prevFetch = globalThis.fetch;

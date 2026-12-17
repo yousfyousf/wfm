@@ -84,6 +84,7 @@ import {
   isReportCommand,
   parseFlowmeterCommand,
   FLOWMETER_MONTHLY_TEMPLATE_ID,
+  looksLikeReportMessage,
 } from './server/whatsappCommands.js';
 import {
   isTelegramConfigured,
@@ -93,13 +94,6 @@ import {
   telegramEnv,
   verifyTelegramWebhookSecret,
 } from './server/telegramChannel.js';
-import {
-  isCompanionConfigured,
-  isCompanionGroupAllowed,
-  looksLikeReportMessage,
-  parseCompanionPayload,
-  verifyCompanionDeviceKey,
-} from './server/companionIntake.js';
 import {
   createMediaStore,
   parseByteRange,
@@ -111,10 +105,7 @@ import { createPostgresSocialAdapter } from './server/socialDurableStore.js';
 import {
   decryptAutomationSecret,
   encryptAutomationSecret,
-  generateCompanionDeviceKey,
   generateWebhookSecret,
-  hashCompanionDeviceKey,
-  verifyCompanionDeviceKeyHash,
 } from './server/automationSecrets.js';
 import {
   buildFullBackupEnvelope,
@@ -132,6 +123,8 @@ import {
   resolveServerEnvConfig,
 } from './server/envConfig.js';
 import { extractFlowmeterReadingFromImageServer } from './server/flowmeterVision.js';
+import { createSecurityMonitor } from './server/securityMonitor.js';
+import { collectPythonFiles } from './server/pythonAppFiles.js';
 import {
   getCustomProfanityRules,
   getScopedProfanityRules,
@@ -153,62 +146,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.46';
+const APP_VERSION = '2.0.47';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
-
-interface PythonFileEntry {
-  relativePath: string;
-  name: string;
-  content: string;
-  language: string;
-}
-
-function collectPythonFiles(dir: string, baseDir: string = dir): PythonFileEntry[] {
-  if (!fs.existsSync(dir)) return [];
-  const entries = fs.readdirSync(dir, { withFileTypes: true });
-  const results: PythonFileEntry[] = [];
-
-  for (const entry of entries) {
-    if (entry.name === '__pycache__' || entry.name.startsWith('.')) continue;
-    const fullPath = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      results.push(...collectPythonFiles(fullPath, baseDir));
-    } else {
-      const rel = path.relative(baseDir, fullPath).replace(/\\/g, '/');
-      const ext = path.extname(entry.name).toLowerCase();
-      const language =
-        ext === '.py' ? 'python' : ext === '.md' ? 'markdown' : 'text';
-      results.push({
-        relativePath: rel,
-        name: entry.name,
-        content: fs.readFileSync(fullPath, 'utf-8'),
-        language,
-      });
-    }
-  }
-
-  return results.sort((a, b) => {
-    const order = [
-      'main.py',
-      'ui_main.py',
-      'ui_settings.py',
-      'database.py',
-      'excel_exporter.py',
-      'onedrive_sync.py',
-      'calculations.py',
-      'config.py',
-      'requirements.txt',
-      'README.md',
-    ];
-    const ia = order.indexOf(a.relativePath);
-    const ib = order.indexOf(b.relativePath);
-    if (ia !== -1 && ib !== -1) return ia - ib;
-    if (ia !== -1) return -1;
-    if (ib !== -1) return 1;
-    return a.relativePath.localeCompare(b.relativePath);
-  });
-}
 
 async function startServer() {
   const serverEnv = resolveServerEnvConfig(process.env, OWNER_EMAIL);
@@ -226,6 +166,24 @@ async function startServer() {
     const candidate = (req.ip || req.socket?.remoteAddress || 'unknown').trim();
     return candidate || 'unknown';
   };
+
+  // Dashboard protection program: watches API responses for attack
+  // patterns (failed-login bursts, path scanning, flooding, spoofed
+  // webhooks) and reports a threat level to the owner dashboard.
+  const securityMonitor = createSecurityMonitor();
+  app.use((req, res, next) => {
+    if (req.path.startsWith('/api')) {
+      res.on('finish', () => {
+        securityMonitor.record({
+          method: req.method,
+          path: req.path,
+          status: res.statusCode,
+          ip: getRequestIp(req),
+        });
+      });
+    }
+    next();
+  });
 
   const getRequestOrigin = (req: express.Request): string => {
     const origin = req.headers.origin;
@@ -417,16 +375,32 @@ async function startServer() {
     ttlMs: defaultSessionTtlMs,
     signingSecret: serverEnv.dashboardSigningSecret,
   });
+  // One durable adapter (free Neon/Postgres via DATABASE_URL) for
+  // community + approvals + bans + telemetry events + user workspaces
+  // (synced reports): without it data is forgotten on every Cloud Run
+  // republish because the JSON files live in ephemeral /tmp.
+  const socialDurableAdapter = createPostgresSocialAdapter();
+  const bigDataDurableAdapter = socialDurableAdapter
+    ? {
+        loadCollection: (collection: string) =>
+          socialDurableAdapter.loadCollection!(
+            collection as 'telemetryEvents' | 'userWorkspaces'
+          ),
+        save: (collection: string, data: unknown) =>
+          socialDurableAdapter.save(
+            collection as 'telemetryEvents' | 'userWorkspaces',
+            data
+          ),
+      }
+    : undefined;
   const telemetryStore = createTelemetryStore({
     persistFilePath: path.join(serverDataDir, 'telemetry-events.json'),
+    ...(bigDataDurableAdapter ? { durableAdapter: bigDataDurableAdapter } : {}),
   });
   const userWorkspacesStore = createUserWorkspacesStore({
     persistFilePath: path.join(serverDataDir, 'user-workspaces.json'),
+    ...(bigDataDurableAdapter ? { durableAdapter: bigDataDurableAdapter } : {}),
   });
-  // One durable adapter for community + approvals + bans: without it an
-  // approved user (and their signed-token identity) is forgotten on every
-  // Cloud Run republish because the JSON files live in ephemeral /tmp.
-  const socialDurableAdapter = createPostgresSocialAdapter();
   const approvalDurableAdapter = socialDurableAdapter
     ? {
         loadCollection: (collection: string) =>
@@ -481,6 +455,8 @@ async function startServer() {
       await userRegistrationStore.initDurable();
       await templatesStore.initDurable();
       await socialStore.initDurable();
+      await telemetryStore.initDurable();
+      await userWorkspacesStore.initDurable();
       console.log('Community store: durable Postgres storage active (survives deploys/restarts).');
     } catch (err) {
       console.error(
@@ -500,6 +476,8 @@ async function startServer() {
   if (socialDurableAdapter) {
     const banRefreshTimer = setInterval(() => {
       void bannedUsersStore.refreshFromDurable(true).catch(() => undefined);
+      void telemetryStore.refreshFromDurable().catch(() => undefined);
+      void userWorkspacesStore.refreshFromDurable().catch(() => undefined);
     }, 15000);
     banRefreshTimer.unref?.();
   }
@@ -523,8 +501,7 @@ async function startServer() {
   void whatsAppSettingsStore.refreshFromDurable().catch(() => undefined);
 
   // Free automation activation from the dashboard (v2.0.39): selected
-  // groups, daily-email recipient, Telegram chat/token and the companion
-  // device key live in the durable settings collection, so activation
+  // daily-email recipient and Telegram chat/token live in the durable settings collection, so activation
   // survives updates/republishes without editing publish env vars.
   // Env vars remain a fallback for older deployments. Secrets are stored
   // encrypted (token) or hashed (device key) and never returned.
@@ -541,20 +518,9 @@ async function startServer() {
         fromEnv.webhookSecret,
     };
   };
-  const companionConfigured = () =>
-    isCompanionConfigured() || Boolean(whatsAppSettingsStore.get().companionDeviceKeyHash);
-  const verifyCompanionKey = (provided: string | string[] | undefined) =>
-    verifyCompanionDeviceKey(provided) ||
-    verifyCompanionDeviceKeyHash(provided, whatsAppSettingsStore.get().companionDeviceKeyHash);
-  const touchCompanionSeen = () => {
-    const last = whatsAppSettingsStore.get().companionLastSeenAt;
-    if (!last || Date.now() - Date.parse(last) > 60_000) {
-      whatsAppSettingsStore.update({ companionLastSeenAt: new Date().toISOString() });
-    }
-  };
   const publicAutomationSettings = () => {
     const settings = whatsAppSettingsStore.get();
-    const { telegramBotTokenEnc, telegramWebhookSecretEnc, companionDeviceKeyHash, ...rest } =
+    const { telegramBotTokenEnc, telegramWebhookSecretEnc, ...rest } =
       settings;
     return {
       ...rest,
@@ -562,7 +528,6 @@ async function startServer() {
         decryptAutomationSecret(telegramBotTokenEnc, serverEnv.dashboardSigningSecret) ||
           telegramEnv().botToken
       ),
-      companionKeyConfigured: Boolean(companionDeviceKeyHash || isCompanionConfigured()),
     };
   };
 
@@ -1875,6 +1840,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       emailConfigured: serverEnv.emailConfigured,
       geminiConfigured: serverEnv.geminiConfigured,
       dataDirWritable: (() => { try { fs.accessSync(serverDataDir, fs.constants.W_OK); return true; } catch { return false; } })(),
+      security: securityMonitor.status(),
     });
   });
 
@@ -3766,7 +3732,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       // Fail closed: without the app secret there is no way to tell a real
       // Meta delivery from a forged POST claiming the supervisor's number,
       // and forged supervisor commands write reports/flowmeter readings
-      // straight into the supervisor workspace. The free companion/Telegram
+      // straight into the supervisor workspace. The free Telegram
       // intake does not use this endpoint, so refusing here costs nothing.
       if (!appSecret) {
         res.status(503).json({
@@ -3875,7 +3841,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     options?: {
       /**
        * Supervisor commands are executed only for the verified supervisor
-       * WhatsApp number. Companion (group notification, sender = display
+       * WhatsApp number. Chat intake (sender = display
        * name) and Telegram intake pass false: a display name is not proof
        * of identity, so commands there are treated as plain reports /
        * sent to review instead of being executed.
@@ -4093,116 +4059,6 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       return { status: 'failed', detail: 'فشل التسجيل التلقائي؛ تم تنبيه المشرف.' };
     }
   };
-
-  // ---- Free group capture: companion device + Telegram (no WhatsApp
-  // automation, no unofficial libraries, no paid service) ----
-  // Companion: Android app on the second number's device forwards the
-  // WhatsApp group notifications it already receives (explicit
-  // NotificationListenerService permission) with a per-device key.
-  app.get('/api/companion/health', (req, res) => {
-    if (!companionConfigured()) {
-      res.status(503).json({
-        ok: false,
-        error: 'استقبال الجهاز المرافق غير مفعّل بعد: ولّد مفتاح الجهاز من الداشبورد أولاً.',
-      });
-      return;
-    }
-    if (!verifyCompanionKey(req.headers['x-device-key'])) {
-      res.status(401).json({ ok: false, error: 'مفتاح الجهاز غير صحيح.' });
-      return;
-    }
-    touchCompanionSeen();
-    res.json({
-      ok: true,
-      serverTime: new Date().toISOString(),
-      autoRegisterEnabled: whatsAppSettingsStore.get().autoRegisterEnabled,
-      groupAllowlistConfigured: whatsAppSettingsStore.get().companionGroupNames.length > 0 || Boolean((process.env.COMPANION_GROUP_NAMES || '').trim()),
-      telegramConfigured: isTelegramConfigured(resolvedTelegramEnv()),
-    });
-  });
-
-  app.post('/api/companion/messages', async (req, res) => {
-    if (!companionConfigured()) {
-      res.status(503).json({
-        ok: false,
-        error: 'استقبال الجهاز المرافق غير مفعّل بعد: ولّد مفتاح الجهاز من الداشبورد أولاً.',
-      });
-      return;
-    }
-    if (!verifyCompanionKey(req.headers['x-device-key'])) {
-      if (!takeRateLimitSlot(`companion-auth:${getRequestIp(req)}`, 20, 10 * 60 * 1000)) {
-        res.status(429).json({ ok: false, error: 'محاولات كثيرة؛ انتظر قليلاً.' });
-        return;
-      }
-      whatsAppImportStore.recordFailure('رفض رسالة جهاز مرافق: مفتاح جهاز غير صحيح.');
-      alertSupervisorOnFailure('وصلت رسالة بمفتاح جهاز مرافق غير صحيح وتم رفضها.');
-      res.status(401).json({ ok: false, error: 'مفتاح الجهاز غير صحيح.' });
-      return;
-    }
-    if (!takeRateLimitSlot(`companion:${getRequestIp(req)}`, 300, 10 * 60 * 1000)) {
-      res.status(429).json({ ok: false, error: 'تجاوز حد الإرسال المؤقت.' });
-      return;
-    }
-    const messages = parseCompanionPayload(req.body);
-    if (messages.length === 0) {
-      res.status(400).json({ ok: false, error: 'لا توجد رسالة صالحة في الطلب.' });
-      return;
-    }
-    await whatsAppImportStore.refreshFromDurable();
-    const knownIds = new Set(
-      whatsAppImportStore.list().map((i) => i.messageId).filter(Boolean)
-    );
-    const results: Array<{ messageId: string; status: string; detail: string }> = [];
-    for (const message of messages) {
-      if (!isCompanionGroupAllowed(message.groupName, process.env, whatsAppSettingsStore.get().companionGroupNames)) {
-        results.push({
-          messageId: message.messageId,
-          status: 'ignored',
-          detail: `الجروب «${message.groupName || 'بدون اسم'}» غير مدرج في قائمة الجروبات المسموحة.`,
-        });
-        continue;
-      }
-      if (!looksLikeReportMessage(message.text)) {
-        // Ordinary group chatter: never stored, never alerted.
-        results.push({
-          messageId: message.messageId,
-          status: 'ignored',
-          detail: 'رسالة جروب عادية لا تشبه بلاغاً؛ تم تجاهلها دون حفظ.',
-        });
-        continue;
-      }
-      if (knownIds.has(message.messageId)) {
-        results.push({
-          messageId: message.messageId,
-          status: 'duplicate',
-          detail: 'هذه الرسالة وصلت من قبل ولم تُكرَّر.',
-        });
-        continue;
-      }
-      knownIds.add(message.messageId);
-      whatsAppImportStore.addMessages([
-        {
-          messageId: message.messageId,
-          from: message.groupName ? `جروب: ${message.groupName}`.slice(0, 40) : 'جهاز مرافق',
-          senderName: message.senderName,
-          text: message.text,
-        },
-      ]);
-      const outcome = autoRegisterWhatsAppMessage(
-        {
-          messageId: message.messageId,
-          from: '',
-          senderName: message.senderName,
-          text: message.text,
-        },
-        { allowCommands: false, reply: () => undefined }
-      );
-      results.push({ messageId: message.messageId, ...outcome });
-    }
-    touchCompanionSeen();
-    await whatsAppImportStore.flushPersistence().catch(() => undefined);
-    res.json({ ok: true, results });
-  });
 
   // Optional Telegram group intake (official Bot API, free). Only the
   // configured chat is accepted for registration; /start or /id replies
@@ -4460,7 +4316,6 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       ok: true,
       settings: publicAutomationSettings(),
       connection: {
-        companionConfigured: companionConfigured(),
         telegramConfigured: isTelegramConfigured(resolvedTelegramEnv()),
         dailyEmailConfigured: Boolean(
           whatsAppSettingsStore.get().dailyExportEmail ||
@@ -4498,11 +4353,6 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       ...(body.confirmationsEnabled !== undefined
         ? { confirmationsEnabled: body.confirmationsEnabled === true }
         : {}),
-      ...(Array.isArray(body.companionGroupNames)
-        ? { companionGroupNames: body.companionGroupNames.map((g) => String(g)) }
-        : typeof body.companionGroupNames === 'string'
-          ? { companionGroupNames: body.companionGroupNames.split(/\r?\n|,/).map((g) => g.trim()).filter(Boolean) }
-          : {}),
       ...(body.dailyExportEmail !== undefined
         ? { dailyExportEmail: String(body.dailyExportEmail) }
         : {}),
@@ -4523,16 +4373,6 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     void settings;
     await whatsAppSettingsStore.flushPersistence().catch(() => undefined);
     res.json({ ok: true, settings: publicAutomationSettings() });
-  });
-
-  app.post('/api/dashboard/whatsapp-settings/companion-key', async (req, res) => {
-    if (!requireOwnerSession(req, res)) return;
-    const deviceKey = generateCompanionDeviceKey();
-    whatsAppSettingsStore.update({ companionDeviceKeyHash: hashCompanionDeviceKey(deviceKey) });
-    await whatsAppSettingsStore.flushPersistence().catch(() => undefined);
-    // Shown once to the owner to paste into the companion app; only the
-    // hash is stored, so it cannot be read back later.
-    res.json({ ok: true, deviceKey, settings: publicAutomationSettings() });
   });
 
   app.post('/api/dashboard/whatsapp-settings/telegram-webhook', async (req, res) => {
@@ -5459,7 +5299,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       notes: JSON.parse(JSON.stringify(notes)) as Record<string, unknown>,
       templates: templatesStore.exportSnapshot(),
       // Automation activation must survive a wipe+restore too, otherwise
-      // the owner re-does companion/Telegram/group setup after every
+      // the owner re-does Telegram setup after every
       // republish without DATABASE_URL. Secrets stay encrypted/hashed.
       whatsappSettings: JSON.parse(
         JSON.stringify(whatsAppSettingsStore.get())
@@ -5559,11 +5399,9 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     if (data.whatsappSettings) {
       const current = whatsAppSettingsStore.get();
       const currentConfigured = Boolean(
-        current.companionDeviceKeyHash ||
-          current.telegramBotTokenEnc ||
+        current.telegramBotTokenEnc ||
           current.telegramChatId ||
-          current.alertPhone ||
-          current.companionGroupNames.length > 0
+          current.alertPhone
       );
       const backupUpdatedAt =
         typeof data.whatsappSettings.updatedAt === 'string'

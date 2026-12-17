@@ -26,7 +26,7 @@ import {
 } from '../utils/socialClient';
 
 /**
- * WhatsApp import review: paste/export text or companion-capture inbox,
+ * WhatsApp import review: paste/export text inbox,
  * preview parsed reports, edit uncertain fields, then import selected.
  * Nothing becomes a report without this explicit approval step.
  */
@@ -286,8 +286,8 @@ export const WhatsAppImportModal: React.FC<{
             ) : inbox.filter((i) => i.status === 'pending').length === 0 ? (
               <p className="py-6 text-center text-sm text-slate-500 dark:text-slate-400">
                 {isEn
-                  ? 'No messages waiting for review. Group reports captured by the companion app that need a check will appear here; you can also paste or upload an exported chat in the first tab — all free.'
-                  : 'لا رسائل بانتظار المراجعة. بلاغات الجروب التي يلتقطها التطبيق المرافق وتحتاج تأكداً ستظهر هنا، وتقدر أيضاً تلصق المحادثة أو ترفع ملفها المُصدَّر من التبويب الأول — كله مجاناً.'}
+                  ? 'No messages waiting for review. Paste or upload an exported chat in the first tab — all free.'
+                  : 'لا رسائل بانتظار المراجعة. الصق المحادثة أو ارفع ملفها المُصدَّر من التبويب الأول — كله مجاناً.'}
               </p>
             ) : (
               inbox
@@ -332,8 +332,8 @@ export const WhatsAppImportModal: React.FC<{
             <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
               {isEn ? 'Free capture' : 'الالتقاط المجاني'}:{' '}
               {isEn
-                ? 'companion app + paste/export'
-                : 'التطبيق المرافق + اللصق/التصدير'}
+                ? 'paste/export'
+                : 'اللصق/التصدير'}
               {health?.lastReceivedAt
                 ? ` · ${isEn ? 'Last import' : 'آخر استيراد'}: ${new Date(health.lastReceivedAt).toLocaleString(isEn ? 'en-US' : 'ar-SA')}`
                 : ''}

@@ -1,4 +1,4 @@
-import { loadIdbValue, saveIdbValue } from './appStorage';
+import { loadIdbValue, saveIdbValue, shouldDropLocalStorageCopy } from './appStorage';
 
 export const STORAGE_SYNC_QUEUE_KEY = 'balaghat_onedrive_realtime_queue_v1';
 export const STORAGE_TELEMETRY_QUEUE_KEY = 'balaghat_telemetry_queue_v2';
@@ -257,9 +257,21 @@ export function writeStorageJsonResilient(
     }
   }
 
+  const serialized = (() => {
+    try { return JSON.stringify(value) || ''; } catch { return ''; }
+  })();
   idbMirrorChain = idbMirrorChain
     .catch(() => false)
-    .then(() => saveIdbValue(idbKey, value));
+    .then(() => saveIdbValue(idbKey, value))
+    .then((saved) => {
+      // Big payload (notes/outboxes/template reports with images): once
+      // IndexedDB holds it, drop the localStorage copy to free the quota.
+      // Counts stay correct via the in-memory pending overrides.
+      if (saved && shouldDropLocalStorageCopy(serialized) && typeof localStorage !== 'undefined') {
+        try { localStorage.removeItem(lsKey); } catch { /* ignore */ }
+      }
+      return saved;
+    });
 
   notifyOutboxChanged();
 }

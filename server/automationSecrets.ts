@@ -8,7 +8,6 @@ import crypto from 'node:crypto';
  * (DATABASE_URL / GEMINI_API_KEY / DASHBOARD_SECRET_KEY), so ciphertext
  * survives republishes. If that source secret is rotated, decryption
  * fails closed and the owner simply re-enters the token in the dashboard.
- * The companion device key is never stored at all: only its SHA-256.
  */
 const PREFIX = 'enc1.';
 
@@ -44,26 +43,6 @@ export function decryptAutomationSecret(
   } catch {
     return undefined;
   }
-}
-
-export function hashCompanionDeviceKey(key: string): string {
-  return crypto.createHash('sha256').update((key || '').trim()).digest('hex');
-}
-
-export function verifyCompanionDeviceKeyHash(
-  provided: string | string[] | undefined,
-  storedHash: string | undefined
-): boolean {
-  if (!storedHash || !/^[a-f0-9]{64}$/.test(storedHash)) return false;
-  const candidate = (Array.isArray(provided) ? provided[0] || '' : provided || '').trim();
-  if (candidate.length < 24) return false;
-  const a = Buffer.from(hashCompanionDeviceKey(candidate), 'hex');
-  const b = Buffer.from(storedHash, 'hex');
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
-
-export function generateCompanionDeviceKey(): string {
-  return `wfm_${crypto.randomBytes(32).toString('base64url')}`;
 }
 
 export function generateWebhookSecret(): string {

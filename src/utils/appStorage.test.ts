@@ -77,3 +77,10 @@ test('buildSavedWorkbookRecord stamps importedByUsername for user-scoped imports
   });
   assert.equal(wb.importedByUsername, 'م. خالد العتيبي');
 });
+
+test('large payloads drop the localStorage copy (IndexedDB/Neon hold them)', async () => {
+  const { shouldDropLocalStorageCopy, LARGE_LOCAL_STORAGE_DROP_BYTES } = await import('./appStorage.ts');
+  assert.equal(shouldDropLocalStorageCopy('x'.repeat(LARGE_LOCAL_STORAGE_DROP_BYTES)), false);
+  assert.equal(shouldDropLocalStorageCopy('x'.repeat(LARGE_LOCAL_STORAGE_DROP_BYTES + 1)), true);
+  assert.equal(shouldDropLocalStorageCopy('[]'), false);
+});

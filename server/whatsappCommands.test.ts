@@ -7,6 +7,7 @@ import {
   isFlowmeterCommand,
   isReportCommand,
   parseFlowmeterCommand,
+  looksLikeReportMessage,
 } from './whatsappCommands.ts';
 import { mergeFlowmeterTemplateReports } from '../src/utils/flowmeterMonthlyTemplate.ts';
 import { createUserApprovalStore, hashDeviceSecret } from './telemetryStore.ts';
@@ -122,4 +123,11 @@ test('approvals survive via durable adapter (republish with wiped files)', async
   assert.ok(entry?.publicId);
   assert.equal(second.verifyPassword(entry!, 'correct horse battery'), true);
   assert.equal(second.verifyDeviceSecret(entry!, 'a'.repeat(64), 'dev_durable'), true);
+});
+
+test('looksLikeReportMessage: report-shaped chat only', () => {
+  assert.equal(looksLikeReportMessage('أمر العمل: WO-123 الموقع: الروضة'), true);
+  assert.equal(looksLikeReportMessage('الموقع: الروضة نوع البلاغ: تسرب عداد'), true);
+  assert.equal(looksLikeReportMessage('صباح الخير يا شباب'), false);
+  assert.equal(looksLikeReportMessage(''), false);
 });

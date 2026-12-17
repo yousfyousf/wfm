@@ -173,40 +173,6 @@ import {
 } from '../utils/dashboardAuth';
 import './OwnerDashboardView.css';
 
-interface TelemetryEventItem {
-  id?: string;
-  eventId?: string;
-  sqlRowId?: number;
-  deviceId: string;
-  operatorName: string;
-  operatorPhone: string;
-  actionSummary: string;
-  actionType: string;
-  version: string;
-  timestamp: string;
-  workOrder?: string;
-  reportId?: string;
-  changes?: DashboardEventChange[];
-  report?: DashboardReportSnapshot;
-  metadata?: Record<string, string | number | boolean>;
-  ownerNotes?: string;
-  editedAt?: string;
-}
-
-interface EventEditDraft {
-  operatorName: string;
-  operatorPhone: string;
-  actionType: string;
-  workOrder: string;
-  actionSummary: string;
-  ownerNotes: string;
-  contractor: string;
-  reportType: string;
-  location: string;
-  reportIssue: string;
-  assignmentIssue: string;
-}
-
 export interface UserWorkspaceSummaryItem {
   userKey: string;
   deviceId: string;
@@ -264,207 +230,21 @@ const purgeLegacyClientSessionStorage = clearDashboardSessionStorage;
 const loadPersistedOwnerSession = loadPersistedDashboardSession;
 const savePersistedOwnerSession = savePersistedDashboardSession;
 
-type ActionCategory =
-  | 'ALL'
-  | 'CREATE'
-  | 'UPDATE'
-  | 'DELETE'
-  | 'LOGIN'
-  | 'EXPORT'
-  | 'SETTINGS'
-  | 'SECURITY';
-
-function formatLocalDatetimeInput(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
-    date.getHours()
-  )}:${pad(date.getMinutes())}`;
-}
-
-function parseDateTimeFilterMs(value: string, bound: 'from' | 'to'): number | null {
-  const clean = value.trim();
-  if (!clean) return null;
-  if (clean.includes('T')) {
-    const ms = new Date(clean).getTime();
-    if (!Number.isFinite(ms)) return null;
-    if (bound === 'to' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(clean)) {
-      return ms + 59_999;
-    }
-    return ms;
-  }
-  const suffix = bound === 'from' ? 'T00:00:00' : 'T23:59:59.999';
-  const ms = new Date(`${clean}${suffix}`).getTime();
-  return Number.isFinite(ms) ? ms : null;
-}
-
-/** يحدد ما إذا كان المستخدم متصلاً بناءً على آخر مزامنة (خلال آخر 10 دقائق) */
-function isUserOnline(lastSyncedAt: string): boolean {
-  if (!lastSyncedAt) return false;
-  const diffMinutes = (Date.now() - new Date(lastSyncedAt).getTime()) / 60_000;
-  return diffMinutes <= 10;
-}
-
-function resolveActionCategory(actionType: string): Exclude<ActionCategory, 'ALL'> {
-  const raw = (actionType || '').toLowerCase();
-  if (raw.includes('ban') || raw.includes('unban')) return 'SECURITY';
-  if (raw.includes('delete') || raw.includes('remove')) return 'DELETE';
-  if (raw.includes('create') || raw === 'add' || raw.includes('report_add')) return 'CREATE';
-  if (
-    raw.includes('update') ||
-    raw.includes('assignment') ||
-    raw.includes('status')
-  ) {
-    return raw.includes('setting') ? 'SETTINGS' : 'UPDATE';
-  }
-  if (raw.includes('setting')) return 'SETTINGS';
-  if (raw.includes('export') || raw.includes('import') || raw.includes('excel')) return 'EXPORT';
-  if (raw.includes('login') || raw.includes('startup')) return 'LOGIN';
-  return 'UPDATE';
-}
-
-function getActionCategoryMeta(
-  actionType: string,
-  isEn = false
-): {
-  label: string;
-  badgeClass: string;
-} {
-  const cat = resolveActionCategory(actionType);
-  switch (cat) {
-    case 'CREATE':
-      return {
-        label: isEn ? 'Add Report' : 'إضافة بلاغ',
-        badgeClass:
-          'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
-      };
-    case 'UPDATE':
-      return {
-        label: isEn ? 'Edit / Follow-up' : 'تعديل / متابعة',
-        badgeClass:
-          'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30',
-      };
-    case 'DELETE':
-      return {
-        label: isEn ? 'Delete' : 'حذف',
-        badgeClass:
-          'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
-      };
-    case 'LOGIN':
-      return {
-        label: isEn ? 'Sign In' : 'تسجيل دخول',
-        badgeClass:
-          'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30',
-      };
-    case 'EXPORT':
-      return {
-        label: isEn ? 'Import / Export' : 'استيراد / تصدير',
-        badgeClass:
-          'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
-      };
-    case 'SETTINGS':
-      return {
-        label: isEn ? 'Settings Update' : 'تحديث إعدادات',
-        badgeClass:
-          'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30',
-      };
-    case 'SECURITY':
-      return {
-        label: isEn ? 'Ban / Unban' : 'حظر / فك حظر',
-        badgeClass:
-          'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
-      };
-  }
-}
-
-function buildEditDraftFromEvent(ev: TelemetryEventItem): EventEditDraft {
-  return {
-    operatorName: ev.operatorName || '',
-    operatorPhone: ev.operatorPhone || '',
-    actionType: ev.actionType || 'UPDATE_REPORT',
-    workOrder: ev.workOrder || ev.report?.workOrder || '',
-    actionSummary: ev.actionSummary || '',
-    ownerNotes: ev.ownerNotes || '',
-    contractor: ev.report?.contractor || '',
-    reportType: ev.report?.reportType || '',
-    location: ev.report?.location || '',
-    reportIssue: ev.report?.reportIssue || '',
-    assignmentIssue: ev.report?.assignmentIssue || '',
-  };
-}
-
-function resolveEventKeyId(ev: TelemetryEventItem): string {
-  if (ev.id) return ev.id;
-  if (ev.eventId) return ev.eventId;
-  if (ev.sqlRowId) return `sql_${ev.sqlRowId}`;
-  return '';
-}
-
-type DashboardSortOption = 'newest' | 'oldest' | 'action' | 'operator';
-
-function toTelemetryExportItems(list: TelemetryEventItem[]): TelemetryExportItem[] {
-  return list.map((ev) => ({
-    id: resolveEventKeyId(ev) || ev.deviceId || 'event',
-    deviceId: ev.deviceId,
-    operatorName: ev.operatorName,
-    operatorPhone: ev.operatorPhone,
-    actionSummary: ev.actionSummary,
-    actionType: ev.actionType,
-    version: ev.version,
-    timestamp: ev.timestamp,
-    editedAt: ev.editedAt,
-    ownerNotes: ev.ownerNotes,
-    workOrder: ev.workOrder,
-    report: ev.report,
-  }));
-}
-
-function triggerBlobDownload(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
-}
-
-/** Tiny inline sparkline from real series values (no fabricated data). */
-const DashboardSparkline: React.FC<{ values: number[]; stroke: string; label: string }> = ({
-  values,
-  stroke,
-  label,
-}) => {
-  if (values.length < 2) return null;
-  const max = Math.max(...values, 1);
-  const min = Math.min(...values, 0);
-  const range = max - min || 1;
-  const pts = values.map((v, i) => [
-    (i / (values.length - 1)) * 100,
-    30 - ((v - min) / range) * 26,
-  ]);
-  const line = pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
-  return (
-    <svg
-      className="dash-sparkline"
-      viewBox="0 0 100 32"
-      preserveAspectRatio="none"
-      role="img"
-      aria-label={label}
-    >
-      <polygon points={`0,32 ${line} 100,32`} fill={stroke} opacity={0.12} />
-      <polyline
-        points={line}
-        fill="none"
-        stroke={stroke}
-        strokeWidth={2}
-        strokeLinejoin="round"
-        strokeLinecap="round"
-        vectorEffect="non-scaling-stroke"
-      />
-    </svg>
-  );
-};
+import {
+  ActionCategory,
+  formatLocalDatetimeInput,
+  parseDateTimeFilterMs,
+  isUserOnline,
+  resolveActionCategory,
+  getActionCategoryMeta,
+  buildEditDraftFromEvent,
+  resolveEventKeyId,
+  toTelemetryExportItems,
+  triggerBlobDownload,
+  DashboardSparkline,
+  type DashboardSortOption,
+} from './dashboard/dashboardHelpers';
+import type { EventEditDraft, TelemetryEventItem } from './dashboard/dashboardTypes';
 
 export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   onBackToApp,
@@ -703,7 +483,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [searchFilter, setSearchFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState<ActionCategory>('ALL');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const [systemStatus, setSystemStatus] = useState<{ sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean } | null>(null);
+  const [systemStatus, setSystemStatus] = useState<{ sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: { threatLevel: 'none'|'low'|'medium'|'high'; totalSuspicious: number; distinctIps: number; findings: Array<{ level: string; titleAr: string; titleEn: string; detailAr: string; detailEn: string; count: number }>; counts: Record<string, number> } | null } | null>(null);
   const [backupBusy, setBackupBusy] = useState<'download' | 'restore' | null>(null);
   const [backupResult, setBackupResult] = useState<string | null>(null);
   const backupFileInputRef = useRef<HTMLInputElement>(null);
@@ -1284,7 +1064,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
-        getJsonFromBackendEndpoints<{ ok?: boolean; sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean }>('/api/dashboard/system-status', {
+        getJsonFromBackendEndpoints<{ ok?: boolean; sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: { threatLevel: 'none'|'low'|'medium'|'high'; totalSuspicious: number; distinctIps: number; findings: Array<{ level: string; titleAr: string; titleEn: string; detailAr: string; detailEn: string; count: number }>; counts: Record<string, number> } | null }>('/api/dashboard/system-status', {
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
@@ -3834,6 +3614,43 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             >
               {isEn ? 'Backup & setup' : 'النسخة الاحتياطية والإعداد'}
             </button>
+          </div>
+        )}
+
+
+        {systemStatus?.security && (
+          <div
+            role={systemStatus.security.threatLevel === 'high' || systemStatus.security.threatLevel === 'medium' ? 'alert' : 'status'}
+            data-testid="dashboard-security-monitor"
+            className={`rounded-xl border px-4 py-3 text-xs sm:text-sm ${
+              systemStatus.security.threatLevel === 'high'
+                ? 'border-red-500/50 bg-red-500/10 text-red-900 dark:text-red-200'
+                : systemStatus.security.threatLevel === 'medium'
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200'
+                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
+            }`}
+          >
+            <strong>
+              {isEn ? 'Protection program: ' : 'برنامج الحماية: '}
+              {systemStatus.security.threatLevel === 'none'
+                ? isEn ? 'no attack signs in the last 15 minutes ✓' : 'لا علامات هجوم في آخر 15 دقيقة ✓'
+                : systemStatus.security.threatLevel === 'high'
+                  ? isEn ? 'HIGH threat — possible attack now' : 'تهديد عالٍ — هجوم محتمل الآن'
+                  : systemStatus.security.threatLevel === 'medium'
+                    ? isEn ? 'medium threat — suspicious activity' : 'تهديد متوسط — نشاط مشبوه'
+                    : isEn ? 'low — minor suspicious activity' : 'منخفض — نشاط مشبوه بسيط'}
+            </strong>
+            <span className="opacity-80">
+              {' '}· {isEn ? 'suspicious events' : 'أحداث مشبوهة'}: {systemStatus.security.totalSuspicious}
+              {' '}· {isEn ? 'sources' : 'مصادر'}: {systemStatus.security.distinctIps}
+            </span>
+            {systemStatus.security.findings.length > 0 && (
+              <ul className="mt-1.5 list-disc ps-5 space-y-0.5">
+                {systemStatus.security.findings.map((f, i) => (
+                  <li key={i}><strong>{isEn ? f.titleEn : f.titleAr}:</strong> {isEn ? f.detailEn : f.detailAr}</li>
+                ))}
+              </ul>
+            )}
           </div>
         )}
 

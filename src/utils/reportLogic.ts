@@ -541,7 +541,7 @@ export function parseTimeHHMM(value: string): { hour: number; minute: number } |
 /**
  * Parse a report date in any format that actually occurs in stored data:
  * dd-mm-yyyy (the app's canonical form), d-m-yyyy, dd/mm/yyyy, dd.mm.yyyy,
- * dd-mm-yy, yyyy-mm-dd / yyyy/mm/dd (companion/WhatsApp intake + scheduled
+ * dd-mm-yy, yyyy-mm-dd / yyyy/mm/dd (WhatsApp intake + scheduled
  * exports), ISO datetimes, and Arabic-Indic digits. Returns null for
  * anything else or impossible dates (31-02-2026).
  */

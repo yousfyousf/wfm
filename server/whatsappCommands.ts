@@ -314,3 +314,26 @@ export function buildFlowmeterWorkspaceRecord(
 }
 
 export { FLOWMETER_MONTHLY_TEMPLATE_ID };
+
+/**
+ * Chat chatter must not become pending imports or supervisor alerts.
+ * A message is report-shaped when it carries a work-order marker, or a
+ * location label together with a type/time marker, or an explicit
+ * register command. Incomplete-but-report-shaped messages still flow
+ * through and land in review with a failure alert, as intended.
+ */
+export function looksLikeReportMessage(rawText: string): boolean {
+  const text = (rawText || '').trim();
+  if (!text) return false;
+  if (/(?:أمر العمل|امر العمل|رقم البلاغ|بلاغ رقم|work\s*order)/i.test(text)) return true;
+  if (/\b(?:WO|CCB)[-\s]?\d{3,}\b/i.test(text)) return true;
+  if (/^\s*(?:سجّ?ل\s+بلاغ|تسجيل\s+بلاغ)/.test(text)) return true;
+  // Flowmeter commands from a group are never executed (unverified
+  // sender) but must reach review + supervisor alert, not be dropped.
+  if (/فلوميتر/.test(text) && /(?:قبل|بعد)\s*[:：-]?\s*\d/.test(text)) return true;
+  const hasLocation = /(?:الموقع|المنطقة|الحي|القرية|المدينة|المكان)\s*[:：-]/.test(text);
+  const hasTypeOrTime =
+    /(?:نوع البلاغ|النوع|التصنيف|وقت الاستلام|وقت الإسناد|الاستلام|الإسناد)\s*[:：-]/.test(text) ||
+    /(?:تسرب|تسريب|انسداد|طفح|ضعف مياه|ضعف المياه|انقطاع مياه|عداد|حفرية)/.test(text);
+  return hasLocation && hasTypeOrTime;
+}
