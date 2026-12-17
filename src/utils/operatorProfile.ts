@@ -154,6 +154,9 @@ export interface AppUpdateCheckResult {
   currentVersion: string;
   latestVersion: string;
   hasUpdate: boolean;
+  /** True when a newer release exists but the user previously skipped it
+   *  (silent checks stay quiet; a manual check still offers the update). */
+  isSkippedVersion?: boolean;
   updateReason?: 'newer_version' | 'newer_publish_date';
   releaseTitle: string;
   releaseNotes: string;
@@ -278,10 +281,19 @@ export function parseGitHubAssetDigest(digest: unknown): string | undefined {
 export async function checkAppUpdates(
   currentVersion: string = CURRENT_APP_VERSION,
   mockTargetVersion?: string,
-  options?: { forceGithub?: boolean; localPublishedDate?: string }
+  options?: { forceGithub?: boolean; localPublishedDate?: string; ignoreSkippedVersion?: boolean }
 ): Promise<AppUpdateCheckResult> {
   const now = new Date();
   const checkedAt = now.toLocaleString('ar-SA');
+  // A skipped version only silences automatic/background checks. A manual
+  // check (user pressed "check again") must offer the update again —
+  // otherwise the window claims "up to date" while GitHub is newer and
+  // shows no install button (seen with current 2.0.40 vs GitHub 2.0.45).
+  const isVersionSkipped = (version: string): boolean => {
+    if (options?.ignoreSkippedVersion || !version) return false;
+    const skippedVer = getStorageItem(SKIPPED_VERSION_STORAGE_KEY);
+    return Boolean(skippedVer && compareSemver(skippedVer, version) === 0);
+  };
 
   // If mockTargetVersion is specified (for unit tests or simulation)
   if (mockTargetVersion) {
@@ -311,8 +323,7 @@ export async function checkAppUpdates(
         const localData = (await localVersionRes.json()) as LocalVersionJson;
         localVersionMeta = localData;
         const serverVersion = extractSemverFromText(localData.version);
-        const skippedVer = getStorageItem(SKIPPED_VERSION_STORAGE_KEY);
-        const isSkipped = Boolean(skippedVer && serverVersion && compareSemver(skippedVer, serverVersion) === 0);
+        const isSkipped = isVersionSkipped(serverVersion);
         if (
           serverVersion &&
           compareSemver(currentVersion, serverVersion) > 0 &&
@@ -383,8 +394,7 @@ export async function checkAppUpdates(
             cmp === 0 &&
             (gh.dateComparison === 'remote_newer' ||
               (gh as unknown as { updateReason?: string }).updateReason === 'newer_publish_date');
-          const skippedVer = getStorageItem(SKIPPED_VERSION_STORAGE_KEY);
-          const isSkipped = Boolean(skippedVer && latestVersion && compareSemver(skippedVer, latestVersion) === 0);
+          const isSkipped = isVersionSkipped(latestVersion);
           const hasUpdate = (newerSemver || isNewerByDate) && !isSkipped;
           const updateReason: 'newer_version' | 'newer_publish_date' | undefined = isNewerByDate
             ? 'newer_publish_date'
@@ -396,7 +406,8 @@ export async function checkAppUpdates(
             currentVersion,
             latestVersion,
             hasUpdate,
-            updateReason,
+            isSkippedVersion: isSkipped && (newerSemver || isNewerByDate),
+            updateReason: hasUpdate ? updateReason : undefined,
             releaseTitle:
               gh.releaseTitle ||
               (hasUpdate ? `تحديث جديد متاح ${latestVersion}` : `أنت تستخدم أحدث إصدار (${latestVersion})`),
@@ -590,14 +601,15 @@ export async function checkAppUpdates(
         ? `الإصدار المتاح على GitHub حالياً هو v${latestVersion} بتاريخ ${relDate}. نسختك الحالية أحدث ولا يوجد تحديث أرفع.`
         : `الإصدار وتاريخ النشر (${relDate}) متطابقان مع مستودع GitHub ولا يوجد إصدار أحدث.`;
 
-      const skippedVer = getStorageItem(SKIPPED_VERSION_STORAGE_KEY);
-      const isSkipped = Boolean(skippedVer && latestVersion && compareSemver(skippedVer, latestVersion) === 0);
+      const isSkipped = isVersionSkipped(latestVersion);
       const hasUpdate = newerSemver && !isSkipped;
 
       return {
         currentVersion,
         latestVersion,
         hasUpdate,
+        isSkippedVersion: isSkipped && newerSemver,
+        ...(hasUpdate ? { updateReason: 'newer_version' as const } : {}),
         releaseTitle,
         releaseNotes,
         exeDownloadUrl: exeUrl,
@@ -680,6 +692,10 @@ export interface PerformInAppUpdateOptions {
 }
 
 export const SKIPPED_VERSION_STORAGE_KEY = 'balaghat_skipped_version_v1';
+
+export function clearSkippedAppUpdateVersion(): void {
+  removeStorageItem(SKIPPED_VERSION_STORAGE_KEY);
+}
 
 export function skipAppUpdateVersion(version: string): void {
   try {

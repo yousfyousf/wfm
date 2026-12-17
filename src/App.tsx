@@ -1387,6 +1387,9 @@ export default function App() {
       try {
         const result = await checkAppUpdates(CURRENT_APP_VERSION, undefined, {
           forceGithub,
+          // Manual checks offer a previously skipped version again; only
+          // silent background checks respect the skip.
+          ignoreSkippedVersion: !options?.silentBackground,
         });
         setUpdateCheckResult(result);
         const evaluated = evaluateUpdateResultToBackgroundState(

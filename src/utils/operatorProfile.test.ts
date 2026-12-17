@@ -5,6 +5,7 @@ import {
   compareSemver,
   normalizePhoneNumber,
   performInAppUpdate,
+  clearSkippedAppUpdateVersion,
   skipAppUpdateVersion,
   validateOperatorProfile,
 } from './operatorProfile';
@@ -533,3 +534,46 @@ test('skipAppUpdateVersion suppresses update availability for skipped version', 
 
 
 
+
+test('manual check offers a previously skipped newer version again (2.0.40 -> 2.0.45)', async () => {
+  skipAppUpdateVersion('2.0.45');
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/api/github-updates')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          status: 'ok',
+          latestVersion: '2.0.45',
+          hasUpdate: true,
+          exeSizeBytes: 81.5 * 1024 * 1024,
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    // Silent/background check: the skip still silences it, but the result
+    // must admit a newer skipped version exists instead of "up to date".
+    const silent = await checkAppUpdates('2.0.40', undefined, { forceGithub: true });
+    assert.equal(silent.latestVersion, '2.0.45');
+    assert.equal(silent.hasUpdate, false);
+    assert.equal(silent.isSkippedVersion, true);
+
+    // Manual check ("إعادة الفحص الآن"): the update is offered again.
+    const manual = await checkAppUpdates('2.0.40', undefined, {
+      forceGithub: true,
+      ignoreSkippedVersion: true,
+    });
+    assert.equal(manual.latestVersion, '2.0.45');
+    assert.equal(manual.hasUpdate, true);
+    assert.equal(manual.updateReason, 'newer_version');
+    assert.equal(manual.isSkippedVersion, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearSkippedAppUpdateVersion();
+  }
+});

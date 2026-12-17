@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   cleanReleaseNotes,
+  compareSemver,
   formatReleaseAssetSize,
   formatReleaseDate,
   formatUpdateEta,
@@ -146,9 +147,19 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
     }
   };
 
+  // Safety net: never claim "up to date" when GitHub's version is actually
+  // newer than the installed one, whatever hasUpdate says (a previously
+  // skipped version or a stale result used to hide the install button
+  // while showing current v2.0.40 vs GitHub v2.0.45).
+  const hasUpdate = Boolean(
+    updateInfo &&
+      (updateInfo.hasUpdate ||
+        compareSemver(updateInfo.currentVersion, updateInfo.latestVersion) > 0 ||
+        (compareSemver(updateInfo.currentVersion, updateInfo.latestVersion) === 0 &&
+          updateInfo.updateReason === 'newer_publish_date'))
+  );
   const isSameVersionNewerDate =
-    Boolean(updateInfo?.hasUpdate) &&
-    updateInfo?.updateReason === 'newer_publish_date';
+    hasUpdate && updateInfo?.updateReason === 'newer_publish_date';
 
   return (
     <AnimatePresence>
@@ -177,7 +188,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
               className={`px-5 py-4 text-white flex items-center justify-between ${
                 isChecking
                   ? 'bg-gradient-to-r from-[#1E3A5F] to-sky-800'
-                  : updateInfo?.hasUpdate
+                  : hasUpdate
                   ? 'bg-gradient-to-r from-[#1E3A5F] to-emerald-800'
                   : 'bg-gradient-to-r from-[#1E3A5F] to-slate-800'
               }`}
@@ -186,7 +197,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                 <div className="w-10 h-10 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
                   {isChecking ? (
                     <Loader2 className="w-5 h-5 text-sky-200 animate-spin" aria-hidden="true" />
-                  ) : updateInfo?.hasUpdate ? (
+                  ) : hasUpdate ? (
                     <Sparkles className="w-5 h-5 text-amber-300" aria-hidden="true" />
                   ) : (
                     <CheckCircle2 className="w-5 h-5 text-emerald-300" aria-hidden="true" />
@@ -198,7 +209,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                       ? isEn
                         ? 'Checking for Updates...'
                         : 'جاري التحقق من توفر التحديثات...'
-                      : updateInfo?.hasUpdate
+                      : hasUpdate
                       ? isSameVersionNewerDate
                         ? isEn
                           ? 'Newer Release Build Available!'
@@ -215,10 +226,10 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                       ? isEn
                         ? 'Comparing version & publish date against GitHub...'
                         : 'جاري مقارنة رقم الإصدار وتاريخ النشر مع GitHub...'
-                      : updateInfo?.hasUpdate
+                      : hasUpdate
                       ? isSameVersionNewerDate
-                        ? `v${updateInfo.currentVersion} (${formattedLocalDate || '—'} → ${formattedPublishedDate})`
-                        : `v${updateInfo.currentVersion} → v${updateInfo.latestVersion}`
+                        ? `v${updateInfo?.currentVersion} (${formattedLocalDate || '—'} → ${formattedPublishedDate})`
+                        : `v${updateInfo?.currentVersion} → v${updateInfo?.latestVersion}`
                       : isEn
                       ? `Current: v${updateInfo?.currentVersion || '—'} · GitHub: v${updateInfo?.latestVersion || '—'}`
                       : `النسخة الحالية: v${updateInfo?.currentVersion || '—'} · على GitHub: v${updateInfo?.latestVersion || '—'}`}
@@ -252,7 +263,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                 <>
                   <div
                     className={`rounded-xl border p-3.5 space-y-2.5 ${
-                      updateInfo.hasUpdate
+                      hasUpdate
                         ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30'
                         : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40'
                     }`}
@@ -261,12 +272,12 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                       <div className="flex items-center gap-1.5">
                         <CheckCircle2
                           className={`w-4 h-4 shrink-0 ${
-                            updateInfo.hasUpdate ? 'text-amber-500' : 'text-emerald-500'
+                            hasUpdate ? 'text-amber-500' : 'text-emerald-500'
                           }`}
                         />
                         <span>{updateInfo.releaseTitle}</span>
                       </div>
-                      {updateInfo.hasUpdate && (
+                      {hasUpdate && (
                         <span
                           data-testid="update-modal-reason-badge"
                           className={`text-[10px] font-semibold px-2 py-0.5 rounded-md ${
@@ -335,7 +346,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                         <strong
                           data-testid="update-modal-latest-version"
                           className={`text-xs block ${
-                            updateInfo.hasUpdate
+                            hasUpdate
                               ? 'text-amber-600 dark:text-amber-400'
                               : 'text-slate-800 dark:text-slate-200'
                           }`}
@@ -386,7 +397,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                     </p>
                   </div>
 
-                  {updateInfo.hasUpdate ? (
+                  {hasUpdate ? (
                     <div className="space-y-2.5">
                       <button
                         type="button"
@@ -485,7 +496,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                     </div>
                   )}
 
-                  {updateInfo.hasUpdate && (
+                  {hasUpdate && (
                     <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
                       <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-2">
                         {isEn
@@ -543,7 +554,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                     )}
 
                     <div className="flex items-center gap-2">
-                      {updateInfo.hasUpdate && (
+                      {hasUpdate && (
                         <button
                           type="button"
                           disabled={isUpdating}
@@ -563,7 +574,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                         onClick={onClose}
                         className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 cursor-pointer"
                       >
-                        {updateInfo.hasUpdate
+                        {hasUpdate
                           ? isEn
                             ? 'Later'
                             : 'لاحقاً'
