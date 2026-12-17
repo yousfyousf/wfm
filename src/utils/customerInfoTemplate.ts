@@ -470,6 +470,84 @@ export function buildCustomerTimeline(
   }));
 }
 
+const escHtml = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/**
+ * Presentation-style summary of what happened period to period
+ * (Youssef 2026-12-18): self-contained HTML slides (16:9, print-ready,
+ * arrow-key navigation) ordered by each file's own Execution Date —
+ * never by upload date. Exportable as one file, no external assets.
+ */
+export function buildTimelinePresentationHtml(timeline: CustomerTimelineEntry[]): string {
+  const periodLabel = (t: CustomerTimelineEntry) => t.executionDate || t.label;
+  const first = timeline[0];
+  const last = timeline[timeline.length - 1];
+  const delta = (a: number, b: number) => `${b - a >= 0 ? '+' : ''}${(b - a).toLocaleString('en-US')}`;
+  const kpi = (label: string, value: number, sub = '') =>
+    `<div class="kpi"><div class="kpi-v">${value.toLocaleString('en-US')}</div><div class="kpi-l">${label}</div>${sub ? `<div class="kpi-s">${sub}</div>` : ''}</div>`;
+  const slides: string[] = [];
+  slides.push(`<section class="slide cover">
+    <div class="eyebrow">نظام المتابعة · بيانات العملاء والعدادات</div>
+    <h1>ما حصل من فترة لفترة</h1>
+    <p class="sub">من ${escHtml(first ? periodLabel(first) : '—')} إلى ${escHtml(last ? periodLabel(last) : '—')} · ${timeline.length} فترات · مرتبة بتاريخ تنفيذ كل ملف</p>
+    ${last ? `<div class="kpis">${kpi('إجمالي السجلات', last.indicators.total)}${kpi('Water Active', last.indicators.waterActive)}${kpi('Sewer Active', last.indicators.sewerActive)}${kpi('عدادات ON', last.indicators.metersOn)}</div>` : ''}
+  </section>`);
+  timeline.forEach((t, i) => {
+    const d = t.diffFromPrevious;
+    const prev = timeline[i - 1];
+    slides.push(`<section class="slide">
+      <div class="eyebrow">الفترة ${i + 1} من ${timeline.length}</div>
+      <h2>${escHtml(periodLabel(t))}</h2>
+      <p class="sub">${escHtml(t.label)}</p>
+      <div class="kpis">
+        ${kpi('إجمالي', t.indicators.total, prev ? delta(prev.indicators.total, t.indicators.total) : '')}
+        ${kpi('Water Active', t.indicators.waterActive, prev ? delta(prev.indicators.waterActive, t.indicators.waterActive) : '')}
+        ${kpi('Water Pending', t.indicators.waterPending, 'منتظر استكمال بيانات')}
+        ${kpi('Sewer Active', t.indicators.sewerActive, prev ? delta(prev.indicators.sewerActive, t.indicators.sewerActive) : '')}
+        ${kpi('عدادات ON', t.indicators.metersOn, prev ? delta(prev.indicators.metersOn, t.indicators.metersOn) : '')}
+        ${kpi('بلا عداد', t.indicators.noMeterId)}
+      </div>
+      ${d ? `<ul class="points">
+        <li>سجلات جديدة <b>${d.added.length}</b> · اختفت <b>${d.removed.length}</b></li>
+        <li>انتقالات حالة المياه <b>${d.waterTransitions.length}</b> · الصرف <b>${d.sewerTransitions.length}</b> · عداد ON/OFF <b>${d.meterTransitions.length}</b></li>
+        <li>عدادات مستبدلة <b>${d.meterReplaced.length}</b> · قراءات تغيّرت <b>${d.readingChanged}</b> · توقفت <b>${d.readingStopped.length}</b></li>
+        <li>أرصدة تغيّرت <b>${d.balanceChanged}</b> · قفزات استهلاك <b>${d.dailyAverageSpikes.length}</b></li>
+        ${d.indicatorDelta.length ? `<li>المؤشرات: ${d.indicatorDelta.map((x) => `${escHtml(x.labelAr)} ${x.before.toLocaleString('en-US')} ← ${x.after.toLocaleString('en-US')}`).join(' · ')}</li>` : ''}
+      </ul>` : '<p class="sub">الفترة الأولى — أساس المقارنة.</p>'}
+    </section>`);
+  });
+  if (first && last && timeline.length > 1) {
+    slides.push(`<section class="slide">
+      <div class="eyebrow">الخلاصة</div>
+      <h2>من ${escHtml(periodLabel(first))} إلى ${escHtml(periodLabel(last))}</h2>
+      <ul class="points">
+        <li>إجمالي السجلات: ${first.indicators.total.toLocaleString('en-US')} ← ${last.indicators.total.toLocaleString('en-US')} (${delta(first.indicators.total, last.indicators.total)})</li>
+        <li>Water Active: ${first.indicators.waterActive.toLocaleString('en-US')} ← ${last.indicators.waterActive.toLocaleString('en-US')} (${delta(first.indicators.waterActive, last.indicators.waterActive)})</li>
+        <li>Sewer Active: ${first.indicators.sewerActive.toLocaleString('en-US')} ← ${last.indicators.sewerActive.toLocaleString('en-US')} (${delta(first.indicators.sewerActive, last.indicators.sewerActive)})</li>
+        <li>عدادات ON: ${first.indicators.metersOn.toLocaleString('en-US')} ← ${last.indicators.metersOn.toLocaleString('en-US')} (${delta(first.indicators.metersOn, last.indicators.metersOn)})</li>
+      </ul>
+    </section>`);
+  }
+  return `<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<title>تقرير استعراضي — بيانات العملاء والعدادات</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,'Segoe UI',Tahoma,sans-serif;background:#0b1220;color:#e2e8f0}
+.slide{min-height:100vh;padding:6vh 7vw;display:flex;flex-direction:column;justify-content:center;gap:18px;border-bottom:6px solid #0ea5e9}
+.cover{background:linear-gradient(135deg,#082f49,#0b1220)}
+.eyebrow{color:#38bdf8;font-weight:800;letter-spacing:.04em}
+h1{font-size:52px;margin:0}h2{font-size:40px;margin:0}.sub{color:#94a3b8;font-size:18px;margin:0}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px}
+.kpi{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:18px;padding:18px}
+.kpi-v{font-size:34px;font-weight:900;color:#fff}.kpi-l{color:#7dd3fc;font-weight:700}.kpi-s{color:#94a3b8;font-size:13px}
+.points{font-size:21px;line-height:2;margin:0;padding-inline-start:22px}.points b{color:#38bdf8}
+@media print{.slide{min-height:auto;page-break-after:always}}
+</style></head><body>
+${slides.join('\n')}
+<script>let i=0;const s=[...document.querySelectorAll('.slide')];addEventListener('keydown',e=>{if(e.key==='ArrowLeft'||e.key===' '){i=Math.min(s.length-1,i+1)}if(e.key==='ArrowRight'){i=Math.max(0,i-1)}s[i].scrollIntoView({behavior:'smooth'})});</script>
+</body></html>`;
+}
+
 export function parseXyz(raw: string): CustomerRecord['coords'] {
   const parts = norm(raw).split(/[\s,;]+/).map(Number).filter((n) => Number.isFinite(n));
   if (parts.length < 2) return null;

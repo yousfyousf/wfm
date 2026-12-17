@@ -52,6 +52,7 @@ import {
   parseNumericReading,
 } from '../utils/flowmeterLogic';
 import { resolveDynamicFormModel } from '../utils/dynamicTemplateForm';
+import { summarizeTemplateAnalytics, buildAnalyticsPresentationHtml } from '../utils/templateAnalytics';
 import {
   downloadDataUrl,
   renderChartElementToDataUrl,
@@ -422,6 +423,31 @@ export const ComprehensiveAnalyticsView: React.FC<
   const activeTemplateReports = useMemo(() => {
     return activeTemplate ? activeTemplate.reports : reports;
   }, [activeTemplate, reports]);
+
+  // Presentation/PDF export per template (Power BI style): KPI cards,
+  // breakdown charts, monthly trend and period summary for the
+  // currently selected template only — reports stay separate per
+  // template as Youssef directed.
+  const exportAnalyticsPresentation = (mode: 'deck' | 'pdf') => {
+    const summary = summarizeTemplateAnalytics(
+      activeTemplate?.name || (isEn ? 'Reports' : 'البلاغات'),
+      activeTemplateReports
+    );
+    const html = buildAnalyticsPresentationHtml(summary);
+    if (mode === 'pdf') {
+      const w = window.open('', '_blank');
+      if (!w) return;
+      w.document.write(html.replace('</body>', '<script>window.print()</script></body>'));
+      w.document.close();
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `عرض تحليلات ${summary.templateName} - ${new Date().toISOString().slice(0, 10)}.html`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const updatePanels = (next: AnalyticsPanelConfigItem[]) => {
     const saved = saveAnalyticsPanelsConfig(next);
@@ -1059,6 +1085,24 @@ export const ComprehensiveAnalyticsView: React.FC<
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="export-analytics-presentation-btn"
+            onClick={() => exportAnalyticsPresentation('deck')}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 text-white px-3 py-1.5 text-xs font-bold hover:bg-indigo-500 whitespace-nowrap shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{isEn ? 'Export presentation' : 'تصدير عرض تقديمي'}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="export-analytics-pdf-btn"
+            onClick={() => exportAnalyticsPresentation('pdf')}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400 text-indigo-700 dark:text-indigo-300 px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>{isEn ? 'Export PDF' : 'تصدير PDF'}</span>
+          </button>
           <button
             type="button"
             data-testid="toggle-analytics-customizer-btn"

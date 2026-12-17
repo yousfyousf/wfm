@@ -110,7 +110,7 @@ test('coordinate import: varied headers, matching, duplicates/invalid, manual co
 });
 
 test('diff-only writes: identical re-import changes nothing; photos/manual coords untouchable, status updates', async () => {
-  const { mergeCustomerImportCounted, buildCustomerTimeline } = await import('./customerInfoTemplate');
+  const { mergeCustomerImportCounted, buildCustomerTimeline, buildTimelinePresentationHtml } = await import('./customerInfoTemplate');
   const prev = parseCustomerRows(sheet([row(), row({ 'ACCOUNT ID': '0037810013', 'METER ID': 'M101' })])).records;
   prev[0].photos = { meter: 'data:image/jpeg;base64,AAA', panel: 'data:image/jpeg;base64,BBB', location: 'data:image/jpeg;base64,CCC' };
   prev[0].coords = { lat: 26.1, lng: 41.1, source: 'manual' };
@@ -134,6 +134,12 @@ test('diff-only writes: identical re-import changes nothing; photos/manual coord
   ]);
   assert.equal(timeline[0].label, 'a.xlsx');
   assert.equal(timeline[1].diffFromPrevious?.meterTransitions.length, 1);
+  // Presentation export: slides ordered by Execution Date inside files.
+  const html = buildTimelinePresentationHtml(timeline);
+  assert.ok(html.includes('ما حصل من فترة لفترة'));
+  assert.ok(html.indexOf('01/10/2025') < html.indexOf('01/11/2025'));
+  assert.ok(html.includes('الخلاصة'));
+  assert.equal((html.match(/class="slide/g) || []).length, 4);
 });
 
 test('history, missing photos, suspicious coords, follow-up (no Pending), upload guard', async () => {

@@ -1,0 +1,203 @@
+/**
+ * Meter-number extraction for bulk meter photos (Youssef 2026-12-18).
+ *
+ * Real-world failure that drove this: 132 photos, 0 linked, 130 barcodes
+ * unreadable by a single ZXing pass — but the file names themselves were
+ * the meter numbers (10603429.jpeg). So the number can come from three
+ * sources, in this order of trust: barcode/QR printed on the meter,
+ * numeric file name, or Youssef typing it for the unclear ones only.
+ * Everything is on-device; no API key, no AI service.
+ */
+
+export type MeterNumberSource = 'barcode' | 'filename' | 'manual';
+
+export const METER_SOURCE_LABELS: Record<MeterNumberSource, string> = {
+  barcode: 'باركود',
+  filename: 'اسم الملف',
+  manual: 'يدوي',
+};
+
+/** Digits only, leading zeros stripped (meter ids are compared this way). */
+export function normalizeMeterNumber(value: string | null | undefined): string {
+  if (!value) return '';
+  return String(value).replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+}
+
+/**
+ * Meter number hidden in a file name, e.g. "10603429.jpeg",
+ * "IMG_31497997.jpg", "عداد 10630407.png". Returns '' when the name has
+ * no plausible meter number (6-12 digits; camera names like
+ * IMG_20261218_093015 are rejected because they hold several groups).
+ */
+export function meterNumberFromFileName(fileName: string): string {
+  const base = fileName.replace(/\.[a-z0-9]+$/i, '');
+  const groups = base.match(/\d+/g) || [];
+  const plausible = groups.filter((g) => g.length >= 6 && g.length <= 12);
+  if (plausible.length !== 1) return '';
+  // A date+time camera name (20261218 + 093015) yields two groups and is
+  // already rejected above; a lone 8-digit date is not a meter either.
+  const only = plausible[0];
+  if (/^20\d{6}$/.test(only) && groups.length > 1) return '';
+  return normalizeMeterNumber(only);
+}
+
+export interface BulkPhotoResolution {
+  /** Normalized meter number, '' when nothing could be read. */
+  meterNumber: string;
+  source: MeterNumberSource | null;
+  /** True when barcode and file name disagree — needs Youssef's eye. */
+  conflict: boolean;
+}
+
+/**
+ * Decide a photo's meter number from its barcode reading and file name.
+ * Barcode wins; file name is the fallback; disagreement is flagged
+ * instead of silently picking one.
+ */
+export function resolveBulkPhotoMeter(
+  barcodeText: string | null | undefined,
+  fileName: string
+): BulkPhotoResolution {
+  const fromBarcode = normalizeMeterNumber(barcodeText);
+  const fromName = meterNumberFromFileName(fileName);
+  if (fromBarcode && fromName && fromBarcode !== fromName) {
+    return { meterNumber: fromBarcode, source: 'barcode', conflict: true };
+  }
+  if (fromBarcode) return { meterNumber: fromBarcode, source: 'barcode', conflict: false };
+  if (fromName) return { meterNumber: fromName, source: 'filename', conflict: false };
+  return { meterNumber: '', source: null, conflict: false };
+}
+
+/** One independently-registered meter photo in «بحث العدادات». */
+export interface MeterRegistryEntry {
+  /** Normalized meter number (unique key). */
+  meterNumber: string;
+  source: MeterNumberSource;
+  /** Compressed photo data URL. */
+  photo: string;
+  fileName: string;
+  registeredAt: string;
+  /** Customer record key once Youssef approves matching, else null. */
+  matchedCustomerKey?: string | null;
+}
+
+export interface MeterRegistryState {
+  entries: MeterRegistryEntry[];
+}
+
+export const EMPTY_METER_REGISTRY: MeterRegistryState = { entries: [] };
+
+/**
+ * Merge new registrations into the registry. Existing numbers are kept
+ * (first photo wins) and reported as duplicates; nothing is overwritten.
+ */
+export function mergeMeterRegistry(
+  state: MeterRegistryState,
+  incoming: MeterRegistryEntry[]
+): { state: MeterRegistryState; added: number; duplicates: number } {
+  const seen = new Set(state.entries.map((e) => e.meterNumber));
+  const entries = [...state.entries];
+  let added = 0;
+  let duplicates = 0;
+  for (const entry of incoming) {
+    if (!entry.meterNumber || seen.has(entry.meterNumber)) { duplicates += 1; continue; }
+    seen.add(entry.meterNumber);
+    entries.push(entry);
+    added += 1;
+  }
+  return { state: { entries }, added, duplicates };
+}
+
+/** Registry entries whose number exists among customer meter ids. */
+export function matchableRegistryEntries(
+  entries: MeterRegistryEntry[],
+  customerMeterIds: Iterable<string>
+): MeterRegistryEntry[] {
+  const ids = new Set<string>();
+  for (const id of customerMeterIds) {
+    const n = normalizeMeterNumber(id);
+    if (n) ids.add(n);
+  }
+  return entries.filter((e) => !e.matchedCustomerKey && ids.has(e.meterNumber));
+}
+
+/**
+ * Multi-attempt barcode decode of one photo, all local: native
+ * BarcodeDetector first, then ZXing over canvas variants — original,
+ * rotations (meter barcodes are often vertical), contrast stretch,
+ * threshold, center/right crops and 2x upscale. Returns the raw text
+ * or null. Bounded: at most ~14 attempts, each on a capped canvas.
+ */
+export async function decodeMeterBarcode(file: File | Blob): Promise<string | null> {
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    return null;
+  }
+  const Detector = (window as any).BarcodeDetector;
+  if (Detector) {
+    try {
+      const codes = await new Detector().detect(bitmap);
+      if (codes?.[0]?.rawValue) return String(codes[0].rawValue);
+    } catch { /* fall through to ZXing variants */ }
+  }
+
+  const { BrowserMultiFormatReader } = await import('@zxing/browser');
+  const reader = new BrowserMultiFormatReader();
+  const MAX_SIDE = 1600;
+
+  const makeCanvas = (
+    rotateDeg: number,
+    crop: { x: number; y: number; w: number; h: number } | null,
+    scale: number,
+    filter: string
+  ): HTMLCanvasElement => {
+    const sx = crop ? bitmap.width * crop.x : 0;
+    const sy = crop ? bitmap.height * crop.y : 0;
+    const sw = crop ? bitmap.width * crop.w : bitmap.width;
+    const sh = crop ? bitmap.height * crop.h : bitmap.height;
+    const fit = Math.min(1, MAX_SIDE / Math.max(sw, sh));
+    const dw = Math.max(1, Math.round(sw * fit * scale));
+    const dh = Math.max(1, Math.round(sh * fit * scale));
+    const sideways = rotateDeg === 90 || rotateDeg === 270;
+    const canvas = document.createElement('canvas');
+    canvas.width = sideways ? dh : dw;
+    canvas.height = sideways ? dw : dh;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return canvas;
+    ctx.filter = filter;
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate((rotateDeg * Math.PI) / 180);
+    ctx.drawImage(bitmap, sx, sy, sw, sh, -dw / 2, -dh / 2, dw, dh);
+    return canvas;
+  };
+
+  const attempts: Array<Parameters<typeof makeCanvas>> = [
+    [0, null, 1, 'none'],
+    [90, null, 1, 'none'],
+    [270, null, 1, 'none'],
+    [180, null, 1, 'none'],
+    [0, null, 1, 'grayscale(1) contrast(1.6) brightness(1.05)'],
+    [90, null, 1, 'grayscale(1) contrast(1.6) brightness(1.05)'],
+    [270, null, 1, 'grayscale(1) contrast(1.6) brightness(1.05)'],
+    [0, { x: 0.1, y: 0.2, w: 0.85, h: 0.65 }, 1.6, 'grayscale(1) contrast(1.4)'],
+    [90, { x: 0.1, y: 0.2, w: 0.85, h: 0.65 }, 1.6, 'grayscale(1) contrast(1.4)'],
+    [0, { x: 0.4, y: 0.2, w: 0.6, h: 0.6 }, 2, 'grayscale(1) contrast(1.8)'],
+    [90, { x: 0.4, y: 0.2, w: 0.6, h: 0.6 }, 2, 'grayscale(1) contrast(1.8)'],
+    [0, null, 2, 'grayscale(1) contrast(1.3)'],
+  ];
+
+  for (const args of attempts) {
+    try {
+      const canvas = makeCanvas(...args);
+      if (Detector) {
+        const codes = await new Detector().detect(canvas);
+        if (codes?.[0]?.rawValue) return String(codes[0].rawValue);
+      }
+      const result = reader.decodeFromCanvas(canvas);
+      if (result?.getText()) return result.getText();
+    } catch { /* next variant */ }
+  }
+  return null;
+}

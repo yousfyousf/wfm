@@ -4,6 +4,15 @@ import { loadIdbValue, listIdbKeys, saveIdbValue } from '../utils/appStorage';
 import { compressImageFileToDataUrl } from '../utils/socialClient';
 import type { CustomerInfoState, CustomerRecord } from '../utils/customerInfoTemplate';
 import type { ReportRecord } from '../utils/reportLogic';
+import {
+  decodeMeterBarcode, resolveBulkPhotoMeter, normalizeMeterNumber,
+  mergeMeterRegistry, matchableRegistryEntries, METER_SOURCE_LABELS,
+  EMPTY_METER_REGISTRY,
+  type MeterRegistryEntry, type MeterRegistryState,
+} from '../utils/meterBarcode';
+
+const REGISTRY_KEY = 'balaghat_idb_meter_registry_v1';
+interface UnclearPhoto { file: File; preview: string; reason: string }
 
 const stripZeros = (v: string) => v.replace(/^0+(?=\d)/, '');
 const idMatch = (value: string, query: string) => {
@@ -41,6 +50,11 @@ export function MeterSearchView({
   const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
   const [bulkReport, setBulkReport] = useState<string | null>(null);
   const [bulkFailed, setBulkFailed] = useState<string[]>([]);
+  const [registry, setRegistry] = useState<MeterRegistryState>(EMPTY_METER_REGISTRY);
+  const [unclear, setUnclear] = useState<UnclearPhoto[]>([]);
+  const [unclearIndex, setUnclearIndex] = useState(0);
+  const [manualNumber, setManualNumber] = useState('');
+  const [matchPrompt, setMatchPrompt] = useState<number | null>(null);
   const bulkFileRef = useRef<HTMLInputElement>(null);
   const [reports, setReports] = useState<ReportRecord[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -79,7 +93,9 @@ export function MeterSearchView({
         seen.add(r.id);
         return true;
       });
+      const savedRegistry = await loadIdbValue<MeterRegistryState>(REGISTRY_KEY);
       if (!alive) return;
+      if (savedRegistry?.entries) setRegistry(savedRegistry);
       setCustomers(customerStates);
       setReports(allReports);
       setLoaded(true);
@@ -96,69 +112,154 @@ export function MeterSearchView({
     [reports, query]
   );
 
+  const persistRegistry = async (next: MeterRegistryState) => {
+    setRegistry(next);
+    await saveIdbValue(REGISTRY_KEY, next);
+  };
+
+  /**
+   * Bulk registration is independent of customer data (Youssef
+   * 2026-12-18): every photo's meter number (barcode, else numeric
+   * file name) is registered in this template's own list first.
+   * Matching into customer rows is a later, optional step he approves.
+   * Only unclear photos are shown to him, one by one, to type the
+   * number himself — never the whole batch.
+   */
   const handleBulkPhotos = async (files: FileList) => {
     const list = Array.from(files);
-    if (!customerStateKey) { onNotify?.('error', 'افتح قالب العملاء وارفع ملفه أولًا حتى تُربط الصور بسجلاته.'); return; }
-    const { BrowserMultiFormatReader } = await import('@zxing/browser');
-    const reader = new BrowserMultiFormatReader();
-    const Detector = (window as any).BarcodeDetector;
-    const byMeter = new Map<string, CustomerRecord>();
-    for (const r of customers) if (r.meterId) byMeter.set(r.meterId.replace(/\D/g, '').replace(/^0+(?=\d)/, ''), r);
-    const seenCodes = new Set<string>();
-    const updates = new Map<string, string>();
-    const failed: string[] = [];
-    let ok = 0, unreadable = 0, noMatch = 0, duplicates = 0;
-    setBulkReport(null); setBulkFailed([]);
+    const incoming: MeterRegistryEntry[] = [];
+    const unclearNow: UnclearPhoto[] = [];
+    let byBarcode = 0, byFilename = 0;
+    setBulkReport(null); setBulkFailed([]); setMatchPrompt(null);
     for (let i = 0; i < list.length; i++) {
       const file = list[i];
       setBulkProgress({ done: i, total: list.length });
-      let code: string | null = null;
-      try {
-        if (Detector) {
-          const codes = await new Detector().detect(await createImageBitmap(file));
-          code = codes?.[0]?.rawValue ? String(codes[0].rawValue) : null;
-        }
-        if (!code) {
-          const url = URL.createObjectURL(file);
-          try { code = (await reader.decodeFromImageUrl(url)).getText(); } catch { code = null; }
-          URL.revokeObjectURL(url);
-        }
-      } catch { code = null; }
-      if (!code) { unreadable += 1; failed.push(file.name); }
-      else {
-        const normCode = code.replace(/\D/g, '').replace(/^0+(?=\d)/, '');
-        if (seenCodes.has(normCode)) { duplicates += 1; failed.push(file.name); }
-        else {
-          seenCodes.add(normCode);
-          const target = byMeter.get(normCode);
-          if (!target) { noMatch += 1; failed.push(file.name); }
-          else {
-            try {
-              updates.set(target.key, await compressImageFileToDataUrl(file, { maxSide: 800, maxDataUrlLength: 220_000 }));
-              ok += 1;
-            } catch { unreadable += 1; failed.push(file.name); }
-          }
+      const code = await decodeMeterBarcode(file).catch(() => null);
+      const resolved = resolveBulkPhotoMeter(code, file.name);
+      if (!resolved.meterNumber || resolved.conflict) {
+        unclearNow.push({
+          file,
+          preview: URL.createObjectURL(file),
+          reason: resolved.conflict
+            ? `الباركود يقول ${resolved.meterNumber} واسم الملف يقول غيره — أكّد الرقم الصحيح`
+            : 'لم يُقرأ باركودها ولا اسم ملفها رقم عداد',
+        });
+      } else {
+        if (resolved.source === 'barcode') byBarcode += 1; else byFilename += 1;
+        try {
+          incoming.push({
+            meterNumber: resolved.meterNumber,
+            source: resolved.source!,
+            photo: await compressImageFileToDataUrl(file, { maxSide: 800, maxDataUrlLength: 220_000 }),
+            fileName: file.name,
+            registeredAt: new Date().toISOString(),
+            matchedCustomerKey: null,
+          });
+        } catch {
+          unclearNow.push({ file, preview: URL.createObjectURL(file), reason: 'تعذّرت معالجة الصورة' });
         }
       }
-      // Yield to the UI every few photos so 1,000-2,000 images never freeze it.
       if (i % 5 === 4) await new Promise((r) => setTimeout(r, 0));
     }
     setBulkProgress({ done: list.length, total: list.length });
-    if (updates.size > 0) {
-      const saved = await loadIdbValue<CustomerInfoState>(customerStateKey);
-      if (saved?.records) {
-        const nextRecords = saved.records.map((r) =>
-          updates.has(r.key) ? { ...r, photos: { ...r.photos, meter: updates.get(r.key) } } : r
-        );
-        await saveIdbValue(customerStateKey, { ...saved, records: nextRecords });
-        setCustomers(nextRecords);
-      }
-    }
-    setBulkFailed(failed);
+    const merged = mergeMeterRegistry(registry, incoming);
+    await persistRegistry(merged.state);
+    setUnclear(unclearNow);
+    setUnclearIndex(0);
+    setManualNumber('');
+    setBulkFailed(unclearNow.map((u) => u.file.name));
     setBulkReport(
-      `معالجة ${list.length} صورة: نجح وارتبط بسجل العميل ${ok} · لم يُقرأ باركوده ${unreadable} · لا يطابق عميلًا ${noMatch} · مكرر ${duplicates}.`
+      `معالجة ${list.length} صورة: سُجّل في قائمة العدادات ${merged.added} ` +
+      `(باركود ${byBarcode} · اسم ملف ${byFilename}) · مكرر ${merged.duplicates} · ` +
+      `غير واضحة تحتاج توضيحك ${unclearNow.length}.`
     );
     setBulkProgress(null);
+    const matchable = matchableRegistryEntries(merged.state.entries, customers.map((r) => r.meterId));
+    if (matchable.length > 0) setMatchPrompt(matchable.length);
+  };
+
+  const resolveUnclear = async (skip: boolean) => {
+    const current = unclear[unclearIndex];
+    if (!current) return;
+    if (!skip) {
+      const number = normalizeMeterNumber(manualNumber);
+      if (!number) { onNotify?.('error', 'اكتب رقم العداد أولًا أو تخطَّ الصورة.'); return; }
+      const entry: MeterRegistryEntry = {
+        meterNumber: number,
+        source: 'manual',
+        photo: await compressImageFileToDataUrl(current.file, { maxSide: 800, maxDataUrlLength: 220_000 }),
+        fileName: current.file.name,
+        registeredAt: new Date().toISOString(),
+        matchedCustomerKey: null,
+      };
+      const merged = mergeMeterRegistry(registry, [entry]);
+      await persistRegistry(merged.state);
+      onNotify?.(merged.added ? 'success' : 'info',
+        merged.added ? `سُجّل العداد ${number} يدويًا.` : `العداد ${number} مسجل من قبل — لم تُستبدل صورته.`);
+      const matchable = matchableRegistryEntries(merged.state.entries, customers.map((r) => r.meterId));
+      if (matchable.length > 0) setMatchPrompt(matchable.length);
+    }
+    URL.revokeObjectURL(current.preview);
+    setManualNumber('');
+    setUnclearIndex((i) => i + 1);
+  };
+
+  /** Optional step, only on Youssef's approval: copy registry photos
+   * into matching customer rows. */
+  const applyRegistryMatch = async () => {
+    if (!customerStateKey) { onNotify?.('error', 'لا توجد بيانات عملاء محفوظة بعد للمطابقة.'); return; }
+    const byMeter = new Map<string, CustomerRecord>();
+    for (const r of customers) {
+      const n = normalizeMeterNumber(r.meterId);
+      if (n && !byMeter.has(n)) byMeter.set(n, r);
+    }
+    const photoByKey = new Map<string, string>();
+    const nextEntries = registry.entries.map((e) => {
+      const target = byMeter.get(e.meterNumber);
+      if (!target || e.matchedCustomerKey) return e;
+      photoByKey.set(target.key, e.photo);
+      return { ...e, matchedCustomerKey: target.key };
+    });
+    if (photoByKey.size === 0) { setMatchPrompt(null); return; }
+    const saved = await loadIdbValue<CustomerInfoState>(customerStateKey);
+    if (saved?.records) {
+      const nextRecords = saved.records.map((r) =>
+        photoByKey.has(r.key) ? { ...r, photos: { ...r.photos, meter: photoByKey.get(r.key) } } : r
+      );
+      await saveIdbValue(customerStateKey, { ...saved, records: nextRecords });
+      setCustomers(nextRecords);
+    }
+    await persistRegistry({ entries: nextEntries });
+    setMatchPrompt(null);
+    onNotify?.('success', `تمت مطابقة ${photoByKey.size} صورة وإضافتها في صفوف العملاء.`);
+  };
+
+  const exportRegistry = async () => {
+    const ExcelJS = (await import('exceljs')).default;
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('عدادات مسجلة من الصور');
+    ws.addRow(['رقم العداد', 'مصدر الرقم', 'اسم الملف', 'تاريخ التسجيل', 'طُوبق مع عميل', 'صورة العداد']);
+    ws.getRow(1).font = { bold: true };
+    registry.entries.forEach((e, i) => {
+      const row = ws.addRow([
+        e.meterNumber, METER_SOURCE_LABELS[e.source], e.fileName,
+        e.registeredAt.slice(0, 10), e.matchedCustomerKey ? 'نعم' : 'لا',
+      ]);
+      row.height = 72;
+      const base64 = e.photo.split(',')[1];
+      if (base64) {
+        const imageId = wb.addImage({ base64, extension: e.photo.includes('image/png') ? 'png' : 'jpeg' });
+        ws.addImage(imageId, { tl: { col: 5, row: i + 1 }, br: { col: 6, row: i + 2 }, editAs: 'twoCell' } as any);
+      }
+    });
+    ws.getColumn(6).width = 16;
+    const buf = await wb.xlsx.writeBuffer();
+    const url = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `عدادات مسجلة من الصور - ${new Date().toISOString().slice(0, 10)}.xlsx`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const exportMeters = async (records: CustomerRecord[], label: string) => {
@@ -238,12 +339,18 @@ export function MeterSearchView({
 
       <div className="glass-surface rounded-3xl p-4 sm:p-5 space-y-3" data-testid="meter-bulk-photos">
         <h3 className="font-extrabold text-slate-900 dark:text-white">تسجيل صور العدادات دفعة واحدة</h3>
-        <p className="text-xs text-slate-500">حدّد مجموعة صور كبيرة (1,000–2,000 صورة): يقرأ البرنامج باركود كل صورة محليًا، يطابقه مع العملاء، ويربط الصورة المضغوطة بسجل العداد الصحيح. المعالجة تدريجية دون تجميد الواجهة.</p>
-        <label className="inline-block rounded-xl bg-violet-600 text-white px-4 py-2.5 text-xs font-bold cursor-pointer hover:bg-violet-500">
-          اختيار صور العدادات
-          <input ref={bulkFileRef} type="file" accept="image/*" multiple className="hidden" data-testid="meter-bulk-upload"
-            onChange={(e) => { if (e.target.files?.length) void handleBulkPhotos(e.target.files); e.target.value = ''; }} />
-        </label>
+        <p className="text-xs text-slate-500">حدّد مجموعة صور كبيرة (1,000–2,000 صورة): يسحب البرنامج رقم كل عداد من باركوده، وإن لم يُقرأ فمن اسم الملف إن كان رقم العداد، ويسجّله في قائمة هذا القالب المستقلة — لا يشترط وجود بيانات عملاء. المطابقة مع العملاء خطوة لاحقة باختيارك، وغير الواضحة فقط تُعرض عليك لتوضيح رقمها.</p>
+        <div className="flex flex-wrap gap-2">
+          <label className="inline-block rounded-xl bg-violet-600 text-white px-4 py-2.5 text-xs font-bold cursor-pointer hover:bg-violet-500">
+            اختيار صور العدادات
+            <input ref={bulkFileRef} type="file" accept="image/*" multiple className="hidden" data-testid="meter-bulk-upload"
+              onChange={(e) => { if (e.target.files?.length) void handleBulkPhotos(e.target.files); e.target.value = ''; }} />
+          </label>
+          <button type="button" disabled={registry.entries.length === 0} onClick={() => void exportRegistry()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 text-white px-4 py-2.5 text-xs font-bold disabled:opacity-50">
+            <Download className="w-4 h-4" /> تصدير Excel العدادات المسجلة ({registry.entries.length.toLocaleString('en-US')})
+          </button>
+        </div>
         {bulkProgress && (
           <div>
             <div className="h-3 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
@@ -253,10 +360,64 @@ export function MeterSearchView({
           </div>
         )}
         {bulkReport && <p className="text-xs font-bold text-slate-700 dark:text-slate-200">{bulkReport}</p>}
-        {bulkFailed.length > 0 && (
-          <details className="text-xs">
-            <summary className="font-bold cursor-pointer">صور فاشلة لإعادة المحاولة ({bulkFailed.length})</summary>
-            <ul className="mt-1 max-h-40 overflow-auto space-y-0.5">{bulkFailed.slice(0, 200).map((n) => <li key={n} className="font-mono">{n}</li>)}</ul>
+        {matchPrompt !== null && matchPrompt > 0 && (
+          <div className="rounded-2xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-500/10 p-3.5 space-y-2" data-testid="meter-match-prompt">
+            <p className="text-xs font-bold">يمكنك مطابقة {matchPrompt.toLocaleString('en-US')} عدادًا مسجلًا مع العملاء وإضافة صوره في صفوفهم. هل تريد المطابقة الآن؟</p>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => void applyRegistryMatch()}
+                className="rounded-xl bg-emerald-600 text-white px-4 py-2 text-xs font-bold">نعم، طابِق وأضف الصور</button>
+              <button type="button" onClick={() => setMatchPrompt(null)}
+                className="rounded-xl border border-slate-300 dark:border-slate-600 px-4 py-2 text-xs font-bold">لا، اتركها في قائمة العدادات</button>
+            </div>
+          </div>
+        )}
+        {unclearIndex < unclear.length && (
+          <div className="rounded-2xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-500/10 p-3.5 space-y-2" data-testid="meter-unclear-clarify">
+            <p className="text-xs font-extrabold">
+              صورة غير واضحة {unclearIndex + 1} من {unclear.length} — اكتب رقم عدادها لتوضيحها
+            </p>
+            <p className="text-[11px] text-slate-500">{unclear[unclearIndex].reason} · {unclear[unclearIndex].file.name}</p>
+            <img src={unclear[unclearIndex].preview} alt="صورة عداد غير واضحة الرقم"
+              className="max-h-64 w-auto rounded-xl border border-slate-200 dark:border-slate-700" />
+            <div className="flex flex-wrap gap-2">
+              <input value={manualNumber} onChange={(e) => setManualNumber(e.target.value)}
+                inputMode="numeric" dir="ltr" placeholder="رقم العداد"
+                className="rounded-xl border-2 border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-sm font-mono font-bold"
+                onKeyDown={(e) => { if (e.key === 'Enter') void resolveUnclear(false); }} />
+              <button type="button" onClick={() => void resolveUnclear(false)}
+                className="rounded-xl bg-amber-600 text-white px-4 py-2 text-xs font-bold">حفظ وربط</button>
+              <button type="button" onClick={() => void resolveUnclear(true)}
+                className="rounded-xl border border-slate-300 dark:border-slate-600 px-4 py-2 text-xs font-bold">تخطي</button>
+            </div>
+          </div>
+        )}
+        {unclear.length > 0 && unclearIndex >= unclear.length && (
+          <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">انتهى توضيح الصور غير الواضحة.</p>
+        )}
+        {registry.entries.length > 0 && (
+          <details className="text-xs" data-testid="meter-registry-list">
+            <summary className="font-bold cursor-pointer">قائمة العدادات المسجلة من الصور ({registry.entries.length.toLocaleString('en-US')})</summary>
+            <div className="overflow-x-auto max-h-72 overflow-y-auto mt-2">
+              <table className="w-full text-xs min-w-[520px]">
+                <thead><tr className="text-slate-500 border-b border-slate-200 dark:border-slate-700">
+                  {['رقم العداد', 'المصدر', 'اسم الملف', 'التسجيل', 'مطابق عميل'].map((h) => (
+                    <th key={h} className="py-2 px-2 text-start font-bold whitespace-nowrap">{h}</th>
+                  ))}
+                </tr></thead>
+                <tbody>
+                  {registry.entries.slice(0, 200).map((e) => (
+                    <tr key={e.meterNumber} className="border-b border-slate-100 dark:border-slate-800 cursor-pointer hover:bg-sky-50/60 dark:hover:bg-sky-500/5"
+                      onClick={() => setQuery(e.meterNumber)}>
+                      <td className="py-2 px-2 font-mono tabular-nums font-bold" dir="ltr">{e.meterNumber}</td>
+                      <td className="py-2 px-2 font-bold">{METER_SOURCE_LABELS[e.source]}</td>
+                      <td className="py-2 px-2 font-mono" dir="ltr">{e.fileName}</td>
+                      <td className="py-2 px-2">{e.registeredAt.slice(0, 10)}</td>
+                      <td className="py-2 px-2">{e.matchedCustomerKey ? 'نعم' : 'لا'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </details>
         )}
       </div>

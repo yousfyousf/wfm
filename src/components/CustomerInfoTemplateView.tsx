@@ -8,6 +8,8 @@ import {
   mergeCustomerImport,
   mergeCustomerImportCounted,
   buildCustomerTimeline,
+  buildTimelinePresentationHtml,
+  parseLooseDate,
   type CustomerTimelineEntry,
   customerHistory,
   missingPhotoRecords,
@@ -30,6 +32,7 @@ import {
 } from '../utils/customerInfoTemplate';
 import { loadIdbValue, saveIdbValue } from '../utils/appStorage';
 import { compressImageFileToDataUrl } from '../utils/socialClient';
+import { decodeMeterBarcode, meterNumberFromFileName } from '../utils/meterBarcode';
 
 const PAGE_SIZE = 50;
 const PHOTO_FIELDS = [
@@ -212,6 +215,34 @@ export function CustomerInfoTemplateView({
     return rows;
   };
 
+  /**
+   * Main upload accepts many files at once (Youssef 2026-12-18): one
+   * file keeps the smart-diff approval flow; several files also build
+   * the timeline report from the same selection, and the newest file
+   * (by execution date) becomes the pending diff to approve.
+   */
+  const handleUploadFiles = async (files: FileList) => {
+    const list = Array.from(files);
+    if (list.length === 1) { await handleUpload(list[0]); return; }
+    setBusy(true);
+    try {
+      const snapshots = [];
+      for (const file of list) {
+        const parsed = parseCustomerRows(await readWorkbookRows(file));
+        snapshots.push({ label: file.name, executionDate: parsed.executionDate, records: parsed.records, headers: parsed.headers });
+      }
+      setTimeline(buildCustomerTimeline(snapshots));
+      // Order by each file's own Execution Date, never upload date.
+      const newest = [...snapshots].sort((a, b) =>
+        (parseLooseDate(a.executionDate || '') ?? 0) - (parseLooseDate(b.executionDate || '') ?? 0)).at(-1)!;
+      const diff = diffCustomerRecords(state.records, newest.records);
+      setPending({ records: newest.records, headers: newest.headers, executionDate: newest.executionDate, sourceName: newest.label, diff });
+      onNotify?.('success', `تم تحليل ${list.length} ملفات وبناء التقرير الزمني — راجع مقارنة أحدث ملف (${newest.label}) للاعتماد.`);
+    } catch (e) {
+      onNotify?.('error', e instanceof Error ? e.message : 'تعذّرت قراءة الملفات.');
+    } finally { setBusy(false); }
+  };
+
   const handleTimelineUpload = async (files: FileList) => {
     setBusy(true);
     try {
@@ -314,21 +345,10 @@ export function CustomerInfoTemplateView({
   const decodeBarcodeImage = async (file: File) => {
     setBusy(true);
     try {
-      // Native BarcodeDetector first (no key, on-device), ZXing fallback.
-      const bitmap = await createImageBitmap(file);
-      const Detector = (window as any).BarcodeDetector;
-      if (Detector) {
-        const codes = await new Detector().detect(bitmap);
-        if (codes?.[0]?.rawValue) { setScannedCode(String(codes[0].rawValue)); setScannerOpen(true); return; }
-      }
-      const { BrowserMultiFormatReader } = await import('@zxing/browser');
-      const url = URL.createObjectURL(file);
-      try {
-        const result = await new BrowserMultiFormatReader().decodeFromImageUrl(url);
-        setScannedCode(result.getText());
-        setScannerOpen(true);
-      } finally { URL.revokeObjectURL(url); }
-    } catch {
+      // Multi-attempt local decode (rotations/crops/contrast), then the
+      // numeric file name as fallback — no API key anywhere.
+      const code = (await decodeMeterBarcode(file).catch(() => null)) || meterNumberFromFileName(file.name);
+      if (code) { setScannedCode(code); setScannerOpen(true); return; }
       onNotify?.('error', 'لم أستطع قراءة باركود من الصورة — قرّب الكاميرا من الباركود المطبوع على العداد أو اكتب الرقم يدويًا.');
     } finally { setBusy(false); }
   };
@@ -479,20 +499,7 @@ export function CustomerInfoTemplateView({
       // Verify the barcode printed on the meter in the photo matches the
       // table meter number before saving; warn on mismatch (no API key).
       try {
-        const bitmap = await createImageBitmap(file);
-        const Detector = (window as any).BarcodeDetector;
-        let code: string | null = null;
-        if (Detector) {
-          const codes = await new Detector().detect(bitmap);
-          code = codes?.[0]?.rawValue ? String(codes[0].rawValue) : null;
-        }
-        if (!code) {
-          const { BrowserMultiFormatReader } = await import('@zxing/browser');
-          const url = URL.createObjectURL(file);
-          try { code = (await new BrowserMultiFormatReader().decodeFromImageUrl(url)).getText(); }
-          catch { code = null; }
-          URL.revokeObjectURL(url);
-        }
+        const code = await decodeMeterBarcode(file).catch(() => null);
         if (code && code.replace(/\D/g, '').replace(/^0+(?=\d)/, '') !== rec.meterId.replace(/\D/g, '').replace(/^0+(?=\d)/, '')) {
           const proceed = window.confirm(
             `تنبيه: رقم العداد المقروء من باركود الصورة (${code}) لا يطابق رقم العداد في الجدول (${rec.meterId}). حفظ الصورة رغم ذلك؟`
@@ -575,10 +582,10 @@ export function CustomerInfoTemplateView({
           <h2 className="text-base font-extrabold text-slate-900 dark:text-white">بيانات العملاء والعدادات</h2>
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy} onClick={() => fileRef.current?.click()} className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 text-white px-3.5 py-2 text-xs font-bold hover:bg-sky-500 disabled:opacity-50">
-              <Upload className="w-4 h-4" /> رفع ملف Excel جديد
+              <Upload className="w-4 h-4" /> رفع ملف Excel جديد (أو عدة ملفات)
             </button>
-            <input ref={fileRef} type="file" accept=".xlsx,.xls" className="hidden" data-testid="customer-info-upload"
-              onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleUpload(f); e.target.value = ''; }} />
+            <input ref={fileRef} type="file" accept=".xlsx,.xls" multiple className="hidden" data-testid="customer-info-upload"
+              onChange={(e) => { if (e.target.files?.length) void handleUploadFiles(e.target.files); e.target.value = ''; }} />
             <button type="button" disabled={busy || state.records.length === 0} onClick={() => void exportExcel()} className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 text-white px-3.5 py-2 text-xs font-bold hover:bg-emerald-500 disabled:opacity-50">
               <Download className="w-4 h-4" /> تصدير Excel بالصور
             </button>
@@ -867,7 +874,21 @@ export function CustomerInfoTemplateView({
 
       {timeline && (
         <div className="glass-surface rounded-3xl p-4 sm:p-5 space-y-3" data-testid="customer-info-timeline">
-          <h3 className="font-extrabold text-slate-900 dark:text-white">التقرير الزمني — ما حصل من فترة لفترة</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-extrabold text-slate-900 dark:text-white">التقرير الزمني — ما حصل من فترة لفترة</h3>
+            <button type="button" onClick={() => {
+              const html = buildTimelinePresentationHtml(timeline);
+              const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `تقرير استعراضي - العملاء والعدادات - ${new Date().toISOString().slice(0, 10)}.html`;
+              a.click();
+              URL.revokeObjectURL(url);
+            }} className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 text-white px-3.5 py-2 text-xs font-bold hover:bg-indigo-500">
+              <Download className="w-4 h-4" /> تصدير عرض تقديمي
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-500">الترتيب والإحصائيات بتاريخ تنفيذ كل ملف (Execution Date) من داخله، لا بتاريخ الرفع.</p>
           {timeline.map((t, i) => (
             <div key={`${t.label}-${i}`} className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3.5 text-xs leading-6 text-slate-700 dark:text-slate-200">
               <div className="font-extrabold text-sm text-slate-900 dark:text-white">{t.executionDate || t.label}</div>

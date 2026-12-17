@@ -330,6 +330,10 @@ import {
   isFlowmeterTemplate,
 } from './utils/flowmeterLogic';
 import { loadFlowmeterStored } from './utils/flowmeterStorage';
+import { customerAnalyticsRecords, meterRegistryAnalyticsRecords } from './utils/templateAnalytics';
+import type { CustomerInfoState } from './utils/customerInfoTemplate';
+import type { MeterRegistryState } from './utils/meterBarcode';
+import { listIdbKeys } from './utils/appStorage';
 import {
   codeTemplateAnalyticsRecords,
   flowmeterMonthlyAnalyticsRecords,
@@ -557,6 +561,11 @@ export default function App() {
   const [flowmeterAnalyticsReports, setFlowmeterAnalyticsReports] = useState<
     Record<string, ReportRecord[]>
   >({});
+  // سجلات قالبَي العملاء وبحث العدادات للتحليل الشامل (IndexedDB)
+  const [builtinAnalyticsReports, setBuiltinAnalyticsReports] = useState<{
+    customer: ReportRecord[];
+    meter: ReportRecord[];
+  }>({ customer: [], meter: [] });
   const [excelSpecTargetId, setExcelSpecTargetId] = useState<string>(MAIN_WORKSPACE_TEMPLATE_ID);
   const [excelHubSubsection, setExcelHubSubsection] = useState<ExcelHubSubsectionId>('editor');
   const [excelStyleTargetId, setExcelStyleTargetId] = useState<string>('main_workspace');
@@ -3407,6 +3416,32 @@ export default function App() {
     };
   }, [appliedTemplateTabs, templateReportsVersion, activeTab]);
 
+  // التحليلات الشاملة تعمل مع جميع القوالب: حمّل سجلات العملاء
+  // وقائمة عدادات الصور وحوّلها لصفوف تحليل، فيشتغل أي قالب جديد
+  // مع اللوحة تلقائيًا دون إعداد إضافي.
+  useEffect(() => {
+    if (activeTab !== 'analytics') return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const keys = await listIdbKeys();
+        const customerRows: ReportRecord[] = [];
+        for (const key of keys.filter((k) => k.startsWith('balaghat_idb_customer_info_'))) {
+          const saved = await loadIdbValue<CustomerInfoState>(key);
+          if (saved?.records) customerRows.push(...customerAnalyticsRecords(saved.records));
+        }
+        const registry = await loadIdbValue<MeterRegistryState>('balaghat_idb_meter_registry_v1');
+        if (!cancelled) {
+          setBuiltinAnalyticsReports({
+            customer: customerRows,
+            meter: meterRegistryAnalyticsRecords(registry?.entries ?? []),
+          });
+        }
+      } catch { /* analytics stays with other templates */ }
+    })();
+    return () => { cancelled = true; };
+  }, [activeTab, templateReportsVersion]);
+
   const comprehensiveTemplateOptions = useMemo(() => {
     const list: Array<{
       id: string;
@@ -3433,7 +3468,11 @@ export default function App() {
     ];
     for (const tab of appliedTemplateTabs) {
       let tplReports: ReportRecord[] = [];
-      if (tab.template.kind === 'flowmeter_monthly') {
+      if (tab.template.kind === 'customer_info') {
+        tplReports = builtinAnalyticsReports.customer;
+      } else if (tab.template.kind === 'meter_search') {
+        tplReports = builtinAnalyticsReports.meter;
+      } else if (tab.template.kind === 'flowmeter_monthly') {
         tplReports = flowmeterAnalyticsReports[tab.id] || [];
       } else if (tab.template.kind === 'code' && tab.template.codeDefinition) {
         try {
@@ -3492,6 +3531,7 @@ export default function App() {
     appliedTemplateTabs,
     templateReportsVersion,
     flowmeterAnalyticsReports,
+    builtinAnalyticsReports,
     language,
     programName,
     columnTitles,
