@@ -106,6 +106,10 @@ import {
 } from '../utils/flowmeterLogic';
 import { isDailyPumpingTemplate } from '../utils/dailyPumpingTemplate';
 import { isFlowmeterMonthlyTemplate } from '../utils/flowmeterMonthlyTemplate';
+import { isCustomerInfoTemplate } from '../utils/customerInfoTemplate';
+const CustomerInfoTemplateView = lazy(() =>
+  import('./CustomerInfoTemplateView').then((m) => ({ default: m.CustomerInfoTemplateView }))
+);
 const FlowmeterMonthlyTemplateView = lazy(() =>
   import('./FlowmeterMonthlyTemplateView').then((m) => ({
     default: m.FlowmeterMonthlyTemplateView,
@@ -1659,6 +1663,10 @@ export const ActiveTemplateInspectionView: React.FC<
           }
         >
           <FlowmeterMonthlyTemplateView templateTabId={templateTab.id} onNotify={onNotify} excelStyle={excelStyleConfig} />
+        </Suspense>
+      ) : isCustomerInfoTemplate(tpl) ? (
+        <Suspense fallback={<div className="glass-surface rounded-3xl p-6 text-center text-sm font-bold text-slate-500" role="status">جاري التحميل…</div>}>
+          <CustomerInfoTemplateView templateTabId={templateTab.id} onNotify={onNotify} />
         </Suspense>
       ) : tpl.kind === 'code' && tpl.codeDefinition ? (
         <CodeDesignedTemplateView

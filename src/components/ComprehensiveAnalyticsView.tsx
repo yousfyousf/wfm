@@ -87,7 +87,7 @@ export interface ComprehensiveAnalyticsTemplateOption {
   customColumns?: CustomColumn[];
   hiddenColumns?: string[];
   isFlowmeterMode?: boolean;
-  kind?: 'flowmeter_monthly' | 'code';
+  kind?: 'flowmeter_monthly' | 'code' | 'customer_info';
 }
 
 interface ComprehensiveAnalyticsViewProps {

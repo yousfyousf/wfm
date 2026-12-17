@@ -107,7 +107,7 @@ export interface TemplateCodeDefinitionSchema {
 
 export interface StoredTemplate {
   id: string;
-  kind?: 'flowmeter_monthly' | 'code';
+  kind?: 'flowmeter_monthly' | 'code' | 'customer_info';
   codeDefinition?: TemplateCodeDefinitionSchema;
   name: string;
   description: string;
@@ -247,8 +247,8 @@ function sanitizeAnalyticsLayoutSchema(raw: unknown): TemplateAnalyticsLayoutSch
   return panels.length > 0 ? { panels } : undefined;
 }
 
-function sanitizeTemplateKind(raw: unknown): 'flowmeter_monthly' | 'code' | undefined {
-  return raw === 'flowmeter_monthly' || raw === 'code' ? raw : undefined;
+function sanitizeTemplateKind(raw: unknown): 'flowmeter_monthly' | 'code' | 'customer_info' | undefined {
+  return raw === 'flowmeter_monthly' || raw === 'code' || raw === 'customer_info' ? raw : undefined;
 }
 
 function sanitizeCodeDefinitionSchema(raw: unknown): TemplateCodeDefinitionSchema | undefined {
@@ -492,6 +492,29 @@ export function createTemplatesStore(options?: {
     createdByDeviceId: 'system_builtin',
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-12-16T00:00:00.000Z',
+    isActive: true,
+    trialsCount: 0,
+    triedBy: [],
+  });
+
+  templates.set('builtin_customer_info_meters', {
+    id: 'builtin_customer_info_meters',
+    kind: 'customer_info',
+    name: 'بيانات العملاء والعدادات',
+    description: 'قالب بيانات العملاء: ارفع ملف Customer Information Details كل فترة، مؤشرات Active للمياه والعدادات والصرف، بحث برقم العداد/الحساب، ثلاثة أعمدة صور (العداد، الطبلون، موقع العداد على البيت)، ومقارنة ذكية عند كل رفع جديد.',
+    category: 'custom',
+    programName: 'بيانات العملاء والعدادات',
+    columnTitles: {},
+    customColumns: [
+      { id: 'customer_meter_photo', name: 'صورة العداد', type: 'image' },
+      { id: 'customer_panel_photo', name: 'صورة الطبلون', type: 'image' },
+      { id: 'customer_location_photo', name: 'صورة موقع العداد على البيت', type: 'image' },
+    ],
+    createdByName: 'إدارة نظام المتابعة',
+    createdByPhone: '',
+    createdByDeviceId: 'system_builtin',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-12-18T00:00:00.000Z',
     isActive: true,
     trialsCount: 0,
     triedBy: [],

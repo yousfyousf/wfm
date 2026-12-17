@@ -71,7 +71,7 @@ export interface PortableTemplateSchema {
     panels: AnalyticsPanelConfigItem[];
   };
   sampleRows?: Array<Record<string, unknown>>;
-  kind?: 'flowmeter_monthly' | 'code';
+  kind?: 'flowmeter_monthly' | 'code' | 'customer_info';
   codeDefinition?: CodeTemplateDefinition;
 }
 
@@ -390,7 +390,7 @@ export function normalizeAndEnsureTemplateCompatibility(
     ...(Array.isArray(input.sampleRows) && input.sampleRows.length > 0
       ? { sampleRows: input.sampleRows }
       : {}),
-    ...(input.kind === 'flowmeter_monthly' || input.kind === 'code'
+    ...(input.kind === 'flowmeter_monthly' || input.kind === 'code' || input.kind === 'customer_info'
       ? { kind: input.kind }
       : {}),
     ...(input.kind === 'code' && validateCodeTemplateDefinition(input.codeDefinition).ok
