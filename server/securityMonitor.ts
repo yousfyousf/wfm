@@ -173,6 +173,9 @@ export function classifySecurityEvent(
   if ((status === 401 || status === 403) && p.includes('webhook')) return 'webhook_rejected';
   if (status === 401) return 'auth_failure';
   if (status === 403) return 'forbidden';
+  // Workspace restore with no saved data yet is the client's normal
+  // first-open probe — never count it as path scanning.
+  if (p === '/api/workspace/restore') return null;
   if (status === 404 && p.startsWith('/api')) return 'not_found';
   void method;
   return null;

@@ -55,6 +55,10 @@ import {
   canHideReportsBoard,
 } from '../utils/flowmeterMonthlyTemplate';
 import { CodeTemplateDesigner } from './CodeTemplateDesigner';
+import {
+  LOCAL_BUILTIN_TEMPLATES,
+  mergeGalleryWithBuiltins,
+} from '../utils/builtinTemplates';
 
 const EDITABLE_CORE_FIELDS = [
   { key: 'المقاول', ar: 'المقاول / الجهة', en: 'Contractor / Entity' },
@@ -109,7 +113,12 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
 
   const [draftName, setDraftName] = useState(programName);
   const [draftTitles, setDraftTitles] = useState<Record<string, string>>(columnTitles);
-  const [publicTemplates, setPublicTemplates] = useState<PublicSharedTemplate[]>([]);
+  // Local built-ins (customer info + meter search) are always listed so
+  // they open even before/without a gallery session; server results merge
+  // over them and owner deletions hide them.
+  const [publicTemplates, setPublicTemplates] = useState<PublicSharedTemplate[]>(
+    LOCAL_BUILTIN_TEMPLATES
+  );
   // Owner permanently deleted these from the dashboard: hide even the
   // hard-coded built-in cards. Already-applied tabs/data stay untouched.
   const [deletedTemplateIds, setDeletedTemplateIds] = useState<Set<string>>(new Set());
@@ -168,10 +177,13 @@ export const ProgramCustomizerModal: React.FC<ProgramCustomizerModalProps> = ({
     setLoadingTemplates(true);
     fetchPublicTemplates()
       .then((res) => {
-        if (active && res.ok) {
-          setPublicTemplates(res.templates);
-          setDeletedTemplateIds(new Set(res.deletedTemplateIds || []));
-        }
+        if (!active) return;
+        const deleted = new Set(res.deletedTemplateIds || []);
+        setDeletedTemplateIds(deleted);
+        // Even on fetch failure the local built-ins stay openable.
+        setPublicTemplates(
+          mergeGalleryWithBuiltins(res.ok ? res.templates : [], deleted)
+        );
       })
       .finally(() => {
         if (active) setLoadingTemplates(false);

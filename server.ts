@@ -146,7 +146,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.57';
+const APP_VERSION = '2.0.58';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -3396,7 +3396,10 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         deviceId: actor.deviceId,
       });
       if (!restored.matched) {
-        res.status(404).json({
+        // Normal first-open outcome (no saved workspace yet), not an
+        // attack probe: answer 200 so the security monitor does not
+        // record self-noise 404s on every program open.
+        res.json({
           ok: false,
           matched: false,
           error:
@@ -3432,8 +3435,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   // ---------------- Shared Templates (Owner-managed, strictly UI/style schema) ----------------
   app.get('/api/templates', async (req, res) => {
-    const actor = requireOperatorOrOwnerSession(req, res);
-    if (!actor) return;
+    // Public gallery list: only active templates' UI schema (no phone,
+    // device or trial data — see toPublicSharedTemplate). Requiring an
+    // operator session here made the main program show an empty gallery
+    // («لا توجد قوالب مشاركة») before sync approval, hiding the owner's
+    // enabled built-ins. Creating/trying templates still requires auth.
     await templatesStore.refreshFromDurable();
 
     res.json({

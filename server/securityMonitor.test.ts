@@ -31,6 +31,8 @@ test('security monitor: classification and masking', () => {
   assert.equal(classifySecurityEvent('POST', '/api/whatsapp/webhook', 403), 'webhook_rejected');
   assert.equal(classifySecurityEvent('POST', '/api/x', 429), 'rate_limited');
   assert.equal(classifySecurityEvent('GET', '/page', 404), null);
+  // Client first-open workspace-restore probe is self-noise, not scanning.
+  assert.equal(classifySecurityEvent('POST', '/api/workspace/restore', 404), null);
   assert.equal(maskIp('203.0.113.9'), '203.0.x.x');
 });
 
