@@ -135,3 +135,71 @@ test('diff-only writes: identical re-import changes nothing; photos/manual coord
   assert.equal(timeline[0].label, 'a.xlsx');
   assert.equal(timeline[1].diffFromPrevious?.meterTransitions.length, 1);
 });
+
+test('history, missing photos, suspicious coords, follow-up (no Pending), upload guard', async () => {
+  const { customerHistory, missingPhotoRecords, suspiciousCoordinateRecords, followUpPriority, uploadGuardWarnings } =
+    await import('./customerInfoTemplate');
+  const a = parseCustomerRows(sheet([row()])).records;
+  const b = parseCustomerRows(sheet([row({ 'METER STATUS': 'OFF', 'LAST METER READ': '2020-01-01 00:00:00' })])).records;
+  const snaps = [
+    { label: 'a.xlsx', executionDate: '01/10/2025', importedAt: '2025-10-01T00:00:00Z', records: a },
+    { label: 'b.xlsx', executionDate: '01/11/2025', importedAt: '2025-11-01T00:00:00Z', records: b },
+  ];
+  assert.equal(customerHistory(snaps, a[0].key).length, 2);
+  assert.equal(missingPhotoRecords(a).length, 1);
+  const far = a.map((r) => ({ ...r, coords: { lat: 10, lng: 10, source: 'file' as const } }));
+  const many = [...far, ...Array.from({ length: 6 }, (_, i) => ({ ...a[0], key: `k${i}`, meterId: `MX${i}`, coords: { lat: 26.5, lng: 41.2, source: 'file' as const } }))];
+  assert.ok(suspiciousCoordinateRecords(many).length >= 6);
+  const follow = followUpPriority(b, '01/11/2025');
+  assert.ok(!follow.some((f) => f.reasons.some((x) => x.includes('Pending'))));
+  const warnings = uploadGuardWarnings(
+    { executionDate: '01/11/2025', records: a },
+    { executionDate: '01/10/2025', records: b }
+  );
+  assert.ok(warnings.some((w) => w.includes('أقدم')));
+});
+
+test('supplementary identity import fills missing only, conflicts reported, manual protected', async () => {
+  const { parseSupplementaryRows, applySupplementaryImport, identityCompleteness } = await import('./customerInfoTemplate');
+  const records = parseCustomerRows(sheet([row(), row({ 'ACCOUNT ID': '0037810013', 'METER ID': 'M101' })])).records;
+  records[1].nationalId = '111'; records[1].identityManual = true;
+  const parsed = parseSupplementaryRows([
+    ['رقم الساعة الجديد', 'رقم بطاقة الاحوال', 'رقم الهاتف الاول', 'تاريخ الميلاد', 'احداثيات X', 'احداثيات Y', 'رقم الحساب من customer info'],
+    ['M100', '222', '0500000000', '1990-01-01', '26.5', '41.2', '37810012'],
+    ['M101', '999', '0511111111', '', '', '', ''],
+    ['M404', '333', '', '', '', '', ''],
+  ]);
+  const { records: next, summary } = applySupplementaryImport(records, parsed);
+  assert.equal(summary.matched, 2);
+  assert.equal(summary.notInCustomers, 1);
+  assert.equal(next[0].nationalId, '222');
+  assert.equal(next[0].coords?.lat, 26.5);
+  assert.equal(next[1].nationalId, '111', 'manual identity never overwritten');
+  assert.ok(summary.conflicts.some((c) => c.field === 'nationalId'));
+  assert.equal(identityCompleteness(next).nationalId, 2);
+});
+
+test('readings file: consumption, backward/anomaly, unknown meters never created; street manual protected', async () => {
+  const { parseReadingRows, applyReadingsImport, analyzeMeterReadings, mergeCustomerImportCounted } =
+    await import('./customerInfoTemplate');
+  const records = parseCustomerRows(sheet([row()])).records;
+  records[0].street = 'شارع معدّل يدويًا'; records[0].streetManual = true;
+  const reimport = parseCustomerRows(sheet([row({ 'STREET NAME': 'شارع الملف', 'METER STATUS': 'OFF' })])).records;
+  const merged = mergeCustomerImportCounted(records, reimport).records;
+  assert.equal(merged[0].street, 'شارع معدّل يدويًا');
+  assert.equal(merged[0].meterStatus, 'OFF');
+  const parsed = parseReadingRows([
+    ['رقم العداد', 'القراءة', 'تاريخ القراءة'],
+    ['M100', '100', '2025-09-01'],
+    ['M100', '130', '2025-10-01'],
+    ['M100', '125', '2025-11-01'],
+    ['M404', '50', '2025-10-01'],
+  ]);
+  const applied = applyReadingsImport(records, {}, parsed.readings, parsed.invalid);
+  assert.equal(applied.summary.matchedMeters, 1);
+  assert.equal(applied.summary.unmatchedMeters, 1);
+  assert.equal(applied.analyses[0].totalConsumption, 30);
+  assert.equal(applied.analyses[0].consumed, true);
+  assert.ok(applied.analyses[0].anomalies.some((x) => x.includes('راجعة')));
+  assert.equal(analyzeMeterReadings([{ date: '2025-09-01', value: 100 }, { date: '2025-10-01', value: 100 }]).consumed, false);
+});

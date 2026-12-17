@@ -9,6 +9,17 @@ import {
   mergeCustomerImportCounted,
   buildCustomerTimeline,
   type CustomerTimelineEntry,
+  customerHistory,
+  missingPhotoRecords,
+  suspiciousCoordinateRecords,
+  followUpPriority,
+  uploadGuardWarnings,
+  parseSupplementaryRows,
+  applySupplementaryImport,
+  identityCompleteness,
+  parseReadingRows,
+  applyReadingsImport,
+  analyzeMeterReadings,
   filterCustomerRecords,
   emptyCustomerInfoState,
   type CustomerInfoState,
@@ -62,7 +73,14 @@ export function CustomerInfoTemplateView({
   const [coordSummary, setCoordSummary] = useState<string | null>(null);
   const [showMap, setShowMap] = useState(false);
   const [timeline, setTimeline] = useState<CustomerTimelineEntry[] | null>(null);
+  const [missingPhotosOnly, setMissingPhotosOnly] = useState(false);
+  const [suspiciousOnly, setSuspiciousOnly] = useState(false);
+  const [compareA, setCompareA] = useState('');
+  const [compareB, setCompareB] = useState('');
+  const [showLastSummary, setShowLastSummary] = useState(false);
   const timelineFileRef = useRef<HTMLInputElement>(null);
+  const suppFileRef = useRef<HTMLInputElement>(null);
+  const readingsFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let alive = true;
@@ -90,8 +108,16 @@ export function CustomerInfoTemplateView({
       const staleKeys = new Set(alerts.staleRead30.map((r) => r.key));
       list = list.filter((r) => staleKeys.has(r.key));
     }
+    if (missingPhotosOnly) {
+      const keys = new Set(missingPhotoRecords(state.records).map((r) => r.key));
+      list = list.filter((r) => keys.has(r.key));
+    }
+    if (suspiciousOnly) {
+      const keys = new Set(suspiciousCoordinateRecords(state.records).map((r) => r.key));
+      list = list.filter((r) => keys.has(r.key));
+    }
     return list;
-  }, [state.records, query, district, branch, waterStatus, meterStatus, sewerStatus, smart, customerClass, premiseType, noMeter, staleRead, alerts]);
+  }, [state.records, query, district, branch, waterStatus, meterStatus, sewerStatus, smart, customerClass, premiseType, noMeter, staleRead, missingPhotosOnly, suspiciousOnly, alerts]);
   const pageRecords = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
   const districts = useMemo(
     () => Object.keys(indicators.byDistrict).sort((a, b) => a.localeCompare(b, 'ar')),
@@ -188,6 +214,63 @@ export function CustomerInfoTemplateView({
     } finally { setBusy(false); }
   };
 
+  const handleSupplementaryUpload = async (file: File) => {
+    setBusy(true);
+    try {
+      const ExcelJS = (await import('exceljs')).default;
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(await file.arrayBuffer());
+      let records = state.records;
+      let total = 0, matched = 0, filled = 0, notIn = 0, conflicts = 0;
+      for (const ws of wb.worksheets) {
+        const rows: unknown[][] = [];
+        ws.eachRow({ includeEmpty: true }, (row) => {
+          rows.push(Array.from(row.values as unknown[], (v: any) =>
+            v && typeof v === 'object'
+              ? (v instanceof Date ? v.toISOString().slice(0, 10) : Array.isArray(v.richText) ? v.richText.map((t: any) => t.text || '').join('') : ('result' in v ? v.result : ''))
+              : (v ?? '')));
+        });
+        try {
+          const parsed = parseSupplementaryRows(rows);
+          const applied = applySupplementaryImport(records, parsed);
+          records = applied.records;
+          total += applied.summary.total; matched += applied.summary.matched;
+          filled += applied.summary.filled; notIn += applied.summary.notInCustomers;
+          conflicts += applied.summary.conflicts.length;
+        } catch { /* sheet without matching headers: skip */ }
+      }
+      if (total === 0) throw new Error('لم أجد بيانات تكميلية مطابقة في أي ورقة.');
+      await persist({ ...state, records });
+      setCoordSummary(`الملف التكميلي: إجمالي ${total} · مطابق ${matched} · كُمّل نقص في ${filled} سجلًا · غير موجود في العملاء ${notIn} · تعارضات للمراجعة (لم تُكتب فوق الموجود) ${conflicts}.`);
+      onNotify?.('success', 'تم تكميل البيانات الناقصة فقط دون الكتابة فوق الموجود.');
+    } catch (e) {
+      onNotify?.('error', e instanceof Error ? e.message : 'تعذّر استيراد الملف التكميلي.');
+    } finally { setBusy(false); }
+  };
+
+  const handleReadingsUpload = async (file: File) => {
+    setBusy(true);
+    try {
+      let rows: unknown[][];
+      if (/\.csv$/i.test(file.name)) {
+        rows = (await file.text()).split(/\r?\n/).map((l) => l.split(',').map((c) => c.replace(/^"|"$/g, '')));
+      } else {
+        rows = await readWorkbookRows(file);
+      }
+      const parsed = parseReadingRows(rows);
+      const applied = applyReadingsImport(state.records, state.readings ?? {}, parsed.readings, parsed.invalid);
+      await persist({ ...state, readings: applied.readings });
+      const sm = applied.summary;
+      setCoordSummary(
+        `ملف القراءات: إجمالي ${sm.total} قراءة · عدادات مطابقة ${sm.matchedMeters} (استهلك ${sm.consumed}، ما استهلكش ${sm.notConsumed}) · ` +
+        `عدادات غير موجودة ${sm.unmatchedMeters} (لم تُنشأ سجلات — الإضافة من Customer Info وGIZA فقط) · غير صالح ${sm.invalid} · شذوذ/رجوع ${sm.anomalies}.`
+      );
+      onNotify?.('success', 'تم تطبيق القراءات على العدادات الموجودة فقط.');
+    } catch (e) {
+      onNotify?.('error', e instanceof Error ? e.message : 'تعذّر استيراد القراءات.');
+    } finally { setBusy(false); }
+  };
+
   const printCustomerPdf = () => {
     const w = window.open('', '_blank');
     if (!w) return;
@@ -203,12 +286,25 @@ export function CustomerInfoTemplateView({
   const approveImport = async () => {
     if (!pending) return;
     const counted = mergeCustomerImportCounted(state.records, pending.records);
+    const summaryText =
+      `آخر رفع: ${pending.sourceName} (${pending.executionDate || 'بدون تاريخ تنفيذ'}) — ` +
+      `جديد ${pending.diff.added.length}، اختفى ${pending.diff.removed.length}، ` +
+      `انتقالات مياه ${pending.diff.waterTransitions.length}، صرف ${pending.diff.sewerTransitions.length}، ` +
+      `عداد ${pending.diff.meterTransitions.length}، مستبدل ${pending.diff.meterReplaced.length}، ` +
+      `قراءات توقفت ${pending.diff.readingStopped.length}، قفزات استهلاك ${pending.diff.dailyAverageSpikes.length}. ` +
+      `كُتب ${counted.changed} سجلًا متغيرًا وثبت ${counted.unchanged} دون إعادة كتابة.`;
     await persist({
+      ...state,
       records: counted.records,
       headers: pending.headers,
       importedAt: new Date().toISOString(),
       sourceName: pending.sourceName,
       executionDate: pending.executionDate,
+      snapshots: [
+        ...(state.snapshots ?? []),
+        { label: pending.sourceName, executionDate: pending.executionDate, importedAt: new Date().toISOString(), records: pending.records },
+      ].slice(-12),
+      lastSummary: summaryText,
     });
     setPending(null);
     setPage(0);
@@ -323,6 +419,16 @@ export function CustomerInfoTemplateView({
             </button>
             <input ref={timelineFileRef} type="file" accept=".xlsx,.xls" multiple className="hidden" data-testid="customer-info-timeline-upload"
               onChange={(e) => { if (e.target.files?.length) void handleTimelineUpload(e.target.files); e.target.value = ''; }} />
+            <button type="button" disabled={busy} onClick={() => suppFileRef.current?.click()} className="inline-flex items-center gap-1.5 rounded-xl bg-teal-600 text-white px-3.5 py-2 text-xs font-bold hover:bg-teal-500 disabled:opacity-50">
+              <Upload className="w-4 h-4" /> ملف تكميلي (هوية/جوال/ميلاد)
+            </button>
+            <input ref={suppFileRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" data-testid="customer-info-supp-upload"
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleSupplementaryUpload(f); e.target.value = ''; }} />
+            <button type="button" disabled={busy} onClick={() => readingsFileRef.current?.click()} className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 text-white px-3.5 py-2 text-xs font-bold hover:bg-orange-500 disabled:opacity-50">
+              <Upload className="w-4 h-4" /> ملف قراءات
+            </button>
+            <input ref={readingsFileRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" data-testid="customer-info-readings-upload"
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleReadingsUpload(f); e.target.value = ''; }} />
             <button type="button" onClick={printCustomerPdf} className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400 text-indigo-700 dark:text-indigo-300 px-3.5 py-2 text-xs font-bold">
               PDF العملاء
             </button>
@@ -378,12 +484,21 @@ export function CustomerInfoTemplateView({
           <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 px-2.5 py-1.5 font-bold cursor-pointer">
             <input type="checkbox" checked={staleRead} onChange={(e) => { setStaleRead(e.target.checked); setPage(0); }} /> قراءة قديمة (+30 يوم)
           </label>
+          <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 px-2.5 py-1.5 font-bold cursor-pointer">
+            <input type="checkbox" checked={missingPhotosOnly} onChange={(e) => { setMissingPhotosOnly(e.target.checked); setPage(0); }} />
+            صور ناقصة للـ Active ({missingPhotoRecords(state.records).length})
+          </label>
+          <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 px-2.5 py-1.5 font-bold cursor-pointer">
+            <input type="checkbox" checked={suspiciousOnly} onChange={(e) => { setSuspiciousOnly(e.target.checked); setPage(0); }} />
+            إحداثيات مشبوهة ({suspiciousCoordinateRecords(state.records).length})
+          </label>
+          <button type="button" onClick={() => setShowLastSummary((v) => !v)} className="rounded-xl border border-sky-400 text-sky-700 dark:text-sky-300 px-3 py-1.5 font-bold">ملخص آخر رفع</button>
           <span className="self-center font-extrabold text-sky-700 dark:text-sky-300" data-testid="customer-info-total">
             Total النتائج المطابقة: {filtered.length.toLocaleString('en-US')} من {state.records.length.toLocaleString('en-US')}
             {state.executionDate ? ` · تاريخ تنفيذ الملف: ${state.executionDate}` : ''}
           </span>
           <button type="button" disabled={busy || filtered.length === 0} onClick={() => void exportExcel(filtered)} className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40 px-3 py-1.5 font-bold disabled:opacity-50">
-            <Download className="w-3.5 h-3.5" /> تصدير النتائج المفلترة ({filtered.length.toLocaleString('en-US')})
+            <Download className="w-3.5 h-3.5" /> قائمة مهام Excel من الفلتر ({filtered.length.toLocaleString('en-US')})
           </button>
         </div>
       </div>
@@ -403,6 +518,8 @@ export function CustomerInfoTemplateView({
         عدادات — ON {indicators.metersOn}، OFF {indicators.metersOff}، بلا حالة {indicators.metersNoStatus}، بلا رقم عداد {indicators.noMeterId}،
         ذكية {indicators.smartYes} / غير ذكية {indicators.smartNo}.
         تصنيفات: {Object.entries(indicators.byClass).map(([k, v]) => `${k} ${v}`).join('، ')}.
+        اكتمال البيانات: هوية {identityCompleteness(state.records).nationalId} · جوال {identityCompleteness(state.records).mobile} ·
+        تاريخ ميلاد {identityCompleteness(state.records).birthDate} · مكتمل الثلاثة {identityCompleteness(state.records).complete} من {state.records.length}.
       </div>
 
       {/* تنبيهات */}
@@ -446,11 +563,82 @@ export function CustomerInfoTemplateView({
               </ul>
             </details>
           ))}
+          {uploadGuardWarnings(state, pending).map((w) => (
+            <p key={w} className="rounded-xl border border-red-400/60 bg-red-50 dark:bg-red-500/10 px-3 py-2 text-xs font-bold text-red-800 dark:text-red-200">{w}</p>
+          ))}
           <p className="text-[11px] text-slate-500">الاعتماد يحافظ على الصور الثلاث والتعديلات اليدوية؛ السجلات اليدوية لا تُحذف حتى لو غابت عن الملف.</p>
           <div className="flex gap-2">
             <button type="button" onClick={() => void approveImport()} className="rounded-xl bg-sky-600 text-white px-4 py-2 text-xs font-bold hover:bg-sky-500">اعتماد الرفع الجديد</button>
             <button type="button" onClick={() => setPending(null)} className="rounded-xl border border-slate-300 dark:border-slate-600 px-4 py-2 text-xs font-bold">إلغاء</button>
           </div>
+        </div>
+      )}
+
+      {showLastSummary && (
+        <div className="rounded-2xl border border-sky-400/50 bg-sky-50 dark:bg-sky-500/10 p-4 text-xs font-bold text-sky-900 dark:text-sky-100" data-testid="customer-info-last-summary">
+          {state.lastSummary || 'لا يوجد رفع معتمد بعد.'}
+          {(state.snapshots?.length ?? 0) > 0 && (
+            <span className="block mt-1 font-semibold">نسخ محفوظة من الرفعات: {state.snapshots!.map((x) => `${x.label} (${x.executionDate || x.importedAt.slice(0, 10)})`).join(' · ')}</span>
+          )}
+        </div>
+      )}
+
+      {(state.snapshots?.length ?? 0) >= 2 && (() => {
+        const snaps = state.snapshots!;
+        const max = Math.max(...snaps.map((x) => customerIndicators(x.records).waterActive), 1);
+        return (
+          <div className="glass-surface rounded-3xl p-4 space-y-2" data-testid="customer-info-monthly-chart">
+            <div className="text-xs font-extrabold text-slate-700 dark:text-slate-200">لوحة مؤشرات عبر الرفعات — Water Active</div>
+            <div className="flex items-end gap-2 h-32">
+              {snaps.map((x, i) => {
+                const ind = customerIndicators(x.records);
+                return (
+                  <div key={i} className="flex-1 flex flex-col items-center gap-1 min-w-0">
+                    <span className="text-[10px] font-mono font-bold">{ind.waterActive}</span>
+                    <div className="w-full rounded-t-lg bg-sky-500/80" style={{ height: `${Math.max(4, (ind.waterActive / max) * 90)}px` }} />
+                    <span className="text-[10px] truncate w-full text-center">{x.executionDate || x.importedAt.slice(0, 10)}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
+
+      {state.records.length > 0 && (() => {
+        const follow = followUpPriority(state.records, state.executionDate);
+        const smartStale = follow.filter((f) => f.reasons.includes('عداد ذكي لا يرسل')).length;
+        return follow.length > 0 ? (
+          <details className="rounded-2xl border border-orange-400/50 bg-orange-50 dark:bg-orange-500/10 p-4 text-xs text-orange-900 dark:text-orange-100" data-testid="customer-info-followup">
+            <summary className="font-extrabold cursor-pointer">أولوية متابعة تلقائية: {follow.length} سجلًا (منها عداد ذكي لا يرسل: {smartStale})</summary>
+            <ul className="mt-2 space-y-1 max-h-56 overflow-auto">
+              {follow.slice(0, 100).map((f) => (
+                <li key={f.record.key}>
+                  <button type="button" className="font-bold underline" onClick={() => setEditing(f.record)}>{f.record.customerName || f.record.accountId}</button>
+                  {' '}· عداد {f.record.meterId || '—'} · {f.reasons.join('، ')}
+                </li>
+              ))}
+            </ul>
+          </details>
+        ) : null;
+      })()}
+
+      {districts.length >= 2 && (
+        <div className="glass-surface rounded-3xl p-4 space-y-2 text-xs" data-testid="customer-info-district-compare">
+          <div className="font-extrabold text-slate-700 dark:text-slate-200">مقارنة حيين/منطقتين</div>
+          <div className="flex flex-wrap gap-2">
+            {[compareA, compareB].map((val, i) => (
+              <select key={i} value={val} onChange={(e) => (i === 0 ? setCompareA : setCompareB)(e.target.value)}
+                className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-1.5">
+                <option value="">اختر حيًا…</option>
+                {districts.map((d) => <option key={d} value={d}>{d}</option>)}
+              </select>
+            ))}
+          </div>
+          {compareA && compareB && [compareA, compareB].map((d) => {
+            const ind = customerIndicators(state.records.filter((r) => r.district === d));
+            return <p key={d} className="font-semibold">{d}: إجمالي {ind.total} · Water Active {ind.waterActive} · Sewer Active {ind.sewerActive} · عدادات ON {ind.metersOn} · بلا عداد {ind.noMeterId}</p>;
+          })}
         </div>
       )}
 
@@ -518,7 +706,7 @@ export function CustomerInfoTemplateView({
           <table className="w-full text-xs min-w-[980px]" data-testid="customer-info-table">
             <thead>
               <tr className="text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700">
-                {['رقم الحساب', 'العميل', 'الحي / الشارع', 'رقم العداد', 'حالة العداد', 'المياه', 'الصرف', 'آخر قراءة', 'الرصيد'].map((h) => (
+                {['رقم الحساب', 'العميل', 'الحي / الشارع', 'رقم العداد', 'حالة العداد', 'المياه', 'الصرف', 'آخر قراءة', 'الرصيد', 'الهوية', 'الجوال', 'الميلاد'].map((h) => (
                   <th key={h} className="py-2 px-2 text-start font-bold whitespace-nowrap">{h}</th>
                 ))}
                 {PHOTO_FIELDS.map((f) => <th key={f.key} className="py-2 px-2 text-start font-bold whitespace-nowrap">{f.label}</th>)}
@@ -537,6 +725,9 @@ export function CustomerInfoTemplateView({
                   <td className="py-2 px-2">{r.sewerSaStatus || '—'}</td>
                   <td className="py-2 px-2 font-mono tabular-nums whitespace-nowrap">{r.lastMeterReadDate.slice(0, 10) || '—'}</td>
                   <td className="py-2 px-2 font-mono tabular-nums">{r.currentBalance ?? '—'}</td>
+                  <td className="py-2 px-2 font-mono tabular-nums" dir="ltr">{r.nationalId || '—'}</td>
+                  <td className="py-2 px-2 font-mono tabular-nums" dir="ltr">{r.mobile || '—'}</td>
+                  <td className="py-2 px-2 font-mono tabular-nums">{r.birthDate || '—'}</td>
                   {PHOTO_FIELDS.map((f) => (
                     <td key={f.key} className="py-2 px-2">
                       {r.photos[f.key] ? (
@@ -582,12 +773,13 @@ export function CustomerInfoTemplateView({
                 ['accountId', 'رقم الحساب'], ['customerName', 'اسم العميل'], ['meterId', 'رقم العداد'],
                 ['meterStatus', 'حالة العداد (ON/OFF)'], ['waterSaStatus', 'حالة المياه'], ['sewerSaStatus', 'حالة الصرف'],
                 ['district', 'الحي'], ['street', 'الشارع'], ['branch', 'الفرع'], ['smartMeter', 'عداد ذكي (Y/N)'],
+                ['nationalId', 'رقم البطاقة / الآي دي'], ['mobile', 'رقم الجوال'], ['birthDate', 'تاريخ الميلاد'],
               ] as Array<[keyof CustomerRecord, string]>).map(([field, label]) => (
                 <label key={field} className="space-y-1">
                   <span className="font-bold text-slate-600 dark:text-slate-300">{label}</span>
                   <input
                     value={String(editing[field] ?? '')}
-                    onChange={(e) => setEditing({ ...editing, [field]: e.target.value })}
+                    onChange={(e) => setEditing({ ...editing, [field]: e.target.value, identityManual: editing.identityManual || ['nationalId', 'mobile', 'birthDate'].includes(field as string), streetManual: editing.streetManual || field === 'street' })}
                     className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
                   />
                 </label>
@@ -627,6 +819,32 @@ export function CustomerInfoTemplateView({
                 </div>
               ))}
             </div>
+            {editing.meterId && (state.readings?.[editing.meterId]?.length ?? 0) > 0 && (() => {
+              const a = analyzeMeterReadings(state.readings![editing.meterId]);
+              return (
+                <div className="text-xs space-y-1" data-testid="customer-info-readings">
+                  <div className="font-extrabold text-slate-700 dark:text-slate-200">
+                    قراءات العداد: {a.consumed ? `استهلك ${a.totalConsumption}` : 'ما استهلكش'} ({a.readings.length} قراءة)
+                  </div>
+                  {a.readings.map((r, i) => <p key={i} className="font-mono tabular-nums">{r.date}: {r.value}</p>)}
+                  {a.anomalies.map((x) => <p key={x} className="font-bold text-red-600">{x}</p>)}
+                </div>
+              );
+            })()}
+            <label className="block space-y-1 text-xs">
+              <span className="font-bold text-slate-600 dark:text-slate-300">ملاحظات حرة على العميل (محفوظة، لا تتأثر بالرفع)</span>
+              <textarea rows={2} value={state.notes?.[editing.key] ?? ''}
+                onChange={(e) => void persist({ ...state, notes: { ...(state.notes ?? {}), [editing.key]: e.target.value } })}
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-2 text-sm" />
+            </label>
+            {customerHistory(state.snapshots ?? [], editing.key).length > 0 && (
+              <div className="text-xs space-y-1" data-testid="customer-info-history">
+                <div className="font-extrabold text-slate-700 dark:text-slate-200">تاريخ العميل عبر الرفعات</div>
+                {customerHistory(state.snapshots ?? [], editing.key).map((h, i) => (
+                  <p key={i} className="font-mono tabular-nums">{h.executionDate || h.label}: مياه {h.waterSaStatus || '—'} · صرف {h.sewerSaStatus || '—'} · عداد {h.meterId || '—'} ({h.meterStatus || '—'}) · آخر قراءة {h.lastMeterReadDate.slice(0, 10) || '—'} · رصيد {h.currentBalance ?? '—'}</p>
+                ))}
+              </div>
+            )}
             <div className="flex flex-wrap gap-2">
               <button type="button" onClick={() => { void updateRecord(editing); setEditing(null); onNotify?.('success', 'تم حفظ السجل.'); }} className="rounded-xl bg-emerald-600 text-white px-4 py-2 text-xs font-bold">حفظ</button>
               <button type="button" onClick={() => void deleteRecord(editing)} className="inline-flex items-center gap-1 rounded-xl bg-red-600 text-white px-4 py-2 text-xs font-bold"><Trash2 className="w-3.5 h-3.5" /> حذف السجل</button>

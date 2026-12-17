@@ -54,6 +54,13 @@ export interface CustomerRecord {
   photos: CustomerPhotos;
   /** Meter coordinates from XYZ / coordinate import / manual edit. */
   coords?: { lat: number; lng: number; source: 'file' | 'import' | 'manual'; updatedAt?: string } | null;
+  /** Identity fields Youssef completes gradually; manual values are
+   *  protected from import overwrite like photos/manual coords. */
+  nationalId?: string;
+  mobile?: string;
+  birthDate?: string;
+  identityManual?: boolean;
+  streetManual?: boolean;
   /** Added/edited by hand in the app; imports never silently drop these. */
   manual?: boolean;
   updatedAt?: string;
@@ -65,6 +72,12 @@ export interface CustomerInfoState {
   importedAt: string | null;
   sourceName: string | null;
   executionDate: string | null;
+  /** Saved copy of every approved upload, for re-comparison/history. */
+  snapshots?: CustomerSnapshot[];
+  /** Free notes per customer key; imports never touch them. */
+  notes?: Record<string, string>;
+  lastSummary?: string | null;
+  readings?: Record<string, Array<{ date: string; value: number }>>;
 }
 
 export const emptyCustomerInfoState = (): CustomerInfoState => ({
@@ -406,6 +419,12 @@ export function mergeCustomerImportCounted(
       photos: old.photos,
       coords: old.coords?.source === 'manual' ? old.coords : (r.coords ?? old.coords ?? null),
       customerName: r.customerName || old.customerName,
+      street: old.streetManual && old.street ? old.street : r.street,
+      streetManual: old.streetManual,
+      nationalId: old.identityManual && old.nationalId ? old.nationalId : (r.nationalId || old.nationalId || undefined),
+      mobile: old.identityManual && old.mobile ? old.mobile : (r.mobile || old.mobile || undefined),
+      birthDate: old.identityManual && old.birthDate ? old.birthDate : (r.birthDate || old.birthDate || undefined),
+      identityManual: old.identityManual,
       manual: old.manual,
       updatedAt: old.updatedAt,
     };
@@ -565,7 +584,332 @@ export function filterCustomerRecords(
       return stripZeros(vDigits).includes(stripZeros(qDigits));
     };
     if (idMatch(r.accountId) || idMatch(r.meterId)) return true;
-    return [r.customerName, r.street, r.district, r.branch]
-      .some((v) => v.toLowerCase().includes(q));
+    if ([r.customerName, r.street, r.district, r.branch].some((v) => v.toLowerCase().includes(q))) return true;
+    // Name/phone/any imported column (mobile numbers live in raw fields).
+    return Object.values(r.raw).some((v) => v.toLowerCase().includes(q));
   });
+}
+
+export interface CustomerSnapshot {
+  label: string;
+  executionDate: string | null;
+  importedAt: string;
+  records: CustomerRecord[];
+}
+
+/** Per-customer history across saved snapshots (status/meter/reading). */
+export function customerHistory(
+  snapshots: CustomerSnapshot[],
+  key: string
+): Array<{ label: string; executionDate: string | null; waterSaStatus: string; sewerSaStatus: string; meterId: string; meterStatus: string; lastMeterReadDate: string; currentBalance: number | null }> {
+  return snapshots
+    .map((snap) => {
+      const r = snap.records.find((x) => x.key === key);
+      if (!r) return null;
+      return {
+        label: snap.label, executionDate: snap.executionDate,
+        waterSaStatus: r.waterSaStatus, sewerSaStatus: r.sewerSaStatus,
+        meterId: r.meterId, meterStatus: r.meterStatus,
+        lastMeterReadDate: r.lastMeterReadDate, currentBalance: r.currentBalance,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+}
+
+/** Active/ON meters missing any of the three photos. */
+export function missingPhotoRecords(records: CustomerRecord[]): CustomerRecord[] {
+  return records.filter(
+    (r) => (isActive(r.waterSaStatus) || isOn(r.meterStatus)) &&
+      (!r.photos.meter || !r.photos.panel || !r.photos.location)
+  );
+}
+
+/**
+ * Suspicious coordinates: far from the median cluster (outside the
+ * Al-Ghazalah area) or the exact same point shared by many meters.
+ */
+export function suspiciousCoordinateRecords(records: CustomerRecord[]): CustomerRecord[] {
+  const pts = records.filter((r) => r.coords);
+  if (pts.length === 0) return [];
+  const median = (vals: number[]) => [...vals].sort((a, b) => a - b)[Math.floor(vals.length / 2)];
+  const medLat = median(pts.map((r) => r.coords!.lat));
+  const medLng = median(pts.map((r) => r.coords!.lng));
+  const pointCounts = new Map<string, number>();
+  for (const r of pts) {
+    const k = `${r.coords!.lat.toFixed(6)},${r.coords!.lng.toFixed(6)}`;
+    pointCounts.set(k, (pointCounts.get(k) || 0) + 1);
+  }
+  return pts.filter((r) => {
+    const far = Math.abs(r.coords!.lat - medLat) > 0.7 || Math.abs(r.coords!.lng - medLng) > 0.7;
+    const shared = (pointCounts.get(`${r.coords!.lat.toFixed(6)},${r.coords!.lng.toFixed(6)}`) || 0) >= 5;
+    return far || shared;
+  });
+}
+
+export interface FollowUpItem { record: CustomerRecord; reasons: string[]; score: number }
+
+/** Automatic follow-up priority — stopped readings, duplicate meters,
+ *  smart meters not sending. (No Pending-based priority, per Youssef.) */
+export function followUpPriority(records: CustomerRecord[], referenceDate: string | null): FollowUpItem[] {
+  const alerts = customerAlerts(records, referenceDate);
+  const staleKeys = new Set(alerts.staleRead30.map((r) => r.key));
+  const dupKeys = new Set(alerts.duplicateMeters.map((r) => r.key));
+  const items: FollowUpItem[] = [];
+  for (const r of records) {
+    const reasons: string[] = [];
+    let score = 0;
+    if (staleKeys.has(r.key) && isOn(r.meterStatus)) { reasons.push('قراءة واقفة/قديمة'); score += 3; }
+    if (dupKeys.has(r.key)) { reasons.push('رقم عداد مكرر'); score += 2; }
+    if (r.smartMeter.trim().toUpperCase() === 'Y' && staleKeys.has(r.key)) { reasons.push('عداد ذكي لا يرسل'); score += 3; }
+    if (alerts.highBill.some((x) => x.key === r.key)) { reasons.push('شكوى فاتورة عالية'); score += 2; }
+    if (reasons.length) items.push({ record: r, reasons, score });
+  }
+  return items.sort((a, b) => b.score - a.score);
+}
+
+/** Guard against wrong uploads: older file or a different area. */
+export function uploadGuardWarnings(
+  current: { executionDate: string | null; records: CustomerRecord[] },
+  incoming: { executionDate: string | null; records: CustomerRecord[] }
+): string[] {
+  const warnings: string[] = [];
+  const curDate = parseLooseDate(current.executionDate || '');
+  const newDate = parseLooseDate(incoming.executionDate || '');
+  if (curDate && newDate && newDate < curDate) {
+    warnings.push(`تنبيه: تاريخ تنفيذ الملف الجديد (${incoming.executionDate}) أقدم من الحالي (${current.executionDate}) — قد يكون ملفًا قديمًا.`);
+  }
+  const topDistrict = (records: CustomerRecord[]) => {
+    const counts = new Map<string, number>();
+    for (const r of records) if (r.district) counts.set(r.district, (counts.get(r.district) || 0) + 1);
+    return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+  };
+  const curDistrict = topDistrict(current.records);
+  const newDistrict = topDistrict(incoming.records);
+  if (curDistrict && newDistrict && curDistrict !== newDistrict) {
+    warnings.push(`تنبيه: أغلب سجلات الملف الجديد من «${newDistrict}» بينما الحالي من «${curDistrict}» — قد يكون ملف منطقة أخرى.`);
+  }
+  if (current.records.length > 0 && incoming.records.length < current.records.length * 0.5) {
+    warnings.push(`تنبيه: عدد سجلات الملف الجديد (${incoming.records.length}) أقل من نصف الحالي (${current.records.length}).`);
+  }
+  return warnings;
+}
+
+
+export interface SupplementaryRow {
+  accountId: string; meterId: string; nationalId: string; mobile: string; birthDate: string;
+  lat: number | null; lng: number | null;
+}
+export interface SupplementarySummary {
+  total: number; matched: number; filled: number; notInCustomers: number;
+  conflicts: Array<{ key: string; field: string }>;
+}
+
+const SUPP_HEADERS: Record<string, string[]> = {
+  accountId: ['رقم الحساب', 'account id', 'account', 'customer info', 'رقم الحساب من customer info'],
+  meterId: ['رقم الساعة الجديد', 'الساعة الجديدة', 'رقم الساعة', 'رقم العداد', 'meter', 'meter id', 'meterid'],
+  oldMeterId: ['رقم الساعة القديم'],
+  nationalId: ['رقم بطاقة الأحوال', 'رقم بطاقة الاحوال', 'رقم البطاقة', 'رقم الهوية', 'الهوية', 'national id', 'id number', 'الآي دي'],
+  mobile: ['رقم الهاتف الأول', 'رقم الهاتف الاول', 'رقم الهاتف', 'رقم الجوال', 'الجوال', 'mobile', 'phone'],
+  birthDate: ['تاريخ الميلاد', 'الميلاد', 'birth date', 'date of birth', 'dob'],
+  x: ['x', 'إحداثيات x', 'احداثيات x', 'خط العرض', 'latitude', 'lat'],
+  y: ['y', 'إحداثيات y', 'احداثيات y', 'خط الطول', 'longitude', 'lng'],
+};
+
+/** Supplementary files (Arabic/English varied headers, e.g. GIZA sheets). */
+export function parseSupplementaryRows(rows: unknown[][]): SupplementaryRow[] {
+  let headerIdx = -1;
+  const cols: Record<string, number> = {};
+  for (let i = 0; i < Math.min(rows.length, 30); i++) {
+    const cells = Array.from(rows[i] || [], (c) => norm(c).toLowerCase());
+    const found: Record<string, number> = {};
+    for (const [field, names] of Object.entries(SUPP_HEADERS)) {
+      const idx = cells.findIndex((c) => names.includes(c));
+      if (idx >= 0) found[field] = idx;
+    }
+    if ((found.accountId !== undefined || found.meterId !== undefined) &&
+        (found.nationalId !== undefined || found.mobile !== undefined || found.birthDate !== undefined || found.x !== undefined)) {
+      headerIdx = i;
+      Object.assign(cols, found);
+      break;
+    }
+  }
+  if (headerIdx < 0) throw new Error('لم أجد أعمدة مطابقة (حساب/عداد + هوية/جوال/ميلاد/إحداثيات) في الملف التكميلي.');
+  const out: SupplementaryRow[] = [];
+  for (let r = headerIdx + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    const get = (f: string) => (cols[f] !== undefined ? norm(row[cols[f]]) : '');
+    const accountId = get('accountId').replace(/\.0$/, '');
+    const meterId = get('meterId') || get('oldMeterId');
+    if (!accountId && !meterId) continue;
+    const lat = Number(get('x'));
+    const lng = Number(get('y'));
+    out.push({
+      accountId, meterId,
+      nationalId: get('nationalId'), mobile: get('mobile'), birthDate: get('birthDate'),
+      lat: Number.isFinite(lat) && Math.abs(lat) <= 90 && lat !== 0 ? lat : null,
+      lng: Number.isFinite(lng) && Math.abs(lng) <= 180 && lng !== 0 ? lng : null,
+    });
+  }
+  return out;
+}
+
+/**
+ * Fill only missing identity/coordinate data, matched by account or
+ * meter. Existing values (especially manual) are never overwritten;
+ * differing values are reported as conflicts for review.
+ */
+export function applySupplementaryImport(
+  records: CustomerRecord[],
+  rows: SupplementaryRow[]
+): { records: CustomerRecord[]; summary: SupplementarySummary } {
+  const byAccount = new Map(records.filter((r) => r.accountId).map((r) => [r.accountId.replace(/^0+(?=\d)/, ''), r]));
+  const byMeter = new Map<string, CustomerRecord[]>();
+  for (const r of records) {
+    if (!r.meterId) continue;
+    const list = byMeter.get(r.meterId) || [];
+    list.push(r);
+    byMeter.set(r.meterId, list);
+  }
+  const summary: SupplementarySummary = { total: rows.length, matched: 0, filled: 0, notInCustomers: 0, conflicts: [] };
+  const updates = new Map<string, CustomerRecord>();
+  for (const row of rows) {
+    const targets = (row.accountId && byAccount.get(row.accountId.replace(/^0+(?=\d)/, '')))
+      ? [byAccount.get(row.accountId.replace(/^0+(?=\d)/, ''))!]
+      : (byMeter.get(row.meterId) || []);
+    if (targets.length === 0) { summary.notInCustomers += 1; continue; }
+    summary.matched += 1;
+    for (const t of targets) {
+      const cur = updates.get(t.key) || t;
+      const next = { ...cur };
+      let filledHere = false;
+      for (const field of ['nationalId', 'mobile', 'birthDate'] as const) {
+        const incoming = row[field];
+        if (!incoming) continue;
+        if (!cur[field]) { next[field] = incoming; filledHere = true; }
+        else if (cur[field] !== incoming) summary.conflicts.push({ key: t.key, field });
+      }
+      if (row.lat !== null && row.lng !== null) {
+        if (!cur.coords) { next.coords = { lat: row.lat, lng: row.lng, source: 'import' }; filledHere = true; }
+        else if (cur.coords.source === 'manual' &&
+                 (Math.abs(cur.coords.lat - row.lat) > 1e-6 || Math.abs(cur.coords.lng - row.lng) > 1e-6)) {
+          summary.conflicts.push({ key: t.key, field: 'coords' });
+        }
+      }
+      if (filledHere) { updates.set(t.key, next); summary.filled += 1; }
+    }
+  }
+  return { records: records.map((r) => updates.get(r.key) || r), summary };
+}
+
+export function identityCompleteness(records: CustomerRecord[]): { total: number; nationalId: number; mobile: number; birthDate: number; complete: number } {
+  return {
+    total: records.length,
+    nationalId: records.filter((r) => r.nationalId).length,
+    mobile: records.filter((r) => r.mobile).length,
+    birthDate: records.filter((r) => r.birthDate).length,
+    complete: records.filter((r) => r.nationalId && r.mobile && r.birthDate).length,
+  };
+}
+
+
+export interface MeterReading { meterId: string; date: string; value: number }
+export interface ReadingAnalysis {
+  meterId: string;
+  readings: Array<{ date: string; value: number }>;
+  totalConsumption: number;
+  consumed: boolean;
+  anomalies: string[];
+}
+
+/** Readings file: meter + reading + date columns (Arabic/English varied). */
+export function parseReadingRows(rows: unknown[][]): { readings: MeterReading[]; invalid: number } {
+  let headerIdx = -1, meterCol = -1, valueCol = -1, dateCol = -1;
+  for (let i = 0; i < Math.min(rows.length, 20); i++) {
+    const cells = Array.from(rows[i] || [], (c) => norm(c).toLowerCase());
+    const find = (names: string[]) => cells.findIndex((c) => names.includes(c));
+    const m = find(['meter', 'meter id', 'meterid', 'رقم العداد', 'رقم الساعة', 'العداد']);
+    const v = find(['reading', 'meter reading', 'القراءة', 'قراءة العداد', 'قراءة']);
+    const d = find(['date', 'reading date', 'التاريخ', 'تاريخ القراءة', 'يوم']);
+    if (m >= 0 && v >= 0 && d >= 0) { headerIdx = i; meterCol = m; valueCol = v; dateCol = d; break; }
+  }
+  if (headerIdx < 0) throw new Error('لم أجد أعمدة رقم العداد والقراءة والتاريخ في ملف القراءات.');
+  const readings: MeterReading[] = [];
+  let invalid = 0;
+  for (let r = headerIdx + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    const meterId = norm(row[meterCol]);
+    if (!meterId) continue;
+    const value = Number(norm(row[valueCol]).replace(/,/g, ''));
+    const rawDate = row[dateCol];
+    const date = rawDate instanceof Date ? rawDate.toISOString().slice(0, 10) : norm(rawDate).slice(0, 10);
+    if (!Number.isFinite(value) || parseLooseDate(date) === null) { invalid += 1; continue; }
+    readings.push({ meterId, date, value });
+  }
+  return { readings, invalid };
+}
+
+export function analyzeMeterReadings(readings: Array<{ date: string; value: number }>): Omit<ReadingAnalysis, 'meterId'> {
+  const sorted = [...readings].sort((a, b) => (parseLooseDate(a.date) ?? 0) - (parseLooseDate(b.date) ?? 0));
+  const anomalies: string[] = [];
+  let total = 0;
+  const intervals: number[] = [];
+  for (let i = 1; i < sorted.length; i++) {
+    const diff = sorted[i].value - sorted[i - 1].value;
+    if (diff < 0) anomalies.push(`قراءة راجعة في ${sorted[i].date}: ${sorted[i - 1].value} ← ${sorted[i].value}`);
+    else { total += diff; intervals.push(diff); }
+  }
+  const positive = intervals.filter((n) => n > 0).sort((a, b) => a - b);
+  const median = positive.length ? positive[Math.floor(positive.length / 2)] : 0;
+  for (const diff of intervals) {
+    if (median > 0 && diff > Math.max(median * 5, median + 50)) {
+      anomalies.push(`استهلاك شاذ بين قراءتين: ${diff} (المعتاد ~${median})`);
+      break;
+    }
+  }
+  return { readings: sorted, totalConsumption: total, consumed: total > 0, anomalies };
+}
+
+/**
+ * Apply a readings file to EXISTING meters only (Youssef's rule):
+ * records are added only from Customer Info / GIZA files; readings for
+ * unknown meters are reported, never created.
+ */
+export function applyReadingsImport(
+  records: CustomerRecord[],
+  existing: Record<string, Array<{ date: string; value: number }>>,
+  incoming: MeterReading[],
+  invalid = 0
+): {
+  readings: Record<string, Array<{ date: string; value: number }>>;
+  summary: { total: number; matchedMeters: number; unmatchedMeters: number; invalid: number; consumed: number; notConsumed: number; anomalies: number };
+  analyses: ReadingAnalysis[];
+} {
+  const knownMeters = new Set(records.map((r) => r.meterId).filter(Boolean));
+  const byMeter = new Map<string, MeterReading[]>();
+  for (const r of incoming) {
+    const list = byMeter.get(r.meterId) || [];
+    list.push(r);
+    byMeter.set(r.meterId, list);
+  }
+  const next: Record<string, Array<{ date: string; value: number }>> = { ...existing };
+  const analyses: ReadingAnalysis[] = [];
+  let matched = 0, unmatched = 0, consumed = 0, notConsumed = 0, anomalyCount = 0;
+  for (const [meterId, list] of byMeter) {
+    if (!knownMeters.has(meterId)) { unmatched += 1; continue; }
+    matched += 1;
+    const merged = new Map<string, number>();
+    for (const r of next[meterId] || []) merged.set(r.date, r.value);
+    for (const r of list) merged.set(r.date, r.value);
+    const all = [...merged.entries()].map(([date, value]) => ({ date, value }));
+    next[meterId] = all;
+    const analysis = { meterId, ...analyzeMeterReadings(all) };
+    analyses.push(analysis);
+    if (analysis.consumed) consumed += 1; else notConsumed += 1;
+    anomalyCount += analysis.anomalies.length;
+  }
+  return {
+    readings: next,
+    summary: { total: incoming.length + invalid, matchedMeters: matched, unmatchedMeters: unmatched, invalid, consumed, notConsumed, anomalies: anomalyCount },
+    analyses,
+  };
 }
