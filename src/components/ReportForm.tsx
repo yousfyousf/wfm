@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_CONTRACTORS,
-  DEFAULT_REPORT_TYPES,
   calculateAssignmentMinutes,
   evaluateDraftAlert,
   normalizeCustomColumnType,
@@ -27,6 +26,7 @@ import {
 import { playResolvedAlertAudio } from '../utils/alertAudio';
 import { CalendarDatePicker } from './CalendarDatePicker';
 import { SuggestionInput } from './SuggestionInput';
+import { ReportTypePicker } from './ReportTypePicker';
 import { useLanguage } from '../utils/i18n';
 import { resolveDynamicFormModel } from '../utils/dynamicTemplateForm';
 import {
@@ -239,7 +239,6 @@ export const ReportForm: React.FC<ReportFormProps> = ({
     [existingReports]
   );
   // نوع البلاغ: fixed suggestions only (never learned from saved reports).
-  const reportTypeSuggestions = DEFAULT_REPORT_TYPES;
   const meterIdSuggestions = useMemo(
     () =>
       collectSuggestions([
@@ -1057,19 +1056,9 @@ export const ReportForm: React.FC<ReportFormProps> = ({
             >
               {colLabel('نوع البلاغ', 'Report Type')} *
             </label>
-            <SuggestionInput
-              id="field-report-type"
-              testId="field-report-type-input"
-              listboxTestId="report-type-suggestions-listbox"
-              suggestions={reportTypeSuggestions}
+            <ReportTypePicker
               value={draft.reportType}
-              onValueChange={(v) => onChange({ reportType: v })}
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[#1E3A5F] dark:focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/15 dark:focus:ring-sky-500/20"
-              placeholder={
-                columnTitles?.['نوع البلاغ'] && columnTitles['نوع البلاغ'] !== 'نوع البلاغ'
-                  ? (isEn ? `Choose or type ${columnTitles['نوع البلاغ']}` : `اختر أو اكتب ${columnTitles['نوع البلاغ']}`)
-                  : (isEn ? 'Choose or type report type' : 'اختر أو اكتب نوع البلاغ')
-              }
+              onChange={(v) => onChange({ reportType: v })}
             />
           </div>
           )}

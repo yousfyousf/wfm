@@ -6,7 +6,7 @@
 
 import { getJsonFromBackendEndpoints } from './telemetrySync';
 
-export const CURRENT_APP_VERSION = '2.0.48';
+export const CURRENT_APP_VERSION = '2.0.49';
 export const LOCKED_UPDATE_REPO = 'yousfyousf/wfm';
 export const STORAGE_INSTALLED_PUBLISHED_AT_KEY = 'balaghat_installed_published_at_v1';
 
@@ -352,21 +352,51 @@ export async function fetchRemoteVersionJson(options?: {
     });
     const json = outcome.data;
     if (outcome.ok && json?.ok !== false && json?.latestVersion) {
-      return {
-        version: json.latestVersion,
-        releaseTitle: json.releaseTitle,
-        releaseNotes: json.releaseNotes,
-        exeDownloadUrl: json.exeDownloadUrl,
-        apkDownloadUrl: json.apkDownloadUrl,
-        publishedDate: json.publishedDate,
-        publishedAt: json.publishedAt,
-      };
+      // The cloud proxy can answer ok with the caller's own version when
+      // its GitHub API access is rate-limited; that stale answer must not
+      // cancel a known newer update. Only accept it when it is actually
+      // newer (by version, or same version with a newer publish date).
+      const proxyVer = extractSemver(json.latestVersion);
+      const currentVer = extractSemver(options?.currentVersion || '');
+      const proxyTs = pickNewestTimestamp(json.publishedAt, json.publishedDate);
+      const acceptProxy =
+        !currentVer ||
+        compareVersions(currentVer, proxyVer) > 0 ||
+        (compareVersions(currentVer, proxyVer) === 0 &&
+          comparePublishTimestamps(options?.localPublishedDate, proxyTs) === 'remote_newer');
+      if (acceptProxy) {
+        return {
+          version: json.latestVersion,
+          releaseTitle: json.releaseTitle,
+          releaseNotes: json.releaseNotes,
+          exeDownloadUrl: json.exeDownloadUrl,
+          apkDownloadUrl: json.apkDownloadUrl,
+          publishedDate: json.publishedDate,
+          publishedAt: json.publishedAt,
+        };
+      }
     }
   } catch {
     // Fallback to direct GitHub API
   }
 
-  // 2) Direct GitHub API contents endpoint: public/version.json and version.json
+  // 2) Raw manifest on the pinned repo: no GitHub API rate limit/auth.
+  if (typeof fetch !== 'undefined') {
+    try {
+      const rawRes = await fetch(
+        `https://raw.githubusercontent.com/${repo}/main/public/version.json`,
+        { cache: 'no-store' }
+      );
+      if (rawRes.ok) {
+        const parsed = (await rawRes.json()) as VersionManifest;
+        if (parsed && typeof parsed.version === 'string') return parsed;
+      }
+    } catch {
+      // fall through to API contents below
+    }
+  }
+
+  // 3) Direct GitHub API contents endpoint: public/version.json and version.json
   if (typeof fetch !== 'undefined') {
     const ghHeaders: Record<string, string> = {
       Accept: 'application/vnd.github.v3+json',

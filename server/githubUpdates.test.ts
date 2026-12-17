@@ -34,8 +34,8 @@ test('createGitHubUpdatesClient reports private_or_not_found when repository ret
   assert.equal(res.ok, false);
   assert.equal(res.status, 'private_or_not_found');
   assert.equal(res.hasUpdate, false);
-  assert.equal(res.exeDownloadUrl, '/api/download-exe');
-  assert.equal(res.apkDownloadUrl, '/api/download-apk');
+  assert.equal(res.exeDownloadUrl, 'https://github.com/yousfyousf/wfm/releases/download/latest-build/BalaghatTracker-Setup-x64.exe');
+  assert.equal(res.apkDownloadUrl, 'https://github.com/yousfyousf/wfm/releases/download/latest-build/BalaghatTracker-Android.apk');
 });
 
 test('createGitHubUpdatesClient sends GITHUB_TOKEN and detects newer release and assets', async () => {
@@ -216,7 +216,7 @@ test('pins update repository to yousfyousf/wfm and rejects untrusted external re
   assert.equal(res.latestVersion, '1.5.0');
   assert.ok(capturedUrl.includes('repos/yousfyousf/wfm/'));
   // Untrusted asset URL must be rejected and fall back to /api/download-exe
-  assert.equal(res.exeDownloadUrl, '/api/download-exe');
+  assert.equal(res.exeDownloadUrl, 'https://github.com/yousfyousf/wfm/releases/download/latest-build/BalaghatTracker-Setup-x64.exe');
   // Trusted official repository asset URL is accepted
   assert.equal(
     res.apkDownloadUrl,
@@ -320,3 +320,30 @@ test('triggers update when publish date is newer even with equal semver, and avo
 });
 
 
+
+test('raw manifest sees newer version even when GitHub API is throttled (live 2.0.47 vs 2.0.48)', async () => {
+  const client = createGitHubUpdatesClient({
+    getEnv: () => ({}),
+    fetchImpl: (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('raw.githubusercontent.com')) {
+        return new Response(JSON.stringify({ version: '2.0.48', publishedDate: '2026-12-17' }), { status: 200 });
+      }
+      return new Response('rate limited', { status: 403 });
+    }) as typeof fetch,
+  });
+  const res = await client.checkLatestFromGitHub({ currentVersion: '2.0.47' });
+  assert.equal(res.status, 'ok');
+  assert.equal(res.latestVersion, '2.0.48');
+  assert.equal(res.hasUpdate, true);
+});
+
+test('throttled GitHub API with no manifest is an error, never ok/no-update', async () => {
+  const client = createGitHubUpdatesClient({
+    getEnv: () => ({}),
+    fetchImpl: (async () => new Response('rate limited', { status: 403 })) as typeof fetch,
+  });
+  const res = await client.checkLatestFromGitHub({ currentVersion: '2.0.47' });
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 'rate_limited');
+});

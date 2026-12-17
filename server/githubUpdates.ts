@@ -19,6 +19,11 @@ export interface GitHubUpdateResponse {
   apkSizeBytes?: number;
   exeAssetName?: string;
   apkAssetName?: string;
+  exeSha256?: string;
+  apkSha256?: string;
+  portableExeDownloadUrl?: string;
+  portableExeSizeBytes?: number;
+  portableExeSha256?: string;
   publishedDate: string;
   publishedAt?: string;
   commitSha?: string;
@@ -203,7 +208,7 @@ export function createGitHubUpdatesClient(deps?: {
   }): Promise<GitHubUpdateResponse> => {
     const env = getEnv();
     const repo = normalizeGitHubRepoSlug(env.GITHUB_REPO || PINNED_GITHUB_REPO);
-    const currentVersion = (params.currentVersion || '2.0.48').replace(/^[^\d]*/, '') || '2.0.48';
+    const currentVersion = (params.currentVersion || '2.0.49').replace(/^[^\d]*/, '') || '2.0.49';
     const token = (env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
 
     const headers: Record<string, string> = {
@@ -224,7 +229,7 @@ export function createGitHubUpdatesClient(deps?: {
       // Independent first-round requests in parallel: sequential rounds
       // multiplied the wait on slow/offline connections (each request has
       // its own 10s timeout). Fallbacks below stay sequential.
-      const [latestRes, firstContentsRes, firstCommitsRes] = await Promise.all([
+      const [latestRes, firstContentsRes, firstCommitsRes, rawManifestRes] = await Promise.all([
         fetchJsonWithTimeout(
           `https://api.github.com/repos/${repo}/releases/latest`,
           headers
@@ -236,6 +241,13 @@ export function createGitHubUpdatesClient(deps?: {
         fetchJsonWithTimeout(
           `https://api.github.com/repos/${repo}/commits/main`,
           headers
+        ),
+        // Raw manifest: no GitHub API rate limit/auth. When the cloud
+        // server's API access is throttled this still sees the real
+        // latest version instead of reporting the caller's own.
+        fetchJsonWithTimeout(
+          `https://raw.githubusercontent.com/${repo}/main/public/version.json`,
+          { 'User-Agent': 'BalaghatTracker-Updater' }
         ),
       ]);
       lastStatus = latestRes.status;
@@ -254,7 +266,13 @@ export function createGitHubUpdatesClient(deps?: {
       }
 
       // 2) Also check public/version.json & latest commit on main branch on GitHub
-      let repoVersionJson: Record<string, unknown> | null = null;
+      let repoVersionJson: Record<string, unknown> | null =
+        rawManifestRes.ok &&
+        rawManifestRes.data &&
+        typeof rawManifestRes.data === 'object' &&
+        typeof (rawManifestRes.data as { version?: unknown }).version === 'string'
+          ? (rawManifestRes.data as Record<string, unknown>)
+          : null;
       let latestCommitSha = '';
       let latestCommitDate = '';
       let latestCommitMessage = '';
@@ -266,7 +284,7 @@ export function createGitHubUpdatesClient(deps?: {
           headers
         );
       }
-      if (contentsRes.ok && contentsRes.data && typeof contentsRes.data === 'object') {
+      if (!repoVersionJson && contentsRes.ok && contentsRes.data && typeof contentsRes.data === 'object') {
         const encoded = (contentsRes.data as { content?: string }).content;
         if (typeof encoded === 'string' && encoded.trim()) {
           try {
@@ -317,13 +335,13 @@ export function createGitHubUpdatesClient(deps?: {
           releaseNotes: token
             ? `تعذر العثور على إصدار أو ملف version.json في مستودع (${repo}). تأكد من رفع الملفات أو نشر Release.`
             : `المستودع (${repo}) خاص أو لا يحتوي على ملف version.json منشور. لفحص المستودع الخاص، أضف GITHUB_TOKEN في إعدادات الأسرار (Secrets) أو اربط مستودعاً عاماً في الإعدادات.`,
-          exeDownloadUrl: '/api/download-exe',
-          apkDownloadUrl: '/api/download-apk',
+          exeDownloadUrl: `https://github.com/${repo}/releases/download/latest-build/BalaghatTracker-Setup-x64.exe`,
+          apkDownloadUrl: `https://github.com/${repo}/releases/download/latest-build/BalaghatTracker-Android.apk`,
           publishedDate: new Date().toISOString().slice(0, 10),
         };
       }
 
-      if (!releaseData && !repoVersionJson?.version && (lastStatus === 403 || lastStatus === 429)) {
+      if (!releaseData && !repoVersionJson?.version && [401, 403, 429].includes(lastStatus)) {
         return {
           ok: false,
           status: 'rate_limited',
@@ -331,8 +349,8 @@ export function createGitHubUpdatesClient(deps?: {
           hasUpdate: false,
           releaseTitle: 'تم تجاوز حد طلبات الفحص مؤقتاً',
           releaseNotes: 'يرجى المحاولة مرة أخرى بعد قليل أو ضبط GITHUB_TOKEN لزيادة حد الطلبات.',
-          exeDownloadUrl: '/api/download-exe',
-          apkDownloadUrl: '/api/download-apk',
+          exeDownloadUrl: `https://github.com/${repo}/releases/download/latest-build/BalaghatTracker-Setup-x64.exe`,
+          apkDownloadUrl: `https://github.com/${repo}/releases/download/latest-build/BalaghatTracker-Android.apk`,
           publishedDate: new Date().toISOString().slice(0, 10),
         };
       }
@@ -383,18 +401,28 @@ export function createGitHubUpdatesClient(deps?: {
             )
           : '';
 
-      let exeDownloadUrl = '/api/download-exe';
-      let apkDownloadUrl = '/api/download-apk';
+      let exeDownloadUrl = `https://github.com/${repo}/releases/download/latest-build/BalaghatTracker-Setup-x64.exe`;
+      let apkDownloadUrl = `https://github.com/${repo}/releases/download/latest-build/BalaghatTracker-Android.apk`;
       let exeSizeBytes: number | undefined;
       let apkSizeBytes: number | undefined;
       let exeAssetName: string | undefined;
       let apkAssetName: string | undefined;
+      let portableExeDownloadUrl = `https://github.com/${repo}/releases/download/latest-build/BalaghatTracker-Portable-x64.exe`;
+      let portableExeSizeBytes: number | undefined;
+      let portableExeSha256: string | undefined;
+      let exeSha256: string | undefined;
+      let apkSha256: string | undefined;
+      const parseDigest = (d: unknown) =>
+        typeof d === 'string' && /^sha256:[0-9a-f]{64}$/i.test(d)
+          ? d.slice('sha256:'.length).toLowerCase()
+          : undefined;
       const assetTimestamps: string[] = [];
       if (Array.isArray(releaseData?.assets)) {
         const assets = releaseData.assets as Array<{
           name?: string;
           size?: number;
           browser_download_url?: string;
+          digest?: string;
           updated_at?: string;
           created_at?: string;
         }>;
@@ -413,12 +441,25 @@ export function createGitHubUpdatesClient(deps?: {
         const apkAsset = assets.find((a) =>
           (a.name || '').toLowerCase().endsWith('.apk')
         );
+        const portableAsset = assets.find(
+          (a) =>
+            (a.name || '').toLowerCase().includes('portable') &&
+            (a.name || '').toLowerCase().endsWith('.exe')
+        );
+        if (isTrustedGitHubDownloadUrl(portableAsset?.browser_download_url, repo)) {
+          portableExeDownloadUrl = portableAsset!.browser_download_url!;
+          if (typeof portableAsset?.size === 'number' && portableAsset.size > 0) {
+            portableExeSizeBytes = portableAsset.size;
+          }
+          portableExeSha256 = parseDigest(portableAsset?.digest);
+        }
         if (isTrustedGitHubDownloadUrl(anyExe?.browser_download_url, repo)) {
           exeDownloadUrl = anyExe!.browser_download_url!;
           exeAssetName = anyExe!.name;
           if (typeof anyExe?.size === 'number' && Number.isFinite(anyExe.size) && anyExe.size > 0) {
             exeSizeBytes = anyExe.size;
           }
+          exeSha256 = parseDigest(anyExe?.digest);
         }
         if (isTrustedGitHubDownloadUrl(apkAsset?.browser_download_url, repo)) {
           apkDownloadUrl = apkAsset!.browser_download_url!;
@@ -426,6 +467,7 @@ export function createGitHubUpdatesClient(deps?: {
           if (typeof apkAsset?.size === 'number' && Number.isFinite(apkAsset.size) && apkAsset.size > 0) {
             apkSizeBytes = apkAsset.size;
           }
+          apkSha256 = parseDigest(apkAsset?.digest);
         }
       }
 
@@ -515,6 +557,11 @@ export function createGitHubUpdatesClient(deps?: {
         ...(apkSizeBytes ? { apkSizeBytes } : {}),
         ...(exeAssetName ? { exeAssetName } : {}),
         ...(apkAssetName ? { apkAssetName } : {}),
+        ...(exeSha256 ? { exeSha256 } : {}),
+        ...(apkSha256 ? { apkSha256 } : {}),
+        portableExeDownloadUrl,
+        ...(portableExeSizeBytes ? { portableExeSizeBytes } : {}),
+        ...(portableExeSha256 ? { portableExeSha256 } : {}),
         publishedDate,
         publishedAt: newestRemoteTimestamp || relPublishedAt || latestCommitDate || undefined,
         commitSha: latestCommitSha || undefined,
@@ -528,8 +575,8 @@ export function createGitHubUpdatesClient(deps?: {
         hasUpdate: false,
         releaseTitle: 'تعذر الاتصال بخادم التحديثات حالياً',
         releaseNotes: 'تحقق من اتصال الإنترنت ثم أعد المحاولة.',
-        exeDownloadUrl: '/api/download-exe',
-        apkDownloadUrl: '/api/download-apk',
+        exeDownloadUrl: `https://github.com/${repo}/releases/download/latest-build/BalaghatTracker-Setup-x64.exe`,
+        apkDownloadUrl: `https://github.com/${repo}/releases/download/latest-build/BalaghatTracker-Android.apk`,
         publishedDate: new Date().toISOString().slice(0, 10),
       };
     }

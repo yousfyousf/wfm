@@ -5,6 +5,7 @@ import {
   compareSemver,
   normalizePhoneNumber,
   performInAppUpdate,
+  mergeUpdateCheckResults,
   clearSkippedAppUpdateVersion,
   skipAppUpdateVersion,
   validateOperatorProfile,
@@ -150,8 +151,8 @@ test('checkAppUpdates surfaces github_private_or_not_found without exposing repo
     const res = await checkAppUpdates('1.2.0', undefined, { forceGithub: true });
     assert.equal(res.hasUpdate, false);
     assert.equal(res.source, 'github_private_or_not_found');
-    assert.equal(res.exeDownloadUrl, '/api/download-exe');
-    assert.equal(res.apkDownloadUrl, '/api/download-apk');
+    assert.equal(res.exeDownloadUrl, 'https://github.com/yousfyousf/wfm/releases/download/latest-build/BalaghatTracker-Setup-x64.exe');
+    assert.equal(res.apkDownloadUrl, 'https://github.com/yousfyousf/wfm/releases/download/latest-build/BalaghatTracker-Android.apk');
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -576,4 +577,70 @@ test('manual check offers a previously skipped newer version again (2.0.40 -> 2.
     globalThis.fetch = originalFetch;
     clearSkippedAppUpdateVersion();
   }
+});
+
+test('install click never downgrades a known newer update when re-verification returns stale current version (2.0.47 -> 2.0.48 screenshot)', async () => {
+  const originalFetch = globalThis.fetch;
+  const progressMessages: string[] = [];
+  let downloadEndpointCalled = false;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/api/github-updates')) {
+      // Live primary backend behaviour on 2026-12-18: GitHub API access
+      // from the cloud server fails, yet the proxy answers ok with the
+      // caller's own version as "latest".
+      return new Response(
+        JSON.stringify({ ok: true, status: 'ok', latestVersion: '2.0.47', hasUpdate: false }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('api.github.com') || url.includes('raw.githubusercontent.com')) {
+      return new Response('rate limited', { status: 403 });
+    }
+    if (url.includes('/api/github-download-files')) {
+      downloadEndpointCalled = true;
+      return new Response(JSON.stringify({ ok: true, downloadedFiles: [{ path: 'public/version.json', size: 120 }] }), { status: 200 });
+    }
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch;
+  try {
+    const outcome = await performInAppUpdate(
+      {
+        currentVersion: '2.0.47',
+        latestVersion: '2.0.48',
+        hasUpdate: true,
+        releaseTitle: 'الإصدار v2.0.48',
+        releaseNotes: 'إصلاح',
+        exeDownloadUrl: 'https://github.com/yousfyousf/wfm/releases/download/latest-build/BalaghatTracker-Setup-x64.exe',
+        apkDownloadUrl: 'https://github.com/yousfyousf/wfm/releases/download/latest-build/BalaghatTracker-Android.apk',
+        publishedDate: '2026-12-17',
+        checkedAt: '2026-12-18',
+        source: 'github',
+      },
+      (p) => progressMessages.push(p.message)
+    );
+    assert.notEqual(outcome.mode, 'already_latest');
+    assert.equal(outcome.updatedVersion, '2.0.48');
+    assert.equal(downloadEndpointCalled, true);
+    assert.ok(!progressMessages.some((m) => m.includes('محدث بالفعل')));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('mergeUpdateCheckResults keeps known 2.0.48 when install re-check comes back stale 2.0.47', () => {
+  const known = {
+    currentVersion: '2.0.47', latestVersion: '2.0.48', hasUpdate: true,
+    releaseTitle: 'v2.0.48', releaseNotes: 'x',
+    exeDownloadUrl: 'https://github.com/yousfyousf/wfm/releases/download/latest-build/BalaghatTracker-Setup-x64.exe',
+    apkDownloadUrl: 'https://github.com/yousfyousf/wfm/releases/download/latest-build/BalaghatTracker-Android.apk',
+    portableExeDownloadUrl: 'https://github.com/yousfyousf/wfm/releases/download/latest-build/BalaghatTracker-Portable-x64.exe',
+    portableExeSizeBytes: 78116717,
+    publishedDate: '2026-12-17', checkedAt: '2026-12-18', source: 'github' as const,
+  };
+  const stale = { ...known, latestVersion: '2.0.47', hasUpdate: false };
+  const merged = mergeUpdateCheckResults(known, stale);
+  assert.equal(merged.latestVersion, '2.0.48');
+  assert.equal(merged.hasUpdate, true);
+  assert.equal(merged.portableExeSizeBytes, 78116717);
 });

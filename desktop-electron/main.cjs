@@ -1137,16 +1137,14 @@ async function fetchGitHubLatestExeAsset() {
 
   const assets = Array.isArray(releaseData?.assets) ? releaseData.assets : [];
   const wanted = isPortableRuntime() ? 'portable' : 'setup';
-  const exeAsset =
-    assets.find(
-      (a) =>
-        typeof a?.name === 'string' &&
-        a.name.toLowerCase().includes(wanted) &&
-        a.name.toLowerCase().endsWith('.exe')
-    ) ||
-    assets.find(
-      (a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.exe')
-    );
+  // Exact flavour only: falling back to any .exe could pick the PyQt6
+  // build, which is not an Electron update at all.
+  const exeAsset = assets.find(
+    (a) =>
+      typeof a?.name === 'string' &&
+      a.name.toLowerCase().includes(wanted) &&
+      a.name.toLowerCase().endsWith('.exe')
+  );
 
   if (exeAsset && isPinnedGitHubReleaseUrl(exeAsset.browser_download_url)) {
     const digest =
@@ -1154,7 +1152,7 @@ async function fetchGitHubLatestExeAsset() {
       /^sha256:[0-9a-f]{64}$/i.test(exeAsset.digest)
         ? exeAsset.digest.slice('sha256:'.length).toLowerCase()
         : '';
-    return { url: exeAsset.browser_download_url, sha256: digest };
+    return { url: exeAsset.browser_download_url, sha256: digest, size: typeof exeAsset.size === 'number' ? exeAsset.size : 0 };
   }
   throw new Error('لم يتم العثور على ملف تثبيت EXE في الإصدار الأحدث.');
 }
@@ -1162,7 +1160,7 @@ async function fetchGitHubLatestExeAsset() {
 let activeUpdateDownload = null;
 ipcMain.handle('pause-in-app-update', async () => { if (activeUpdateDownload) activeUpdateDownload.pause(); return { ok: true }; });
 ipcMain.handle('resume-in-app-update', async () => { if (activeUpdateDownload) activeUpdateDownload.resume(); return { ok: true }; });
-ipcMain.handle('install-in-app-update', async (event, { downloadUrl, expectedSizeBytes, expectedSha256 } = {}) => {
+ipcMain.handle('install-in-app-update', async (event, { downloadUrl, expectedSizeBytes, expectedSha256, portableDownloadUrl, portableExpectedSizeBytes, portableExpectedSha256 } = {}) => {
   const sendProgress = (percent, message) => {
     try {
       event.sender.send('in-app-update-progress', { percent, message });
@@ -1173,35 +1171,43 @@ ipcMain.handle('install-in-app-update', async (event, { downloadUrl, expectedSiz
 
   try {
     sendProgress(5, 'جاري تجهيز حزمة التحديث داخل البرنامج...');
-    let resolvedUrl =
-      typeof downloadUrl === 'string' && isPinnedGitHubReleaseUrl(downloadUrl)
-        ? downloadUrl
-        : '';
     // A portable copy must not "update" into the NSIS installer (its data
-    // lives beside the portable EXE), and vice versa.
+    // lives beside the portable EXE), and vice versa. Pick the flavour
+    // that matches this runtime, with ITS size/SHA — verifying a portable
+    // download against the Setup size/digest always failed.
+    const portable = isPortableRuntime();
+    let resolvedUrl =
+      typeof (portable ? portableDownloadUrl : downloadUrl) === 'string' &&
+      isPinnedGitHubReleaseUrl(portable ? portableDownloadUrl : downloadUrl)
+        ? portable ? portableDownloadUrl : downloadUrl
+        : '';
     if (
       resolvedUrl &&
-      isPortableRuntime() !== /portable/i.test(new URL(resolvedUrl).pathname)
+      portable !== /portable/i.test(new URL(resolvedUrl).pathname)
     ) {
       resolvedUrl = '';
     }
+    const flavourSize = portable ? portableExpectedSizeBytes : expectedSizeBytes;
+    const flavourSha = portable ? portableExpectedSha256 : expectedSha256;
+    let expectedSizeChecked =
+      resolvedUrl && Number.isFinite(flavourSize) && flavourSize > 0 ? flavourSize : 0;
     let expectedSha256Checked =
-      typeof expectedSha256 === 'string' && /^[0-9a-f]{64}$/i.test(expectedSha256)
-        ? expectedSha256.toLowerCase()
+      resolvedUrl && typeof flavourSha === 'string' && /^[0-9a-f]{64}$/i.test(flavourSha)
+        ? flavourSha.toLowerCase()
         : '';
 
     if (!resolvedUrl) {
       try {
         const asset = await fetchGitHubLatestExeAsset();
         resolvedUrl = asset.url;
-        if (!expectedSha256Checked) expectedSha256Checked = asset.sha256;
+        expectedSha256Checked = asset.sha256 || '';
+        expectedSizeChecked = asset.size || 0;
       } catch {
-        // fallback: clear HTTP cache and reload the app window in-place
-        if (mainWindowRef && !mainWindowRef.isDestroyed()) {
-          await mainWindowRef.webContents.session.clearCache();
-          mainWindowRef.webContents.reloadIgnoringCache();
-        }
-        return { ok: true, mode: 'reloaded' };
+        return {
+          ok: false,
+          error:
+            'تعذر الوصول إلى ملف التحديث على GitHub حالياً — تحقق من الاتصال ثم أعد المحاولة، أو نزّل النسخة الجديدة يدوياً من نافذة التحديث.',
+        };
       }
     }
 
@@ -1250,8 +1256,7 @@ ipcMain.handle('install-in-app-update', async (event, { downloadUrl, expectedSiz
     // SHA-256 matches. (The EXE itself is unsigned; see signExecutable.)
     const downloaded = fs.readFileSync(tempInstallerPath);
     if (
-      Number.isFinite(expectedSizeBytes) && expectedSizeBytes > 0 &&
-      downloaded.length !== expectedSizeBytes
+      expectedSizeChecked > 0 && downloaded.length !== expectedSizeChecked
     ) {
       return { ok: false, error: 'حجم ملف التحديث المنزّل لا يطابق الحجم الحقيقي المنشور على GitHub — الجزء المنزّل محفوظ وسيُستكمل.' };
     }

@@ -249,6 +249,7 @@ import {
   compareSemver,
   loadOperatorProfile,
   performInAppUpdate,
+  mergeUpdateCheckResults,
   saveOperatorProfile,
   type AppUpdateCheckResult,
   type InAppUpdateProgress,
@@ -1354,12 +1355,20 @@ export default function App() {
     updateAbortControllerRef.current = controller;
     try {
       // 1) جلب أحدث بيانات الإصدار مباشرة من مستودع GitHub الرسمي المثبّت
-      const latestGithubRelease = await checkAppUpdates(
+      const freshCheck = await checkAppUpdates(
         CURRENT_APP_VERSION,
         undefined,
         {
           forceGithub: true,
+          // Pressing install is a manual action: a previously skipped
+          // version must not silence it, and a stale/failed re-check
+          // must not erase the newer update already on screen.
+          ignoreSkippedVersion: true,
         }
+      );
+      const latestGithubRelease = mergeUpdateCheckResults(
+        updateCheckResult,
+        freshCheck
       );
       setUpdateCheckResult(latestGithubRelease);
 
