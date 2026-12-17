@@ -883,7 +883,22 @@ export function createTemplatesStore(options?: {
       templates: StoredTemplate[];
       deletedTemplateIds: string[];
     };
-  const importMerge = (raw: unknown): number => {
+  /**
+   * Merge an imported snapshot. With `resurrectFromBackup` (explicit owner
+   * full-backup restore only), templates present in the backup come back
+   * even if a tombstone deleted them on this server — the owner restoring
+   * his own backup means to bring them back (2026-12-18: «كمية المياه
+   * الموزعة بالغزالة» stayed missing after restore). Ordinary durable
+   * merges still let tombstones win, so deletions stay deleted.
+   */
+  const importMerge = (raw: unknown, opts?: { resurrectFromBackup?: boolean }): number => {
+    if (opts?.resurrectFromBackup) {
+      const incoming = parseSnapshot(raw);
+      const backupDeleted = new Set(incoming.deletedTemplateIds);
+      for (const tpl of incoming.templates) {
+        if (!backupDeleted.has(tpl.id)) deletedTemplateIds.delete(tpl.id);
+      }
+    }
     mergeSnapshot(raw);
     saveToDisk();
     return templates.size;

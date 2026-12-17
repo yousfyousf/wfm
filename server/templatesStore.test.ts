@@ -65,3 +65,17 @@ test('stale instance refresh learns another instance permanent deletion', async 
   await c.initDurable();
   assert.ok(!c.listOwnerTemplates().some((t) => t.id === 'builtin_al_ghazalah_water_distribution'));
 });
+
+test('owner backup restore resurrects a tombstoned template; ordinary merge keeps it deleted', () => {
+  const store = createTemplatesStore();
+  const snapshot = store.exportSnapshot();
+  assert.ok(snapshot.templates.some((t: any) => t.id === 'builtin_al_ghazalah_water_distribution'));
+  store.deleteTemplate('builtin_al_ghazalah_water_distribution');
+  assert.ok(!store.listOwnerTemplates().some((t) => t.id === 'builtin_al_ghazalah_water_distribution'));
+  // Ordinary merge (durable sync): tombstone wins, stays deleted.
+  store.importMerge(snapshot);
+  assert.ok(!store.listOwnerTemplates().some((t) => t.id === 'builtin_al_ghazalah_water_distribution'));
+  // Explicit owner full-backup restore: template in the backup returns.
+  store.importMerge(snapshot, { resurrectFromBackup: true });
+  assert.ok(store.listOwnerTemplates().some((t) => t.name === 'كمية المياه الموزعة بالغزالة'));
+});

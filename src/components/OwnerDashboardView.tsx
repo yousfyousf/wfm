@@ -3303,7 +3303,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           ? `${userWorkspaces.length} (+${syncRequests.filter((r) => r.status === 'pending').length})`
           : String(userWorkspaces.length),
     },
-    { key: 'templates', icon: LayoutTemplate, label: isEn ? 'Templates' : 'القوالب', badge: String(templates.length) },
+    { key: 'templates', icon: LayoutTemplate, label: isEn ? 'Templates' : 'القوالب', badge: String(templates.length + 1) },
     { key: 'analytics', icon: Activity, label: isEn ? 'Employee Performance' : 'أداء الموظفين', badge: String(employeePerformance.length) },
     { key: 'posts', icon: Layers, label: isEn ? 'Manage Posts' : 'إدارة البوستات', badge: String(posts.length) },
     { key: 'chats', icon: Mail, label: isEn ? 'Manage Chats' : 'إدارة الشاتات', badge: String(chats.length) },
@@ -5177,6 +5177,34 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             <Suspense fallback={<div className="text-xs">…</div>}>
               <CodeTemplateDesigner isEn={isEn} onApplyTemplate={handleAddCodeTemplateFromDashboard} />
             </Suspense>
+
+            {/* اللوحة الأساسية للبرنامج: ليست قالبًا مشتركًا مخزنًا، لكنها
+                تظهر هنا حتى لا تبدو القائمة ناقصة (طلب يوسف 2026-12-18).
+                عرض فقط: لا حذف ولا تعطيل من الداشبورد، وحماية عدم حذف
+                آخر لوحة في التطبيق كما هي. */}
+            <article
+              data-testid="dashboard-template-card-main-workspace"
+              className="rounded-2xl glass-subtle p-4 space-y-2 border border-sky-500/40 dark:border-sky-700/50"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                    {isEn ? 'Reports board — Tracking System' : 'لوحة البلاغات — نظام المتابعة'}
+                  </h3>
+                  <p className="text-[11px] text-sky-700 dark:text-sky-300 font-semibold mt-0.5">
+                    {isEn ? 'The program\'s main board, always present in the app' : 'اللوحة الأساسية للبرنامج، موجودة دائمًا في التطبيق'}
+                  </p>
+                </div>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30">
+                  {isEn ? 'Main board' : 'اللوحة الأساسية'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                {isEn
+                  ? 'This is not a shared template, so it cannot be disabled or deleted here. It can only be hidden inside the app after another board exists, and the last board can never be deleted.'
+                  : 'دي مش قالب مشترك، فلا تُعطَّل ولا تُحذف من هنا. إخفاؤها ممكن داخل التطبيق فقط بعد وجود لوحة أخرى، وآخر لوحة لا تُحذف أبدًا.'}
+              </p>
+            </article>
 
             {filteredTemplates.length === 0 ? (
               <div className="py-12 px-4 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-800 text-slate-500 dark:text-slate-400 space-y-1.5">
