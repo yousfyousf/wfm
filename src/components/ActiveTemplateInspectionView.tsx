@@ -110,6 +110,9 @@ import { isCustomerInfoTemplate } from '../utils/customerInfoTemplate';
 const CustomerInfoTemplateView = lazy(() =>
   import('./CustomerInfoTemplateView').then((m) => ({ default: m.CustomerInfoTemplateView }))
 );
+const MeterSearchView = lazy(() =>
+  import('./MeterSearchView').then((m) => ({ default: m.MeterSearchView }))
+);
 const FlowmeterMonthlyTemplateView = lazy(() =>
   import('./FlowmeterMonthlyTemplateView').then((m) => ({
     default: m.FlowmeterMonthlyTemplateView,
@@ -1663,6 +1666,10 @@ export const ActiveTemplateInspectionView: React.FC<
           }
         >
           <FlowmeterMonthlyTemplateView templateTabId={templateTab.id} onNotify={onNotify} excelStyle={excelStyleConfig} />
+        </Suspense>
+      ) : tpl.kind === 'meter_search' || tpl.id === 'builtin_meter_search' ? (
+        <Suspense fallback={<div className="glass-surface rounded-3xl p-6 text-center text-sm font-bold text-slate-500" role="status">جاري التحميل…</div>}>
+          <MeterSearchView onNotify={onNotify} />
         </Suspense>
       ) : isCustomerInfoTemplate(tpl) ? (
         <Suspense fallback={<div className="glass-surface rounded-3xl p-6 text-center text-sm font-bold text-slate-500" role="status">جاري التحميل…</div>}>

@@ -78,6 +78,9 @@ export interface CustomerInfoState {
   notes?: Record<string, string>;
   lastSummary?: string | null;
   readings?: Record<string, Array<{ date: string; value: number }>>;
+  auditLog?: Array<{ at: string; who: string; what: string }>;
+  undoState?: CustomerInfoState | null;
+  trash?: Array<{ record: CustomerRecord; deletedAt: string }>;
 }
 
 export const emptyCustomerInfoState = (): CustomerInfoState => ({

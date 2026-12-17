@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Search, Upload, Download, Plus, Trash2, Pencil, Camera, X, Droplets, Gauge, Waves, AlertTriangle } from 'lucide-react';
+import { Search, Upload, Download, Plus, Trash2, Pencil, Camera, X, Droplets, Gauge, Waves, AlertTriangle, Mic, Undo2, Printer, ScanBarcode } from 'lucide-react';
 import {
   parseCustomerRows,
   customerIndicators,
@@ -78,6 +78,15 @@ export function CustomerInfoTemplateView({
   const [compareA, setCompareA] = useState('');
   const [compareB, setCompareB] = useState('');
   const [showLastSummary, setShowLastSummary] = useState(false);
+  const [reviewOnly, setReviewOnly] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [revealed, setRevealed] = useState<Set<string>>(new Set());
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannedCode, setScannedCode] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const scannerControlsRef = useRef<{ stop: () => void } | null>(null);
+  const barcodeFileRef = useRef<HTMLInputElement>(null);
+  const backupFileRef = useRef<HTMLInputElement>(null);
   const timelineFileRef = useRef<HTMLInputElement>(null);
   const suppFileRef = useRef<HTMLInputElement>(null);
   const readingsFileRef = useRef<HTMLInputElement>(null);
@@ -95,6 +104,10 @@ export function CustomerInfoTemplateView({
     setState(next);
     await saveIdbValue(storageKey, next);
   };
+  const withAudit = (next: CustomerInfoState, what: string): CustomerInfoState => ({
+    ...next,
+    auditLog: [{ at: new Date().toISOString(), who: 'يوسف أحمد', what }, ...(next.auditLog ?? state.auditLog ?? [])].slice(0, 200),
+  });
 
   const indicators = useMemo(() => customerIndicators(state.records), [state.records]);
   const alerts = useMemo(() => customerAlerts(state.records, state.executionDate), [state.records, state.executionDate]);
@@ -112,12 +125,13 @@ export function CustomerInfoTemplateView({
       const keys = new Set(missingPhotoRecords(state.records).map((r) => r.key));
       list = list.filter((r) => keys.has(r.key));
     }
+    if (reviewOnly) list = list.filter((r) => !r.meterId || !r.accountId);
     if (suspiciousOnly) {
       const keys = new Set(suspiciousCoordinateRecords(state.records).map((r) => r.key));
       list = list.filter((r) => keys.has(r.key));
     }
     return list;
-  }, [state.records, query, district, branch, waterStatus, meterStatus, sewerStatus, smart, customerClass, premiseType, noMeter, staleRead, missingPhotosOnly, suspiciousOnly, alerts]);
+  }, [state.records, query, district, branch, waterStatus, meterStatus, sewerStatus, smart, customerClass, premiseType, noMeter, staleRead, missingPhotosOnly, suspiciousOnly, reviewOnly, alerts]);
   const pageRecords = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
   const districts = useMemo(
     () => Object.keys(indicators.byDistrict).sort((a, b) => a.localeCompare(b, 'ar')),
@@ -271,6 +285,116 @@ export function CustomerInfoTemplateView({
     } finally { setBusy(false); }
   };
 
+  const stopScanner = () => {
+    scannerControlsRef.current?.stop();
+    scannerControlsRef.current = null;
+    setScannerOpen(false);
+  };
+
+  const startScanner = async () => {
+    setScannedCode(null);
+    setScannerOpen(true);
+    try {
+      const { BrowserMultiFormatReader } = await import('@zxing/browser');
+      const reader = new BrowserMultiFormatReader();
+      // Wait a tick for the video element to mount.
+      await new Promise((r) => setTimeout(r, 60));
+      if (!videoRef.current) return;
+      scannerControlsRef.current = await reader.decodeFromVideoDevice(undefined, videoRef.current, (result) => {
+        if (result) {
+          setScannedCode(result.getText());
+          scannerControlsRef.current?.stop();
+        }
+      });
+    } catch {
+      onNotify?.('error', 'تعذّر فتح الكاميرا — جرّب رفع صورة العداد بدلًا من ذلك.');
+    }
+  };
+
+  const decodeBarcodeImage = async (file: File) => {
+    setBusy(true);
+    try {
+      // Native BarcodeDetector first (no key, on-device), ZXing fallback.
+      const bitmap = await createImageBitmap(file);
+      const Detector = (window as any).BarcodeDetector;
+      if (Detector) {
+        const codes = await new Detector().detect(bitmap);
+        if (codes?.[0]?.rawValue) { setScannedCode(String(codes[0].rawValue)); setScannerOpen(true); return; }
+      }
+      const { BrowserMultiFormatReader } = await import('@zxing/browser');
+      const url = URL.createObjectURL(file);
+      try {
+        const result = await new BrowserMultiFormatReader().decodeFromImageUrl(url);
+        setScannedCode(result.getText());
+        setScannerOpen(true);
+      } finally { URL.revokeObjectURL(url); }
+    } catch {
+      onNotify?.('error', 'لم أستطع قراءة باركود من الصورة — قرّب الكاميرا من الباركود المطبوع على العداد أو اكتب الرقم يدويًا.');
+    } finally { setBusy(false); }
+  };
+
+  const voiceSearch = () => {
+    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SR) {
+      onNotify?.('info', 'البحث الصوتي غير مدعوم في هذا المتصفح/الجهاز — يعمل في Chrome وEdge دون أي مفتاح API.');
+      return;
+    }
+    const rec = new SR();
+    rec.lang = 'ar-SA';
+    rec.interimResults = false;
+    setListening(true);
+    rec.onresult = (e: any) => {
+      const text = e.results?.[0]?.[0]?.transcript || '';
+      if (text) { setQuery(text.trim()); setPage(0); }
+    };
+    rec.onend = () => setListening(false);
+    rec.onerror = () => setListening(false);
+    rec.start();
+  };
+
+  const exportFullBackup = () => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ kind: 'wfm-customer-info-backup', exportedAt: new Date().toISOString(), state }, null, 2)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `نسخة بيانات العملاء الكاملة - ${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const importFullBackup = async (file: File) => {
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (parsed?.kind !== 'wfm-customer-info-backup' || !Array.isArray(parsed.state?.records)) {
+        throw new Error('الملف ليس نسخة بيانات عملاء كاملة صالحة.');
+      }
+      await persist(withAudit({ ...parsed.state, undoState: { ...state, undoState: null } }, 'استعادة نسخة بيانات العملاء الكاملة'));
+      onNotify?.('success', 'تمت استعادة نسخة بيانات العملاء الكاملة.');
+    } catch (e) {
+      onNotify?.('error', e instanceof Error ? e.message : 'تعذّرت الاستعادة.');
+    }
+  };
+
+  const undoLastImport = async () => {
+    if (!state.undoState) return;
+    await persist(withAudit({ ...state.undoState, auditLog: state.auditLog }, 'تراجع عن آخر استيراد'));
+    onNotify?.('success', 'تم التراجع عن آخر استيراد.');
+  };
+
+  const printCustomerCard = (r: CustomerRecord) => {
+    const w = window.open('', '_blank');
+    if (!w) return;
+    const photo = (label: string, src?: string) =>
+      `<div style="flex:1;text-align:center"><div>${label}</div>${src ? `<img src="${src}" style="width:100%;height:180px;object-fit:cover;border-radius:12px"/>` : '<div style="height:180px;border:1px dashed #999;border-radius:12px"></div>'}</div>`;
+    w.document.write(`<html dir="rtl" lang="ar"><head><title>بطاقة عميل</title><style>body{font-family:sans-serif;padding:24px}</style></head><body>
+      <h1>${r.customerName || 'بطاقة عميل'}</h1>
+      <p>الحساب: ${r.accountId || '—'} · العداد: ${r.meterId || '—'} (${r.meterStatus || '—'}) · الحي: ${r.district} · الشارع: ${r.street}</p>
+      <p>مياه: ${r.waterSaStatus || '—'} · صرف: ${r.sewerSaStatus || '—'} · الهوية: ${r.nationalId || '—'} · الجوال: ${r.mobile || '—'} · الميلاد: ${r.birthDate || '—'}</p>
+      <p>الإحداثي: ${r.coords ? `${r.coords.lat.toFixed(6)}, ${r.coords.lng.toFixed(6)}` : '—'}</p>
+      <div style="display:flex;gap:12px">${photo('صورة العداد', r.photos.meter)}${photo('صورة الطبلون', r.photos.panel)}${photo('صورة موقع العداد على البيت', r.photos.location)}</div>
+      <script>window.print()</script></body></html>`);
+    w.document.close();
+  };
+
   const printCustomerPdf = () => {
     const w = window.open('', '_blank');
     if (!w) return;
@@ -293,8 +417,9 @@ export function CustomerInfoTemplateView({
       `عداد ${pending.diff.meterTransitions.length}، مستبدل ${pending.diff.meterReplaced.length}، ` +
       `قراءات توقفت ${pending.diff.readingStopped.length}، قفزات استهلاك ${pending.diff.dailyAverageSpikes.length}. ` +
       `كُتب ${counted.changed} سجلًا متغيرًا وثبت ${counted.unchanged} دون إعادة كتابة.`;
-    await persist({
+    await persist(withAudit({
       ...state,
+      undoState: { ...state, undoState: null },
       records: counted.records,
       headers: pending.headers,
       importedAt: new Date().toISOString(),
@@ -305,17 +430,17 @@ export function CustomerInfoTemplateView({
         { label: pending.sourceName, executionDate: pending.executionDate, importedAt: new Date().toISOString(), records: pending.records },
       ].slice(-12),
       lastSummary: summaryText,
-    });
+    }, `اعتماد رفع ${pending.sourceName}`));
     setPending(null);
     setPage(0);
     onNotify?.('success', `تم اعتماد الرفع: تغيّر ${counted.changed} سجلًا وثبت ${counted.unchanged} دون إعادة كتابة. الصور والإحداثيات اليدوية محفوظة.`);
   };
 
   const updateRecord = async (next: CustomerRecord) => {
-    await persist({
+    await persist(withAudit({
       ...state,
       records: state.records.map((r) => (r.key === next.key ? { ...next, manual: true, updatedAt: new Date().toISOString() } : r)),
-    });
+    }, `تعديل سجل ${next.accountId || next.meterId || next.customerName}`));
   };
 
   const addRecord = async () => {
@@ -331,13 +456,53 @@ export function CustomerInfoTemplateView({
   };
 
   const deleteRecord = async (rec: CustomerRecord) => {
-    await persist({ ...state, records: state.records.filter((r) => r.key !== rec.key) });
+    if (!window.confirm(`حذف سجل ${rec.customerName || rec.accountId || rec.meterId}؟ سيذهب إلى سلة المهملات ويمكن استرجاعه.`)) return;
+    await persist(withAudit({
+      ...state,
+      records: state.records.filter((r) => r.key !== rec.key),
+      trash: [{ record: rec, deletedAt: new Date().toISOString() }, ...(state.trash ?? [])].slice(0, 100),
+    }, `حذف سجل ${rec.accountId || rec.meterId}`));
     setEditing(null);
+  };
+  const restoreFromTrash = async (key: string) => {
+    const item = (state.trash ?? []).find((t) => t.record.key === key);
+    if (!item) return;
+    await persist(withAudit({
+      ...state,
+      records: [item.record, ...state.records],
+      trash: (state.trash ?? []).filter((t) => t.record.key !== key),
+    }, `استرجاع سجل ${item.record.accountId || item.record.meterId} من السلة`));
   };
 
   const setPhoto = async (rec: CustomerRecord, field: (typeof PHOTO_FIELDS)[number]['key'], file: File | null) => {
+    if (file && rec.meterId) {
+      // Verify the barcode printed on the meter in the photo matches the
+      // table meter number before saving; warn on mismatch (no API key).
+      try {
+        const bitmap = await createImageBitmap(file);
+        const Detector = (window as any).BarcodeDetector;
+        let code: string | null = null;
+        if (Detector) {
+          const codes = await new Detector().detect(bitmap);
+          code = codes?.[0]?.rawValue ? String(codes[0].rawValue) : null;
+        }
+        if (!code) {
+          const { BrowserMultiFormatReader } = await import('@zxing/browser');
+          const url = URL.createObjectURL(file);
+          try { code = (await new BrowserMultiFormatReader().decodeFromImageUrl(url)).getText(); }
+          catch { code = null; }
+          URL.revokeObjectURL(url);
+        }
+        if (code && code.replace(/\D/g, '').replace(/^0+(?=\d)/, '') !== rec.meterId.replace(/\D/g, '').replace(/^0+(?=\d)/, '')) {
+          const proceed = window.confirm(
+            `تنبيه: رقم العداد المقروء من باركود الصورة (${code}) لا يطابق رقم العداد في الجدول (${rec.meterId}). حفظ الصورة رغم ذلك؟`
+          );
+          if (!proceed) return;
+        }
+      } catch { /* unreadable barcode: save photo without blocking */ }
+    }
     const photos = { ...rec.photos };
-    if (file) photos[field] = await compressImageFileToDataUrl(file, { maxSide: 900, maxDataUrlLength: 350_000 });
+    if (file) photos[field] = await compressImageFileToDataUrl(file, { maxSide: 800, maxDataUrlLength: 220_000 });
     else delete photos[field];
     const next = { ...rec, photos };
     await updateRecord(next);
@@ -363,9 +528,12 @@ export function CustomerInfoTemplateView({
           const base64 = dataUrl.split(',')[1];
           if (!base64) return;
           const imageId = wb.addImage({ base64, extension: dataUrl.includes('image/png') ? 'png' : 'jpeg' });
+          // Floating image anchored to the cell (moves/resizes with
+          // column/row) for compatibility with all Excel versions.
           ws.addImage(imageId, {
             tl: { col: baseHeaders.length + j, row: i + 1 },
-            ext: { width: 96, height: 72 },
+            br: { col: baseHeaders.length + j + 1, row: i + 2 },
+            editAs: 'twoCell',
           } as any);
         });
       });
@@ -381,6 +549,14 @@ export function CustomerInfoTemplateView({
       setBusy(false);
     }
   };
+
+  const maskValue = (key: string, value?: string) => {
+    if (!value) return '—';
+    if (revealed.has(key)) return value;
+    return value.length <= 4 ? '••••' : `${value.slice(0, 2)}••••${value.slice(-2)}`;
+  };
+  const toggleReveal = (key: string) =>
+    setRevealed((prev) => { const next = new Set(prev); if (next.has(key)) next.delete(key); else next.add(key); return next; });
 
   const kpi = (label: string, value: number, icon: React.ReactNode, tone: string) => (
     <div className={`rounded-2xl border p-3.5 ${tone}`}>
@@ -429,6 +605,17 @@ export function CustomerInfoTemplateView({
             </button>
             <input ref={readingsFileRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" data-testid="customer-info-readings-upload"
               onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleReadingsUpload(f); e.target.value = ''; }} />
+            <button type="button" onClick={exportFullBackup} className="inline-flex items-center gap-1.5 rounded-xl border border-teal-500 text-teal-700 dark:text-teal-300 px-3.5 py-2 text-xs font-bold">
+              <Download className="w-4 h-4" /> تصدير كامل
+            </button>
+            <button type="button" onClick={() => backupFileRef.current?.click()} className="inline-flex items-center gap-1.5 rounded-xl border border-teal-500 text-teal-700 dark:text-teal-300 px-3.5 py-2 text-xs font-bold">
+              <Upload className="w-4 h-4" /> استعادة كاملة
+            </button>
+            <input ref={backupFileRef} type="file" accept=".json" className="hidden"
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) void importFullBackup(f); e.target.value = ''; }} />
+            <button type="button" disabled={!state.undoState} onClick={() => void undoLastImport()} className="inline-flex items-center gap-1.5 rounded-xl border border-red-400 text-red-700 dark:text-red-300 px-3.5 py-2 text-xs font-bold disabled:opacity-40">
+              <Undo2 className="w-4 h-4" /> تراجع عن آخر استيراد
+            </button>
             <button type="button" onClick={printCustomerPdf} className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400 text-indigo-700 dark:text-indigo-300 px-3.5 py-2 text-xs font-bold">
               PDF العملاء
             </button>
@@ -444,8 +631,16 @@ export function CustomerInfoTemplateView({
             value={query}
             onChange={(e) => { setQuery(e.target.value); setPage(0); }}
             placeholder="ابحث برقم العداد أو رقم الحساب أو اسم العميل…"
-            className="w-full rounded-2xl border-2 border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 ps-11 pe-4 py-3.5 text-base font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-sky-500"
+            className="w-full rounded-2xl border-2 border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 ps-11 pe-24 py-3.5 text-base font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-sky-500"
           />
+          <button type="button" onClick={() => void startScanner()} aria-label="قراءة باركود العداد" title="قراءة باركود/QR العداد بالكاميرا (محليًا، دون مفتاح)"
+            className="absolute top-1/2 -translate-y-1/2 end-14 rounded-full p-2 bg-violet-600/10 text-violet-700 dark:text-violet-300">
+            <ScanBarcode className="w-5 h-5" />
+          </button>
+          <button type="button" onClick={voiceSearch} aria-label="بحث صوتي" title="بحث صوتي (دون مفتاح API)"
+            className={`absolute top-1/2 -translate-y-1/2 end-3 rounded-full p-2 ${listening ? 'bg-red-600 text-white animate-pulse' : 'bg-sky-600/10 text-sky-700 dark:text-sky-300'}`}>
+            <Mic className="w-5 h-5" />
+          </button>
         </div>
         <div className="flex flex-wrap gap-2 text-xs">
           <select value={district} onChange={(e) => { setDistrict(e.target.value); setPage(0); }} className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-1.5">
@@ -491,6 +686,10 @@ export function CustomerInfoTemplateView({
           <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 px-2.5 py-1.5 font-bold cursor-pointer">
             <input type="checkbox" checked={suspiciousOnly} onChange={(e) => { setSuspiciousOnly(e.target.checked); setPage(0); }} />
             إحداثيات مشبوهة ({suspiciousCoordinateRecords(state.records).length})
+          </label>
+          <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 px-2.5 py-1.5 font-bold cursor-pointer">
+            <input type="checkbox" checked={reviewOnly} onChange={(e) => { setReviewOnly(e.target.checked); setPage(0); }} />
+            مراجعة: عداد بلا حساب / حساب بلا عداد ({state.records.filter((r) => !r.meterId || !r.accountId).length})
           </label>
           <button type="button" onClick={() => setShowLastSummary((v) => !v)} className="rounded-xl border border-sky-400 text-sky-700 dark:text-sky-300 px-3 py-1.5 font-bold">ملخص آخر رفع</button>
           <span className="self-center font-extrabold text-sky-700 dark:text-sky-300" data-testid="customer-info-total">
@@ -642,6 +841,30 @@ export function CustomerInfoTemplateView({
         </div>
       )}
 
+      {(state.trash?.length ?? 0) > 0 && (
+        <details className="glass-surface rounded-3xl p-4 text-xs" data-testid="customer-info-trash">
+          <summary className="font-extrabold cursor-pointer text-slate-700 dark:text-slate-200">سلة المهملات ({state.trash!.length})</summary>
+          <ul className="mt-2 space-y-1.5">
+            {state.trash!.map((t) => (
+              <li key={t.record.key} className="flex flex-wrap items-center gap-2">
+                <span className="font-bold">{t.record.customerName || t.record.accountId || t.record.meterId}</span>
+                <span className="opacity-60">حُذف {t.deletedAt.slice(0, 16).replace('T', ' ')}</span>
+                <button type="button" onClick={() => void restoreFromTrash(t.record.key)} className="rounded-lg bg-emerald-600 text-white px-2.5 py-1 font-bold">استرجاع</button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+
+      {(state.auditLog?.length ?? 0) > 0 && (
+        <details className="glass-surface rounded-3xl p-4 text-xs" data-testid="customer-info-audit">
+          <summary className="font-extrabold cursor-pointer text-slate-700 dark:text-slate-200">سجل التعديلات ({state.auditLog!.length})</summary>
+          <ul className="mt-2 space-y-1 max-h-48 overflow-auto text-slate-600 dark:text-slate-300">
+            {state.auditLog!.map((a, i) => <li key={i}><span className="font-mono tabular-nums">{a.at.slice(0, 16).replace('T', ' ')}</span> · {a.who} · {a.what}</li>)}
+          </ul>
+        </details>
+      )}
+
       {timeline && (
         <div className="glass-surface rounded-3xl p-4 sm:p-5 space-y-3" data-testid="customer-info-timeline">
           <h3 className="font-extrabold text-slate-900 dark:text-white">التقرير الزمني — ما حصل من فترة لفترة</h3>
@@ -725,8 +948,12 @@ export function CustomerInfoTemplateView({
                   <td className="py-2 px-2">{r.sewerSaStatus || '—'}</td>
                   <td className="py-2 px-2 font-mono tabular-nums whitespace-nowrap">{r.lastMeterReadDate.slice(0, 10) || '—'}</td>
                   <td className="py-2 px-2 font-mono tabular-nums">{r.currentBalance ?? '—'}</td>
-                  <td className="py-2 px-2 font-mono tabular-nums" dir="ltr">{r.nationalId || '—'}</td>
-                  <td className="py-2 px-2 font-mono tabular-nums" dir="ltr">{r.mobile || '—'}</td>
+                  <td className="py-2 px-2 font-mono tabular-nums" dir="ltr">
+                    <button type="button" title="اضغط للإظهار/الإخفاء" onClick={() => toggleReveal(`${r.key}:id`)}>{maskValue(`${r.key}:id`, r.nationalId)}</button>
+                  </td>
+                  <td className="py-2 px-2 font-mono tabular-nums" dir="ltr">
+                    <button type="button" title="اضغط للإظهار/الإخفاء" onClick={() => toggleReveal(`${r.key}:mobile`)}>{maskValue(`${r.key}:mobile`, r.mobile)}</button>
+                  </td>
                   <td className="py-2 px-2 font-mono tabular-nums">{r.birthDate || '—'}</td>
                   {PHOTO_FIELDS.map((f) => (
                     <td key={f.key} className="py-2 px-2">
@@ -756,6 +983,38 @@ export function CustomerInfoTemplateView({
             <button type="button" disabled={page === 0} onClick={() => setPage((p) => p - 1)} className="rounded-lg border border-slate-300 dark:border-slate-600 px-3 py-1.5 disabled:opacity-40">السابق</button>
             <span>صفحة {page + 1} من {Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))}</span>
             <button type="button" disabled={(page + 1) * PAGE_SIZE >= filtered.length} onClick={() => setPage((p) => p + 1)} className="rounded-lg border border-slate-300 dark:border-slate-600 px-3 py-1.5 disabled:opacity-40">التالي</button>
+          </div>
+        </div>
+      )}
+
+      {scannerOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3" role="dialog" aria-label="قراءة باركود العداد">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-md p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="font-extrabold text-slate-900 dark:text-white">قراءة باركود/QR العداد</h3>
+              <button type="button" onClick={stopScanner} aria-label="إغلاق"><X className="w-5 h-5" /></button>
+            </div>
+            {!scannedCode ? (
+              <>
+                <video ref={videoRef} className="w-full rounded-2xl bg-black aspect-[4/3] object-cover" muted playsInline />
+                <p className="text-xs text-slate-500">وجّه الكاميرا إلى الباركود المطبوع على العداد. القراءة محلية على الجهاز دون أي مفتاح API.</p>
+                <label className="inline-block rounded-xl border border-violet-400 text-violet-700 dark:text-violet-300 px-4 py-2 text-xs font-bold cursor-pointer">
+                  أو ارفع صورة عداد
+                  <input ref={barcodeFileRef} type="file" accept="image/*" className="hidden"
+                    onChange={(e) => { const f = e.target.files?.[0]; if (f) void decodeBarcodeImage(f); e.target.value = ''; }} />
+                </label>
+              </>
+            ) : (
+              <>
+                <p className="text-sm">الرقم المقروء: <strong className="font-mono tabular-nums text-lg" dir="ltr">{scannedCode}</strong></p>
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => { setQuery(scannedCode); setPage(0); stopScanner(); }}
+                    className="rounded-xl bg-emerald-600 text-white px-4 py-2 text-xs font-bold">تأكيد والبحث بهذا الرقم</button>
+                  <button type="button" onClick={() => { setScannedCode(null); void startScanner(); }}
+                    className="rounded-xl border border-slate-300 dark:border-slate-600 px-4 py-2 text-xs font-bold">إعادة القراءة</button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -847,6 +1106,7 @@ export function CustomerInfoTemplateView({
             )}
             <div className="flex flex-wrap gap-2">
               <button type="button" onClick={() => { void updateRecord(editing); setEditing(null); onNotify?.('success', 'تم حفظ السجل.'); }} className="rounded-xl bg-emerald-600 text-white px-4 py-2 text-xs font-bold">حفظ</button>
+              <button type="button" onClick={() => printCustomerCard(editing)} className="inline-flex items-center gap-1 rounded-xl border border-indigo-400 text-indigo-700 dark:text-indigo-300 px-4 py-2 text-xs font-bold"><Printer className="w-3.5 h-3.5" /> طباعة بطاقة العميل</button>
               <button type="button" onClick={() => void deleteRecord(editing)} className="inline-flex items-center gap-1 rounded-xl bg-red-600 text-white px-4 py-2 text-xs font-bold"><Trash2 className="w-3.5 h-3.5" /> حذف السجل</button>
               <button type="button" onClick={() => setEditing(null)} className="rounded-xl border border-slate-300 dark:border-slate-600 px-4 py-2 text-xs font-bold">إغلاق</button>
             </div>

@@ -3414,7 +3414,7 @@ export default function App() {
       reports: ReportRecord[];
       programName?: string;
       category?: string;
-      kind?: 'flowmeter_monthly' | 'code' | 'customer_info';
+      kind?: 'flowmeter_monthly' | 'code' | 'customer_info' | 'meter_search';
       columnTitles?: Record<string, string>;
       customColumns?: CustomColumn[];
       hiddenColumns?: string[];

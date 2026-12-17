@@ -107,7 +107,7 @@ export interface TemplateCodeDefinitionSchema {
 
 export interface StoredTemplate {
   id: string;
-  kind?: 'flowmeter_monthly' | 'code' | 'customer_info';
+  kind?: 'flowmeter_monthly' | 'code' | 'customer_info' | 'meter_search';
   codeDefinition?: TemplateCodeDefinitionSchema;
   name: string;
   description: string;
@@ -247,8 +247,8 @@ function sanitizeAnalyticsLayoutSchema(raw: unknown): TemplateAnalyticsLayoutSch
   return panels.length > 0 ? { panels } : undefined;
 }
 
-function sanitizeTemplateKind(raw: unknown): 'flowmeter_monthly' | 'code' | 'customer_info' | undefined {
-  return raw === 'flowmeter_monthly' || raw === 'code' || raw === 'customer_info' ? raw : undefined;
+function sanitizeTemplateKind(raw: unknown): 'flowmeter_monthly' | 'code' | 'customer_info' | 'meter_search' | undefined {
+  return raw === 'flowmeter_monthly' || raw === 'code' || raw === 'customer_info' || raw === 'meter_search' ? raw : undefined;
 }
 
 function sanitizeCodeDefinitionSchema(raw: unknown): TemplateCodeDefinitionSchema | undefined {
@@ -510,6 +510,25 @@ export function createTemplatesStore(options?: {
       { id: 'customer_panel_photo', name: 'صورة الطبلون', type: 'image' },
       { id: 'customer_location_photo', name: 'صورة موقع العداد على البيت', type: 'image' },
     ],
+    createdByName: 'إدارة نظام المتابعة',
+    createdByPhone: '',
+    createdByDeviceId: 'system_builtin',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-12-18T00:00:00.000Z',
+    isActive: true,
+    trialsCount: 0,
+    triedBy: [],
+  });
+
+  templates.set('builtin_meter_search', {
+    id: 'builtin_meter_search',
+    kind: 'meter_search',
+    name: 'بحث العدادات',
+    description: 'ابحث برقم العداد (كتابة أو باركود) في كل العدادات: هل هو في البلاغات و/أو العملاء، بلاغاته السابقة، وبياناته من قالب العملاء.',
+    category: 'custom',
+    programName: 'بحث العدادات',
+    columnTitles: {},
+    customColumns: [],
     createdByName: 'إدارة نظام المتابعة',
     createdByPhone: '',
     createdByDeviceId: 'system_builtin',

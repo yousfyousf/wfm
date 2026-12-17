@@ -51,7 +51,7 @@ export interface CodeTemplateDefinition {
 
 export interface PublicSharedTemplate {
   id: string;
-  kind?: 'flowmeter_monthly' | 'code' | 'customer_info';
+  kind?: 'flowmeter_monthly' | 'code' | 'customer_info' | 'meter_search';
   codeDefinition?: CodeTemplateDefinition;
   name: string;
   description: string;
@@ -274,7 +274,7 @@ export async function createOwnerDashboardTemplate(
     programName: string;
     columnTitles?: Record<string, string>;
     customColumns?: Array<{ id: string; name: string; type?: string }>;
-    kind?: 'flowmeter_monthly' | 'code' | 'customer_info';
+    kind?: 'flowmeter_monthly' | 'code' | 'customer_info' | 'meter_search';
     codeDefinition?: CodeTemplateDefinition;
     /** Owner-created code templates may be published to the program gallery immediately. */
     isActive?: boolean;

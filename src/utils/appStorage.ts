@@ -97,6 +97,19 @@ export async function loadIdbValue<T>(key: string): Promise<T | null> {
   });
 }
 
+export async function listIdbKeys(): Promise<string[]> {
+  const db = await openAppDb();
+  if (!db) return [];
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).getAllKeys();
+      req.onsuccess = () => { db.close(); resolve((req.result || []).map(String)); };
+      req.onerror = () => { db.close(); resolve([]); };
+    } catch { db.close(); resolve([]); }
+  });
+}
+
 export async function deleteIdbValue(key: string): Promise<boolean> {
   const db = await openAppDb();
   if (!db) return false;
