@@ -1,24 +1,31 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, BarChart3, Camera, Download, Droplets, Eraser, FileSpreadsheet, Lightbulb, Pencil, Save, Search, Trash2, TrendingDown, TrendingUp, Upload, X } from 'lucide-react';
+import { AlertTriangle, BarChart3, Camera, Download, Droplets, Eraser, FileSpreadsheet, FileText, Lightbulb, MapPin, Pencil, Plus, Save, Search, Trash2, TrendingDown, TrendingUp, Upload, X } from 'lucide-react';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import {
-  FLOWMETER_MONTHLY_REGIONS,
+  addFlowmeterRegion,
   bulkEditFlowmeterReadings,
   computeRegionIndicators,
   deleteFlowmeterReading,
   deleteFlowmeterReadings,
+  deleteFlowmeterRegions,
+  findSharedMeterLastReading,
+  flowmeterSharedMeterGroups,
   flowmeterReadingKey,
   flowmeterQuantity,
   listFlowmeterReadings,
   mergeFlowmeterTemplateReports,
   FLOWMETER_MONTHLY_TEMPLATE_ID,
   monthDayDates,
+  resolveFlowmeterRegions,
+  setFlowmeterRegionsMeter,
+  type FlowmeterMeterKind,
   upsertFlowmeterReading,
   validateFlowmeterReadingForm,
   type FlowmeterBulkEditPatch,
   type FlowmeterMonthData,
 } from '../utils/flowmeterMonthlyTemplate';
 import { exportFlowmeterMonthlyToExcelBlob } from '../utils/flowmeterMonthlyExcel';
+import { buildFlowmeterPdfSummaryHtml } from '../utils/flowmeterPdfSummary';
 import {
   applyFlowmeterImport,
   parseFlowmeterExcelFile,
@@ -44,6 +51,7 @@ import {
   type CellCoord,
 } from '../utils/cellSelection';
 import { CellSelectionBar } from './CellSelectionBar';
+import { Collapsible } from './Collapsible';
 import { SuggestionInput } from './SuggestionInput';
 import { copyTextToClipboard } from '../utils/bulkExport';
 import { compressPhotoToDataUrl } from '../utils/photoCompress';
@@ -93,6 +101,14 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   const [formPhoto, setFormPhoto] = useState<string | null>(null);
   const [formPhotoTouched, setFormPhotoTouched] = useState(false);
   const [formErrors, setFormErrors] = useState<string[]>([]);
+  // «قبل» المعبأ تلقائياً من آخر قراءة على نفس الفلوميتر المشترك ومصدره
+  const [autoBeforeSource, setAutoBeforeSource] = useState<{
+    region: string;
+    date: string;
+    after: number;
+    group: string;
+  } | null>(null);
+  const autoBeforeValueRef = useRef<string | null>(null);
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [readingsSearch, setReadingsSearch] = useState('');
   const [showAllReadings, setShowAllReadings] = useState(false);
@@ -115,19 +131,39 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   const [importFileName, setImportFileName] = useState('');
   const [importMode, setImportMode] = useState<FlowmeterImportMode>('merge');
   // تحديد خلايا الجدول الشهري: صف = منطقة، عمود = (يوم × قبل/بعد)
+  // إدارة الأماكن/المناطق: تحديد متعدد لحذف عدة أماكن مرة واحدة + إضافة مكان
+  const [showRegionsManager, setShowRegionsManager] = useState(false);
+  const [selectedRegionNames, setSelectedRegionNames] = useState<Set<string>>(new Set());
+  const lastSelectedRegionIndexRef = useRef<number | null>(null);
+  const [newRegionName, setNewRegionName] = useState('');
+  const [newRegionCity, setNewRegionCity] = useState('');
+  const [newRegionMeter, setNewRegionMeter] = useState<FlowmeterMeterKind>('own');
+  const [newRegionMeterGroup, setNewRegionMeterGroup] = useState('');
+  const [assignMeterGroup, setAssignMeterGroup] = useState('');
+  const [regionEditErrors, setRegionEditErrors] = useState<string[]>([]);
   const [cellSelection, setCellSelection] = useState<Set<string>>(new Set());
   const [cellAnchor, setCellAnchor] = useState<CellCoord | null>(null);
 
   const monthKey = `${year}-${String(month).padStart(2, '0')}`;
-  // اقتراحات من القراءات الفعلية المخزنة (تشمل المستورد من Excel): مناطق مستخدمة أولاً
+  // أماكن القالب الحالية: مخصصة إن أضاف/حذف المستخدم، وإلا الـ37 المدمجة
+  const regions = useMemo(
+    () => resolveFlowmeterRegions(stored.regions),
+    [stored.regions]
+  );
+  const activeRegionNames = useMemo(
+    () => new Set(regions.map((r) => r.name)),
+    [regions]
+  );
+  // اقتراحات من القراءات الفعلية المخزنة (تشمل المستورد من Excel): مناطق مستخدمة أولاً،
+  // ومقتصرة على أماكن القالب الحالية حتى لا تظهر أماكن محذوفة
   const regionSuggestions = useMemo(
     () =>
       collectFlowmeterRegionSuggestions(
         stored.data,
-        FLOWMETER_MONTHLY_REGIONS.map((r) => r.name),
+        regions.map((r) => r.name),
         { limit: 200 }
-      ),
-    [stored.data]
+      ).filter((name) => activeRegionNames.has(name)),
+    [stored.data, regions, activeRegionNames]
   );
   const beforeSuggestions = useMemo(
     () => collectFlowmeterReadingSuggestions(stored.data, formRegion, 'before'),
@@ -162,7 +198,8 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
         setStored((prev) => {
           const { data, merged } = mergeFlowmeterTemplateReports(
             prev.data,
-            records as Array<{ location?: string; operationDate?: string; customValues?: Record<string, string> }>
+            records as Array<{ location?: string; operationDate?: string; customValues?: Record<string, string> }>,
+            resolveFlowmeterRegions(prev.regions)
           );
           return merged > 0 ? { ...prev, data } : prev;
         });
@@ -239,7 +276,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   };
 
   const flowCellValue = (row: number, col: number): string => {
-    const region = FLOWMETER_MONTHLY_REGIONS[row]?.name;
+    const region = regions[row]?.name;
     const date = dates[Math.floor(col / 2)];
     if (!region || !date) return '';
     const entry = data[region]?.[date];
@@ -263,7 +300,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     const valid: Array<{ region: string; date: string; field: 'before' | 'after'; value: number | null }> = [];
     let invalid = 0;
     for (const a of assignments) {
-      const region = FLOWMETER_MONTHLY_REGIONS[a.row]?.name;
+      const region = regions[a.row]?.name;
       const date = dates[Math.floor(a.col / 2)];
       if (!region || !date) continue;
       const raw = a.raw.trim();
@@ -323,6 +360,197 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   };
 
 
+  // ---------- إدارة الأماكن/المناطق (إضافة + حذف فردي/جماعي) ----------
+  const regionReadingsCount = (name: string) =>
+    Object.values(stored.data).reduce(
+      (sum, monthData) =>
+        sum +
+        Object.values(monthData[name] || {}).filter(
+          (e) => e && (e.before !== null || e.after !== null)
+        ).length,
+      0
+    );
+
+  const applyRegionsChange = (nextRegions: typeof regions) => {
+    setStored((prev) => ({
+      ...prev,
+      regions: nextRegions,
+      regionsUpdatedAt: Date.now(),
+    }));
+    // صفوف الجدول الشهري تتغير فهارسها؛ ألغِ تحديد الخلايا حتى لا يمس مكاناً آخر
+    setCellSelection(new Set());
+    setCellAnchor(null);
+  };
+
+  const handleAddRegion = () => {
+    const result = addFlowmeterRegion(regions, newRegionName, newRegionCity, {
+      meter: newRegionMeter,
+      meterGroup: newRegionMeterGroup,
+    });
+    setRegionEditErrors(result.errors);
+    if (result.errors.length > 0) return;
+    applyRegionsChange(result.regions);
+    setNewRegionName('');
+    setNewRegionCity('');
+    setNewRegionMeterGroup('');
+    onNotify?.(
+      'success',
+      `تمت إضافة المكان «${result.changed[0]}» إلى القالب (${result.regions.length} مكاناً) وحُفظ.`
+    );
+  };
+
+  const toggleRegionSelection = (index: number, shiftKey: boolean) => {
+    const target = regions[index];
+    if (!target) return;
+    setSelectedRegionNames((prev) => {
+      const next = new Set(prev);
+      const selecting = !next.has(target.name);
+      const anchorIndex = lastSelectedRegionIndexRef.current;
+      if (shiftKey && anchorIndex !== null && anchorIndex !== index) {
+        const [from, to] = anchorIndex < index ? [anchorIndex, index] : [index, anchorIndex];
+        for (let i = from; i <= to; i += 1) {
+          const r = regions[i];
+          if (!r) continue;
+          if (selecting) next.add(r.name);
+          else next.delete(r.name);
+        }
+      } else if (selecting) {
+        next.add(target.name);
+      } else {
+        next.delete(target.name);
+      }
+      return next;
+    });
+    lastSelectedRegionIndexRef.current = index;
+  };
+
+  const deleteRegionsWithConfirm = (names: string[]) => {
+    if (names.length === 0) return;
+    const result = deleteFlowmeterRegions(regions, names);
+    if (result.errors.length > 0) {
+      setRegionEditErrors(result.errors);
+      onNotify?.('error', result.errors[0]);
+      return;
+    }
+    const readings = result.changed.reduce(
+      (sum, name) => sum + regionReadingsCount(name),
+      0
+    );
+    const ok = window.confirm(
+      `حذف ${result.changed.length} مكان من القالب مرة واحدة؟\n` +
+        `${result.changed.join('، ')}\n\n` +
+        'ستختفي من النموذج والجدول الشهري والمؤشرات وتصدير Excel وملخص PDF. ' +
+        (readings > 0
+          ? `قراءاتها المسجلة (${readings} قراءة في كل الشهور) وصورها لن تُحذف من التخزين؛ تبقى مخفية وتعود لو أعدت إضافة نفس الاسم.`
+          : 'لا توجد قراءات مسجلة لها.')
+    );
+    if (!ok) return;
+    applyRegionsChange(result.regions);
+    setSelectedRegionNames((prev) => {
+      const next = new Set(prev);
+      for (const name of result.changed) next.delete(name);
+      return next;
+    });
+    if (result.changed.includes(formRegion)) setFormRegion('');
+    setRegionEditErrors([]);
+    onNotify?.(
+      'success',
+      `تم حذف ${result.changed.length} مكان من القالب؛ بقي ${result.regions.length} مكاناً وحُفظ.`
+    );
+  };
+
+  const restoreDefaultRegions = () => {
+    const ok = window.confirm(
+      'استعادة الأماكن الافتراضية الـ37 كما في الملف المرجعي؟ ستختفي الأماكن التي أضفتها من القالب، وتبقى كل القراءات والصور محفوظة وتعود لو أعدت إضافة نفس الاسم.'
+    );
+    if (!ok) return;
+    applyRegionsChange(resolveFlowmeterRegions(null));
+    setSelectedRegionNames(new Set());
+    setRegionEditErrors([]);
+    onNotify?.('success', 'تمت استعادة الأماكن الافتراضية الـ37 في القالب وحُفظت.');
+  };
+
+  const assignSelectedRegionsMeter = (meter: FlowmeterMeterKind) => {
+    const result = setFlowmeterRegionsMeter(
+      regions,
+      [...selectedRegionNames],
+      meter,
+      assignMeterGroup
+    );
+    setRegionEditErrors(result.errors);
+    if (result.errors.length > 0) return;
+    applyRegionsChange(result.regions);
+    onNotify?.(
+      'success',
+      meter === 'shared'
+        ? `تم ربط ${result.changed.length} مكان بنفس الفلوميتر «${assignMeterGroup.trim()}» وحُفظ.`
+        : meter === 'none'
+          ? `تم تعيين ${result.changed.length} مكان «لا يوجد فلوميتر» وحُفظ.`
+          : `تم تعيين فلوميتر خاص لـ${result.changed.length} مكان وحُفظ.`
+    );
+  };
+
+  const meterBadge = (region: (typeof regions)[number]) =>
+    region.meter === 'shared'
+      ? `نفس الفلوميتر: ${region.meterGroup}`
+      : region.meter === 'none'
+        ? 'لا يوجد فلوميتر'
+        : 'فلوميتر خاص';
+
+  /** ملخص PDF للعرض/التقديم: نافذة طباعة تحفظ PDF، أو تنزيل HTML عند تعذرها. */
+  const handleExportPdfSummary = () => {
+    const html = buildFlowmeterPdfSummaryHtml({
+      year,
+      month,
+      regions,
+      data,
+      previousData: stored.data[previousMonthKey(year, month).key],
+    });
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const win = window.open(url, '_blank');
+    if (win) {
+      win.addEventListener('load', () => {
+        win.focus();
+        win.print();
+      });
+      onNotify?.(
+        'success',
+        'فُتح ملخص PDF للعرض؛ من نافذة الطباعة اختر «حفظ بصيغة PDF».'
+      );
+    } else {
+      triggerBlobDownload(blob, `ملخص-الفلوميتر-${monthKey}.html`);
+      onNotify?.(
+        'info',
+        'تعذر فتح نافذة الطباعة فنزّلت ملخص العرض كملف HTML؛ افتحه واطبعه أو احفظه PDF.'
+      );
+    }
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  };
+
+  // مكان على فلوميتر مشترك: «قبل» = آخر «بعد» مسجل على نفس الفلوميتر
+  // (مثال: أرينبه المرتفعة الأحد ثم المنخفضة الاثنين). لا نكتب فوق قيمة
+  // كتبها المستخدم بنفسه؛ نحدّث فقط الفراغ أو القيمة التلقائية السابقة.
+  useEffect(() => {
+    const target = regions.find((r) => r.name === formRegion);
+    const last =
+      target?.meter === 'shared'
+        ? findSharedMeterLastReading(stored.data, regions, formRegion, formDate)
+        : null;
+    if (!last || !target?.meterGroup) {
+      setAutoBeforeSource(null);
+      return;
+    }
+    setAutoBeforeSource({ ...last, group: target.meterGroup });
+    setFormBefore((prev) =>
+      prev.trim() === '' || prev === autoBeforeValueRef.current
+        ? String(last.after)
+        : prev
+    );
+    autoBeforeValueRef.current = String(last.after);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formRegion, formDate, stored.data, regions]);
+
   const formQuantity =
     formBefore.trim() !== '' && formAfter.trim() !== '' &&
     Number.isFinite(Number(formBefore)) && Number.isFinite(Number(formAfter))
@@ -338,6 +566,8 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     setFormPhotoTouched(false);
     setFormErrors([]);
     setEditingKey(null);
+    setAutoBeforeSource(null);
+    autoBeforeValueRef.current = null;
   };
 
   const handleFormPhoto = async (file: File | undefined) => {
@@ -352,9 +582,10 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
 
   const handleSaveReading = (e: React.FormEvent) => {
     e.preventDefault();
-    const errors = validateFlowmeterReadingForm({
-      region: formRegion, date: formDate, before: formBefore, after: formAfter,
-    });
+    const errors = validateFlowmeterReadingForm(
+      { region: formRegion, date: formDate, before: formBefore, after: formAfter },
+      regions
+    );
     setFormErrors(errors);
     if (errors.length > 0) return;
     const targetMonthKey = formDate.slice(0, 7);
@@ -378,7 +609,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
         else delete monthPhotos[formRegion];
         nextPhotos = { ...prev.photos, [targetMonthKey]: monthPhotos };
       }
-      return { data: { ...prev.data, [targetMonthKey]: nextMonthData }, photos: nextPhotos };
+      return { ...prev, data: { ...prev.data, [targetMonthKey]: nextMonthData }, photos: nextPhotos };
     });
     // اعرض شهر القراءة المحفوظة حتى تظهر فوراً في القائمة والجدول والمؤشرات
     setYear(Number(formDate.slice(0, 4)));
@@ -411,7 +642,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     onNotify?.('success', `تم حذف قراءة «${region}» بتاريخ ${date}.`);
   };
 
-  const allReadings = listFlowmeterReadings(data);
+  const allReadings = listFlowmeterReadings(data).filter((r) => activeRegionNames.has(r.region));
   const completeReadingsCount = allReadings.filter((r) => r.quantity !== null).length;
   const partialReadingsCount = allReadings.length - completeReadingsCount;
   const searchedReadings = allReadings.filter((r) => {
@@ -532,7 +763,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     setImporting(true);
     setImportPreview(null);
     try {
-      const result = await parseFlowmeterExcelFile(file);
+      const result = await parseFlowmeterExcelFile(file, regions);
       if (!result.ok) {
         onNotify?.('error', result.error);
         return;
@@ -586,14 +817,14 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
       const blob = await exportFlowmeterMonthlyToExcelBlob({
         year,
         month,
-        regions: FLOWMETER_MONTHLY_REGIONS,
+        regions: regions,
         data,
         photos,
         previousData: stored.data[previousMonthKey(year, month).key],
         previousDates: monthDayDates(previousMonthKey(year, month).year, previousMonthKey(year, month).month),
         styleConfig: adaptExcelStyleForTemplate(excelStyle, {
           name: 'قراءة الفلوميتر + الكمية',
-          labels: ['المنطقة / المدينة', 'قبل', 'بعد', 'الكمية', 'TOTAL', 'صورة القراءة', 'المؤشرات والتحليل', ...FLOWMETER_MONTHLY_REGIONS.map((r) => r.name)],
+          labels: ['المنطقة / المدينة', 'قبل', 'بعد', 'الكمية', 'TOTAL', 'صورة القراءة', 'المؤشرات والتحليل', ...regions.map((r) => r.name)],
         }),
       });
       triggerBlobDownload(blob, `قراءة-الفلوميتر-والكمية-${monthKey}.xlsx`);
@@ -605,7 +836,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     }
   };
 
-  const grandTotal = FLOWMETER_MONTHLY_REGIONS.reduce(
+  const grandTotal = regions.reduce(
     (sum, r) => sum + computeRegionIndicators(data[r.name], dates).total,
     0
   );
@@ -616,12 +847,13 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
       computeFlowmeterAnalysis({
         data,
         dates,
+        regions,
         previousData: stored.data[prevMonth.key],
         previousDates: monthDayDates(prevMonth.year, prevMonth.month),
       }),
     // data/dates تتغير مع الشهر والتعبئة؛ stored.data يشمل الشهر السابق
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [stored.data, monthKey]
+    [stored.data, monthKey, regions]
   );
   const insights = useMemo(() => buildFlowmeterInsights(analysis), [analysis]);
   const fmtNum = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 2 });
@@ -690,7 +922,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           />
         </div>
         <div className="text-xs font-bold">
-          {dates.length} يوم · {FLOWMETER_MONTHLY_REGIONS.length} منطقة · TOTAL:{' '}
+          {dates.length} يوم · {regions.length} منطقة · TOTAL:{' '}
           <span className="font-mono-num text-emerald-700 dark:text-emerald-300">{grandTotal.toLocaleString('en-US')}</span>
         </div>
         <input
@@ -721,11 +953,234 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           <Download className="w-3.5 h-3.5" />
           <span>{exporting ? 'جاري التصدير…' : 'تصدير Excel'}</span>
         </button>
+        <button
+          type="button"
+          data-testid="flowmeter-export-pdf-btn"
+          onClick={handleExportPdfSummary}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/50 bg-rose-500/10 px-4 py-2 text-xs font-bold text-rose-700 dark:text-rose-300"
+        >
+          <FileText className="w-3.5 h-3.5" />
+          <span>ملخص PDF للعرض</span>
+        </button>
+        <button
+          type="button"
+          data-testid="flowmeter-regions-manager-btn"
+          onClick={() => setShowRegionsManager((v) => !v)}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-violet-500/50 bg-violet-500/10 px-4 py-2 text-xs font-bold text-violet-700 dark:text-violet-300"
+        >
+          <MapPin className="w-3.5 h-3.5" />
+          <span>{showRegionsManager ? 'إخفاء إدارة الأماكن' : `إدارة الأماكن (${regions.length})`}</span>
+        </button>
         <p className="w-full text-[11px] text-slate-500 dark:text-slate-400">
           سجّل القراءة من النموذج بالأسفل (منطقة، قراءة قبل/بعد، كمية، صورة قراءة)، أو من الجدول الشهري الواسع، أو ارفع ملف Excel قراءة من نفس نوع الملف المرجعي وسيستورده «الاستيراد الذكي» بعد معاينة. الكمية تُحسب تلقائياً (بعد − قبل)، وصورة القراءة تُضغط وتُحفظ محلياً وتُضمّن في Excel.
         </p>
       </div>
 
+
+      {/* إدارة الأماكن/المناطق: إضافة مكان + تحديد عدة أماكن وحذفهم مرة واحدة */}
+      <Collapsible open={showRegionsManager}>
+        <div data-testid="flowmeter-regions-manager" className="glass-surface rounded-2xl p-4 space-y-3 border border-violet-500/40">
+          <div className="flex flex-wrap items-center gap-2">
+            <MapPin className="w-4 h-4 text-violet-600 dark:text-violet-400" aria-hidden="true" />
+            <div className="text-sm font-bold">أماكن القالب — المناطق / المدن ({regions.length})</div>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              حدّد عدة أماكن بمربع الاختيار (Shift+نقرة لنطاق) واحذفهم مرة واحدة، أو أضف مكاناً جديداً.
+              حذف المكان يخفيه من القالب والتصدير ولا يحذف قراءاته وصوره من التخزين.
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="space-y-1 text-[11px] font-bold">
+              <span>اسم المكان الجديد *</span>
+              <input
+                data-testid="flowmeter-new-region-name"
+                value={newRegionName}
+                onChange={(e) => setNewRegionName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAddRegion(); } }}
+                placeholder="مثال: حي النرجس"
+                className="block w-52 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold"
+              />
+            </label>
+            <label className="space-y-1 text-[11px] font-bold">
+              <span>CITY (اختياري)</span>
+              <input
+                data-testid="flowmeter-new-region-city"
+                dir="ltr"
+                value={newRegionCity}
+                onChange={(e) => setNewRegionCity(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAddRegion(); } }}
+                placeholder="Al Narjis"
+                className="block w-44 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold"
+              />
+            </label>
+            <label className="space-y-1 text-[11px] font-bold">
+              <span>الفلوميتر</span>
+              <select
+                data-testid="flowmeter-new-region-meter"
+                value={newRegionMeter}
+                onChange={(e) => setNewRegionMeter(e.target.value as FlowmeterMeterKind)}
+                className="block rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold"
+              >
+                <option value="own">له فلوميتره</option>
+                <option value="shared">نفس الفلوميتر (مشترك)</option>
+                <option value="none">لا يوجد فلوميتر</option>
+              </select>
+            </label>
+            {newRegionMeter === 'shared' && (
+              <label className="space-y-1 text-[11px] font-bold">
+                <span>مجموعة الفلوميتر المشترك *</span>
+                <input
+                  data-testid="flowmeter-new-region-meter-group"
+                  list="flowmeter-meter-groups"
+                  value={newRegionMeterGroup}
+                  onChange={(e) => setNewRegionMeterGroup(e.target.value)}
+                  placeholder="اختر مجموعة أو اكتب اسماً جديداً"
+                  className="block w-52 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold"
+                />
+              </label>
+            )}
+            <datalist id="flowmeter-meter-groups">
+              {flowmeterSharedMeterGroups(regions).map((g) => (
+                <option key={g} value={g} />
+              ))}
+            </datalist>
+            <button
+              type="button"
+              data-testid="flowmeter-add-region-btn"
+              onClick={handleAddRegion}
+              className="accent-btn inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white"
+            >
+              <Plus className="w-4 h-4" /> إضافة مكان
+            </button>
+            {stored.regions && (
+              <button
+                type="button"
+                data-testid="flowmeter-restore-regions-btn"
+                onClick={restoreDefaultRegions}
+                className="rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-bold"
+              >
+                استعادة الأماكن الافتراضية (37)
+              </button>
+            )}
+          </div>
+          {regionEditErrors.length > 0 && (
+            <ul role="alert" className="space-y-1 text-[11px] font-bold text-rose-600 dark:text-rose-300">
+              {regionEditErrors.map((err) => <li key={err}>{err}</li>)}
+            </ul>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <button
+              type="button"
+              data-testid="flowmeter-regions-select-all"
+              onClick={() => setSelectedRegionNames(new Set(regions.map((r) => r.name)))}
+              className="rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 font-bold"
+            >
+              تحديد كل الأماكن ({regions.length})
+            </button>
+            {selectedRegionNames.size > 0 && (
+              <>
+                <span data-testid="flowmeter-regions-selected-count" className="font-bold text-violet-700 dark:text-violet-300">
+                  محدد: {selectedRegionNames.size} مكان
+                </span>
+                <button
+                  type="button"
+                  data-testid="flowmeter-regions-bulk-delete-btn"
+                  onClick={() => deleteRegionsWithConfirm([...selectedRegionNames])}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-400/50 bg-rose-500/10 px-2.5 py-1 font-bold text-rose-700 dark:text-rose-300"
+                >
+                  <Trash2 className="w-3 h-3" /> حذف الأماكن المحددة مرة واحدة ({selectedRegionNames.size})
+                </button>
+                <span className="inline-flex flex-wrap items-center gap-1.5">
+                  <input
+                    data-testid="flowmeter-assign-meter-group"
+                    list="flowmeter-meter-groups"
+                    value={assignMeterGroup}
+                    onChange={(e) => setAssignMeterGroup(e.target.value)}
+                    placeholder="اسم مجموعة الفلوميتر المشترك"
+                    className="w-52 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 font-bold"
+                  />
+                  <button
+                    type="button"
+                    data-testid="flowmeter-regions-assign-shared-btn"
+                    onClick={() => assignSelectedRegionsMeter('shared')}
+                    className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 font-bold text-sky-700 dark:text-sky-300"
+                  >
+                    ربط المحدد بنفس الفلوميتر
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="flowmeter-regions-assign-own-btn"
+                    onClick={() => assignSelectedRegionsMeter('own')}
+                    className="rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 font-bold"
+                  >
+                    فلوميتر خاص لكل محدد
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="flowmeter-regions-assign-none-btn"
+                    onClick={() => assignSelectedRegionsMeter('none')}
+                    className="rounded-lg border border-amber-500/50 bg-amber-500/10 px-2.5 py-1 font-bold text-amber-700 dark:text-amber-300"
+                  >
+                    لا يوجد فلوميتر للمحدد
+                  </button>
+                </span>
+                <button
+                  type="button"
+                  data-testid="flowmeter-regions-clear-selection"
+                  onClick={() => setSelectedRegionNames(new Set())}
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 font-bold"
+                >
+                  إلغاء التحديد
+                </button>
+              </>
+            )}
+          </div>
+
+          <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {regions.map((region, regionIndex) => {
+              const isSelected = selectedRegionNames.has(region.name);
+              const count = regionReadingsCount(region.name);
+              return (
+                <li
+                  key={region.name}
+                  className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs ${
+                    isSelected
+                      ? 'border-violet-500/60 bg-violet-500/10'
+                      : 'border-slate-200 dark:border-slate-700 bg-white/60 dark:bg-slate-900/60'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    data-testid={`flowmeter-region-select-${region.name}`}
+                    aria-label={`تحديد مكان ${region.name}`}
+                    checked={isSelected}
+                    onClick={(e) => toggleRegionSelection(regionIndex, e.shiftKey)}
+                    onChange={() => undefined}
+                    className="h-4 w-4 shrink-0 accent-violet-600"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-bold">{region.name}</span>
+                    <span className="block truncate text-[10px] text-slate-500 dark:text-slate-400">
+                      {region.city ? `${region.city} · ` : ''}{count} قراءة مسجلة · {meterBadge(region)}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={`flowmeter-region-delete-${region.name}`}
+                    aria-label={`حذف مكان ${region.name}`}
+                    title={`حذف مكان «${region.name}» من القالب`}
+                    onClick={() => deleteRegionsWithConfirm([region.name])}
+                    className="shrink-0 rounded-lg border border-rose-400/50 bg-rose-500/10 p-1.5 text-rose-700 dark:text-rose-300"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      </Collapsible>
 
       {/* معاينة الاستيراد الذكي قبل الحفظ */}
       {importPreview && (
@@ -746,7 +1201,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 text-center">
             {[
               ['الشهر المكتشف', importPreview.monthKey],
-              ['المناطق المطابقة', `${importPreview.matchedRegions.length}/${FLOWMETER_MONTHLY_REGIONS.length}`],
+              ['المناطق المطابقة', `${importPreview.matchedRegions.length}/${regions.length}`],
               ['أيام القراءات', String(importPreview.daysCount)],
               ['قراءات كاملة', String(importPreview.readingsCount)],
               ['قراءات ناقصة / سالبة', `${importPreview.partialCount} / ${importPreview.negativeCount}`],
@@ -902,6 +1357,21 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           </div>
         </div>
 
+        {autoBeforeSource && (
+          <p
+            data-testid="flowmeter-auto-before-hint"
+            className="mt-2 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-[11px] font-bold text-sky-800 dark:text-sky-200"
+          >
+            «قبل» مأخوذ تلقائياً من آخر قراءة على نفس الفلوميتر «{autoBeforeSource.group}»:
+            «{autoBeforeSource.region}» بتاريخ {autoBeforeSource.date} كانت «بعد» ={' '}
+            {autoBeforeSource.after.toLocaleString('en-US')} — تقدر تعدّله يدوياً لو احتجت.
+          </p>
+        )}
+        {regions.find((r) => r.name === formRegion)?.meter === 'none' && (
+          <p className="mt-2 rounded-xl border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-[11px] font-bold text-amber-800 dark:text-amber-200">
+            هذا المكان «لا يوجد فلوميتر»؛ أدخل قراءتي قبل وبعد يدوياً.
+          </p>
+        )}
         {(beforeSuggestions.length > 0 || afterSuggestions.length > 0) && (
           <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
             أثناء الكتابة في «قبل/بعد» تظهر قراءات سابقة فعلية لمنطقة «{formRegion}» كاقتراحات للاختيار منها.
@@ -1038,7 +1508,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
             )}
           </div>
         )}
-        {bulkEditOpen && selectedReadings.length > 0 && (
+        <Collapsible open={bulkEditOpen && selectedReadings.length > 0}>
           <div data-testid="flowmeter-bulk-edit-panel" className="rounded-xl border border-sky-500/40 bg-sky-500/5 p-3 space-y-3">
             <div className="text-xs font-bold">
               تعديل {selectedReadings.length} قراءة محددة معاً — اختر لكل حقل: بدون تغيير، أو تعيين قيمة للكل، أو زيادة/نقصان بمقدار (رقم سالب للنقصان)
@@ -1099,7 +1569,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
               </button>
             </div>
           </div>
-        )}
+        </Collapsible>
         {readings.length === 0 ? (
           <p className="text-xs text-slate-500 dark:text-slate-400">
             لا توجد قراءات مسجلة في هذا الشهر بعد. سجّل أول قراءة من النموذج بالأعلى.
@@ -1200,7 +1670,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
         {showMonthlyTable ? 'إخفاء الجدول الشهري الواسع' : 'عرض الجدول الشهري الواسع (معاينة شهرية)'}
       </button>
 
-      {showMonthlyTable && (
+      <Collapsible open={showMonthlyTable}>
       <>
       <p className="text-[11px] text-slate-500 dark:text-slate-400">
         تحديد متعدد في الجدول الشهري: Ctrl+نقرة لإضافة خلايا قراءة، Shift+نقرة لنطاق، نقرة على اسم
@@ -1249,7 +1719,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                   title="تحديد كل خلايا القراءات في الشهر"
                   onClick={() =>
                     setCellSelection(
-                      cellsToSelection(allCells(FLOWMETER_MONTHLY_REGIONS.length, dates.length * 2))
+                      cellsToSelection(allCells(regions.length, dates.length * 2))
                     )
                   }
                   className="hover:underline"
@@ -1266,8 +1736,8 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                     onClick={() =>
                       setCellSelection(
                         cellsToSelection([
-                          ...columnCells(dateIdx * 2, FLOWMETER_MONTHLY_REGIONS.length),
-                          ...columnCells(dateIdx * 2 + 1, FLOWMETER_MONTHLY_REGIONS.length),
+                          ...columnCells(dateIdx * 2, regions.length),
+                          ...columnCells(dateIdx * 2 + 1, regions.length),
                         ])
                       )
                     }
@@ -1291,7 +1761,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
                         onClick={() =>
                           setCellSelection(
                             cellsToSelection(
-                              columnCells(dateIdx * 2 + fieldIdx, FLOWMETER_MONTHLY_REGIONS.length)
+                              columnCells(dateIdx * 2 + fieldIdx, regions.length)
                             )
                           )
                         }
@@ -1307,7 +1777,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
             </tr>
           </thead>
           <tbody className="bg-white dark:bg-slate-900">
-            {FLOWMETER_MONTHLY_REGIONS.map((region, regionIdx) => {
+            {regions.map((region, regionIdx) => {
               const indicators = computeRegionIndicators(data[region.name], dates);
               const photo = photos[region.name];
               return (
@@ -1403,7 +1873,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
         </table>
       </div>
       </>
-      )}
+      </Collapsible>
 
       {/* المؤشرات والتحليل */}
       <div data-testid="flowmeter-analysis" className="glass-surface rounded-2xl p-4 space-y-4">
@@ -1555,7 +2025,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
               </tr>
             </thead>
             <tbody className="bg-white dark:bg-slate-900">
-              {FLOWMETER_MONTHLY_REGIONS.map((region) => {
+              {regions.map((region) => {
                 const ind = computeRegionIndicators(data[region.name], dates);
                 const rank = analysis.ranking.find((r) => r.name === region.name);
                 return (

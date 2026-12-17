@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   FLOWMETER_MONTHLY_REGIONS,
+  addFlowmeterRegion,
+  deleteFlowmeterRegions,
+  findSharedMeterLastReading,
+  flowmeterSharedMeterGroups,
+  setFlowmeterRegionsMeter,
+  normalizeFlowmeterRegions,
+  resolveFlowmeterRegions,
   canDeleteBoard,
   canHideReportsBoard,
   computeCodeIndicator,
@@ -234,4 +241,133 @@ test('bulk edit sets/deltas before, after and quantity atomically', async () => 
   assert.equal(partial.data, data);
   // No edit chosen is an error, not a silent no-op
   assert.ok(bulkEditFlowmeterReadings(data, targets, {}).errors.length >= 1);
+});
+
+
+test('places: add a region/city, reject duplicates and empty names', () => {
+  const added = addFlowmeterRegion(FLOWMETER_MONTHLY_REGIONS, '  حي النرجس  ', 'Al Narjis');
+  assert.deepEqual(added.errors, []);
+  assert.equal(added.regions.length, 38);
+  assert.deepEqual(added.regions[37], { city: 'Al Narjis', name: 'حي النرجس', meter: 'own' });
+  assert.deepEqual(added.changed, ['حي النرجس']);
+  // duplicate (even with different spacing/case) and empty are rejected, list unchanged
+  const dup = addFlowmeterRegion(added.regions, 'حي النرجس');
+  assert.equal(dup.errors.length, 1);
+  assert.equal(dup.regions.length, 38);
+  assert.equal(addFlowmeterRegion(added.regions, '   ').errors.length, 1);
+  assert.ok(addFlowmeterRegion(FLOWMETER_MONTHLY_REGIONS, 'الغزالة FS').errors.length >= 1);
+});
+
+test('places: delete several regions at once, keep at least one', () => {
+  const names = [FLOWMETER_MONTHLY_REGIONS[0].name, FLOWMETER_MONTHLY_REGIONS[1].name, 'غير موجود'];
+  const result = deleteFlowmeterRegions(FLOWMETER_MONTHLY_REGIONS, names);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.regions.length, 35);
+  assert.deepEqual(result.changed, names.slice(0, 2));
+  assert.ok(!result.regions.some((r) => names.includes(r.name)));
+  // deleting everything is refused and changes nothing
+  const all = deleteFlowmeterRegions(
+    FLOWMETER_MONTHLY_REGIONS,
+    FLOWMETER_MONTHLY_REGIONS.map((r) => r.name)
+  );
+  assert.equal(all.errors.length, 1);
+  assert.equal(all.regions.length, 37);
+  assert.equal(deleteFlowmeterRegions(FLOWMETER_MONTHLY_REGIONS, []).errors.length, 1);
+});
+
+test('places: resolve defaults to the 37 builtin and normalizes stored lists', () => {
+  assert.equal(resolveFlowmeterRegions(null).length, 37);
+  assert.equal(resolveFlowmeterRegions(undefined).length, 37);
+  assert.equal(resolveFlowmeterRegions([]).length, 37);
+  const custom = resolveFlowmeterRegions([{ city: 'X', name: 'مكان أ' }]);
+  assert.deepEqual(custom, [{ city: 'X', name: 'مكان أ', meter: 'own' }]);
+  assert.equal(normalizeFlowmeterRegions('nope'), null);
+  assert.deepEqual(
+    normalizeFlowmeterRegions([
+      { name: ' مكان أ ' },
+      { name: 'مكان أ' },
+      { name: '' },
+      'junk',
+      { city: 'Y', name: 'مكان ب' },
+    ]),
+    [
+      { city: '', name: 'مكان أ', meter: 'own' },
+      { city: 'Y', name: 'مكان ب', meter: 'own' },
+    ]
+  );
+});
+
+
+test('meter states from the user image: shared groups, none, own', () => {
+  const byName = new Map(FLOWMETER_MONTHLY_REGIONS.map((r) => [r.name, r]));
+  assert.equal(FLOWMETER_MONTHLY_REGIONS.filter((r) => r.meter === 'shared').length, 19);
+  assert.deepEqual(
+    FLOWMETER_MONTHLY_REGIONS.filter((r) => r.meter === 'none').map((r) => r.name),
+    ['الغزالة المهاش', 'القاعية']
+  );
+  assert.equal(FLOWMETER_MONTHLY_REGIONS.filter((r) => r.meter === 'own').length, 16);
+  assert.deepEqual(flowmeterSharedMeterGroups(FLOWMETER_MONTHLY_REGIONS), [
+    'الغزالة', 'الوسيطاء', 'الهويدى', 'أرينبه والعوشزيه', 'السليمي',
+  ]);
+  // أرينبه والعوشزيه الأربعة على نفس الفلوميتر
+  for (const name of ['ارينبه المنخفضة', 'ارينبه المرتفعة', 'العوشزيه المنخفضة', 'العوشزيه المرتفعة']) {
+    assert.equal(byName.get(name)?.meterGroup, 'أرينبه والعوشزيه');
+  }
+});
+
+test('shared meter: before comes from last after on the same meter (Arinbah example)', () => {
+  const data = {
+    '2026-12': {
+      // الأحد: أرينبه المرتفعة أغلقت على 500
+      'ارينبه المرتفعة': { '2026-12-13': { before: 420, after: 500, updatedAt: 1 } },
+      'العوشزيه المنخفضة': { '2026-12-12': { before: 300, after: 420, updatedAt: 1 } },
+      // قراءة مستقبلية لا تُستخدم، ومكان بفلوميتر خاص لا يدخل المجموعة
+      'ارينبه المنخفضة': { '2026-12-20': { before: 500, after: 900, updatedAt: 2 } },
+      'القصير غضور': { '2026-12-13': { before: 1, after: 9999, updatedAt: 3 } },
+    },
+  };
+  // الاثنين: أرينبه المنخفضة تأخذ «بعد» المرتفعة في «قبل»
+  assert.deepEqual(
+    findSharedMeterLastReading(data, FLOWMETER_MONTHLY_REGIONS, 'ارينبه المنخفضة', '2026-12-14'),
+    { region: 'ارينبه المرتفعة', date: '2026-12-13', after: 500 }
+  );
+  // own / none places get no auto-before
+  assert.equal(findSharedMeterLastReading(data, FLOWMETER_MONTHLY_REGIONS, 'القصير غضور', '2026-12-14'), null);
+  assert.equal(findSharedMeterLastReading(data, FLOWMETER_MONTHLY_REGIONS, 'القاعية', '2026-12-14'), null);
+  // editing the same place/day does not chain from its own after
+  assert.deepEqual(
+    findSharedMeterLastReading(data, FLOWMETER_MONTHLY_REGIONS, 'ارينبه المرتفعة', '2026-12-13'),
+    { region: 'العوشزيه المنخفضة', date: '2026-12-12', after: 420 }
+  );
+});
+
+test('link places to a shared meter / own / none, and add with meter state', () => {
+  const linked = setFlowmeterRegionsMeter(
+    FLOWMETER_MONTHLY_REGIONS,
+    ['القصير غضور', 'المستجده'],
+    'shared',
+    'مجموعة جديدة'
+  );
+  assert.deepEqual(linked.errors, []);
+  assert.ok(linked.regions.filter((r) => r.meterGroup === 'مجموعة جديدة').length === 2);
+  assert.equal(setFlowmeterRegionsMeter(FLOWMETER_MONTHLY_REGIONS, ['القصير غضور'], 'shared', ' ').errors.length, 1);
+  const none = setFlowmeterRegionsMeter(linked.regions, ['القصير غضور'], 'none');
+  assert.equal(none.regions.find((r) => r.name === 'القصير غضور')?.meter, 'none');
+  assert.equal(none.regions.find((r) => r.name === 'القصير غضور')?.meterGroup, undefined);
+  const added = addFlowmeterRegion(FLOWMETER_MONTHLY_REGIONS, 'حي جديد', '', {
+    meter: 'shared',
+    meterGroup: 'الغزالة',
+  });
+  assert.equal(added.regions[37].meterGroup, 'الغزالة');
+  assert.equal(
+    addFlowmeterRegion(FLOWMETER_MONTHLY_REGIONS, 'حي آخر', '', { meter: 'shared' }).errors.length,
+    1
+  );
+  // stored custom list round-trips meter state; shared without group degrades to own
+  assert.deepEqual(normalizeFlowmeterRegions([{ name: 'أ', meter: 'shared', meterGroup: 'س' }]), [
+    { city: '', name: 'أ', meter: 'shared', meterGroup: 'س' },
+  ]);
+  assert.deepEqual(normalizeFlowmeterRegions([{ name: 'أ', meter: 'shared' }]), [
+    { city: '', name: 'أ', meter: 'own' },
+  ]);
 });

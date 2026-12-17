@@ -207,14 +207,16 @@ html.dark .glass-surface {
 @keyframes appWindowEnter {
   from {
     opacity: 0;
+    transform: translateY(-14px);
   }
   to {
     opacity: 1;
+    transform: translateY(0);
   }
 }
 
 .app-window-enter {
-  animation: appWindowEnter 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: appWindowEnter 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .low-spec-mode .app-window-enter,
@@ -721,4 +723,109 @@ html:not(.dark) select optgroup {
 html.dark [role="listbox"],
 html.dark [role="menu"] {
   color-scheme: dark;
+}
+
+/* ── أنيميشن النزول والطلوع: فتح/غلق النوافذ والأقسام بنعومة ── */
+.wfm-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translateY(-8px);
+  transition:
+    grid-template-rows 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.26s ease,
+    transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.wfm-collapse-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: translateY(0);
+}
+.wfm-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* نافذة تنزل من أعلى عند الفتح (بدل ظهور مفاجئ/تلاشي فقط) */
+@keyframes wfmWindowDown {
+  from {
+    opacity: 0;
+    transform: translateY(-18px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.wfm-window-down {
+  animation: wfmWindowDown 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: top center;
+}
+/* نافذة/ورقة تطلع من أسفل (مناسبة للجوال والقوائم السفلية) */
+@keyframes wfmWindowUp {
+  from {
+    opacity: 0;
+    transform: translateY(22px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.wfm-window-up {
+  animation: wfmWindowUp 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: bottom center;
+}
+/* خلفية النافذة تتلاشى بنعومة معها */
+@keyframes wfmBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.wfm-backdrop-in {
+  animation: wfmBackdropIn 0.24s ease both;
+}
+/* سهم/أيقونة الفتح والغلق تدور بنعومة */
+.wfm-chevron {
+  transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.wfm-chevron-open {
+  transform: rotate(180deg);
+}
+
+.low-spec-mode .wfm-collapse,
+.low-spec-mode .wfm-window-down,
+.low-spec-mode .wfm-window-up,
+.low-spec-mode .wfm-backdrop-in,
+.low-spec-mode .wfm-chevron {
+  animation: none !important;
+  transition: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wfm-collapse,
+  .wfm-window-down,
+  .wfm-window-up,
+  .wfm-backdrop-in,
+  .wfm-chevron {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* نوافذ المودال الحالية (خلفية ثابتة + لوحة وسطية): تنزل بنعومة عند الفتح
+   دون تعديل كل نافذة على حدة؛ من يستخدم motion يبقى تحكمه هو الغالب. */
+div[class*="fixed"][class*="inset-0"][class*="items-center"][class*="justify-center"] {
+  animation: wfmBackdropIn 0.24s ease both;
+}
+div[class*="fixed"][class*="inset-0"][class*="items-center"][class*="justify-center"] > :first-child {
+  animation: wfmWindowDown 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.low-spec-mode div[class*="fixed"][class*="inset-0"][class*="items-center"][class*="justify-center"],
+.low-spec-mode div[class*="fixed"][class*="inset-0"][class*="items-center"][class*="justify-center"] > :first-child {
+  animation: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  div[class*="fixed"][class*="inset-0"][class*="items-center"][class*="justify-center"],
+  div[class*="fixed"][class*="inset-0"][class*="items-center"][class*="justify-center"] > :first-child {
+    animation: none !important;
+  }
 }

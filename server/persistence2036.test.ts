@@ -154,10 +154,18 @@ test('approval backup merge never downgrades approved to pending', () => {
 
 test('free-only: no WhatsApp Business API in UI/settings or sending paths', async () => {
   const { readFileSync } = await import('node:fs');
-  const card = readFileSync(
-    new URL('../src/components/WhatsAppSettingsCard.tsx', import.meta.url),
+  // بطاقة «بلاغات الجروب وExcel اليومي — مجاناً» حُذفت من الداشبورد بطلب المستخدم
+  const { existsSync } = await import('node:fs');
+  assert.equal(
+    existsSync(new URL('../src/components/WhatsAppSettingsCard.tsx', import.meta.url)),
+    false
+  );
+  const dashboard = readFileSync(
+    new URL('../src/components/OwnerDashboardView.tsx', import.meta.url),
     'utf8'
   );
+  assert.ok(!dashboard.includes('WhatsAppSettingsCard'));
+  const card = '';
   const modal = readFileSync(
     new URL('../src/components/WhatsAppImportModal.tsx', import.meta.url),
     'utf8'
@@ -170,10 +178,7 @@ test('free-only: no WhatsApp Business API in UI/settings or sending paths', asyn
     assert.ok(!source.includes('رقم الأعمال'), 'no business number in UI');
     assert.ok(!source.includes('receiverPhone'), 'no receiver/business field in UI');
   }
-  // Free path is the base, explained in simple Arabic; paste import stays.
-  assert.ok(card.includes('التطبيق المرافق'));
-  assert.ok(card.includes('تيليجرام'));
-  assert.ok(card.includes('مجاناً'));
+  // Paste import stays free.
   assert.ok(modal.includes('لصق / تصدير'));
   // Server sending no longer calls the Business API at all.
   assert.ok(!server.includes('sendWhatsAppAlert('), 'no business alert sends');

@@ -48,11 +48,31 @@ test('sync password prompt is skippable (app entry never blocked)', async () => 
   assert.match(html, /كلمة سر المزامنة/);
 });
 
-test('dashboard has one sync-requests section and no access/user approval UI', () => {
+test('dashboard: sync merged into user data, no separate sync-requests nav', () => {
   const dash = read('src/components/OwnerDashboardView.tsx');
-  assert.match(dash, /طلبات المزامنة/);
-  assert.match(dash, /dashboard-tab-sync-requests/);
+  // قسم المزامنة وصلاحيات المستخدمين داخل «بيانات المستخدمين» في مكان واحد
+  assert.match(dash, /المزامنة وصلاحيات المستخدمين/);
   assert.match(dash, /dashboard-sync-requests-section/);
+  assert.match(dash, /dashboard-users-section/);
+  assert.ok(
+    dash.indexOf('dashboard-users-section') < dash.indexOf('dashboard-sync-requests-section'),
+    'sync panel lives inside the users section'
+  );
+  // لا قسم/تبويب «طلبات المزامنة» مستقل في القائمة الجانبية أو العلوية
+  assert.doesNotMatch(dash, /dashboard-tab-sync-requests/);
+  assert.doesNotMatch(dash, /'syncRequests'/);
+  // كل المميزات باقية: موافقة/إيقاف، حظر/فك، حذف، كلمة السر
+  for (const id of [
+    'approve-sync-request-',
+    'suspend-sync-request-',
+    'block-sync-user-',
+    'unblock-sync-user-',
+    'delete-sync-user-',
+    'reset-user-password-',
+    'force-password-change-',
+  ]) {
+    assert.match(dash, new RegExp(id));
+  }
   assert.doesNotMatch(dash, /طلبات الدخول|موافقة المستخدمين/);
   assert.doesNotMatch(dash, /join-request|joinRequests|loginMode/);
   const modal = read('src/components/DashboardLoginModal.tsx');

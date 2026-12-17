@@ -68,6 +68,8 @@ import {
   type AnalyticsPanelId,
 } from '../utils/analyticsConfig';
 import { useLanguage } from '../utils/i18n';
+import { Collapsible } from './Collapsible';
+import { buildSmartAnalyticsSummary } from '../utils/smartAnalyticsInsights';
 
 // Power-BI-style indicators load on demand inside the analytics route.
 const InteractiveIndicators = lazy(() =>
@@ -467,6 +469,14 @@ export const ComprehensiveAnalyticsView: React.FC<
         ? activeTemplateReports.filter((r) => r.monthYear === scopedMonth)
         : activeTemplateReports,
     [activeTemplateReports, scopedMonth]
+  );
+
+  const smartSummary = useMemo(
+    () =>
+      buildSmartAnalyticsSummary(scopedReports, {
+        thresholdMinutes: effectiveThreshold,
+      }),
+    [scopedReports, effectiveThreshold]
   );
 
   const flowmeterAnalytics = useMemo(() => {
@@ -1134,6 +1144,61 @@ export const ComprehensiveAnalyticsView: React.FC<
         </Suspense>
       )}
 
+
+      {/* تحليل ذكي: اتجاه وتوقع وشذوذ وتركّز وجودة بيانات من السجلات نفسها */}
+      {smartSummary.insights.length > 0 && (
+        <section
+          data-testid="smart-analytics-insights"
+          className="glass-surface rounded-[1.75rem] p-5 space-y-4 border border-violet-500/30"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Sparkles className="w-5 h-5 text-violet-500" aria-hidden="true" />
+            <h2 className="text-sm font-black text-slate-900 dark:text-slate-50">
+              {isEn ? 'Smart Analysis' : 'التحليل الذكي'}
+            </h2>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              {isEn
+                ? `Trend, forecast, anomalies, concentration and data quality from ${smartSummary.total} records`
+                : `اتجاه وتوقع وأيام شاذة وتركّز وجودة بيانات من ${smartSummary.total} سجلاً فعلياً`}
+            </span>
+            {smartSummary.forecastNext7Days !== null && (
+              <span
+                data-testid="smart-forecast-7d"
+                className="ms-auto rounded-full border border-violet-500/40 bg-violet-500/10 px-3 py-1 text-[11px] font-bold text-violet-700 dark:text-violet-300"
+              >
+                {isEn
+                  ? `Next 7 days ≈ ${smartSummary.forecastNext7Days}`
+                  : `توقع 7 أيام قادمة ≈ ${smartSummary.forecastNext7Days} سجلاً`}
+              </span>
+            )}
+          </div>
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            {smartSummary.insights.map((insight) => (
+              <article
+                key={insight.id}
+                data-testid={`smart-insight-${insight.id}`}
+                className={`rounded-2xl border p-4 space-y-1.5 ${
+                  insight.severity === 'high'
+                    ? 'border-rose-500/50 bg-rose-500/10'
+                    : insight.severity === 'medium'
+                      ? 'border-amber-500/50 bg-amber-500/10'
+                      : insight.severity === 'positive'
+                        ? 'border-emerald-500/50 bg-emerald-500/10'
+                        : 'border-sky-500/40 bg-sky-500/5'
+                }`}
+              >
+                <h3 className="text-xs font-black text-slate-900 dark:text-slate-50">
+                  {isEn ? insight.titleEn : insight.titleAr}
+                </h3>
+                <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                  {isEn ? insight.detailEn : insight.detailAr}
+                </p>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Smooth Animated Template Workspace Wrapper */}
       <AnimatePresence mode="wait">
         <motion.div
@@ -1179,7 +1244,7 @@ export const ComprehensiveAnalyticsView: React.FC<
         </div>
       )}
 
-      {customizerOpen && (
+      <Collapsible open={customizerOpen}>
         <div
           data-testid="analytics-customizer-drawer"
           className="glass-surface rounded-2xl p-4 space-y-3 border border-sky-500/30"
@@ -1248,7 +1313,7 @@ export const ComprehensiveAnalyticsView: React.FC<
               })}
           </div>
         </div>
-      )}
+      </Collapsible>
 
       {/* Specialized Flowmeter / Water Distribution Analytics */}
       {activeFormModel.mode === 'flowmeter' && flowmeterAnalytics && (

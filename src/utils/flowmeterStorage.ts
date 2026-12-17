@@ -20,11 +20,20 @@ import {
   PRE_UPGRADE_BACKUP_KEY,
   IDB_PRE_UPGRADE_BACKUP_KEY,
 } from './appStorage';
-import type { FlowmeterDayEntry, FlowmeterMonthData } from './flowmeterMonthlyTemplate';
+import {
+  normalizeFlowmeterRegions,
+  type FlowmeterDayEntry,
+  type FlowmeterMonthData,
+  type FlowmeterRegion,
+} from './flowmeterMonthlyTemplate';
 
 export interface FlowmeterStoredState {
   data: Record<string, FlowmeterMonthData>;
   photos: Record<string, Record<string, string>>;
+  /** أماكن/مناطق مخصصة أضافها/حذفها المستخدم؛ غائبة = المناطق المدمجة الـ37. */
+  regions?: FlowmeterRegion[];
+  /** وقت آخر تعديل لقائمة الأماكن؛ الأحدث يفوز عند الدمج حتى لا ترجع أماكن محذوفة. */
+  regionsUpdatedAt?: number;
 }
 
 export type FlowmeterLsLike = Pick<
@@ -118,7 +127,19 @@ export function normalizeFlowmeterState(raw: unknown): FlowmeterStoredState | nu
       if (Object.keys(clean).length > 0) photos[month] = clean;
     }
   }
-  return { data, photos };
+  const regions = normalizeFlowmeterRegions(raw.regions);
+  return {
+    data,
+    photos,
+    ...(regions
+      ? {
+          regions,
+          ...(typeof raw.regionsUpdatedAt === 'number' && Number.isFinite(raw.regionsUpdatedAt)
+            ? { regionsUpdatedAt: raw.regionsUpdatedAt }
+            : {}),
+        }
+      : {}),
+  };
 }
 
 export function parseFlowmeterStoredRaw(raw: string | null): FlowmeterStoredState | null {
@@ -144,6 +165,8 @@ export function countFlowmeterPhotos(state: FlowmeterStoredState): number {
 }
 
 export function isEmptyFlowmeterState(state: FlowmeterStoredState): boolean {
+  // تخصيص الأماكن وحده (إضافة/حذف مكان بلا قراءات بعد) حالة حقيقية يجب حفظها
+  if (state.regionsUpdatedAt !== undefined) return false;
   return countFlowmeterReadings(state) === 0 && countFlowmeterPhotos(state) === 0;
 }
 
@@ -193,6 +216,11 @@ export function mergeFlowmeterStates(
     }
     data[month] = regions;
   }
+  // قائمة الأماكن: الأحدث تعديلاً تفوز كاملةً (لا اتحاد) حتى لا تُحيي نسخة
+  // قديمة أماكن حذفها المستخدم؛ ومن خصّص أماكنه يفوز على من لم يخصّص.
+  const pAt = primary.regions ? (primary.regionsUpdatedAt ?? 0) : -1;
+  const sAt = secondary.regions ? (secondary.regionsUpdatedAt ?? 0) : -1;
+  const regionsWinner = pAt >= sAt ? primary : secondary;
   const photos: FlowmeterStoredState['photos'] = {};
   const photoMonths = new Set([
     ...Object.keys(secondary.photos),
@@ -201,7 +229,18 @@ export function mergeFlowmeterStates(
   for (const month of photoMonths) {
     photos[month] = { ...(secondary.photos[month] || {}), ...(primary.photos[month] || {}) };
   }
-  return { data, photos };
+  return {
+    data,
+    photos,
+    ...(regionsWinner.regions
+      ? {
+          regions: regionsWinner.regions,
+          ...(regionsWinner.regionsUpdatedAt !== undefined
+            ? { regionsUpdatedAt: regionsWinner.regionsUpdatedAt }
+            : {}),
+        }
+      : {}),
+  };
 }
 
 /** JSON قانوني بمفاتيح مرتبة للمطابقة الحرفية بعد إعادة القراءة. */

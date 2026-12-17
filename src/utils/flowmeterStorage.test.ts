@@ -6,7 +6,9 @@ import {
   flowmeterIdbKey,
   flowmeterLegacyKey,
   loadFlowmeterStored,
+  isEmptyFlowmeterState,
   mergeFlowmeterStates,
+  normalizeFlowmeterState,
   relievePreUpgradeBackup,
   saveFlowmeterStored,
   type FlowmeterAsyncKv,
@@ -265,4 +267,39 @@ test('createPreUpgradeBackup no longer duplicates huge values into localStorage'
   assert.equal(parsed.data.balaghat_settings_v1, '{"theme":"dark"}');
   assert.ok((ls.getItem(PRE_UPGRADE_BACKUP_KEY) || '').length < 1000);
   assert.ok(flowmeterIdbKey('tab-1').includes('tab-1'));
+});
+
+
+test('custom places persist, newest list wins merges, deleted places never resurrect', () => {
+  const custom: FlowmeterStoredState = {
+    data: {},
+    photos: {},
+    regions: [{ city: '', name: 'حي النرجس', meter: 'own' }],
+    regionsUpdatedAt: 2000,
+  };
+  // normalize round-trips the custom list
+  assert.deepEqual(normalizeFlowmeterState(JSON.parse(JSON.stringify(custom))), custom);
+  // a places-only customization is a real state worth saving (not "empty")
+  assert.equal(isEmptyFlowmeterState(custom), false);
+  assert.equal(isEmptyFlowmeterState({ data: {}, photos: {} }), true);
+  // older copy with the default-ish longer list must not resurrect deleted places
+  const older: FlowmeterStoredState = {
+    data: {},
+    photos: {},
+    regions: [
+      { city: '', name: 'حي النرجس' },
+      { city: '', name: 'مكان محذوف' },
+    ],
+    regionsUpdatedAt: 1000,
+  };
+  assert.deepEqual(mergeFlowmeterStates(custom, older).regions, custom.regions);
+  assert.deepEqual(mergeFlowmeterStates(older, custom).regions, custom.regions);
+  // customized beats never-customized, and readings still merge by union
+  const withReading: FlowmeterStoredState = {
+    data: { '2026-12': { 'حي النرجس': { '2026-12-01': { before: 1, after: 4 } } } },
+    photos: {},
+  };
+  const merged = mergeFlowmeterStates(withReading, custom);
+  assert.deepEqual(merged.regions, custom.regions);
+  assert.equal(merged.data['2026-12']['حي النرجس']['2026-12-01'].after, 4);
 });

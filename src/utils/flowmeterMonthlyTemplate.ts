@@ -3,51 +3,288 @@ import type { CodeTemplateDefinition, PublicSharedTemplate } from './templatesCl
 export const FLOWMETER_MONTHLY_TEMPLATE_ID = 'builtin_flowmeter_monthly_quantities';
 export const FLOWMETER_MONTHLY_TEMPLATE_NAME = 'قراءة الفلوميتر + الكمية';
 
+export type FlowmeterMeterKind = 'own' | 'shared' | 'none';
+
 export interface FlowmeterRegion {
   city: string;
   name: string;
+  /**
+   * حالة الفلوميتر: own = له فلوميتره، shared = يشترك في نفس الفلوميتر مع
+   * أماكن أخرى (meterGroup)، none = لا يوجد فلوميتر. غائبة = own.
+   */
+  meter?: FlowmeterMeterKind;
+  /** اسم مجموعة الفلوميتر المشترك عند meter='shared'. */
+  meterGroup?: string;
 }
 
-/** الأسماء الدقيقة كما في ملف Excel المرجعي (37 منطقة)، بترتيب الصفوف نفسه. */
+/** الأسماء الدقيقة كما في ملف Excel المرجعي (37 منطقة)، بترتيب الصفوف نفسه، وحالة الفلوميتر كما في صورة المستخدم: «نفس الفلوميتر» لمجموعات مشتركة، و«لا يوجد فلوميتر» للمهاش والقاعية، والباقي له فلوميتره. */
 export const FLOWMETER_MONTHLY_REGIONS: readonly FlowmeterRegion[] = [
-  { city: 'Northern Striped al-ghazalat', name: 'الغزالة المخطط الشمالي' },
-  { city: 'al-ghazalat Development Housing', name: 'الغزالة الإسكان' },
-  { city: 'Western striped al-ghazalat', name: 'الغزالة المخطط الغربي والشرقي والعوده' },
-  { city: 'al-ghazalat old', name: 'الغزاله القديمة' },
-  { city: 'al-ghazalat Mahash', name: 'الغزالة المهاش' },
-  { city: 'qusir ghuder', name: 'القصير غضور' },
-  { city: 'al-ghazalat fs', name: 'الغزالة FS' },
-  { city: 'Bzakha FS', name: 'بزاخة FS' },
-  { city: 'DARH', name: 'الدارة FS' },
-  { city: 'qaaia FS', name: 'القاعية FS' },
-  { city: 'rodah FS', name: 'الروضة FS' },
-  { city: 'al-wsaita (ground Rodah)', name: 'الوسيطاء الحفن 1' },
-  { city: '', name: 'الوسيطاء الحفن 2' },
-  { city: '', name: 'الوسيطاء دوار الأمير' },
-  { city: '', name: 'الوسيطاء حي الشايع' },
-  { city: '', name: 'الوسيطاء المركز والقعقاع' },
-  { city: '', name: 'الروضة الجديدة' },
-  { city: 'High Rodah', name: 'الروضة القديمة' },
-  { city: 'riea al-bakr', name: 'ريع البكر والجنفاء' },
-  { city: 'al-sdaaia, badayie aleulya', name: 'الصداعيه , بدائع الصداعية ، الأبيض ، بدائع العليا' },
-  { city: 'al-moatarda', name: 'المعترضة' },
-  { city: 'al-howedy', name: 'الهويدى المنخفضة' },
-  { city: '', name: 'الهويدى المرتفعة' },
-  { city: 'al-ashwzia', name: 'ارينبه المنخفضة' },
-  { city: '', name: 'ارينبه المرتفعة' },
-  { city: 'arinbah', name: 'العوشزيه المنخفضة' },
-  { city: '', name: 'العوشزيه المرتفعة' },
-  { city: 'mostgda', name: 'المستجده' },
-  { city: "AL Qa'iyah", name: 'القاعية' },
-  { city: 'uqla bin jibrin', name: 'عقلة بن جبرين' },
-  { city: 'al-durbh', name: 'الضربه' },
-  { city: 'al-Oash', name: 'العش' },
-  { city: 'Alsahwah', name: 'الصهوه' },
-  { city: 'SULAYMI', name: 'السليمي القديمه' },
-  { city: '', name: 'المخطط الجديد' },
-  { city: '', name: 'المخطط القديم' },
-  { city: 'SULAYMI fs', name: 'السليمي FS' },
+  { city: 'Northern Striped al-ghazalat', name: 'الغزالة المخطط الشمالي', meter: 'shared', meterGroup: 'الغزالة' },
+  { city: 'al-ghazalat Development Housing', name: 'الغزالة الإسكان', meter: 'shared', meterGroup: 'الغزالة' },
+  { city: 'Western striped al-ghazalat', name: 'الغزالة المخطط الغربي والشرقي والعوده', meter: 'shared', meterGroup: 'الغزالة' },
+  { city: 'al-ghazalat old', name: 'الغزاله القديمة', meter: 'shared', meterGroup: 'الغزالة' },
+  { city: 'al-ghazalat Mahash', name: 'الغزالة المهاش', meter: 'none' },
+  { city: 'qusir ghuder', name: 'القصير غضور', meter: 'own' },
+  { city: 'al-ghazalat fs', name: 'الغزالة FS', meter: 'own' },
+  { city: 'Bzakha FS', name: 'بزاخة FS', meter: 'own' },
+  { city: 'DARH', name: 'الدارة FS', meter: 'own' },
+  { city: 'qaaia FS', name: 'القاعية FS', meter: 'own' },
+  { city: 'rodah FS', name: 'الروضة FS', meter: 'own' },
+  { city: 'al-wsaita (ground Rodah)', name: 'الوسيطاء الحفن 1', meter: 'shared', meterGroup: 'الوسيطاء' },
+  { city: '', name: 'الوسيطاء الحفن 2', meter: 'shared', meterGroup: 'الوسيطاء' },
+  { city: '', name: 'الوسيطاء دوار الأمير', meter: 'shared', meterGroup: 'الوسيطاء' },
+  { city: '', name: 'الوسيطاء حي الشايع', meter: 'shared', meterGroup: 'الوسيطاء' },
+  { city: '', name: 'الوسيطاء المركز والقعقاع', meter: 'shared', meterGroup: 'الوسيطاء' },
+  { city: '', name: 'الروضة الجديدة', meter: 'shared', meterGroup: 'الوسيطاء' },
+  { city: 'High Rodah', name: 'الروضة القديمة', meter: 'own' },
+  { city: 'riea al-bakr', name: 'ريع البكر والجنفاء', meter: 'own' },
+  { city: 'al-sdaaia, badayie aleulya', name: 'الصداعيه , بدائع الصداعية ، الأبيض ، بدائع العليا', meter: 'own' },
+  { city: 'al-moatarda', name: 'المعترضة', meter: 'own' },
+  { city: 'al-howedy', name: 'الهويدى المنخفضة', meter: 'shared', meterGroup: 'الهويدى' },
+  { city: '', name: 'الهويدى المرتفعة', meter: 'shared', meterGroup: 'الهويدى' },
+  { city: 'al-ashwzia', name: 'ارينبه المنخفضة', meter: 'shared', meterGroup: 'أرينبه والعوشزيه' },
+  { city: '', name: 'ارينبه المرتفعة', meter: 'shared', meterGroup: 'أرينبه والعوشزيه' },
+  { city: 'arinbah', name: 'العوشزيه المنخفضة', meter: 'shared', meterGroup: 'أرينبه والعوشزيه' },
+  { city: '', name: 'العوشزيه المرتفعة', meter: 'shared', meterGroup: 'أرينبه والعوشزيه' },
+  { city: 'mostgda', name: 'المستجده', meter: 'own' },
+  { city: "AL Qa'iyah", name: 'القاعية', meter: 'none' },
+  { city: 'uqla bin jibrin', name: 'عقلة بن جبرين', meter: 'own' },
+  { city: 'al-durbh', name: 'الضربه', meter: 'own' },
+  { city: 'al-Oash', name: 'العش', meter: 'own' },
+  { city: 'Alsahwah', name: 'الصهوه', meter: 'own' },
+  { city: 'SULAYMI', name: 'السليمي القديمه', meter: 'shared', meterGroup: 'السليمي' },
+  { city: '', name: 'المخطط الجديد', meter: 'shared', meterGroup: 'السليمي' },
+  { city: '', name: 'المخطط القديم', meter: 'shared', meterGroup: 'السليمي' },
+  { city: 'SULAYMI fs', name: 'السليمي FS', meter: 'own' },
 ];
+
+// ---------- أماكن/مناطق قابلة للإضافة والحذف من القالب نفسه ----------
+
+export const FLOWMETER_MAX_REGIONS = 200;
+
+function cleanRegionText(raw: unknown): string {
+  return typeof raw === 'string'
+    ? raw.replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 90)
+    : '';
+}
+
+/** مفتاح مقارنة اسم المكان: تجاهل حالة الأحرف والمسافات الزائدة. */
+export function flowmeterRegionKey(name: string): string {
+  return cleanRegionText(name).toLocaleLowerCase('ar');
+}
+
+/**
+ * تطبيع قائمة أماكن مخزنة: أسماء نظيفة فريدة بترتيبها. قائمة فارغة/تالفة
+ * تعني «غير مخصصة» فيرجع null لاستخدام المناطق المدمجة الـ37.
+ */
+export function normalizeFlowmeterRegions(raw: unknown): FlowmeterRegion[] | null {
+  if (!Array.isArray(raw)) return null;
+  const regions: FlowmeterRegion[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const name = cleanRegionText(rec.name);
+    if (!name) continue;
+    const key = flowmeterRegionKey(name);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const meter: FlowmeterMeterKind =
+      rec.meter === 'shared' || rec.meter === 'none' ? rec.meter : 'own';
+    const meterGroup = meter === 'shared' ? cleanRegionText(rec.meterGroup) : '';
+    regions.push({
+      city: cleanRegionText(rec.city),
+      name,
+      meter: meter === 'shared' && !meterGroup ? 'own' : meter,
+      ...(meter === 'shared' && meterGroup ? { meterGroup } : {}),
+    });
+    if (regions.length >= FLOWMETER_MAX_REGIONS) break;
+  }
+  return regions.length > 0 ? regions : null;
+}
+
+/** أماكن القالب الحالية: المخصصة إن وُجدت، وإلا المناطق المدمجة الـ37. */
+export function resolveFlowmeterRegions(
+  custom: readonly FlowmeterRegion[] | null | undefined
+): FlowmeterRegion[] {
+  return normalizeFlowmeterRegions(custom) ?? [...FLOWMETER_MONTHLY_REGIONS];
+}
+
+export interface FlowmeterRegionEditResult {
+  regions: FlowmeterRegion[];
+  errors: string[];
+  /** أسماء الأماكن المضافة/المحذوفة فعلياً. */
+  changed: string[];
+}
+
+/** إضافة مكان (منطقة/مدينة) لنهاية القالب؛ الاسم فريد لأنه مفتاح القراءات. */
+export function addFlowmeterRegion(
+  regions: readonly FlowmeterRegion[],
+  name: string,
+  city = '',
+  options: { meter?: FlowmeterMeterKind; meterGroup?: string } = {}
+): FlowmeterRegionEditResult {
+  const cleanName = cleanRegionText(name);
+  if (!cleanName) return { regions: [...regions], errors: ['أدخل اسم المكان (المنطقة أو المدينة).'], changed: [] };
+  if (regions.length >= FLOWMETER_MAX_REGIONS) {
+    return { regions: [...regions], errors: [`الحد الأقصى ${FLOWMETER_MAX_REGIONS} مكاناً في القالب.`], changed: [] };
+  }
+  if (regions.some((r) => flowmeterRegionKey(r.name) === flowmeterRegionKey(cleanName))) {
+    return { regions: [...regions], errors: [`المكان «${cleanName}» موجود بالفعل في القالب.`], changed: [] };
+  }
+  const meter: FlowmeterMeterKind =
+    options.meter === 'shared' || options.meter === 'none' ? options.meter : 'own';
+  const meterGroup = cleanRegionText(options.meterGroup);
+  if (meter === 'shared' && !meterGroup) {
+    return {
+      regions: [...regions],
+      errors: ['اختر أو اكتب اسم مجموعة الفلوميتر المشترك لهذا المكان.'],
+      changed: [],
+    };
+  }
+  return {
+    regions: [
+      ...regions,
+      {
+        city: cleanRegionText(city),
+        name: cleanName,
+        meter,
+        ...(meter === 'shared' ? { meterGroup } : {}),
+      },
+    ],
+    errors: [],
+    changed: [cleanName],
+  };
+}
+
+/**
+ * حذف عدة أماكن مرة واحدة من القالب. لا تُحذف قراءاتها ولا صورها من
+ * التخزين (تبقى مخفية وتعود لو أُعيد إضافة نفس الاسم)، ويُرفض حذف كل
+ * الأماكن حتى يبقى في القالب مكان واحد على الأقل.
+ */
+export function deleteFlowmeterRegions(
+  regions: readonly FlowmeterRegion[],
+  names: readonly string[]
+): FlowmeterRegionEditResult {
+  const wanted = new Set(names.map(flowmeterRegionKey));
+  const removed = regions.filter((r) => wanted.has(flowmeterRegionKey(r.name)));
+  if (removed.length === 0) {
+    return { regions: [...regions], errors: ['لا توجد أماكن محددة موجودة في القالب لحذفها.'], changed: [] };
+  }
+  if (removed.length >= regions.length) {
+    return {
+      regions: [...regions],
+      errors: ['لا يمكن حذف كل الأماكن؛ يجب أن يبقى مكان واحد على الأقل في القالب.'],
+      changed: [],
+    };
+  }
+  return {
+    regions: regions.filter((r) => !wanted.has(flowmeterRegionKey(r.name))),
+    errors: [],
+    changed: removed.map((r) => r.name),
+  };
+}
+
+
+/** أسماء مجموعات الفلوميتر المشترك الموجودة حالياً، بترتيب ظهورها. */
+export function flowmeterSharedMeterGroups(
+  regions: readonly FlowmeterRegion[]
+): string[] {
+  const groups: string[] = [];
+  for (const r of regions) {
+    if (r.meter === 'shared' && r.meterGroup && !groups.includes(r.meterGroup)) {
+      groups.push(r.meterGroup);
+    }
+  }
+  return groups;
+}
+
+/**
+ * ربط أماكن محددة بحالة فلوميتر: مجموعة مشتركة واحدة («نفس الفلوميتر»)،
+ * أو فلوميتر خاص لكل مكان، أو «لا يوجد فلوميتر».
+ */
+export function setFlowmeterRegionsMeter(
+  regions: readonly FlowmeterRegion[],
+  names: readonly string[],
+  meter: FlowmeterMeterKind,
+  meterGroup = ''
+): FlowmeterRegionEditResult {
+  const wanted = new Set(names.map(flowmeterRegionKey));
+  const targets = regions.filter((r) => wanted.has(flowmeterRegionKey(r.name)));
+  if (targets.length === 0) {
+    return { regions: [...regions], errors: ['لا توجد أماكن محددة موجودة في القالب.'], changed: [] };
+  }
+  const group = cleanRegionText(meterGroup);
+  if (meter === 'shared' && !group) {
+    return {
+      regions: [...regions],
+      errors: ['اكتب اسم مجموعة الفلوميتر المشترك أولاً.'],
+      changed: [],
+    };
+  }
+  return {
+    regions: regions.map((r) =>
+      wanted.has(flowmeterRegionKey(r.name))
+        ? {
+            city: r.city,
+            name: r.name,
+            meter,
+            ...(meter === 'shared' ? { meterGroup: group } : {}),
+          }
+        : r
+    ),
+    errors: [],
+    changed: targets.map((r) => r.name),
+  };
+}
+
+export interface FlowmeterSharedLastReading {
+  region: string;
+  date: string;
+  /** قراءة «بعد» (إغلاق) آخر مكان على نفس الفلوميتر. */
+  after: number;
+}
+
+/**
+ * آخر قراءة مسجلة على نفس الفلوميتر المشترك حتى تاريخ التسجيل: أحدث «بعد»
+ * لأي مكان في نفس المجموعة (بما فيه المكان نفسه في يوم سابق، وباستثناء
+ * قراءة نفس المكان في نفس اليوم عند تعديلها). تُستخدم لتعبئة «قبل» تلقائياً:
+ * مثال أرينبه المرتفعة الأحد «بعد» تصبح «قبل» أرينبه المنخفضة الاثنين.
+ */
+export function findSharedMeterLastReading(
+  dataByMonth: Record<string, FlowmeterMonthData>,
+  regions: readonly FlowmeterRegion[],
+  regionName: string,
+  formDate: string
+): FlowmeterSharedLastReading | null {
+  const target = regions.find((r) => r.name === regionName);
+  if (!target || target.meter !== 'shared' || !target.meterGroup) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(formDate)) return null;
+  const groupNames = new Set(
+    regions
+      .filter((r) => r.meter === 'shared' && r.meterGroup === target.meterGroup)
+      .map((r) => r.name)
+  );
+  let best: (FlowmeterSharedLastReading & { updatedAt: number }) | null = null;
+  for (const monthData of Object.values(dataByMonth || {})) {
+    for (const name of groupNames) {
+      for (const [date, entry] of Object.entries(monthData?.[name] || {})) {
+        if (!entry || entry.after === null || !Number.isFinite(entry.after)) continue;
+        if (date > formDate) continue;
+        if (date === formDate && name === regionName) continue;
+        const updatedAt = entry.updatedAt ?? 0;
+        if (
+          !best ||
+          date > best.date ||
+          (date === best.date && updatedAt > best.updatedAt)
+        ) {
+          best = { region: name, date, after: entry.after, updatedAt };
+        }
+      }
+    }
+  }
+  return best ? { region: best.region, date: best.date, after: best.after } : null;
+}
 
 export interface FlowmeterDayEntry {
   before: number | null;
@@ -665,7 +902,8 @@ export interface FlowmeterTemplateReportLike {
  */
 export function mergeFlowmeterTemplateReports(
   dataByMonth: Record<string, FlowmeterMonthData>,
-  records: FlowmeterTemplateReportLike[]
+  records: FlowmeterTemplateReportLike[],
+  regions: readonly FlowmeterRegion[] = FLOWMETER_MONTHLY_REGIONS
 ): { data: Record<string, FlowmeterMonthData>; merged: number } {
   let merged = 0;
   const next: Record<string, FlowmeterMonthData> = { ...dataByMonth };
@@ -673,7 +911,7 @@ export function mergeFlowmeterTemplateReports(
     const region = (record.location || '').trim();
     const date = String(record.operationDate || '').slice(0, 10);
     if (!region || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-    if (!FLOWMETER_MONTHLY_REGIONS.some((r) => r.name === region)) continue;
+    if (!regions.some((r) => r.name === region)) continue;
     const beforeRaw = record.customValues?.flowmeter_reading_before;
     const afterRaw = record.customValues?.flowmeter_reading;
     const before = beforeRaw === undefined || beforeRaw === '' ? null : Number(beforeRaw);

@@ -407,7 +407,10 @@ export function applyFlowmeterImport(
 }
 
 /** قراءة ملف Excel من المتصفح وتحليله ذكياً؛ يختار أفضل ورقة مطابقة. */
-export async function parseFlowmeterExcelFile(file: File): Promise<FlowmeterImportResult> {
+export async function parseFlowmeterExcelFile(
+  file: File,
+  regions: readonly FlowmeterRegion[] = FLOWMETER_MONTHLY_REGIONS
+): Promise<FlowmeterImportResult> {
   const name = file.name || '';
   if (!/\.(xlsx|xls)$/i.test(name)) {
     return { ok: false, error: 'اختر ملف Excel بصيغة .xlsx من نفس نوع ملف قراءة الفلوميتر + الكمية.' };
@@ -444,7 +447,7 @@ export async function parseFlowmeterExcelFile(file: File): Promise<FlowmeterImpo
         });
         grid[row.number - 1] = cells;
       });
-      const result = parseFlowmeterSheetGrid(grid, ws.name);
+      const result = parseFlowmeterSheetGrid(grid, ws.name, regions);
       if (result.ok) {
         if (!best || result.preview.readingsCount > best.readingsCount) best = result.preview;
       } else if (!firstError) {

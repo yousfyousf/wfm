@@ -41,9 +41,14 @@ export function flowmeterMonthlyAnalyticsRecords(
   templateTabId: string
 ): ReportRecord[] {
   if (!state?.data) return [];
+  // أماكن حذفها المستخدم من القالب لا تظهر في التحليل (قراءاتها محفوظة مخفية)
+  const activeRegions = state.regions
+    ? new Set(state.regions.map((r) => r.name))
+    : null;
   const records: ReportRecord[] = [];
   for (const monthData of Object.values(state.data)) {
     for (const [region, byDate] of Object.entries(monthData || {})) {
+      if (activeRegions && !activeRegions.has(region)) continue;
       for (const [date, entry] of Object.entries(byDate || {})) {
         if (!entry || (entry.before === null && entry.after === null)) continue;
         const quantity = flowmeterQuantity(entry);
