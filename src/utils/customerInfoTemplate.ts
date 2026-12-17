@@ -52,6 +52,8 @@ export interface CustomerRecord {
   /** Every imported column, preserved for export/search. */
   raw: Record<string, string>;
   photos: CustomerPhotos;
+  /** Meter coordinates from XYZ / coordinate import / manual edit. */
+  coords?: { lat: number; lng: number; source: 'file' | 'import' | 'manual'; updatedAt?: string } | null;
   /** Added/edited by hand in the app; imports never silently drop these. */
   manual?: boolean;
   updatedAt?: string;
@@ -166,6 +168,7 @@ export function parseCustomerRows(rows: unknown[][]): {
       paymentArrangement: get(row, 'WATER PAYMENT ARRANGMENT') || get(row, 'WATER PAYMENT ARRANGEMENT'),
       raw,
       photos: {},
+      coords: parseXyz(get(row, 'XYZ')),
     });
   }
   return { records, headers: headers.filter(Boolean), executionDate, declaredTotal };
@@ -374,28 +377,168 @@ export function diffCustomerRecords(prev: CustomerRecord[], next: CustomerRecord
  * photos and manual records/edits survive, removed-from-file records are
  * dropped only when they were not manual (diff preview shows them first).
  */
+/**
+ * Diff-only merge (Youssef 2026-12-18): only two things are untouchable
+ * by any import — his three photos and a manually edited coordinate.
+ * Everything else from the file updates normally (meter status etc.).
+ * Records whose imported data is identical keep their existing object,
+ * so storage writes only what actually changed.
+ */
 export function mergeCustomerImport(
   current: CustomerRecord[],
   imported: CustomerRecord[]
 ): CustomerRecord[] {
+  return mergeCustomerImportCounted(current, imported).records;
+}
+
+export function mergeCustomerImportCounted(
+  current: CustomerRecord[],
+  imported: CustomerRecord[]
+): { records: CustomerRecord[]; changed: number; unchanged: number } {
   const currentByKey = new Map(current.map((r) => [r.key, r]));
+  let changed = 0;
+  let unchanged = 0;
   const merged = imported.map((r) => {
     const old = currentByKey.get(r.key);
-    if (!old) return r;
-    return {
+    if (!old) { changed += 1; return r; }
+    const candidate: CustomerRecord = {
       ...r,
-      photos: { ...old.photos },
-      // Manual edits to photo-adjacent identity fields survive when the
-      // file leaves them blank.
+      photos: old.photos,
+      coords: old.coords?.source === 'manual' ? old.coords : (r.coords ?? old.coords ?? null),
       customerName: r.customerName || old.customerName,
       manual: old.manual,
+      updatedAt: old.updatedAt,
     };
+    const { photos: _p1, coords: _c1, updatedAt: _u1, ...oldRest } = old;
+    const { photos: _p2, coords: _c2, updatedAt: _u2, ...newRest } = candidate;
+    const sameData = JSON.stringify(oldRest) === JSON.stringify(newRest);
+    const sameCoords = JSON.stringify(old.coords ?? null) === JSON.stringify(candidate.coords ?? null);
+    if (sameData && sameCoords) { unchanged += 1; return old; }
+    changed += 1;
+    return candidate;
   });
   const importedKeys = new Set(imported.map((r) => r.key));
   for (const old of current) {
     if (old.manual && !importedKeys.has(old.key)) merged.push(old);
   }
-  return merged;
+  return { records: merged, changed, unchanged };
+}
+
+export interface CustomerTimelineEntry {
+  label: string;
+  executionDate: string | null;
+  indicators: CustomerIndicators;
+  diffFromPrevious: CustomerDiff | null;
+}
+
+/** Order snapshots chronologically and diff each period against the next. */
+export function buildCustomerTimeline(
+  snapshots: Array<{ label: string; executionDate: string | null; records: CustomerRecord[] }>
+): CustomerTimelineEntry[] {
+  const sorted = [...snapshots].sort((a, b) => {
+    const da = parseLooseDate(a.executionDate || '') ?? 0;
+    const db = parseLooseDate(b.executionDate || '') ?? 0;
+    return da - db || a.label.localeCompare(b.label);
+  });
+  return sorted.map((snap, i) => ({
+    label: snap.label,
+    executionDate: snap.executionDate,
+    indicators: customerIndicators(snap.records),
+    diffFromPrevious: i === 0 ? null : diffCustomerRecords(sorted[i - 1].records, snap.records),
+  }));
+}
+
+export function parseXyz(raw: string): CustomerRecord['coords'] {
+  const parts = norm(raw).split(/[\s,;]+/).map(Number).filter((n) => Number.isFinite(n));
+  if (parts.length < 2) return null;
+  const [lat, lng] = parts;
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  return { lat, lng, source: 'file' };
+}
+
+export interface CoordinateImportRow { meterId: string; lat: number; lng: number; note: string }
+export interface CoordinateImportSummary {
+  total: number; matched: number; notInCustomers: number; duplicates: number; invalid: number;
+  conflicts: Array<{ meterId: string; accountId: string }>;
+}
+
+/** Detect meter/lat/lng columns under varied names in CSV/Excel rows. */
+export function parseCoordinateRows(rows: unknown[][]): { coords: CoordinateImportRow[]; invalid: number } {
+  let headerIdx = -1;
+  let meterCol = -1, latCol = -1, lngCol = -1, noteCol = -1;
+  for (let i = 0; i < Math.min(rows.length, 20); i++) {
+    const cells = Array.from(rows[i] || [], (c) => norm(c).toLowerCase());
+    const find = (names: string[]) => cells.findIndex((c) => names.includes(c));
+    const m = find(['meter', 'meter id', 'meterid', 'meter_id', 'رقم العداد', 'العداد']);
+    const la = find(['latitude', 'lat', 'خط العرض', 'العرض']);
+    const lo = find(['longitude', 'lng', 'lon', 'long', 'خط الطول', 'الطول']);
+    if (m >= 0 && la >= 0 && lo >= 0) {
+      headerIdx = i; meterCol = m; latCol = la; lngCol = lo;
+      noteCol = find(['note', 'remarks', 'ملاحظة']);
+      break;
+    }
+  }
+  if (headerIdx < 0) throw new Error('لم أجد أعمدة رقم العداد وخط العرض/الطول في الملف.');
+  const coords: CoordinateImportRow[] = [];
+  let invalid = 0;
+  for (let r = headerIdx + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    const meterId = norm(row[meterCol]);
+    if (!meterId) continue;
+    const lat = Number(norm(row[latCol]));
+    const lng = Number(norm(row[lngCol]));
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) {
+      invalid += 1;
+      continue;
+    }
+    coords.push({ meterId, lat, lng, note: noteCol >= 0 ? norm(row[noteCol]) : '' });
+  }
+  return { coords, invalid };
+}
+
+/**
+ * Apply imported coordinates by meter id. Manual coordinates are never
+ * overwritten silently: differing imports become conflicts to review.
+ */
+export function applyCoordinateImport(
+  records: CustomerRecord[],
+  coords: CoordinateImportRow[],
+  invalid = 0
+): { records: CustomerRecord[]; summary: CoordinateImportSummary } {
+  const byMeter = new Map<string, CustomerRecord[]>();
+  for (const r of records) {
+    if (!r.meterId) continue;
+    const list = byMeter.get(r.meterId) || [];
+    list.push(r);
+    byMeter.set(r.meterId, list);
+  }
+  const seen = new Set<string>();
+  const summary: CoordinateImportSummary = { total: coords.length + invalid, matched: 0, notInCustomers: 0, duplicates: 0, invalid, conflicts: [] };
+  const updates = new Map<string, { lat: number; lng: number }>();
+  for (const c of coords) {
+    if (seen.has(c.meterId)) { summary.duplicates += 1; continue; }
+    seen.add(c.meterId);
+    const targets = byMeter.get(c.meterId);
+    if (!targets || targets.length === 0) { summary.notInCustomers += 1; continue; }
+    let applied = false;
+    for (const t of targets) {
+      if (t.coords?.source === 'manual' &&
+          (Math.abs(t.coords.lat - c.lat) > 1e-6 || Math.abs(t.coords.lng - c.lng) > 1e-6)) {
+        summary.conflicts.push({ meterId: c.meterId, accountId: t.accountId });
+      } else {
+        updates.set(t.key, { lat: c.lat, lng: c.lng });
+        applied = true;
+      }
+    }
+    if (applied) summary.matched += 1;
+  }
+  return {
+    records: records.map((r) => {
+      const u = updates.get(r.key);
+      return u ? { ...r, coords: { ...u, source: 'import' as const, updatedAt: new Date().toISOString() } } : r;
+    }),
+    summary,
+  };
 }
 
 export function filterCustomerRecords(

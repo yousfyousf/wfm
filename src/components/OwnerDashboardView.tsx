@@ -484,7 +484,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [searchFilter, setSearchFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState<ActionCategory>('ALL');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const [systemStatus, setSystemStatus] = useState<{ sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null } | null>(null);
+  const [systemStatus, setSystemStatus] = useState<{ sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null; dbUsage?: { bytes: number; payloadBytes: number; limitBytes: number; percent: number; level: 'ok'|'warning'|'critical' } | null } | null>(null);
   const [backupBusy, setBackupBusy] = useState<'download' | 'restore' | null>(null);
   const [backupResult, setBackupResult] = useState<string | null>(null);
   const backupFileInputRef = useRef<HTMLInputElement>(null);
@@ -1065,7 +1065,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
-        getJsonFromBackendEndpoints<{ ok?: boolean; sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null }>('/api/dashboard/system-status', {
+        getJsonFromBackendEndpoints<{ ok?: boolean; sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null; dbUsage?: { bytes: number; payloadBytes: number; limitBytes: number; percent: number; level: 'ok'|'warning'|'critical' } | null }>('/api/dashboard/system-status', {
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
@@ -3624,6 +3624,18 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           </div>
         )}
 
+
+        {systemStatus?.dbUsage && systemStatus.dbUsage.level !== 'ok' && (
+          <div role="alert" data-testid="dashboard-db-quota-warning"
+            className={`rounded-xl border px-4 py-3 text-xs sm:text-sm ${systemStatus.dbUsage.level === 'critical'
+              ? 'border-red-500/50 bg-red-500/10 text-red-900 dark:text-red-200'
+              : 'border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200'}`}>
+            <strong>{isEn ? 'Database storage warning: ' : 'تنبيه مساحة قاعدة البيانات: '}</strong>
+            {isEn
+              ? `using ${systemStatus.dbUsage.percent}% of the free 1 GB storage (${(systemStatus.dbUsage.bytes / 1048576).toFixed(1)} MB). Download a full backup and tell Caesar before it fills up.`
+              : `المستخدم ${systemStatus.dbUsage.percent}% من مساحة الخطة المجانية 1GB (${(systemStatus.dbUsage.bytes / 1048576).toFixed(1)}MB). نزّل نسخة احتياطية كاملة وبلّغ قيصر قبل ما تمتلئ.`}
+          </div>
+        )}
 
         {systemStatus?.security && (
           <div

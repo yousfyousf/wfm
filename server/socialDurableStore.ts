@@ -162,6 +162,20 @@ export function createPostgresSocialAdapterFromPool(
       // own payload on the next refresh.
       return res.rows[0] ? String(res.rows[0].version) : undefined;
     },
+    async databaseUsage() {
+      try {
+        await ensureTable();
+        const res = await pool.query<{ bytes: string; payload_bytes: string }>(
+          `SELECT pg_database_size(current_database())::text AS bytes,
+                  COALESCE((SELECT SUM(pg_column_size(payload)) FROM wfm_social_store), 0)::text AS payload_bytes`
+        );
+        const row = res.rows[0];
+        if (!row) return null;
+        return { bytes: Number(row.bytes) || 0, payloadBytes: Number(row.payload_bytes) || 0 };
+      } catch {
+        return null;
+      }
+    },
   };
 }
 

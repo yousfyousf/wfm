@@ -6,11 +6,16 @@ import {
   customerAlerts,
   diffCustomerRecords,
   mergeCustomerImport,
+  mergeCustomerImportCounted,
+  buildCustomerTimeline,
+  type CustomerTimelineEntry,
   filterCustomerRecords,
   emptyCustomerInfoState,
   type CustomerInfoState,
   type CustomerRecord,
   type CustomerDiff,
+  parseCoordinateRows,
+  applyCoordinateImport,
 } from '../utils/customerInfoTemplate';
 import { loadIdbValue, saveIdbValue } from '../utils/appStorage';
 import { compressImageFileToDataUrl } from '../utils/socialClient';
@@ -53,6 +58,11 @@ export function CustomerInfoTemplateView({
   const [editing, setEditing] = useState<CustomerRecord | null>(null);
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const coordFileRef = useRef<HTMLInputElement>(null);
+  const [coordSummary, setCoordSummary] = useState<string | null>(null);
+  const [showMap, setShowMap] = useState(false);
+  const [timeline, setTimeline] = useState<CustomerTimelineEntry[] | null>(null);
+  const timelineFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let alive = true;
@@ -118,10 +128,83 @@ export function CustomerInfoTemplateView({
     }
   };
 
+  const handleCoordUpload = async (file: File) => {
+    setBusy(true);
+    try {
+      let rows: unknown[][];
+      if (/\.csv$/i.test(file.name)) {
+        const text = await file.text();
+        rows = text.split(/\r?\n/).map((line) => line.split(',').map((c) => c.replace(/^"|"$/g, '')));
+      } else {
+        const ExcelJS = (await import('exceljs')).default;
+        const wb = new ExcelJS.Workbook();
+        await wb.xlsx.load(await file.arrayBuffer());
+        rows = [];
+        wb.worksheets[0].eachRow({ includeEmpty: true }, (row) => {
+          rows.push(Array.from(row.values as unknown[], (v: any) =>
+            v && typeof v === 'object' ? (Array.isArray(v.richText) ? v.richText.map((t: any) => t.text || '').join('') : ('result' in v ? v.result : '')) : (v ?? '')));
+        });
+      }
+      const parsed = parseCoordinateRows(rows);
+      const { records: nextRecords, summary } = applyCoordinateImport(state.records, parsed.coords, parsed.invalid);
+      await persist({ ...state, records: nextRecords });
+      setCoordSummary(
+        `استيراد الإحداثيات: إجمالي ${summary.total} · طُبّق على ${summary.matched} عداد · غير موجود في العملاء ${summary.notInCustomers} · مكرر ${summary.duplicates} · إحداثي غير صالح ${summary.invalid}` +
+        (summary.conflicts.length ? ` · تعارض مع تعديل يدوي سابق (لم يُكتب فوقه): ${summary.conflicts.length} — ${summary.conflicts.slice(0, 5).map((c) => c.meterId).join('، ')}` : '')
+      );
+      onNotify?.('success', 'تم استيراد الإحداثيات ومطابقتها برقم العداد.');
+    } catch (e) {
+      onNotify?.('error', e instanceof Error ? e.message : 'تعذّر استيراد الإحداثيات.');
+    } finally { setBusy(false); }
+  };
+
+  const readWorkbookRows = async (file: File): Promise<unknown[][]> => {
+    const ExcelJS = (await import('exceljs')).default;
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(await file.arrayBuffer());
+    const rows: unknown[][] = [];
+    wb.worksheets[0].eachRow({ includeEmpty: true }, (row) => {
+      rows.push(Array.from(row.values as unknown[], (v: any) =>
+        v && typeof v === 'object'
+          ? (v instanceof Date ? v.toISOString() : Array.isArray(v.richText) ? v.richText.map((t: any) => t.text || '').join('') : ('result' in v ? v.result : ''))
+          : (v ?? '')));
+    });
+    return rows;
+  };
+
+  const handleTimelineUpload = async (files: FileList) => {
+    setBusy(true);
+    try {
+      const snapshots = [];
+      for (const file of Array.from(files)) {
+        const parsed = parseCustomerRows(await readWorkbookRows(file));
+        snapshots.push({ label: file.name, executionDate: parsed.executionDate, records: parsed.records });
+      }
+      if (snapshots.length < 2) throw new Error('اختر ملفين على الأقل لبناء التقرير الزمني.');
+      setTimeline(buildCustomerTimeline(snapshots));
+      onNotify?.('success', `تم تحليل ${snapshots.length} ملفات وبناء التقرير الزمني.`);
+    } catch (e) {
+      onNotify?.('error', e instanceof Error ? e.message : 'تعذّر تحليل الملفات.');
+    } finally { setBusy(false); }
+  };
+
+  const printCustomerPdf = () => {
+    const w = window.open('', '_blank');
+    if (!w) return;
+    const rowsHtml = (timeline ?? []).map((t) => {
+      const d = t.diffFromPrevious;
+      return `<h2>${t.executionDate || t.label}</h2><p>إجمالي ${t.indicators.total} · Water Active ${t.indicators.waterActive} · Sewer Active ${t.indicators.sewerActive} · عدادات ON ${t.indicators.metersOn}</p>` +
+        (d ? `<p>جديد ${d.added.length} · اختفى ${d.removed.length} · انتقالات مياه ${d.waterTransitions.length} · صرف ${d.sewerTransitions.length} · عداد ${d.meterTransitions.length} · مستبدل ${d.meterReplaced.length} · قراءات توقفت ${d.readingStopped.length} · قفزات استهلاك ${d.dailyAverageSpikes.length}</p>` : '<p>الفترة الأولى (أساس المقارنة)</p>');
+    }).join('');
+    w.document.write(`<html dir="rtl" lang="ar"><head><title>تقرير العملاء الزمني</title><style>body{font-family:sans-serif;padding:24px}h1{font-size:20px}h2{font-size:15px;margin-top:20px}</style></head><body><h1>تقرير بيانات العملاء والعدادات — خط زمني</h1>${rowsHtml || `<p>إجمالي ${indicators.total} · Water Active ${indicators.waterActive} · Sewer Active ${indicators.sewerActive} · عدادات ON ${indicators.metersOn}</p>`}<script>window.print()</script></body></html>`);
+    w.document.close();
+  };
+
   const approveImport = async () => {
     if (!pending) return;
+    const counted = mergeCustomerImportCounted(state.records, pending.records);
     await persist({
-      records: mergeCustomerImport(state.records, pending.records),
+      records: counted.records,
       headers: pending.headers,
       importedAt: new Date().toISOString(),
       sourceName: pending.sourceName,
@@ -129,7 +212,7 @@ export function CustomerInfoTemplateView({
     });
     setPending(null);
     setPage(0);
-    onNotify?.('success', 'تم اعتماد الرفع الجديد مع الحفاظ على الصور والتعديلات اليدوية.');
+    onNotify?.('success', `تم اعتماد الرفع: تغيّر ${counted.changed} سجلًا وثبت ${counted.unchanged} دون إعادة كتابة. الصور والإحداثيات اليدوية محفوظة.`);
   };
 
   const updateRecord = async (next: CustomerRecord) => {
@@ -227,6 +310,22 @@ export function CustomerInfoTemplateView({
             <button type="button" disabled={busy || state.records.length === 0} onClick={() => void exportExcel()} className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 text-white px-3.5 py-2 text-xs font-bold hover:bg-emerald-500 disabled:opacity-50">
               <Download className="w-4 h-4" /> تصدير Excel بالصور
             </button>
+            <button type="button" disabled={busy} onClick={() => coordFileRef.current?.click()} className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 text-white px-3.5 py-2 text-xs font-bold hover:bg-violet-500 disabled:opacity-50">
+              <Upload className="w-4 h-4" /> استيراد إحداثيات (CSV/Excel)
+            </button>
+            <input ref={coordFileRef} type="file" accept=".csv,.xlsx,.xls" className="hidden" data-testid="customer-info-coord-upload"
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleCoordUpload(f); e.target.value = ''; }} />
+            <button type="button" onClick={() => setShowMap((v) => !v)} className="inline-flex items-center gap-1.5 rounded-xl border border-violet-400 text-violet-700 dark:text-violet-300 px-3.5 py-2 text-xs font-bold">
+              {showMap ? 'إخفاء الخريطة' : 'خريطة مواقع العدادات'}
+            </button>
+            <button type="button" disabled={busy} onClick={() => timelineFileRef.current?.click()} className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 text-white px-3.5 py-2 text-xs font-bold hover:bg-indigo-500 disabled:opacity-50">
+              <Upload className="w-4 h-4" /> تقرير زمني (ملفات متعددة)
+            </button>
+            <input ref={timelineFileRef} type="file" accept=".xlsx,.xls" multiple className="hidden" data-testid="customer-info-timeline-upload"
+              onChange={(e) => { if (e.target.files?.length) void handleTimelineUpload(e.target.files); e.target.value = ''; }} />
+            <button type="button" onClick={printCustomerPdf} className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400 text-indigo-700 dark:text-indigo-300 px-3.5 py-2 text-xs font-bold">
+              PDF العملاء
+            </button>
             <button type="button" onClick={() => void addRecord()} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-600 px-3.5 py-2 text-xs font-bold text-slate-700 dark:text-slate-200">
               <Plus className="w-4 h-4" /> إضافة سجل
             </button>
@@ -297,9 +396,9 @@ export function CustomerInfoTemplateView({
         {kpi('Sewer Active', indicators.sewerActive, <Waves className="w-3.5 h-3.5" />, 'border-amber-300/60 bg-amber-50 dark:bg-amber-500/10 text-amber-900 dark:text-amber-100')}
       </div>
       <div className="glass-surface rounded-2xl p-4 text-xs leading-6 text-slate-700 dark:text-slate-200" data-testid="customer-info-summary">
-        <strong>ملخص تنفيذي:</strong> مياه — Active {indicators.waterActive}، Pending {indicators.waterPending}، Stopped {indicators.waterStopped}،
+        <strong>ملخص تنفيذي:</strong> مياه — Active {indicators.waterActive}، Pending (منتظر استكمال بيانات/تحديث) {indicators.waterPending}، Stopped {indicators.waterStopped}،
         Canceled {indicators.waterCanceled}، Closed {indicators.waterClosed}، فارغ {indicators.waterBlank} (مجموع اشتراكات المياه {indicators.waterSaTotal}).
-        صرف — Active {indicators.sewerActive}، Pending {indicators.sewerPending}، Canceled {indicators.sewerCanceled}، Stopped {indicators.sewerStopped}،
+        صرف — Active {indicators.sewerActive}، Pending (منتظر استكمال بيانات/تحديث) {indicators.sewerPending}، Canceled {indicators.sewerCanceled}، Stopped {indicators.sewerStopped}،
         Closed {indicators.sewerClosed}، فارغ {indicators.sewerBlank} (مجموع اشتراكات الصرف {indicators.sewerSaTotal}).
         عدادات — ON {indicators.metersOn}، OFF {indicators.metersOff}، بلا حالة {indicators.metersNoStatus}، بلا رقم عداد {indicators.noMeterId}،
         ذكية {indicators.smartYes} / غير ذكية {indicators.smartNo}.
@@ -327,6 +426,7 @@ export function CustomerInfoTemplateView({
           )}
           <ul className="text-xs leading-6 text-slate-700 dark:text-slate-200">
             <li>سجلات جديدة: {pending.diff.added.length} · سجلات اختفت من الملف: {pending.diff.removed.length}</li>
+            <li>كتابة التغييرات فقط: سيتغيّر {mergeCustomerImportCounted(state.records, pending.records).changed} سجلًا، ويثبت {mergeCustomerImportCounted(state.records, pending.records).unchanged} دون إعادة كتابة (الصور والإحداثي اليدوي لا يُمسان أبدًا).</li>
             <li>انتقالات حالة المياه: {pending.diff.waterTransitions.length} · الصرف: {pending.diff.sewerTransitions.length} · العداد ON/OFF: {pending.diff.meterTransitions.length}</li>
             <li>عدادات مستبدلة (رقم عداد تغيّر): {pending.diff.meterReplaced.length} · قراءات تغيّرت: {pending.diff.readingChanged} · قراءات توقفت رغم ON: {pending.diff.readingStopped.length}</li>
             <li>أرصدة تغيّرت: {pending.diff.balanceChanged} · قفزات متوسط استهلاك يومي غير طبيعية: {pending.diff.dailyAverageSpikes.length}</li>
@@ -353,6 +453,60 @@ export function CustomerInfoTemplateView({
           </div>
         </div>
       )}
+
+      {timeline && (
+        <div className="glass-surface rounded-3xl p-4 sm:p-5 space-y-3" data-testid="customer-info-timeline">
+          <h3 className="font-extrabold text-slate-900 dark:text-white">التقرير الزمني — ما حصل من فترة لفترة</h3>
+          {timeline.map((t, i) => (
+            <div key={`${t.label}-${i}`} className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3.5 text-xs leading-6 text-slate-700 dark:text-slate-200">
+              <div className="font-extrabold text-sm text-slate-900 dark:text-white">{t.executionDate || t.label}</div>
+              <div>إجمالي {t.indicators.total} · Water Active {t.indicators.waterActive} · Water Pending (منتظر استكمال بيانات) {t.indicators.waterPending} · Sewer Active {t.indicators.sewerActive} · Sewer Pending {t.indicators.sewerPending} · عدادات ON {t.indicators.metersOn} / OFF {t.indicators.metersOff} · بلا عداد {t.indicators.noMeterId}</div>
+              {t.diffFromPrevious ? (
+                <div>
+                  منذ الفترة السابقة: جديد {t.diffFromPrevious.added.length} · اختفى {t.diffFromPrevious.removed.length} ·
+                  انتقالات مياه {t.diffFromPrevious.waterTransitions.length} · صرف {t.diffFromPrevious.sewerTransitions.length} ·
+                  عداد ON/OFF {t.diffFromPrevious.meterTransitions.length} · عدادات مستبدلة {t.diffFromPrevious.meterReplaced.length} ·
+                  قراءات تغيّرت {t.diffFromPrevious.readingChanged} · توقفت {t.diffFromPrevious.readingStopped.length} ·
+                  أرصدة تغيّرت {t.diffFromPrevious.balanceChanged} · قفزات استهلاك {t.diffFromPrevious.dailyAverageSpikes.length}
+                  {t.diffFromPrevious.indicatorDelta.length > 0 && <> · المؤشرات: {t.diffFromPrevious.indicatorDelta.map((d) => `${d.labelAr} ${d.before}←${d.after}`).join('، ')}</>}
+                </div>
+              ) : <div>الفترة الأولى — أساس المقارنة.</div>}
+            </div>
+          ))}
+          <p className="text-[11px] text-slate-500">التقرير تحليلي فقط ولا يكتب فوق بياناتك أو صورك أو إحداثياتك اليدوية. زر «PDF العملاء» يصدّره منفصلًا.</p>
+        </div>
+      )}
+
+      {coordSummary && (
+        <div className="rounded-2xl border border-violet-400/50 bg-violet-50 dark:bg-violet-500/10 p-4 text-xs font-bold text-violet-900 dark:text-violet-100" data-testid="customer-info-coord-summary">{coordSummary}</div>
+      )}
+
+      {showMap && (() => {
+        const pts = filtered.filter((r) => r.coords);
+        if (pts.length === 0) return <div className="glass-surface rounded-3xl p-6 text-center text-sm text-slate-500">لا إحداثيات في النتائج الحالية — ارفع ملف العملاء (XYZ) أو استورد ملف إحداثيات.</div>;
+        const lats = pts.map((r) => r.coords!.lat); const lngs = pts.map((r) => r.coords!.lng);
+        const minLat = Math.min(...lats), maxLat = Math.max(...lats), minLng = Math.min(...lngs), maxLng = Math.max(...lngs);
+        const W = 900, H = 460, pad = 30;
+        const x = (lng: number) => pad + ((lng - minLng) / Math.max(1e-9, maxLng - minLng)) * (W - 2 * pad);
+        const y = (lat: number) => H - pad - ((lat - minLat) / Math.max(1e-9, maxLat - minLat)) * (H - 2 * pad);
+        return (
+          <div className="glass-surface rounded-3xl p-4 space-y-2" data-testid="customer-info-map">
+            <div className="text-xs font-bold text-slate-600 dark:text-slate-300">
+              خريطة مواقع العدادات ({pts.length.toLocaleString('en-US')} نقطة من النتائج المفلترة) — اضغط نقطة لفتح السجل وتعديل إحداثيه يدويًا؛ التعديل اليدوي محفوظ ولا يضيع عند رفع ملف جديد.
+            </div>
+            <svg viewBox={`0 0 ${W} ${H}`} className="w-full rounded-2xl bg-sky-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700" role="img" aria-label="خريطة مواقع العدادات">
+              {pts.slice(0, 3000).map((r) => (
+                <circle key={r.key} cx={x(r.coords!.lng)} cy={y(r.coords!.lat)} r={r.coords!.source === 'manual' ? 5 : 3.5}
+                  fill={r.coords!.source === 'manual' ? '#7c3aed' : r.meterStatus === 'ON' ? '#059669' : '#94a3b8'}
+                  className="cursor-pointer" onClick={() => setEditing(r)}>
+                  <title>{`${r.customerName} · ${r.meterId} · ${r.coords!.lat.toFixed(6)}, ${r.coords!.lng.toFixed(6)}`}</title>
+                </circle>
+              ))}
+            </svg>
+            <div className="text-[11px] text-slate-500">أخضر: عداد ON · رمادي: غير ذلك · بنفسجي: إحداثي معدّل يدويًا</div>
+          </div>
+        );
+      })()}
 
       {/* الجدول + أعمدة الصور */}
       {state.records.length === 0 ? (
@@ -438,6 +592,21 @@ export function CustomerInfoTemplateView({
                   />
                 </label>
               ))}
+            </div>
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <label className="space-y-1">
+                <span className="font-bold text-slate-600 dark:text-slate-300">خط العرض (Latitude)</span>
+                <input dir="ltr" inputMode="decimal" value={editing.coords?.lat ?? ''}
+                  onChange={(e) => setEditing({ ...editing, coords: { lat: Number(e.target.value) || 0, lng: editing.coords?.lng ?? 0, source: 'manual' } })}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-2 text-sm font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="font-bold text-slate-600 dark:text-slate-300">خط الطول (Longitude)</span>
+                <input dir="ltr" inputMode="decimal" value={editing.coords?.lng ?? ''}
+                  onChange={(e) => setEditing({ ...editing, coords: { lat: editing.coords?.lat ?? 0, lng: Number(e.target.value) || 0, source: 'manual' } })}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-2 text-sm font-mono" />
+              </label>
+              <p className="col-span-2 text-[11px] text-slate-500">تعديل الإحداثي هنا يدوي ومحفوظ: لا يُكتب فوقه عند رفع ملف عملاء أو إحداثيات جديد، وأي تعارض يظهر في ملخص الاستيراد.</p>
             </div>
             <div className="grid grid-cols-3 gap-3">
               {PHOTO_FIELDS.map((f) => (

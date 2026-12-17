@@ -146,7 +146,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.52';
+const APP_VERSION = '2.0.53';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -1845,10 +1845,25 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   // Join Requests Store & Endpoints
-  app.get('/api/dashboard/system-status', (req, res) => {
+  app.get('/api/dashboard/system-status', async (req, res) => {
     const auth = requireOwnerSession(req, res);
     if (!auth) return;
+    const usage = socialDurableAdapter?.databaseUsage
+      ? await socialDurableAdapter.databaseUsage().catch(() => null)
+      : null;
+    const FREE_STORAGE_BYTES = 1024 * 1024 * 1024; // Neon free plan storage
+    const dbUsage = usage
+      ? {
+          bytes: usage.bytes,
+          payloadBytes: usage.payloadBytes,
+          limitBytes: FREE_STORAGE_BYTES,
+          percent: Math.min(100, Math.round((usage.bytes / FREE_STORAGE_BYTES) * 1000) / 10),
+          level: usage.bytes >= FREE_STORAGE_BYTES * 0.9 ? 'critical'
+            : usage.bytes >= FREE_STORAGE_BYTES * 0.7 ? 'warning' : 'ok',
+        }
+      : null;
     res.json({
+      dbUsage,
       ok: true,
       version: APP_VERSION,
       nodeEnv: serverEnv.nodeEnv,

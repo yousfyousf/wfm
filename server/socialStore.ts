@@ -271,6 +271,8 @@ export interface SocialDurableAdapter {
   loadIfChanged?(
     knownVersions: Record<string, KnownDurableVersion>
   ): Promise<DurableSnapshotLoadResult>;
+  /** Database size for early quota warning in the owner dashboard. */
+  databaseUsage?(): Promise<{ bytes: number; payloadBytes: number } | null>;
 }
 
 export function createSocialStore(options?: {

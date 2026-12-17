@@ -85,3 +85,53 @@ test('customer template: instant search tolerates leading zeros and duplicate me
   assert.equal(filterCustomerRecords(records, { query: 'آخر' }).length, 1);
   assert.equal(filterCustomerRecords(records, { waterStatus: 'Active', meterStatus: 'ON' }).length, 3);
 });
+
+test('coordinate import: varied headers, matching, duplicates/invalid, manual conflict not overwritten', async () => {
+  const { parseCoordinateRows, applyCoordinateImport, parseXyz } = await import('./customerInfoTemplate');
+  assert.deepEqual(parseXyz('26.5 41.2'), { lat: 26.5, lng: 41.2, source: 'file' });
+  const records = parseCustomerRows(sheet([row(), row({ 'ACCOUNT ID': '0037810013', 'METER ID': 'M101' })])).records;
+  records[1].coords = { lat: 26.1, lng: 41.1, source: 'manual' };
+  const parsed = parseCoordinateRows([
+    ['Meter', 'REMARKS', 'latitude', 'longitude', 'data', 'note'],
+    ['M100', '', '26.51', '41.21', 'GIS', 'updated'],
+    ['M101', '', '26.99', '41.99', 'GIS', 'updated'],
+    ['M100', '', '26.52', '41.22', 'GIS', 'updated'],
+    ['M404', '', '26.5', '41.2', 'CS', 'not registered'],
+    ['M500', '', '999', '41.2', 'CS', 'Dummy'],
+  ]);
+  const { records: next, summary } = applyCoordinateImport(records, parsed.coords, parsed.invalid);
+  assert.equal(summary.matched, 1);
+  assert.equal(summary.notInCustomers, 1);
+  assert.equal(summary.duplicates, 1);
+  assert.equal(summary.invalid, 1);
+  assert.equal(summary.conflicts.length, 1);
+  assert.equal(next[0].coords?.lat, 26.51);
+  assert.equal(next[1].coords?.lat, 26.1, 'manual coordinate preserved');
+});
+
+test('diff-only writes: identical re-import changes nothing; photos/manual coords untouchable, status updates', async () => {
+  const { mergeCustomerImportCounted, buildCustomerTimeline } = await import('./customerInfoTemplate');
+  const prev = parseCustomerRows(sheet([row(), row({ 'ACCOUNT ID': '0037810013', 'METER ID': 'M101' })])).records;
+  prev[0].photos = { meter: 'data:image/jpeg;base64,AAA', panel: 'data:image/jpeg;base64,BBB', location: 'data:image/jpeg;base64,CCC' };
+  prev[0].coords = { lat: 26.1, lng: 41.1, source: 'manual' };
+  const same = parseCustomerRows(sheet([row(), row({ 'ACCOUNT ID': '0037810013', 'METER ID': 'M101' })])).records;
+  const countedSame = mergeCustomerImportCounted(prev, same);
+  assert.equal(countedSame.changed, 0);
+  assert.equal(countedSame.unchanged, 2);
+  assert.equal(countedSame.records[0], prev[0], 'unchanged record object reused (no rewrite)');
+  const changedFile = parseCustomerRows(sheet([
+    row({ 'METER STATUS': 'OFF', 'XYZ': '27.0 42.0' } as any),
+    row({ 'ACCOUNT ID': '0037810013', 'METER ID': 'M101' }),
+  ])).records;
+  const counted = mergeCustomerImportCounted(prev, changedFile);
+  assert.equal(counted.changed, 1);
+  assert.equal(counted.records[0].meterStatus, 'OFF', 'meter status updates from file');
+  assert.equal(counted.records[0].photos.meter, 'data:image/jpeg;base64,AAA');
+  assert.equal(counted.records[0].coords?.lat, 26.1, 'manual coordinate never overwritten');
+  const timeline = buildCustomerTimeline([
+    { label: 'b.xlsx', executionDate: '01/11/2025', records: changedFile },
+    { label: 'a.xlsx', executionDate: '01/10/2025', records: prev },
+  ]);
+  assert.equal(timeline[0].label, 'a.xlsx');
+  assert.equal(timeline[1].diffFromPrevious?.meterTransitions.length, 1);
+});
