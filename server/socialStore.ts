@@ -5,6 +5,18 @@ import {
   atomicWriteJsonSync,
   readJsonWithBackupFallback,
 } from './persistentJsonStore.js';
+import {
+  normalizeDurableVersion,
+  type DurableCollectionLoadResult,
+  type DurableSnapshotLoadResult,
+  type KnownDurableVersion,
+} from './durableAdapter.js';
+
+export type {
+  DurableCollectionLoadResult,
+  DurableSnapshotLoadResult,
+  KnownDurableVersion,
+} from './durableAdapter.js';
 
 const MAX_PROFILES = 600;
 const MAX_POSTS = 300;
@@ -239,9 +251,26 @@ export type SocialCollectionName = 'profiles' | 'posts' | 'chats' | 'comments' |
 
 export interface SocialDurableAdapter {
   load(): Promise<Partial<Record<SocialCollectionName, unknown>>>;
-  save(collection: SocialCollectionName, data: unknown): Promise<void>;
+  /** May return the new durable version so refreshes skip our own payload. */
+  save(
+    collection: SocialCollectionName,
+    data: unknown
+  ): Promise<string | number | void>;
   /** Load one collection only (media blobs must not ride the social refresh). */
   loadCollection?(collection: SocialCollectionName): Promise<unknown>;
+  /**
+   * Version-checked load of one collection: when knownVersion still matches,
+   * the adapter must not transfer the payload (changed: false). Optional —
+   * adapters without it keep the old load-every-time behavior.
+   */
+  loadCollectionIfChanged?(
+    collection: SocialCollectionName,
+    knownVersion: KnownDurableVersion
+  ): Promise<DurableCollectionLoadResult>;
+  /** Version-checked social snapshot (profiles/posts/chats/comments/tombstones). */
+  loadIfChanged?(
+    knownVersions: Record<string, KnownDurableVersion>
+  ): Promise<DurableSnapshotLoadResult>;
 }
 
 export function createSocialStore(options?: {
@@ -269,6 +298,9 @@ export function createSocialStore(options?: {
   let persistenceError: Error | null = null;
   let lastDurableRefreshAt = 0;
   let lastRemoteSnapshotHash = '';
+  // Last durable version seen per social collection (egress guard): a
+  // refresh whose versions all match transfers no payload at all.
+  let knownDurableVersions: Record<string, KnownDurableVersion> = {};
   let durableReady = false;
 
   const profiles = new Map<string, StoredUserProfile>();
@@ -295,8 +327,16 @@ export function createSocialStore(options?: {
     if (!durableAdapter) return;
     const snapshot = JSON.parse(JSON.stringify(data)) as unknown;
     pendingPersistence = pendingPersistence
-      .then(() => durableAdapter.save(collection, snapshot))
+      .then(async () => {
+        const version = normalizeDurableVersion(
+          await durableAdapter.save(collection, snapshot)
+        );
+        if (version !== undefined) knownDurableVersions[collection] = version;
+      })
       .catch((err) => {
+        // Forget the version so the next refresh reloads/re-merges/retries
+        // instead of trusting a durable copy our save never reached.
+        knownDurableVersions[collection] = undefined;
         persistenceError = err instanceof Error ? err : new Error(String(err));
       });
   };
@@ -563,7 +603,18 @@ export function createSocialStore(options?: {
 
   const initDurable = async (): Promise<{ durable: boolean }> => {
     if (!durableAdapter) return { durable: false };
-    const remote = await durableAdapter.load();
+    // Initial load still fetches the full payload once, and records the
+    // versions so later refreshes can skip unchanged payloads entirely.
+    let remote: Partial<Record<SocialCollectionName, unknown>>;
+    if (durableAdapter.loadIfChanged) {
+      const result = await durableAdapter.loadIfChanged({});
+      knownDurableVersions = { ...result.versions };
+      remote = (result.payload ?? {}) as Partial<
+        Record<SocialCollectionName, unknown>
+      >;
+    } else {
+      remote = await durableAdapter.load();
+    }
     lastRemoteSnapshotHash = remoteSnapshotHash(remote);
     const merged = mergeSnapshots(snapshotRaw(), remote);
     loadFromDisk(merged);
@@ -580,7 +631,17 @@ export function createSocialStore(options?: {
     if (!force && Date.now() - lastDurableRefreshAt < 1500) return;
     lastDurableRefreshAt = Date.now();
     try {
-      const remote = await durableAdapter.load();
+      let remote: Partial<Record<SocialCollectionName, unknown>>;
+      if (durableAdapter.loadIfChanged) {
+        const result = await durableAdapter.loadIfChanged(knownDurableVersions);
+        if (!result.changed) return; // versions match: no payload transferred
+        knownDurableVersions = { ...result.versions };
+        remote = (result.payload ?? {}) as Partial<
+          Record<SocialCollectionName, unknown>
+        >;
+      } else {
+        remote = await durableAdapter.load();
+      }
       // Unchanged remote: local state already merged it (and local
       // mutations persist themselves), so skip the full snapshot
       // stringify/merge/persist cycle on every throttled refresh.

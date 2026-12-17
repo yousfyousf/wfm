@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { sanitizeTextField } from './securityUtils.js';
 import { atomicWriteJsonSync, readJsonWithBackupFallback } from './persistentJsonStore.js';
 import type { SocialDurableAdapter } from './socialStore.js';
+import { createDurableVersionTracker } from './durableAdapter.js';
 
 /**
  * Community video media storage.
@@ -117,6 +118,7 @@ export function createMediaStore(options?: {
   let persistenceError: Error | null = null;
   let lastDurableLoadAt = 0;
   let durableLoadInFlight: Promise<void> | null = null;
+  const mediaVersion = createDurableVersionTracker('media');
 
   const loadLocal = () => {
     if (!filePath) return;
@@ -143,8 +145,11 @@ export function createMediaStore(options?: {
     if (durableAdapter) {
       const copy = JSON.parse(JSON.stringify(snapshot)) as unknown;
       pendingPersistence = pendingPersistence
-        .then(() => durableAdapter.save('media', copy))
+        .then(async () => {
+          mediaVersion.noteSaved(await durableAdapter.save('media', copy));
+        })
         .catch((err) => {
+          mediaVersion.noteSaveFailed();
           persistenceError = err instanceof Error ? err : new Error(String(err));
         });
     }
@@ -152,14 +157,18 @@ export function createMediaStore(options?: {
 
   /** Pull the durable copy (other instances' uploads) at most every 5s. */
   const refreshFromDurable = async (force = false): Promise<void> => {
-    if (!durableAdapter?.loadCollection) return;
+    if (!durableAdapter?.loadCollection && !durableAdapter?.loadCollectionIfChanged)
+      return;
     const now = Date.now();
     if (!force && now - lastDurableLoadAt < 5000) return;
     if (durableLoadInFlight) return durableLoadInFlight;
     lastDurableLoadAt = now;
     durableLoadInFlight = (async () => {
       try {
-        const raw = await durableAdapter.loadCollection!('media');
+        // Version-checked: unchanged media blobs are not re-downloaded.
+        const loaded = await mediaVersion.load(durableAdapter);
+        if (!loaded.changed) return;
+        const raw = loaded.payload;
         if (Array.isArray(raw)) {
           for (const entry of raw.slice(0, MAX_MEDIA_ITEMS)) {
             const item = sanitizeMediaItem(entry);

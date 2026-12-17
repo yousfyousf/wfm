@@ -4,6 +4,11 @@ import {
   readJsonWithBackupFallback,
 } from './persistentJsonStore.js';
 import { sanitizePhoneField, sanitizeTextField } from './securityUtils.js';
+import {
+  createDurableVersionTracker,
+  type DurableCollectionLoadResult,
+  type KnownDurableVersion,
+} from './durableAdapter.js';
 
 /**
  * Durable collection storage (Postgres via DATABASE_URL/SQL_*), shared with
@@ -14,12 +19,22 @@ import { sanitizePhoneField, sanitizeTextField } from './securityUtils.js';
  */
 export interface DurableCollectionAdapter {
   loadCollection(collection: string): Promise<unknown>;
-  save(collection: string, data: unknown): Promise<void>;
+  /** May return the new durable version so refreshes skip our own payload. */
+  save(collection: string, data: unknown): Promise<string | number | void>;
+  /**
+   * Version-checked load (egress guard): unchanged collections transfer no
+   * payload. Optional — adapters without it keep load-every-time behavior.
+   */
+  loadCollectionIfChanged?(
+    collection: string,
+    knownVersion: KnownDurableVersion
+  ): Promise<DurableCollectionLoadResult>;
 }
 
 function createDurableSaver(
   adapter: DurableCollectionAdapter | undefined,
-  collection: string
+  collection: string,
+  tracker?: ReturnType<typeof createDurableVersionTracker>
 ) {
   let pending: Promise<void> = Promise.resolve();
   let lastError: Error | null = null;
@@ -28,8 +43,11 @@ function createDurableSaver(
       if (!adapter) return;
       const snapshot = JSON.parse(JSON.stringify(data)) as unknown;
       pending = pending
-        .then(() => adapter.save(collection, snapshot))
+        .then(async () => {
+          tracker?.noteSaved(await adapter.save(collection, snapshot));
+        })
         .catch((err) => {
+          tracker?.noteSaveFailed();
           lastError = err instanceof Error ? err : new Error(String(err));
         });
     },
@@ -77,7 +95,8 @@ export function createTelemetryStore(options?: {
   durableAdapter?: DurableCollectionAdapter;
 }) {
   const persistFilePath = options?.persistFilePath;
-  const durableSaver = createDurableSaver(options?.durableAdapter, 'telemetryEvents');
+  const telemetryVersion = createDurableVersionTracker('telemetryEvents');
+  const durableSaver = createDurableSaver(options?.durableAdapter, 'telemetryEvents', telemetryVersion);
   let events: StoredTelemetryEvent[] = [];
   let deletedIds: string[] = [];
 
@@ -151,7 +170,12 @@ export function createTelemetryStore(options?: {
   /** Merge the Neon/Postgres copy (other instances / after republish). */
   const mergeDurable = async (): Promise<boolean> => {
     if (!options?.durableAdapter) return false;
-    const remote = (await options.durableAdapter.loadCollection('telemetryEvents')) as
+    // Version-checked: unchanged durable copy transfers no payload and is
+    // not re-merged/re-saved (re-saving would bump the version and force
+    // a full reload on the next 15s tick, forever).
+    const loaded = await telemetryVersion.load(options.durableAdapter);
+    if (!loaded.changed) return true;
+    const remote = loaded.payload as
       | { events?: unknown; deletedIds?: unknown }
       | null;
     if (!remote) {
@@ -1248,7 +1272,8 @@ export function createUserWorkspacesStore(options?: {
   durableAdapter?: DurableCollectionAdapter;
 }) {
   const persistFilePath = options?.persistFilePath;
-  const durableSaver = createDurableSaver(options?.durableAdapter, 'userWorkspaces');
+  const workspacesVersion = createDurableVersionTracker('userWorkspaces');
+  const durableSaver = createDurableSaver(options?.durableAdapter, 'userWorkspaces', workspacesVersion);
   const workspaces = new Map<string, StoredUserWorkspace>();
 
   const parseWorkspaceList = (parsed: unknown): StoredUserWorkspace[] => {
@@ -1367,7 +1392,9 @@ export function createUserWorkspacesStore(options?: {
 
   const mergeDurable = async (): Promise<boolean> => {
     if (!options?.durableAdapter) return false;
-    const remote = await options.durableAdapter.loadCollection('userWorkspaces');
+    const loaded = await workspacesVersion.load(options.durableAdapter);
+    if (!loaded.changed) return true;
+    const remote = loaded.payload;
     if (!remote) {
       if (workspaces.size > 0) saveToDisk();
       return true;
@@ -2203,7 +2230,8 @@ export function createBannedUsersStore(options?: {
   durableAdapter?: DurableCollectionAdapter;
 }) {
   const persistFilePath = options?.persistFilePath;
-  const durableSaver = createDurableSaver(options?.durableAdapter, 'bannedUsers');
+  const bannedVersion = createDurableVersionTracker('bannedUsers');
+  const durableSaver = createDurableSaver(options?.durableAdapter, 'bannedUsers', bannedVersion);
   const bans = new Map<string, StoredBanEntry>();
   let unbans: StoredUnbanEntry[] = [];
   let lastDurableLoadAt = 0;
@@ -2333,8 +2361,8 @@ export function createBannedUsersStore(options?: {
 
   const initDurable = async (): Promise<{ durable: boolean }> => {
     if (!options?.durableAdapter) return { durable: false };
-    const remote = await options.durableAdapter.loadCollection('bannedUsers');
-    mergeSnapshot(remote);
+    const loaded = await bannedVersion.load(options.durableAdapter);
+    mergeSnapshot(loaded.payload);
     lastDurableLoadAt = Date.now();
     saveToDisk();
     await durableSaver.flush();
@@ -2357,8 +2385,10 @@ export function createBannedUsersStore(options?: {
     durableLoadInFlight = (async () => {
       try {
         await durableSaver.flush().catch(() => undefined);
+        const loaded = await bannedVersion.load(options.durableAdapter!);
+        if (!loaded.changed) return; // version match: no payload transferred
         const before = JSON.stringify(snapshotPayload());
-        mergeSnapshot(await options.durableAdapter!.loadCollection('bannedUsers'));
+        mergeSnapshot(loaded.payload);
         if (JSON.stringify(snapshotPayload()) !== before) saveToDisk();
       } catch {
         lastDurableLoadAt = 0;
@@ -2772,7 +2802,8 @@ export function createUserRegistrationStore(options?: {
   durableAdapter?: DurableCollectionAdapter;
 }) {
   const persistFilePath = options?.persistFilePath;
-  const durableSaver = createDurableSaver(options?.durableAdapter, 'registeredUsers');
+  const registeredVersion = createDurableVersionTracker('registeredUsers');
+  const durableSaver = createDurableSaver(options?.durableAdapter, 'registeredUsers', registeredVersion);
   const users = new Map<string, RegisteredUser>();
 
   const parseUsers = (parsed: unknown): RegisteredUser[] => {
@@ -2834,7 +2865,9 @@ export function createUserRegistrationStore(options?: {
 
   const initDurable = async (): Promise<{ durable: boolean }> => {
     if (!options?.durableAdapter) return { durable: false };
-    mergeUsers(parseUsers(await options.durableAdapter.loadCollection('registeredUsers')));
+    mergeUsers(
+      parseUsers((await registeredVersion.load(options.durableAdapter)).payload)
+    );
     saveToDisk();
     await durableSaver.flush();
     return { durable: true };
@@ -2926,7 +2959,8 @@ export function createUserApprovalStore(options?: {
   durableAdapter?: DurableCollectionAdapter;
 }) {
   const persistFilePath = options?.persistFilePath;
-  const durableSaver = createDurableSaver(options?.durableAdapter, 'userApprovals');
+  const approvalsVersion = createDurableVersionTracker('userApprovals');
+  const durableSaver = createDurableSaver(options?.durableAdapter, 'userApprovals', approvalsVersion);
   const approvals = new Map<string, StoredUserApproval>();
 
   const parseApprovals = (parsed: unknown): StoredUserApproval[] => {
@@ -3086,7 +3120,7 @@ export function createUserApprovalStore(options?: {
   const initDurable = async (): Promise<{ durable: boolean }> => {
     if (!options?.durableAdapter) return { durable: false };
     mergeApprovalEntries(
-      parseApprovals(await options.durableAdapter.loadCollection('userApprovals'))
+      parseApprovals((await approvalsVersion.load(options.durableAdapter)).payload)
     );
     saveToDisk();
     await durableSaver.flush();

@@ -146,7 +146,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.47';
+const APP_VERSION = '2.0.48';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -386,6 +386,16 @@ async function startServer() {
           socialDurableAdapter.loadCollection!(
             collection as 'telemetryEvents' | 'userWorkspaces'
           ),
+        // Forward the version check too, or the 15s refresh timer would
+        // keep re-downloading these two big payloads in full (Neon egress).
+        loadCollectionIfChanged: (
+          collection: string,
+          knownVersion: string | null | undefined
+        ) =>
+          socialDurableAdapter.loadCollectionIfChanged!(
+            collection as 'telemetryEvents' | 'userWorkspaces',
+            knownVersion
+          ),
         save: (collection: string, data: unknown) =>
           socialDurableAdapter.save(
             collection as 'telemetryEvents' | 'userWorkspaces',
@@ -411,6 +421,19 @@ async function startServer() {
               | 'templates'
               | 'registeredUsers'
               | 'joinRequests'
+          ),
+        loadCollectionIfChanged: (
+          collection: string,
+          knownVersion: string | null | undefined
+        ) =>
+          socialDurableAdapter.loadCollectionIfChanged!(
+            collection as
+              | 'userApprovals'
+              | 'bannedUsers'
+              | 'templates'
+              | 'registeredUsers'
+              | 'joinRequests',
+            knownVersion
           ),
         save: (collection: string, data: unknown) =>
           socialDurableAdapter.save(
@@ -4872,8 +4895,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     notesCache = readUserNotesMap();
     if (socialDurableAdapter) {
       try {
-        const remote = await socialDurableAdapter.load();
-        const remoteNotes = remote.notes;
+        // Notes only: loading the whole social snapshot here dragged
+        // posts/chats/profiles payloads along for one collection.
+        const remoteNotes = socialDurableAdapter.loadCollection
+          ? await socialDurableAdapter.loadCollection('notes')
+          : (await socialDurableAdapter.load()).notes;
         if (remoteNotes && typeof remoteNotes === 'object' && !Array.isArray(remoteNotes)) {
           for (const [k, v] of Object.entries(remoteNotes as Record<string, unknown>)) {
             if (!k || k === '__proto__' || k === 'constructor') continue;

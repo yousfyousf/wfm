@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { sanitizeTextField } from './securityUtils.js';
 import { atomicWriteJsonSync, readJsonWithBackupFallback } from './persistentJsonStore.js';
 import type { SocialDurableAdapter } from './socialStore.js';
+import { createDurableVersionTracker } from './durableAdapter.js';
 
 /**
  * Inbound WhatsApp import log (official Business Platform webhook only).
@@ -109,6 +110,7 @@ export function createWhatsAppImportStore(options?: {
   let items: WhatsAppImportItem[] = [];
   let pendingPersistence: Promise<void> = Promise.resolve();
   let lastDurableLoadAt = 0;
+  const importsVersion = createDurableVersionTracker('whatsappImports');
 
   if (filePath) {
     const { data } = readJsonWithBackupFallback<unknown>(filePath);
@@ -131,18 +133,27 @@ export function createWhatsAppImportStore(options?: {
     if (durableAdapter) {
       const snapshot = JSON.parse(JSON.stringify(items)) as unknown;
       pendingPersistence = pendingPersistence
-        .then(() => durableAdapter.save('whatsappImports', snapshot))
-        .catch(() => undefined);
+        .then(async () => {
+          importsVersion.noteSaved(
+            await durableAdapter.save('whatsappImports', snapshot)
+          );
+        })
+        .catch(() => {
+          importsVersion.noteSaveFailed();
+        });
     }
   };
 
   const refreshFromDurable = async (force = false): Promise<void> => {
-    if (!durableAdapter?.loadCollection) return;
+    if (!durableAdapter?.loadCollection && !durableAdapter?.loadCollectionIfChanged)
+      return;
     const now = Date.now();
     if (!force && now - lastDurableLoadAt < 5000) return;
     lastDurableLoadAt = now;
     try {
-      const raw = await durableAdapter.loadCollection('whatsappImports');
+      const loaded = await importsVersion.load(durableAdapter);
+      if (!loaded.changed) return; // version match: no payload transferred
+      const raw = loaded.payload;
       if (Array.isArray(raw)) {
         const known = new Set(items.map((i) => i.id));
         for (const entry of raw) {

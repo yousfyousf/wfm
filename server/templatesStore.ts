@@ -4,6 +4,11 @@ import {
   atomicWriteJsonSync,
   readJsonWithBackupFallback,
 } from './persistentJsonStore.js';
+import {
+  createDurableVersionTracker,
+  type DurableCollectionLoadResult,
+  type KnownDurableVersion,
+} from './durableAdapter.js';
 
 export type TemplateCategory =
   | 'complaints'
@@ -391,7 +396,13 @@ export function toPublicSharedTemplate(tpl: StoredTemplate): PublicSharedTemplat
 
 export interface TemplatesDurableAdapter {
   loadCollection(collection: string): Promise<unknown>;
-  save(collection: string, data: unknown): Promise<void>;
+  /** May return the new durable version so refreshes skip our own payload. */
+  save(collection: string, data: unknown): Promise<string | number | void>;
+  /** Version-checked load (egress guard); optional, old adapters still work. */
+  loadCollectionIfChanged?(
+    collection: string,
+    knownVersion: KnownDurableVersion
+  ): Promise<DurableCollectionLoadResult>;
 }
 
 export function createTemplatesStore(options?: {
@@ -407,12 +418,18 @@ export function createTemplatesStore(options?: {
   let durableError: Error | null = null;
   let lastDurableLoadAt = 0;
   let durableLoadInFlight: Promise<void> | null = null;
+  const templatesVersion = createDurableVersionTracker('templates');
   const scheduleDurableSave = (payload: unknown) => {
     if (!options?.durableAdapter) return;
     const snapshot = JSON.parse(JSON.stringify(payload)) as unknown;
     pendingDurable = pendingDurable
-      .then(() => options.durableAdapter!.save('templates', snapshot))
+      .then(async () => {
+        templatesVersion.noteSaved(
+          await options.durableAdapter!.save('templates', snapshot)
+        );
+      })
       .catch((err) => {
+        templatesVersion.noteSaveFailed();
         durableError = err instanceof Error ? err : new Error(String(err));
       });
   };
@@ -606,7 +623,7 @@ export function createTemplatesStore(options?: {
 
   const initDurable = async (): Promise<{ durable: boolean }> => {
     if (!options?.durableAdapter) return { durable: false };
-    mergeSnapshot(await options.durableAdapter.loadCollection('templates'));
+    mergeSnapshot((await templatesVersion.load(options.durableAdapter)).payload);
     saveToDisk();
     await flushPersistence();
     return { durable: true };
@@ -630,8 +647,10 @@ export function createTemplatesStore(options?: {
     durableLoadInFlight = (async () => {
       try {
         await pendingDurable.catch(() => undefined);
+        const loaded = await templatesVersion.load(options.durableAdapter!);
+        if (!loaded.changed) return; // version match: no payload transferred
         const before = JSON.stringify(snapshotPayload());
-        mergeSnapshot(await options.durableAdapter!.loadCollection('templates'));
+        mergeSnapshot(loaded.payload);
         // Propagate the union (incl. learned tombstones) so no stale
         // snapshot can overwrite the deletion later.
         if (JSON.stringify(snapshotPayload()) !== before) saveToDisk();

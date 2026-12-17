@@ -1,6 +1,7 @@
 import { sanitizePhoneField, sanitizeTextField } from './securityUtils.js';
 import { atomicWriteJsonSync, readJsonWithBackupFallback } from './persistentJsonStore.js';
 import type { SocialDurableAdapter } from './socialStore.js';
+import { createDurableVersionTracker } from './durableAdapter.js';
 
 /**
  * Two-number WhatsApp setup (honest limits — see docs/whatsapp-import.md):
@@ -128,6 +129,7 @@ export function createWhatsAppSettingsStore(options?: {
     if (data) settings = sanitizeWhatsAppSettings(data);
   }
   let pending: Promise<void> = Promise.resolve();
+  const settingsVersion = createDurableVersionTracker('whatsappSettings');
   const persist = () => {
     if (filePath) {
       try {
@@ -139,8 +141,14 @@ export function createWhatsAppSettingsStore(options?: {
     if (durableAdapter) {
       const snapshot = JSON.parse(JSON.stringify(settings)) as unknown;
       pending = pending
-        .then(() => durableAdapter.save('whatsappSettings', snapshot))
-        .catch(() => undefined);
+        .then(async () => {
+          settingsVersion.noteSaved(
+            await durableAdapter.save('whatsappSettings', snapshot)
+          );
+        })
+        .catch(() => {
+          settingsVersion.noteSaveFailed();
+        });
     }
   };
   return {
@@ -155,9 +163,12 @@ export function createWhatsAppSettingsStore(options?: {
       return { ...settings };
     },
     refreshFromDurable: async () => {
-      if (!durableAdapter?.loadCollection) return;
+      if (!durableAdapter?.loadCollection && !durableAdapter?.loadCollectionIfChanged)
+        return;
       try {
-        const raw = await durableAdapter.loadCollection('whatsappSettings');
+        const loaded = await settingsVersion.load(durableAdapter);
+        if (!loaded.changed) return; // version match: no payload transferred
+        const raw = loaded.payload;
         if (!raw) return;
         const remote = sanitizeWhatsAppSettings(raw);
         // Newest wins: a stale durable copy (another instance that had
