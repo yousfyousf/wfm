@@ -130,6 +130,7 @@ import {
 import { useAppearance } from '../utils/appearance';
 import { AppearanceModal, AppearanceTriggerButton } from './AppearanceModal';
 import { BrandLogoIcon } from './BrandLogoIcon';
+import { SecuritySourcesSection, type DashboardSecurityStatus } from './SecuritySourcesSection';
 import {
   copyTextToClipboard,
   createTelemetryEventsCsvBlob,
@@ -319,7 +320,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
   // Dashboard navigation & live data state
     const [activeView, setActiveView] = useState<
-      'events' | 'users' | 'templates' | 'analytics' | 'posts' | 'chats' | 'profanity' | 'backup'
+      'events' | 'users' | 'templates' | 'analytics' | 'posts' | 'chats' | 'profanity' | 'backup' | 'security'
     >('events');
   const [activeEventSubView, setActiveEventSubView] = useState<'all_events' | 'report_actions_table'>('all_events');
   const [events, setEvents] = useState<TelemetryEventItem[]>([]);
@@ -483,7 +484,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [searchFilter, setSearchFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState<ActionCategory>('ALL');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const [systemStatus, setSystemStatus] = useState<{ sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: { threatLevel: 'none'|'low'|'medium'|'high'; totalSuspicious: number; distinctIps: number; findings: Array<{ level: string; titleAr: string; titleEn: string; detailAr: string; detailEn: string; count: number }>; counts: Record<string, number> } | null } | null>(null);
+  const [systemStatus, setSystemStatus] = useState<{ sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null } | null>(null);
   const [backupBusy, setBackupBusy] = useState<'download' | 'restore' | null>(null);
   const [backupResult, setBackupResult] = useState<string | null>(null);
   const backupFileInputRef = useRef<HTMLInputElement>(null);
@@ -1064,7 +1065,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
-        getJsonFromBackendEndpoints<{ ok?: boolean; sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: { threatLevel: 'none'|'low'|'medium'|'high'; totalSuspicious: number; distinctIps: number; findings: Array<{ level: string; titleAr: string; titleEn: string; detailAr: string; detailEn: string; count: number }>; counts: Record<string, number> } | null }>('/api/dashboard/system-status', {
+        getJsonFromBackendEndpoints<{ ok?: boolean; sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null }>('/api/dashboard/system-status', {
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
@@ -3318,6 +3319,12 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       label: isEn ? 'Persistence & Backup' : 'الحفظ الدائم والنسخ الاحتياطي',
       badge: systemStatus?.durableStorageConfigured ? '✓' : '!',
     },
+    {
+      key: 'security',
+      icon: ShieldAlert,
+      label: isEn ? 'Security & Attack Sources' : 'الأمان ومصدر الهجوم',
+      badge: String(systemStatus?.security?.sources?.reduce((sum, x) => sum + x.count, 0) ?? systemStatus?.security?.totalSuspicious ?? 0),
+    },
   ];
 
   // Authenticated Dashboard View (strictly mobile + APK responsive)
@@ -3979,9 +3986,28 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             </span>
           </button>
 
+          <button
+            type="button"
+            data-testid="dashboard-tab-security"
+            onClick={() => setActiveView('security')}
+            className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
+              activeView === 'security'
+                ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 shadow-sm'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
+            }`}
+          >
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            <span>{isEn ? 'Security & Attack Sources' : 'الأمان ومصدر الهجوم'}</span>
+            <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
+              {systemStatus?.security?.sources?.reduce((sum, x) => sum + x.count, 0) ?? systemStatus?.security?.totalSuspicious ?? 0}
+            </span>
+          </button>
+
         </div>
 
-        {activeView === 'backup' ? (
+        {activeView === 'security' ? (
+          <SecuritySourcesSection security={systemStatus?.security} isEn={isEn} />
+        ) : activeView === 'backup' ? (
           <section data-testid="dashboard-backup-section" className="space-y-4">
             <div className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
               <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">

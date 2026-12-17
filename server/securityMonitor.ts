@@ -15,11 +15,41 @@ export type SecurityEventKind =
 
 export interface SecurityEvent {
   kind: SecurityEventKind;
+  /** نوع المحاولة بالعربي/الإنجليزي مشتق من المسار (دخول، OTP، مزامنة…) */
+  attemptAr: string;
+  attemptEn: string;
   path: string;
   method: string;
   status: number;
+  /** Full IP — exposed ONLY through the owner-authenticated dashboard endpoint. */
+  ip: string;
   ipMasked: string;
+  /** ISO country code from platform geo headers / free lookup; null = غير معروف. */
+  countryCode: string | null;
+  countryName: string | null;
+  city: string | null;
   at: string;
+}
+
+export interface SecuritySource {
+  ip: string;
+  ipMasked: string;
+  countryCode: string | null;
+  countryName: string | null;
+  city: string | null;
+  count: number;
+  kinds: Partial<Record<SecurityEventKind, number>>;
+  attempts: string[];
+  firstAt: string;
+  lastAt: string;
+}
+
+export interface SecurityCountry {
+  countryCode: string | null;
+  countryName: string | null;
+  count: number;
+  sources: number;
+  lastAt: string;
 }
 
 export interface SecurityFinding {
@@ -39,7 +69,85 @@ export interface SecurityStatus {
   distinctIps: number;
   findings: SecurityFinding[];
   recentEvents: SecurityEvent[];
+  /** Grouped by source IP over all retained events (owner-only view). */
+  sources: SecuritySource[];
+  /** Grouped by country over all retained events; null country = غير معروف. */
+  countries: SecurityCountry[];
+  retainedEvents: number;
   checkedAt: string;
+}
+
+/** Human attempt type from the request path — never from body/credentials. */
+export function attemptTypeForPath(path: string): { ar: string; en: string } {
+  const p = (path || '').toLowerCase();
+  if (p.includes('otp')) return { ar: 'رمز تحقق OTP', en: 'OTP code' };
+  if (p.includes('dashboard/login') || p.includes('dashboard/session') || p.includes('/login'))
+    return { ar: 'تسجيل دخول الداشبورد', en: 'Dashboard login' };
+  if (p.includes('sync')) return { ar: 'مزامنة', en: 'Sync' };
+  if (p.includes('webhook')) return { ar: 'ويبهوك', en: 'Webhook' };
+  if (p.includes('dashboard')) return { ar: 'وصول للداشبورد', en: 'Dashboard access' };
+  if (p.includes('auth') || p.includes('session') || p.includes('token'))
+    return { ar: 'مصادقة/جلسة', en: 'Auth/session' };
+  return { ar: 'طلب API مشبوه', en: 'Suspicious API request' };
+}
+
+const COUNTRY_HEADERS = [
+  'cf-ipcountry',
+  'x-vercel-ip-country',
+  'x-appengine-country',
+  'cloudfront-viewer-country',
+  'x-country-code',
+  'x-geo-country',
+];
+const CITY_HEADERS = ['x-vercel-ip-city', 'x-appengine-city', 'cloudfront-viewer-city', 'x-geo-city'];
+
+/** Country/city from platform geo headers when present; never invented. */
+export function geoFromHeaders(
+  headers: Record<string, string | string[] | undefined> | undefined
+): { countryCode: string | null; city: string | null } {
+  if (!headers) return { countryCode: null, city: null };
+  const get = (names: string[]) => {
+    for (const n of names) {
+      const v = headers[n];
+      const val = (Array.isArray(v) ? v[0] : v || '').trim();
+      if (val && val.toUpperCase() !== 'XX' && val.toUpperCase() !== 'T1') return val;
+    }
+    return null;
+  };
+  const cc = get(COUNTRY_HEADERS);
+  let city = get(CITY_HEADERS);
+  if (city) { try { city = decodeURIComponent(city); } catch { /* keep raw */ } }
+  return {
+    countryCode: cc && /^[A-Za-z]{2}$/.test(cc) ? cc.toUpperCase() : null,
+    city: city ? city.slice(0, 80) : null,
+  };
+}
+
+export function countryNameAr(code: string | null): string | null {
+  if (!code) return null;
+  try {
+    return new Intl.DisplayNames(['ar'], { type: 'region' }).of(code) || code;
+  } catch {
+    return code;
+  }
+}
+
+function isPublicIp(ip: string): boolean {
+  const v4 = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 10 || a === 127 || a === 0) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 169 && b === 254) return false;
+    if (a >= 224) return false;
+    return true;
+  }
+  if (ip.includes(':')) {
+    const low = ip.toLowerCase();
+    return !(low === '::1' || low.startsWith('fe80') || low.startsWith('fc') || low.startsWith('fd'));
+  }
+  return false;
 }
 
 const MAX_EVENTS = 500;
@@ -70,28 +178,87 @@ export function classifySecurityEvent(
   return null;
 }
 
-export function createSecurityMonitor(now: () => number = Date.now) {
+export function createSecurityMonitor(
+  now: () => number = Date.now,
+  options: {
+    /** Injectable for tests; default: free no-key ipwho.is lookup, cached per IP. */
+    lookupCountry?: (ip: string) => Promise<{ countryCode: string | null; city: string | null }>;
+  } = {}
+) {
   const events: SecurityEvent[] = [];
+  const geoCache = new Map<string, { countryCode: string | null; city: string | null }>();
+  const geoPending = new Set<string>();
+
+  const defaultLookup = async (ip: string) => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3000);
+    try {
+      const r = await fetch(`https://ipwho.is/${encodeURIComponent(ip)}`, { signal: ctrl.signal });
+      if (!r.ok) return { countryCode: null, city: null };
+      const d: any = await r.json();
+      if (!d || d.success === false) return { countryCode: null, city: null };
+      return {
+        countryCode: typeof d.country_code === 'string' && /^[A-Za-z]{2}$/.test(d.country_code)
+          ? d.country_code.toUpperCase() : null,
+        city: typeof d.city === 'string' ? d.city.slice(0, 80) : null,
+      };
+    } catch {
+      return { countryCode: null, city: null };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const lookup = options.lookupCountry ?? defaultLookup;
+
+  const enrichGeo = (ip: string) => {
+    if (geoCache.has(ip) || geoPending.has(ip) || !isPublicIp(ip)) return;
+    if (geoCache.size > 1000) geoCache.clear();
+    geoPending.add(ip);
+    lookup(ip)
+      .then((g) => geoCache.set(ip, g))
+      .catch(() => geoCache.set(ip, { countryCode: null, city: null }))
+      .finally(() => geoPending.delete(ip));
+  };
 
   const record = (input: {
     method: string;
     path: string;
     status: number;
     ip: string;
+    headers?: Record<string, string | string[] | undefined>;
   }): SecurityEvent | null => {
     const kind = classifySecurityEvent(input.method, input.path, input.status);
     if (!kind) return null;
+    const ip = String(input.ip || 'unknown').trim().slice(0, 64) || 'unknown';
+    const headerGeo = geoFromHeaders(input.headers);
+    if (headerGeo.countryCode && !geoCache.has(ip)) geoCache.set(ip, headerGeo);
+    if (!headerGeo.countryCode) enrichGeo(ip);
+    const attempt = attemptTypeForPath(input.path);
     const ev: SecurityEvent = {
       kind,
+      attemptAr: attempt.ar,
+      attemptEn: attempt.en,
       path: String(input.path || '').slice(0, 160),
       method: String(input.method || 'GET').slice(0, 10),
       status: input.status,
-      ipMasked: maskIp(input.ip),
+      ip,
+      ipMasked: maskIp(ip),
+      countryCode: headerGeo.countryCode,
+      countryName: countryNameAr(headerGeo.countryCode),
+      city: headerGeo.city,
       at: new Date(now()).toISOString(),
     };
     events.push(ev);
     if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
     return ev;
+  };
+
+  /** Fill country/city from the lookup cache at read time (owner view). */
+  const withGeo = (e: SecurityEvent): SecurityEvent => {
+    if (e.countryCode) return e;
+    const g = geoCache.get(e.ip);
+    if (!g || !g.countryCode) return e;
+    return { ...e, countryCode: g.countryCode, countryName: countryNameAr(g.countryCode), city: e.city ?? g.city };
   };
 
   const status = (): SecurityStatus => {
@@ -165,6 +332,43 @@ export function createSecurityMonitor(now: () => number = Date.now) {
         : findings.length > 0 || recent.length >= 5
           ? 'low'
           : 'none';
+    const enriched = events.map(withGeo);
+    const bySource = new Map<string, SecuritySource>();
+    for (const e of enriched) {
+      let src = bySource.get(e.ip);
+      if (!src) {
+        src = {
+          ip: e.ip, ipMasked: e.ipMasked,
+          countryCode: e.countryCode, countryName: e.countryName, city: e.city,
+          count: 0, kinds: {}, attempts: [], firstAt: e.at, lastAt: e.at,
+        };
+        bySource.set(e.ip, src);
+      }
+      src.count += 1;
+      src.kinds[e.kind] = (src.kinds[e.kind] || 0) + 1;
+      if (!src.attempts.includes(e.attemptAr)) src.attempts.push(e.attemptAr);
+      if (e.at < src.firstAt) src.firstAt = e.at;
+      if (e.at > src.lastAt) src.lastAt = e.at;
+      if (!src.countryCode && e.countryCode) {
+        src.countryCode = e.countryCode; src.countryName = e.countryName; src.city = e.city;
+      }
+    }
+    const sources = [...bySource.values()].sort((a, b) => b.count - a.count || b.lastAt.localeCompare(a.lastAt));
+    const byCountry = new Map<string, SecurityCountry & { ips: Set<string> }>();
+    for (const src of sources) {
+      const key = src.countryCode || 'unknown';
+      let c = byCountry.get(key);
+      if (!c) {
+        c = { countryCode: src.countryCode, countryName: src.countryName, count: 0, sources: 0, lastAt: src.lastAt, ips: new Set() };
+        byCountry.set(key, c);
+      }
+      c.count += src.count;
+      c.ips.add(src.ip);
+      if (src.lastAt > c.lastAt) c.lastAt = src.lastAt;
+    }
+    const countries = [...byCountry.values()]
+      .map(({ ips, ...c }) => ({ ...c, sources: ips.size }))
+      .sort((a, b) => b.count - a.count);
     return {
       threatLevel,
       windowMinutes: 15,
@@ -172,7 +376,10 @@ export function createSecurityMonitor(now: () => number = Date.now) {
       totalSuspicious: recent.length,
       distinctIps,
       findings,
-      recentEvents: recent.slice(-20).reverse(),
+      recentEvents: enriched.slice(-50).reverse(),
+      sources: sources.slice(0, 50),
+      countries,
+      retainedEvents: events.length,
       checkedAt: new Date(now()).toISOString(),
     };
   };

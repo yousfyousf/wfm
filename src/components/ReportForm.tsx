@@ -1021,6 +1021,19 @@ export const ReportForm: React.FC<ReportFormProps> = ({
             })()}
           </div>
         ) : (
+        <>
+        {/* نوع البلاغ: صف بطاقات أيقونات كامل أعلى النموذج (طلب يوسف 2026-12-18) */}
+        {formModel.isCoreVisible('نوع البلاغ') && (
+        <div className="mb-4" data-testid="report-type-row">
+          <div className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
+            {colLabel('نوع البلاغ', 'Report Type')} *
+          </div>
+          <ReportTypePicker
+            value={draft.reportType}
+            onChange={(v) => onChange({ reportType: v })}
+          />
+        </div>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {/* المقاول */}
           {formModel.isCoreVisible('المقاول') && (
@@ -1043,22 +1056,6 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                   ? (isEn ? `Enter ${columnTitles['المقاول']}...` : `أدخل ${columnTitles['المقاول']}...`)
                   : (isEn ? 'Enter contractor...' : 'الخريف')
               }
-            />
-          </div>
-          )}
-
-          {/* نوع البلاغ */}
-          {formModel.isCoreVisible('نوع البلاغ') && (
-          <div>
-            <label
-              htmlFor="field-report-type"
-              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
-            >
-              {colLabel('نوع البلاغ', 'Report Type')} *
-            </label>
-            <ReportTypePicker
-              value={draft.reportType}
-              onChange={(v) => onChange({ reportType: v })}
             />
           </div>
           )}
@@ -1367,6 +1364,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
           </div>
           )}
         </div>
+        </>
         )}
 
         {/* Custom Columns Inputs */}

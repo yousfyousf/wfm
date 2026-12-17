@@ -33,3 +33,33 @@ test('security monitor: classification and masking', () => {
   assert.equal(classifySecurityEvent('GET', '/page', 404), null);
   assert.equal(maskIp('203.0.113.9'), '203.0.x.x');
 });
+
+test('security monitor: sources grouped by IP/country with attempt types; unknown country stays unknown', async () => {
+  const { geoFromHeaders, attemptTypeForPath } = await import('./securityMonitor.js');
+  assert.deepEqual(geoFromHeaders({ 'cf-ipcountry': 'sa' }), { countryCode: 'SA', city: null });
+  assert.deepEqual(geoFromHeaders({}), { countryCode: null, city: null });
+  assert.equal(attemptTypeForPath('/api/dashboard/login').ar, 'تسجيل دخول الداشبورد');
+  assert.equal(attemptTypeForPath('/api/dashboard/otp/verify').ar, 'رمز تحقق OTP');
+  assert.equal(attemptTypeForPath('/api/sync/push').ar, 'مزامنة');
+
+  const m = createSecurityMonitor(() => 2_000_000, {
+    lookupCountry: async (ip) => (ip === '203.0.113.9' ? { countryCode: 'EG', city: 'Cairo' } : { countryCode: null, city: null }),
+  });
+  for (let i = 0; i < 3; i++)
+    m.record({ method: 'POST', path: '/api/dashboard/login', status: 401, ip: '203.0.113.9' });
+  m.record({ method: 'POST', path: '/api/dashboard/otp/verify', status: 401, ip: '203.0.113.9' });
+  m.record({ method: 'GET', path: '/api/probe', status: 404, ip: '198.51.100.2', headers: { 'cf-ipcountry': 'SA' } });
+  m.record({ method: 'GET', path: '/api/probe2', status: 404, ip: '10.0.0.5' });
+  await new Promise((r) => setTimeout(r, 20));
+  const s = m.status();
+  const eg = s.sources.find((x) => x.ip === '203.0.113.9');
+  assert.equal(eg?.count, 4);
+  assert.equal(eg?.countryCode, 'EG');
+  assert.ok(eg?.attempts.includes('تسجيل دخول الداشبورد'));
+  assert.ok(eg?.attempts.includes('رمز تحقق OTP'));
+  assert.equal(s.sources.find((x) => x.ip === '198.51.100.2')?.countryCode, 'SA');
+  const unknown = s.countries.find((c) => c.countryCode === null);
+  assert.ok(unknown && unknown.count >= 1, 'private/unknown source grouped as unknown, not invented');
+  assert.ok(s.countries.some((c) => c.countryCode === 'EG' && c.count === 4));
+  assert.ok(s.recentEvents.every((e) => typeof e.attemptAr === 'string' && e.attemptAr.length > 0));
+});
