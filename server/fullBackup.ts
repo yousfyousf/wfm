@@ -23,7 +23,8 @@ export const FULL_BACKUP_VERSION = 1;
 
 export interface FullBackupData {
   userApprovals: unknown[];
-  bannedUsers: unknown[];
+  /** Bans plus owner-unban tombstones; legacy backups hold a bare bans array. */
+  bannedUsers: { bans: unknown[]; unbans: unknown[] };
   registeredUsers: unknown[];
   joinRequests: unknown[];
   profiles: unknown[];
@@ -101,9 +102,18 @@ export function normalizeFullBackupData(raw: unknown): FullBackupData {
       : Array.isArray(d.templates)
         ? { templates: d.templates, deletedTemplateIds: [] }
         : {};
+  const bannedRaw =
+    d.bannedUsers && typeof d.bannedUsers === 'object' && !Array.isArray(d.bannedUsers)
+      ? (d.bannedUsers as Record<string, unknown>)
+      : Array.isArray(d.bannedUsers)
+        ? { bans: d.bannedUsers, unbans: [] }
+        : {};
   return {
     userApprovals: asArray(d.userApprovals, 'userApprovals'),
-    bannedUsers: asArray(d.bannedUsers, 'bannedUsers'),
+    bannedUsers: {
+      bans: asArray(bannedRaw.bans, 'bannedUsers'),
+      unbans: asArray(bannedRaw.unbans, 'bannedUsers'),
+    },
     registeredUsers: asArray(d.registeredUsers, 'registeredUsers'),
     joinRequests: asArray(d.joinRequests, 'joinRequests'),
     profiles: asArray(d.profiles, 'profiles'),
@@ -132,7 +142,7 @@ export function normalizeFullBackupData(raw: unknown): FullBackupData {
 export function countFullBackupData(data: FullBackupData): Record<string, number> {
   return {
     userApprovals: data.userApprovals.length,
-    bannedUsers: data.bannedUsers.length,
+    bannedUsers: data.bannedUsers.bans.length,
     registeredUsers: data.registeredUsers.length,
     joinRequests: data.joinRequests.length,
     profiles: data.profiles.length,

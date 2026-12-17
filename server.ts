@@ -153,7 +153,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.43';
+const APP_VERSION = '2.0.44';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -494,6 +494,15 @@ async function startServer() {
     );
   }
   socialStore.ensureWelcomePost();
+  // Ban/unban state must converge across Cloud Run instances: a stale
+  // instance otherwise keeps enforcing a lifted ban (and can save it back
+  // over the unban). Unban tombstones make the merge newest-wins.
+  if (socialDurableAdapter) {
+    const banRefreshTimer = setInterval(() => {
+      void bannedUsersStore.refreshFromDurable(true).catch(() => undefined);
+    }, 15000);
+    banRefreshTimer.unref?.();
+  }
   const mediaStore = createMediaStore({
     filePath: path.join(serverDataDir, 'social-media.json'),
     durableAdapter: socialDurableAdapter,
@@ -2071,7 +2080,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     return { approval, deviceId };
   };
 
-  app.post('/api/operator/session', (req, res) => {
+  app.post('/api/operator/session', async (req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
       if (!takeRateLimitSlot(`operator-session:${getRequestIp(req)}`, 60, 10 * 60 * 1000)) {
@@ -2091,6 +2100,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         return;
       }
       const { approval, deviceId } = resolved;
+      await bannedUsersStore.refreshFromDurable().catch(() => undefined);
       const activeBan = bannedUsersStore.isBanned({
         userKey: approval.publicId,
         deviceId,
@@ -2188,7 +2198,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
    * pending, suspended or legacy-without-password accounts) gets the same
    * generic error, and repeated failures lock temporarily.
    */
-  app.post('/api/operator/login', (req, res) => {
+  app.post('/api/operator/login', async (req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
       if (!takeRateLimitSlot(`operator-login:${getRequestIp(req)}`, 30, 15 * 60 * 1000)) {
@@ -2241,6 +2251,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         genericCredentialError(res);
         return;
       }
+      await bannedUsersStore.refreshFromDurable().catch(() => undefined);
       const activeBan = bannedUsersStore.isBanned({
         userKey: approval.publicId,
         deviceId,
@@ -2704,8 +2715,9 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
   });
 
-  app.get('/api/dashboard/users', (req, res) => {
+  app.get('/api/dashboard/users', async (req, res) => {
     if (!requireOwnerSession(req, res)) return;
+    await bannedUsersStore.refreshFromDurable().catch(() => undefined);
     const summaries = userWorkspacesStore.listSummaries();
     const seenKeys = new Set<string>();
     const enrichedUsers = summaries.map((u) => {
@@ -2750,8 +2762,9 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
   });
 
-  app.get('/api/dashboard/users/:userKey', (req, res) => {
+  app.get('/api/dashboard/users/:userKey', async (req, res) => {
     if (!requireOwnerSession(req, res)) return;
+    await bannedUsersStore.refreshFromDurable().catch(() => undefined);
     const workspace = userWorkspacesStore.getWorkspace(req.params.userKey);
     const directBan = bannedUsersStore.getBan(req.params.userKey);
     if (!workspace && !directBan) {
@@ -2805,7 +2818,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
   });
 
-  app.post('/api/dashboard/users/:userKey/ban', (req, res) => {
+  app.post('/api/dashboard/users/:userKey/ban', async (req, res) => {
     const owner = requireOwnerSession(req, res);
     if (!owner) return;
 
@@ -2815,6 +2828,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       return;
     }
 
+    await bannedUsersStore.refreshFromDurable(true).catch(() => undefined);
     const body = (req.body || {}) as {
       reason?: unknown;
       deviceId?: unknown;
@@ -2848,6 +2862,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       bannedBy: owner.email,
     });
 
+    await bannedUsersStore.flushPersistence().catch(() => undefined);
     telemetryStore.recordEvent({
       deviceId,
       operatorName,
@@ -2865,7 +2880,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true, ban });
   });
 
-  app.post('/api/dashboard/users/:userKey/unban', (req, res) => {
+  app.post('/api/dashboard/users/:userKey/unban', async (req, res) => {
     const owner = requireOwnerSession(req, res);
     if (!owner) return;
 
@@ -2875,8 +2890,30 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       return;
     }
 
-    const removed = bannedUsersStore.unbanUser(cleanKey);
+    // Learn the latest durable ban/unban state first, then release the
+    // WHOLE identity cluster (every ban row matching this person's
+    // phone/devices/keys) and record a durable unban tombstone. Deleting
+    // only the clicked row left sibling rows — and stale instances —
+    // re-imposing the ban right after «تم فك الحظر».
+    await bannedUsersStore.refreshFromDurable(true).catch(() => undefined);
+    const approval = userApprovalStore.getStatus(cleanKey);
     const workspace = userWorkspacesStore.getWorkspace(cleanKey);
+    const removed = bannedUsersStore.unbanUser(cleanKey, {
+      deviceId: approval?.deviceId || workspace?.deviceId,
+      operatorPhone: approval?.operatorPhone || workspace?.operatorPhone,
+      uid: approval?.publicId,
+      unbannedBy: owner.email,
+    });
+    try {
+      await bannedUsersStore.flushPersistence();
+    } catch (err) {
+      console.error('Unban durable flush failed:', err);
+      res.status(503).json({
+        ok: false,
+        error: 'تعذر حفظ فك الحظر في قاعدة البيانات الدائمة. حاول مرة أخرى.',
+      });
+      return;
+    }
     const operatorName = removed?.operatorName || workspace?.operatorName || cleanKey;
     const operatorPhone = removed?.operatorPhone || workspace?.operatorPhone || '';
     const deviceId = removed?.deviceId || workspace?.deviceId || cleanKey;
@@ -2899,8 +2936,9 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true, userKey: cleanKey, unbanned: Boolean(removed) });
   });
 
-  app.get(['/api/dashboard/sync-requests', '/api/dashboard/user-requests'], (req, res) => {
+  app.get(['/api/dashboard/sync-requests', '/api/dashboard/user-requests'], async (req, res) => {
     if (!requireOwnerSession(req, res)) return;
+    await bannedUsersStore.refreshFromDurable().catch(() => undefined);
     const requests = userApprovalStore.listRequests().map((r) => {
       const ban = bannedUsersStore.isBanned({
         userKey: r.userKey,
@@ -2916,10 +2954,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true, requests });
   });
 
-  app.post('/api/dashboard/users/:userKey/approve', (req, res) => {
+  app.post('/api/dashboard/users/:userKey/approve', async (req, res) => {
     const owner = requireOwnerSession(req, res);
     if (!owner) return;
     const body = (req.body || {}) as { transfer?: unknown };
+    await bannedUsersStore.refreshFromDurable().catch(() => undefined);
     const approvalEntry = userApprovalStore.getStatus(req.params.userKey);
     const activeBan = bannedUsersStore.isBanned({
       userKey: req.params.userKey,
@@ -2981,7 +3020,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true, user: userApprovalStore.toPublicApproval(entry) });
   });
 
-  app.post(['/api/sync-requests', '/api/dashboard/user-requests'], (req, res) => {
+  app.post(['/api/sync-requests', '/api/dashboard/user-requests'], async (req, res) => {
     const ip = getRequestIp(req);
     if (!takeRateLimitSlot(`dashboard-user-req-ip:${ip}`, 12, 15 * 60 * 1000)) {
       res.status(429).json({ ok: false, error: 'تم إرسال عدة طلبات مؤخراً. يرجى الانتظار قليلاً.' });
@@ -3006,6 +3045,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     const operatorName = typeof body.operatorName === 'string' ? body.operatorName.trim() : '';
     const operatorPhone = typeof body.operatorPhone === 'string' ? body.operatorPhone.trim() : '';
     const deviceId = sanitizeTextField(body.deviceId, 64) || userKey;
+    await bannedUsersStore.refreshFromDurable().catch(() => undefined);
     const activeBan = bannedUsersStore.isBanned({ userKey, deviceId, operatorPhone });
     if (activeBan) {
       res.status(403).json({
@@ -3067,13 +3107,14 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
   });
 
-  app.get(['/api/sync-request/status', '/api/user-approval/status'], (req, res) => {
+  app.get(['/api/sync-request/status', '/api/user-approval/status'], async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const userKey = sanitizeTextField(req.query.userKey, 80);
     if (!userKey) {
       res.status(400).json({ ok: false, error: 'userKey مطلوب.' });
       return;
     }
+    await bannedUsersStore.refreshFromDurable().catch(() => undefined);
     const entry = userApprovalStore.getByDeviceId(userKey);
     if (!entry) {
       const ban = bannedUsersStore.isBanned({ userKey, deviceId: userKey });
@@ -3195,7 +3236,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   // workspace(s) and leaves a durable ban tombstone, so re-syncing data
   // from their device cannot recreate them. Only an owner unban followed
   // by a fresh sync request + approval can bring the person back.
-  app.delete('/api/dashboard/users/:userKey', (req, res) => {
+  app.delete('/api/dashboard/users/:userKey', async (req, res) => {
     const owner = requireOwnerSession(req, res);
     if (!owner) return;
     const cleanKey = sanitizeTextField(req.params.userKey, 120);
@@ -3203,6 +3244,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(400).json({ ok: false, error: 'معرف المستخدم غير صالح.' });
       return;
     }
+    await bannedUsersStore.refreshFromDurable(true).catch(() => undefined);
     const approval = userApprovalStore.getStatus(cleanKey);
     const workspace = userWorkspacesStore.getWorkspace(cleanKey);
     const existingBan = bannedUsersStore.isBanned({
@@ -3225,6 +3267,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       reason: 'حُذف وحُظر من لوحة تحكم المالك — لا يرجع تلقائياً',
       bannedBy: owner.email,
     });
+    await bannedUsersStore.flushPersistence().catch(() => undefined);
     const deletedApproval = userApprovalStore.deleteUser(cleanKey);
     // Delete the workspace under every key this identity may have synced
     // with (approval key, device key, same phone), not just the URL key.
@@ -5397,6 +5440,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   const collectFullBackupData = async () => {
     await socialStore.refreshFromDurable();
+    await bannedUsersStore.refreshFromDurable().catch(() => undefined);
     await whatsAppSettingsStore.refreshFromDurable().catch(() => undefined);
     await whatsAppImportStore.refreshFromDurable().catch(() => undefined);
     const social = socialStore.exportSnapshot();

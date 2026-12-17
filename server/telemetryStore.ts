@@ -2091,7 +2091,133 @@ export interface StoredBanEntry {
   bannedAt: string;
 }
 
+/**
+ * Owner unban tombstone. An unban MUST be a durable, timestamped fact of its
+ * own — not just the absence of a ban row. Cloud Run runs several instances:
+ * instance A unbans and saves, while stale instance B still holds the old
+ * ban in memory, keeps rejecting the user, and its next save (or a merge
+ * with an old backup / stale durable snapshot) resurrects the ban. That is
+ * exactly the «فك الحظر ثم رجع محظوراً تلقائياً» bug. The tombstone carries
+ * every identifier of the released identity cluster (all userKeys, device
+ * ids, phones, uids) so a stale ban under ANY of those keys loses to it in
+ * every merge; only a NEWER owner ban (banUser) overrides it.
+ */
+export interface StoredUnbanEntry {
+  userKey: string;
+  userKeys: string[];
+  deviceIds: string[];
+  operatorPhones: string[];
+  uids: string[];
+  unbannedAt: string;
+  unbannedBy?: string;
+}
+
 const MAX_BANNED_USERS = 500;
+const MAX_UNBAN_TOMBSTONES = 1000;
+
+interface BanIdentity {
+  keys: Set<string>;
+  phones: Set<string>;
+}
+
+const BAN_UNKNOWN_IDS = new Set(['unknown_device', 'unknown_user', 'unknown']);
+
+function banIdentityOf(fields: {
+  userKey?: unknown;
+  userKeys?: unknown;
+  deviceId?: unknown;
+  deviceIds?: unknown;
+  uid?: unknown;
+  uids?: unknown;
+  operatorPhone?: unknown;
+  operatorPhones?: unknown;
+}): BanIdentity {
+  const keys = new Set<string>();
+  const addKey = (raw: unknown, max: number) => {
+    const value = sanitizeTextField(raw, max).toLowerCase();
+    if (value && !BAN_UNKNOWN_IDS.has(value)) keys.add(value);
+  };
+  addKey(fields.userKey, 80);
+  addKey(fields.deviceId, 64);
+  addKey(fields.uid, 128);
+  for (const list of [fields.userKeys, fields.deviceIds, fields.uids]) {
+    if (Array.isArray(list)) for (const item of list.slice(0, 64)) addKey(item, 128);
+  }
+  // fb_<uid> aliases match the bare uid too.
+  for (const key of [...keys]) {
+    if (key.startsWith('fb_')) keys.add(key.slice(3));
+  }
+  const phones = new Set<string>();
+  const addPhone = (raw: unknown) => {
+    const phone = normalizeCanonicalPhoneForMatch(raw);
+    if (phone) phones.add(phone);
+  };
+  addPhone(fields.operatorPhone);
+  if (Array.isArray(fields.operatorPhones)) {
+    for (const item of fields.operatorPhones.slice(0, 64)) addPhone(item);
+  }
+  return { keys, phones };
+}
+
+function banIdentitiesMatch(a: BanIdentity, b: BanIdentity): boolean {
+  for (const key of a.keys) if (b.keys.has(key)) return true;
+  for (const phone of a.phones) if (b.phones.has(phone)) return true;
+  return false;
+}
+
+function parseStoredBanEntry(item: unknown): StoredBanEntry | null {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  const b = item as Record<string, unknown>;
+  const userKey = sanitizeTextField(b.userKey, 80);
+  if (!userKey) return null;
+  return {
+    userKey,
+    ...(b.deviceId ? { deviceId: sanitizeTextField(b.deviceId, 64) } : {}),
+    ...(b.operatorName ? { operatorName: sanitizeTextField(b.operatorName, 100) } : {}),
+    ...(b.operatorPhone ? { operatorPhone: sanitizePhoneField(b.operatorPhone, 30) } : {}),
+    ...(b.uid ? { uid: sanitizeTextField(b.uid, 128) } : {}),
+    reason: sanitizeTextField(b.reason, 300) || 'تم الحظر بواسطة مالك النظام',
+    bannedBy: sanitizeTextField(b.bannedBy, 120) || 'owner',
+    bannedAt:
+      typeof b.bannedAt === 'string' && !Number.isNaN(Date.parse(b.bannedAt))
+        ? new Date(b.bannedAt).toISOString()
+        : new Date().toISOString(),
+  };
+}
+
+function parseStoredUnbanEntry(item: unknown): StoredUnbanEntry | null {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  const u = item as Record<string, unknown>;
+  const cleanList = (raw: unknown, max: number): string[] =>
+    Array.isArray(raw)
+      ? [...new Set(raw.map((x) => sanitizeTextField(x, max)).filter(Boolean))].slice(0, 64)
+      : [];
+  const userKeys = cleanList(u.userKeys, 80);
+  const userKey = sanitizeTextField(u.userKey, 80) || userKeys[0] || '';
+  if (!userKey) return null;
+  if (!userKeys.includes(userKey)) userKeys.unshift(userKey);
+  const deviceIds = cleanList(u.deviceIds, 64);
+  const singleDevice = sanitizeTextField(u.deviceId, 64);
+  if (singleDevice && !deviceIds.includes(singleDevice)) deviceIds.push(singleDevice);
+  const operatorPhones = cleanList(u.operatorPhones, 30);
+  const singlePhone = sanitizePhoneField(u.operatorPhone, 30);
+  if (singlePhone && !operatorPhones.includes(singlePhone)) operatorPhones.push(singlePhone);
+  const uids = cleanList(u.uids, 128);
+  const singleUid = sanitizeTextField(u.uid, 128);
+  if (singleUid && !uids.includes(singleUid)) uids.push(singleUid);
+  return {
+    userKey,
+    userKeys,
+    deviceIds,
+    operatorPhones,
+    uids,
+    unbannedAt:
+      typeof u.unbannedAt === 'string' && !Number.isNaN(Date.parse(u.unbannedAt))
+        ? new Date(u.unbannedAt).toISOString()
+        : new Date().toISOString(),
+    ...(u.unbannedBy ? { unbannedBy: sanitizeTextField(u.unbannedBy, 120) } : {}),
+  };
+}
 
 export function createBannedUsersStore(options?: {
   persistFilePath?: string;
@@ -2100,60 +2226,168 @@ export function createBannedUsersStore(options?: {
   const persistFilePath = options?.persistFilePath;
   const durableSaver = createDurableSaver(options?.durableAdapter, 'bannedUsers');
   const bans = new Map<string, StoredBanEntry>();
+  let unbans: StoredUnbanEntry[] = [];
+  let lastDurableLoadAt = 0;
+  let durableLoadInFlight: Promise<void> | null = null;
 
-  const loadParsed = (parsed: unknown) => {
-      if (Array.isArray(parsed)) {
-        for (const item of parsed.slice(0, MAX_BANNED_USERS)) {
-          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-          const b = item as Record<string, unknown>;
-          const userKey = sanitizeTextField(b.userKey, 80);
-          if (!userKey) continue;
-          bans.set(userKey, {
-            userKey,
-            ...(b.deviceId ? { deviceId: sanitizeTextField(b.deviceId, 64) } : {}),
-            ...(b.operatorName ? { operatorName: sanitizeTextField(b.operatorName, 100) } : {}),
-            ...(b.operatorPhone ? { operatorPhone: sanitizePhoneField(b.operatorPhone, 30) } : {}),
-            ...(b.uid ? { uid: sanitizeTextField(b.uid, 128) } : {}),
-            reason: sanitizeTextField(b.reason, 300) || 'تم الحظر بواسطة مالك النظام',
-            bannedBy: sanitizeTextField(b.bannedBy, 120) || 'owner',
-            bannedAt:
-              typeof b.bannedAt === 'string' && !Number.isNaN(Date.parse(b.bannedAt))
-                ? new Date(b.bannedAt).toISOString()
-                : new Date().toISOString(),
-          });
-        }
+  const snapshotPayload = () => ({
+    bans: Array.from(bans.values()).slice(0, MAX_BANNED_USERS),
+    unbans: unbans.slice(0, MAX_UNBAN_TOMBSTONES),
+  });
+
+  const saveToDisk = () => {
+    const payload = snapshotPayload();
+    durableSaver.schedule(payload);
+    if (!persistFilePath) return;
+    try {
+      atomicWriteJsonSync(persistFilePath, payload);
+    } catch {
+      // ignore disk persistence failures; durable adapter remains authoritative
+    }
+  };
+
+  /**
+   * Newest event wins per identity cluster: an unban tombstone newer than
+   * (or as new as) a matching ban deletes/blocks that ban wherever it comes
+   * from — stale instance memory, stale durable snapshot, or old backup —
+   * and a ban newer than a matching tombstone replaces it. Legacy payloads
+   * (a bare bans array) still parse.
+   */
+  const mergeSnapshot = (parsed: unknown) => {
+    const rawBans = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object'
+        ? ((parsed as Record<string, unknown>).bans ??
+            (parsed as Record<string, unknown>).bannedUsers)
+        : undefined;
+    const rawUnbans =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? ((parsed as Record<string, unknown>).unbans ??
+            (parsed as Record<string, unknown>).unbannedUsers)
+        : undefined;
+    const incomingBans = (Array.isArray(rawBans) ? rawBans : [])
+      .slice(0, MAX_BANNED_USERS)
+      .map(parseStoredBanEntry)
+      .filter((b): b is StoredBanEntry => Boolean(b));
+    const incomingUnbans = (Array.isArray(rawUnbans) ? rawUnbans : [])
+      .slice(0, MAX_UNBAN_TOMBSTONES)
+      .map(parseStoredUnbanEntry)
+      .filter((u): u is StoredUnbanEntry => Boolean(u));
+
+    // 1) Merge unban tombstones (keep the newest per matching cluster).
+    for (const incoming of incomingUnbans) {
+      const incomingId = banIdentityOf(incoming);
+      const incomingAt = Date.parse(incoming.unbannedAt);
+      const matching = unbans.filter((u) => banIdentitiesMatch(banIdentityOf(u), incomingId));
+      if (matching.some((u) => Date.parse(u.unbannedAt) > incomingAt)) continue;
+      unbans = unbans.filter((u) => !matching.includes(u));
+      // Union the identifiers of every tombstone it replaces, so no stale
+      // key of the same person escapes the release.
+      const merged: StoredUnbanEntry = {
+        ...incoming,
+        userKeys: [...new Set([...incoming.userKeys, ...matching.flatMap((u) => u.userKeys)])],
+        deviceIds: [...new Set([...incoming.deviceIds, ...matching.flatMap((u) => u.deviceIds)])],
+        operatorPhones: [
+          ...new Set([...incoming.operatorPhones, ...matching.flatMap((u) => u.operatorPhones)]),
+        ],
+        uids: [...new Set([...incoming.uids, ...matching.flatMap((u) => u.uids)])],
+      };
+      unbans.push(merged);
+    }
+    if (unbans.length > MAX_UNBAN_TOMBSTONES) {
+      unbans = unbans
+        .sort((a, b) => Date.parse(b.unbannedAt) - Date.parse(a.unbannedAt))
+        .slice(0, MAX_UNBAN_TOMBSTONES);
+    }
+
+    // 2) Tombstones kill every existing ban that is not newer than them.
+    for (const [key, entry] of [...bans.entries()]) {
+      const entryId = banIdentityOf(entry);
+      const killed = unbans.some(
+        (u) =>
+          Date.parse(u.unbannedAt) >= Date.parse(entry.bannedAt) &&
+          banIdentitiesMatch(banIdentityOf(u), entryId)
+      );
+      if (killed) bans.delete(key);
+    }
+
+    // 3) Merge incoming bans unless a tombstone already released them.
+    for (const incoming of incomingBans) {
+      const incomingId = banIdentityOf(incoming);
+      const incomingAt = Date.parse(incoming.bannedAt);
+      const released = unbans.some(
+        (u) =>
+          Date.parse(u.unbannedAt) >= incomingAt &&
+          banIdentitiesMatch(banIdentityOf(u), incomingId)
+      );
+      if (released) continue;
+      const existing = bans.get(incoming.userKey);
+      if (!existing || incomingAt >= Date.parse(existing.bannedAt)) {
+        bans.set(incoming.userKey, incoming);
       }
+      // A ban newer than a matching tombstone is a deliberate re-ban:
+      // the tombstone has done its job and must not block it later.
+      unbans = unbans.filter(
+        (u) =>
+          !(
+            Date.parse(u.unbannedAt) < incomingAt &&
+            banIdentitiesMatch(banIdentityOf(u), incomingId)
+          )
+      );
+    }
+    while (bans.size > MAX_BANNED_USERS) {
+      const oldestKey = bans.keys().next().value;
+      if (!oldestKey) break;
+      bans.delete(oldestKey);
+    }
   };
 
   const loadFromDisk = () => {
     if (!persistFilePath) return;
     try {
       const { data: parsed } = readJsonWithBackupFallback<unknown>(persistFilePath);
-      loadParsed(parsed);
+      mergeSnapshot(parsed);
     } catch {
       // ignore disk read failures
     }
   };
 
-  const saveToDisk = () => {
-    const list = Array.from(bans.values()).slice(0, MAX_BANNED_USERS);
-    durableSaver.schedule(list);
-    if (!persistFilePath) return;
-    try {
-      atomicWriteJsonSync(persistFilePath, list);
-    } catch {
-      // ignore disk persistence failures; durable adapter remains authoritative
-    }
-  };
-
-  /** Merge durable bans (union; a ban on either side stays a ban). */
   const initDurable = async (): Promise<{ durable: boolean }> => {
     if (!options?.durableAdapter) return { durable: false };
     const remote = await options.durableAdapter.loadCollection('bannedUsers');
-    loadParsed(remote);
+    mergeSnapshot(remote);
+    lastDurableLoadAt = Date.now();
     saveToDisk();
     await durableSaver.flush();
     return { durable: true };
+  };
+
+  /**
+   * Pull the durable snapshot again and merge it (newest ban/unban wins).
+   * Without this, a stale Cloud Run instance keeps enforcing a ban the
+   * owner already lifted on another instance — and its next save writes
+   * the stale ban back over the unban. Learned tombstones are propagated
+   * (saved) so no stale snapshot can overwrite the release later.
+   */
+  const refreshFromDurable = async (force = false): Promise<void> => {
+    if (!options?.durableAdapter) return;
+    const now = Date.now();
+    if (!force && now - lastDurableLoadAt < 5000) return;
+    if (durableLoadInFlight) return durableLoadInFlight;
+    lastDurableLoadAt = now;
+    durableLoadInFlight = (async () => {
+      try {
+        await durableSaver.flush().catch(() => undefined);
+        const before = JSON.stringify(snapshotPayload());
+        mergeSnapshot(await options.durableAdapter!.loadCollection('bannedUsers'));
+        if (JSON.stringify(snapshotPayload()) !== before) saveToDisk();
+      } catch {
+        lastDurableLoadAt = 0;
+      } finally {
+        durableLoadInFlight = null;
+      }
+    })();
+    return durableLoadInFlight;
   };
 
   loadFromDisk();
@@ -2172,6 +2406,20 @@ export function createBannedUsersStore(options?: {
     const cleanName = sanitizeTextField(params.operatorName, 100);
     const cleanPhone = sanitizePhoneField(params.operatorPhone, 30);
     const cleanUid = sanitizeTextField(params.uid, 128);
+    const identity = banIdentityOf({
+      userKey: cleanKey,
+      deviceId: cleanDeviceId,
+      operatorPhone: cleanPhone,
+      uid: cleanUid,
+    });
+    // A deliberate new ban must be strictly newer than any unban tombstone
+    // it overrides, even under clock skew between instances.
+    let bannedAtMs = Date.now();
+    for (const u of unbans) {
+      if (banIdentitiesMatch(banIdentityOf(u), identity)) {
+        bannedAtMs = Math.max(bannedAtMs, Date.parse(u.unbannedAt) + 1);
+      }
+    }
     const entry: StoredBanEntry = {
       userKey: cleanKey,
       ...(cleanDeviceId ? { deviceId: cleanDeviceId } : {}),
@@ -2180,9 +2428,10 @@ export function createBannedUsersStore(options?: {
       ...(cleanUid ? { uid: cleanUid } : {}),
       reason: sanitizeTextField(params.reason, 300) || 'تم الحظر بواسطة مالك النظام',
       bannedBy: sanitizeTextField(params.bannedBy, 120) || 'owner',
-      bannedAt: new Date().toISOString(),
+      bannedAt: new Date(bannedAtMs).toISOString(),
     };
     bans.set(cleanKey, entry);
+    unbans = unbans.filter((u) => !banIdentitiesMatch(banIdentityOf(u), identity));
     if (bans.size > MAX_BANNED_USERS) {
       const oldestKey = bans.keys().next().value;
       if (oldestKey && oldestKey !== cleanKey) bans.delete(oldestKey);
@@ -2191,28 +2440,114 @@ export function createBannedUsersStore(options?: {
     return entry;
   };
 
-  const unbanUser = (rawUserKey: string): StoredBanEntry | null => {
+  /**
+   * Lift EVERY ban belonging to this person, not just the first row that
+   * matches the clicked key: the same person can hold several ban rows
+   * (approval key, workspace key, each device, delete+block tombstone),
+   * all matching by phone/device — deleting one left the others enforcing
+   * the ban. The whole identity cluster is removed transitively and an
+   * unban tombstone with all its identifiers is recorded, so stale
+   * instances/backups cannot resurrect it. Identity hints (phone/device
+   * from the approval/workspace row) let the release find ban rows stored
+   * under a different key, and record the tombstone even when this
+   * instance's copy is already clean but a stale instance still bans.
+   */
+  const unbanUser = (
+    rawUserKey: string,
+    hints?: {
+      deviceId?: unknown;
+      deviceIds?: unknown;
+      operatorPhone?: unknown;
+      uid?: unknown;
+      unbannedBy?: string;
+    }
+  ): StoredBanEntry | null => {
     const key = sanitizeTextField(rawUserKey, 80);
     if (!key) return null;
-    const direct = bans.get(key);
-    if (direct) {
-      bans.delete(key);
-      saveToDisk();
-      return direct;
-    }
-    const lowerKey = key.toLowerCase();
-    for (const [k, entry] of bans.entries()) {
-      if (
-        k.toLowerCase() === lowerKey ||
-        entry.deviceId?.toLowerCase() === lowerKey ||
-        entry.uid?.toLowerCase() === lowerKey
-      ) {
-        bans.delete(k);
-        saveToDisk();
-        return entry;
+    const cluster: BanIdentity = banIdentityOf({
+      userKey: key,
+      deviceId: hints?.deviceId,
+      deviceIds: hints?.deviceIds,
+      operatorPhone: hints?.operatorPhone,
+      uid: hints?.uid,
+    });
+    const removed: StoredBanEntry[] = [];
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const [entryKey, entry] of [...bans.entries()]) {
+        const entryId = banIdentityOf(entry);
+        if (!banIdentitiesMatch(entryId, cluster)) continue;
+        bans.delete(entryKey);
+        removed.push(entry);
+        for (const k of entryId.keys) if (!cluster.keys.has(k)) { cluster.keys.add(k); grew = true; }
+        for (const p of entryId.phones) if (!cluster.phones.has(p)) { cluster.phones.add(p); grew = true; }
       }
     }
-    return null;
+    const hasHints = Boolean(
+      sanitizeTextField(hints?.deviceId, 64) ||
+        (Array.isArray(hints?.deviceIds) && hints.deviceIds.length > 0) ||
+        normalizeCanonicalPhoneForMatch(hints?.operatorPhone) ||
+        sanitizeTextField(hints?.uid, 128)
+    );
+    if (removed.length === 0 && !hasHints) return null;
+
+    const userKeys = new Set<string>([key]);
+    const deviceIds = new Set<string>();
+    const operatorPhones = new Set<string>();
+    const uids = new Set<string>();
+    for (const entry of removed) {
+      userKeys.add(entry.userKey);
+      if (entry.deviceId) deviceIds.add(entry.deviceId);
+      if (entry.operatorPhone) operatorPhones.add(entry.operatorPhone);
+      if (entry.uid) uids.add(entry.uid);
+    }
+    const hintDevice = sanitizeTextField(hints?.deviceId, 64);
+    if (hintDevice) deviceIds.add(hintDevice);
+    if (Array.isArray(hints?.deviceIds)) {
+      for (const d of hints.deviceIds) {
+        const clean = sanitizeTextField(d, 64);
+        if (clean) deviceIds.add(clean);
+      }
+    }
+    const hintPhone = sanitizePhoneField(hints?.operatorPhone, 30);
+    if (hintPhone) operatorPhones.add(hintPhone);
+    const hintUid = sanitizeTextField(hints?.uid, 128);
+    if (hintUid) uids.add(hintUid);
+
+    // Strictly newer than every ban it releases, even under clock skew.
+    let unbannedAtMs = Date.now();
+    for (const entry of removed) {
+      unbannedAtMs = Math.max(unbannedAtMs, Date.parse(entry.bannedAt) + 1);
+    }
+    const tombstone: StoredUnbanEntry = {
+      userKey: key,
+      userKeys: [...userKeys],
+      deviceIds: [...deviceIds],
+      operatorPhones: [...operatorPhones],
+      uids: [...uids],
+      unbannedAt: new Date(unbannedAtMs).toISOString(),
+      ...(hints?.unbannedBy ? { unbannedBy: sanitizeTextField(hints.unbannedBy, 120) } : {}),
+    };
+    const tombstoneId = banIdentityOf(tombstone);
+    unbans = unbans.filter((u) => !banIdentitiesMatch(banIdentityOf(u), tombstoneId));
+    unbans.push(tombstone);
+    if (unbans.length > MAX_UNBAN_TOMBSTONES) {
+      unbans = unbans
+        .sort((a, b) => Date.parse(b.unbannedAt) - Date.parse(a.unbannedAt))
+        .slice(0, MAX_UNBAN_TOMBSTONES);
+    }
+    saveToDisk();
+    return (
+      removed[0] || {
+        userKey: key,
+        ...(hintDevice ? { deviceId: hintDevice } : {}),
+        ...(hintPhone ? { operatorPhone: hintPhone } : {}),
+        reason: '',
+        bannedBy: '',
+        bannedAt: tombstone.unbannedAt,
+      }
+    );
   };
 
   const getBan = (rawUserKey: string): StoredBanEntry | null => {
@@ -2227,35 +2562,18 @@ export function createBannedUsersStore(options?: {
     operatorPhone?: unknown;
     uid?: unknown;
   }): StoredBanEntry | null => {
-    const key = sanitizeTextField(params.userKey, 80).toLowerCase();
-    const device = sanitizeTextField(params.deviceId, 64).toLowerCase();
-    const uid = sanitizeTextField(params.uid, 128).toLowerCase();
-    const phoneDigits = normalizeCanonicalPhoneForMatch(params.operatorPhone);
-
+    const identity = banIdentityOf(params);
+    if (identity.keys.size === 0 && identity.phones.size === 0) return null;
     for (const entry of bans.values()) {
-      const entryKey = entry.userKey.toLowerCase();
-      const entryDevice = (entry.deviceId || '').toLowerCase();
-      const entryUid = (entry.uid || '').toLowerCase();
-      const entryPhone = normalizeCanonicalPhoneForMatch(entry.operatorPhone);
-
-      if (
-        key &&
-        key !== 'unknown_device' &&
-        key !== 'unknown_user' &&
-        key !== 'unknown' &&
-        (entryKey === key || entryDevice === key || entryUid === key)
-      ) {
-        return entry;
-      }
-      if (device && device !== 'unknown_device' && device !== 'unknown' && (entryDevice === device || entryKey === device)) {
-        return entry;
-      }
-      if (uid && (entryUid === uid || entryKey === uid || entryKey === `fb_${uid}`)) {
-        return entry;
-      }
-      if (phoneDigits && entryPhone && entryPhone === phoneDigits) {
-        return entry;
-      }
+      if (!banIdentitiesMatch(banIdentityOf(entry), identity)) continue;
+      // Defensive: a ban already released by a newer tombstone never
+      // enforces, even if a merge path left the row behind.
+      const released = unbans.some(
+        (u) =>
+          Date.parse(u.unbannedAt) >= Date.parse(entry.bannedAt) &&
+          banIdentitiesMatch(banIdentityOf(u), banIdentityOf(entry))
+      );
+      if (!released) return entry;
     }
     return null;
   };
@@ -2265,10 +2583,18 @@ export function createBannedUsersStore(options?: {
       (a, b) => new Date(b.bannedAt).getTime() - new Date(a.bannedAt).getTime()
     );
 
-  /** Owner-only full-backup support: union merge, a ban on either side stays. */
-  const exportRaw = (): StoredBanEntry[] => JSON.parse(JSON.stringify(listBans())) as StoredBanEntry[];
+  const listUnbans = (): StoredUnbanEntry[] =>
+    [...unbans].sort((a, b) => Date.parse(b.unbannedAt) - Date.parse(a.unbannedAt));
+
+  /** Owner-only full-backup support: bans + unban tombstones, newest wins. */
+  const exportSnapshot = (): { bans: StoredBanEntry[]; unbans: StoredUnbanEntry[] } =>
+    JSON.parse(JSON.stringify(snapshotPayload())) as {
+      bans: StoredBanEntry[];
+      unbans: StoredUnbanEntry[];
+    };
+  const exportRaw = exportSnapshot;
   const importMerge = (raw: unknown): number => {
-    loadParsed(raw);
+    mergeSnapshot(raw);
     saveToDisk();
     return bans.size;
   };
@@ -2279,9 +2605,12 @@ export function createBannedUsersStore(options?: {
     getBan,
     isBanned,
     listBans,
+    listUnbans,
     exportRaw,
+    exportSnapshot,
     importMerge,
     initDurable,
+    refreshFromDurable,
     flushPersistence: durableSaver.flush,
   };
 }
