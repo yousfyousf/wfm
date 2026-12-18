@@ -33,7 +33,8 @@ export function normalizeMeterNumber(value: string | null | undefined): string {
 export function meterNumberFromFileName(fileName: string): string {
   const base = fileName.replace(/\.[a-z0-9]+$/i, '');
   const groups = base.match(/\d+/g) || [];
-  const plausible = groups.filter((g) => g.length >= 6 && g.length <= 12);
+  // Youssef's rule: a meter number is exactly 8 digits.
+  const plausible = groups.filter((g) => g.length === 8);
   if (plausible.length !== 1) return '';
   // A date+time camera name (20261218 + 093015) yields two groups and is
   // already rejected above; a lone 8-digit date is not a meter either.

@@ -34,6 +34,8 @@ interface ExcelStyleCustomizerModalProps {
   templateTitle?: string;
   columnTitles: Record<string, string>;
   customColumns: CustomColumn[];
+  /** Actual columns of the selected template for the live preview. */
+  baseColumns?: string[];
   analyticsPanels: AnalyticsPanelConfigItem[];
   appliedTemplates?: Array<{ id: string; name: string }>;
   selectedTargetTemplateId?: string;
@@ -55,6 +57,7 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
   templateTitle,
   columnTitles,
   customColumns,
+  baseColumns,
   analyticsPanels,
   appliedTemplates = [],
   selectedTargetTemplateId: controlledTargetId,
@@ -382,12 +385,16 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
                 effectiveHeaderColor={effectiveHeaderColor}
                 isEn={isEn}
                 onChange={onChange}
-                previewHeaders={[
-                  '#',
-                  columnTitles['المقاول'] || (isEn ? 'Entity' : 'المقاول'),
-                  columnTitles['أمر العمل \\ العملية'] || (isEn ? 'Order #' : 'أمر العمل'),
-                  isEn ? 'Delay' : 'الإسناد',
-                ]}
+                previewHeaders={
+                  baseColumns && baseColumns.length
+                    ? baseColumns.slice(0, 4).map((c) => columnTitles[c] || c)
+                    : [
+                        '#',
+                        columnTitles['المقاول'] || (isEn ? 'Entity' : 'المقاول'),
+                        columnTitles['أمر العمل \\ العملية'] || (isEn ? 'Order #' : 'أمر العمل'),
+                        isEn ? 'Delay' : 'الإسناد',
+                      ]
+                }
               />
 
               {/* Save as Shared System Template */}

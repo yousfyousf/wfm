@@ -119,10 +119,16 @@ export function parseCustomerRows(rows: unknown[][]): {
   const headerIdx = findCustomerHeaderRow(rows);
   if (headerIdx < 0) throw new Error('لم أجد صف العناوين (ACCOUNT ID / METER ID) في الملف.');
   const headers = Array.from(rows[headerIdx] || [], (c) => norm(c));
-  const col = (name: string) => headers.findIndex((h) => h.toUpperCase() === name);
+  // Column index map built once (was a findIndex+toUpperCase scan per
+  // field per row: ~25 fields x 6,440 rows x 57 headers).
+  const colMap = new Map<string, number>();
+  headers.forEach((h, i) => {
+    const key = h.toUpperCase();
+    if (key && !colMap.has(key)) colMap.set(key, i);
+  });
   const get = (row: unknown[], name: string) => {
-    const i = col(name);
-    return i >= 0 ? norm(row[i]) : '';
+    const i = colMap.get(name);
+    return i !== undefined ? norm(row[i]) : '';
   };
 
   let executionDate: string | null = null;

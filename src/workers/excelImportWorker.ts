@@ -1,0 +1,66 @@
+/**
+ * Excel import worker (Youssef 2026-12-18: app froze completely during
+ * big imports). All heavy parsing/matching runs here, off the main
+ * thread, so navigation and typing never block. The pool can terminate
+ * and respawn this worker to cancel or recover from a stuck job.
+ */
+import { readXlsxFast } from '../utils/fastXlsx';
+import {
+  parseCustomerRows,
+  parseSupplementaryRows,
+  applySupplementaryImport,
+  type CustomerRecord,
+} from '../utils/customerInfoTemplate';
+
+export interface ExcelWorkerRequest {
+  id: number;
+  kind: 'customerFile' | 'sheets' | 'supplementary';
+  name: string;
+  buffer: ArrayBuffer;
+  /** Current customer records, for supplementary matching in-worker. */
+  records?: CustomerRecord[];
+}
+
+const ctx = self as unknown as {
+  onmessage: ((e: MessageEvent<ExcelWorkerRequest>) => void) | null;
+  postMessage: (msg: unknown) => void;
+};
+
+ctx.onmessage = async (e) => {
+  const req = e.data;
+  try {
+    if (req.kind === 'customerFile') {
+      const sheets = await readXlsxFast(req.buffer);
+      const parsed = parseCustomerRows(sheets[0]?.rows ?? []);
+      ctx.postMessage({
+        id: req.id, ok: true,
+        result: { label: req.name, executionDate: parsed.executionDate, headers: parsed.headers, records: parsed.records },
+      });
+    } else if (req.kind === 'sheets') {
+      const sheets = await readXlsxFast(req.buffer);
+      ctx.postMessage({ id: req.id, ok: true, result: sheets });
+    } else if (req.kind === 'supplementary') {
+      const sheets = await readXlsxFast(req.buffer);
+      let records = req.records ?? [];
+      let total = 0, matched = 0, filled = 0, notInCustomers = 0, conflicts = 0;
+      for (const sheet of sheets) {
+        try {
+          const parsed = parseSupplementaryRows(sheet.rows);
+          const applied = applySupplementaryImport(records, parsed);
+          records = applied.records;
+          total += applied.summary.total;
+          matched += applied.summary.matched;
+          filled += applied.summary.filled;
+          notInCustomers += applied.summary.notInCustomers;
+          conflicts += applied.summary.conflicts.length;
+        } catch { /* sheet without matching headers: skip */ }
+      }
+      ctx.postMessage({
+        id: req.id, ok: true,
+        result: { records, total, matched, filled, notInCustomers, conflicts },
+      });
+    }
+  } catch (err) {
+    ctx.postMessage({ id: req.id, ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+};

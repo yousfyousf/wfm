@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { listBackgroundJobs, subscribeBackgroundJobs, type BackgroundJob } from '../utils/backgroundJobs';
+import { listBackgroundJobs, subscribeBackgroundJobs, canCancelBackgroundJob, cancelBackgroundJob, type BackgroundJob } from '../utils/backgroundJobs';
 
 /**
  * Floating progress chip for background imports. Mounted once at the
@@ -31,6 +31,12 @@ export function BackgroundJobsIndicator() {
             </>
           )}
           {job.detail && <p className="text-[11px] leading-5 text-white/85">{job.detail}</p>}
+          {job.status === 'running' && canCancelBackgroundJob(job.id) && (
+            <button type="button" onClick={() => cancelBackgroundJob(job.id)}
+              className="text-[11px] font-extrabold bg-red-500/90 hover:bg-red-500 text-white rounded-lg px-3 py-1.5">
+              إيقاف العملية
+            </button>
+          )}
         </div>
       ))}
     </div>

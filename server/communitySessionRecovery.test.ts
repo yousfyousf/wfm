@@ -267,14 +267,16 @@ test(
       assert.equal(r.status, 401, r.text);
       assert.equal(r.json.code, 'operator_token_required');
       assert.ok(String(r.json.error).includes('يلزم توثيق جلسة المستخدم'));
+      // Bound-device secret recovers silently after approval/secret
+      // change — no password re-entry, posts work again.
       r = await call(
         'POST',
         '/api/operator/session',
         { deviceId: 'dev_alice', operatorPhone: '0551111111' },
         { 'x-device-secret': SECRET_A, 'x-operator-token': alice.token }
       );
-      assert.equal(r.status, 401, r.text);
-      assert.equal(r.json.code, 'password_required');
+      assert.equal(r.status, 200, r.text);
+      assert.ok(r.json.operatorToken);
       r = await call(
         'POST',
         '/api/operator/session',

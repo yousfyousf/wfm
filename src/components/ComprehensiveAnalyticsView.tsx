@@ -53,13 +53,14 @@ import {
 } from '../utils/flowmeterLogic';
 import { resolveDynamicFormModel } from '../utils/dynamicTemplateForm';
 import { summarizeTemplateAnalytics, buildAnalyticsPresentationHtml } from '../utils/templateAnalytics';
+import { analyticsNounsForTemplate } from '../utils/analyticsLabels';
 import {
   downloadDataUrl,
   renderChartElementToDataUrl,
   type ChartImageFormat,
 } from '../utils/chartExport';
 import {
-  ANALYTICS_PANEL_LABELS,
+  analyticsPanelLabelsFor,
   DEFAULT_ANALYTICS_PANELS,
   loadAnalyticsPanelsConfig,
   moveAnalyticsPanel,
@@ -336,27 +337,25 @@ export const ComprehensiveAnalyticsView: React.FC<
   const isCustomTpl = activeFormModel.mode === 'custom_template';
   const isFlowmeterTpl = activeFormModel.mode === 'flowmeter';
   const tplTitles = activeTemplate?.columnTitles || {};
-  const entityLabel = isCustomTpl
+  // Naming follows the selected template (عدادات/عملاء/بلاغات/قراءات).
+  const nouns = analyticsNounsForTemplate(activeTemplate?.kind, activeTemplate?.name, isFlowmeterTpl);
+  const isBuiltinKind = activeTemplate?.kind === 'meter_search' || activeTemplate?.kind === 'customer_info';
+  const entityLabel = isBuiltinKind
+    ? (isEn ? nouns.entityEn : nouns.entityAr)
+    : isCustomTpl
     ? tplTitles['المقاول'] || (isEn ? 'Entity / Owner' : 'الجهة / المسؤول')
     : isEn
     ? 'Contractor'
     : 'المقاول';
-  const categoryLabel = isCustomTpl
+  const categoryLabel = isBuiltinKind
+    ? (isEn ? nouns.categoryEn : nouns.categoryAr)
+    : isCustomTpl
     ? tplTitles['نوع البلاغ'] || (isEn ? 'Category' : 'التصنيف / النوع')
     : isEn
     ? 'Report Type'
     : 'نوع البلاغ';
-  const recordNounPlural = isFlowmeterTpl
-    ? isEn
-      ? 'Readings'
-      : 'القراءات'
-    : isCustomTpl
-    ? isEn
-      ? 'Records'
-      : 'السجلات'
-    : isEn
-    ? 'Reports'
-    : 'البلاغات';
+  const recordNounPlural = isEn ? nouns.pluralEn : nouns.pluralAr;
+  const recordNounSingular = isEn ? nouns.singularEn : nouns.singularAr;
 
   const templateModesForActive = useMemo(() => {
     if (activeFormModel.mode === 'flowmeter') {
@@ -430,8 +429,9 @@ export const ComprehensiveAnalyticsView: React.FC<
   // template as Youssef directed.
   const exportAnalyticsPresentation = (mode: 'deck' | 'pdf') => {
     const summary = summarizeTemplateAnalytics(
-      activeTemplate?.name || (isEn ? 'Reports' : 'البلاغات'),
-      activeTemplateReports
+      activeTemplate?.name || recordNounPlural,
+      activeTemplateReports,
+      nouns
     );
     const html = buildAnalyticsPresentationHtml(summary);
     if (mode === 'pdf') {
@@ -947,7 +947,7 @@ export const ComprehensiveAnalyticsView: React.FC<
             >
               {(filteredTemplateList.length > 0 ? filteredTemplateList : templateList).map((opt) => (
                 <option key={opt.id} value={opt.id}>
-                  {opt.name} ({opt.reports.length} {opt.isFlowmeterMode ? (isEn ? 'readings' : 'قراءة') : opt.id === 'workspace_main' ? (isEn ? 'reports' : 'بلاغ') : (isEn ? 'records' : 'سجل')})
+                  {opt.name} ({opt.reports.length} {(() => { const on = analyticsNounsForTemplate(opt.kind, opt.name, opt.isFlowmeterMode); return isEn ? on.singularEn : on.singularAr; })()})
                 </option>
               ))}
             </select>
@@ -1065,8 +1065,8 @@ export const ComprehensiveAnalyticsView: React.FC<
                   ? `Template Analytics — ${activeTemplate?.name || ''}`
                   : `التحليل الشامل لقالب: ${activeTemplate?.name || ''}`
                 : isEn
-                ? 'Comprehensive Reports & Contractors Analytics'
-                : 'لوحة التحليلات الشاملة للبلاغات والمقاولين'}
+                ? `Comprehensive ${nouns.pluralEn} Analytics — ${activeTemplate?.name || ''}`
+                : `لوحة التحليلات الشاملة لـ${nouns.pluralAr} — ${activeTemplate?.name || ''}`}
             </span>
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -1079,8 +1079,8 @@ export const ComprehensiveAnalyticsView: React.FC<
                 ? 'Custom analytics tailored dynamically to this template’s active columns, numeric totals, and operational breakdown.'
                 : 'تحليلات مخصصة تتكيّف تلقائياً مع أعمدة القالب المختار ومجموع الحقول الرقمية والتوزيعات النشطة.'
               : isEn
-              ? 'Interactive pie and bar charts by report type and contractor with a dedicated contractor SLA inspector and PNG export.'
-              : 'رسوم بيانية تفاعلية (دائرية وعمودية) لتوزيع البلاغات حسب النوع والمقاول، مع ملخص أداء مخصص لكل مقاول وتصدير اللوحات كصور PNG.'}
+              ? `Interactive pie and bar charts by ${nouns.categoryEn.toLowerCase()} and ${nouns.entityEn.toLowerCase()} with PNG export.`
+              : `رسوم بيانية تفاعلية (دائرية وعمودية) لتوزيع ${nouns.pluralAr} حسب ${nouns.categoryAr} و${nouns.entityAr}، مع تصدير اللوحات كصور PNG.`}
           </p>
         </div>
 
@@ -1184,6 +1184,7 @@ export const ComprehensiveAnalyticsView: React.FC<
             thresholdMinutes={effectiveThreshold}
             isEn={isEn}
             isDarkMode={isDarkMode}
+            nouns={nouns}
           />
         </Suspense>
       )}
@@ -1274,7 +1275,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                 : `لا توجد ${recordNounPlural} مسجلة في «${activeTemplate?.name || ''}» بعد`
               : isEn
               ? 'No records found in this template yet'
-              : 'لا توجد سجلات أو بلاغات مسجلة في هذا القالب بعد'}
+              : `لا توجد ${nouns.pluralAr} مسجلة في هذا القالب بعد`}
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
             {isCustomTpl || isFlowmeterTpl
@@ -1283,7 +1284,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                 : `أضف سجلات داخل قالب «${activeTemplate?.name || ''}» لعرض الرسوم البيانية والمؤشرات المحسوبة من أعمدته.`
               : isEn
               ? 'Switch back to the Main Reports Board or add records to this template workspace to view complete statistical analytics.'
-              : 'قم بإضافة بعض البلاغات والسجلات إلى هذا القالب أو اختر لوحة البلاغات الرئيسية لعرض التحليلات الشاملة.'}
+              : `قم بإضافة ${nouns.pluralAr} إلى هذا القالب أو اختر قالبًا آخر لعرض التحليلات الشاملة.`}
           </p>
         </div>
       )}
@@ -1312,7 +1313,7 @@ export const ComprehensiveAnalyticsView: React.FC<
             {[...panels]
               .sort((a, b) => a.order - b.order)
               .map((panel, idx, arr) => {
-                const label = ANALYTICS_PANEL_LABELS[panel.id];
+                const label = analyticsPanelLabelsFor(nouns)[panel.id];
                 return (
                   <div
                     key={panel.id}
@@ -1917,7 +1918,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                     : `اختر ${entityLabel} لعرض الإحصائيات التفصيلية ونسبة الالتزام.`
                   : isEn
                   ? 'Choose a contractor to inspect average delay, total reports, and SLA compliance.'
-                  : 'اختر اسم المقاول لعرض متوسط وقت التأخير، إجمالي عدد البلاغات، ونسبة التزام المواعيد.'}
+                  : `اختر ${entityLabel} لعرض إجمالي عدد ${recordNounPlural} ونسب التوزيع.`}
               </p>
             </div>
           </div>
@@ -1965,7 +1966,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                 : `لا توجد ${recordNounPlural} مسجلة لعرض ملخص ${entityLabel} في هذا النطاق.`
               : isEn
               ? 'No reports recorded for contractor inspection in this scope.'
-              : 'لا توجد بلاغات مسجلة لعرض ملخص المقاول في هذا النطاق.'}
+              : `لا توجد ${recordNounPlural} مسجلة لعرض ملخص ${entityLabel} في هذا النطاق.`}
           </div>
         ) : (
           <div className="space-y-4">
@@ -1984,8 +1985,8 @@ export const ComprehensiveAnalyticsView: React.FC<
                         ? `Total ${recordNounPlural}`
                         : `إجمالي ${recordNounPlural}`
                       : isEn
-                      ? 'Total Reports'
-                      : 'إجمالي عدد البلاغات'}
+                      ? `Total ${recordNounPlural}`
+                      : `إجمالي عدد ${recordNounPlural}`}
                   </span>
                   <strong
                     data-testid="inspector-total-reports"
@@ -2065,7 +2066,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                       : `توزيع ${recordNounPlural} لـ ${activeContractorName}:`
                     : isEn
                     ? `Breakdown for ${activeContractorName}:`
-                    : `توزيع بلاغات ${activeContractorName}:`}
+                    : `توزيع ${recordNounPlural} لـ ${activeContractorName}:`}
                 </span>
                 {activeContractorTypeBreakdown.map((item) => (
                   <span
@@ -2111,8 +2112,8 @@ export const ComprehensiveAnalyticsView: React.FC<
                     ? `${recordNounPlural} by ${categoryLabel} (Pie + Bar)`
                     : `توزيع ${recordNounPlural} حسب ${categoryLabel} (دائري + عمودي)`
                   : isEn
-                  ? 'Reports by Report Type (Pie + Bar)'
-                  : 'توزيع البلاغات حسب نوع البلاغ (دائري + عمودي)'}
+                  ? `${recordNounPlural} by ${categoryLabel} (Pie + Bar)`
+                  : `توزيع ${recordNounPlural} حسب ${categoryLabel} (دائري + عمودي)`}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {isCustomTpl
@@ -2121,7 +2122,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                     : `نظرة تفصيلية لنسب وأعداد ${recordNounPlural} حسب ${categoryLabel}.`
                   : isEn
                   ? 'Detailed view of report shares and counts by category.'
-                  : 'نظرة تفصيلية لنسب وأعداد البلاغات لكل نوع بلاغ مسجل.'}
+                  : `نظرة تفصيلية لنسب وأعداد ${recordNounPlural} لكل ${categoryLabel} مسجل.`}
               </p>
             </div>
           </div>
@@ -2135,7 +2136,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                 'type',
                 typePanelRef,
                 isEn ? `by_report_type_${scopedMonth || 'all'}` : `توزيع_حسب_نوع_البلاغ_${scopedMonth || 'الكل'}`,
-                isEn ? 'Export Report Type Distribution Panel' : 'تصدير لوحة توزيع أنواع البلاغات'
+                isEn ? 'Export Report Type Distribution Panel' : `تصدير لوحة توزيع ${recordNounPlural} حسب ${categoryLabel}`
               )
             }
             className="accent-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-45 transition-all"
@@ -2147,7 +2148,7 @@ export const ComprehensiveAnalyticsView: React.FC<
 
         {reportTypeData.length === 0 ? (
           <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-700 rounded-lg">
-            {isEn ? 'No data available to display report type distribution.' : 'لا توجد بيانات لعرض توزيع أنواع البلاغات.'}
+            {isEn ? 'No data available to display report type distribution.' : `لا توجد بيانات لعرض توزيع ${recordNounPlural} حسب ${categoryLabel}.`}
           </div>
         ) : (
           <div
@@ -2221,7 +2222,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                   <Tooltip contentStyle={tooltipContentStyle} />
                   <Bar
                     dataKey="value"
-                    name={isCustomTpl ? (isEn ? `${recordNounPlural} Count` : `عدد ${recordNounPlural}`) : (isEn ? 'Reports Count' : 'عدد البلاغات')}
+                    name={isEn ? `${recordNounPlural} Count` : `عدد ${recordNounPlural}`}
                     radius={[5, 5, 0, 0]}
                     maxBarSize={46}
                     isAnimationActive={false}
@@ -2262,8 +2263,8 @@ export const ComprehensiveAnalyticsView: React.FC<
                   ? `${recordNounPlural} by ${entityLabel} (Pie + Bar)`
                   : `توزيع ${recordNounPlural} حسب ${entityLabel} (دائري + عمودي)`
                 : isEn
-                ? 'Reports by Contractor (Pie + Bar)'
-                : 'توزيع البلاغات حسب المقاول (دائري + عمودي)'}
+                ? `${recordNounPlural} by ${entityLabel} (Pie + Bar)`
+                : `توزيع ${recordNounPlural} حسب ${entityLabel} (دائري + عمودي)`}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {isCustomTpl

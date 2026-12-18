@@ -50,14 +50,13 @@ test('sync password prompt is skippable (app entry never blocked)', async () => 
 
 test('dashboard: sync merged into user data, no separate sync-requests nav', () => {
   const dash = read('src/components/OwnerDashboardView.tsx');
-  // قسم المزامنة وصلاحيات المستخدمين داخل «بيانات المستخدمين» في مكان واحد
-  assert.match(dash, /المزامنة وصلاحيات المستخدمين/);
-  assert.match(dash, /dashboard-sync-requests-section/);
+  // قائمة مستخدمين واحدة مدمجة (2026-12-18): لا قائمتين متعارضتين
+  assert.match(dash, /المستخدمون: المزامنة والصلاحيات وسحب البيانات \(قائمة واحدة\)/);
+  assert.doesNotMatch(dash, /dashboard-sync-requests-section/);
+  assert.doesNotMatch(dash, /سحب وعرض بيانات كل مستخدم على حدة/);
   assert.match(dash, /dashboard-users-section/);
-  assert.ok(
-    dash.indexOf('dashboard-users-section') < dash.indexOf('dashboard-sync-requests-section'),
-    'sync panel lives inside the users section'
-  );
+  assert.match(dash, /renderSyncControls/);
+  assert.match(dash, /syncOnlyUsers/);
   // لا قسم/تبويب «طلبات المزامنة» مستقل في القائمة الجانبية أو العلوية
   assert.doesNotMatch(dash, /dashboard-tab-sync-requests/);
   assert.doesNotMatch(dash, /'syncRequests'/);

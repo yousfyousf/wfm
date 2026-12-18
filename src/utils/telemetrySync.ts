@@ -1221,7 +1221,11 @@ async function sendJsonWithMethodToBackendEndpoints<T = Record<string, unknown>>
         !options?.skipOperatorTokenRetry &&
         shouldAttachOperatorTokenHeader(apiPath) &&
         ((res.status === 401 && parsed?.code === 'operator_token_required') ||
-          (res.status === 403 && parsed?.code === 'operator_identity_mismatch'))
+          (res.status === 403 &&
+            (parsed?.code === 'operator_identity_mismatch' ||
+              // Owner just approved this device: the stale pre-approval
+              // token must refresh and retry, not fail forever (posts 0).
+              parsed?.code === 'approval_required')))
       ) {
         const freshToken = await ensureOperatorSessionToken({ forceRefresh: true });
         if (freshToken) {
@@ -1478,7 +1482,11 @@ async function executeGetJsonFromBackendEndpoints<T = Record<string, unknown>>(
         !options?.skipOperatorTokenRetry &&
         shouldAttachOperatorTokenHeader(apiPath) &&
         ((res.status === 401 && parsed?.code === 'operator_token_required') ||
-          (res.status === 403 && parsed?.code === 'operator_identity_mismatch'))
+          (res.status === 403 &&
+            (parsed?.code === 'operator_identity_mismatch' ||
+              // Owner just approved this device: the stale pre-approval
+              // token must refresh and retry, not fail forever (posts 0).
+              parsed?.code === 'approval_required')))
       ) {
         const freshToken = await ensureOperatorSessionToken({ forceRefresh: true });
         if (freshToken) {

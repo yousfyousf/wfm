@@ -35,7 +35,8 @@ import { compressImageFileToDataUrl } from '../utils/socialClient';
 import { decodeMeterBarcode, meterNumberFromFileName } from '../utils/meterBarcode';
 import { readMeterNumberByOcr } from '../utils/meterOcr';
 import { SatelliteMeterMap } from './SatelliteMeterMap';
-import { startBackgroundJob, updateBackgroundJob, finishBackgroundJob } from '../utils/backgroundJobs';
+import { startBackgroundJob, updateBackgroundJob, finishBackgroundJob, setBackgroundJobCancel } from '../utils/backgroundJobs';
+import { parseCustomerFilesFast, readWorkbookSheetsFast, applySupplementaryFileFast, cancelExcelImport, ExcelImportCancelled, type ParsedCustomerFile } from '../utils/excelImportPool';
 import {
   diffSyncRecords, mergeSyncedCustomerRecords,
   isDataSaverOn, setDataSaver, photoCompressionBudget,
@@ -93,6 +94,7 @@ export function CustomerInfoTemplateView({
   const [listening, setListening] = useState(false);
   const [dataSaver, setDataSaverState] = useState(isDataSaverOn());
   const [syncStatus, setSyncStatus] = useState('');
+  const [resumeCheckpoint, setResumeCheckpoint] = useState<{ files: File[]; done: ParsedCustomerFile[]; total: number; startedAt: string } | null>(null);
   const [revealed, setRevealed] = useState<Set<string>>(new Set());
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannedCode, setScannedCode] = useState<string | null>(null);
@@ -106,6 +108,9 @@ export function CustomerInfoTemplateView({
 
   useEffect(() => {
     let alive = true;
+    loadIdbValue<{ files: File[]; done: ParsedCustomerFile[]; total: number; startedAt: string }>('balaghat_idb_customer_import_checkpoint_v1').then((cp) => {
+      if (alive && cp && Array.isArray(cp.files) && cp.done.length < cp.total) setResumeCheckpoint(cp);
+    });
     loadIdbValue<CustomerInfoState>(storageKey).then((saved) => {
       if (alive && saved && Array.isArray(saved.records)) {
         setState(saved);
@@ -188,32 +193,77 @@ export function CustomerInfoTemplateView({
     [indicators]
   );
 
+  const CHECKPOINT_KEY = 'balaghat_idb_customer_import_checkpoint_v1';
+  const clearCheckpoint = () => { setResumeCheckpoint(null); void saveIdbValue(CHECKPOINT_KEY, null); };
+
+  const finishMultiImport = async (snapshots: ParsedCustomerFile[], totalFiles: number) => {
+    // Timeline diffs chunked with yields: never freeze the UI.
+    const sorted = [...snapshots].sort((a, b) =>
+      (parseLooseDate(a.executionDate || '') ?? 0) - (parseLooseDate(b.executionDate || '') ?? 0) || a.label.localeCompare(b.label));
+    const entries: CustomerTimelineEntry[] = [];
+    for (let i = 0; i < sorted.length; i++) {
+      entries.push(buildCustomerTimeline(sorted.slice(0, i + 1)).at(-1)!);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    setTimeline(entries);
+    const newest = sorted.at(-1)!;
+    const diff = diffCustomerRecords(state.records, newest.records);
+    setPending({ records: newest.records, headers: newest.headers, executionDate: newest.executionDate, sourceName: newest.label, diff });
+    clearCheckpoint();
+    onNotify?.('success', `تم تحليل ${totalFiles} ملفات وبناء التقرير الزمني — راجع مقارنة أحدث ملف (${newest.label}) للاعتماد.`);
+    finishBackgroundJob('customer-excel-import', `تم تحليل ${totalFiles} ملفات وبناء التقرير الزمني.`);
+  };
+
+  const runCustomerFiles = async (files: File[], alreadyDone: ParsedCustomerFile[] = []) => {
+    setBusy(true);
+    const total = alreadyDone.length + files.length;
+    startBackgroundJob('customer-excel-import', 'استيراد ملفات Excel العملاء', total);
+    setBackgroundJobCancel('customer-excel-import', () => cancelExcelImport());
+    updateBackgroundJob('customer-excel-import', alreadyDone.length, alreadyDone.length ? `استكمال من ${alreadyDone.length} من ${total}` : undefined);
+    const doneSnapshots = [...alreadyDone];
+    try {
+      // Checkpoint first: if the app freezes/closes, reopening offers
+      // «توقفنا عند كذا، نكمل؟» and resumes instead of restarting.
+      await saveIdbValue(CHECKPOINT_KEY, { files, done: doneSnapshots, total, startedAt: new Date().toISOString() });
+      const snapshots = await parseCustomerFilesFast(files, (doneCount, _t, snapshot) => {
+        doneSnapshots.push(snapshot);
+        updateBackgroundJob('customer-excel-import', alreadyDone.length + doneCount, snapshot.label);
+        void saveIdbValue(CHECKPOINT_KEY, {
+          files: files.filter((f) => !doneSnapshots.some((d) => d.label === f.name)),
+          done: doneSnapshots, total, startedAt: new Date().toISOString(),
+        });
+      });
+      await finishMultiImport([...alreadyDone, ...snapshots], total);
+    } catch (e) {
+      if (e instanceof ExcelImportCancelled) {
+        onNotify?.('info', 'أُوقفت عملية الاستيراد — نقطة الاستكمال محفوظة، افتح القالب وستجد «نكمل؟».');
+        finishBackgroundJob('customer-excel-import', 'أُوقفت العملية — الاستكمال محفوظ.', true);
+        const cp = await loadIdbValue<{ files: File[]; done: ParsedCustomerFile[]; total: number; startedAt: string }>(CHECKPOINT_KEY);
+        if (cp && cp.done.length < cp.total) setResumeCheckpoint(cp);
+      } else {
+        onNotify?.('error', e instanceof Error ? e.message : 'تعذّرت قراءة الملفات.');
+        finishBackgroundJob('customer-excel-import', 'تعذّرت قراءة الملفات.', true);
+      }
+    } finally {
+      setBackgroundJobCancel('customer-excel-import', null);
+      setBusy(false);
+    }
+  };
+
   const handleUpload = async (file: File) => {
     setBusy(true);
+    startBackgroundJob('customer-excel-import', 'استيراد ملف Excel العملاء', 1);
+    setBackgroundJobCancel('customer-excel-import', () => cancelExcelImport());
     try {
-      const ExcelJS = (await import('exceljs')).default;
-      const wb = new ExcelJS.Workbook();
-      await wb.xlsx.load(await file.arrayBuffer());
-      const ws = wb.worksheets[0];
-      const rows: unknown[][] = [];
-      ws.eachRow({ includeEmpty: true }, (row) => {
-        const vals = (row.values as unknown[]).slice(1).map((v: any) => {
-          if (v && typeof v === 'object') {
-            if (v instanceof Date) return v.toISOString();
-            if ('result' in v) return v.result;
-            if (Array.isArray(v.richText)) return v.richText.map((t: any) => t.text || '').join('');
-            if ('text' in v) return v.text;
-          }
-          return v ?? '';
-        });
-        rows.push(vals);
-      });
-      const parsed = parseCustomerRows(rows);
+      const [parsed] = await parseCustomerFilesFast([file], () => updateBackgroundJob('customer-excel-import', 1, file.name));
       const diff = diffCustomerRecords(state.records, parsed.records);
       setPending({ records: parsed.records, headers: parsed.headers, executionDate: parsed.executionDate, sourceName: file.name, diff });
+      finishBackgroundJob('customer-excel-import', `تم تحليل ${file.name}.`);
     } catch (e) {
-      onNotify?.('error', e instanceof Error ? e.message : 'تعذّرت قراءة الملف.');
+      if (!(e instanceof ExcelImportCancelled)) onNotify?.('error', e instanceof Error ? e.message : 'تعذّرت قراءة الملف.');
+      finishBackgroundJob('customer-excel-import', e instanceof ExcelImportCancelled ? 'أُوقفت العملية.' : 'تعذّرت قراءة الملف.', true);
     } finally {
+      setBackgroundJobCancel('customer-excel-import', null);
       setBusy(false);
     }
   };
@@ -226,14 +276,7 @@ export function CustomerInfoTemplateView({
         const text = await file.text();
         rows = text.split(/\r?\n/).map((line) => line.split(',').map((c) => c.replace(/^"|"$/g, '')));
       } else {
-        const ExcelJS = (await import('exceljs')).default;
-        const wb = new ExcelJS.Workbook();
-        await wb.xlsx.load(await file.arrayBuffer());
-        rows = [];
-        wb.worksheets[0].eachRow({ includeEmpty: true }, (row) => {
-          rows.push(Array.from(row.values as unknown[], (v: any) =>
-            v && typeof v === 'object' ? (Array.isArray(v.richText) ? v.richText.map((t: any) => t.text || '').join('') : ('result' in v ? v.result : '')) : (v ?? '')));
-        });
+        rows = (await readWorkbookSheetsFast(file))[0]?.rows ?? [];
       }
       const parsed = parseCoordinateRows(rows);
       const { records: nextRecords, summary } = applyCoordinateImport(state.records, parsed.coords, parsed.invalid);
@@ -248,103 +291,46 @@ export function CustomerInfoTemplateView({
     } finally { setBusy(false); }
   };
 
-  const readWorkbookRows = async (file: File): Promise<unknown[][]> => {
-    const ExcelJS = (await import('exceljs')).default;
-    const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(await file.arrayBuffer());
-    const rows: unknown[][] = [];
-    wb.worksheets[0].eachRow({ includeEmpty: true }, (row) => {
-      rows.push(Array.from(row.values as unknown[], (v: any) =>
-        v && typeof v === 'object'
-          ? (v instanceof Date ? v.toISOString() : Array.isArray(v.richText) ? v.richText.map((t: any) => t.text || '').join('') : ('result' in v ? v.result : ''))
-          : (v ?? '')));
-    });
-    return rows;
-  };
+  const readWorkbookRows = async (file: File): Promise<unknown[][]> =>
+    (await readWorkbookSheetsFast(file))[0]?.rows ?? [];
 
   /**
    * Main upload accepts many files at once (Youssef 2026-12-18): one
    * file keeps the smart-diff approval flow; several files also build
    * the timeline report from the same selection, and the newest file
-   * (by execution date) becomes the pending diff to approve.
+   * (by execution date) becomes the pending diff to approve. Parsing
+   * runs in parallel Web Workers — the UI never freezes.
    */
   const handleUploadFiles = async (files: FileList) => {
     const list = Array.from(files);
     if (list.length === 1) { await handleUpload(list[0]); return; }
-    setBusy(true);
-    startBackgroundJob('customer-excel-import', 'استيراد ملفات Excel العملاء', list.length);
-    try {
-      const snapshots = [];
-      for (let fi = 0; fi < list.length; fi++) {
-        const file = list[fi];
-        const parsed = parseCustomerRows(await readWorkbookRows(file));
-        snapshots.push({ label: file.name, executionDate: parsed.executionDate, records: parsed.records, headers: parsed.headers });
-        updateBackgroundJob('customer-excel-import', fi + 1, file.name);
-        // Yield between files so navigation/UI never freeze.
-        await new Promise((r) => setTimeout(r, 0));
-      }
-      setTimeline(buildCustomerTimeline(snapshots));
-      // Order by each file's own Execution Date, never upload date.
-      const newest = [...snapshots].sort((a, b) =>
-        (parseLooseDate(a.executionDate || '') ?? 0) - (parseLooseDate(b.executionDate || '') ?? 0)).at(-1)!;
-      const diff = diffCustomerRecords(state.records, newest.records);
-      setPending({ records: newest.records, headers: newest.headers, executionDate: newest.executionDate, sourceName: newest.label, diff });
-      onNotify?.('success', `تم تحليل ${list.length} ملفات وبناء التقرير الزمني — راجع مقارنة أحدث ملف (${newest.label}) للاعتماد.`);
-      finishBackgroundJob('customer-excel-import', `تم تحليل ${list.length} ملفات وبناء التقرير الزمني.`);
-    } catch (e) {
-      onNotify?.('error', e instanceof Error ? e.message : 'تعذّرت قراءة الملفات.');
-      finishBackgroundJob('customer-excel-import', 'تعذّرت قراءة الملفات.', true);
-    } finally { setBusy(false); }
+    await runCustomerFiles(list);
   };
 
   const handleTimelineUpload = async (files: FileList) => {
-    setBusy(true);
-    try {
-      const snapshots = [];
-      for (const file of Array.from(files)) {
-        const parsed = parseCustomerRows(await readWorkbookRows(file));
-        snapshots.push({ label: file.name, executionDate: parsed.executionDate, records: parsed.records });
-      }
-      if (snapshots.length < 2) throw new Error('اختر ملفين على الأقل لبناء التقرير الزمني.');
-      setTimeline(buildCustomerTimeline(snapshots));
-      onNotify?.('success', `تم تحليل ${snapshots.length} ملفات وبناء التقرير الزمني.`);
-    } catch (e) {
-      onNotify?.('error', e instanceof Error ? e.message : 'تعذّر تحليل الملفات.');
-    } finally { setBusy(false); }
+    const list = Array.from(files);
+    if (list.length < 2) { onNotify?.('error', 'اختر ملفين على الأقل لبناء التقرير الزمني.'); return; }
+    await runCustomerFiles(list);
   };
 
   const handleSupplementaryUpload = async (file: File) => {
     setBusy(true);
+    startBackgroundJob('customer-supplementary-import', 'استيراد الملف التكميلي', 1);
+    setBackgroundJobCancel('customer-supplementary-import', () => cancelExcelImport());
     try {
-      const ExcelJS = (await import('exceljs')).default;
-      const wb = new ExcelJS.Workbook();
-      await wb.xlsx.load(await file.arrayBuffer());
-      let records = state.records;
-      let total = 0, matched = 0, filled = 0, notIn = 0, conflicts = 0;
-      for (const ws of wb.worksheets) {
-        const rows: unknown[][] = [];
-        ws.eachRow({ includeEmpty: true }, (row) => {
-          rows.push(Array.from(row.values as unknown[], (v: any) =>
-            v && typeof v === 'object'
-              ? (v instanceof Date ? v.toISOString().slice(0, 10) : Array.isArray(v.richText) ? v.richText.map((t: any) => t.text || '').join('') : ('result' in v ? v.result : ''))
-              : (v ?? '')));
-        });
-        try {
-          const parsed = parseSupplementaryRows(rows);
-          const applied = applySupplementaryImport(records, parsed);
-          records = applied.records;
-          total += applied.summary.total; matched += applied.summary.matched;
-          filled += applied.summary.filled; notIn += applied.summary.notInCustomers;
-          conflicts += applied.summary.conflicts.length;
-        } catch { /* sheet without matching headers: skip */ }
-      }
-      if (total === 0) throw new Error('لم أجد بيانات تكميلية مطابقة في أي ورقة.');
-      await persist({ ...state, records });
-      setCoordSummary(`الملف التكميلي: إجمالي ${total} · مطابق ${matched} · كُمّل نقص في ${filled} سجلًا · غير موجود في العملاء ${notIn} · تعارضات للمراجعة (لم تُكتب فوق الموجود) ${conflicts}.`);
+      const outcome = await applySupplementaryFileFast(file, state.records);
+      if (outcome.total === 0) throw new Error('لم أجد بيانات تكميلية مطابقة في أي ورقة.');
+      await persist({ ...state, records: outcome.records });
+      setCoordSummary(`الملف التكميلي: إجمالي ${outcome.total} · مطابق ${outcome.matched} · كُمّل نقص في ${outcome.filled} سجلًا · غير موجود في العملاء ${outcome.notInCustomers} · تعارضات للمراجعة (لم تُكتب فوق الموجود) ${outcome.conflicts}.`);
       onNotify?.('success', 'تم تكميل البيانات الناقصة فقط دون الكتابة فوق الموجود.');
+      finishBackgroundJob('customer-supplementary-import', 'تم استيراد الملف التكميلي.');
     } catch (e) {
-      onNotify?.('error', e instanceof Error ? e.message : 'تعذّر استيراد الملف التكميلي.');
-    } finally { setBusy(false); }
+      if (!(e instanceof ExcelImportCancelled)) onNotify?.('error', e instanceof Error ? e.message : 'تعذّر استيراد الملف التكميلي.');
+      finishBackgroundJob('customer-supplementary-import', e instanceof ExcelImportCancelled ? 'أُوقفت العملية.' : 'تعذّر الاستيراد.', true);
+    } finally {
+      setBackgroundJobCancel('customer-supplementary-import', null);
+      setBusy(false);
+    }
   };
 
   const handleReadingsUpload = async (file: File) => {
@@ -631,6 +617,21 @@ export function CustomerInfoTemplateView({
   return (
     <div className="space-y-4" data-testid="customer-info-template">
       {syncStatus && <p className="text-[11px] font-bold text-slate-500" data-testid="customer-sync-status">{syncStatus}</p>}
+      {resumeCheckpoint && !busy && (
+        <div className="glass-surface rounded-3xl p-4 border-2 border-amber-400 flex flex-wrap items-center gap-3" data-testid="customer-import-resume">
+          <p className="text-sm font-extrabold text-slate-900 dark:text-white">
+            توقفنا عند {resumeCheckpoint.done.length} من {resumeCheckpoint.total} ملفات — نكمل من نقطة التوقف؟
+          </p>
+          <button type="button" className="rounded-xl bg-amber-500 text-white px-4 py-2 text-xs font-extrabold hover:bg-amber-400"
+            onClick={() => { const cp = resumeCheckpoint; setResumeCheckpoint(null); void runCustomerFiles(cp.files, cp.done); }}>
+            نكمل
+          </button>
+          <button type="button" className="rounded-xl border border-slate-300 dark:border-slate-600 px-4 py-2 text-xs font-bold text-slate-600 dark:text-slate-300"
+            onClick={clearCheckpoint}>
+            إلغاء والبدء من جديد
+          </button>
+        </div>
+      )}
       <details className="glass-surface rounded-3xl p-4 text-xs leading-6 text-slate-600 dark:text-slate-300" data-testid="customer-guide">
         <summary className="font-extrabold cursor-pointer text-slate-900 dark:text-white">دليل استخدام قالب بيانات العملاء والعدادات</summary>
         <p>ارفع ملف Customer Info (أو عدة ملفات) فيقارن البرنامج ويعرض التغييرات قبل الاعتماد. ابحث برقم العداد أو الحساب أو الاسم أو الجوال، واستخدم الفلاتر لعرض العدد. أضف صور العداد والطبلون والموقع من الجدول، وعدّل الإحداثي من الخريطة أو السجل — تعديلاتك وصورك لا يكتب فوقها أي استيراد. المزامنة بين الأجهزة بالتغييرات فقط، ووضع توفير البيانات يؤجل الصور ويصغّرها.</p>

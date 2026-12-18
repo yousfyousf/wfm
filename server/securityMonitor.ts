@@ -61,7 +61,20 @@ export interface SecurityFinding {
   count: number;
 }
 
+export interface BannedIp {
+  ip: string;
+  ipMasked: string;
+  countryCode: string | null;
+  countryName: string | null;
+  city: string | null;
+  attacks: number;
+  bannedAt: string;
+  expiresAt: string;
+  reasonAr: string;
+}
+
 export interface SecurityStatus {
+  bannedIps: BannedIp[];
   threatLevel: 'none' | 'low' | 'medium' | 'high';
   windowMinutes: number;
   counts: Record<SecurityEventKind, number>;
@@ -150,7 +163,7 @@ function isPublicIp(ip: string): boolean {
   return false;
 }
 
-const MAX_EVENTS = 500;
+const MAX_EVENTS = 2000;
 const WINDOW_MS = 15 * 60 * 1000;
 
 export function maskIp(ip: string): string {
@@ -171,8 +184,15 @@ export function classifySecurityEvent(
   if (status === 413) return 'payload_too_large';
   if (status >= 500) return 'server_error';
   if ((status === 401 || status === 403) && p.includes('webhook')) return 'webhook_rejected';
-  if (status === 401) return 'auth_failure';
-  if (status === 403) return 'forbidden';
+  // Normal unauthenticated sessions (posts/feed/workspace probes before
+  // approval, our own health checks) are NOT attacks and never counted
+  // toward an IP ban. Only credential-guessing surfaces count.
+  const credentialSurface =
+    p.includes('login') || p.includes('otp') || p.includes('password') ||
+    p.includes('dashboard') || p.includes('operator/session') ||
+    p.includes('sync-request');
+  if (status === 401) return credentialSurface ? 'auth_failure' : null;
+  if (status === 403) return credentialSurface ? 'forbidden' : null;
   // Workspace restore with no saved data yet is the client's normal
   // first-open probe — never count it as path scanning.
   if (p === '/api/workspace/restore') return null;
@@ -189,6 +209,43 @@ export function createSecurityMonitor(
   } = {}
 ) {
   const events: SecurityEvent[] = [];
+  // Full-access IP ban (Youssef 2026-12-18): >=20 attack attempts in an
+  // hour or >=50 in a day bans the IP for 7 days. Private/loopback and
+  // unknown IPs are never banned, so Youssef/local checks stay safe;
+  // the owner can unban manually from the dashboard at any time.
+  const BAN_HOUR_LIMIT = 20;
+  const BAN_DAY_LIMIT = 50;
+  const BAN_MS = 7 * 24 * 60 * 60 * 1000;
+  const ATTACK_KINDS = new Set<SecurityEventKind>([
+    'auth_failure', 'forbidden', 'not_found', 'webhook_rejected',
+    'payload_too_large', 'rate_limited',
+  ]);
+  const bans = new Map<string, BannedIp>();
+  const isBannedIp = (ip: string): boolean => {
+    const ban = bans.get(String(ip || '').trim());
+    if (!ban) return false;
+    if (Date.parse(ban.expiresAt) <= now()) { bans.delete(ban.ip); return false; }
+    return true;
+  };
+  const unbanIp = (ip: string): boolean => bans.delete(String(ip || '').trim());
+  const maybeBan = (ev: SecurityEvent) => {
+    if (!ATTACK_KINDS.has(ev.kind) || !isPublicIp(ev.ip) || isBannedIp(ev.ip)) return;
+    const t = now();
+    const mine = events.filter((e) => e.ip === ev.ip && ATTACK_KINDS.has(e.kind));
+    const inHour = mine.filter((e) => Date.parse(e.at) >= t - 60 * 60 * 1000).length;
+    const inDay = mine.filter((e) => Date.parse(e.at) >= t - 24 * 60 * 60 * 1000).length;
+    if (inHour < BAN_HOUR_LIMIT && inDay < BAN_DAY_LIMIT) return;
+    bans.set(ev.ip, {
+      ip: ev.ip, ipMasked: ev.ipMasked,
+      countryCode: ev.countryCode, countryName: ev.countryName, city: ev.city,
+      attacks: Math.max(inHour, inDay),
+      bannedAt: new Date(t).toISOString(),
+      expiresAt: new Date(t + BAN_MS).toISOString(),
+      reasonAr: inHour >= BAN_HOUR_LIMIT
+        ? `${inHour} محاولة هجوم في ساعة`
+        : `${inDay} محاولة هجوم في يوم`,
+    });
+  };
   const geoCache = new Map<string, { countryCode: string | null; city: string | null }>();
   const geoPending = new Set<string>();
 
@@ -253,6 +310,7 @@ export function createSecurityMonitor(
     };
     events.push(ev);
     if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
+    maybeBan(ev);
     return ev;
   };
 
@@ -373,6 +431,7 @@ export function createSecurityMonitor(
       .map(({ ips, ...c }) => ({ ...c, sources: ips.size }))
       .sort((a, b) => b.count - a.count);
     return {
+      bannedIps: [...bans.values()].filter((b) => Date.parse(b.expiresAt) > now()),
       threatLevel,
       windowMinutes: 15,
       counts,
@@ -387,7 +446,7 @@ export function createSecurityMonitor(
     };
   };
 
-  return { record, status };
+  return { record, status, isBannedIp, unbanIp };
 }
 
 export type SecurityMonitor = ReturnType<typeof createSecurityMonitor>;

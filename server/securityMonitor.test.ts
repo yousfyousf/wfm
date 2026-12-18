@@ -65,3 +65,23 @@ test('security monitor: sources grouped by IP/country with attempt types; unknow
   assert.ok(s.countries.some((c) => c.countryCode === 'EG' && c.count === 4));
   assert.ok(s.recentEvents.every((e) => typeof e.attemptAr === 'string' && e.attemptAr.length > 0));
 });
+
+test('IP ban: 20 credential attacks/hour bans, normal unauth sessions never count', async () => {
+  const { createSecurityMonitor, classifySecurityEvent } = await import('./securityMonitor.js');
+  assert.equal(classifySecurityEvent('GET', '/api/posts', 401), null);
+  assert.equal(classifySecurityEvent('GET', '/api/workspace/restore', 404), null);
+  assert.equal(classifySecurityEvent('POST', '/api/dashboard/password-login', 401), 'auth_failure');
+  let t = Date.parse('2026-12-18T00:00:00Z');
+  const mon = createSecurityMonitor(() => t, { lookupCountry: async () => ({ countryCode: null, city: null }) });
+  for (let i = 0; i < 30; i++) mon.record({ method: 'GET', path: '/api/posts', status: 401, ip: '8.8.8.8' });
+  assert.equal(mon.isBannedIp('8.8.8.8'), false);
+  for (let i = 0; i < 19; i++) mon.record({ method: 'POST', path: '/api/dashboard/password-login', status: 401, ip: '8.8.4.4' });
+  assert.equal(mon.isBannedIp('8.8.4.4'), false);
+  mon.record({ method: 'POST', path: '/api/dashboard/password-login', status: 401, ip: '8.8.4.4' });
+  assert.equal(mon.isBannedIp('8.8.4.4'), true);
+  assert.equal(mon.status().bannedIps.length, 1);
+  assert.equal(mon.unbanIp('8.8.4.4'), true);
+  assert.equal(mon.isBannedIp('8.8.4.4'), false);
+  for (let i = 0; i < 25; i++) mon.record({ method: 'POST', path: '/api/dashboard/password-login', status: 401, ip: '127.0.0.1' });
+  assert.equal(mon.isBannedIp('127.0.0.1'), false);
+});

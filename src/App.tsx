@@ -325,6 +325,7 @@ import {
   type TemplateSwitcherTarget,
   type TemplateWorkspaceSchema,
 } from './utils/templateWorkspaceConfig';
+import { builtinTemplateColumns } from './utils/templateWorkspaceConfig';
 import {
   applyFlowmeterCarryForward,
   isFlowmeterTemplate,
@@ -3340,8 +3341,10 @@ export default function App() {
         columnsCount:
           tab.template.kind === 'code' && tab.template.codeDefinition
             ? tab.template.codeDefinition.columns.length + 1
-            : tab.template.kind === 'flowmeter_monthly'
-              ? 37
+            : builtinTemplateColumns(tab.template.kind)
+              ? builtinTemplateColumns(tab.template.kind)!.length +
+                schema.customColumns.length -
+                schema.hiddenColumns.length
               : BASE_EXCEL_SPEC_COLUMNS.length +
                 schema.customColumns.length -
                 schema.hiddenColumns.length,
@@ -6314,6 +6317,9 @@ export default function App() {
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
             >
               <ExcelSpecView
+                baseColumns={builtinTemplateColumns(activeExcelSpecTab?.template.kind) ?? undefined}
+                templateKind={activeExcelSpecTab?.template.kind}
+                templateName={activeExcelSpecTab?.name}
                 customColumns={activeExcelSpecSchema.customColumns}
                 columnOrder={activeExcelSpecSchema.columnOrder}
                 onChangeColumnOrder={(nextOrder) => {
@@ -7294,6 +7300,7 @@ export default function App() {
         }
         columnTitles={activeExcelStyleSchema.columnTitles}
         customColumns={activeExcelStyleSchema.customColumns}
+        baseColumns={builtinTemplateColumns(activeExcelStyleTab?.template.kind) ?? undefined}
         analyticsPanels={analyticsPanels}
         appliedTemplates={appliedTemplateTabs.map((t) => ({ id: t.id, name: t.name }))}
         selectedTargetTemplateId={resolvedExcelStyleTargetId}

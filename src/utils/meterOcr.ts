@@ -67,7 +67,9 @@ function correctDigitToken(token: string): { digits: string; corrected: boolean 
 }
 
 function plausibleMeterValue(value: string): boolean {
-  if (value.length < 7 || value.length > 12) return false;
+  // Youssef's rule: a meter number is exactly 8 digits (7 here only
+  // when a leading zero was stripped by normalization).
+  if (value.length < 7 || value.length > 8) return false;
   if (/^20\d{6}$/.test(value)) return false; // date-like
   if (/^(\d)\1+$/.test(value)) return false; // 11111111
   if (value === '12345678' || value === '87654321') return false;
@@ -88,6 +90,7 @@ export function extractMeterCandidatesFromOcrText(
   const clean = String(text).toUpperCase();
   const byValue = new Map<string, number>();
   const push = (digits: string, score: number) => {
+    if (digits.replace(/\D/g, '').length !== 8) return; // exactly 8 digits
     const value = normalizeMeterNumber(digits);
     if (!plausibleMeterValue(value)) return;
     if ((byValue.get(value) ?? 0) < score) byValue.set(value, score);

@@ -146,7 +146,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.61';
+const APP_VERSION = '2.0.62';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -172,6 +172,21 @@ async function startServer() {
   // webhooks) and reports a threat level to the owner dashboard.
   const securityMonitor = createSecurityMonitor();
   app.use((req, res, next) => {
+    // Full-access IP ban: banned attackers reach nothing. Only the
+    // owner dashboard auth/unban surfaces stay reachable (still behind
+    // owner authentication + rate limits) so Youssef can always get in
+    // and unban — even from a shared/banned IP.
+    const banExempt =
+      req.path.startsWith('/api/dashboard/request-otp') ||
+      req.path.startsWith('/api/dashboard/verify-otp') ||
+      req.path.startsWith('/api/dashboard/password-login') ||
+      req.path.startsWith('/api/dashboard/session') ||
+      req.path.startsWith('/api/dashboard/security/unban') ||
+      req.path === '/api/version';
+    if (!banExempt && securityMonitor.isBannedIp(getRequestIp(req))) {
+      res.status(403).json({ ok: false, code: 'ip_banned', error: 'تم حظر هذا العنوان بسبب محاولات هجوم متكررة.' });
+      return;
+    }
     if (req.path.startsWith('/api')) {
       res.on('finish', () => {
         securityMonitor.record({
@@ -1886,6 +1901,14 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     });
   });
 
+  app.post('/api/dashboard/security/unban', (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    const ip = typeof req.body?.ip === 'string' ? req.body.ip.trim().slice(0, 64) : '';
+    if (!ip) { res.status(400).json({ ok: false, error: 'عنوان IP مطلوب.' }); return; }
+    const removed = securityMonitor.unbanIp(ip);
+    res.json({ ok: true, removed, bannedIps: securityMonitor.status().bannedIps });
+  });
+
   app.get('/api/dashboard/session', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const auth = resolveOwnerAuth(req, { touch: true });
@@ -2170,28 +2193,13 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         });
         return;
       }
-      // Silent refresh: a still-valid operator token for this exact identity,
-      // device and epoch renews without re-asking the password, so an
-      // approved user enters directly on later launches.
-      const rawOpToken = req.headers['x-operator-token'];
-      const claims = verifyOperatorSessionToken(
-        Array.isArray(rawOpToken) ? rawOpToken[0] : rawOpToken,
-        serverEnv.dashboardSigningSecret
-      );
-      if (
-        claims &&
-        claims.sub === approval.publicId &&
-        claims.dev === deviceId &&
-        claims.av === (approval.epoch || 0)
-      ) {
-        issueOperatorTokenResponse(res, approval, deviceId);
-        return;
-      }
-      res.status(401).json({
-        ok: false,
-        code: 'password_required',
-        error: 'يلزم إدخال كلمة السر لإكمال تسجيل الدخول.',
-      });
+      // Owner approval activates sync on the bound device (Youssef
+      // 2026-12-18): the verified device secret is this device's strong
+      // credential, so an approved record issues a token directly — no
+      // re-request and no password re-entry after approval/update or a
+      // signing-secret change. The password still guards binding a NEW
+      // device (credential login) and is verified whenever supplied.
+      issueOperatorTokenResponse(res, approval, deviceId);
     } catch (err) {
       console.error('Operator session issue error:', err);
       res.status(500).json({ ok: false, error: 'تعذر إصدار رمز جلسة المستخدم.' });

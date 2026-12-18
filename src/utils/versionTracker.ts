@@ -6,7 +6,7 @@
 
 import { getJsonFromBackendEndpoints } from './telemetrySync';
 
-export const CURRENT_APP_VERSION = '2.0.61';
+export const CURRENT_APP_VERSION = '2.0.62';
 export const LOCKED_UPDATE_REPO = 'yousfyousf/wfm';
 export const STORAGE_INSTALLED_PUBLISHED_AT_KEY = 'balaghat_installed_published_at_v1';
 

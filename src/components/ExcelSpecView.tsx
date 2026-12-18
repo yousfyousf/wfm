@@ -60,7 +60,7 @@ import {
   type ExcelTableStyleConfig,
 } from '../utils/excelStyleConfig';
 import {
-  ANALYTICS_PANEL_LABELS,
+  analyticsPanelLabelsFor,
   DEFAULT_ANALYTICS_PANELS,
   moveAnalyticsPanel,
   type AnalyticsPanelConfigItem,
@@ -68,6 +68,7 @@ import {
 } from '../utils/analyticsConfig';
 import { ACCENT_SWATCHES } from '../utils/appearance';
 import { useLanguage } from '../utils/i18n';
+import { analyticsNounsForTemplate } from '../utils/analyticsLabels';
 
 const CUSTOM_COLUMN_TYPE_LABELS_EN: Record<CustomColumnType, string> = {
   text: 'Text',
@@ -105,6 +106,10 @@ export interface ExcelSpecViewProps {
   onResetExcelStyle?: () => void;
   analyticsPanels?: AnalyticsPanelConfigItem[];
   onAnalyticsPanelsChange?: (next: AnalyticsPanelConfigItem[]) => void;
+  /** Actual base columns of the selected template (builtin kinds). */
+  baseColumns?: string[];
+  templateKind?: string;
+  templateName?: string;
   onOpenComprehensiveAnalytics?: (templateId?: string) => void;
 }
 
@@ -393,6 +398,9 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
   onResetExcelStyle,
   analyticsPanels,
   onAnalyticsPanelsChange,
+  baseColumns,
+  templateKind,
+  templateName,
   onOpenComprehensiveAnalytics,
 }) => {
   const { language, isRtl } = useLanguage();
@@ -418,12 +426,16 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
     effectiveTargets.find((t) => t.id === selectedTargetId) || effectiveTargets[0];
   const activeTargetIndex = effectiveTargets.findIndex((t) => t.id === activeTarget.id);
 
+  const effectiveBaseColumns = baseColumns && baseColumns.length ? baseColumns : [...BASE_EXCEL_SPEC_COLUMNS];
   const resolvedColumns = resolveAllColumns(
     columnOrder,
     columnTitles,
     customColumns,
-    hiddenColumns
+    hiddenColumns,
+    effectiveBaseColumns
   );
+  const editorNouns = analyticsNounsForTemplate(templateKind, templateName || activeTarget.label);
+  const panelLabels = analyticsPanelLabelsFor(editorNouns);
 
   const effectiveStyleConfig: ExcelTableStyleConfig = excelStyleConfig ?? EXCEL_STYLE_PRESETS[0].config;
   const effectiveHeaderColor = resolveEffectiveExcelHeaderColor(
@@ -740,7 +752,7 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {BASE_EXCEL_SPEC_COLUMNS.map((coreKey) => {
+            {effectiveBaseColumns.map((coreKey) => {
               const isHidden = hiddenColumns.includes(coreKey);
               const label = columnTitles[coreKey] || coreKey;
               return (
@@ -1004,7 +1016,7 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
             {[...effectiveAnalyticsPanels]
               .sort((a, b) => a.order - b.order)
               .map((panel, idx, arr) => {
-                const label = ANALYTICS_PANEL_LABELS[panel.id];
+                const label = panelLabels[panel.id];
                 return (
                   <div
                     key={panel.id}

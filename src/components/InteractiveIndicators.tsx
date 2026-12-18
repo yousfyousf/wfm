@@ -96,13 +96,19 @@ interface Props {
   thresholdMinutes: number;
   isEn: boolean;
   isDarkMode?: boolean;
+  /** Template-following nouns (عدادات/عملاء/بلاغات…) for every label. */
+  nouns?: import('../utils/analyticsLabels').AnalyticsNouns;
 }
 
 export const InteractiveIndicators: React.FC<Props> = ({
   reports,
   thresholdMinutes,
   isEn,
+  nouns,
 }) => {
+  const nounPlural = nouns ? (isEn ? nouns.pluralEn : nouns.pluralAr) : (isEn ? 'Reports' : 'البلاغات');
+  const nounSingular = nouns ? (isEn ? nouns.singularEn : nouns.singularAr) : (isEn ? 'report' : 'بلاغ');
+  const categoryLabel = nouns ? (isEn ? nouns.categoryEn : nouns.categoryAr) : (isEn ? 'Report type' : 'نوع البلاغ');
   const [filters, setFilters] = useState<IndicatorFilters>(DEFAULT_INDICATOR_FILTERS);
   // Null until the user picks a period: the default adapts to the data
   // (30 days anchored at the newest report, widened when that would show
@@ -219,7 +225,7 @@ export const InteractiveIndicators: React.FC<Props> = ({
   const kpiCards = [
     {
       id: 'total',
-      label: isEn ? 'Total reports' : 'إجمالي البلاغات',
+      label: isEn ? `Total ${nounPlural.toLowerCase()}` : `إجمالي ${nounPlural}`,
       value: String(kpis.total),
       delta: deltaPercent(kpis.total, prevKpis ? prevKpis.total : null),
       spark: series.map((p) => p.total),
@@ -416,7 +422,7 @@ export const InteractiveIndicators: React.FC<Props> = ({
         </select>
         <select
           data-testid="indicators-type-filter"
-          aria-label={isEn ? 'Report type' : 'نوع البلاغ'}
+          aria-label={categoryLabel}
           className={selectClass}
           value={filters.reportType}
           onChange={(e) => set({ reportType: e.target.value })}
@@ -468,7 +474,7 @@ export const InteractiveIndicators: React.FC<Props> = ({
               ? isEn
                 ? 'Showing all periods'
                 : 'عرض كل الفترات'
-              : `${isEn ? 'Period' : 'الفترة'}: ${formatDay(window_.start)} ← ${formatDay(window_.end)} (${isEn ? `last ${periodDays} days up to the newest report` : `آخر ${periodDays} يوماً حتى أحدث بلاغ`})`}
+              : `${isEn ? 'Period' : 'الفترة'}: ${formatDay(window_.start)} ← ${formatDay(window_.end)} (${isEn ? `last ${periodDays} days up to the newest ${nounSingular}` : `آخر ${periodDays} يوماً حتى أحدث ${nounSingular}`})`}
         </span>
         {undatedCount > 0 && (
           <span
@@ -476,8 +482,8 @@ export const InteractiveIndicators: React.FC<Props> = ({
             className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-2.5 py-1 text-amber-700 dark:text-amber-300"
           >
             {isEn
-              ? `${undatedCount} reports have no valid date`
-              : `${undatedCount} بلاغ بلا تاريخ صالح`}
+              ? `${undatedCount} ${nounPlural.toLowerCase()} have no valid date`
+              : `${undatedCount} ${nounSingular} بلا تاريخ صالح`}
             {customRange || periodDays !== 0 ? (
               <>
                 <span className="font-semibold opacity-80">
@@ -508,8 +514,8 @@ export const InteractiveIndicators: React.FC<Props> = ({
         >
           <span>
             {isEn
-              ? `No reports match these filters, although ${reports.length} exist.`
-              : `لا بلاغات مطابقة لهذه الفلاتر رغم وجود ${reports.length} بلاغاً.`}
+              ? `No ${nounPlural.toLowerCase()} match these filters, although ${reports.length} exist.`
+              : `لا ${nounPlural} مطابقة لهذه الفلاتر رغم وجود ${reports.length} ${nounSingular}.`}
           </span>
           <button
             type="button"
@@ -610,7 +616,7 @@ export const InteractiveIndicators: React.FC<Props> = ({
         {/* Line / area trend */}
         <article className={`${cardClass} xl:col-span-3`} data-testid="indicators-trend-chart">
           <h3 className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
-            {isEn ? 'Reports trend' : 'اتجاه البلاغات'}
+            {isEn ? `${nounPlural} trend` : `اتجاه ${nounPlural}`}
           </h3>
           <p className="min-h-[18px] text-[11px] font-semibold text-sky-600 dark:text-sky-300">
             {hover || (isEn ? 'Hover a point for details' : 'مرّر فوق نقطة للتفاصيل')}
@@ -660,7 +666,7 @@ export const InteractiveIndicators: React.FC<Props> = ({
                   className="cursor-pointer"
                   onMouseEnter={() =>
                     setHover(
-                      `${point.label}: ${point.total} ${isEn ? 'reports' : 'بلاغ'} · ${point.onTime} ${isEn ? 'on time' : 'ضمن الوقت'} · ${point.delayed} ${isEn ? 'delayed' : 'متأخر'}`
+                      `${point.label}: ${point.total} ${isEn ? nounPlural.toLowerCase() : nounSingular} · ${point.onTime} ${isEn ? 'on time' : 'ضمن الوقت'} · ${point.delayed} ${isEn ? 'delayed' : 'متأخر'}`
                     )
                   }
                   onMouseLeave={() => setHover(null)}
@@ -679,7 +685,7 @@ export const InteractiveIndicators: React.FC<Props> = ({
         {/* Donut by type (cross-filter) */}
         <article className={`${cardClass} xl:col-span-2`} data-testid="indicators-donut-chart">
           <h3 className="text-sm font-extrabold text-slate-800 dark:text-slate-100">
-            {isEn ? 'By report type' : 'حسب نوع البلاغ'}
+            {isEn ? `By ${categoryLabel.toLowerCase()}` : `حسب ${categoryLabel}`}
             <span className="ms-1.5 text-[10px] font-semibold text-slate-400">
               {isEn ? '(click to filter)' : '(انقر للفلترة)'}
             </span>
@@ -757,7 +763,7 @@ export const InteractiveIndicators: React.FC<Props> = ({
                 onClick={() => crossFilter({ location: slice.key })}
                 onMouseEnter={() =>
                   setHover(
-                    `${slice.label}: ${slice.total} ${isEn ? 'reports' : 'بلاغ'} · ${slice.delayed} ${isEn ? 'delayed' : 'متأخر'} · ${slice.share}%`
+                    `${slice.label}: ${slice.total} ${isEn ? nounPlural.toLowerCase() : nounSingular} · ${slice.delayed} ${isEn ? 'delayed' : 'متأخر'} · ${slice.share}%`
                   )
                 }
                 onMouseLeave={() => setHover(null)}
@@ -876,7 +882,7 @@ export const InteractiveIndicators: React.FC<Props> = ({
               {visibleRows.length === 0 && (
                 <tr>
                   <td colSpan={7} className="px-3 py-8 text-center text-slate-400">
-                    {isEn ? 'No reports match these filters.' : 'لا بلاغات مطابقة لهذه الفلاتر.'}
+                    {isEn ? `No ${nounPlural.toLowerCase()} match these filters.` : `لا ${nounPlural} مطابقة لهذه الفلاتر.`}
                   </td>
                 </tr>
               )}

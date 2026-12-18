@@ -47,6 +47,33 @@ function sanitizeColumnTitles(raw: Record<string, string> | undefined): Record<s
   return out;
 }
 
+
+/**
+ * Actual columns of each builtin template kind (Youssef 2026-12-18:
+ * Excel/analytics editors showed the reports-board columns inside
+ * meter search / customers / flowmeter). Editors must show what the
+ * selected template really contains — never filler from another one.
+ */
+export function builtinTemplateColumns(kind?: string): string[] | null {
+  switch (kind) {
+    case 'customer_info':
+      return ['ACCOUNT ID', 'CUSTOMER NAME', 'STREET NAME', 'BRANCH NAME', 'DISTRICT NAME',
+        'CUSTOMER CLASS', 'PREMISE TYPE', 'METER ID', 'METER STATUS', 'LAST METER READ',
+        'DAILY AVERAGE', 'NO OF WATER SA', 'WATER SA STATUS', 'WATER SA CLASS',
+        'NO OF SEWER SA', 'SEWER SA STATUS', 'SEWER SA CLASS', 'SMART METER',
+        'CURRENT BALANCE', 'DUE AMOUNT', 'LAST METER CHANGE DATE', 'XYZ',
+        'الهوية', 'الجوال', 'تاريخ الميلاد', 'صورة العداد', 'صورة الطبلون', 'صورة موقع العداد على البيت'];
+    case 'meter_search':
+      return ['رقم العداد', 'مصدر الرقم', 'اسم الملف', 'تاريخ التسجيل', 'مطابقة العميل',
+        'رقم الحساب', 'العميل', 'الحي', 'حالة العداد', 'الإحداثي', 'صورة العداد'];
+    case 'flowmeter_monthly':
+      return ['المكان / المنطقة', 'الفلوميتر', 'القراءة قبل', 'القراءة بعد', 'الكمية',
+        'التاريخ', 'ملاحظات', 'صورة الفلوميتر'];
+    default:
+      return null;
+  }
+}
+
 export function createSchemaFromTemplate(
   templateId: string,
   tpl?: Partial<PublicSharedTemplate> | null,
@@ -63,7 +90,7 @@ export function createSchemaFromTemplate(
     : [];
 
   const columnOrder: string[] = [
-    ...BASE_EXCEL_SPEC_COLUMNS,
+    ...(builtinTemplateColumns(tpl?.kind) ?? BASE_EXCEL_SPEC_COLUMNS),
     ...customColumns.map((c) => c.id),
   ];
 
@@ -180,6 +207,18 @@ export function resolveTargetSchema(
   }
   const existing = schemasMap[targetId];
   if (existing) {
+    // Migrate schemas created before builtin adaptation: if a builtin
+    // template still carries the reports-board columns, swap in its
+    // real columns, preserving custom additions/titles/style.
+    const builtinCols = builtinTemplateColumns(templateTab?.template?.kind);
+    if (builtinCols && existing.columnOrder.some((c) => (BASE_EXCEL_SPEC_COLUMNS as readonly string[]).includes(c))) {
+      const customIds = existing.customColumns.map((c) => c.id);
+      return {
+        ...existing,
+        columnOrder: [...builtinCols, ...customIds.filter((id) => !builtinCols.includes(id))],
+        hiddenColumns: existing.hiddenColumns.filter((c) => builtinCols.includes(c) || customIds.includes(c)),
+      };
+    }
     return existing;
   }
   return createSchemaFromTemplate(targetId, templateTab?.template, mainSchema.excelStyle);

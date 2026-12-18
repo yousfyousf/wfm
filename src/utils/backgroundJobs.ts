@@ -17,6 +17,22 @@ export interface BackgroundJob {
 
 const jobs = new Map<string, BackgroundJob>();
 const listeners = new Set<() => void>();
+const cancelHandlers = new Map<string, () => void>();
+
+/** Register a stop action for a running job (shown in the indicator). */
+export function setBackgroundJobCancel(id: string, handler: (() => void) | null): void {
+  if (handler) cancelHandlers.set(id, handler);
+  else cancelHandlers.delete(id);
+  emit();
+}
+
+export function canCancelBackgroundJob(id: string): boolean {
+  return cancelHandlers.has(id);
+}
+
+export function cancelBackgroundJob(id: string): void {
+  cancelHandlers.get(id)?.();
+}
 
 function emit() {
   for (const fn of listeners) {

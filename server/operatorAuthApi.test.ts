@@ -157,15 +157,16 @@ test(
       });
       assert.equal(r.json.status, 'approved');
 
-      // 4) Fresh login needs the password; wrong password is rejected.
+      // 4) Owner approval activates the bound device directly (verified
+      // device secret); a supplied wrong password is still rejected.
       r = await call(
         'POST',
         '/api/operator/session',
         { deviceId: 'dev_new', operatorPhone: '0551111111' },
         { 'x-device-secret': SECRET_A }
       );
-      assert.equal(r.status, 401);
-      assert.equal(r.json.code, 'password_required');
+      assert.equal(r.status, 200);
+      assert.ok(r.json.operatorToken);
 
       r = await call(
         'POST',

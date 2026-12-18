@@ -40,6 +40,10 @@ export interface DashboardSecurityStatus {
     at: string;
   }>;
   retainedEvents?: number;
+  bannedIps?: Array<{
+    ip: string; countryCode: string | null; countryName: string | null; city: string | null;
+    attacks: number; bannedAt: string; expiresAt: string; reasonAr: string;
+  }>;
 }
 
 const KIND_AR: Record<string, string> = {
@@ -67,9 +71,11 @@ function flagEmoji(code: string | null): string {
 export function SecuritySourcesSection({
   security,
   isEn,
+  onUnbanIp,
 }: {
   security: DashboardSecurityStatus | null | undefined;
   isEn: boolean;
+  onUnbanIp?: (ip: string) => void;
 }) {
   const fmt = (iso: string) => {
     const d = new Date(iso);
@@ -90,6 +96,27 @@ export function SecuritySourcesSection({
             ? 'Suspicious attempts seen by this server since it last started (in-memory, latest 500). Country comes from platform headers or a free IP lookup; unknown stays unknown. Passwords and OTP codes are never recorded.'
             : 'المحاولات المشبوهة التي رآها الخادم منذ آخر تشغيل (في الذاكرة، آخر 500 حدث). البلد من ترويسات المنصة أو بحث IP مجاني، وإن لم يُعرف يظهر «غير معروف». لا تُسجَّل كلمات سر أو أكواد OTP أبدًا.'}
         </p>
+
+        {(security?.bannedIps?.length ?? 0) > 0 && (
+          <div data-testid="dashboard-security-banned" className="rounded-xl border border-red-500/40 bg-red-500/10 p-3 space-y-2">
+            <h3 className="text-xs font-extrabold text-red-700 dark:text-red-300">
+              {isEn ? '🚫 Fully banned IPs (20 attacks/hour or 50/day → 7-day ban)' : '🚫 عناوين IP محظورة حظر وصول كامل (20 محاولة هجوم/ساعة أو 50/يوم ← حظر 7 أيام)'}
+            </h3>
+            {(security?.bannedIps ?? []).map((b) => (
+              <div key={b.ip} className="flex flex-wrap items-center gap-2 text-xs text-slate-800 dark:text-slate-100">
+                <span className="font-bold">{countryLabel(b.countryName, b.countryCode)}</span>
+                <span className="font-mono tabular-nums" dir="ltr">{b.ip}</span>
+                <span>{b.reasonAr} · {isEn ? 'until' : 'حتى'} {fmt(b.expiresAt)}</span>
+                {onUnbanIp && (
+                  <button type="button" onClick={() => onUnbanIp(b.ip)}
+                    className="rounded-lg bg-emerald-600 text-white px-3 py-1 font-extrabold hover:bg-emerald-500">
+                    {isEn ? 'Unban' : 'فك الحظر'}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
 
         {!security ? (
           <p className="text-sm text-slate-500">{isEn ? 'Loading security status…' : 'جارٍ تحميل حالة الأمان…'}</p>

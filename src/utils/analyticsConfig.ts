@@ -41,6 +41,32 @@ export const ANALYTICS_PANEL_LABELS: Record<
   },
 };
 
+
+/** Panel labels adapted to the selected template's nouns/columns. */
+export function analyticsPanelLabelsFor(
+  nouns?: import('./analyticsLabels').AnalyticsNouns,
+): Record<AnalyticsPanelId, { ar: string; en: string }> {
+  if (!nouns) return ANALYTICS_PANEL_LABELS;
+  return {
+    contractor_inspector: {
+      ar: `ملخص ${nouns.entityAr} المحدد`,
+      en: `Selected ${nouns.entityEn} summary`,
+    },
+    by_type: {
+      ar: `توزيع ${nouns.pluralAr} حسب ${nouns.categoryAr} (دائري + عمودي)`,
+      en: `${nouns.pluralEn} by ${nouns.categoryEn} (Pie + Bar)`,
+    },
+    by_contractor: {
+      ar: `توزيع ${nouns.pluralAr} حسب ${nouns.entityAr} (دائري + عمودي)`,
+      en: `${nouns.pluralEn} by ${nouns.entityEn} (Pie + Bar)`,
+    },
+    yearly_sla: {
+      ar: `المقارنة السنوية لـ${nouns.pluralAr}`,
+      en: `Annual ${nouns.pluralEn} comparison`,
+    },
+  };
+}
+
 export function normalizeAnalyticsPanels(
   raw?: Array<{ id?: string; visible?: boolean; order?: number }> | null
 ): AnalyticsPanelConfigItem[] {

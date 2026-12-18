@@ -1393,6 +1393,69 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     });
   }, [userWorkspaces, userSearchFilter, userStatusFilter, userProgramFilter, isEn]);
 
+  // ONE merged user list (Youssef 2026-12-18): sync identity + workspace
+  // data live on the same card; matching by userKey or phone digits.
+  const phoneDigits = (v?: string) => String(v || '').replace(/\D/g, '').slice(-9);
+  const matchSyncRequest = (u: UserWorkspaceSummaryItem) =>
+    syncRequests.find(
+      (r) =>
+        r.userKey === u.userKey ||
+        (phoneDigits(r.operatorPhone) && phoneDigits(r.operatorPhone) === phoneDigits(u.operatorPhone))
+    );
+  const syncOnlyUsers = syncRequests.filter(
+    (r) =>
+      !userWorkspaces.some(
+        (u) =>
+          u.userKey === r.userKey ||
+          (phoneDigits(r.operatorPhone) && phoneDigits(r.operatorPhone) === phoneDigits(u.operatorPhone))
+      )
+  );
+
+  const renderSyncControls = (reqItem: (typeof syncRequests)[number]) => (
+    <div className="space-y-2" data-testid={`sync-controls-${reqItem.userKey}`}>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${reqItem.status === 'approved' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : reqItem.status === 'suspended' ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300' : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'}`}>
+          {reqItem.status === 'approved' ? (isEn ? 'Sync approved' : 'المزامنة مقبولة') : reqItem.status === 'suspended' ? (isEn ? 'Sync suspended' : 'المزامنة موقوفة') : (isEn ? 'Sync pending review' : 'المزامنة قيد المراجعة')}
+        </span>
+        <span data-testid={`user-password-state-${reqItem.userKey}`} className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${reqItem.hasPassword ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300' : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'}`}>
+          {reqItem.hasPassword ? (isEn ? 'Password registered' : 'كلمة السر مسجلة') : (isEn ? 'Password not registered' : 'كلمة السر غير مسجلة')}
+        </span>
+        {reqItem.passwordResetRequired && (
+          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300">
+            {isEn ? 'Password change required' : 'يلزم تغيير كلمة السر'}
+          </span>
+        )}
+        <span className="text-[10px] font-mono text-slate-500">{isEn ? 'Devices:' : 'الأجهزة:'} {reqItem.deviceCount ?? 1}</span>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        <button type="button" disabled={syncRequestBusyId === reqItem.userKey || reqItem.status === 'approved'} data-testid={`approve-sync-request-${reqItem.userKey}`} onClick={() => void handleApproveSyncRequest(reqItem.userKey)} className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold disabled:opacity-45 cursor-pointer">
+          {isEn ? 'Approve sync' : 'موافقة على المزامنة'}
+        </button>
+        <button type="button" disabled={syncRequestBusyId === reqItem.userKey || reqItem.status === 'suspended'} data-testid={`suspend-sync-request-${reqItem.userKey}`} onClick={() => void handleSuspendSyncRequest(reqItem.userKey)} className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold disabled:opacity-45 cursor-pointer">
+          {isEn ? 'Suspend sync' : 'إيقاف المزامنة'}
+        </button>
+        <button type="button" disabled={syncRequestBusyId === reqItem.userKey || !reqItem.hasPassword} data-testid={`force-password-change-${reqItem.userKey}`} onClick={() => void handleResetUserPassword(reqItem.userKey, 'force-change')} className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold disabled:opacity-45 cursor-pointer">
+          {isEn ? 'Force password change' : 'إلزام تغيير كلمة السر'}
+        </button>
+        <button type="button" disabled={syncRequestBusyId === reqItem.userKey || !reqItem.hasPassword} data-testid={`reset-user-password-${reqItem.userKey}`} onClick={() => void handleResetUserPassword(reqItem.userKey, 'reset')} className="px-2.5 py-1.5 rounded-lg bg-slate-600 hover:bg-slate-500 text-white text-[11px] font-bold disabled:opacity-45 cursor-pointer">
+          {isEn ? 'Reset password' : 'إعادة تعيين كلمة السر'}
+        </button>
+        {reqItem.isBanned ? (
+          <button type="button" disabled={syncRequestBusyId === reqItem.userKey} data-testid={`unblock-sync-user-${reqItem.userKey}`} onClick={() => void handleUnblockSyncUser(reqItem)} className="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-[11px] font-bold disabled:opacity-45 cursor-pointer">
+            {isEn ? 'Unblock' : 'فك الحظر'}
+          </button>
+        ) : (
+          <button type="button" disabled={syncRequestBusyId === reqItem.userKey} data-testid={`block-sync-user-${reqItem.userKey}`} onClick={() => void handleBlockSyncUser(reqItem)} className="px-2.5 py-1.5 rounded-lg bg-rose-800 hover:bg-rose-700 text-white text-[11px] font-bold disabled:opacity-45 cursor-pointer">
+            {isEn ? 'Block' : 'حظر'}
+          </button>
+        )}
+        <button type="button" disabled={syncRequestBusyId === reqItem.userKey} data-testid={`delete-sync-user-${reqItem.userKey}`} onClick={() => void handleDeleteSyncUser(reqItem)} className="px-2.5 py-1.5 rounded-lg border border-rose-500 text-rose-700 dark:text-rose-300 text-[11px] font-bold disabled:opacity-45 cursor-pointer">
+          {isEn ? 'Delete user' : 'حذف المستخدم'}
+        </button>
+      </div>
+    </div>
+  );
+
   const filteredTemplates = useMemo(() => {
     const q = templateSearch.trim().toLowerCase();
     if (!q) return templates;
@@ -4037,7 +4100,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         </div>
 
         {activeView === 'security' ? (
-          <SecuritySourcesSection security={systemStatus?.security} isEn={isEn} />
+          <SecuritySourcesSection security={systemStatus?.security} isEn={isEn} onUnbanIp={(ip) => {
+            void postJsonToBackendEndpoints('/api/dashboard/security/unban', { ip }, { headers: buildAuthHeaders(), timeoutMs: 15_000 })
+              .then((res) => {
+                if (res.ok) {
+                  setSystemStatus((prev: any) => prev ? { ...prev, security: { ...prev.security, bannedIps: (res.data as any)?.bannedIps ?? [] } } : prev);
+                  showToast('success', isEn ? 'IP unbanned.' : 'تم فك حظر العنوان.');
+                } else {
+                  showToast('error', isEn ? 'Unban failed.' : 'تعذّر فك الحظر.');
+                }
+              });
+          }} />
         ) : activeView === 'backup' ? (
           <section data-testid="dashboard-backup-section" className="space-y-4">
             <div className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">
@@ -5510,221 +5583,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               )}
             </div>
 
-        <section data-testid="dashboard-sync-requests-section" className="rounded-xl glass-subtle p-4 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <UserCheck className="w-4.5 h-4.5 text-sky-500" />
-                <span>
-                  {isEn
-                    ? 'Sync & user permissions (name, phone & password)'
-                    : 'المزامنة وصلاحيات المستخدمين (الاسم والجوال وكلمة السر)'}
-                </span>
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {isEn
-                  ? 'Anyone can enter the app with name and phone. Approve a request here only to enable that user synchronization; suspending stops sync, not app entry.'
-                  : 'الدخول للبرنامج بالاسم والجوال للجميع. وافق هنا فقط لتفعيل مزامنة المستخدم، والإيقاف يوقف المزامنة لا الدخول.'}
-              </p>
-            </div>
-            <span className="text-xs font-mono font-bold text-slate-600 dark:text-slate-300">
-              {isEn
-                ? `Total: ${syncRequests.length} | Pending: ${syncRequests.filter((r) => r.status === 'pending').length}`
-                : `الإجمالي: ${syncRequests.length} | قيد الانتظار: ${syncRequests.filter((r) => r.status === 'pending').length}`}
-            </span>
-          </div>
-
-          {syncRequests.length === 0 ? (
-            <p className="text-xs text-slate-500 italic py-8 text-center">
-              {isEn ? 'No sync requests right now.' : 'لا توجد طلبات مزامنة حالياً.'}
-            </p>
-          ) : (
-            <div className="space-y-2.5">
-              {syncRequests.map((reqItem) => (
-                <div
-                  key={reqItem.userKey}
-                  data-testid={`sync-request-row-${reqItem.userKey}`}
-                  className="glass-subtle rounded-xl p-3.5 border border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-                >
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-sm text-slate-900 dark:text-white">
-                        {reqItem.operatorName || (isEn ? 'Unnamed user' : 'مستخدم بدون اسم')}
-                      </span>
-                      {reqItem.operatorPhone && (
-                        <span className="font-mono text-xs text-sky-700 dark:text-sky-300" dir="ltr">
-                          {reqItem.operatorPhone}
-                        </span>
-                      )}
-                      <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400" dir="ltr">
-                        {String(reqItem.userKey || '').slice(0, 12)}…
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                          reqItem.status === 'approved'
-                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                            : reqItem.status === 'suspended'
-                            ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                        }`}
-                      >
-                        {reqItem.status === 'approved'
-                          ? isEn
-                            ? 'Approved'
-                            : 'مقبول'
-                          : reqItem.status === 'suspended'
-                          ? isEn
-                            ? 'Suspended'
-                            : 'موقوف'
-                          : isEn
-                          ? 'Pending Review'
-                          : 'قيد المراجعة'}
-                      </span>
-                      {reqItem.isBanned && (
-                        <span
-                          data-testid={`sync-request-banned-${reqItem.userKey}`}
-                          className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-600 text-white"
-                        >
-                          {isEn ? 'Blocked' : 'محظور'}
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-slate-500 space-y-0.5">
-                      <div>
-                        <span
-                          data-testid={`user-password-state-${reqItem.userKey}`}
-                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                            reqItem.hasPassword
-                              ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
-                              : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
-                          }`}
-                        >
-                          {reqItem.hasPassword
-                            ? isEn
-                              ? 'Password registered'
-                              : 'كلمة السر مسجلة'
-                            : isEn
-                              ? 'Password not registered'
-                              : 'كلمة السر غير مسجلة'}
-                        </span>
-                        {reqItem.passwordResetRequired && (
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 ms-1.5">
-                            {isEn ? 'Password change required' : 'يلزم تغيير كلمة السر'}
-                          </span>
-                        )}
-                        <span className="ms-2 font-mono">
-                          {isEn ? 'Devices:' : 'الأجهزة:'} {reqItem.deviceCount ?? 1}
-                        </span>
-                      </div>
-                      <div className="font-mono">
-                        {isEn ? 'Registered:' : 'تاريخ التسجيل:'}{' '}
-                        {(() => {
-                          const rawTs =
-                            reqItem.registeredAt ||
-                            reqItem.requestedAt ||
-                            reqItem.createdAt;
-                          if (!rawTs) return '—';
-                          const parsed = new Date(rawTs);
-                          return Number.isNaN(parsed.getTime())
-                            ? '—'
-                            : parsed.toLocaleString(dateLocale);
-                        })()}
-                        {' · '}
-                        {isEn ? 'Last login:' : 'آخر دخول:'}{' '}
-                        {(() => {
-                          if (!reqItem.lastLoginAt) return '—';
-                          const parsed = new Date(reqItem.lastLoginAt);
-                          return Number.isNaN(parsed.getTime())
-                            ? '—'
-                            : parsed.toLocaleString(dateLocale);
-                        })()}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      disabled={syncRequestBusyId === reqItem.userKey || reqItem.status === 'approved'}
-                      data-testid={`approve-sync-request-${reqItem.userKey}`}
-                      onClick={() => void handleApproveSyncRequest(reqItem.userKey)}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
-                    >
-                      {isEn ? 'Approve sync' : 'موافقة على المزامنة'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={syncRequestBusyId === reqItem.userKey || reqItem.status === 'suspended'}
-                      data-testid={`suspend-sync-request-${reqItem.userKey}`}
-                      onClick={() => void handleSuspendSyncRequest(reqItem.userKey)}
-                      className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
-                    >
-                      {isEn ? 'Suspend sync' : 'إيقاف المزامنة'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={syncRequestBusyId === reqItem.userKey || !reqItem.hasPassword}
-                      data-testid={`force-password-change-${reqItem.userKey}`}
-                      onClick={() => void handleResetUserPassword(reqItem.userKey, 'force-change')}
-                      className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
-                    >
-                      {isEn ? 'Force password change' : 'إلزام تغيير كلمة السر'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={syncRequestBusyId === reqItem.userKey || !reqItem.hasPassword}
-                      data-testid={`reset-user-password-${reqItem.userKey}`}
-                      onClick={() => void handleResetUserPassword(reqItem.userKey, 'reset')}
-                      className="px-3 py-1.5 rounded-lg bg-slate-600 hover:bg-slate-500 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
-                    >
-                      {isEn ? 'Reset password' : 'إعادة تعيين كلمة السر'}
-                    </button>
-                    {reqItem.isBanned ? (
-                      <button
-                        type="button"
-                        disabled={syncRequestBusyId === reqItem.userKey}
-                        data-testid={`unblock-sync-user-${reqItem.userKey}`}
-                        onClick={() => void handleUnblockSyncUser(reqItem)}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
-                      >
-                        {isEn ? 'Unblock' : 'فك الحظر'}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={syncRequestBusyId === reqItem.userKey}
-                        data-testid={`block-sync-user-${reqItem.userKey}`}
-                        onClick={() => void handleBlockSyncUser(reqItem)}
-                        className="px-3 py-1.5 rounded-lg bg-rose-800 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-45 cursor-pointer"
-                      >
-                        {isEn ? 'Block' : 'حظر'}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={syncRequestBusyId === reqItem.userKey}
-                      data-testid={`delete-sync-user-${reqItem.userKey}`}
-                      onClick={() => void handleDeleteSyncUser(reqItem)}
-                      className="px-3 py-1.5 rounded-lg border border-rose-500 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-bold disabled:opacity-45 cursor-pointer"
-                    >
-                      {isEn ? 'Delete user' : 'حذف المستخدم'}
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <Users className="w-4 h-4 text-emerald-500 shrink-0" />
-                  <span>{isEn ? 'Pull & Inspect Individual User Workspaces' : 'سحب وعرض بيانات كل مستخدم على حدة'}</span>
+                  <span>{isEn ? 'Users — sync, permissions & data pull (one list)' : 'المستخدمون: المزامنة والصلاحيات وسحب البيانات (قائمة واحدة)'}</span>
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
                   {isEn
-                    ? 'Inspect each user workspace separately, filter by program name, export Excel, or delete records in two modes.'
-                    : 'تستطيع استعراض بلاغات وتعديلات أي مستخدم منفرداً (بما في ذلك حسابك الشخصي) وفرزهم حسب البرنامج وتصديرها Excel أو حذف أي سجل بوضعين.'}
+                    ? 'One card per user: name, phone, password state, sync approval/block, and pulling their data — no duplicate lists.'
+                    : 'بطاقة واحدة لكل مستخدم: الاسم والجوال وحالة كلمة السر وموافقة/حظر المزامنة وسحب بياناته — بدون قائمتين متعارضتين.'}
                 </p>
               </div>
 
@@ -5840,7 +5708,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               })}
             </div>
 
-            {filteredUsers.length === 0 ? (
+            {filteredUsers.length === 0 && syncOnlyUsers.length === 0 ? (
               <div className="py-12 px-4 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-800 text-slate-500 dark:text-slate-400 space-y-2">
                 <p className="font-semibold text-sm text-slate-700 dark:text-slate-300">
                   {userStatusFilter === 'banned'
@@ -5859,6 +5727,16 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {syncOnlyUsers.map((reqItem) => (
+                  <article key={`sync-${reqItem.userKey}`} data-testid={`dashboard-user-card-${reqItem.userKey}`} className="rounded-2xl glass-subtle p-4 space-y-3 min-w-0">
+                    <div>
+                      <h3 className="font-bold text-sm text-slate-900 dark:text-white">{reqItem.operatorName || (isEn ? 'Unnamed user' : 'مستخدم بدون اسم')}</h3>
+                      {reqItem.operatorPhone && <span className="font-mono text-xs text-sky-700 dark:text-sky-300" dir="ltr">{reqItem.operatorPhone}</span>}
+                      <p className="text-[11px] text-slate-500 mt-1">{isEn ? 'No synced data yet — approval controls below.' : 'لا بيانات متزامنة بعد — أزرار الموافقة بالأسفل.'}</p>
+                    </div>
+                    {renderSyncControls(reqItem)}
+                  </article>
+                ))}
                 {filteredUsers.map((user) => {
                   const isOwnDevice = user.deviceId === localDeviceId;
                   const isBusyUser = loadingUserKey === user.userKey || banBusy;
@@ -5988,6 +5866,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                       </div>
 
                       <div className="pt-2 border-t border-slate-200/70 dark:border-white/10 space-y-2" onClick={(e) => e.stopPropagation()}>
+                        {(() => { const reqItem = matchSyncRequest(user); return reqItem ? renderSyncControls(reqItem) : null; })()}
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                           <button
                             type="button"

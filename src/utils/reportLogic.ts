@@ -170,10 +170,11 @@ export function resolveAllColumns(
   columnOrder: string[] = [],
   columnTitles: Record<string, string> = {},
   customColumns: CustomColumn[] = [],
-  hiddenColumns: string[] = []
+  hiddenColumns: string[] = [],
+  baseColumns?: string[]
 ): ColumnMeta[] {
   const hiddenSet = new Set(hiddenColumns.filter(Boolean));
-  const baseKeys: string[] = [...EXCEL_COLUMNS];
+  const baseKeys: string[] = baseColumns && baseColumns.length ? [...baseColumns] : [...EXCEL_COLUMNS];
   const result: ColumnMeta[] = [];
   const handledKeys = new Set<string>();
 

@@ -2,6 +2,7 @@ import type { ReportRecord } from './reportLogic';
 import type { CustomerRecord } from './customerInfoTemplate';
 import type { MeterRegistryEntry } from './meterBarcode';
 import { METER_SOURCE_LABELS } from './meterBarcode';
+import type { AnalyticsNouns } from './analyticsLabels';
 
 /**
  * Comprehensive analytics for EVERY template (Youssef 2026-12-18):
@@ -74,6 +75,7 @@ export function meterRegistryAnalyticsRecords(entries: MeterRegistryEntry[]): Re
 export interface AnalyticsBreakdownItem { label: string; count: number; pct: number }
 export interface TemplateAnalyticsSummary {
   templateName: string;
+  nouns?: AnalyticsNouns;
   total: number;
   periodLabel: string;
   byType: AnalyticsBreakdownItem[];
@@ -100,8 +102,11 @@ function breakdown(values: string[], limit = 8): AnalyticsBreakdownItem[] {
 /** Generic per-template summary: KPIs, breakdowns, monthly trend. */
 export function summarizeTemplateAnalytics(
   templateName: string,
-  reports: ReportRecord[]
+  reports: ReportRecord[],
+  nouns?: AnalyticsNouns
 ): TemplateAnalyticsSummary {
+  const plural = nouns?.pluralAr || 'السجلات';
+  const singular = nouns?.singularAr || 'سجل';
   const byType = breakdown(reports.map((r) => r.reportType));
   const byContractor = breakdown(reports.map((r) => r.contractor));
   const byLocation = breakdown(reports.map((r) => r.location));
@@ -116,14 +121,14 @@ export function summarizeTemplateAnalytics(
     : 'بدون فترة مؤرخة';
   const topType = byType[0]?.label || '—';
   const summaryLines = [
-    `إجمالي السجلات في «${templateName}»: ${reports.length.toLocaleString('en-US')} خلال ${periodLabel}.`,
+    `إجمالي ${plural} في «${templateName}»: ${reports.length.toLocaleString('en-US')} ${singular} خلال ${periodLabel}.`,
     byType[0] ? `الأكثر تكرارًا: ${byType[0].label} بعدد ${byType[0].count.toLocaleString('en-US')} (${byType[0].pct}%).` : '',
     byLocation[0] ? `أعلى موقع/حي: ${byLocation[0].label} بعدد ${byLocation[0].count.toLocaleString('en-US')}.` : '',
     byMonth.length > 1
       ? `الاتجاه الشهري: ${byMonth[0].month} (${byMonth[0].count}) ← ${byMonth[byMonth.length - 1].month} (${byMonth[byMonth.length - 1].count}).`
       : '',
   ].filter(Boolean);
-  return { templateName, total: reports.length, periodLabel, byType, byContractor, byLocation, byMonth, topType, summaryLines };
+  return { templateName, nouns, total: reports.length, periodLabel, byType, byContractor, byLocation, byMonth, topType, summaryLines };
 }
 
 const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -174,15 +179,15 @@ export function buildAnalyticsPresentationHtml(summary: TemplateAnalyticsSummary
   <h1>${esc(summary.templateName)}</h1>
   <p class="sub">الفترة: ${esc(summary.periodLabel)}</p>
   <div class="kpis">
-    <div class="kpi"><div class="kpi-v">${summary.total.toLocaleString('en-US')}</div><div class="kpi-l">إجمالي السجلات</div></div>
+    <div class="kpi"><div class="kpi-v">${summary.total.toLocaleString('en-US')}</div><div class="kpi-l">إجمالي ${summary.nouns?.pluralAr || 'السجلات'}</div></div>
     <div class="kpi"><div class="kpi-v">${esc(summary.topType)}</div><div class="kpi-l">الأكثر تكرارًا</div></div>
     <div class="kpi"><div class="kpi-v">${summary.byLocation.length}</div><div class="kpi-l">مواقع/أحياء</div></div>
     <div class="kpi"><div class="kpi-v">${summary.byMonth.length}</div><div class="kpi-l">شهور في الفترة</div></div>
   </div>
 </section>
-<section class="slide"><div class="eyebrow">التوزيع</div><h2>حسب النوع/الحالة</h2>${bars(summary.byType) || '<p class="sub">لا بيانات</p>'}</section>
+<section class="slide"><div class="eyebrow">التوزيع</div><h2>حسب ${summary.nouns?.categoryAr || 'النوع/الحالة'}</h2>${bars(summary.byType) || '<p class="sub">لا بيانات</p>'}</section>
 <section class="slide"><div class="eyebrow">التوزيع</div><h2>حسب الموقع/الحي</h2>${bars(summary.byLocation) || '<p class="sub">لا بيانات</p>'}</section>
-<section class="slide"><div class="eyebrow">التوزيع</div><h2>حسب المقاول/الفرع</h2>${bars(summary.byContractor) || '<p class="sub">لا بيانات</p>'}</section>
+<section class="slide"><div class="eyebrow">التوزيع</div><h2>حسب ${summary.nouns?.entityAr || 'المقاول/الفرع'}</h2>${bars(summary.byContractor) || '<p class="sub">لا بيانات</p>'}</section>
 <section class="slide"><div class="eyebrow">الاتجاه</div><h2>شهريًا خلال الفترة</h2><div class="trend">${trend || '<p class="sub">لا بيانات مؤرخة</p>'}</div></section>
 <section class="slide"><div class="eyebrow">ملخص الفترة</div><h2>ما حدث في الفترة</h2>
   <ul class="points">${summary.summaryLines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>

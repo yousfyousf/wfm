@@ -18,6 +18,7 @@ import {
 } from '../utils/meterBulkJob';
 import { photoContentHash } from '../utils/meterBarcode';
 import { photoCompressionBudget } from '../utils/customerSync';
+import { scanValueForMeters, meterSourceLabelForKey, extractMeterNumbers, type MeterIndexEntry } from '../utils/meterIndex';
 
 const REGISTRY_KEY = BULK_REGISTRY_KEY;
 
@@ -35,9 +36,13 @@ const idMatch = (value: string, query: string) => {
 function reportMentionsMeter(report: ReportRecord, query: string): boolean {
   const fields = [
     report.workOrder, report.location, report.reportIssue, report.assignmentIssue,
+    report.beforeImageName, report.afterImageName, report.contractor, report.reportType,
     ...Object.values(report.customValues || {}),
   ];
-  return fields.some((f) => f && idMatch(String(f), query));
+  if (fields.some((f) => f && idMatch(String(f), query))) return true;
+  // Exact 8-digit meter numbers anywhere in the report text.
+  const q = query.replace(/\D/g, '');
+  return q.length >= 4 && fields.some((f) => f && extractMeterNumbers(String(f)).some((m) => m.includes(q)));
 }
 
 /**
@@ -70,6 +75,7 @@ export function MeterSearchView({
   }>>([]);
   const bulkFileRef = useRef<HTMLInputElement>(null);
   const [reports, setReports] = useState<ReportRecord[]>([]);
+  const [meterIndex, setMeterIndex] = useState<MeterIndexEntry[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannedCode, setScannedCode] = useState<string | null>(null);
@@ -120,7 +126,32 @@ export function MeterSearchView({
         return true;
       });
       const savedRegistry = await loadIdbValue<MeterRegistryState>(REGISTRY_KEY);
+      // Universal meter index: gather 8-digit meter numbers from EVERY
+      // template's stored data (reports, customers, quantities, any
+      // custom template) so any meter search finds it with its source.
+      const index = new Map<string, MeterIndexEntry>();
+      scanValueForMeters(allReports, 'البلاغات المسجلة', index);
+      scanValueForMeters(customerStates, 'قالب بيانات العملاء والعدادات', index);
+      for (const key of keys) {
+        if (key.includes('customer_info') || key.includes('reports') || key.includes('checkpoint')) continue;
+        try {
+          const value = await loadIdbValue<unknown>(key);
+          if (value) scanValueForMeters(value, meterSourceLabelForKey(key), index);
+        } catch { /* unreadable key: skip */ }
+        await new Promise((r) => setTimeout(r, 0)); // breathe between keys
+      }
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i) || '';
+          if (!/template|tpl_|flowmeter|quantit|pumping|workspace/.test(key)) continue;
+          const raw = localStorage.getItem(key);
+          if (raw && raw.length < 5_000_000) {
+            try { scanValueForMeters(JSON.parse(raw), meterSourceLabelForKey(key), index); } catch { /* not JSON */ }
+          }
+        }
+      } catch { /* storage unavailable */ }
       if (!alive) return;
+      setMeterIndex([...index.values()].sort((a, b) => a.meterNumber.localeCompare(b.meterNumber)));
       if (savedRegistry?.entries) setRegistry(savedRegistry);
       setCustomers(customerStates);
       setReports(allReports);
@@ -133,6 +164,11 @@ export function MeterSearchView({
     () => (query.trim() ? customers.filter((r) => idMatch(r.meterId, query) || idMatch(r.accountId, query)) : []),
     [customers, query]
   );
+  const matchedIndex = useMemo(() => {
+    const q = query.replace(/\D/g, '');
+    if (!q) return [];
+    return meterIndex.filter((e) => e.meterNumber.includes(q)).slice(0, 50);
+  }, [meterIndex, query]);
   const matchedReports = useMemo(
     () => (query.trim() ? reports.filter((r) => reportMentionsMeter(r, query)) : []),
     [reports, query]
@@ -602,6 +638,20 @@ export function MeterSearchView({
                 <div>الحساب: <span className="font-mono" dir="ltr">{r.accountId || '—'}</span> · العداد: <span className="font-mono" dir="ltr">{r.meterId || '—'}</span> ({r.meterStatus || '—'}{r.smartMeter === 'Y' ? ' · ذكي' : ''})</div>
                 <div>الحي: {r.district} · الشارع: {r.street} · مياه: {r.waterSaStatus || '—'} · صرف: {r.sewerSaStatus || '—'} · آخر قراءة: {r.lastMeterReadDate.slice(0, 10) || '—'} · الرصيد: {r.currentBalance ?? '—'}</div>
                 <div>الإحداثي: {r.coords ? `${r.coords.lat.toFixed(6)}, ${r.coords.lng.toFixed(6)}` : '—'} · الصور: {[r.photos.meter && 'عداد', r.photos.panel && 'طبلون', r.photos.location && 'موقع'].filter(Boolean).join('، ') || 'لا صور بعد'}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="glass-surface rounded-3xl p-4 sm:p-5 space-y-3" data-testid="meter-index-results">
+            <h3 className="font-extrabold text-slate-900 dark:text-white">
+              في كل القوالب (لمّينا {meterIndex.length.toLocaleString('en-US')} عداد من البلاغات والعملاء والكميات وكل قالب): {matchedIndex.length > 0 ? `موجود (${matchedIndex.length})` : 'غير موجود'}
+            </h3>
+            {matchedIndex.map((e) => (
+              <div key={e.meterNumber} className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3.5 text-xs leading-6 text-slate-700 dark:text-slate-200">
+                <span className="font-mono font-extrabold" dir="ltr">{e.meterNumber}</span>
+                {e.sources.map((src, i) => (
+                  <div key={i}>· {src.source}{src.context ? ` — ${src.context}` : ''}</div>
+                ))}
               </div>
             ))}
           </div>
