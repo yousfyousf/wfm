@@ -612,6 +612,14 @@ async function paddleMeterPass(bitmap: ImageBitmap): Promise<MeterOcrResult | nu
     { crop: { x: 0, y: 0.6, w: 1, h: 0.4 }, rot: 90, scale: 2 },
     { crop: { x: 0, y: 0.6, w: 1, h: 0.4 }, rot: 270, scale: 2 },
     { crop: { x: 0.3, y: 0.1, w: 0.7, h: 0.7 }, rot: 90, scale: 2 },
+    // Quadrant tier: recovered 3 of the 4 failures in the 139-photo
+    // batch measurement (meter off-centre / small in frame).
+    { crop: { x: 0, y: 0, w: 0.6, h: 0.6 }, rot: 0, scale: 2 },
+    { crop: { x: 0.4, y: 0, w: 0.6, h: 0.6 }, rot: 0, scale: 2 },
+    { crop: { x: 0, y: 0.4, w: 0.6, h: 0.6 }, rot: 0, scale: 2 },
+    { crop: { x: 0.4, y: 0.4, w: 0.6, h: 0.6 }, rot: 0, scale: 2 },
+    { crop: { x: 0, y: 0, w: 0.5, h: 1 }, rot: 0, scale: 2 },
+    { crop: { x: 0.5, y: 0, w: 0.5, h: 1 }, rot: 0, scale: 2 },
   ];
   let allText = '';
   const votes = new Map<string, { count: number; best: number }>();
@@ -844,6 +852,8 @@ export async function ocrPhotoTexts(
       colorCanvas(bitmap, null, 0, 1),
       colorCanvas(bitmap, { x: 0.05, y: 0.05, w: 0.9, h: 0.5 }, 0, 2),
       colorCanvas(bitmap, { x: 0, y: 0.2, w: 1, h: 0.45 }, 0, 2),
+      // Upside-down display photos (recovered 0000894, 0012101).
+      colorCanvas(bitmap, { x: 0, y: 0.05, w: 1, h: 0.55 }, 180, 2),
     ];
     for (const canvas of paddleVariants) {
       const lines = await paddleOcrCanvas(canvas);

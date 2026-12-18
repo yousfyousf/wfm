@@ -5,6 +5,10 @@
  *
  * Measured against Tesseract on his real samples (Python RapidOCR
  * replica of the same models, 2026-12-18):
+ *  - 139-photo real batch (file name = truth): 135/139 exact with
+ *    the 6-variant recipe, 138/139 adding quadrant crops; the last
+ *    (10603429, 582px wide) reads 1060342 — file name settles it.
+ *    GPS stamp read on 114/139 (rest carry no readable stamp).
  *  - Meter numbers: 10850003 ✓, 88579563 ✓, 99014879 ✓,
  *    10785052 ✓ exact «SEN01 1078 5052» (Tesseract: last digit
  *    uncertain), 98256005 ✓, 31514055 ✓ «8SEN01 31514055»,
