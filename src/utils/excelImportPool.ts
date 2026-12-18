@@ -27,8 +27,28 @@ export class ExcelImportCancelled extends Error {
   constructor() { super('أُلغيت عملية الاستيراد.'); this.name = 'ExcelImportCancelled'; }
 }
 
-const MAX_WORKERS = 4;
 const FILE_WATCHDOG_MS = 180_000;
+
+/**
+ * Use the machine hard during big work (Youssef 2026-12-18): workers
+ * scale with CPU cores and reported memory instead of a timid cap of
+ * 4, leaving cores free so the UI stays responsive.
+ */
+export function importWorkerCount(cores?: number, deviceMemoryGb?: number): number {
+  const c = Math.max(1, Math.floor(cores ?? 4));
+  let count = Math.min(16, Math.max(2, c - 2));
+  if (deviceMemoryGb !== undefined && deviceMemoryGb > 0) {
+    if (deviceMemoryGb <= 2) count = Math.min(count, 2);
+    else if (deviceMemoryGb <= 4) count = Math.min(count, 4);
+    else if (deviceMemoryGb <= 8) count = Math.min(count, 8);
+  }
+  return count;
+}
+
+function deviceWorkerCount(): number {
+  const nav = typeof navigator !== 'undefined' ? (navigator as any) : undefined;
+  return importWorkerCount(nav?.hardwareConcurrency, nav?.deviceMemory);
+}
 
 interface PendingTask {
   req: Omit<ExcelWorkerRequest, 'id'>;
@@ -61,7 +81,7 @@ class Pool {
   private ensureWorkers(): boolean {
     if (this.workerSupported === false) return false;
     if (typeof Worker === 'undefined') { this.workerSupported = false; return false; }
-    while (this.workers.length < MAX_WORKERS) {
+    while (this.workers.length < deviceWorkerCount()) {
       const w = this.spawn();
       if (!w) break;
       this.idle.push(w);
@@ -177,19 +197,30 @@ export function cancelExcelImport(): void {
  * (real progress + checkpoint point) with snapshots completed so far.
  */
 export async function parseCustomerFilesFast(
-  files: File[],
-  onFileDone?: (done: number, total: number, snapshot: ParsedCustomerFile) => void,
+  files: Array<File | { index: number; file: File }>,
+  onFileDone?: (done: number, total: number, snapshot: ParsedCustomerFile, index: number) => void | Promise<void>,
 ): Promise<ParsedCustomerFile[]> {
   const pool = new Pool();
   activePool = pool;
   let done = 0;
+  const entries = files.map((f, i) => ('file' in f ? f : { index: i, file: f }));
+  const results: ParsedCustomerFile[] = new Array(entries.length);
+  let cursor = 0;
   try {
-    const results = await Promise.all(files.map(async (file) => {
-      const buffer = await file.arrayBuffer();
-      const snapshot = await pool.run<ParsedCustomerFile>({ kind: 'customerFile', name: file.name, buffer });
-      done += 1;
-      onFileDone?.(done, files.length, snapshot);
-      return snapshot;
+    // Bounded dispatch: a file's buffer is read only when a worker
+    // slot is free. Loading all 63 buffers at once hung the app.
+    const lanes = Math.max(1, Math.min(deviceWorkerCount(), entries.length));
+    await Promise.all(Array.from({ length: lanes }, async () => {
+      for (;;) {
+        const slot = cursor++;
+        if (slot >= entries.length) return;
+        const { index, file } = entries[slot];
+        const buffer = await file.arrayBuffer();
+        const snapshot = await pool.run<ParsedCustomerFile>({ kind: 'customerFile', name: file.name, buffer });
+        results[slot] = snapshot;
+        done += 1;
+        await onFileDone?.(done, entries.length, snapshot, index);
+      }
     }));
     return results;
   } finally {

@@ -37,6 +37,7 @@ import { readMeterNumberByOcr } from '../utils/meterOcr';
 import { SatelliteMeterMap } from './SatelliteMeterMap';
 import { startBackgroundJob, updateBackgroundJob, finishBackgroundJob, setBackgroundJobCancel } from '../utils/backgroundJobs';
 import { parseCustomerFilesFast, readWorkbookSheetsFast, applySupplementaryFileFast, cancelExcelImport, ExcelImportCancelled, type ParsedCustomerFile } from '../utils/excelImportPool';
+import { CustomerImportCheckpoint, type ResumableImport } from '../utils/customerImportCheckpoint';
 import {
   diffSyncRecords, mergeSyncedCustomerRecords,
   isDataSaverOn, setDataSaver, photoCompressionBudget,
@@ -94,7 +95,7 @@ export function CustomerInfoTemplateView({
   const [listening, setListening] = useState(false);
   const [dataSaver, setDataSaverState] = useState(isDataSaverOn());
   const [syncStatus, setSyncStatus] = useState('');
-  const [resumeCheckpoint, setResumeCheckpoint] = useState<{ files: File[]; done: ParsedCustomerFile[]; total: number; startedAt: string } | null>(null);
+  const [resumeCheckpoint, setResumeCheckpoint] = useState<ResumableImport | null>(null);
   const [revealed, setRevealed] = useState<Set<string>>(new Set());
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannedCode, setScannedCode] = useState<string | null>(null);
@@ -108,8 +109,8 @@ export function CustomerInfoTemplateView({
 
   useEffect(() => {
     let alive = true;
-    loadIdbValue<{ files: File[]; done: ParsedCustomerFile[]; total: number; startedAt: string }>('balaghat_idb_customer_import_checkpoint_v1').then((cp) => {
-      if (alive && cp && Array.isArray(cp.files) && cp.done.length < cp.total) setResumeCheckpoint(cp);
+    CustomerImportCheckpoint.load().then((cp) => {
+      if (alive && cp) setResumeCheckpoint(cp);
     });
     loadIdbValue<CustomerInfoState>(storageKey).then((saved) => {
       if (alive && saved && Array.isArray(saved.records)) {
@@ -193,18 +194,14 @@ export function CustomerInfoTemplateView({
     [indicators]
   );
 
-  const CHECKPOINT_KEY = 'balaghat_idb_customer_import_checkpoint_v1';
-  const clearCheckpoint = () => { setResumeCheckpoint(null); void saveIdbValue(CHECKPOINT_KEY, null); };
+  const clearCheckpoint = () => { setResumeCheckpoint(null); void new CustomerImportCheckpoint().clear(); };
 
   const finishMultiImport = async (snapshots: ParsedCustomerFile[], totalFiles: number) => {
     // Timeline diffs chunked with yields: never freeze the UI.
     const sorted = [...snapshots].sort((a, b) =>
       (parseLooseDate(a.executionDate || '') ?? 0) - (parseLooseDate(b.executionDate || '') ?? 0) || a.label.localeCompare(b.label));
-    const entries: CustomerTimelineEntry[] = [];
-    for (let i = 0; i < sorted.length; i++) {
-      entries.push(buildCustomerTimeline(sorted.slice(0, i + 1)).at(-1)!);
-      await new Promise((r) => setTimeout(r, 0));
-    }
+    await new Promise((r) => setTimeout(r, 0));
+    const entries: CustomerTimelineEntry[] = buildCustomerTimeline(sorted);
     setTimeline(entries);
     const newest = sorted.at(-1)!;
     const diff = diffCustomerRecords(state.records, newest.records);
@@ -214,35 +211,40 @@ export function CustomerInfoTemplateView({
     finishBackgroundJob('customer-excel-import', `تم تحليل ${totalFiles} ملفات وبناء التقرير الزمني.`);
   };
 
-  const runCustomerFiles = async (files: File[], alreadyDone: ParsedCustomerFile[] = []) => {
+  const runCustomerFiles = async (
+    allFiles: File[],
+    alreadyDone: Map<number, ParsedCustomerFile> = new Map(),
+  ) => {
     setBusy(true);
-    const total = alreadyDone.length + files.length;
+    const total = allFiles.length;
     startBackgroundJob('customer-excel-import', 'استيراد ملفات Excel العملاء', total);
     setBackgroundJobCancel('customer-excel-import', () => cancelExcelImport());
-    updateBackgroundJob('customer-excel-import', alreadyDone.length, alreadyDone.length ? `استكمال من ${alreadyDone.length} من ${total}` : undefined);
-    const doneSnapshots = [...alreadyDone];
+    updateBackgroundJob('customer-excel-import', alreadyDone.size, alreadyDone.size ? `استكمال من ${alreadyDone.size} من ${total} — المنجز لا يُعاد` : undefined);
+    const checkpoint = new CustomerImportCheckpoint();
     try {
-      // Checkpoint first: if the app freezes/closes, reopening offers
-      // «توقفنا عند كذا، نكمل؟» and resumes instead of restarting.
-      await saveIdbValue(CHECKPOINT_KEY, { files, done: doneSnapshots, total, startedAt: new Date().toISOString() });
-      const snapshots = await parseCustomerFilesFast(files, (doneCount, _t, snapshot) => {
-        doneSnapshots.push(snapshot);
-        updateBackgroundJob('customer-excel-import', alreadyDone.length + doneCount, snapshot.label);
-        void saveIdbValue(CHECKPOINT_KEY, {
-          files: files.filter((f) => !doneSnapshots.some((d) => d.label === f.name)),
-          done: doneSnapshots, total, startedAt: new Date().toISOString(),
-        });
+      // Per-file checkpoint: source files stored once, each finished
+      // file under its own key. Resume never re-parses finished work.
+      await checkpoint.begin(allFiles, alreadyDone);
+      const remaining = allFiles
+        .map((file, index) => ({ index, file }))
+        .filter(({ index }) => !alreadyDone.has(index));
+      const snapshots = await parseCustomerFilesFast(remaining, async (doneCount, _t, snapshot, index) => {
+        updateBackgroundJob('customer-excel-import', alreadyDone.size + doneCount, snapshot.label);
+        await checkpoint.markDone(index, snapshot);
       });
-      await finishMultiImport([...alreadyDone, ...snapshots], total);
+      await finishMultiImport([...alreadyDone.values(), ...snapshots], total);
+      await checkpoint.clear();
     } catch (e) {
       if (e instanceof ExcelImportCancelled) {
         onNotify?.('info', 'أُوقفت عملية الاستيراد — نقطة الاستكمال محفوظة، افتح القالب وستجد «نكمل؟».');
         finishBackgroundJob('customer-excel-import', 'أُوقفت العملية — الاستكمال محفوظ.', true);
-        const cp = await loadIdbValue<{ files: File[]; done: ParsedCustomerFile[]; total: number; startedAt: string }>(CHECKPOINT_KEY);
-        if (cp && cp.done.length < cp.total) setResumeCheckpoint(cp);
+        const cp = await CustomerImportCheckpoint.load();
+        if (cp) setResumeCheckpoint(cp);
       } else {
         onNotify?.('error', e instanceof Error ? e.message : 'تعذّرت قراءة الملفات.');
         finishBackgroundJob('customer-excel-import', 'تعذّرت قراءة الملفات.', true);
+        const cp = await CustomerImportCheckpoint.load();
+        if (cp) setResumeCheckpoint(cp);
       }
     } finally {
       setBackgroundJobCancel('customer-excel-import', null);
@@ -620,10 +622,10 @@ export function CustomerInfoTemplateView({
       {resumeCheckpoint && !busy && (
         <div className="glass-surface rounded-3xl p-4 border-2 border-amber-400 flex flex-wrap items-center gap-3" data-testid="customer-import-resume">
           <p className="text-sm font-extrabold text-slate-900 dark:text-white">
-            توقفنا عند {resumeCheckpoint.done.length} من {resumeCheckpoint.total} ملفات — نكمل من نقطة التوقف؟
+            توقفنا عند {resumeCheckpoint.done.size} من {resumeCheckpoint.total} ملفات — نكمل من نقطة التوقف؟
           </p>
           <button type="button" className="rounded-xl bg-amber-500 text-white px-4 py-2 text-xs font-extrabold hover:bg-amber-400"
-            onClick={() => { const cp = resumeCheckpoint; setResumeCheckpoint(null); void runCustomerFiles(cp.files, cp.done); }}>
+            onClick={() => { const cp = resumeCheckpoint; setResumeCheckpoint(null); const all: File[] = new Array(cp.total); for (const { index, file } of cp.remaining) all[index] = file; void runCustomerFiles(all, cp.done); }}>
             نكمل
           </button>
           <button type="button" className="rounded-xl border border-slate-300 dark:border-slate-600 px-4 py-2 text-xs font-bold text-slate-600 dark:text-slate-300"

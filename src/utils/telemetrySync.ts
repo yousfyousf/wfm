@@ -539,6 +539,18 @@ export function getCachedOperatorTokenHeader(): Record<string, string> {
 
 let inFlightOperatorTokenPromise: Promise<string | null> | null = null;
 
+/**
+ * After a definitive 403 verdict (approval/password required) silent
+ * session attempts cool down instead of hammering /api/operator/session
+ * on every sync poll (2026-12-18: the app's own retries reached
+ * 20/hour and banned its IP). Explicit password login always bypasses.
+ */
+export const OPERATOR_SESSION_COOLDOWN_MS = 5 * 60_000;
+let operatorSessionCooldownUntil = 0;
+export function operatorSessionCoolingDown(now = Date.now()): boolean {
+  return now < operatorSessionCooldownUntil;
+}
+
 export async function ensureOperatorSessionToken(opts?: {
   forceRefresh?: boolean;
   deviceId?: string;
@@ -555,6 +567,7 @@ export async function ensureOperatorSessionToken(opts?: {
   if (inFlightOperatorTokenPromise && !opts?.forceRefresh) {
     return inFlightOperatorTokenPromise;
   }
+  if (!opts?.password && operatorSessionCoolingDown()) return null;
 
   let run: Promise<string | null> | null = null;
   run = (async () => {
@@ -609,6 +622,16 @@ export async function ensureOperatorSessionToken(opts?: {
         // the gate and stops being sent, then ask the app to prompt.
         // Network/5xx failures carry no such code and never prompt.
         const code = outcome.data?.code;
+        if (
+          !opts?.password &&
+          (code === 'approval_required' ||
+            code === 'approval_suspended' ||
+            code === 'password_required' ||
+            code === 'password_setup_required' ||
+            code === 'password_change_required')
+        ) {
+          operatorSessionCooldownUntil = Date.now() + OPERATOR_SESSION_COOLDOWN_MS;
+        }
         if (
           !opts?.password &&
           (code === 'password_required' ||
@@ -670,6 +693,7 @@ export function resetBackendClientStateForTests(): void {
   syncDiagnosticEntries.length = 0;
   lastSyncedAccountDigestMap.clear();
   inFlightOperatorTokenPromise = null;
+  operatorSessionCooldownUntil = 0;
   authBlockedOriginsMap.clear();
   adaptiveBackoffMap.clear();
   inFlightGetRequestsMap.clear();
