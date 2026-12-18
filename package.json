@@ -34,7 +34,7 @@
     "jszip": "^3.10.2",
     "nodemailer": "^10.6.2",
     "pg": "^8.23.1",
-    "tsx": "^4.23.15"
+    "tsx": "^4.23.16"
   },
   "devDependencies": {
     "@dnd-kit/core": "^6.3.1",
