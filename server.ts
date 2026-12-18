@@ -146,7 +146,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.72';
+const APP_VERSION = '2.0.73';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -6243,6 +6243,10 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
             res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
             res.setHeader('Pragma', 'no-cache');
             res.setHeader('Expires', '0');
+          } else if (/[/\\]ocr(-paddle)?[/\\]/.test(filePath)) {
+            // Self-hosted OCR models/runtime (~36MB): cache hard so
+            // field use does not re-download them every session.
+            res.setHeader('Cache-Control', 'public, max-age=604800');
           }
         },
       })

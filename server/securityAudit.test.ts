@@ -336,6 +336,10 @@ test('issueOperatorSessionToken and verifyOperatorSessionToken bind identity and
 test('buildContentSecurityPolicy restricts unsafe-eval in production while preserving AI Studio framing', () => {
   const prodCsp = buildContentSecurityPolicy({ isProduction: true });
   assert.ok(!prodCsp.includes("'unsafe-eval'"));
+  // On-device OCR (PaddleOCR/Tesseract) compiles WebAssembly in the
+  // browser; without this both engines silently die in production.
+  assert.ok(prodCsp.includes("'wasm-unsafe-eval'"));
+  assert.ok(prodCsp.includes('https://cdn.jsdelivr.net'));
   assert.ok(prodCsp.includes("frame-ancestors 'self' https://aistudio.google.com"));
   assert.ok(prodCsp.includes("object-src 'none'"));
 

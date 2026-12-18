@@ -6,6 +6,7 @@
  * المستضاف ذاتيًا عبر meterOcr) — بلا مفتاح API ولا سحابة.
  */
 import { ocrPhotoTexts, type OcrAttempt } from './meterOcr';
+import { vlmReadPhoto } from './vlmOcr';
 
 export interface FlowmeterReadingCandidate {
   value: number;
@@ -160,5 +161,19 @@ export async function readFlowmeterPhoto(
     const decided = decideFlowmeterReading(votes);
     if (decided.value !== null && decided.candidates.length === 1) return decided;
   }
-  return decideFlowmeterReading(votes);
+  const decided = decideFlowmeterReading(votes);
+  if (decided.value !== null) return decided;
+  // Last resort: light on-device vision model (SmolVLM/WebGPU).
+  // Its answer still passes the same plausibility checks (never
+  // below «قبل», never the flow rate) and only pre-fills the
+  // editable «بعد» field — Youssef presses save.
+  const vlm = await vlmReadPhoto(file, 'flowmeter').catch(() => null);
+  if (vlm) {
+    const cands = extractFlowmeterReadingsFromOcrText(`${vlm} m3`, before);
+    if (cands.length && cands[0].score >= 70) {
+      return { value: cands[0].value, candidates: [cands[0].value, ...decided.candidates] };
+    }
+    if (cands.length) return { value: null, candidates: [cands[0].value, ...decided.candidates] };
+  }
+  return decided;
 }

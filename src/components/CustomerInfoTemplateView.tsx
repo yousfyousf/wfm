@@ -235,7 +235,11 @@ export function CustomerInfoTemplateView({
 
   const clearCheckpoint = () => { setResumeCheckpoint(null); void new CustomerImportCheckpoint().clear(); };
 
-  const finishMultiImport = async (snapshots: ParsedCustomerFile[], totalFiles: number) => {
+  const finishMultiImport = async (
+    snapshots: ParsedCustomerFile[],
+    totalFiles: number,
+    failures: Array<{ name: string; error: string }> = [],
+  ) => {
     // Timeline diffs chunked with yields: never freeze the UI.
     const sorted = [...snapshots].sort((a, b) =>
       (parseLooseDate(a.executionDate || '') ?? 0) - (parseLooseDate(b.executionDate || '') ?? 0) || a.label.localeCompare(b.label));
@@ -246,9 +250,19 @@ export function CustomerInfoTemplateView({
     const newest = sorted.at(-1)!;
     const diff = diffCustomerRecords(state.records, newest.records);
     setPending({ records: newest.records, headers: newest.headers, executionDate: newest.executionDate, sourceName: newest.label, diff });
-    clearCheckpoint();
-    onNotify?.('success', `تم تحليل ${totalFiles} ملفات وبناء التقرير الزمني — راجع مقارنة أحدث ملف (${newest.label}) للاعتماد.`);
-    finishBackgroundJob('customer-excel-import', `تم تحليل ${totalFiles} ملفات وبناء التقرير الزمني.`);
+    if (!failures.length) {
+      clearCheckpoint();
+      onNotify?.('success', `تم تحليل ${totalFiles} ملفات وبناء التقرير الزمني — راجع مقارنة أحدث ملف (${newest.label}) للاعتماد.`);
+      finishBackgroundJob('customer-excel-import', `تم تحليل ${totalFiles} ملفات وبناء التقرير الزمني.`);
+    } else {
+      // Partial success proceeds; failed files stay in the checkpoint
+      // so «نكمل» retries only them, named with the reason.
+      const failedText = failures.map((f) => f.error).join(' · ');
+      onNotify?.('error', `تم تحليل ${snapshots.length} من ${totalFiles} ملفات وبناء التقرير الزمني، وتعذّر ملف: ${failedText}`);
+      finishBackgroundJob('customer-excel-import', `تعذّرت قراءة: ${failures.map((f) => f.name).join('، ')}`, true);
+      const cp = await CustomerImportCheckpoint.load();
+      if (cp) setResumeCheckpoint(cp);
+    }
   };
 
   const runCustomerFiles = async (
@@ -268,12 +282,26 @@ export function CustomerInfoTemplateView({
       const remaining = allFiles
         .map((file, index) => ({ index, file }))
         .filter(({ index }) => !alreadyDone.has(index));
-      const snapshots = await parseCustomerFilesFast(remaining, async (doneCount, _t, snapshot, index) => {
-        updateBackgroundJob('customer-excel-import', alreadyDone.size + doneCount, snapshot.label);
-        await checkpoint.markDone(index, snapshot);
-      });
-      await finishMultiImport([...alreadyDone.values(), ...snapshots], total);
-      await checkpoint.clear();
+      let parsedCount = 0;
+      const outcome = await parseCustomerFilesFast(
+        remaining,
+        async (doneCount, _t, snapshot, index) => {
+          parsedCount = doneCount;
+          updateBackgroundJob('customer-excel-import', alreadyDone.size + doneCount, snapshot.label);
+          await checkpoint.markDone(index, snapshot);
+        },
+        (name) => updateBackgroundJob(
+          'customer-excel-import',
+          alreadyDone.size + parsedCount,
+          `بنحاول قراءة «${name}» بطريقة بديلة…`,
+        ),
+      );
+      const allSnapshots = [...alreadyDone.values(), ...outcome.snapshots.map((s) => s.snapshot)];
+      if (!allSnapshots.length) {
+        throw new Error(outcome.failures.map((f) => f.error).join(' · ') || 'تعذّرت قراءة الملفات.');
+      }
+      await finishMultiImport(allSnapshots, total, outcome.failures);
+      if (!outcome.failures.length) await checkpoint.clear();
     } catch (e) {
       if (e instanceof ExcelImportCancelled) {
         onNotify?.('info', 'أُوقفت عملية الاستيراد — نقطة الاستكمال محفوظة، افتح القالب وستجد «نكمل؟».');
@@ -297,7 +325,15 @@ export function CustomerInfoTemplateView({
     startBackgroundJob('customer-excel-import', 'استيراد ملف Excel العملاء', 1);
     setBackgroundJobCancel('customer-excel-import', () => cancelExcelImport());
     try {
-      const [parsed] = await parseCustomerFilesFast([file], () => updateBackgroundJob('customer-excel-import', 1, file.name));
+      const outcome = await parseCustomerFilesFast(
+        [file],
+        () => updateBackgroundJob('customer-excel-import', 1, file.name),
+        (name) => updateBackgroundJob('customer-excel-import', 0, `بنحاول قراءة «${name}» بطريقة بديلة…`),
+      );
+      if (!outcome.snapshots.length) {
+        throw new Error(outcome.failures[0]?.error || 'تعذّرت قراءة الملف.');
+      }
+      const parsed = outcome.snapshots[0].snapshot;
       const diff = diffCustomerRecords(state.records, parsed.records);
       setPending({ records: parsed.records, headers: parsed.headers, executionDate: parsed.executionDate, sourceName: file.name, diff });
       finishBackgroundJob('customer-excel-import', `تم تحليل ${file.name}.`);

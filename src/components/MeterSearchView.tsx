@@ -6,7 +6,7 @@ import type { CustomerInfoState, CustomerRecord } from '../utils/customerInfoTem
 import type { ReportRecord } from '../utils/reportLogic';
 import {
   decodeMeterBarcode, classifyBulkPhoto, normalizeMeterNumber,
-  mergeMeterRegistry, matchableRegistryEntries, METER_SOURCE_LABELS,
+  mergeMeterRegistry, matchableRegistryEntries, METER_SOURCE_LABELS, gpsDistanceMeters,
   EMPTY_METER_REGISTRY,
   type MeterRegistryEntry, type MeterRegistryState,
 } from '../utils/meterBarcode';
@@ -73,6 +73,7 @@ export function MeterSearchView({
     key: string; meterNumber: string;
     current: { lat: number; lng: number; source: string } | null;
     proposed: { lat: number; lng: number; corrected?: boolean };
+    distanceMeters: number | null;
   }>>([]);
   const bulkFileRef = useRef<HTMLInputElement>(null);
   const [reports, setReports] = useState<ReportRecord[]>([]);
@@ -109,15 +110,28 @@ export function MeterSearchView({
         }
       }
       let allReports: ReportRecord[] = [];
+      const pushReports = (value: unknown) => {
+        // Reports are stored as an array, a JSON string, or wrapped
+        // in an object depending on the save path/version — accept
+        // every shape or report meters silently never appear.
+        let v: unknown = value;
+        if (typeof v === 'string') { try { v = JSON.parse(v); } catch { return; } }
+        if (Array.isArray(v)) allReports.push(...(v as ReportRecord[]));
+        else if (v && typeof v === 'object') {
+          const obj = v as Record<string, unknown>;
+          for (const field of ['reports', 'records', 'items', 'data']) {
+            if (Array.isArray(obj[field])) allReports.push(...(obj[field] as ReportRecord[]));
+          }
+        }
+      };
       for (const key of keys.filter((k) => k.includes('reports'))) {
-        const saved = await loadIdbValue<ReportRecord[]>(key);
-        if (Array.isArray(saved)) allReports.push(...saved);
+        pushReports(await loadIdbValue<unknown>(key));
       }
       try {
-        const raw = localStorage.getItem('balaghat_reports_v1');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) allReports.push(...parsed);
+        pushReports(localStorage.getItem('balaghat_reports_v1'));
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i) || '';
+          if (key.includes('reports')) pushReports(localStorage.getItem(key));
         }
       } catch { /* ignore */ }
       const seen = new Set<string>();
@@ -153,7 +167,33 @@ export function MeterSearchView({
       } catch { /* storage unavailable */ }
       if (!alive) return;
       setMeterIndex([...index.values()].sort((a, b) => a.meterNumber.localeCompare(b.meterNumber)));
-      if (savedRegistry?.entries) setRegistry(savedRegistry);
+      // Actually register collected meters (reports/quantities/other
+      // templates) into «بحث العدادات» itself — not just a search
+      // index — so they appear in the list/Excel and can match
+      // customers (Youssef 2026-12-18: «لم يجلب عدادات البلاغات
+      // ويطبقها/يسجلها في قالب العدادات»).
+      const collected: MeterRegistryEntry[] = [];
+      for (const entry of index.values()) {
+        const origin = entry.sources.find((src) =>
+          src.source !== 'قالب بيانات العملاء والعدادات' &&
+          src.source !== 'قائمة بحث العدادات المسجلة');
+        if (!origin) continue;
+        collected.push({
+          meterNumber: entry.meterNumber,
+          source: 'template',
+          photo: '',
+          fileName: '',
+          registeredAt: new Date().toISOString(),
+          matchedCustomerKey: null,
+          origin: origin.context ? `${origin.source} · ${origin.context}` : origin.source,
+        });
+      }
+      const baseRegistry = savedRegistry?.entries ? savedRegistry : EMPTY_METER_REGISTRY;
+      const mergedRegistry = mergeMeterRegistry(baseRegistry, collected);
+      if (mergedRegistry.added > 0) {
+        await saveIdbValue(REGISTRY_KEY, mergedRegistry.state);
+      }
+      setRegistry(mergedRegistry.state);
       setCustomers(customerStates);
       setReports(allReports);
       setLoaded(true);
@@ -223,7 +263,7 @@ export function MeterSearchView({
       const merged = mergeMeterRegistry(registry, [entry]);
       await persistRegistry(merged.state);
       // Confirmation is permanent: same photo never asked again.
-      if (current.blobHash) await saveMeterConfirmation(current.blobHash, number, current.fileName);
+      await saveMeterConfirmation(current.blobHash ?? '', number, current.fileName, { phash: current.phash, fileSize: current.fileSize });
       if (merged.duplicatePhotos.length > 0) {
         onNotify?.('error', `تنبيه: نفس الصورة مسجلة لعدادين مختلفين: ${merged.duplicatePhotos.map((d) => d.meters.join(' و ')).join('؛ ')}`);
       } else {
@@ -250,10 +290,15 @@ export function MeterSearchView({
     const nextEntries = registry.entries.map((e) => {
       const target = byMeter.get(e.meterNumber);
       if (!target || e.matchedCustomerKey) return e;
-      photoByKey.set(target.key, e.photo);
+      // Collected-from-template entries have no photo: match them
+      // without ever blanking the customer's existing meter photo.
+      if (e.photo) photoByKey.set(target.key, e.photo);
       return { ...e, matchedCustomerKey: target.key };
     });
-    if (photoByKey.size === 0) {
+    const newlyMatched = nextEntries.filter(
+      (e, i) => e.matchedCustomerKey && !registry.entries[i].matchedCustomerKey,
+    ).length;
+    if (newlyMatched === 0) {
       setMatchPrompt(null);
       onNotify?.('info', unmatchedRegistry.length > 0
         ? `لا يوجد عميل مطابق بعد لـ${unmatchedRegistry.length.toLocaleString('en-US')} عدادًا مسجلًا — الصور محفوظة في قائمة العدادات، واعمل مطابقة دلوقتي بعد رفع بيانات العملاء.`
@@ -271,13 +316,13 @@ export function MeterSearchView({
     await persistRegistry({ entries: nextEntries });
     setMatchPrompt(null);
     const remaining = nextEntries.filter((e) => !e.matchedCustomerKey).length;
-    onNotify?.('success', `تمت مطابقة ${photoByKey.size.toLocaleString('en-US')} صورة وإضافتها في صفوف العملاء.${remaining > 0 ? ` باقي ${remaining.toLocaleString('en-US')} عدادًا مسجلًا بلا عميل مطابق بعد.` : ''}`);
+    onNotify?.('success', `تمت مطابقة ${newlyMatched.toLocaleString('en-US')} عدادًا مع العملاء، وتعبئة ${photoByKey.size.toLocaleString('en-US')} صورة في صفوف بيانات العملاء.${remaining > 0 ? ` باقي ${remaining.toLocaleString('en-US')} عدادًا مسجلًا بلا عميل مطابق بعد.` : ''}`);
     // GPS stamped on the photos (any corner): propose only. Nothing
     // is replaced until Youssef confirms each proposal, and a manual
     // coordinate stays protected until he approves.
     const proposals: typeof gpsProposals = [];
     for (const e of nextEntries) {
-      if (!e.matchedCustomerKey || !photoByKey.has(e.matchedCustomerKey)) continue;
+      if (!e.matchedCustomerKey || !e.photo) continue;
       const target = customers.find((r) => r.key === e.matchedCustomerKey);
       if (!target) continue;
       let gps = e.gps ?? null;
@@ -289,14 +334,20 @@ export function MeterSearchView({
       }
       if (!gps) continue;
       const cur = target.coords;
-      if (cur && Math.abs(cur.lat - gps.lat) < 1e-5 && Math.abs(cur.lng - gps.lng) < 1e-5) continue;
+      const distance = cur ? gpsDistanceMeters(cur, gps) : null;
+      // Same place within GPS noise: no proposal, no nagging.
+      if (distance !== null && distance <= 25) continue;
       proposals.push({
         key: target.key, meterNumber: e.meterNumber,
         current: cur ? { lat: cur.lat, lng: cur.lng, source: cur.source } : null,
         proposed: gps,
+        distanceMeters: distance,
       });
     }
-    if (proposals.length > 0) setGpsProposals(proposals);
+    if (proposals.length > 0) {
+      setGpsProposals(proposals);
+      onNotify?.('info', `إحداثيات ${proposals.length.toLocaleString('en-US')} صورة تختلف عن الموجودة في ملف العملاء — راجعها ووافق على تغييرها في الملف نفسه.`);
+    }
   };
 
   const decideGpsProposal = async (key: string, approve: boolean) => {
@@ -486,7 +537,7 @@ export function MeterSearchView({
             className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 text-white px-4 py-2.5 text-xs font-bold disabled:opacity-50">
             <Download className="w-4 h-4" /> تصدير Excel العدادات المسجلة ({registry.entries.length.toLocaleString('en-US')})
           </button>
-          <button type="button" disabled={unmatchedRegistry.length === 0} onClick={() => void applyRegistryMatch()}
+          <button type="button" disabled={registry.entries.length === 0} onClick={() => void applyRegistryMatch()}
             data-testid="meter-match-now"
             className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 text-white px-4 py-2.5 text-xs font-bold disabled:opacity-50">
             اعمل مطابقة دلوقتي ({matchableNow.length.toLocaleString('en-US')} من {unmatchedRegistry.length.toLocaleString('en-US')} غير مطابق)
@@ -526,6 +577,7 @@ export function MeterSearchView({
                 <span>العداد <strong className="font-mono" dir="ltr">{p.meterNumber}</strong>:
                   الحالي {p.current ? <span className="font-mono" dir="ltr">{p.current.lat.toFixed(6)}, {p.current.lng.toFixed(6)}</span> : 'لا يوجد'}
                   {' '}← المقترح من الصورة <strong className="font-mono" dir="ltr">{p.proposed.lat.toFixed(6)}, {p.proposed.lng.toFixed(6)}</strong>
+                  {p.distanceMeters !== null ? ` — الاختلاف ${Math.round(p.distanceMeters).toLocaleString('en-US')} متر` : ' — لا يوجد إحداثي حالي'}
                   {p.proposed.corrected ? ' (كان مقروءًا بالعكس وصُحّح داخل السعودية)' : ''}
                 </span>
                 <button type="button" onClick={() => void decideGpsProposal(p.key, true)}

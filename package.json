@@ -1,7 +1,7 @@
 {
   "name": "balaghat-tracker",
   "private": true,
-  "version": "2.0.72",
+  "version": "2.0.73",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -29,6 +29,7 @@
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
     "@google/genai": "^3.7.0",
+    "@huggingface/transformers": "^3.8.1",
     "@zxing/browser": "^0.2.1",
     "@zxing/library": "^0.23.0",
     "dotenv": "^17.2.3",
@@ -49,7 +50,8 @@
     "react-is": "^19.3.1",
     "recharts": "^3.11.2",
     "tesseract.js": "^5.1.1",
-    "tsx": "^4.23.15"
+    "tsx": "^4.23.15",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",

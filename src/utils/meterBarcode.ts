@@ -9,13 +9,14 @@
  * Everything is on-device; no API key, no AI service.
  */
 
-export type MeterNumberSource = 'barcode' | 'ocr' | 'filename' | 'manual';
+export type MeterNumberSource = 'barcode' | 'ocr' | 'filename' | 'manual' | 'template';
 
 export const METER_SOURCE_LABELS: Record<MeterNumberSource, string> = {
   barcode: 'باركود',
   ocr: 'قراءة الرقم من الصورة',
   filename: 'اسم الملف',
   manual: 'يدوي',
+  template: 'جُمع من قالب آخر',
 };
 
 /** Digits only, leading zeros stripped (meter ids are compared this way). */
@@ -97,6 +98,8 @@ export interface MeterRegistryEntry {
   /** GPS stamped on the photo, read locally. Proposal only — applied
    * to a customer row solely after Youssef confirms it. */
   gps?: { lat: number; lng: number; corrected?: boolean } | null;
+  /** Where a collected meter came from (reports/quantities/…). */
+  origin?: string;
 }
 
 /** Small stable content hash (FNV-1a) for duplicate-photo detection. */
@@ -329,4 +332,42 @@ export function classifyBulkPhoto(
     }
   }
   return { action: 'choose', options: distinct };
+}
+
+/** dHash (9x8 grayscale -> 64-bit hex): survives recompression and
+ *  resizing, unlike a byte hash — a confirmed photo re-uploaded via
+ *  WhatsApp/camera roll must never be asked about again. */
+export function dHashFromPixels(gray: ArrayLike<number>): string {
+  let bits = '';
+  for (let y = 0; y < 8; y++) {
+    for (let x = 0; x < 8; x++) {
+      bits += gray[y * 9 + x] > gray[y * 9 + x + 1] ? '1' : '0';
+    }
+  }
+  let hex = '';
+  for (let i = 0; i < 64; i += 4) hex += parseInt(bits.slice(i, i + 4), 2).toString(16);
+  return hex;
+}
+
+export function hammingDistanceHex(a: string, b: string): number {
+  if (a.length !== b.length) return Infinity;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) {
+    let x = parseInt(a[i], 16) ^ parseInt(b[i], 16);
+    while (x) { d += x & 1; x >>= 1; }
+  }
+  return d;
+}
+
+/** Great-circle distance in meters (GPS proposal threshold). */
+export function gpsDistanceMeters(
+  a: { lat: number; lng: number },
+  b: { lat: number; lng: number },
+): number {
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const dLat = rad(b.lat - a.lat);
+  const dLng = rad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 +
+    Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 6371000 * 2 * Math.asin(Math.min(1, Math.sqrt(h)));
 }

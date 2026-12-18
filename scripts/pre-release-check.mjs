@@ -76,6 +76,17 @@ try {
   if (!version.ok || !versionBody.version) fail(`/api/version bad: ${version.status}`);
   console.log(`  version endpoint OK (${versionBody.version})`);
   if (!version.headers.get('x-content-type-options')) fail('missing security headers');
+  // On-device OCR compiles WebAssembly in the browser: production
+  // CSP without 'wasm-unsafe-eval' silently killed PaddleOCR and
+  // Tesseract on the published site (2026-12-18).
+  const csp = version.headers.get('content-security-policy') || '';
+  if (!csp.includes("'wasm-unsafe-eval'")) fail('CSP missing wasm-unsafe-eval (OCR engines would be blocked)');
+  console.log('  CSP allows on-device OCR (wasm-unsafe-eval) OK');
+  for (const asset of ['det.onnx', 'rec.onnx', 'ort-wasm-simd.wasm']) {
+    const res = await fetch(`${base}/ocr-paddle/${asset}`, { method: 'HEAD' });
+    if (!res.ok) fail(`/ocr-paddle/${asset} not served: ${res.status}`);
+  }
+  console.log('  PaddleOCR assets served OK');
 
   const unknown = await fetch(`${base}/api/definitely-not-a-route`);
   if (unknown.status !== 404) fail(`unknown API should 404, got ${unknown.status}`);

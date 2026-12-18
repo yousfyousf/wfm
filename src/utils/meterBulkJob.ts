@@ -12,6 +12,7 @@ import { photoCompressionBudget } from './customerSync';
 import {
   decodeMeterBarcode, classifyBulkPhoto, mergeMeterRegistry,
   photoContentHash, blobContentHash, EMPTY_METER_REGISTRY,
+  dHashFromPixels, hammingDistanceHex,
   type MeterRegistryEntry, type MeterRegistryState,
 } from './meterBarcode';
 import { readMeterPhotoByOcr, meterOcrEngineError } from './meterOcr';
@@ -25,20 +26,87 @@ export const REGISTRY_KEY = 'balaghat_idb_meter_registry_v1';
  *  confirmed (or auto-registered). Never ask about the same
  *  photo/meter again, even after re-upload or reopening the app. */
 export const CONFIRMATIONS_KEY = 'balaghat_idb_meter_confirmations_v1';
-export type MeterConfirmations = Record<string, { meterNumber: string; fileName: string; confirmedAt: string }>;
+export interface MeterConfirmation {
+  meterNumber: string;
+  fileName: string;
+  confirmedAt: string;
+  /** Perceptual hash: survives recompression/resize. */
+  phash?: string;
+  fileSize?: number;
+}
+export type MeterConfirmations = Record<string, MeterConfirmation>;
 
 export async function loadMeterConfirmations(): Promise<MeterConfirmations> {
   return (await loadIdbValue<MeterConfirmations>(CONFIRMATIONS_KEY).catch(() => null)) ?? {};
 }
 
+/**
+ * Find a permanent confirmation by ANY identity of the photo: exact
+ * bytes, perceptual hash (recompressed/resized copy, hamming <= 6),
+ * or same file name + size. The old byte-hash-only lookup asked
+ * Youssef about the same meter again whenever the photo arrived
+ * recompressed (WhatsApp/camera roll) — 2026-12-18.
+ */
+export function findMeterConfirmation(
+  confirmations: MeterConfirmations,
+  identity: { blobHash?: string; phash?: string; fileName?: string; fileSize?: number },
+): MeterConfirmation | undefined {
+  if (identity.blobHash && confirmations[identity.blobHash]) return confirmations[identity.blobHash];
+  if (identity.phash) {
+    if (confirmations[`phash:${identity.phash}`]) return confirmations[`phash:${identity.phash}`];
+    for (const entry of Object.values(confirmations)) {
+      if (entry.phash && hammingDistanceHex(entry.phash, identity.phash) <= 6) return entry;
+    }
+  }
+  if (identity.fileName && identity.fileSize) {
+    const byName = confirmations[`name:${identity.fileName}:${identity.fileSize}`];
+    if (byName) return byName;
+    for (const entry of Object.values(confirmations)) {
+      if (entry.fileName === identity.fileName && entry.fileSize === identity.fileSize) return entry;
+    }
+  }
+  return undefined;
+}
+
+/** Perceptual hash of an image file (9x8 dHash), '' when undecodable. */
+export async function perceptualImageHash(file: File | Blob): Promise<string> {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const canvas = document.createElement('canvas');
+    canvas.width = 9;
+    canvas.height = 8;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+    ctx.drawImage(bitmap, 0, 0, 9, 8);
+    bitmap.close?.();
+    const { data } = ctx.getImageData(0, 0, 9, 8);
+    const gray = new Float32Array(72);
+    for (let i = 0; i < 72; i++) {
+      gray[i] = data[i * 4] * 0.299 + data[i * 4 + 1] * 0.587 + data[i * 4 + 2] * 0.114;
+    }
+    return dHashFromPixels(gray);
+  } catch {
+    return '';
+  }
+}
+
 export async function saveMeterConfirmation(
   photoHash: string,
   meterNumber: string,
-  fileName: string
+  fileName: string,
+  extra: { phash?: string; fileSize?: number } = {},
 ): Promise<void> {
-  if (!photoHash || !/^\d{8}$/.test(meterNumber.replace(/\D/g, ''))) return;
+  const digits = meterNumber.replace(/\D/g, '');
+  if (!/^\d{8}$/.test(digits)) return;
+  // Merge with what is stored NOW: a batch-end save must never
+  // overwrite confirmations Youssef made while the batch ran.
   const all = await loadMeterConfirmations();
-  all[photoHash] = { meterNumber, fileName, confirmedAt: new Date().toISOString() };
+  const entry: MeterConfirmation = {
+    meterNumber: digits, fileName, confirmedAt: new Date().toISOString(),
+    phash: extra.phash || undefined, fileSize: extra.fileSize || undefined,
+  };
+  if (photoHash) all[photoHash] = entry;
+  if (extra.phash) all[`phash:${extra.phash}`] = entry;
+  if (fileName && extra.fileSize) all[`name:${fileName}:${extra.fileSize}`] = entry;
   await saveIdbValue(CONFIRMATIONS_KEY, all).catch(() => false);
 }
 const CHECKPOINT_KEY = 'balaghat_idb_meter_bulk_checkpoint_v1';
@@ -54,6 +122,8 @@ export interface BulkUnclearPhoto {
   gps?: { lat: number; lng: number; corrected?: boolean } | null;
   /** Original-bytes hash: confirming saves it permanently. */
   blobHash?: string;
+  phash?: string;
+  fileSize?: number;
 }
 
 export interface MeterBulkJobState {
@@ -125,7 +195,10 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
     const file = new File([blob], name, { type: blob.type || 'image/jpeg' });
     try {
       const blobHash = await blobContentHash(blob).catch(() => '');
-      const confirmed = blobHash ? confirmations[blobHash] : undefined;
+      const phash = await perceptualImageHash(file).catch(() => '');
+      const confirmed = findMeterConfirmation(confirmations, {
+        blobHash, phash, fileName: name, fileSize: blob.size,
+      });
       if (confirmed?.meterNumber) {
         // Confirmed before: register instantly, never ask again.
         confirmedReused += 1;
@@ -170,6 +243,8 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
           options,
           gps: ocr.gps ?? null,
           blobHash,
+          phash,
+          fileSize: blob.size,
           reason: decision.action === 'confirm-filename'
             ? `لم تُقرأ من الصورة، واسم الملف يقترح الرقم ${decision.options[0].value} — هل هو كده صح ولا لأ؟`
             : decision.action === 'choose'
@@ -182,9 +257,15 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
         else if (best.source === 'ocr') cp.counts.ocr += 1;
         else cp.counts.filename += 1;
         const photo = await compressImageFileToDataUrl(file, photoCompressionBudget());
-        if (blobHash) {
-          confirmations[blobHash] = { meterNumber: best.value, fileName: name, confirmedAt: new Date().toISOString() };
-        }
+        // Save immediately (merged), not only at batch end: an
+        // interruption must not lose confirmations and re-ask.
+        await saveMeterConfirmation(blobHash, best.value, name, { phash, fileSize: blob.size });
+        const savedEntry: MeterConfirmation = {
+          meterNumber: best.value, fileName: name,
+          confirmedAt: new Date().toISOString(), phash: phash || undefined, fileSize: blob.size,
+        };
+        if (blobHash) confirmations[blobHash] = savedEntry;
+        if (phash) confirmations[`phash:${phash}`] = savedEntry;
         cp.incoming.push({
           meterNumber: best.value,
           source: best.source as MeterRegistryEntry['source'],
@@ -208,7 +289,10 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
     await new Promise((r) => setTimeout(r, 0));
   }
 
-  await saveIdbValue(CONFIRMATIONS_KEY, confirmations).catch(() => false);
+  // Merge, never overwrite: confirmations made during the batch
+  // (unclear-photo resolutions) must survive the batch-end save.
+  const storedConfirmations = await loadMeterConfirmations();
+  await saveIdbValue(CONFIRMATIONS_KEY, { ...storedConfirmations, ...confirmations }).catch(() => false);
   const saved = await loadIdbValue<MeterRegistryState>(REGISTRY_KEY);
   const merged = mergeMeterRegistry(saved?.entries ? saved : EMPTY_METER_REGISTRY, cp.incoming);
   await saveIdbValue(REGISTRY_KEY, merged.state);

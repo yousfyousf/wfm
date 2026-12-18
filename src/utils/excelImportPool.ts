@@ -8,8 +8,8 @@
  * past the watchdog is respawned and its file retried once.
  */
 import { readXlsxFast, type FastSheet } from './fastXlsx';
+import { parseCustomerSheets, parseCustomerWorkbookFast } from './customerWorkbookParse';
 import {
-  parseCustomerRows,
   parseSupplementaryRows,
   applySupplementaryImport,
   type CustomerRecord,
@@ -149,25 +149,12 @@ class Pool {
   private async runOnMainThread<T>(req: Omit<ExcelWorkerRequest, 'id'>): Promise<T> {
     await new Promise((r) => setTimeout(r, 0));
     if (this.cancelled) throw new ExcelImportCancelled();
-    const sheets = await readXlsxFast(req.buffer);
     if (req.kind === 'customerFile') {
-      const parsed = parseCustomerRows(sheets[0]?.rows ?? []);
-      return { label: req.name, executionDate: parsed.executionDate, headers: parsed.headers, records: parsed.records } as T;
+      return await parseCustomerWorkbookFast(req.buffer, req.name) as T;
     }
+    const sheets = await readXlsxFast(req.buffer);
     if (req.kind === 'sheets') return sheets as T;
-    let records = req.records ?? [];
-    let total = 0, matched = 0, filled = 0, notInCustomers = 0, conflicts = 0;
-    for (const sheet of sheets) {
-      try {
-        const applied = applySupplementaryImport(records, parseSupplementaryRows(sheet.rows));
-        records = applied.records;
-        total += applied.summary.total; matched += applied.summary.matched;
-        filled += applied.summary.filled; notInCustomers += applied.summary.notInCustomers;
-        conflicts += applied.summary.conflicts.length;
-      } catch { /* skip sheet */ }
-      await new Promise((r) => setTimeout(r, 0));
-    }
-    return { records, total, matched, filled, notInCustomers, conflicts } as T;
+    return await applySupplementarySheets(sheets, req.records ?? []) as T;
   }
 
   cancel() {
@@ -193,36 +180,197 @@ export function cancelExcelImport(): void {
 }
 
 /**
- * Parse customer Excel files in parallel. `onFileDone` fires per file
- * (real progress + checkpoint point) with snapshots completed so far.
+ * Parallel lanes for customer files, bounded by file size: each
+ * in-flight parse holds the sheet XML + rows + records (hundreds of
+ * MB on a 9k-record file), so unbounded parallelism on a many-core
+ * machine can OOM a worker and fail the batch (Youssef 2026-12-18).
+ */
+export function customerImportLanes(sizes: number[], cores?: number, deviceMemoryGb?: number): number {
+  if (!sizes.length) return 1;
+  const biggest = Math.max(...sizes);
+  let cap = 6;
+  if (biggest > 15 * 1024 * 1024) cap = 2;
+  else if (biggest > 6 * 1024 * 1024) cap = 3;
+  else if (biggest > 3 * 1024 * 1024) cap = 4;
+  return Math.max(1, Math.min(importWorkerCount(cores, deviceMemoryGb), sizes.length, cap));
+}
+
+function isOleXls(buffer: ArrayBuffer): boolean {
+  const b = new Uint8Array(buffer.slice(0, 8));
+  return b[0] === 0xd0 && b[1] === 0xcf && b[2] === 0x11 && b[3] === 0xe0;
+}
+
+const cellToValue = (value: unknown): unknown => {
+  if (value === null || value === undefined) return '';
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'object') {
+    const v = value as Record<string, unknown>;
+    if (Array.isArray(v.richText)) return v.richText.map((r: any) => r?.text ?? '').join('');
+    if ('result' in v) return cellToValue(v.result);
+    if ('text' in v) return String(v.text ?? '');
+    return '';
+  }
+  return value;
+};
+
+/** ExcelJS fallback: handles xlsx variants the fast XML scan rejects. */
+async function readSheetsWithExcelJs(buffer: ArrayBuffer): Promise<FastSheet[]> {
+  const { loadExcelJS } = await import('./exceljsLazy');
+  const ExcelJSModule = await loadExcelJS();
+  const workbook = new ExcelJSModule.Workbook();
+  await workbook.xlsx.load(buffer as Parameters<typeof workbook.xlsx.load>[0]);
+  return workbook.worksheets.map((ws) => {
+    const rows: unknown[][] = [];
+    ws.eachRow({ includeEmpty: true }, (row, rowNumber) => {
+      const values = (row.values as unknown[]).slice(1).map(cellToValue);
+      while (rows.length < rowNumber - 1) rows.push([]);
+      rows[rowNumber - 1] = values;
+    });
+    return { name: ws.name, rows };
+  });
+}
+
+/**
+ * Legacy .xls (OLE/BIFF) fallback via SheetJS, loaded lazily and only
+ * for that format — the upload inputs accept .xls but the fast reader
+ * and ExcelJS only understand .xlsx, so one .xls file used to fail
+ * the whole batch with a cryptic zip error.
+ */
+async function readSheetsWithSheetJs(buffer: ArrayBuffer): Promise<FastSheet[]> {
+  const XLSX = await import('xlsx');
+  const workbook = XLSX.read(new Uint8Array(buffer), { type: 'array', cellDates: true });
+  return workbook.SheetNames.map((sheetName) => ({
+    name: sheetName,
+    rows: (XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], {
+      header: 1, raw: true, defval: '',
+    }) as unknown[][]).map((row) => row.map(cellToValue)),
+  }));
+}
+
+/**
+ * Every worksheet through every route (coords/readings/supplementary
+ * uploads accept .xls too and hit the same failure).
+ */
+export async function parseWorkbookSheetsWithFallbacks(
+  buffer: ArrayBuffer,
+  name: string,
+): Promise<FastSheet[]> {
+  if (isOleXls(buffer) || /\.xls$/i.test(name)) return readSheetsWithSheetJs(buffer);
+  try {
+    return await readXlsxFast(buffer);
+  } catch {
+    return readSheetsWithExcelJs(buffer);
+  }
+}
+
+/**
+ * One customer file through every route, cheapest first: fast XML
+ * scan, then ExcelJS, then SheetJS for legacy .xls. Throws one clear
+ * Arabic error naming the file only when every route fails.
+ */
+export async function parseCustomerBufferWithFallbacks(
+  buffer: ArrayBuffer,
+  name: string,
+): Promise<ParsedCustomerFile> {
+  if (isOleXls(buffer) || /\.xls$/i.test(name)) {
+    try {
+      return parseCustomerSheets(await readSheetsWithSheetJs(buffer), name);
+    } catch (e) {
+      throw new Error(`تعذّرت قراءة «${name}»: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  try {
+    return await parseCustomerWorkbookFast(buffer, name);
+  } catch (fastError) {
+    try {
+      return parseCustomerSheets(await readSheetsWithExcelJs(buffer), name);
+    } catch {
+      const reason = fastError instanceof Error ? fastError.message : String(fastError);
+      throw new Error(`تعذّرت قراءة «${name}»: ${reason}`);
+    }
+  }
+}
+
+export interface CustomerFileFailure {
+  index: number;
+  name: string;
+  error: string;
+}
+
+export interface CustomerFilesOutcome {
+  snapshots: Array<{ index: number; snapshot: ParsedCustomerFile }>;
+  failures: CustomerFileFailure[];
+}
+
+/**
+ * Parse customer Excel files in parallel, isolated per file
+ * (Youssef 2026-12-18: 3 files, 2 done, the third failed everything
+ * and resume looped on the same failure). One bad file never kills
+ * the batch: it is retried once on the main thread through every
+ * fallback route, and only then reported by name while the rest
+ * proceed. `onFileDone` fires per success (checkpoint point).
  */
 export async function parseCustomerFilesFast(
   files: Array<File | { index: number; file: File }>,
   onFileDone?: (done: number, total: number, snapshot: ParsedCustomerFile, index: number) => void | Promise<void>,
-): Promise<ParsedCustomerFile[]> {
+  onFileRetry?: (name: string) => void,
+): Promise<CustomerFilesOutcome> {
   const pool = new Pool();
   activePool = pool;
   let done = 0;
   const entries = files.map((f, i) => ('file' in f ? f : { index: i, file: f }));
-  const results: ParsedCustomerFile[] = new Array(entries.length);
+  const snapshots: CustomerFilesOutcome['snapshots'] = [];
+  const failures: CustomerFileFailure[] = [];
   let cursor = 0;
+  // Main-thread retries run one at a time: parallel heavy parses on
+  // the UI thread are exactly the freeze/OOM this pool exists to avoid.
+  let retryChain: Promise<unknown> = Promise.resolve();
+  const retryOnMainThread = (file: File): Promise<ParsedCustomerFile> => {
+    const run = retryChain.then(async () => {
+      onFileRetry?.(file.name);
+      // Re-read: the worker buffer was transferred (detached) away.
+      return parseCustomerBufferWithFallbacks(await file.arrayBuffer(), file.name);
+    });
+    retryChain = run.catch(() => undefined);
+    return run;
+  };
   try {
     // Bounded dispatch: a file's buffer is read only when a worker
     // slot is free. Loading all 63 buffers at once hung the app.
-    const lanes = Math.max(1, Math.min(deviceWorkerCount(), entries.length));
+    const nav = typeof navigator !== 'undefined' ? (navigator as any) : undefined;
+    const lanes = customerImportLanes(
+      entries.map((e) => e.file.size), nav?.hardwareConcurrency, nav?.deviceMemory,
+    );
     await Promise.all(Array.from({ length: lanes }, async () => {
       for (;;) {
         const slot = cursor++;
         if (slot >= entries.length) return;
         const { index, file } = entries[slot];
-        const buffer = await file.arrayBuffer();
-        const snapshot = await pool.run<ParsedCustomerFile>({ kind: 'customerFile', name: file.name, buffer });
-        results[slot] = snapshot;
+        let snapshot: ParsedCustomerFile;
+        try {
+          const buffer = await file.arrayBuffer();
+          snapshot = await pool.run<ParsedCustomerFile>({ kind: 'customerFile', name: file.name, buffer });
+        } catch (e) {
+          if (e instanceof ExcelImportCancelled) throw e;
+          try {
+            snapshot = await retryOnMainThread(file);
+          } catch (retryError) {
+            failures.push({
+              index,
+              name: file.name,
+              error: retryError instanceof Error ? retryError.message : String(retryError),
+            });
+            continue;
+          }
+        }
+        snapshots.push({ index, snapshot });
         done += 1;
         await onFileDone?.(done, entries.length, snapshot, index);
       }
     }));
-    return results;
+    snapshots.sort((a, b) => a.index - b.index);
+    failures.sort((a, b) => a.index - b.index);
+    return { snapshots, failures };
   } finally {
     if (activePool === pool) activePool = null;
     pool.cancel();
@@ -235,10 +383,35 @@ export async function readWorkbookSheetsFast(file: File): Promise<FastSheet[]> {
   activePool = pool;
   try {
     return await pool.run<FastSheet[]>({ kind: 'sheets', name: file.name, buffer: await file.arrayBuffer() });
+  } catch (e) {
+    if (e instanceof ExcelImportCancelled) throw e;
+    return parseWorkbookSheetsWithFallbacks(await file.arrayBuffer(), file.name);
   } finally {
     if (activePool === pool) activePool = null;
     pool.cancel();
   }
+}
+
+async function applySupplementarySheets(
+  sheets: FastSheet[],
+  initial: CustomerRecord[],
+): Promise<SupplementaryOutcome> {
+  let records = initial;
+  let total = 0, matched = 0, filled = 0, notInCustomers = 0, conflicts = 0, matchedByName = 0;
+  const ambiguousNames: Array<{ name: string; candidates: number }> = [];
+  for (const sheet of sheets) {
+    try {
+      const applied = applySupplementaryImport(records, parseSupplementaryRows(sheet.rows));
+      records = applied.records;
+      total += applied.summary.total; matched += applied.summary.matched;
+      filled += applied.summary.filled; notInCustomers += applied.summary.notInCustomers;
+      conflicts += applied.summary.conflicts.length;
+      matchedByName += applied.summary.matchedByName;
+      ambiguousNames.push(...applied.summary.ambiguousNames);
+    } catch { /* skip sheet */ }
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  return { records, total, matched, filled, notInCustomers, conflicts, matchedByName, ambiguousNames };
 }
 
 export interface SupplementaryOutcome {
@@ -258,6 +431,10 @@ export async function applySupplementaryFileFast(
     return await pool.run<SupplementaryOutcome>({
       kind: 'supplementary', name: file.name, buffer: await file.arrayBuffer(), records,
     });
+  } catch (e) {
+    if (e instanceof ExcelImportCancelled) throw e;
+    const sheets = await parseWorkbookSheetsWithFallbacks(await file.arrayBuffer(), file.name);
+    return applySupplementarySheets(sheets, records);
   } finally {
     if (activePool === pool) activePool = null;
     pool.cancel();

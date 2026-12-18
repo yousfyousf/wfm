@@ -215,8 +215,18 @@ export const parseSheetXml = (
 
 export interface FastSheet { name: string; rows: unknown[][] }
 
-/** Read every worksheet (values only) from an .xlsx buffer, fast. */
-export async function readXlsxFast(buffer: ArrayBuffer | Uint8Array): Promise<FastSheet[]> {
+/**
+ * Visit worksheets one at a time (values only), stopping as soon as the
+ * callback returns true. A customer file needs only the sheet holding
+ * the ACCOUNT ID header; parsing every sheet of a big workbook first
+ * (the old readXlsxFast-only path) multiplied worker memory and could
+ * kill the worker on a 9k-record file (Youssef 2026-12-18: 2 of 3
+ * files done, the third failed the whole batch).
+ */
+export async function forEachXlsxSheet(
+  buffer: ArrayBuffer | Uint8Array,
+  visit: (sheet: FastSheet) => boolean | Promise<boolean>,
+): Promise<number> {
   const zip = await JSZip.loadAsync(buffer as ArrayBuffer);
   const readText = async (path: string): Promise<string | null> => {
     const f = zip.file(path);
@@ -255,11 +265,19 @@ export async function readXlsxFast(buffer: ArrayBuffer | Uint8Array): Promise<Fa
       .sort();
     paths.forEach((path, idx) => sheets.push({ name: `Sheet${idx + 1}`, path }));
   }
-  const out: FastSheet[] = [];
+  let visited = 0;
   for (const sheet of sheets) {
     const xml = await readText(sheet.path);
-    out.push({ name: sheet.name, rows: xml ? parseSheetXml(xml, shared, dateStyles) : [] });
+    visited += 1;
+    if (await visit({ name: sheet.name, rows: xml ? parseSheetXml(xml, shared, dateStyles) : [] })) break;
   }
+  return visited;
+}
+
+/** Read every worksheet (values only) from an .xlsx buffer, fast. */
+export async function readXlsxFast(buffer: ArrayBuffer | Uint8Array): Promise<FastSheet[]> {
+  const out: FastSheet[] = [];
+  await forEachXlsxSheet(buffer, (sheet) => { out.push(sheet); return false; });
   return out;
 }
 

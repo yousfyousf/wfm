@@ -666,9 +666,15 @@ export function verifyOperatorSessionToken(
 
 export function buildContentSecurityPolicy(options?: { isProduction?: boolean }): string {
   const isProd = Boolean(options?.isProduction);
+  // 'wasm-unsafe-eval' is REQUIRED for on-device OCR (PaddleOCR/ONNX
+  // Runtime Web + Tesseract core compile WebAssembly in the browser).
+  // Without it production CSP silently blocked both engines and no
+  // meter number could be read at all (Youssef 2026-12-18). It does
+  // not allow JS eval. jsdelivr/tessdata are the free Tesseract CDN
+  // fallback when self-hosted OCR assets are unreachable.
   const scriptSrc = isProd
-    ? "script-src 'self' https://apis.google.com https://www.gstatic.com"
-    : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://www.gstatic.com";
+    ? "script-src 'self' 'wasm-unsafe-eval' https://apis.google.com https://www.gstatic.com https://cdn.jsdelivr.net"
+    : "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://apis.google.com https://www.gstatic.com https://cdn.jsdelivr.net";
 
   return [
     "default-src 'self'",
@@ -676,9 +682,9 @@ export function buildContentSecurityPolicy(options?: { isProduction?: boolean })
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' data: https://fonts.gstatic.com",
     "img-src 'self' data: blob: https:",
-    "connect-src 'self' https://*.run.app https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.github.com https://raw.githubusercontent.com https://backend.composio.dev ws: wss:",
+    "connect-src 'self' https://*.run.app https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.github.com https://raw.githubusercontent.com https://backend.composio.dev https://cdn.jsdelivr.net https://tessdata.projectnaptha.com https://huggingface.co https://*.hf.co ws: wss:",
     "frame-ancestors 'self' https://aistudio.google.com",
-    "worker-src 'self' blob:",
+    "worker-src 'self' blob: https://cdn.jsdelivr.net",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",

@@ -10,7 +10,9 @@ test('later matching is a permanent button, not only a post-upload prompt', () =
   // Button works on every registered-but-unmatched entry, any time.
   assert.match(view, /unmatchedRegistry/);
   assert.match(view, /matchableNow/);
-  assert.match(view, /disabled=\{unmatchedRegistry\.length === 0\}/);
+  // Enabled whenever anything is registered: re-running also surfaces
+  // GPS-coordinate proposals for already-matched photos.
+  assert.match(view, /disabled=\{registry\.entries\.length === 0\}/);
   // No matching customer yet: photos stay registered, plain message.
   assert.match(view, /الصور محفوظة في قائمة العدادات/);
 });

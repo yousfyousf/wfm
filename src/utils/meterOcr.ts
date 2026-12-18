@@ -26,7 +26,8 @@
 
 import { normalizeMeterNumber } from './meterBarcode';
 import { normalizeSaudiCoords } from './saudiCoords';
-import { paddleOcrCanvas, paddleRecognizeOnly } from './paddleOcr';
+import { paddleOcrCanvas, paddleOcrError, paddleRecognizeOnly } from './paddleOcr';
+import { vlmReadPhoto } from './vlmOcr';
 
 export interface MeterOcrCandidate {
   value: string;
@@ -202,7 +203,9 @@ let engineError = '';
 
 /** Why the OCR engine failed to load, for a clear user-facing note. */
 export function meterOcrEngineError(): string {
-  return engineError;
+  // Never silent: surface whichever engine failed (Paddle first,
+  // Tesseract fallback) so the batch report names the real reason.
+  return [paddleOcrError(), engineError].filter(Boolean).join(' · ');
 }
 
 const withTimeout = <T,>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
@@ -623,10 +626,16 @@ async function paddleMeterPass(bitmap: ImageBitmap): Promise<MeterOcrResult | nu
   ];
   let allText = '';
   const votes = new Map<string, { count: number; best: number }>();
+  const passStarted = Date.now();
   for (const v of variants) {
+    // Single-threaded WASM (no cross-origin isolation on the host)
+    // makes 12 det+rec variants slow; cap the pass so one photo
+    // cannot stall a batch, keeping whatever votes already landed.
+    if (votes.size > 0 && Date.now() - passStarted > 25_000) break;
     const lines = await paddleOcrCanvas(colorCanvas(bitmap, v.crop, v.rot, v.scale));
-    if (lines.length === 0 && v.crop === null) {
-      // Engine unavailable/failed: do not burn time on variants.
+    if (lines.length === 0 && v.crop === null && paddleOcrError()) {
+      // Engine unavailable/failed: do not burn time on variants;
+      // Tesseract + barcode + file name remain, error is reported.
       return null;
     }
     for (const line of lines) {
@@ -761,9 +770,18 @@ export async function readMeterPhotoByOcr(file: File | Blob): Promise<MeterOcrRe
     }
     const digits = signalText.replace(/\D/g, '').length;
     const keywords = /SEN|HYDRUS|DIEHL|TAWM|QC|PASSED|METER/i.test(signalText);
-    return { number: '', hasMeterSignal: keywords || digits >= 8 || votes.size > 0, gps: extractGpsFromOcrText(signalText), candidates: ranked.slice(0, 4).map((r) => r.value) };
+    const candidates = ranked.slice(0, 4).map((r) => r.value);
+    // Last resort: light on-device vision model. Its answer is a
+    // candidate for Youssef to confirm, never auto-registered —
+    // a VLM can hallucinate a plausible digit.
+    const vlm = await vlmReadPhoto(file, 'meter').catch(() => null);
+    if (vlm && !candidates.includes(vlm)) candidates.unshift(vlm);
+    return { number: '', hasMeterSignal: keywords || digits >= 8 || votes.size > 0 || Boolean(vlm), gps: extractGpsFromOcrText(signalText), candidates };
   } catch {
-    return { number: '', hasMeterSignal: false };
+    const vlm = await vlmReadPhoto(file, 'meter').catch(() => null);
+    return vlm
+      ? { number: '', hasMeterSignal: true, candidates: [vlm] }
+      : { number: '', hasMeterSignal: false };
   } finally {
     bitmap.close?.();
     releaseMeterOcrWorker();

@@ -67,7 +67,9 @@ export function finishBackgroundJob(id: string, detail?: string, error = false):
   const job = jobs.get(id);
   if (!job) return;
   job.status = error ? 'error' : 'done';
-  job.done = job.total;
+  // Only success completes the count: an errored job showing
+  // "3 من 3" hid that one file never finished (2026-12-18).
+  if (!error) job.done = job.total;
   if (detail !== undefined) job.detail = detail;
   job.updatedAt = Date.now();
   emit();

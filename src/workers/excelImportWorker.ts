@@ -5,8 +5,8 @@
  * and respawn this worker to cancel or recover from a stuck job.
  */
 import { readXlsxFast } from '../utils/fastXlsx';
+import { parseCustomerWorkbookFast } from '../utils/customerWorkbookParse';
 import {
-  parseCustomerRows,
   parseSupplementaryRows,
   applySupplementaryImport,
   type CustomerRecord,
@@ -30,12 +30,10 @@ ctx.onmessage = async (e) => {
   const req = e.data;
   try {
     if (req.kind === 'customerFile') {
-      const sheets = await readXlsxFast(req.buffer);
-      const parsed = parseCustomerRows(sheets[0]?.rows ?? []);
-      ctx.postMessage({
-        id: req.id, ok: true,
-        result: { label: req.name, executionDate: parsed.executionDate, headers: parsed.headers, records: parsed.records },
-      });
+      // Data sheet may not be first; scan sheets one at a time and
+      // stop at the header sheet (memory: extra sheets never parsed).
+      const parsed = await parseCustomerWorkbookFast(req.buffer, req.name);
+      ctx.postMessage({ id: req.id, ok: true, result: parsed });
     } else if (req.kind === 'sheets') {
       const sheets = await readXlsxFast(req.buffer);
       ctx.postMessage({ id: req.id, ok: true, result: sheets });
