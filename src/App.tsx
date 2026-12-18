@@ -6456,6 +6456,7 @@ export default function App() {
                   setAnalyticsPanels(nextPanels);
                   saveAnalyticsPanelsConfig(nextPanels);
                 }}
+                onCreateAiTemplate={handleApplySharedTemplate}
                 onOpenComprehensiveAnalytics={(tplId) => {
                   if (tplId) {
                     setLastWorkspaceTemplateId(

@@ -95,8 +95,8 @@ export interface AiVisionCallParams {
   userText: string;
   /** JSON shape description appended for OpenAI-compatible providers. */
   jsonShape: string;
-  mimeType: string;
-  base64Data: string;
+  mimeType?: string;
+  base64Data?: string;
   /** Gemini structured-output schema (optional). */
   geminiSchema?: Record<string, unknown>;
   timeoutMs?: number;
@@ -132,7 +132,9 @@ async function callGemini(
       {
         role: 'user',
         parts: [
-          { inlineData: { mimeType: p.mimeType, data: p.base64Data } },
+          ...(p.base64Data && p.mimeType
+            ? [{ inlineData: { mimeType: p.mimeType, data: p.base64Data } }]
+            : []),
           { text: p.userText },
         ],
       },
@@ -174,10 +176,9 @@ async function callOpenAiCompatible(
           role: 'user',
           content: [
             { type: 'text', text: `${p.userText}\nأعد JSON فقط بهذا الشكل بالضبط: ${p.jsonShape}` },
-            {
-              type: 'image_url',
-              image_url: { url: `data:${p.mimeType};base64,${p.base64Data}` },
-            },
+            ...(p.base64Data && p.mimeType
+              ? [{ type: 'image_url', image_url: { url: `data:${p.mimeType};base64,${p.base64Data}` } }]
+              : []),
           ],
         },
       ],
@@ -277,4 +278,9 @@ export function aiVisionErrorAr(err: unknown): { statusCode: number; errorCode: 
     errorCode: 'AI_VISION_ERROR',
     error: 'تعذرت القراءة الذكية حالياً — القراءة المحلية تعمل.',
   };
+}
+
+/** Text-only JSON call over the same rotating free keys (AI template creation). */
+export async function callAiTextJson(p: Omit<AiVisionCallParams, 'mimeType' | 'base64Data'>): Promise<AiVisionCallResult> {
+  return callAiVisionJson(p);
 }

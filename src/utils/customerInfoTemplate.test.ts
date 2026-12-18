@@ -10,6 +10,8 @@ import {
   parseLooseDate,
   stoppedReadingMeters,
   filterCustomerRecords,
+  duplicateCustomerGroups,
+  dedupeCustomersKeepNewest,
 } from './customerInfoTemplate';
 
 const HEADERS = ['ACCOUNT ID', 'CUSTOMER NAME', 'STREET NAME', 'BRANCH NAME', 'DISTRICT NAME', 'CUSTOMER CLASS', 'METER ID', 'METER STATUS', 'LAST METER READ', 'DAILY AVERAGE', 'NO OF WATER SA', 'WATER SA STATUS', 'NO OF SEWER SA', 'SEWER SA STATUS', 'SMART METER', 'CURRENT BALANCE', 'DUE AMOUNT', 'LAST METER CHANGE DATE', 'PREMISE TYPE'];
@@ -473,4 +475,25 @@ test('audit 2.0.77: swapping duplicate-account rows invents no replaced meters',
   assert.equal(diff.meterReplaced.length, 0);
   const merged = mergeCustomerImport(prev, next, '01/10/2025');
   assert.ok(merged.every((r) => !r.replacedMeters?.length));
+});
+
+test('dedupe account/meter: keep newest update, meter stays on newest customer, previous in history', () => {
+  const recs = parseCustomerRows(sheet([
+    row({ 'ACCOUNT ID': '100', 'METER ID': '12345678', 'CUSTOMER NAME': 'قديم', 'LAST METER READ': '2025-01-01 08:00:00' }),
+    row({ 'ACCOUNT ID': '200', 'METER ID': '12345678', 'CUSTOMER NAME': 'جديد', 'LAST METER READ': '2025-06-01 08:00:00' }),
+    row({ 'ACCOUNT ID': '300', 'METER ID': '87654321', 'CUSTOMER NAME': 'أ' }),
+    row({ 'ACCOUNT ID': '0300', 'METER ID': '11111111', 'CUSTOMER NAME': 'أ مكرر' }),
+  ])).records;
+  // same meter on two customers + same account twice = two groups
+  const groups = duplicateCustomerGroups(recs);
+  assert.equal(groups.length, 2);
+  const meterGroup = groups.find((g) => g.reason === 'meter')!;
+  assert.equal(meterGroup.records[0].customerName, 'جديد');
+  const result = dedupeCustomersKeepNewest(recs);
+  assert.equal(result.records.length, 2);
+  assert.equal(result.removed.length, 2);
+  const kept = result.records.find((r) => r.meterId === '12345678')!;
+  assert.equal(kept.customerName, 'جديد');
+  assert.equal(kept.meterHistory?.[0].customerName, 'قديم');
+  assert.equal(kept.meterHistory?.[0].accountId, '100');
 });

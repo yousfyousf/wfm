@@ -67,6 +67,10 @@ export interface CustomerRecord {
    *  empty replaced column with the replacement (Execution) date,
    *  preserved across imports. */
   replacedMeters?: Array<{ meterId: string; replacedAt: string }>;
+  /** Previous owners of this meter (meter moved to another customer
+   *  in a newer file): the meter stays on the newest customer and
+   *  the previous one is kept here as history, never lost. */
+  meterHistory?: Array<{ meterId: string; accountId: string; customerName: string; until: string }>;
   identityManual?: boolean;
   streetManual?: boolean;
   /** District edited by hand / approved from map naming; imports never overwrite. */
@@ -271,12 +275,21 @@ export function mergeDuplicateAccountGroup(
 ): { records: CustomerRecord[]; kept: CustomerRecord; removed: CustomerRecord[] } | null {
   const normAccount = normalizeAccountId(accountId);
   const group = records.filter((r) => normalizeAccountId(r.accountId) === normAccount && normAccount);
+  return mergeDuplicateGroup(records, group, keepKey);
+}
+
+/** Merge any duplicate group (same account and/or same meter). */
+export function mergeDuplicateGroup(
+  records: CustomerRecord[],
+  group: CustomerRecord[],
+  keepKey: string
+): { records: CustomerRecord[]; kept: CustomerRecord; removed: CustomerRecord[] } | null {
   const kept0 = group.find((r) => r.key === keepKey);
   if (!kept0 || group.length < 2) return null;
   const removed = group.filter((r) => r.key !== keepKey);
   const kept: CustomerRecord = {
     ...kept0,
-    accountId: kept0.accountId || normAccount,
+    accountId: kept0.accountId,
     photos: { ...kept0.photos },
     raw: { ...kept0.raw },
   };
@@ -319,12 +332,116 @@ export function mergeDuplicateAccountGroup(
     }
   }
   kept.replacedMeters = replaced.slice(-3);
+  // Meter moved between customers: previous owner kept as history.
+  const history = [...(kept.meterHistory ?? [])];
+  for (const r of removed) {
+    for (const h of r.meterHistory ?? []) {
+      if (!history.some((x) => x.meterId === h.meterId && x.accountId === h.accountId)) history.push(h);
+    }
+    if (r.meterId && kept.meterId === r.meterId
+      && normalizeAccountId(r.accountId) !== normalizeAccountId(kept.accountId)
+      && !history.some((x) => x.meterId === r.meterId && x.accountId === r.accountId)) {
+      history.push({
+        meterId: r.meterId,
+        accountId: r.accountId,
+        customerName: r.customerName,
+        until: r.updatedAt || r.lastMeterReadDate || '',
+      });
+    }
+  }
+  kept.meterHistory = history;
   const removedKeys = new Set(removed.map((r) => r.key));
   return {
     records: records.filter((r) => !removedKeys.has(r.key)).map((r) => (r.key === keepKey ? kept : r)),
     kept,
     removed,
   };
+}
+
+
+/** Last-update timestamp of a record (manual edit, read, change, coords). */
+export function customerRecordUpdatedAt(r: CustomerRecord): number {
+  const dates = [r.updatedAt, r.lastMeterReadDate, r.lastMeterChangeDate, r.coords?.updatedAt]
+    .map((d) => (d ? parseLooseDate(d) ?? (Number.isNaN(Date.parse(d)) ? null : Date.parse(d)) : null))
+    .filter((n): n is number => n !== null);
+  return dates.length ? Math.max(...dates) : 0;
+}
+
+export interface DuplicateCustomerGroup {
+  id: string;
+  reason: 'account' | 'meter' | 'both';
+  /** Sorted newest-update first; records[0] is the one to keep. */
+  records: CustomerRecord[];
+}
+
+/**
+ * Every record registered more than once — same normalized account
+ * number OR same meter number (union-find, so a chain A=B by account
+ * and B=C by meter is one group). Youssef 2026-12-18: filter them,
+ * see the last update, keep the newest.
+ */
+export function duplicateCustomerGroups(records: CustomerRecord[]): DuplicateCustomerGroup[] {
+  const parent = records.map((_, i) => i);
+  const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const union = (a: number, b: number) => { parent[find(a)] = find(b); };
+  const byKey = new Map<string, number>();
+  records.forEach((r, i) => {
+    const account = normalizeAccountId(r.accountId);
+    const meter = r.meterId.trim().replace(/^0+(?=\d)/, '');
+    for (const k of [account && `a:${account}`, meter && `m:${meter}`].filter(Boolean) as string[]) {
+      const prev = byKey.get(k);
+      if (prev === undefined) byKey.set(k, i);
+      else union(prev, i);
+    }
+  });
+  const groups = new Map<number, CustomerRecord[]>();
+  records.forEach((r, i) => {
+    const root = find(i);
+    const list = groups.get(root);
+    if (list) list.push(r);
+    else groups.set(root, [r]);
+  });
+  return [...groups.values()]
+    .filter((list) => list.length > 1)
+    .map((list) => {
+      const sorted = [...list].sort((a, b) => customerRecordUpdatedAt(b) - customerRecordUpdatedAt(a));
+      const accounts = new Set(list.map((r) => normalizeAccountId(r.accountId)).filter(Boolean));
+      const meters = new Set(list.map((r) => r.meterId.trim()).filter(Boolean));
+      const dupAccount = list.length > accounts.size || [...accounts].some((a) => list.filter((r) => normalizeAccountId(r.accountId) === a).length > 1);
+      const dupMeter = [...meters].some((m) => list.filter((r) => r.meterId.trim() === m).length > 1);
+      return {
+        id: sorted.map((r) => r.key).sort().join('|'),
+        reason: (dupAccount && dupMeter ? 'both' : dupMeter ? 'meter' : 'account') as DuplicateCustomerGroup['reason'],
+        records: sorted,
+      };
+    })
+    .sort((a, b) => b.records.length - a.records.length);
+}
+
+/**
+ * تصفية التكرار: keep the newest record of every duplicate group,
+ * merge the rest into it (photos/manual data/history preserved,
+ * removed returned for the trash — never silently deleted). A meter
+ * that moved to another customer stays on the newest customer; the
+ * previous owner lands in meterHistory.
+ */
+export function dedupeCustomersKeepNewest(records: CustomerRecord[]): {
+  records: CustomerRecord[];
+  removed: CustomerRecord[];
+  groups: number;
+} {
+  let current = records;
+  const removed: CustomerRecord[] = [];
+  const groups = duplicateCustomerGroups(records);
+  for (const g of groups) {
+    const live = g.records.filter((r) => current.some((x) => x.key === r.key));
+    if (live.length < 2) continue;
+    const merged = mergeDuplicateGroup(current, live, live[0].key);
+    if (!merged) continue;
+    current = merged.records;
+    removed.push(...merged.removed);
+  }
+  return { records: current, removed, groups: groups.length };
 }
 
 const isActive = (s: string) => s.trim().toLowerCase() === 'active';

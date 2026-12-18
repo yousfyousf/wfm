@@ -10,8 +10,22 @@ const https = require('https');
  * backoff, supports pause/resume, and reports bytes/speed/ETA progress.
  * The `.part` file is kept on failure so the next attempt resumes.
  */
-function createResumableDownload({ url, destPath, onProgress, validateUrl, maxRetries = 5, maxBytes = 500 * 1024 * 1024 }) {
+function createResumableDownload({ url, destPath, onProgress, validateUrl, maxRetries = 5, maxBytes = 500 * 1024 * 1024, expectedSizeBytes = 0, expectedSha256 = '' }) {
   const partPath = `${destPath}.part`;
+  const metaPath = `${destPath}.part.json`;
+  // The latest-build asset name is identical across versions, so a
+  // partial from an OLDER release must never be resumed into a newer
+  // one (that produced the 100%-then-size-mismatch failure). Identity
+  // is expected size + SHA; any change discards the partial.
+  const identity = `${expectedSizeBytes || 0}:${String(expectedSha256 || '').toLowerCase()}`;
+  try {
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    const have0 = fs.statSync(partPath).size;
+    if (meta.identity !== identity || (expectedSizeBytes > 0 && have0 > expectedSizeBytes)) {
+      fs.unlinkSync(partPath);
+    }
+  } catch { /* no partial/meta yet */ }
+  try { fs.writeFileSync(metaPath, JSON.stringify({ identity })); } catch { /* ignore */ }
   let paused = false;
   let cancelled = false;
   let currentReq = null;
@@ -47,6 +61,15 @@ function createResumableDownload({ url, destPath, onProgress, validateUrl, maxRe
         }
         if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
           res.resume(); reject(new Error(`HTTP ${res.statusCode || 'ERR'}`)); return;
+        }
+        // Server total must equal the published size; a different
+        // total means the asset changed under us — restart clean.
+        const rangeTotal = parseInt(String(res.headers['content-range'] || '').split('/')[1] || '0', 10) || 0;
+        if (expectedSizeBytes > 0 && rangeTotal > 0 && rangeTotal !== expectedSizeBytes) {
+          try { fs.unlinkSync(partPath); } catch { /* ignore */ }
+          res.resume();
+          reject(new Error('تغيّر ملف التحديث على GitHub أثناء التنزيل — أعد المحاولة وسيبدأ من الصفر.'));
+          return;
         }
         const append = have > 0 && res.statusCode === 206;
         if (!append) have = 0;
@@ -88,6 +111,7 @@ function createResumableDownload({ url, destPath, onProgress, validateUrl, maxRe
       try {
         const { size } = await attemptOnce(url);
         fs.renameSync(partPath, destPath);
+        try { fs.unlinkSync(metaPath); } catch { /* ignore */ }
         if (onProgress) onProgress({ percent: 100, receivedBytes: size, totalBytes: size, speedBytesPerSec: 0, etaSeconds: 0 });
         return { destPath, size };
       } catch (err) {

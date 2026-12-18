@@ -1236,6 +1236,8 @@ ipcMain.handle('install-in-app-update', async (event, { downloadUrl, expectedSiz
     activeUpdateDownload = createResumableDownload({
       url: resolvedUrl,
       destPath: tempInstallerPath,
+      expectedSizeBytes: expectedSizeChecked,
+      expectedSha256: expectedSha256Checked,
       validateUrl: (u, isRedirectHop) => isPinnedGitHubReleaseUrl(u) || (isRedirectHop && isGitHubReleaseRedirectUrl(u)),
       onProgress: (p) => {
         try {
@@ -1250,6 +1252,34 @@ ipcMain.handle('install-in-app-update', async (event, { downloadUrl, expectedSiz
     });
     await activeUpdateDownload.run();
     activeUpdateDownload = null;
+    // Size mismatch (stale partial from another version / asset
+    // replaced): discard and download once more from zero instead
+    // of dead-ending at 100% with an error.
+    if (expectedSizeChecked > 0 && fs.statSync(tempInstallerPath).size !== expectedSizeChecked) {
+      try { fs.unlinkSync(tempInstallerPath); } catch { /* ignore */ }
+      try { fs.unlinkSync(`${tempInstallerPath}.part`); } catch { /* ignore */ }
+      try { fs.unlinkSync(`${tempInstallerPath}.part.json`); } catch { /* ignore */ }
+      sendProgress(10, 'حجم النسخة المنزّلة غير مطابق — إعادة التنزيل من الصفر تلقائيًا...');
+      activeUpdateDownload = createResumableDownload({
+        url: resolvedUrl,
+        destPath: tempInstallerPath,
+        expectedSizeBytes: expectedSizeChecked,
+        expectedSha256: expectedSha256Checked,
+        validateUrl: (u, isRedirectHop) => isPinnedGitHubReleaseUrl(u) || (isRedirectHop && isGitHubReleaseRedirectUrl(u)),
+        onProgress: (p) => {
+          try {
+            event.sender.send('in-app-update-progress', {
+              percent: Math.max(0, p.percent),
+              message: p.message || `جاري تنزيل التحديث (${p.percent}%)...`,
+              receivedBytes: p.receivedBytes, totalBytes: p.totalBytes,
+              speedBytesPerSec: p.speedBytesPerSec, etaSeconds: p.etaSeconds,
+            });
+          } catch { /* window closed */ }
+        },
+      });
+      await activeUpdateDownload.run();
+      activeUpdateDownload = null;
+    }
 
     // Verify the download is really a Windows PE executable before running
     // it, and — when GitHub published a digest for the asset — that its
@@ -1258,7 +1288,7 @@ ipcMain.handle('install-in-app-update', async (event, { downloadUrl, expectedSiz
     if (
       expectedSizeChecked > 0 && downloaded.length !== expectedSizeChecked
     ) {
-      return { ok: false, error: 'حجم ملف التحديث المنزّل لا يطابق الحجم الحقيقي المنشور على GitHub — الجزء المنزّل محفوظ وسيُستكمل.' };
+      return { ok: false, error: `حجم ملف التحديث المنزّل (${downloaded.length}) لا يطابق الحجم المنشور (${expectedSizeChecked}) حتى بعد إعادة التنزيل — نزّل النسخة يدويًا من نافذة التحديث.` };
     }
     sendProgress(99, 'جاري التحقق من بصمة SHA-256 لملف التحديث...');
     if (downloaded[0] !== 0x4d || downloaded[1] !== 0x5a) {

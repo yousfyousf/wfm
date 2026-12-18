@@ -1,4 +1,6 @@
 import { ExcelStyleControls } from './ExcelStyleControls';
+import { AiTemplateCreatorModal } from './AiTemplateCreatorModal';
+import type { PublicSharedTemplate } from '../utils/templatesClient';
 import React, { useState } from 'react';
 import {
   DndContext,
@@ -41,6 +43,7 @@ import {
   BarChart3,
   Eye,
   EyeOff,
+  Sparkles,
 } from 'lucide-react';
 import {
   BASE_EXCEL_SPEC_COLUMNS,
@@ -111,6 +114,7 @@ export interface ExcelSpecViewProps {
   templateKind?: string;
   templateName?: string;
   onOpenComprehensiveAnalytics?: (templateId?: string) => void;
+  onCreateAiTemplate?: (tpl: PublicSharedTemplate) => void;
 }
 
 export const STORAGE_CUSTOM_EXCEL_ORDER_KEY = 'balaghat_custom_excel_col_order_v1';
@@ -402,6 +406,7 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
   templateKind,
   templateName,
   onOpenComprehensiveAnalytics,
+  onCreateAiTemplate,
 }) => {
   const { language, isRtl } = useLanguage();
   const isEn = language === 'en';
@@ -412,6 +417,7 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
     onSelectSubsection?.(sub);
   };
   const [addPromptOpen, setAddPromptOpen] = useState<boolean>(false);
+  const [aiTemplateOpen, setAiTemplateOpen] = useState<boolean>(false);
   const [newColName, setNewColName] = useState<string>('');
   const [newColType, setNewColType] = useState<CustomColumnType>('text');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -578,6 +584,18 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
               <span>{isEn ? 'Program, Domain & Template' : 'تخصيص اسم البرنامج والمجال والقالب'}</span>
+            </button>
+          )}
+
+          {onCreateAiTemplate && (
+            <button
+              type="button"
+              data-testid="excel-create-ai-template-btn"
+              onClick={() => setAiTemplateOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-violet-700 transition-colors shadow-xs whitespace-nowrap cursor-pointer"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>{isEn ? 'Create template with AI' : 'إنشاء قالب بالذكاء'}</span>
             </button>
           )}
 
@@ -1075,6 +1093,14 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
               })}
           </div>
         </div>
+      )}
+
+      {onCreateAiTemplate && (
+        <AiTemplateCreatorModal
+          open={aiTemplateOpen}
+          onClose={() => setAiTemplateOpen(false)}
+          onApprove={onCreateAiTemplate}
+        />
       )}
 
       {addPromptOpen && activeSubsection === 'editor' && (

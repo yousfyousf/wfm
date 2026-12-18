@@ -51,6 +51,12 @@ export class ResumableApkDownload {
       try {
         let have = 0;
         try { have = (await fs.stat({ path: PART_PATH, directory: 'CACHE' })).size || 0; } catch { have = 0; }
+        // Partial larger than the published APK belongs to another
+        // version (same latest-build name) — discard, never resume.
+        if (this.expectedSizeBytes && have > this.expectedSizeBytes) {
+          try { await fs.deleteFile({ path: PART_PATH, directory: 'CACHE' }); } catch { /* ignore */ }
+          have = 0;
+        }
         this.controller = new AbortController();
         const res = await fetch(this.url, {
           headers: have > 0 ? { Range: `bytes=${have}-` } : undefined,
@@ -85,7 +91,11 @@ export class ResumableApkDownload {
         const partStat = await fs.stat({ path: PART_PATH, directory: 'CACHE' }).catch(() => null);
         const actualSize = partStat?.size || 0;
         if (this.expectedSizeBytes && actualSize !== this.expectedSizeBytes) {
-          throw new Error(`حجم الحزمة المنزّلة (${actualSize}) لا يطابق الحجم الحقيقي المنشور (${this.expectedSizeBytes}) — سيُستكمل التنزيل.`);
+          if (actualSize > this.expectedSizeBytes) {
+            // Stale/oversized partial: delete so the retry starts clean.
+            try { await fs.deleteFile({ path: PART_PATH, directory: 'CACHE' }); } catch { /* ignore */ }
+          }
+          throw new Error(`حجم الحزمة المنزّلة (${actualSize}) لا يطابق الحجم المنشور (${this.expectedSizeBytes}) — ${actualSize > this.expectedSizeBytes ? 'حُذف الجزء القديم وسيُعاد التنزيل من الصفر' : 'سيُستكمل التنزيل'}.`);
         }
         if (this.expectedSha256 && globalThis.crypto?.subtle) {
           this.onProgress({ percent: 99, receivedBytes: actualSize, totalBytes: actualSize, speedBytesPerSec: 0, etaSeconds: 0, message: 'جاري التحقق من بصمة SHA-256 للحزمة...' });

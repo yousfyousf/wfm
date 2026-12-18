@@ -43,6 +43,9 @@ import {
   findAccountConflict,
   mergeDuplicateAccountGroup,
   normalizeAccountId,
+  duplicateCustomerGroups,
+  dedupeCustomersKeepNewest,
+  customerRecordUpdatedAt,
   type BulkEditableField,
 } from '../utils/customerInfoTemplate';
 import { loadIdbValue, saveIdbValue } from '../utils/appStorage';
@@ -117,6 +120,7 @@ export function CustomerInfoTemplateView({
   const [showLastSummary, setShowLastSummary] = useState(false);
   const [reviewOnly, setReviewOnly] = useState(false);
   const [dupAccountOnly, setDupAccountOnly] = useState(false);
+  const [dupCustomerOnly, setDupCustomerOnly] = useState(false);
   const [listening, setListening] = useState(false);
   const [dataSaver, setDataSaverState] = useState(isDataSaverOn());
   const [syncStatus, setSyncStatus] = useState('');
@@ -226,12 +230,16 @@ export function CustomerInfoTemplateView({
       const keys = new Set(alerts.duplicateAccounts.flatMap((g) => g.records.map((r) => r.key)));
       list = list.filter((r) => keys.has(r.key));
     }
+    if (dupCustomerOnly) {
+      const keys = new Set(duplicateCustomerGroups(state.records).flatMap((g) => g.records.map((r) => r.key)));
+      list = list.filter((r) => keys.has(r.key));
+    }
     if (suspiciousOnly) {
       const keys = new Set(suspiciousCoordinateRecords(state.records).map((r) => r.key));
       list = list.filter((r) => keys.has(r.key));
     }
     return list;
-  }, [state.records, query, district, branch, waterStatus, meterStatus, sewerStatus, smart, customerClass, premiseType, noMeter, staleRead, missingPhotosOnly, suspiciousOnly, reviewOnly, dupAccountOnly, alerts]);
+  }, [state.records, query, district, branch, waterStatus, meterStatus, sewerStatus, smart, customerClass, premiseType, noMeter, staleRead, missingPhotosOnly, suspiciousOnly, reviewOnly, dupAccountOnly, dupCustomerOnly, alerts]);
   const pageRecords = filtered.slice(page * pageSize, (page + 1) * pageSize);
   const branches = useMemo(() => [...new Set(state.records.map((r) => r.branch).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ar')), [state.records]);
   const districts = useMemo(
@@ -697,6 +705,29 @@ export function CustomerInfoTemplateView({
     onNotify?.('success', `تم دمج الحساب ${accountId} في سجل واحد؛ ${merged.removed.length} سجلًا في سلة المهملات.`);
   };
 
+  // تصفية التكرار (حساب أو عداد): إبقاء الأحدث آخر تحديث، ودمج
+  // الباقي فيه والذهاب بهم لسلة المهملات — العداد المنتقل لعميل
+  // آخر يبقى على الأحدث والسابق يُحفظ في سجل العداد.
+  const dedupeKeepNewest = async () => {
+    const groups = duplicateCustomerGroups(state.records);
+    if (!groups.length) { onNotify?.('success', 'لا يوجد تكرار برقم حساب أو رقم عداد.'); return; }
+    const extra = groups.reduce((a, g) => a + g.records.length - 1, 0);
+    if (!window.confirm(`تصفية ${groups.length} مجموعة مكررة (حساب/عداد) وإبقاء الأحدث آخر تحديث في كل مجموعة؟ ${extra} سجلًا أقدم سيُدمج في الأحدث ويذهب إلى سلة المهملات (قابل للاسترجاع)، والصور والتعديلات اليدوية وسجل العداد تُحفظ.`)) return;
+    const result = dedupeCustomersKeepNewest(state.records);
+    const notes = { ...(state.notes ?? {}) };
+    for (const r of result.removed) delete notes[r.key];
+    await persist(withAudit({
+      ...state,
+      records: result.records,
+      notes,
+      trash: [
+        ...result.removed.map((record) => ({ record, deletedAt: new Date().toISOString() })),
+        ...(state.trash ?? []),
+      ].slice(0, 100),
+    }, `تصفية تكرار العملاء: ${result.groups} مجموعة، أُبقي الأحدث ودُمج ${result.removed.length}`));
+    onNotify?.('success', `تمت التصفية: ${result.groups} مجموعة مكررة، أُبقي الأحدث في كل واحدة و${result.removed.length} سجلًا في سلة المهملات.`);
+  };
+
   const addRecord = async () => {
     const rec: CustomerRecord = {
       key: `manual:${Date.now()}`, accountId: '', customerName: '', street: '', branch: '', district: '',
@@ -970,9 +1001,17 @@ export function CustomerInfoTemplateView({
             <input type="checkbox" checked={dupAccountOnly} onChange={(e) => { setDupAccountOnly(e.target.checked); setPage(0); }} />
             أرقام حساب مكررة ({indicators.duplicateAccountIds} رقمًا)
           </label>
+          <label className="inline-flex items-center gap-1.5 rounded-lg border border-red-400/60 px-2.5 py-1.5 font-bold cursor-pointer" data-testid="customer-info-dup-filter">
+            <input type="checkbox" checked={dupCustomerOnly} onChange={(e) => { setDupCustomerOnly(e.target.checked); setPage(0); }} />
+            مكرر حساب/عداد ({duplicateCustomerGroups(state.records).length} مجموعة)
+          </label>
+          <button type="button" data-testid="customer-info-dedupe-keep-newest" onClick={() => void dedupeKeepNewest()}
+            className="rounded-xl bg-red-600 text-white px-3 py-1.5 font-bold">
+            تصفية التكرار: إبقاء الأحدث
+          </button>
           <button type="button" onClick={() => setShowLastSummary((v) => !v)} className="rounded-xl border border-sky-400 text-sky-700 dark:text-sky-300 px-3 py-1.5 font-bold">ملخص آخر رفع</button>
           <button type="button" className="rounded-xl border border-slate-300 dark:border-slate-600 px-3 py-1.5 font-bold"
-            onClick={() => { setQuery(''); setDistrict(''); setBranch(''); setWaterStatus(''); setSewerStatus(''); setMeterStatus(''); setSmart(''); setCustomerClass(''); setPremiseType(''); setNoMeter(false); setStaleRead(false); setMissingPhotosOnly(false); setSuspiciousOnly(false); setReviewOnly(false); setDupAccountOnly(false); setPage(0); }}>
+            onClick={() => { setQuery(''); setDistrict(''); setBranch(''); setWaterStatus(''); setSewerStatus(''); setMeterStatus(''); setSmart(''); setCustomerClass(''); setPremiseType(''); setNoMeter(false); setStaleRead(false); setMissingPhotosOnly(false); setSuspiciousOnly(false); setReviewOnly(false); setDupAccountOnly(false); setDupCustomerOnly(false); setPage(0); }}>
             مسح كل الفلاتر
           </button>
           <label className="inline-flex items-center gap-1.5 font-bold">صفوف الصفحة
@@ -1044,6 +1083,23 @@ export function CustomerInfoTemplateView({
                 </div>
               ))}
               {alerts.duplicateAccounts.length > 50 && <p>…و{alerts.duplicateAccounts.length - 50} رقمًا مكررًا آخر — فعّل فلتر «أرقام حساب مكررة» لعرضها كلها في الجدول.</p>}
+            </div>
+          )}
+          {duplicateCustomerGroups(state.records).length > 0 && (
+            <div className="space-y-2" data-testid="customer-info-duplicate-groups">
+              <div className="font-extrabold">مسجل أكثر من مرة (حساب أو عداد): {duplicateCustomerGroups(state.records).length} مجموعة — الأحدث آخر تحديث هو الذي يبقى:</div>
+              {duplicateCustomerGroups(state.records).slice(0, 50).map((g) => (
+                <div key={g.id} className="rounded-xl border border-red-400/50 bg-white/60 dark:bg-slate-900/40 p-2.5 space-y-1">
+                  <div className="font-bold">{g.reason === 'meter' ? 'نفس رقم العداد' : g.reason === 'both' ? 'نفس الحساب والعداد' : 'نفس رقم الحساب'} على {g.records.length} سجلات:</div>
+                  {g.records.map((r, i) => (
+                    <div key={r.key} className="flex flex-wrap items-center gap-2">
+                      <span>{i === 0 ? '✅ الأحدث (يبقى):' : 'أقدم:'}</span>
+                      <button type="button" className="font-bold underline" onClick={() => setEditing(r)}>{r.customerName || 'بلا اسم'}</button>
+                      <span>حساب <span className="font-mono tabular-nums" dir="ltr">{r.accountId || '—'}</span> · عداد <span className="font-mono tabular-nums" dir="ltr">{r.meterId || '—'}</span> · آخر تحديث: {customerRecordUpdatedAt(r) ? new Date(customerRecordUpdatedAt(r)).toLocaleDateString('ar-EG') : (r.lastMeterReadDate || '—')}</span>
+                    </div>
+                  ))}
+                </div>
+              ))}
             </div>
           )}
           <p>أرقام عداد مكررة على أكثر من حساب: {indicators.duplicateMeterIds} رقمًا ({alerts.duplicateMeters.length} سجلًا) · شكاوى فاتورة عالية نشطة: {indicators.highBillComplaints} · ترتيبات سداد: {indicators.paymentArrangements}</p>

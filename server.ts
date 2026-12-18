@@ -124,6 +124,7 @@ import {
 } from './server/envConfig.js';
 import { extractFlowmeterReadingFromImageServer } from './server/flowmeterVision.js';
 import { extractMeterFromImageServer } from './server/meterVision.js';
+import { createTemplateWithAiServer } from './server/aiTemplate.js';
 import {
   AI_VISION_PROVIDERS,
   isAiVisionProvider,
@@ -152,7 +153,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.79';
+const APP_VERSION = '2.0.80';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -6397,6 +6398,35 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     } catch (err) {
       console.error('Meter vision extract error:', err instanceof Error ? err.message : 'unknown error');
       res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR', error: 'تعذرت القراءة الذكية حالياً — القراءة المحلية تعمل.' });
+    }
+  });
+
+  app.post('/api/ai/create-template', async (req, res) => {
+    try {
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      const body = req.body as { description?: unknown; headers?: unknown; fileName?: unknown } | undefined;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ ok: false, errorCode: 'INVALID_BODY', error: 'بيانات إنشاء القالب غير صالحة.' });
+        return;
+      }
+      if (
+        !takeRateLimitSlot(`ai-template:${actor.callerKey}`, 20, 5 * 60 * 1000) ||
+        !takeRateLimitSlot('ai-template:global', 200, 5 * 60 * 1000)
+      ) {
+        res.status(429).json({ ok: false, errorCode: 'RATE_LIMITED', error: 'تم تجاوز الحد المؤقت لإنشاء القوالب بالذكاء — حاول بعد قليل.' });
+        return;
+      }
+      const result = await createTemplateWithAiServer({
+        getAiVisionKeys: resolvedAiVisionKeys,
+        description: body.description,
+        headers: body.headers,
+        fileName: body.fileName,
+      });
+      res.status(result.statusCode || 200).json(result);
+    } catch (err) {
+      console.error('AI template create error:', err instanceof Error ? err.message : 'unknown error');
+      res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR', error: 'تعذر إنشاء القالب بالذكاء حالياً.' });
     }
   });
 
