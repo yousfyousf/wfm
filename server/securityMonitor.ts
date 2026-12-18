@@ -187,9 +187,13 @@ export function classifySecurityEvent(
   // Normal unauthenticated sessions (posts/feed/workspace probes before
   // approval, our own health checks) are NOT attacks and never counted
   // toward an IP ban. Only credential-guessing surfaces count.
+  // Only true credential-guessing surfaces count. Ordinary dashboard
+  // API polls answering 401/403 (expired/absent owner session) must
+  // NEVER count: they banned Youssef's own IP from his dashboard
+  // (2026-12-18). Dashboard login/OTP/password still count via
+  // login/otp/password below.
   const credentialSurface =
     p.includes('login') || p.includes('otp') || p.includes('password') ||
-    p.includes('dashboard') || p.includes('operator/session') ||
     p.includes('sync-request');
   if (status === 401) return credentialSurface ? 'auth_failure' : null;
   if (status === 403) return credentialSurface ? 'forbidden' : null;
@@ -199,6 +203,22 @@ export function classifySecurityEvent(
   if (status === 404 && p.startsWith('/api')) return 'not_found';
   void method;
   return null;
+}
+
+/**
+ * Paths a banned IP may ALWAYS reach. The whole owner dashboard
+ * (page + every /api/dashboard/* route, still behind owner auth and
+ * rate limits) is exempt forever: Youssef bans attackers, never
+ * himself (2026-12-18: /dashboard answered ip_banned to the owner).
+ */
+export function isBanExemptPath(path: string): boolean {
+  const p = String(path || '');
+  return (
+    p === '/dashboard' ||
+    p.startsWith('/dashboard/') ||
+    p.startsWith('/api/dashboard/') ||
+    p === '/api/version'
+  );
 }
 
 export function createSecurityMonitor(

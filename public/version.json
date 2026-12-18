@@ -1,6 +1,6 @@
 {
-  "version": "2.0.63",
-  "releaseTitle": "الإصدار v2.0.63 — قراءة رقم العداد من الصورة وخريطة قمر صناعي",
+  "version": "2.0.64",
+  "releaseTitle": "الإصدار v2.0.64 — قراءة رقم العداد من الصورة وخريطة قمر صناعي",
   "releaseNotes": "إصلاح تحميل قسم الأمان ومصدر الهجوم في الداشبورد",
   "exeDownloadUrl": "/api/download-exe",
   "apkDownloadUrl": "/api/download-apk",

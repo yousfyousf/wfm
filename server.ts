@@ -123,7 +123,7 @@ import {
   resolveServerEnvConfig,
 } from './server/envConfig.js';
 import { extractFlowmeterReadingFromImageServer } from './server/flowmeterVision.js';
-import { createSecurityMonitor } from './server/securityMonitor.js';
+import { createSecurityMonitor, isBanExemptPath } from './server/securityMonitor.js';
 import { collectPythonFiles } from './server/pythonAppFiles.js';
 import {
   getCustomProfanityRules,
@@ -146,7 +146,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.63';
+const APP_VERSION = '2.0.64';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -170,30 +170,45 @@ async function startServer() {
   // Dashboard protection program: watches API responses for attack
   // patterns (failed-login bursts, path scanning, flooding, spoofed
   // webhooks) and reports a threat level to the owner dashboard.
+  const defaultSessionTtlMs =
+    serverEnv.dashboardSessionTtlDays > 0
+      ? serverEnv.dashboardSessionTtlDays * 86_400_000
+      : 0;
+  const serverDataDir = resolveServerDataDir(process.env, path.resolve(__dirname, '.data'));
+  const ownerSessionStore = createOwnerSessionStore({
+    persistFilePath: path.join(serverDataDir, 'owner-sessions.json'),
+    maxSessions: 50,
+    ttlMs: defaultSessionTtlMs,
+    signingSecret: serverEnv.dashboardSigningSecret,
+  });
+  // Authenticated owner session (bearer or cookie): never banned,
+  // never counted as an attack, and self-heals a ban on his IP.
+  const hasOwnerSession = (req: express.Request): boolean => {
+    const bearer = extractBearerToken(req.headers.authorization);
+    const token = bearer || parseCookieValue(req.headers.cookie, OWNER_SESSION_COOKIE_NAME);
+    if (!token) return false;
+    try {
+      return Boolean(ownerSessionStore.getSession(token)?.isOwner);
+    } catch {
+      return false;
+    }
+  };
+
   const securityMonitor = createSecurityMonitor();
   app.use((req, res, next) => {
-    // Full-access IP ban: banned attackers reach nothing. Only the
-    // owner dashboard auth/unban surfaces stay reachable (still behind
-    // owner authentication + rate limits) so Youssef can always get in
-    // and unban — even from a shared/banned IP.
-    const banExempt =
-      req.path.startsWith('/api/dashboard/request-otp') ||
-      req.path.startsWith('/api/dashboard/verify-otp') ||
-      req.path.startsWith('/api/dashboard/password-login') ||
-      req.path.startsWith('/api/dashboard/session') ||
-      req.path.startsWith('/api/dashboard/security/unban') ||
-      // Owner-authenticated security/status reads must stay reachable
-      // even from a banned (shared) IP, otherwise the owner can never
-      // see the banned list to unban anyone (2.0.62 live bug: the
-      // security page hung on «جارٍ تحميل حالة الأمان…»).
-      req.path === '/api/dashboard/system-status' ||
-      req.path === '/api/dashboard/security-status' ||
-      req.path === '/api/version';
+    // Full-access IP ban for attackers — but the owner dashboard
+    // (page + all /api/dashboard/*, still behind owner auth) and any
+    // request carrying a valid owner session are exempt FOREVER.
+    // Youssef bans attackers, never himself (2026-12-18: /dashboard
+    // answered ip_banned to the owner).
+    const ownerSession = hasOwnerSession(req);
+    if (ownerSession) securityMonitor.unbanIp(getRequestIp(req));
+    const banExempt = ownerSession || isBanExemptPath(req.path);
     if (!banExempt && securityMonitor.isBannedIp(getRequestIp(req))) {
       res.status(403).json({ ok: false, code: 'ip_banned', error: 'تم حظر هذا العنوان بسبب محاولات هجوم متكررة.' });
       return;
     }
-    if (req.path.startsWith('/api')) {
+    if (req.path.startsWith('/api') && !ownerSession) {
       res.on('finish', () => {
         securityMonitor.record({
           method: req.method,
@@ -384,19 +399,6 @@ async function startServer() {
     });
   });
 
-  const defaultSessionTtlMs =
-    serverEnv.dashboardSessionTtlDays > 0
-      ? serverEnv.dashboardSessionTtlDays * 86_400_000
-      : 0;
-
-  const serverDataDir = resolveServerDataDir(process.env, path.resolve(__dirname, '.data'));
-
-  const ownerSessionStore = createOwnerSessionStore({
-    persistFilePath: path.join(serverDataDir, 'owner-sessions.json'),
-    maxSessions: 50,
-    ttlMs: defaultSessionTtlMs,
-    signingSecret: serverEnv.dashboardSigningSecret,
-  });
   // One durable adapter (free Neon/Postgres via DATABASE_URL) for
   // community + approvals + bans + telemetry events + user workspaces
   // (synced reports): without it data is forgotten on every Cloud Run

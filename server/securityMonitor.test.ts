@@ -85,3 +85,32 @@ test('IP ban: 20 credential attacks/hour bans, normal unauth sessions never coun
   for (let i = 0; i < 25; i++) mon.record({ method: 'POST', path: '/api/dashboard/password-login', status: 401, ip: '127.0.0.1' });
   assert.equal(mon.isBannedIp('127.0.0.1'), false);
 });
+
+test('owner never bans himself: dashboard paths exempt, dashboard polls never count', async () => {
+  const { createSecurityMonitor, classifySecurityEvent, isBanExemptPath } = await import('./securityMonitor.js');
+  // Every dashboard surface stays reachable from a banned IP.
+  for (const p of ['/dashboard', '/dashboard/', '/api/dashboard/password-login',
+    '/api/dashboard/request-otp', '/api/dashboard/system-status',
+    '/api/dashboard/security-status', '/api/dashboard/security/unban',
+    '/api/dashboard/users', '/api/version']) {
+    assert.equal(isBanExemptPath(p), true, p);
+  }
+  for (const p of ['/', '/api/posts', '/api/operator/session', '/api/workspace/restore']) {
+    assert.equal(isBanExemptPath(p), false, p);
+  }
+  // Ordinary dashboard API 401/403 polls (absent/expired owner session)
+  // are not attacks and can never ban the owner.
+  assert.equal(classifySecurityEvent('GET', '/api/dashboard/system-status', 401), null);
+  assert.equal(classifySecurityEvent('GET', '/api/dashboard/users', 403), null);
+  assert.equal(classifySecurityEvent('POST', '/api/operator/session', 403), null);
+  // Credential guessing still counts.
+  assert.equal(classifySecurityEvent('POST', '/api/dashboard/password-login', 401), 'auth_failure');
+  assert.equal(classifySecurityEvent('POST', '/api/dashboard/verify-otp', 401), 'auth_failure');
+  const mon = createSecurityMonitor(() => Date.parse('2026-12-18T00:00:00Z'),
+    { lookupCountry: async () => ({ countryCode: null, city: null }) });
+  for (let i = 0; i < 60; i++) {
+    mon.record({ method: 'GET', path: '/api/dashboard/system-status', status: 401, ip: '8.8.8.8' });
+    mon.record({ method: 'GET', path: '/api/dashboard/users', status: 403, ip: '8.8.8.8' });
+  }
+  assert.equal(mon.isBannedIp('8.8.8.8'), false);
+});
