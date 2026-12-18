@@ -55,6 +55,7 @@ import { Collapsible } from './Collapsible';
 import { SuggestionInput } from './SuggestionInput';
 import { copyTextToClipboard } from '../utils/bulkExport';
 import { compressPhotoToDataUrl } from '../utils/photoCompress';
+import { readFlowmeterPhoto } from '../utils/flowmeterOcr';
 import { adaptExcelStyleForTemplate, type ExcelTableStyleConfig } from '../utils/excelStyleConfig';
 export { compressPhotoToDataUrl } from '../utils/photoCompress';
 import {
@@ -100,6 +101,10 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
   const [formAfter, setFormAfter] = useState('');
   const [formPhoto, setFormPhoto] = useState<string | null>(null);
   const [formPhotoTouched, setFormPhotoTouched] = useState(false);
+  // قراءة الفلوميتر من الصورة المرفقة (محليًا): تُعبّأ في «بعد» إن
+  // قُرئت بثقة، قابلة للتعديل قبل الحفظ، ولا تعبئة عند الغموض.
+  const [photoReadingState, setPhotoReadingState] = useState<'idle' | 'reading' | 'filled' | 'unreadable'>('idle');
+  const autoAfterValueRef = useRef<string | null>(null);
   const [formErrors, setFormErrors] = useState<string[]>([]);
   // «قبل» المعبأ تلقائياً من آخر قراءة على نفس الفلوميتر المشترك ومصدره
   const [autoBeforeSource, setAutoBeforeSource] = useState<{
@@ -564,6 +569,8 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
     setFormAfter('');
     setFormPhoto(null);
     setFormPhotoTouched(false);
+    setPhotoReadingState('idle');
+    autoAfterValueRef.current = null;
     setFormErrors([]);
     setEditingKey(null);
     setAutoBeforeSource(null);
@@ -577,6 +584,34 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
       setFormPhotoTouched(true);
     } catch (e) {
       onNotify?.('error', e instanceof Error ? e.message : 'تعذر حفظ الصورة.');
+      return;
+    }
+    // اقرأ القراءة من الصورة نفسها وعبّي «بعد» تلقائيًا إن قُرئت
+    // بثقة — لا نكتب فوق قيمة كتبها يوسف بيده، ولا تعبئة عند الغموض.
+    setPhotoReadingState('reading');
+    const beforeNum = formBefore.trim() !== '' && Number.isFinite(Number(formBefore))
+      ? Number(formBefore) : null;
+    const { value } = await readFlowmeterPhoto(file, beforeNum).catch(() => ({ value: null }));
+    if (value === null) {
+      setPhotoReadingState('unreadable');
+      onNotify?.('info', 'أُرفقت الصورة، لكن لم أستطع قراءة الرقم منها بثقة — اكتب قراءة «بعد» يدويًا.');
+      return;
+    }
+    let filled = false;
+    setFormAfter((prev) => {
+      if (prev.trim() === '' || prev === autoAfterValueRef.current) {
+        filled = true;
+        return String(value);
+      }
+      return prev;
+    });
+    if (filled) {
+      autoAfterValueRef.current = String(value);
+      setPhotoReadingState('filled');
+      onNotify?.('success', `قُرئت القراءة من الصورة وعُبّئت في «بعد»: ${value} — راجعها وعدّلها إن لزم ثم اضغط حفظ.`);
+    } else {
+      setPhotoReadingState('idle');
+      onNotify?.('info', `قرأت من الصورة ${value}، لكن «بعد» مكتوب يدويًا فلم أغيّره.`);
     }
   };
 
@@ -1392,7 +1427,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
               <button
                 type="button"
                 data-testid="flowmeter-form-photo-remove"
-                onClick={() => { setFormPhoto(null); setFormPhotoTouched(true); }}
+                onClick={() => { setFormPhoto(null); setFormPhotoTouched(true); setPhotoReadingState('idle'); }}
                 className="inline-flex items-center gap-1 rounded-lg border border-rose-400/50 bg-rose-500/10 px-2.5 py-1.5 text-[11px] font-bold text-rose-700 dark:text-rose-300"
               >
                 <Trash2 className="w-3.5 h-3.5" /> حذف الصورة
@@ -1411,6 +1446,21 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
           <span className="text-[11px] text-slate-500 dark:text-slate-400">
             الكمية = بعد − قبل وتظهر فوراً بالأعلى. إن وُجدت قراءة لنفس المنطقة واليوم سنطلب تأكيدك قبل استبدالها.
           </span>
+          {photoReadingState === 'reading' && (
+            <span data-testid="flowmeter-photo-reading" className="text-[11px] font-bold text-sky-700 dark:text-sky-300">
+              جارٍ قراءة الرقم من صورة الفلوميتر…
+            </span>
+          )}
+          {photoReadingState === 'filled' && (
+            <span data-testid="flowmeter-photo-filled" className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+              عُبّئت قراءة «بعد» من الصورة — قابلة للتعديل قبل الحفظ.
+            </span>
+          )}
+          {photoReadingState === 'unreadable' && (
+            <span data-testid="flowmeter-photo-unreadable" className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+              لم تُقرأ القراءة من الصورة بثقة — اكتبها يدويًا.
+            </span>
+          )}
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-2">

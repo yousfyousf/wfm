@@ -281,7 +281,7 @@ export function releaseMeterOcrWorker(): void {
   }, 60_000);
 }
 
-interface OcrAttempt {
+export interface OcrAttempt {
   crop: { x: number; y: number; w: number; h: number } | null;
   /** May be fractional for small-angle deskew. */
   rotateDeg: number;
@@ -711,6 +711,50 @@ export async function readPhotoGps(
     return null;
   } catch {
     return null;
+  } finally {
+    bitmap.close?.();
+    releaseMeterOcrWorker();
+  }
+}
+
+/**
+ * Generic local OCR over caller-shaped variants (flowmeter display
+ * reading reuses the same self-hosted engine). Returns the raw text
+ * of each variant that ran; never throws, [] when engine/photo fail.
+ */
+export async function ocrPhotoTexts(
+  file: File | Blob,
+  attempts: OcrAttempt[],
+  whitelist: string
+): Promise<string[]> {
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    return [];
+  }
+  const texts: string[] = [];
+  try {
+    const worker = await getWorker();
+    let lastPsm = '';
+    for (const attempt of attempts) {
+      try {
+        if (attempt.psm !== lastPsm) {
+          await worker.setParameters({
+            tessedit_char_whitelist: whitelist,
+            tessedit_pageseg_mode: attempt.psm,
+            preserve_interword_spaces: '1',
+          });
+          lastPsm = attempt.psm;
+        }
+        const { data } = await worker.recognize(makeCanvas(bitmap, attempt));
+        if (data.text?.trim()) texts.push(data.text);
+      } catch { /* next variant */ }
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    return texts;
+  } catch {
+    return texts;
   } finally {
     bitmap.close?.();
     releaseMeterOcrWorker();
