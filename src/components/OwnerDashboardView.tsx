@@ -484,7 +484,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [searchFilter, setSearchFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState<ActionCategory>('ALL');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const [systemStatus, setSystemStatus] = useState<{ sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null; dbUsage?: { bytes: number; payloadBytes: number; limitBytes: number; percent: number; level: 'ok'|'warning'|'critical' } | null } | null>(null);
+  const [systemStatus, setSystemStatus] = useState<{ sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null; dbUsage?: { bytes: number; payloadBytes: number; limitBytes: number; percent: number; level: 'ok'|'notice'|'warning'|'critical' } | null } | null>(null);
   const [backupBusy, setBackupBusy] = useState<'download' | 'restore' | null>(null);
   const [backupResult, setBackupResult] = useState<string | null>(null);
   const backupFileInputRef = useRef<HTMLInputElement>(null);
@@ -1065,7 +1065,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
-        getJsonFromBackendEndpoints<{ ok?: boolean; sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null; dbUsage?: { bytes: number; payloadBytes: number; limitBytes: number; percent: number; level: 'ok'|'warning'|'critical' } | null }>('/api/dashboard/system-status', {
+        getJsonFromBackendEndpoints<{ ok?: boolean; sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null; dbUsage?: { bytes: number; payloadBytes: number; limitBytes: number; percent: number; level: 'ok'|'notice'|'warning'|'critical' } | null }>('/api/dashboard/system-status', {
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
@@ -3624,6 +3624,25 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           </div>
         )}
 
+
+        {systemStatus?.dbUsage && (
+          <div data-testid="dashboard-db-quota-meter"
+            className="rounded-xl border border-slate-300/60 dark:border-slate-600/60 px-4 py-3 text-xs sm:text-sm space-y-1.5">
+            <div className="flex flex-wrap justify-between gap-2 font-bold">
+              <span>{isEn ? 'Database quota (free plan)' : 'كوتة قاعدة البيانات (الخطة المجانية)'}</span>
+              <span dir="ltr">{(systemStatus.dbUsage.bytes / 1048576).toFixed(1)} MB / 1024 MB · {systemStatus.dbUsage.percent}%</span>
+            </div>
+            <div className="h-2.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+              <div className={`h-full transition-all ${systemStatus.dbUsage.level === 'critical' ? 'bg-red-500' : systemStatus.dbUsage.level === 'warning' ? 'bg-amber-500' : systemStatus.dbUsage.level === 'notice' ? 'bg-sky-500' : 'bg-emerald-500'}`}
+                style={{ width: `${Math.min(100, systemStatus.dbUsage.percent)}%` }} />
+            </div>
+            <p className="text-[11px] leading-5 opacity-80">
+              {isEn
+                ? `Stored data payload ≈ ${(systemStatus.dbUsage.payloadBytes / 1048576).toFixed(1)} MB. Sync sends changes only, photos are compressed and deferred in data-saver mode, so transfer stays low. Early alerts fire at 50% / 70% / 90%. Free fallback ready: a second free Neon project with a fresh quota (as done before) — tell Caesar at 70% and it will be prepared before anything fills.`
+                : `حجم البيانات المخزنة فعليًا ≈ ${(systemStatus.dbUsage.payloadBytes / 1048576).toFixed(1)}MB. المزامنة بالتغييرات فقط، والصور مضغوطة وتتأجل في وضع توفير البيانات، فحركة البيانات قليلة. التنبيه المبكر عند 50% و70% و90%. البديل المجاني جاهز: مشروع Neon مجاني ثانٍ بكوتة جديدة (زي ما اتعمل قبل كده) — بلّغ قيصر عند 70% ويتجهز قبل ما أي حاجة تمتلئ.`}
+            </p>
+          </div>
+        )}
 
         {systemStatus?.dbUsage && systemStatus.dbUsage.level !== 'ok' && (
           <div role="alert" data-testid="dashboard-db-quota-warning"

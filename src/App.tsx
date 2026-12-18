@@ -403,6 +403,7 @@ import {
 import { installInteractionSoundUnlock } from './utils/interactionSounds';
 import { backoffDelayMs } from './utils/adaptiveSync';
 import { installScrollPerfGuard } from './utils/scrollPerf';
+import { BackgroundJobsIndicator } from './components/BackgroundJobsIndicator';
 import {
   pickHighestPriorityAudioAlert,
   playResolvedAlertAudio,
@@ -7545,6 +7546,7 @@ export default function App() {
         }}
       />
 
+      <BackgroundJobsIndicator />
       <AnimatePresence>
         {driveBackupToast && (
           <motion.div

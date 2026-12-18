@@ -57,3 +57,33 @@ test('both methods: agreement auto, filename alone confirms, disagreement choose
   assert.equal(choose.options.length, 2);
   assert.equal(classifyBulkPhoto(null, 'photo.jpg', '').action, 'manual');
 });
+
+test('SEN01 direction: numbers start with 10, reversed strip is corrected', () => {
+  assert.equal(extractMeterNumberFromOcrText('SEN01 1085 0003'), '10850003');
+  // Upside-down strip read backwards must not yield 5801...:
+  assert.equal(extractMeterNumberFromOcrText('SEN01 3000 5801'), '10850003');
+  assert.equal(extractMeterNumberFromOcrText('SEN 30005801'), '10850003');
+});
+
+test('OCR confusion correction and segment joining', () => {
+  assert.equal(extractMeterNumberFromOcrText('8857 95G3'), '88579563');
+  assert.equal(extractMeterNumberFromOcrText('108 500 03'), '10850003');
+  assert.equal(extractMeterNumberFromOcrText('1 0 8 5 0 0 0 3'), '10850003');
+  assert.equal(extractMeterNumberFromOcrText('9901-4879'), '99014879');
+  assert.equal(extractMeterNumberFromOcrText('meter 8857956B'), '88579568');
+});
+
+test('weak joins are not accepted as a meter number', () => {
+  assert.equal(extractMeterNumberFromOcrText('8119 55257'), '');
+  assert.equal(extractMeterNumberFromOcrText('11111111'), '');
+  assert.equal(extractMeterNumberFromOcrText('27.083107 41.814192'), '');
+});
+
+import { extractGpsFromOcrText } from './meterOcr';
+
+test('GPS stamp parsing from any corner format', () => {
+  assert.deepEqual(extractGpsFromOcrText('27,1327N 41,1424E'), { lat: 27.1327, lng: 41.1424 });
+  assert.deepEqual(extractGpsFromOcrText('10:56:05 2026/06/10 27.1327, 41.1424 172 S'), { lat: 27.1327, lng: 41.1424 });
+  assert.equal(extractGpsFromOcrText('2019-24 SEN01 1078 5052'), null);
+  assert.equal(extractGpsFromOcrText('10:56:05'), null);
+});

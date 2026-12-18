@@ -84,6 +84,24 @@ export interface MeterRegistryEntry {
   registeredAt: string;
   /** Customer record key once Youssef approves matching, else null. */
   matchedCustomerKey?: string | null;
+  /** Content hash of the compressed photo: the same photo registered
+   * under two different meter numbers raises a duplicate alert. */
+  photoHash?: string;
+  /** GPS stamped on the photo, read locally. Proposal only — applied
+   * to a customer row solely after Youssef confirms it. */
+  gps?: { lat: number; lng: number } | null;
+}
+
+/** Small stable content hash (FNV-1a) for duplicate-photo detection. */
+export function photoContentHash(dataUrl: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < dataUrl.length; i++) {
+    const c = dataUrl.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x811c9dc5) >>> 0;
+  }
+  return `${dataUrl.length.toString(36)}-${h1.toString(36)}${h2.toString(36)}`;
 }
 
 export interface MeterRegistryState {
@@ -99,7 +117,11 @@ export const EMPTY_METER_REGISTRY: MeterRegistryState = { entries: [] };
 export function mergeMeterRegistry(
   state: MeterRegistryState,
   incoming: MeterRegistryEntry[]
-): { state: MeterRegistryState; added: number; duplicates: number } {
+): {
+  state: MeterRegistryState; added: number; duplicates: number;
+  /** Same photo found under two different meter numbers. */
+  duplicatePhotos: Array<{ photoHash: string; meters: string[] }>;
+} {
   const seen = new Set(state.entries.map((e) => e.meterNumber));
   const entries = [...state.entries];
   let added = 0;
@@ -110,7 +132,17 @@ export function mergeMeterRegistry(
     entries.push(entry);
     added += 1;
   }
-  return { state: { entries }, added, duplicates };
+  const byHash = new Map<string, string[]>();
+  for (const e of entries) {
+    if (!e.photoHash) continue;
+    const list = byHash.get(e.photoHash) ?? [];
+    if (!list.includes(e.meterNumber)) list.push(e.meterNumber);
+    byHash.set(e.photoHash, list);
+  }
+  const duplicatePhotos = [...byHash.entries()]
+    .filter(([, meters]) => meters.length > 1)
+    .map(([photoHash, meters]) => ({ photoHash, meters }));
+  return { state: { entries }, added, duplicates, duplicatePhotos };
 }
 
 /** Registry entries whose number exists among customer meter ids. */

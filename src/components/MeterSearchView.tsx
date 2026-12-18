@@ -10,15 +10,16 @@ import {
   EMPTY_METER_REGISTRY,
   type MeterRegistryEntry, type MeterRegistryState,
 } from '../utils/meterBarcode';
-import { readMeterPhotoByOcr } from '../utils/meterOcr';
+import { readMeterPhotoByOcr, readPhotoGps } from '../utils/meterOcr';
+import {
+  startMeterBulkJob, resumeMeterBulkJobIfAny, subscribeMeterBulkJob,
+  getMeterBulkJobState, dropMeterBulkUnclearAt, REGISTRY_KEY as BULK_REGISTRY_KEY,
+  type BulkUnclearPhoto,
+} from '../utils/meterBulkJob';
+import { photoContentHash } from '../utils/meterBarcode';
 import { photoCompressionBudget } from '../utils/customerSync';
 
-const REGISTRY_KEY = 'balaghat_idb_meter_registry_v1';
-interface UnclearPhoto {
-  file: File; preview: string; reason: string;
-  kind: 'confirm-filename' | 'choose' | 'manual';
-  options: Array<{ value: string; source: string }>;
-}
+const REGISTRY_KEY = BULK_REGISTRY_KEY;
 
 const stripZeros = (v: string) => v.replace(/^0+(?=\d)/, '');
 const idMatch = (value: string, query: string) => {
@@ -53,15 +54,20 @@ export function MeterSearchView({
   const [query, setQuery] = useState('');
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
   const [customerStateKey, setCustomerStateKey] = useState<string | null>(null);
-  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
-  const [bulkReport, setBulkReport] = useState<string | null>(null);
-  const [bulkFailed, setBulkFailed] = useState<string[]>([]);
-  const [bulkExcluded, setBulkExcluded] = useState<string[]>([]);
+  const [bulkJob, setBulkJob] = useState(getMeterBulkJobState());
+  const bulkProgress = bulkJob.running ? { done: bulkJob.done, total: bulkJob.total } : null;
+  const bulkReport = bulkJob.report;
+  const bulkExcluded = bulkJob.excluded;
   const [registry, setRegistry] = useState<MeterRegistryState>(EMPTY_METER_REGISTRY);
-  const [unclear, setUnclear] = useState<UnclearPhoto[]>([]);
+  const unclear: BulkUnclearPhoto[] = bulkJob.unclear;
   const [unclearIndex, setUnclearIndex] = useState(0);
   const [manualNumber, setManualNumber] = useState('');
   const [matchPrompt, setMatchPrompt] = useState<number | null>(null);
+  const [gpsProposals, setGpsProposals] = useState<Array<{
+    key: string; meterNumber: string;
+    current: { lat: number; lng: number; source: string } | null;
+    proposed: { lat: number; lng: number };
+  }>>([]);
   const bulkFileRef = useRef<HTMLInputElement>(null);
   const [reports, setReports] = useState<ReportRecord[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -69,6 +75,19 @@ export function MeterSearchView({
   const [scannedCode, setScannedCode] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const controlsRef = useRef<{ stop: () => void } | null>(null);
+
+  useEffect(() => {
+    void resumeMeterBulkJobIfAny();
+    return subscribeMeterBulkJob(() => {
+      const next = getMeterBulkJobState();
+      setBulkJob(next);
+      if (!next.running && next.finishedAt) {
+        void loadIdbValue<MeterRegistryState>(REGISTRY_KEY).then((saved) => {
+          if (saved?.entries) setRegistry(saved);
+        });
+      }
+    });
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -125,82 +144,17 @@ export function MeterSearchView({
   };
 
   /**
-   * Bulk registration is independent of customer data (Youssef
-   * 2026-12-18): every photo's meter number (barcode, else numeric
-   * file name) is registered in this template's own list first.
-   * Matching into customer rows is a later, optional step he approves.
-   * Only unclear photos are shown to him, one by one, to type the
-   * number himself — never the whole batch.
+   * Bulk registration runs as a background job (module-level, with an
+   * IndexedDB checkpoint): switching pages/templates never stops it,
+   * progress floats at the app root, and an interruption resumes.
+   * Registration stays independent of customer data; matching into
+   * customer rows is a later, optional step he approves.
    */
   const handleBulkPhotos = async (files: FileList) => {
-    const list = Array.from(files);
-    const incoming: MeterRegistryEntry[] = [];
-    const unclearNow: UnclearPhoto[] = [];
-    const excludedNow: string[] = [];
-    let byBarcode = 0, byOcr = 0, byFilename = 0;
-    setBulkReport(null); setBulkFailed([]); setBulkExcluded([]); setMatchPrompt(null);
-    for (let i = 0; i < list.length; i++) {
-      const file = list[i];
-      setBulkProgress({ done: i, total: list.length });
-      const code = await decodeMeterBarcode(file).catch(() => null);
-      // Barcode unreadable on most meter models: read the printed
-      // number itself via local OCR before falling back to file name.
-      const ocr = code ? { number: '', hasMeterSignal: true }
-        : await readMeterPhotoByOcr(file).catch(() => ({ number: '', hasMeterSignal: false }));
-      const decision = classifyBulkPhoto(code, file.name, ocr.number);
-      if (decision.action === 'manual' && !ocr.hasMeterSignal) {
-        // No meter in this photo at all: exclude it from the batch and
-        // list it in the excluded report — never block processing or
-        // ask Youssef to clarify a number that is not there.
-        excludedNow.push(file.name);
-      } else if (decision.action !== 'auto') {
-        unclearNow.push({
-          file,
-          preview: URL.createObjectURL(file),
-          kind: decision.action,
-          options: decision.options,
-          reason: decision.action === 'confirm-filename'
-            ? `لم تُقرأ من الصورة، واسم الملف يقترح الرقم ${decision.options[0].value} — هل هو كده صح ولا لأ؟`
-            : decision.action === 'choose'
-              ? 'القراءة من الصورة واسم الملف مختلفان — اختر الرقم الصحيح'
-              : 'لم يُقرأ باركودها ولا رقمها المطبوع ولا اسم ملفها رقم عداد',
-        });
-      } else {
-        const best = decision.options[0];
-        if (best.source === 'barcode') byBarcode += 1;
-        else if (best.source === 'ocr') byOcr += 1;
-        else byFilename += 1;
-        try {
-          incoming.push({
-            meterNumber: best.value,
-            source: best.source as MeterRegistryEntry['source'],
-            photo: await compressImageFileToDataUrl(file, photoCompressionBudget()),
-            fileName: file.name,
-            registeredAt: new Date().toISOString(),
-            matchedCustomerKey: null,
-          });
-        } catch {
-          unclearNow.push({ file, preview: URL.createObjectURL(file), kind: 'manual', options: [], reason: 'تعذّرت معالجة الصورة' });
-        }
-      }
-      if (i % 5 === 4) await new Promise((r) => setTimeout(r, 0));
-    }
-    setBulkProgress({ done: list.length, total: list.length });
-    const merged = mergeMeterRegistry(registry, incoming);
-    await persistRegistry(merged.state);
-    setUnclear(unclearNow);
+    setMatchPrompt(null);
     setUnclearIndex(0);
-    setManualNumber('');
-    setBulkFailed(unclearNow.map((u) => u.file.name));
-    setBulkExcluded(excludedNow);
-    setBulkReport(
-      `معالجة ${list.length} صورة: سُجّل في قائمة العدادات ${merged.added} ` +
-      `(باركود ${byBarcode} · قراءة الرقم من الصورة ${byOcr} · اسم ملف ${byFilename}) · مكرر ${merged.duplicates} · ` +
-      `تحتاج تأكيدك/توضيحك ${unclearNow.length} · مستثناة بلا عداد ${excludedNow.length}.`
-    );
-    setBulkProgress(null);
-    const matchable = matchableRegistryEntries(merged.state.entries, customers.map((r) => r.meterId));
-    if (matchable.length > 0) setMatchPrompt(matchable.length);
+    await startMeterBulkJob(files);
+    onNotify?.('info', 'بدأ تسجيل الصور في الخلفية — تنقّل في البرنامج عادي والمعالجة مكملة.');
   };
 
   const resolveUnclear = async (skip: boolean, chosen?: { value: string; source: string }) => {
@@ -212,21 +166,26 @@ export function MeterSearchView({
       const entry: MeterRegistryEntry = {
         meterNumber: number,
         source: (chosen?.source as MeterRegistryEntry['source']) || 'manual',
-        photo: await compressImageFileToDataUrl(current.file, photoCompressionBudget()),
-        fileName: current.file.name,
+        photo: current.photo,
+        photoHash: photoContentHash(current.photo),
+        gps: current.gps ?? null,
+        fileName: current.fileName,
         registeredAt: new Date().toISOString(),
         matchedCustomerKey: null,
       };
       const merged = mergeMeterRegistry(registry, [entry]);
       await persistRegistry(merged.state);
-      onNotify?.(merged.added ? 'success' : 'info',
-        merged.added ? `سُجّل العداد ${number}.` : `العداد ${number} مسجل من قبل — لم تُستبدل صورته.`);
+      if (merged.duplicatePhotos.length > 0) {
+        onNotify?.('error', `تنبيه: نفس الصورة مسجلة لعدادين مختلفين: ${merged.duplicatePhotos.map((d) => d.meters.join(' و ')).join('؛ ')}`);
+      } else {
+        onNotify?.(merged.added ? 'success' : 'info',
+          merged.added ? `سُجّل العداد ${number}.` : `العداد ${number} مسجل من قبل — لم تُستبدل صورته.`);
+      }
       const matchable = matchableRegistryEntries(merged.state.entries, customers.map((r) => r.meterId));
       if (matchable.length > 0) setMatchPrompt(matchable.length);
     }
-    URL.revokeObjectURL(current.preview);
+    dropMeterBulkUnclearAt(unclearIndex);
     setManualNumber('');
-    setUnclearIndex((i) => i + 1);
   };
 
   /** Optional step, only on Youssef's approval: copy registry photos
@@ -257,6 +216,47 @@ export function MeterSearchView({
     await persistRegistry({ entries: nextEntries });
     setMatchPrompt(null);
     onNotify?.('success', `تمت مطابقة ${photoByKey.size} صورة وإضافتها في صفوف العملاء.`);
+    // GPS stamped on the photos (any corner): propose only. Nothing
+    // is replaced until Youssef confirms each proposal, and a manual
+    // coordinate stays protected until he approves.
+    const proposals: typeof gpsProposals = [];
+    for (const e of nextEntries) {
+      if (!e.matchedCustomerKey || !photoByKey.has(e.matchedCustomerKey)) continue;
+      const target = customers.find((r) => r.key === e.matchedCustomerKey);
+      if (!target) continue;
+      let gps = e.gps ?? null;
+      if (!gps) {
+        try {
+          const blob = await (await fetch(e.photo)).blob();
+          gps = await readPhotoGps(blob).catch(() => null);
+        } catch { gps = null; }
+      }
+      if (!gps) continue;
+      const cur = target.coords;
+      if (cur && Math.abs(cur.lat - gps.lat) < 1e-5 && Math.abs(cur.lng - gps.lng) < 1e-5) continue;
+      proposals.push({
+        key: target.key, meterNumber: e.meterNumber,
+        current: cur ? { lat: cur.lat, lng: cur.lng, source: cur.source } : null,
+        proposed: gps,
+      });
+    }
+    if (proposals.length > 0) setGpsProposals(proposals);
+  };
+
+  const decideGpsProposal = async (key: string, approve: boolean) => {
+    const proposal = gpsProposals.find((p) => p.key === key);
+    setGpsProposals((prev) => prev.filter((p) => p.key !== key));
+    if (!approve || !proposal || !customerStateKey) return;
+    const saved = await loadIdbValue<CustomerInfoState>(customerStateKey);
+    if (!saved?.records) return;
+    const nextRecords = saved.records.map((r) =>
+      r.key === key
+        ? { ...r, coords: { lat: proposal.proposed.lat, lng: proposal.proposed.lng, source: 'manual' as const, updatedAt: new Date().toISOString() } }
+        : r
+    );
+    await saveIdbValue(customerStateKey, { ...saved, records: nextRecords });
+    setCustomers(nextRecords);
+    onNotify?.('success', `تم تحديث إحداثي العداد ${proposal.meterNumber} بموافقتك.`);
   };
 
   const exportRegistry = async () => {
@@ -321,6 +321,24 @@ export function MeterSearchView({
     URL.revokeObjectURL(url);
   };
 
+  /** Search by photo: read the meter number from one photo and show
+   * its customer record and previous reports. */
+  const handleSearchPhoto = async (file: File) => {
+    onNotify?.('info', 'جارٍ قراءة رقم العداد من الصورة…');
+    const code = await decodeMeterBarcode(file).catch(() => null);
+    const ocr = code ? null : await readMeterPhotoByOcr(file).catch(() => null);
+    const number = normalizeMeterNumber(code) || ocr?.number || '';
+    if (number) {
+      setQuery(number);
+      onNotify?.('success', `قُرئ العداد ${number} من الصورة.`);
+    } else if (ocr?.candidates?.length) {
+      setQuery(ocr.candidates[0]);
+      onNotify?.('info', `القراءة غير مؤكدة، الأقرب: ${ocr.candidates.join(' أو ')} — تحقق منها.`);
+    } else {
+      onNotify?.('error', 'لم يُقرأ رقم عداد من هذه الصورة.');
+    }
+  };
+
   const startScanner = async () => {
     setScannedCode(null);
     setScannerOpen(true);
@@ -360,11 +378,44 @@ export function MeterSearchView({
             <ScanBarcode className="w-5 h-5" />
           </button>
         </div>
+        <label className="inline-block rounded-xl border border-violet-400 text-violet-700 dark:text-violet-300 px-4 py-2 text-xs font-bold cursor-pointer" data-testid="meter-search-by-photo">
+          بحث بصورة عداد
+          <input type="file" accept="image/*" className="hidden"
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleSearchPhoto(f); e.target.value = ''; }} />
+        </label>
         <p className="text-xs text-slate-500">
           {!loaded ? 'جاري تحميل العدادات والبلاغات…'
             : `العدادات في قالب العملاء: ${customers.length.toLocaleString('en-US')} · البلاغات المحفوظة: ${reports.length.toLocaleString('en-US')}`}
         </p>
       </div>
+
+      {(() => {
+        const today = new Date().toISOString().slice(0, 10);
+        const month = today.slice(0, 7);
+        const regToday = registry.entries.filter((e) => e.registeredAt.startsWith(today)).length;
+        const regMonth = registry.entries.filter((e) => e.registeredAt.startsWith(month)).length;
+        const matchedMonth = registry.entries.filter((e) => e.matchedCustomerKey && e.registeredAt.startsWith(month)).length;
+        const reportsToday = reports.filter((r) => String(r.operationDate || '').includes(today) || String(r.assignmentDate || '').includes(today)).length;
+        const withPhotos = customers.filter((r) => r.photos.meter).length;
+        const withCoords = customers.filter((r) => r.coords).length;
+        return (
+          <div className="glass-surface rounded-3xl p-4 sm:p-5 space-y-2" data-testid="meter-daily-summary">
+            <h3 className="font-extrabold text-slate-900 dark:text-white">إيه اللي حصل النهاردة؟</h3>
+            <p className="text-xs leading-6 text-slate-600 dark:text-slate-300">
+              صور عدادات سُجّلت اليوم: <strong>{regToday.toLocaleString('en-US')}</strong> ·
+              بلاغات مسجلة اليوم: <strong>{reportsToday.toLocaleString('en-US')}</strong> ·
+              إجمالي العدادات المسجلة من الصور: <strong>{registry.entries.length.toLocaleString('en-US')}</strong>
+            </p>
+            <h4 className="font-bold text-sm text-slate-900 dark:text-white">إنجازك الشهري</h4>
+            <p className="text-xs leading-6 text-slate-600 dark:text-slate-300">
+              صور سُجّلت هذا الشهر: <strong>{regMonth.toLocaleString('en-US')}</strong> ·
+              طُوبقت مع العملاء: <strong>{matchedMonth.toLocaleString('en-US')}</strong> ·
+              عملاء بصورة عداد: <strong>{withPhotos.toLocaleString('en-US')}</strong> ·
+              عملاء بإحداثي: <strong>{withCoords.toLocaleString('en-US')}</strong>
+            </p>
+          </div>
+        );
+      })()}
 
       <div className="glass-surface rounded-3xl p-4 sm:p-5 space-y-3" data-testid="meter-bulk-photos">
         <h3 className="font-extrabold text-slate-900 dark:text-white">تسجيل صور العدادات دفعة واحدة</h3>
@@ -400,13 +451,31 @@ export function MeterSearchView({
             </div>
           </div>
         )}
+        {gpsProposals.length > 0 && (
+          <div className="rounded-2xl border border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-500/10 p-3.5 space-y-2" data-testid="meter-gps-proposals">
+            <p className="text-xs font-extrabold">إحداثيات GPS مقروءة من الصور — هل تريد استبدال الإحداثيات؟ وهل الإحداثيات صحيحة؟</p>
+            <p className="text-[11px] text-slate-500">لن يُستبدل شيء تلقائيًا؛ الإحداثي الحالي (ولو يدويًا) يبقى محميًا حتى توافق.</p>
+            {gpsProposals.map((p) => (
+              <div key={p.key} className="flex flex-wrap items-center gap-2 text-xs">
+                <span>العداد <strong className="font-mono" dir="ltr">{p.meterNumber}</strong>:
+                  الحالي {p.current ? <span className="font-mono" dir="ltr">{p.current.lat.toFixed(6)}, {p.current.lng.toFixed(6)}</span> : 'لا يوجد'}
+                  {' '}← المقترح من الصورة <strong className="font-mono" dir="ltr">{p.proposed.lat.toFixed(6)}, {p.proposed.lng.toFixed(6)}</strong>
+                </span>
+                <button type="button" onClick={() => void decideGpsProposal(p.key, true)}
+                  className="rounded-xl bg-sky-600 text-white px-3 py-1.5 font-bold">أيوه، صحيحة — استبدل</button>
+                <button type="button" onClick={() => void decideGpsProposal(p.key, false)}
+                  className="rounded-xl border border-slate-300 dark:border-slate-600 px-3 py-1.5 font-bold">لا، اترك الحالي</button>
+              </div>
+            ))}
+          </div>
+        )}
         {unclearIndex < unclear.length && (
           <div className="rounded-2xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-500/10 p-3.5 space-y-2" data-testid="meter-unclear-clarify">
             <p className="text-xs font-extrabold">
               صورة تحتاج تأكيدك {unclearIndex + 1} من {unclear.length}
             </p>
-            <p className="text-[11px] text-slate-500">{unclear[unclearIndex].reason} · {unclear[unclearIndex].file.name}</p>
-            <img src={unclear[unclearIndex].preview} alt="صورة عداد غير واضحة الرقم"
+            <p className="text-[11px] text-slate-500">{unclear[unclearIndex].reason} · {unclear[unclearIndex].fileName}</p>
+            <img src={unclear[unclearIndex].photo} alt="صورة عداد غير واضحة الرقم"
               className="max-h-64 w-auto rounded-xl border border-slate-200 dark:border-slate-700" />
             {unclear[unclearIndex].options.length > 0 && (
               <div className="flex flex-wrap gap-2">
@@ -436,7 +505,7 @@ export function MeterSearchView({
             </div>
           </div>
         )}
-        {unclear.length > 0 && unclearIndex >= unclear.length && (
+        {bulkJob.finishedAt && unclear.length === 0 && bulkReport && (
           <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">انتهى تأكيد/توضيح الصور.</p>
         )}
         {bulkExcluded.length > 0 && (

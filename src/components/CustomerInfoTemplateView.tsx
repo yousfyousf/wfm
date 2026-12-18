@@ -35,6 +35,7 @@ import { compressImageFileToDataUrl } from '../utils/socialClient';
 import { decodeMeterBarcode, meterNumberFromFileName } from '../utils/meterBarcode';
 import { readMeterNumberByOcr } from '../utils/meterOcr';
 import { SatelliteMeterMap } from './SatelliteMeterMap';
+import { startBackgroundJob, updateBackgroundJob, finishBackgroundJob } from '../utils/backgroundJobs';
 import {
   diffSyncRecords, mergeSyncedCustomerRecords,
   isDataSaverOn, setDataSaver, photoCompressionBudget,
@@ -271,11 +272,16 @@ export function CustomerInfoTemplateView({
     const list = Array.from(files);
     if (list.length === 1) { await handleUpload(list[0]); return; }
     setBusy(true);
+    startBackgroundJob('customer-excel-import', 'استيراد ملفات Excel العملاء', list.length);
     try {
       const snapshots = [];
-      for (const file of list) {
+      for (let fi = 0; fi < list.length; fi++) {
+        const file = list[fi];
         const parsed = parseCustomerRows(await readWorkbookRows(file));
         snapshots.push({ label: file.name, executionDate: parsed.executionDate, records: parsed.records, headers: parsed.headers });
+        updateBackgroundJob('customer-excel-import', fi + 1, file.name);
+        // Yield between files so navigation/UI never freeze.
+        await new Promise((r) => setTimeout(r, 0));
       }
       setTimeline(buildCustomerTimeline(snapshots));
       // Order by each file's own Execution Date, never upload date.
@@ -284,8 +290,10 @@ export function CustomerInfoTemplateView({
       const diff = diffCustomerRecords(state.records, newest.records);
       setPending({ records: newest.records, headers: newest.headers, executionDate: newest.executionDate, sourceName: newest.label, diff });
       onNotify?.('success', `تم تحليل ${list.length} ملفات وبناء التقرير الزمني — راجع مقارنة أحدث ملف (${newest.label}) للاعتماد.`);
+      finishBackgroundJob('customer-excel-import', `تم تحليل ${list.length} ملفات وبناء التقرير الزمني.`);
     } catch (e) {
       onNotify?.('error', e instanceof Error ? e.message : 'تعذّرت قراءة الملفات.');
+      finishBackgroundJob('customer-excel-import', 'تعذّرت قراءة الملفات.', true);
     } finally { setBusy(false); }
   };
 
