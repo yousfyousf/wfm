@@ -1,4 +1,5 @@
 /** Shared photo compression (kept out of heavy template views). */
+import { enhanceCanvasInPlace } from './imageEnhance';
 const MAX_PHOTO_BYTES = 350_000;
 
 export async function compressPhotoToDataUrl(file: File): Promise<string> {
@@ -11,6 +12,8 @@ export async function compressPhotoToDataUrl(file: File): Promise<string> {
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('تعذر معالجة الصورة.');
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  // يظبط الصورة بنفسه قبل الحفظ (إضاءة/تباين/حدّة) بدل التنبيه عليها
+  enhanceCanvasInPlace(canvas);
   let quality = 0.72;
   let dataUrl = canvas.toDataURL('image/jpeg', quality);
   while (dataUrl.length > MAX_PHOTO_BYTES * 1.37 && quality > 0.35) {

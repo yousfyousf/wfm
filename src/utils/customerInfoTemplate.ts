@@ -891,6 +891,36 @@ export function replacedMeterColumnCount(records: CustomerRecord[]): number {
   return Math.max(3, ...records.map((r) => r.replacedMeters?.length ?? 0));
 }
 
+/**
+ * Excel export place columns (Youssef 2026-12-18 19:29): district /
+ * street naming taken from the map lives on the record, NOT in the
+ * original file's raw cells — exporting raw only silently dropped
+ * the map naming. The export now writes the record's current
+ * district/street into the matching original columns, and appends
+ * «الحي»/«الشارع» columns when the original file had none.
+ */
+export function customerExcelPlaceColumns(baseHeaders: string[]): Array<'district' | 'street'> {
+  const has = (re: RegExp) => baseHeaders.some((h) => re.test(h));
+  const extra: Array<'district' | 'street'> = [];
+  if (!has(/district|الحي/i)) extra.push('district');
+  if (!has(/street|الشارع/i)) extra.push('street');
+  return extra;
+}
+
+export function customerExcelRow(
+  record: CustomerRecord,
+  baseHeaders: string[],
+  placeColumns: Array<'district' | 'street'>,
+): string[] {
+  const row = baseHeaders.map((h) => {
+    if (/district|الحي/i.test(h) && record.district) return record.district;
+    if (/street|الشارع/i.test(h) && record.street) return record.street;
+    return record.raw[h] ?? '';
+  });
+  for (const col of placeColumns) row.push(record[col] ?? '');
+  return row;
+}
+
 export function mergeCustomerImportCounted(
   current: CustomerRecord[],
   imported: CustomerRecord[],

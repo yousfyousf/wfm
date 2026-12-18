@@ -29,6 +29,7 @@ import { normalizeSaudiCoords } from './saudiCoords';
 import { paddleOcrCanvas, paddleOcrError, paddleRecognizeOnly } from './paddleOcr';
 import { vlmReadPhoto } from './vlmOcr';
 import { readMeterWithGemini } from './geminiVisionClient';
+import { enhanceCanvasInPlace } from './imageEnhance';
 
 export interface MeterOcrCandidate {
   value: string;
@@ -575,7 +576,8 @@ export function colorCanvas(
   bitmap: ImageBitmap,
   crop: { x: number; y: number; w: number; h: number } | null,
   rotateDeg: number,
-  scale: number
+  scale: number,
+  enhance = false
 ): HTMLCanvasElement {
   const sx = crop ? bitmap.width * crop.x : 0;
   const sy = crop ? bitmap.height * crop.y : 0;
@@ -599,6 +601,8 @@ export function colorCanvas(
   ctx.translate(canvas.width / 2, canvas.height / 2);
   ctx.rotate(rad);
   ctx.drawImage(bitmap, sx, sy, sw, sh, -dw / 2, -dh / 2, dw, dh);
+  // نسخة محسّنة تلقائيًا (إضاءة/تباين/حدّة) للصور الصعبة بدل التنبيه عليها
+  if (enhance) enhanceCanvasInPlace(canvas);
   return canvas;
 }
 
@@ -611,10 +615,14 @@ export function colorCanvas(
  * Tesseract tiers when nothing confident was read.
  */
 async function paddleMeterPass(bitmap: ImageBitmap): Promise<MeterOcrResult | null> {
-  const variants: Array<{ crop: { x: number; y: number; w: number; h: number } | null; rot: number; scale: number }> = [
+  const variants: Array<{ crop: { x: number; y: number; w: number; h: number } | null; rot: number; scale: number; enhance?: boolean }> = [
     { crop: null, rot: 0, scale: 1 },
+    // الصورة الصعبة تتحسّن بنفسها وتتقرأ تاني قبل أي سؤال ليوسف
+    { crop: null, rot: 0, scale: 1, enhance: true },
     { crop: { x: 0.45, y: 0.15, w: 0.5, h: 0.6 }, rot: 90, scale: 2 },
+    { crop: { x: 0.45, y: 0.15, w: 0.5, h: 0.6 }, rot: 90, scale: 2, enhance: true },
     { crop: { x: 0, y: 0.6, w: 1, h: 0.4 }, rot: 180, scale: 2 },
+    { crop: { x: 0, y: 0.6, w: 1, h: 0.4 }, rot: 180, scale: 2, enhance: true },
     { crop: { x: 0, y: 0.6, w: 1, h: 0.4 }, rot: 90, scale: 2 },
     { crop: { x: 0, y: 0.6, w: 1, h: 0.4 }, rot: 270, scale: 2 },
     { crop: { x: 0.3, y: 0.1, w: 0.7, h: 0.7 }, rot: 90, scale: 2 },
@@ -635,7 +643,7 @@ async function paddleMeterPass(bitmap: ImageBitmap): Promise<MeterOcrResult | nu
     // makes 12 det+rec variants slow; cap the pass so one photo
     // cannot stall a batch, keeping whatever votes already landed.
     if (votes.size > 0 && Date.now() - passStarted > 25_000) break;
-    const lines = await paddleOcrCanvas(colorCanvas(bitmap, v.crop, v.rot, v.scale));
+    const lines = await paddleOcrCanvas(colorCanvas(bitmap, v.crop, v.rot, v.scale, v.enhance));
     if (lines.length === 0 && v.crop === null && paddleOcrError()) {
       // Engine unavailable/failed: do not burn time on variants;
       // Tesseract + barcode + file name remain, error is reported.
@@ -875,6 +883,9 @@ export async function readPhotoGps(
     const paddleLines = await paddleOcrCanvas(colorCanvas(bitmap, null, 0, 1));
     const paddleGps = extractGpsFromOcrText(paddleLines.map((l) => l.text).join(' '));
     if (paddleGps) return paddleGps;
+    const enhancedLines = await paddleOcrCanvas(colorCanvas(bitmap, null, 0, 1, true));
+    const enhancedGps = extractGpsFromOcrText(enhancedLines.map((l) => l.text).join(' '));
+    if (enhancedGps) return enhancedGps;
     const worker = await getWorker();
     await worker.setParameters({
       tessedit_char_whitelist: '0123456789.,NSEW ',
@@ -921,7 +932,9 @@ export async function ocrPhotoTexts(
     // the caller's Tesseract variants as fallback.
     const paddleVariants = [
       colorCanvas(bitmap, null, 0, 1),
+      colorCanvas(bitmap, null, 0, 1, true),
       colorCanvas(bitmap, { x: 0.05, y: 0.05, w: 0.9, h: 0.5 }, 0, 2),
+      colorCanvas(bitmap, { x: 0.05, y: 0.05, w: 0.9, h: 0.5 }, 0, 2, true),
       colorCanvas(bitmap, { x: 0, y: 0.2, w: 1, h: 0.45 }, 0, 2),
       // Upside-down display photos (recovered 0000894, 0012101).
       colorCanvas(bitmap, { x: 0, y: 0.05, w: 1, h: 0.55 }, 180, 2),
@@ -931,7 +944,7 @@ export async function ocrPhotoTexts(
       if (lines.length) texts.push(lines.map((l) => l.text).join('\n'));
     }
     const recOnly = await paddleRecognizeOnly(
-      colorCanvas(bitmap, { x: 0.1, y: 0.34, w: 0.72, h: 0.13 }, 0, 2)
+      colorCanvas(bitmap, { x: 0.1, y: 0.34, w: 0.72, h: 0.13 }, 0, 2, true)
     );
     if (recOnly) texts.push(recOnly.text);
     const worker = await getWorker();

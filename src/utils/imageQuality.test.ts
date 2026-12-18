@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  analyzeGrayPixels, assessImageQuality, qualityWarningText,
+  analyzeGrayPixels, assessImageQuality,
 } from './imageQuality';
 
 const plane = (w: number, h: number, fn: (x: number, y: number) => number) => {
@@ -36,10 +36,4 @@ test('overexposed flat white flagged', () => {
   const gray = plane(64, 64, () => 250);
   const result = assessImageQuality(analyzeGrayPixels(gray, 64, 64));
   assert.match(result.issues.join(' '), /الإضاءة زائدة/);
-});
-
-test('warning text: same before/after, and null when fine', () => {
-  assert.match(qualityWarningText(null, true) || '', /نفس صورة «قبل»/);
-  assert.equal(qualityWarningText({ ok: true, issues: [], metrics: { brightness: 120, contrast: 50, sharpness: 500 } }), null);
-  assert.equal(qualityWarningText(null, false), null);
 });

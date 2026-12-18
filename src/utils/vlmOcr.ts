@@ -20,6 +20,7 @@
  * meter models as examples. Nothing downloads until this tier is
  * actually needed and WebGPU is available.
  */
+import { enhanceImageFile } from './imageEnhance';
 
 export type VlmTask = 'meter' | 'flowmeter' | 'gps';
 
@@ -109,7 +110,7 @@ async function loadModel() {
 export async function vlmReadPhoto(file: File | Blob, task: VlmTask): Promise<string | null> {
   try {
     const { processor, model, RawImage } = await loadModel();
-    const url = URL.createObjectURL(file);
+    const url = URL.createObjectURL(await enhanceImageFile(file));
     try {
       const image = await RawImage.fromURL(url);
       const messages = [{

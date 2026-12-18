@@ -19,6 +19,8 @@ import {
   isArchivedCustomer,
   customersWithoutMobile,
   customerMonthlyAchievement,
+  customerExcelPlaceColumns,
+  customerExcelRow,
 } from './customerInfoTemplate';
 
 const HEADERS = ['ACCOUNT ID', 'CUSTOMER NAME', 'STREET NAME', 'BRANCH NAME', 'DISTRICT NAME', 'CUSTOMER CLASS', 'METER ID', 'METER STATUS', 'LAST METER READ', 'DAILY AVERAGE', 'NO OF WATER SA', 'WATER SA STATUS', 'NO OF SEWER SA', 'SEWER SA STATUS', 'SMART METER', 'CURRENT BALANCE', 'DUE AMOUNT', 'LAST METER CHANGE DATE', 'PREMISE TYPE'];
@@ -589,4 +591,19 @@ test('audit 17:13 customer quality/archive/no-mobile/monthly achievement', () =>
   const diff = diffCustomerRecords(recs, recs.map((r, i) => i === 0 ? { ...r, currentBalance: 250 } : r));
   assert.equal(diff.balanceChanged, 1);
   assert.deepEqual([diff.balanceChanges[0].from, diff.balanceChanges[0].to], [100, 250]);
+});
+
+test('excel export carries map district/street naming, not only raw cells', () => {
+  const parsed = parseCustomerRows(sheet([row()]));
+  const rec = { ...parsed.records[0], district: 'حي المخطط', street: 'شارع الملك فهد', districtManual: true, streetManual: true };
+  // original headers already have DISTRICT/STREET: current values win
+  assert.deepEqual(customerExcelPlaceColumns(HEADERS), []);
+  const out = customerExcelRow(rec, HEADERS, []);
+  assert.equal(out[HEADERS.indexOf('DISTRICT NAME')], 'حي المخطط');
+  assert.equal(out[HEADERS.indexOf('STREET NAME')], 'شارع الملك فهد');
+  assert.equal(out[HEADERS.indexOf('BRANCH NAME')], 'الغزالة');
+  // file without place columns: appended الحي/الشارع columns carry them
+  const bare = ['ACCOUNT ID', 'METER ID'];
+  assert.deepEqual(customerExcelPlaceColumns(bare), ['district', 'street']);
+  assert.deepEqual(customerExcelRow(rec, bare, ['district', 'street']).slice(2), ['حي المخطط', 'شارع الملك فهد']);
 });

@@ -40,7 +40,7 @@ import {
   type FlowmeterGroupMap,
 } from '../utils/flowmeterLogic';
 import { extractFlowmeterReadingFromImage } from '../utils/flowmeterVisionClient';
-import { checkImageQuality, qualityWarningText } from '../utils/imageQuality';
+import { enhanceCanvasInPlace } from '../utils/imageEnhance';
 import { resolveTemplateLabels } from '../utils/templateLabels';
 import {
   collectRecordFieldSuggestions,
@@ -113,6 +113,9 @@ function fileToResizedDataUrl(
           return;
         }
         ctx.drawImage(img, 0, 0, w, h);
+        // يظبط الصورة بنفسه (إضاءة/تباين/حدّة) قبل الحفظ والقراءة،
+        // بدل ما يقول ليوسف إن الصورة مش كويسة وينبّه على كل الصور
+        enhanceCanvasInPlace(canvas);
         resolve(canvas.toDataURL('image/jpeg', quality));
       };
       img.onerror = () => resolve(String(reader.result));
@@ -430,11 +433,11 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   ) => {
     if (!file) return;
     const dataUrl = await fileToResizedDataUrl(file);
-    // 11) فحص جودة صورة العداد قبل الحفظ: ضباب/إضاءة + «بعد» نفس «قبل»
+    // الصورة اتحسّنت تلقائيًا في fileToResizedDataUrl؛ التنبيه الوحيد
+    // الباقي سلامة بيانات: «بعد» هي نفس «قبل» بالضبط
     const sameAsBefore =
       slot === 'after' && Boolean(draft.beforeImageDataUrl) && dataUrl === draft.beforeImageDataUrl;
-    const warning = qualityWarningText(await checkImageQuality(file).catch(() => null), sameAsBefore);
-    if (warning && !window.confirm(warning)) return;
+    if (sameAsBefore && !window.confirm('صورة «بعد» هي نفس صورة «قبل» بالضبط. حفظها رغم ذلك؟')) return;
     if (slot === 'before') {
       onChange({ beforeImageDataUrl: dataUrl, beforeImageName: file.name });
     } else {
@@ -830,8 +833,6 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                               const file = e.target.files?.[0];
                               e.currentTarget.value = '';
                               if (!file) return;
-                              const qualityWarning = qualityWarningText(await checkImageQuality(file).catch(() => null));
-                              if (qualityWarning && !window.confirm(qualityWarning)) return;
                               const [thumbUrl, ocrUrl] = await Promise.all([
                                 fileToResizedDataUrl(file, 420, 300, 0.85),
                                 fileToResizedDataUrl(file, 1280, 960, 0.92),

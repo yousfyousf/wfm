@@ -264,7 +264,7 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
       if (confirmed?.meterNumber) {
         // Confirmed before: register instantly, never ask again.
         confirmedReused += 1;
-        const photo = await compressImageFileToDataUrl(file, photoCompressionBudget());
+        const photo = await compressImageFileToDataUrl(file, { ...photoCompressionBudget(), enhance: true });
         cp.incoming.push({
           meterNumber: confirmed.meterNumber,
           source: 'manual',
@@ -288,7 +288,7 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
       const exactName = (name.match(/^(\d{8})\.[a-z0-9]+$/i) ?? [])[1] ?? '';
       if (exactName) {
         cp.counts.filename += 1;
-        const photo = await compressImageFileToDataUrl(file, photoCompressionBudget());
+        const photo = await compressImageFileToDataUrl(file, { ...photoCompressionBudget(), enhance: true });
         const savedEntry: MeterConfirmation = {
           meterNumber: exactName, fileName: name,
           confirmedAt: new Date().toISOString(), phash: phash || undefined, fileSize: blob.size,
@@ -349,7 +349,7 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
         }
         cp.unclear.push({
           fileName: name,
-          photo: await compressImageFileToDataUrl(file, photoCompressionBudget()),
+          photo: await compressImageFileToDataUrl(file, { ...photoCompressionBudget(), enhance: true }),
           kind: decision.action,
           options,
           gps: ocr.gps ?? null,
@@ -367,7 +367,7 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
         if (best.source === 'barcode') cp.counts.barcode += 1;
         else if (best.source === 'ocr') cp.counts.ocr += 1;
         else cp.counts.filename += 1;
-        const photo = await compressImageFileToDataUrl(file, photoCompressionBudget());
+        const photo = await compressImageFileToDataUrl(file, { ...photoCompressionBudget(), enhance: true });
         // Batched confirmation saves (every 25): loading+saving the
         // whole map per photo made big batches crawl; checkpoint
         // incoming entries still protect against re-asking.

@@ -10,6 +10,7 @@ import {
   resolveApiEndpoints,
 } from './telemetrySync';
 import { loadOperatorProfile } from './operatorProfile';
+import { enhanceCanvasInPlace } from './imageEnhance';
 import { toUserFacingError } from './userFacingError';
 import {
   getCustomProfanityRules,
@@ -198,7 +199,7 @@ function buildActorHeaders(): Record<string, string> {
 
 export async function compressImageFileToDataUrl(
   file: File,
-  options?: { maxSide?: number; maxDataUrlLength?: number; quality?: number }
+  options?: { maxSide?: number; maxDataUrlLength?: number; quality?: number; enhance?: boolean }
 ): Promise<string> {
   const maxSide = options?.maxSide ?? 480;
   const maxLen = options?.maxDataUrlLength ?? 120_000;
@@ -231,6 +232,8 @@ export async function compressImageFileToDataUrl(
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('المتصفح لا يدعم ضغط الصور حالياً.');
     ctx.drawImage(img, 0, 0, width, height);
+    // صور العدادات تتحسّن تلقائيًا قبل الحفظ بدل التنبيه على جودتها
+    if (options?.enhance) enhanceCanvasInPlace(canvas);
 
     let dataUrl = canvas.toDataURL('image/webp', quality);
     if (!dataUrl.startsWith('data:image/webp')) {

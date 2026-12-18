@@ -1,8 +1,8 @@
 /**
- * فحص جودة صورة العداد قبل الحفظ (طلب يوسف 2026-12-18 19:13،
- * الاقتراح 11 فقط): ضباب / إضاءة ضعيفة أو زائدة / تباين ضعيف،
- * حتى يعيد التصوير وهو لسه في الموقع. تحليل محلي بالكامل على
- * بكسلات مصغّرة — بلا أي مفتاح أو خدمة.
+ * قياس مؤشرات صورة العداد (إضاءة/تباين/حدّة) محليًا بالكامل.
+ * المؤشرات دي بتقود التحسين التلقائي في imageEnhance (طلب يوسف
+ * 2026-12-18 19:25: يظبط الصورة بنفسه بدل ما ينبّه عليها) —
+ * مفيش تنبيهات جودة للمستخدم بعد كده.
  */
 
 export interface ImageQualityMetrics {
@@ -80,53 +80,4 @@ export function assessImageQuality(metrics: ImageQualityMetrics): ImageQualityAs
     issues.push('الصورة ضبابية/مهزوزة');
   }
   return { ok: issues.length === 0, issues, metrics };
-}
-
-/** Decode an image source to a small grayscale plane and assess it.
- * Returns null when the image cannot be decoded (never block saving). */
-export async function checkImageQuality(
-  source: File | Blob | string,
-): Promise<ImageQualityAssessment | null> {
-  try {
-    const url = typeof source === 'string' ? source : URL.createObjectURL(source);
-    try {
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new Image();
-        el.onload = () => resolve(el);
-        el.onerror = reject;
-        el.src = url;
-      });
-      const maxSide = 320;
-      const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-      const width = Math.max(3, Math.round((img.naturalWidth || 3) * scale));
-      const height = Math.max(3, Math.round((img.naturalHeight || 3) * scale));
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) return null;
-      ctx.drawImage(img, 0, 0, width, height);
-      const data = ctx.getImageData(0, 0, width, height).data;
-      const gray = new Float32Array(width * height);
-      for (let i = 0, p = 0; i < data.length; i += 4, p++) {
-        gray[p] = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-      }
-      return assessImageQuality(analyzeGrayPixels(gray, width, height));
-    } finally {
-      if (typeof source !== 'string') URL.revokeObjectURL(url);
-    }
-  } catch {
-    return null;
-  }
-}
-
-/** Warning text shown before saving; null when quality is fine. */
-export function qualityWarningText(
-  assessment: ImageQualityAssessment | null,
-  sameAsBefore = false,
-): string | null {
-  const issues = [...(assessment && !assessment.ok ? assessment.issues : [])];
-  if (sameAsBefore) issues.push('صورة «بعد» هي نفس صورة «قبل» بالضبط');
-  if (issues.length === 0) return null;
-  return `تنبيه جودة الصورة: ${issues.join('، ')}. يُفضّل تعيد التصوير وانت لسه في الموقع. حفظ الصورة رغم ذلك؟`;
 }

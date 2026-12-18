@@ -60,8 +60,10 @@ import {
   isArchivedCustomer,
   customersWithoutMobile,
   customerMonthlyAchievement,
+  customerExcelPlaceColumns,
+  customerExcelRow,
 } from '../utils/customerInfoTemplate';
-import { checkImageQuality, qualityWarningText } from '../utils/imageQuality';
+import { enhanceImageFile } from '../utils/imageEnhance';
 import { aiMapColumnsClient, aiSummarizeClient } from '../utils/aiAssistClient';
 import { loadIdbValue, loadIdbValueResult, saveIdbValue } from '../utils/appStorage';
 import { compressImageFileToDataUrl } from '../utils/socialClient';
@@ -982,16 +984,12 @@ export function CustomerInfoTemplateView({
   };
 
   const setPhoto = async (rec: CustomerRecord, field: (typeof PHOTO_FIELDS)[number]['key'], file: File | null) => {
-    if (file) {
-      // 11) فحص جودة صورة العداد قبل الحفظ: ضباب/إضاءة ضعيفة
-      const warning = qualityWarningText(await checkImageQuality(file).catch(() => null));
-      if (warning && !window.confirm(warning)) return;
-    }
     if (file && rec.meterId) {
       // Verify the barcode printed on the meter in the photo matches the
       // table meter number before saving; warn on mismatch (no API key).
       try {
-        const code = (await decodeMeterBarcode(file).catch(() => null)) || (await readMeterNumberByOcr(file).catch(() => ''));
+        const enhanced = await enhanceImageFile(file);
+        const code = (await decodeMeterBarcode(enhanced).catch(() => null)) || (await readMeterNumberByOcr(enhanced).catch(() => ''));
         if (code && code.replace(/\D/g, '').replace(/^0+(?=\d)/, '') !== rec.meterId.replace(/\D/g, '').replace(/^0+(?=\d)/, '')) {
           const proceed = window.confirm(
             `تنبيه: رقم العداد المقروء من الصورة (${code}) لا يطابق رقم العداد في الجدول (${rec.meterId}). حفظ الصورة رغم ذلك؟`
@@ -1001,7 +999,7 @@ export function CustomerInfoTemplateView({
       } catch { /* unreadable barcode: save photo without blocking */ }
     }
     const photos = { ...rec.photos };
-    if (file) photos[field] = await compressImageFileToDataUrl(file, photoCompressionBudget());
+    if (file) photos[field] = await compressImageFileToDataUrl(file, { ...photoCompressionBudget(), enhance: true });
     else delete photos[field];
     const next = { ...rec, photos };
     await updateRecord(next);
@@ -1016,10 +1014,14 @@ export function CustomerInfoTemplateView({
       const ws = wb.addWorksheet('بيانات العملاء والعدادات');
       const baseHeaders = state.headers.length ? state.headers : ['ACCOUNT ID', 'CUSTOMER NAME', 'METER ID', 'METER STATUS', 'WATER SA STATUS', 'SEWER SA STATUS'];
       const replacedCols = replacedMeterColumnCount(records);
-      ws.addRow([...baseHeaders, ...Array.from({ length: replacedCols }, (_, i) => `العداد المستبدل ${i + 1}`), ...PHOTO_FIELDS.map((f) => f.label)]);
+      // تسمية الحي/الشارع من الخريطة تطلع في Excel: القيم الحالية في
+      // أعمدتها الأصلية، أو عمودا «الحي»/«الشارع» لو الملف ما فيهوش
+      const placeCols = customerExcelPlaceColumns(baseHeaders);
+      const placeLabels = placeCols.map((c) => (c === 'district' ? 'الحي' : 'الشارع'));
+      ws.addRow([...baseHeaders, ...placeLabels, ...Array.from({ length: replacedCols }, (_, i) => `العداد المستبدل ${i + 1}`), ...PHOTO_FIELDS.map((f) => f.label)]);
       ws.getRow(1).font = { bold: true };
       records.forEach((r, i) => {
-        const row = ws.addRow([...baseHeaders.map((h) => r.raw[h] ?? ''), ...Array.from({ length: replacedCols }, (_, i) => { const rep = r.replacedMeters?.[i]; return rep ? `${rep.meterId} (${rep.replacedAt})` : ''; })]);
+        const row = ws.addRow([...customerExcelRow(r, baseHeaders, placeCols), ...Array.from({ length: replacedCols }, (_, i) => { const rep = r.replacedMeters?.[i]; return rep ? `${rep.meterId} (${rep.replacedAt})` : ''; })]);
         const hasPhoto = PHOTO_FIELDS.some((f) => r.photos[f.key]);
         if (hasPhoto) row.height = 72;
         PHOTO_FIELDS.forEach((f, j) => {
@@ -1031,13 +1033,13 @@ export function CustomerInfoTemplateView({
           // Floating image anchored to the cell (moves/resizes with
           // column/row) for compatibility with all Excel versions.
           ws.addImage(imageId, {
-            tl: { col: baseHeaders.length + replacedCols + j, row: i + 1 },
-            br: { col: baseHeaders.length + replacedCols + j + 1, row: i + 2 },
+            tl: { col: baseHeaders.length + placeCols.length + replacedCols + j, row: i + 1 },
+            br: { col: baseHeaders.length + placeCols.length + replacedCols + j + 1, row: i + 2 },
             editAs: 'twoCell',
           } as any);
         });
       });
-      PHOTO_FIELDS.forEach((_, j) => { ws.getColumn(baseHeaders.length + replacedCols + j + 1).width = 16; });
+      PHOTO_FIELDS.forEach((_, j) => { ws.getColumn(baseHeaders.length + placeCols.length + replacedCols + j + 1).width = 16; });
       const buf = await wb.xlsx.writeBuffer();
       const url = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
       const a = document.createElement('a');

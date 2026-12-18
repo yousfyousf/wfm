@@ -10,6 +10,7 @@ import {
   getCachedOperatorTokenHeader,
   resolveApiEndpoints,
 } from './telemetrySync';
+import { enhanceCanvasInPlace } from './imageEnhance';
 
 export interface GeminiMeterReading {
   meterNumber: string | null;
@@ -44,6 +45,8 @@ async function downscaledDataUrl(file: File | Blob, maxSide = 1280): Promise<str
     if (!ctx) return null;
     ctx.drawImage(bitmap, 0, 0, w, h);
     bitmap.close?.();
+    // المفاتيح تستلم صورة محسّنة جاهزة بدل الصورة الصعبة زي ما هي
+    enhanceCanvasInPlace(canvas);
     return canvas.toDataURL('image/jpeg', 0.85);
   } catch {
     return null;

@@ -9,6 +9,8 @@
  * Everything is on-device; no API key, no AI service.
  */
 
+import { enhanceCanvasInPlace } from './imageEnhance';
+
 /** Barcode-only formats (QR removed everywhere, audit 17:13): the
  *  native BarcodeDetector names and the ZXing BarcodeFormat names. */
 export const BARCODE_ONLY_NATIVE_FORMATS = [
@@ -268,10 +270,11 @@ export async function decodeMeterBarcode(file: File | Blob): Promise<string | nu
     canvas.height = sideways ? dw : dh;
     const ctx = canvas.getContext('2d');
     if (!ctx) return canvas;
-    ctx.filter = filter;
+    ctx.filter = filter === 'enhance' ? 'none' : filter;
     ctx.translate(canvas.width / 2, canvas.height / 2);
     ctx.rotate((rotateDeg * Math.PI) / 180);
     ctx.drawImage(bitmap, sx, sy, sw, sh, -dw / 2, -dh / 2, dw, dh);
+    if (filter === 'enhance') enhanceCanvasInPlace(canvas);
     return canvas;
   };
 
@@ -280,6 +283,9 @@ export async function decodeMeterBarcode(file: File | Blob): Promise<string | nu
     [90, null, 1, 'none'],
     [270, null, 1, 'none'],
     [180, null, 1, 'none'],
+    [0, null, 1, 'enhance'],
+    [90, null, 1, 'enhance'],
+    [270, null, 1, 'enhance'],
     [0, null, 1, 'grayscale(1) contrast(1.6) brightness(1.05)'],
     [90, null, 1, 'grayscale(1) contrast(1.6) brightness(1.05)'],
     [270, null, 1, 'grayscale(1) contrast(1.6) brightness(1.05)'],
