@@ -8,7 +8,7 @@ import {
   getCachedOperatorTokenHeader,
   resolveApiEndpoints,
 } from './telemetrySync';
-import { readMeterNumberByOcr } from './meterOcr';
+import { readMeterPhotoByOcr, meterOcrEngineError } from './meterOcr';
 
 export async function postAiJson<T>(apiPath: string, body: unknown, timeoutMs = 45_000): Promise<{ ok: boolean; data: T | null; error: string }> {
   await ensureOperatorSessionToken().catch(() => null);
@@ -87,7 +87,8 @@ export async function testBuiltInOcr(expected = '12345678'): Promise<VisionTestL
     const { blob } = makeMeterTestImage(expected);
     const file = await blob;
     if (!file) return { label: 'المدمج داخل البرنامج', ok: false, detail: 'تعذر توليد صورة الاختبار.' };
-    const read = await readMeterNumberByOcr(file);
+    const result = await readMeterPhotoByOcr(file);
+    const read = result.number || (result.candidates?.includes(expected) ? expected : (result.candidates?.[0] ?? ''));
     const secs = ((Date.now() - started) / 1000).toFixed(1);
     return {
       label: 'المدمج داخل البرنامج',
@@ -96,7 +97,7 @@ export async function testBuiltInOcr(expected = '12345678'): Promise<VisionTestL
         ? `قرأ ${read} صح في ${secs} ثانية (بدون مفاتيح).`
         : read
           ? `قرأ ${read} بدل ${expected} (${secs} ثانية).`
-          : `لم يقرأ الرقم من صورة الاختبار (${secs} ثانية) — جرّب صورة عداد حقيقية، فالمدمج مُقاس على صورك الحقيقية.`,
+          : `لم يقرأ الرقم من صورة الاختبار (${secs} ثانية)${meterOcrEngineError() ? ` — ${meterOcrEngineError()}` : ''} — جرّب صورة عداد حقيقية، فالمدمج مُقاس على صورك الحقيقية.`,
     };
   } catch (e) {
     return { label: 'المدمج داخل البرنامج', ok: false, detail: e instanceof Error ? e.message : 'فشل اختبار المدمج.' };

@@ -74,8 +74,37 @@ async function postVision<T>(apiPath: string, file: File | Blob): Promise<T | nu
         return data.extraction;
       }
       if (data?.error) lastGeminiError = data.error;
-      // Auth/quota/missing-key answers will not change per endpoint.
-      if (resp.status === 401 || resp.status === 429 || resp.status === 503) return null;
+      if (resp.status === 401) {
+        // Stale operator token (republish/secret rotation): force a
+        // fresh session once and retry — previously this silently
+        // disabled the API tier for every photo (2026-12-18 18:29).
+        const fresh = await ensureOperatorSessionToken({ forceRefresh: true }).catch(() => null);
+        if (fresh) {
+          const retry = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest',
+              'X-Operator-Token': fresh,
+            },
+            body: JSON.stringify({ imageDataUrl }),
+            signal: AbortSignal.timeout(20_000),
+          }).catch(() => null);
+          const retryData = retry
+            ? ((await retry.json().catch(() => null)) as { ok?: boolean; error?: string; extraction?: T } | null)
+            : null;
+          if (retry?.ok && retryData?.ok && retryData.extraction) {
+            lastGeminiError = null;
+            return retryData.extraction;
+          }
+          if (retryData?.error) lastGeminiError = retryData.error;
+        } else {
+          lastGeminiError = 'القراءة الذكية تحتاج جلسة مزامنة معتمدة — فعّل المزامنة من البرنامج أو أكمل بالمحلي.';
+        }
+        return null;
+      }
+      // Quota/missing-key answers will not change per endpoint.
+      if (resp.status === 429 || resp.status === 503) return null;
     } catch (err) {
       lastGeminiError =
         err instanceof Error && err.name === 'TimeoutError'

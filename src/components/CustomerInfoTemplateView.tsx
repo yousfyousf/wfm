@@ -140,6 +140,15 @@ export function CustomerInfoTemplateView({
   const [pending, setPending] = useState<{ records: CustomerRecord[]; headers: string[]; executionDate: string | null; sourceName: string; diff: CustomerDiff } | null>(null);
   const [editing, setEditing] = useState<CustomerRecord | null>(null);
   const [busy, setBusy] = useState(false);
+  // Alerts bar (2026-12-18 18:28): collapsed by default so the
+  // page is not one long scroll; one bar opens all, one hides.
+  const [alertsOpen, setAlertsOpen] = useState<boolean>(() => {
+    try { return localStorage.getItem('balaghat_customer_alerts_open') === '1'; } catch { return false; }
+  });
+  const toggleAlerts = () => setAlertsOpen((v) => {
+    try { localStorage.setItem('balaghat_customer_alerts_open', v ? '0' : '1'); } catch { /* ignore */ }
+    return !v;
+  });
   const fileRef = useRef<HTMLInputElement>(null);
   const coordFileRef = useRef<HTMLInputElement>(null);
   const [coordSummary, setCoordSummary] = useState<string | null>(null);
@@ -1379,7 +1388,15 @@ export function CustomerInfoTemplateView({
       {/* تنبيهات */}
       {state.records.length > 0 && (
         <div className="rounded-2xl border border-amber-400/50 bg-amber-50 dark:bg-amber-500/10 p-4 text-xs text-amber-900 dark:text-amber-100 space-y-1.5" data-testid="customer-info-alerts">
-          <div className="font-extrabold flex items-center gap-1.5"><AlertTriangle className="w-4 h-4" /> تنبيهات تستحق المتابعة — على آخر ملف{state.executionDate ? ` (تاريخ التنفيذ ${state.executionDate})` : ''}</div>
+          <button type="button" onClick={toggleAlerts} aria-expanded={alertsOpen}
+            className="w-full font-extrabold flex items-center justify-between gap-2 text-start" data-testid="customer-info-alerts-toggle">
+            <span className="flex items-center gap-1.5"><AlertTriangle className="w-4 h-4" /> تنبيهات تستحق المتابعة — على آخر ملف{state.executionDate ? ` (تاريخ التنفيذ ${state.executionDate})` : ''}</span>
+            <span className="shrink-0 rounded-lg border border-amber-500/50 px-2.5 py-1">{alertsOpen ? 'إخفاء التنبيهات ▲' : 'عرض الكل ▼'}</span>
+          </button>
+          {!alertsOpen && (
+            <p>قراءات قديمة {alerts.staleRead30.length.toLocaleString('en-US')} · حسابات مكررة {indicators.duplicateAccountIds} · عدادات مكررة {indicators.duplicateMeterIds} — اضغط «عرض الكل» لفتحها، و«إخفاء» لطيّها.</p>
+          )}
+          {alertsOpen && (<>
           {(() => { const sum = latestFileSummary(state.records, state.executionDate); return (
             <p data-testid="customer-info-latest-summary">
               ملخص آخر ملف: متوسط الكمية اليومية <strong>{sum.averageDailyQuantity.toLocaleString('en-US')}</strong> ·
@@ -1391,7 +1408,7 @@ export function CustomerInfoTemplateView({
           <p>قراءات أقدم من 30 يومًا: {alerts.staleRead30.length} (أقدم من 90 يومًا: {alerts.staleRead90}، أقدم من سنة: {alerts.staleRead365}) · بلا تاريخ قراءة: {alerts.noReadDate}</p>
           <p>أرقام حساب مكررة (المفروض صفر — رقم الحساب لا يتشابه): <strong>{indicators.duplicateAccountIds}</strong> رقمًا على {alerts.duplicateAccounts.reduce((a, g) => a + g.records.length, 0)} سجلًا</p>
           {alerts.duplicateAccounts.length > 0 && (
-            <div className="space-y-2" data-testid="customer-info-duplicate-accounts">
+            <div className="space-y-2 max-h-72 overflow-auto" data-testid="customer-info-duplicate-accounts">
               {alerts.duplicateAccounts.slice(0, 50).map((g) => (
                 <div key={g.accountId} className="rounded-xl border border-red-400/50 bg-white/60 dark:bg-slate-900/40 p-2.5 space-y-1.5">
                   <div className="font-extrabold">حساب <span className="font-mono tabular-nums" dir="ltr">{g.accountId}</span> مكرر على {g.records.length} سجلات — اختر السجل الذي يبقى ويُدمج الباقي فيه:</div>
@@ -1411,7 +1428,7 @@ export function CustomerInfoTemplateView({
             </div>
           )}
           {duplicateCustomerGroups(state.records).length > 0 && (
-            <div className="space-y-2" data-testid="customer-info-duplicate-groups">
+            <div className="space-y-2 max-h-72 overflow-auto" data-testid="customer-info-duplicate-groups">
               <div className="font-extrabold">مسجل أكثر من مرة (حساب أو عداد): {duplicateCustomerGroups(state.records).length} مجموعة — الأحدث آخر تحديث هو الذي يبقى:</div>
               {duplicateCustomerGroups(state.records).slice(0, 50).map((g) => (
                 <div key={g.id} className="rounded-xl border border-red-400/50 bg-white/60 dark:bg-slate-900/40 p-2.5 space-y-1">
@@ -1429,6 +1446,8 @@ export function CustomerInfoTemplateView({
           )}
           <p>أرقام عداد مكررة على أكثر من حساب: {indicators.duplicateMeterIds} رقمًا ({alerts.duplicateMeters.length} سجلًا) · شكاوى فاتورة عالية نشطة: {indicators.highBillComplaints} · ترتيبات سداد: {indicators.paymentArrangements}</p>
           <p>متوسط الاستهلاك اليومي متاح لـ{indicators.dailyAverageAvailable} سجلًا، أعلى قيمة {indicators.dailyAverageMax ?? '—'}.</p>
+          <button type="button" onClick={toggleAlerts} className="w-full rounded-lg border border-amber-500/50 px-2.5 py-1.5 font-extrabold">إخفاء التنبيهات ▲</button>
+          </>)}
         </div>
       )}
 

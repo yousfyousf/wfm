@@ -28,6 +28,7 @@ interface AiKeyMeta {
   enabled: boolean;
   addedAt?: string | null;
   last4?: string;
+  decryptOk?: boolean;
 }
 
 export default function GeminiKeySettings({
@@ -276,6 +277,11 @@ export default function GeminiKeySettings({
           {isEn ? 'Add key' : 'إضافة مفتاح'}
         </button>
       </div>
+      {(keys ?? []).some((k) => k.decryptOk === false) && (
+        <p className="mt-3 rounded-xl border border-red-400/60 bg-red-50 dark:bg-red-500/10 px-3 py-2 text-xs font-bold text-red-800 dark:text-red-200" data-testid="ai-keys-decrypt-warning">
+          تنبيه: مفتاح محفوظ لا يمكن فك تشفيره بعد تغيير سر الخادم (تدوير مفتاح Gemini البيئي) — احذفه وأعد إدخاله هنا حتى تعمل القراءة بالـAPI.
+        </p>
+      )}
       <div className="mt-4 border-t border-slate-200 dark:border-slate-700 pt-3 space-y-2">
         <button
           type="button"

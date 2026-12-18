@@ -15,7 +15,7 @@ import {
   startMeterBulkJob, resumeMeterBulkJobIfAny, subscribeMeterBulkJob,
   getMeterBulkJobState, dropMeterBulkUnclearAt, REGISTRY_KEY as BULK_REGISTRY_KEY,
   type BulkUnclearPhoto,
-  saveMeterConfirmation,
+  saveMeterConfirmation, saveMeterSkipped,
 } from '../utils/meterBulkJob';
 import { photoContentHash, createBarcodeOnlyReader } from '../utils/meterBarcode';
 import { photoCompressionBudget } from '../utils/customerSync';
@@ -244,15 +244,20 @@ export function MeterSearchView({
   const handleBulkPhotos = async (files: FileList) => {
     setMatchPrompt(null);
     setUnclearIndex(0);
-    await startMeterBulkJob(files);
+    await startMeterBulkJob(files, customers.map((r) => r.meterId));
     onNotify?.('info', 'بدأ تسجيل الصور في الخلفية — تنقّل في البرنامج عادي والمعالجة مكملة.');
   };
 
   const resolveUnclear = async (skip: boolean, chosen?: { value: string; source: string }) => {
     const current = unclear[unclearIndex];
     if (!current) return;
+    if (skip) {
+      // Skipped = decided: never ask about this photo again.
+      await saveMeterSkipped(current.blobHash ?? '', current.fileName, { phash: current.phash, fileSize: current.fileSize });
+    }
     if (!skip) {
-      const number = normalizeMeterNumber(chosen?.value ?? manualNumber);
+      const rawDigits = String(chosen?.value ?? manualNumber).replace(/\D/g, '');
+      const number = rawDigits.length === 8 ? rawDigits : normalizeMeterNumber(rawDigits);
       if (!/^\d{8}$/.test(number)) { onNotify?.('error', 'رقم العداد لازم يكون 8 أرقام بالضبط — صحّحه أو تخطَّ الصورة.'); return; }
       const entry: MeterRegistryEntry = {
         meterNumber: number,

@@ -87,7 +87,9 @@ export function meterNumberFromFileName(fileName: string): string {
   // already rejected above; a lone 8-digit date is not a meter either.
   const only = plausible[0];
   if (/^20\d{6}$/.test(only) && groups.length > 1) return '';
-  return normalizeMeterNumber(only);
+  // Keep all 8 digits incl. a leading zero: stripping it made
+  // 0xxxxxxx meters invalid and asked about every such photo.
+  return only;
 }
 
 export interface BulkPhotoResolution {
@@ -335,13 +337,21 @@ export function classifyBulkPhoto(
   ocrText?: string | null,
   ocrCandidates?: string[]
 ): BulkPhotoDecision {
+  const raw8 = (v: string | null | undefined) => {
+    const d = String(v ?? '').replace(/\D/g, '');
+    return d.length === 8 ? d : normalizeMeterNumber(v);
+  };
   const readings = [
-    normalizeMeterNumber(barcodeText) && { value: normalizeMeterNumber(barcodeText), source: 'barcode' as const },
-    normalizeMeterNumber(ocrText) && { value: normalizeMeterNumber(ocrText), source: 'ocr' as const },
+    raw8(barcodeText) && { value: raw8(barcodeText), source: 'barcode' as const },
+    raw8(ocrText) && { value: raw8(ocrText), source: 'ocr' as const },
     meterNumberFromFileName(fileName) && { value: meterNumberFromFileName(fileName), source: 'filename' as const },
   ].filter(Boolean) as Array<{ value: string; source: MeterNumberSource }>;
   const valid = readings.filter((r) => isValidMeterNumber(r.value));
-  if (!valid.length) return { action: 'manual', options: [] };
+  if (!valid.length) {
+    const cands = (ocrCandidates ?? []).map((c) => String(c).replace(/\D/g, '')).filter((c) => isValidMeterNumber(c));
+    if (cands.length === 1) return { action: 'auto', options: [{ value: cands[0], source: 'ocr' }] };
+    return { action: 'manual', options: [...new Set(cands)].map((value) => ({ value, source: 'ocr' as const })) };
+  }
   readings.splice(0, readings.length, ...valid);
   const distinct = [...new Map(readings.map((r) => [r.value, r])).values()];
   if (distinct.length === 1) return { action: 'auto', options: distinct };
@@ -363,12 +373,19 @@ export function classifyBulkPhoto(
   if (fromName && candidates.includes(fromName)) {
     return { action: 'auto', options: [{ value: fromName, source: 'filename' }, ...distinct.filter((d) => d.value !== fromName)] };
   }
-  // OCR off by one digit from the file name: digit error, name wins.
-  if (fromName && ocr && !barcode) {
-    const diff = [...fromName].filter((ch, i) => ch !== ocr[i]).length;
-    if (diff === 1) {
-      return { action: 'auto', options: [{ value: fromName, source: 'filename' }, ...distinct.filter((d) => d.value !== fromName)] };
-    }
+  // Exact 8-digit file name wins over ONE dissenting reading
+  // (2026-12-18 18:28: he was asked about EVERY photo — on-device
+  // OCR/barcode misreads differing by 2+ digits turned his
+  // meter-number-named batches into a question per photo). Only
+  // barcode+OCR agreeing together against the name (handled above
+  // as two-source agreement) overrides it.
+  if (fromName) {
+    return { action: 'auto', options: [{ value: fromName, source: 'filename' }, ...distinct.filter((d) => d.value !== fromName)] };
+  }
+  // Single OCR candidate rival with no other source: that is the
+  // only reading there is — register it instead of asking.
+  if (!barcode && !ocr && candidates.length === 1 && isValidMeterNumber(candidates[0])) {
+    return { action: 'auto', options: [{ value: candidates[0], source: 'ocr' }] };
   }
   return { action: 'choose', options: distinct };
 }

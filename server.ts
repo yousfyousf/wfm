@@ -121,7 +121,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.85';
+const APP_VERSION = '2.0.86';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -579,6 +579,10 @@ async function startServer() {
           (decryptAutomationSecret(e.keyEnc, serverEnv.dashboardSigningSecret) || '').slice(-4) ||
           '',
         source: 'dashboard',
+        // Rotating the env GEMINI_API_KEY changes the derived
+        // signing secret and makes dashboard keys undecryptable —
+        // surface it instead of silently having no API tier.
+        decryptOk: Boolean(decryptAutomationSecret(e.keyEnc, serverEnv.dashboardSigningSecret)),
       })),
       aiVisionConfigured: resolvedAiVisionKeys().length > 0,
       geminiKeyConfigured: Boolean(resolvedGeminiKey()),

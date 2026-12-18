@@ -16,6 +16,7 @@ import {
   type MeterRegistryEntry, type MeterRegistryState,
 } from './meterBarcode';
 import { readMeterPhotoByOcr, meterOcrEngineError } from './meterOcr';
+import { geminiVisionError } from './geminiVisionClient';
 import {
   startBackgroundJob, updateBackgroundJob, finishBackgroundJob,
   isBackgroundJobRunning,
@@ -28,6 +29,8 @@ export const REGISTRY_KEY = 'balaghat_idb_meter_registry_v1';
 export const CONFIRMATIONS_KEY = 'balaghat_idb_meter_confirmations_v1';
 export interface MeterConfirmation {
   meterNumber: string;
+  /** He skipped this photo: never ask about it again either. */
+  skipped?: boolean;
   fileName: string;
   confirmedAt: string;
   /** Perceptual hash: survives recompression/resize. */
@@ -89,6 +92,22 @@ export async function perceptualImageHash(file: File | Blob): Promise<string> {
   }
 }
 
+export async function saveMeterSkipped(
+  photoHash: string, fileName: string,
+  extra: { phash?: string; fileSize?: number } = {},
+): Promise<void> {
+  const all = await loadMeterConfirmations();
+  const entry: MeterConfirmation = {
+    meterNumber: '', skipped: true, fileName,
+    confirmedAt: new Date().toISOString(),
+    phash: extra.phash || undefined, fileSize: extra.fileSize || undefined,
+  };
+  if (photoHash) all[photoHash] = entry;
+  if (extra.phash) all[`phash:${extra.phash}`] = entry;
+  if (fileName && extra.fileSize) all[`name:${fileName}:${extra.fileSize}`] = entry;
+  await saveIdbValue(CONFIRMATIONS_KEY, all).catch(() => false);
+}
+
 export async function saveMeterConfirmation(
   photoHash: string,
   meterNumber: string,
@@ -110,6 +129,7 @@ export async function saveMeterConfirmation(
   await saveIdbValue(CONFIRMATIONS_KEY, all).catch(() => false);
 }
 const CHECKPOINT_KEY = 'balaghat_idb_meter_bulk_checkpoint_v1';
+const QUEUE_KEY = 'balaghat_idb_meter_bulk_queue_v1';
 const JOB_ID = 'meter-bulk-photos';
 
 export interface BulkUnclearPhoto {
@@ -145,6 +165,9 @@ interface Checkpoint {
   excluded: string[];
   counts: { barcode: number; ocr: number; filename: number };
   total: number;
+  /** Meter numbers already known (customers/registry): an OCR
+   *  candidate matching one settles ambiguity without asking. */
+  knownMeters?: string[];
 }
 
 let state: MeterBulkJobState = {
@@ -189,6 +212,26 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
   updateBackgroundJob(JOB_ID, cp.index);
   const confirmations = await loadMeterConfirmations();
   let confirmedReused = 0;
+  let autosSinceSave = 0;
+  let lastEmitAt = 0;
+  const emitThrottled = (force = false) => {
+    const now = Date.now();
+    if (force || now - lastEmitAt >= 250) { lastEmitAt = now; emit(); }
+  };
+  const yieldUi = () => new Promise((r) => setTimeout(r, 0));
+  // Already-registered meters/photos: re-uploading the same batch
+  // must not ask again even if a confirmation was lost (older
+  // version, skipped, cleared storage of one key).
+  const registryAtStart = await loadIdbValue<MeterRegistryState>(REGISTRY_KEY).catch(() => null);
+  const registeredMeters = new Set((registryAtStart?.entries ?? []).map((e) => e.meterNumber));
+  const registeredFileNames = new Map((registryAtStart?.entries ?? []).filter((e) => e.fileName).map((e) => [e.fileName, e.meterNumber]));
+  const knownMeters = new Set([...(cp.knownMeters ?? []), ...registeredMeters]);
+  // Identities already queued as unclear in THIS batch/checkpoint:
+  // the same photo twice in one batch was asked twice.
+  const unclearSeen = new Set<string>();
+  const identityKeys = (blobHash: string, phash: string, name: string, size: number) =>
+    [blobHash && `b:${blobHash}`, phash && `p:${phash}`, name && size && `n:${name}:${size}`].filter(Boolean) as string[];
+  for (const u of cp.unclear) for (const k of identityKeys(u.blobHash ?? '', u.phash ?? '', u.fileName, u.fileSize ?? 0)) unclearSeen.add(k);
 
   for (let i = cp.index; i < cp.queue.length; i++) {
     const { name, blob } = cp.queue[i];
@@ -199,6 +242,25 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
       const confirmed = findMeterConfirmation(confirmations, {
         blobHash, phash, fileName: name, fileSize: blob.size,
       });
+      if (confirmed?.skipped) {
+        cp.excluded.push(name);
+        cp.index = i + 1;
+        state = { ...state, done: cp.index, unclear: cp.unclear, excluded: cp.excluded };
+        emit();
+        updateBackgroundJob(JOB_ID, cp.index);
+        continue;
+      }
+      const nameMeter = registeredFileNames.get(name);
+      const fileNameDigits = (name.match(/\d{8}/) ?? [])[0] ?? '';
+      if (!confirmed?.meterNumber && (nameMeter || (fileNameDigits && registeredMeters.has(fileNameDigits)))) {
+        // Same photo/meter already registered: instant, no question.
+        confirmedReused += 1;
+        cp.index = i + 1;
+        state = { ...state, done: cp.index, unclear: cp.unclear, excluded: cp.excluded };
+        emit();
+        updateBackgroundJob(JOB_ID, cp.index);
+        continue;
+      }
       if (confirmed?.meterNumber) {
         // Confirmed before: register instantly, never ask again.
         confirmedReused += 1;
@@ -219,16 +281,65 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
         updateBackgroundJob(JOB_ID, cp.index);
         continue;
       }
+      // Fast path (18:30 heaviness): exact 8-digit file name is
+      // already decisive — running 17 barcode attempts + OCR
+      // variants per photo froze navigation. Register directly;
+      // GPS can still be proposed later from the stored photo.
+      const exactName = (name.match(/^(\d{8})\.[a-z0-9]+$/i) ?? [])[1] ?? '';
+      if (exactName) {
+        cp.counts.filename += 1;
+        const photo = await compressImageFileToDataUrl(file, photoCompressionBudget());
+        const savedEntry: MeterConfirmation = {
+          meterNumber: exactName, fileName: name,
+          confirmedAt: new Date().toISOString(), phash: phash || undefined, fileSize: blob.size,
+        };
+        if (blobHash) confirmations[blobHash] = savedEntry;
+        if (phash) confirmations[`phash:${phash}`] = savedEntry;
+        confirmations[`name:${name}:${blob.size}`] = savedEntry;
+        registeredMeters.add(exactName);
+        cp.incoming.push({
+          meterNumber: exactName, source: 'filename', photo,
+          photoHash: photoContentHash(photo), gps: null, fileName: name,
+          registeredAt: new Date().toISOString(), matchedCustomerKey: null,
+        });
+        cp.index = i + 1;
+        state = { ...state, done: cp.index, unclear: cp.unclear, excluded: cp.excluded };
+        emitThrottled();
+        updateBackgroundJob(JOB_ID, cp.index);
+        if (++autosSinceSave >= 25) {
+          autosSinceSave = 0;
+          await saveIdbValue(CONFIRMATIONS_KEY, { ...(await loadMeterConfirmations()), ...confirmations }).catch(() => false);
+          await saveIdbValue(CHECKPOINT_KEY, { ...cp, queue: [] }).catch(() => false);
+        }
+        await yieldUi();
+        continue;
+      }
       const code = await decodeMeterBarcode(file).catch(() => null);
       const ocr = code
         ? { number: '', hasMeterSignal: true, gps: null, candidates: [] as string[] }
         : await readMeterPhotoByOcr(file).catch(() => ({
             number: '', hasMeterSignal: false, gps: null, candidates: [] as string[],
           }));
-      const decision = classifyBulkPhoto(code, name, ocr.number, ocr.candidates);
+      let decision = classifyBulkPhoto(code, name, ocr.number, ocr.candidates);
+      if (decision.action !== 'auto') {
+        const knownHit = [...decision.options.map((o) => o.value), ...(ocr.candidates ?? [])]
+          .find((v) => knownMeters.has(v));
+        if (knownHit) decision = { action: 'auto', options: [{ value: knownHit, source: 'ocr' }] };
+      }
       if (decision.action === 'manual' && !ocr.hasMeterSignal) {
         cp.excluded.push(name);
       } else if (decision.action !== 'auto') {
+        const keys = identityKeys(blobHash, phash, name, blob.size);
+        if (keys.some((k) => unclearSeen.has(k))) {
+          // Same photo already waiting for his answer: ask once.
+          cp.excluded.push(name);
+          cp.index = i + 1;
+          state = { ...state, done: cp.index, unclear: cp.unclear, excluded: cp.excluded };
+          emit();
+          updateBackgroundJob(JOB_ID, cp.index);
+          continue;
+        }
+        for (const k of keys) unclearSeen.add(k);
         const options = [...decision.options];
         // Uncertain OCR rivals (one digit unsure) become choices too.
         for (const cand of ocr.candidates ?? []) {
@@ -257,15 +368,17 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
         else if (best.source === 'ocr') cp.counts.ocr += 1;
         else cp.counts.filename += 1;
         const photo = await compressImageFileToDataUrl(file, photoCompressionBudget());
-        // Save immediately (merged), not only at batch end: an
-        // interruption must not lose confirmations and re-ask.
-        await saveMeterConfirmation(blobHash, best.value, name, { phash, fileSize: blob.size });
+        // Batched confirmation saves (every 25): loading+saving the
+        // whole map per photo made big batches crawl; checkpoint
+        // incoming entries still protect against re-asking.
         const savedEntry: MeterConfirmation = {
           meterNumber: best.value, fileName: name,
           confirmedAt: new Date().toISOString(), phash: phash || undefined, fileSize: blob.size,
         };
         if (blobHash) confirmations[blobHash] = savedEntry;
         if (phash) confirmations[`phash:${phash}`] = savedEntry;
+        if (name && blob.size) confirmations[`name:${name}:${blob.size}`] = savedEntry;
+        registeredMeters.add(best.value);
         cp.incoming.push({
           meterNumber: best.value,
           source: best.source as MeterRegistryEntry['source'],
@@ -285,7 +398,7 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
     emit();
     updateBackgroundJob(JOB_ID, cp.index);
     // Checkpoint regularly so an interruption resumes, not restarts.
-    if (i % 5 === 4) await saveIdbValue(CHECKPOINT_KEY, cp).catch(() => false);
+    if (i % 10 === 9) await saveIdbValue(CHECKPOINT_KEY, { ...cp, queue: [] }).catch(() => false);
     await new Promise((r) => setTimeout(r, 0));
   }
 
@@ -297,6 +410,7 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
   const merged = mergeMeterRegistry(saved?.entries ? saved : EMPTY_METER_REGISTRY, cp.incoming);
   await saveIdbValue(REGISTRY_KEY, merged.state);
   await deleteIdbValue(CHECKPOINT_KEY).catch(() => false);
+  await deleteIdbValue(QUEUE_KEY).catch(() => false);
   const duplicatePhotoAlerts = merged.duplicatePhotos.map(
     (d) => `تنبيه: نفس الصورة مسجلة لعدادين مختلفين: ${d.meters.join(' و ')} — راجعها.`
   );
@@ -306,6 +420,7 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
     `مكرر ${merged.duplicates} · تحتاج تأكيدك/توضيحك ${cp.unclear.length} · مستثناة بلا عداد ${cp.excluded.length}.` +
     (confirmedReused ? ` · ${confirmedReused} صورة مؤكدة من قبل سُجّلت فورًا دون سؤال` : '') +
     (meterOcrEngineError() ? ` تنبيه: ${meterOcrEngineError()}` : '') +
+    (geminiVisionError() ? ` تنبيه القراءة الذكية (API): ${geminiVisionError()}` : '') +
     (duplicatePhotoAlerts.length ? ` ${duplicatePhotoAlerts.join(' ')}` : '');
   state = {
     running: false, done: cp.total, total: cp.total, report,
@@ -317,7 +432,7 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
 }
 
 /** Start a new bulk batch in the background. Returns immediately. */
-export async function startMeterBulkJob(files: FileList | File[]): Promise<void> {
+export async function startMeterBulkJob(files: FileList | File[], knownMeters: string[] = []): Promise<void> {
   if (isBackgroundJobRunning(JOB_ID) || state.running) return;
   const list = Array.from(files as ArrayLike<File>);
   const cp: Checkpoint = {
@@ -325,8 +440,10 @@ export async function startMeterBulkJob(files: FileList | File[]): Promise<void>
     index: 0, incoming: [], unclear: [], excluded: [],
     counts: { barcode: 0, ocr: 0, filename: 0 },
     total: list.length,
+    knownMeters: [...new Set(knownMeters.map((m) => String(m).replace(/\D/g, '')).filter((m) => m.length === 8))],
   };
-  await saveIdbValue(CHECKPOINT_KEY, cp).catch(() => false);
+  await saveIdbValue(QUEUE_KEY, cp.queue).catch(() => false);
+  await saveIdbValue(CHECKPOINT_KEY, { ...cp, queue: [] }).catch(() => false);
   void runCheckpoint(cp).catch(() => {
     state = { ...state, running: false };
     emit();
@@ -338,7 +455,11 @@ export async function startMeterBulkJob(files: FileList | File[]): Promise<void>
 export async function resumeMeterBulkJobIfAny(): Promise<boolean> {
   if (state.running || isBackgroundJobRunning(JOB_ID)) return false;
   const cp = await loadIdbValue<Checkpoint>(CHECKPOINT_KEY).catch(() => null);
-  if (!cp || !Array.isArray(cp.queue) || cp.index >= cp.queue.length) return false;
+  if (!cp) return false;
+  if (!Array.isArray(cp.queue) || cp.queue.length === 0) {
+    cp.queue = (await loadIdbValue<Checkpoint['queue']>(QUEUE_KEY).catch(() => null)) ?? [];
+  }
+  if (!Array.isArray(cp.queue) || cp.index >= cp.queue.length) return false;
   void runCheckpoint(cp).catch(() => {
     state = { ...state, running: false };
     emit();

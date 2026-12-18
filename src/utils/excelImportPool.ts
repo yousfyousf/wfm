@@ -36,7 +36,9 @@ const FILE_WATCHDOG_MS = 180_000;
  */
 export function importWorkerCount(cores?: number, deviceMemoryGb?: number): number {
   const c = Math.max(1, Math.floor(cores ?? 4));
-  let count = Math.min(16, Math.max(2, c - 2));
+  // Half the cores max (18:30: 16 workers starved navigation);
+  // the UI/main thread must always have room to move between pages.
+  let count = Math.min(8, Math.max(2, Math.ceil(c / 2)));
   if (deviceMemoryGb !== undefined && deviceMemoryGb > 0) {
     if (deviceMemoryGb <= 2) count = Math.min(count, 2);
     else if (deviceMemoryGb <= 4) count = Math.min(count, 4);

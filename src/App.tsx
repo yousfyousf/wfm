@@ -279,6 +279,7 @@ import {
 } from './utils/realtimeOneDriveSync';
 import { useAppearance } from './utils/appearance';
 import { AppearanceModal, AppearanceTriggerButton } from './components/AppearanceModal';
+import SyncStatusModal from './components/SyncStatusModal';
 import { SudokuGameModal } from './components/SudokuGameModal';
 import { BrandLogoIcon } from './components/BrandLogoIcon';
 import { triggerDownloadFromBlob } from './utils/bulkExport';
@@ -530,6 +531,7 @@ export default function App() {
   } = useAppearance();
   const { language, t, isRtl } = useLanguage();
   const [appearanceModalOpen, setAppearanceModalOpen] = useState<boolean>(false);
+  const [syncModalOpen, setSyncModalOpen] = useState<boolean>(false);
   const [sudokuModalOpen, setSudokuModalOpen] = useState<boolean>(false);
   const [programName, setProgramName] = useState<string>(() => getStoredProgramName(language));
   const [excelStyleConfig, setExcelStyleConfig] = useState<ExcelTableStyleConfig>(() =>
@@ -5760,6 +5762,7 @@ export default function App() {
                   data-sync-state={syncStateAttr}
                   data-pending-count={String(pendingTotal)}
                   onClick={() => {
+                    setSyncModalOpen(true);
                     if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
                       setIsOnline(true);
                       setSyncIssueMessage(null);
@@ -7008,6 +7011,17 @@ export default function App() {
             setActivityLogOpen(false);
           }
         }}
+      />
+
+      <SyncStatusModal
+        open={syncModalOpen}
+        onClose={() => setSyncModalOpen(false)}
+        isOnline={isOnline}
+        isSyncing={isSyncFlushing || Boolean(outboxStatus?.isSyncing)}
+        pending={outboxStatus ? outboxStatus.pendingCount : syncQueue.length}
+        pendingBytes={(() => { try { return JSON.stringify(syncQueue).length; } catch { return 0; } })()}
+        lastError={outboxStatus?.lastError || syncIssueMessage}
+        onSyncAll={async () => { await runOrderedReconnectSyncRef.current(); }}
       />
 
       <AppearanceModal
