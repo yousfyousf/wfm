@@ -1,3 +1,4 @@
+import { BARCODE_ONLY_NATIVE_FORMATS, BARCODE_ONLY_ZXING_FORMATS } from './meterBarcode';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -68,4 +69,10 @@ test('matching with customers is optional and counts only unmatched entries', ()
 test('normalize strips leading zeros and non-digits', () => {
   assert.equal(normalizeMeterNumber(' 0106-03429 '), '10603429');
   assert.equal(normalizeMeterNumber(null), '');
+});
+
+test('audit 17:13 barcode only — no QR format in native or ZXing lists', () => {
+  assert.ok(!BARCODE_ONLY_NATIVE_FORMATS.some((f) => f.includes('qr')));
+  assert.ok(!BARCODE_ONLY_ZXING_FORMATS.some((f) => f.includes('QR')));
+  assert.ok(BARCODE_ONLY_ZXING_FORMATS.includes('CODE_128'));
 });

@@ -486,7 +486,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [searchFilter, setSearchFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState<ActionCategory>('ALL');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const [systemStatus, setSystemStatus] = useState<{ sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null; dbUsage?: { bytes: number; payloadBytes: number; limitBytes: number; percent: number; level: 'ok'|'notice'|'warning'|'critical' } | null } | null>(null);
+  const [systemStatus, setSystemStatus] = useState<{ sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null; dbUsage?: { kind?: string; bytes: number; payloadBytes: number; limitBytes: number; percent: number; level: 'ok'|'notice'|'warning'|'critical'; egressEstimate?: { measured: boolean; freeTransferLimitBytes: number; estimatedFullDownloadBytes: number; fullDownloadsToLimit: number | null; level: string } } | null } | null>(null);
   const [backupBusy, setBackupBusy] = useState<'download' | 'restore' | null>(null);
   // Security status loads independently of the big dashboard fetch:
   // gating it behind Promise.all of every endpoint left the page on
@@ -1094,7 +1094,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
-        getJsonFromBackendEndpoints<{ ok?: boolean; sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null; dbUsage?: { bytes: number; payloadBytes: number; limitBytes: number; percent: number; level: 'ok'|'notice'|'warning'|'critical' } | null }>('/api/dashboard/system-status', {
+        getJsonFromBackendEndpoints<{ ok?: boolean; sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null; dbUsage?: { kind?: string; bytes: number; payloadBytes: number; limitBytes: number; percent: number; level: 'ok'|'notice'|'warning'|'critical'; egressEstimate?: { measured: boolean; freeTransferLimitBytes: number; estimatedFullDownloadBytes: number; fullDownloadsToLimit: number | null; level: string } } | null }>('/api/dashboard/system-status', {
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
@@ -3718,7 +3718,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           <div data-testid="dashboard-db-quota-meter"
             className="rounded-xl border border-slate-300/60 dark:border-slate-600/60 px-4 py-3 text-xs sm:text-sm space-y-1.5">
             <div className="flex flex-wrap justify-between gap-2 font-bold">
-              <span>{isEn ? 'Database quota (free plan)' : 'كوتة قاعدة البيانات (الخطة المجانية)'}</span>
+              <span>{isEn ? 'Database STORAGE (free plan) — not transfer' : 'تخزين قاعدة البيانات (storage — الخطة المجانية) وليس النقل'}</span>
               <span dir="ltr">{(systemStatus.dbUsage.bytes / 1048576).toFixed(1)} MB / 1024 MB · {systemStatus.dbUsage.percent}%</span>
             </div>
             <div className="h-2.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
@@ -3730,6 +3730,13 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 ? `Stored data payload ≈ ${(systemStatus.dbUsage.payloadBytes / 1048576).toFixed(1)} MB. Sync sends changes only, photos are compressed and deferred in data-saver mode, so transfer stays low. Early alerts fire at 50% / 70% / 90%. Free fallback ready: a second free Neon project with a fresh quota (as done before) — tell Caesar at 70% and it will be prepared before anything fills.`
                 : `حجم البيانات المخزنة فعليًا ≈ ${(systemStatus.dbUsage.payloadBytes / 1048576).toFixed(1)}MB. المزامنة بالتغييرات فقط، والصور مضغوطة وتتأجل في وضع توفير البيانات، فحركة البيانات قليلة. التنبيه المبكر عند 50% و70% و90%. البديل المجاني جاهز: مشروع Neon مجاني ثانٍ بكوتة جديدة (زي ما اتعمل قبل كده) — بلّغ قيصر عند 70% ويتجهز قبل ما أي حاجة تمتلئ.`}
             </p>
+            {systemStatus.dbUsage.egressEstimate && (
+              <p className="text-[11px] leading-5 font-semibold" data-testid="dashboard-db-egress-estimate">
+                {isEn
+                  ? `Transfer/egress estimate (not measured from Neon): one full download ≈ ${(systemStatus.dbUsage.egressEstimate.estimatedFullDownloadBytes / 1048576).toFixed(1)} MB; the free 5 GB monthly transfer covers ≈ ${systemStatus.dbUsage.egressEstimate.fullDownloadsToLimit ?? '—'} full downloads. Version-checked sync sends changes only, so real transfer is far lower.${systemStatus.dbUsage.egressEstimate.level === 'warning' ? ' Warning: payload is large — watch transfer before it approaches the limit.' : ''}`
+                  : `تقدير نقل البيانات (egress — غير مقاس مباشرة من Neon): التنزيل الكامل الواحد ≈ ${(systemStatus.dbUsage.egressEstimate.estimatedFullDownloadBytes / 1048576).toFixed(1)}MB، وحد النقل المجاني 5GB شهريًا يكفي تقريبًا ${systemStatus.dbUsage.egressEstimate.fullDownloadsToLimit ?? '—'} تنزيلًا كاملًا. المزامنة بفحص النسخة ترسل التغييرات فقط فالنقل الفعلي أقل بكثير.${systemStatus.dbUsage.egressEstimate.level === 'warning' ? ' تنبيه: حجم البيانات كبير — راقب النقل قبل الاقتراب من الحد.' : ''}`}
+              </p>
+            )}
           </div>
         )}
 
@@ -3741,7 +3748,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             <strong>{isEn ? 'Database storage warning: ' : 'تنبيه مساحة قاعدة البيانات: '}</strong>
             {isEn
               ? `using ${systemStatus.dbUsage.percent}% of the free 1 GB storage (${(systemStatus.dbUsage.bytes / 1048576).toFixed(1)} MB). Download a full backup and tell Caesar before it fills up.`
-              : `المستخدم ${systemStatus.dbUsage.percent}% من مساحة الخطة المجانية 1GB (${(systemStatus.dbUsage.bytes / 1048576).toFixed(1)}MB). نزّل نسخة احتياطية كاملة وبلّغ قيصر قبل ما تمتلئ.`}
+              : `المستخدم ${systemStatus.dbUsage.percent}% من تخزين الخطة المجانية 1GB (storage) (${(systemStatus.dbUsage.bytes / 1048576).toFixed(1)}MB). نزّل نسخة احتياطية كاملة وبلّغ قيصر قبل ما تمتلئ.`}
           </div>
         )}
 

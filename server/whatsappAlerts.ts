@@ -15,6 +15,10 @@ import { createDurableVersionTracker } from './durableAdapter.js';
  *    (required outside the 24h customer-service window).
  */
 export interface WhatsAppSettings {
+  // Rejected automation (Telegram / group auto-register / Excel by
+  // Telegram-or-email) is permanently off: sanitizeWhatsAppSettings
+  // forces those legacy fields false/empty so no dashboard, backup
+  // restore, or old stored settings can ever re-enable them.
   /** Supervisor number that receives failure alerts (digits, intl format). */
   alertPhone: string;
   /** Display-only receiver/business number shown in the dashboard. */
@@ -43,7 +47,7 @@ export interface WhatsAppSettings {
   lastAlertError?: string;
   /** Daily/monthly Excel recipient entered in the dashboard (free email). */
   dailyExportEmail: string;
-  /** Telegram chat that receives confirmations + daily Excel. */
+  /** Legacy rejected field: always '' (Telegram removed). */
   telegramChatId: string;
   /** AES-GCM ciphertext only; never returned to the client. */
   telegramBotTokenEnc?: string;
@@ -74,8 +78,8 @@ export function sanitizeWhatsAppSettings(raw: unknown): WhatsAppSettings {
   return {
     alertPhone: sanitizePhoneField(m.alertPhone, 30).replace(/\D/g, ''),
     receiverPhone: sanitizePhoneField(m.receiverPhone, 30).replace(/\D/g, ''),
-    alertsEnabled: m.alertsEnabled !== false,
-    dailyExportEnabled: m.dailyExportEnabled === true,
+    alertsEnabled: false,
+    dailyExportEnabled: false,
     dailyExportHour: m.dailyExportHour === 3 ? 3 : 2,
     dailyExportMinute: Math.min(59, Math.max(0, Math.floor(Number(m.dailyExportMinute) || 0))),
     ...(typeof m.lastDailyExportAt === 'string'
@@ -93,9 +97,9 @@ export function sanitizeWhatsAppSettings(raw: unknown): WhatsAppSettings {
     ...(Number.isFinite(Number(m.lastDailyExportCount))
       ? { lastDailyExportCount: Math.max(0, Math.floor(Number(m.lastDailyExportCount))) }
       : {}),
-    monthlyExportEnabled: m.monthlyExportEnabled === true,
-    autoRegisterEnabled: m.autoRegisterEnabled !== false,
-    confirmationsEnabled: m.confirmationsEnabled !== false,
+    monthlyExportEnabled: false,
+    autoRegisterEnabled: false,
+    confirmationsEnabled: false,
     ...(typeof m.lastMonthlyExportAt === 'string'
       ? { lastMonthlyExportAt: m.lastMonthlyExportAt }
       : {}),
@@ -112,19 +116,8 @@ export function sanitizeWhatsAppSettings(raw: unknown): WhatsAppSettings {
       ? { lastMonthlyExportCount: Math.max(0, Math.floor(Number(m.lastMonthlyExportCount))) }
       : {}),
     ...(typeof m.lastAlertAt === 'string' ? { lastAlertAt: m.lastAlertAt } : {}),
-    dailyExportEmail: (() => {
-      const email = sanitizeTextField(m.dailyExportEmail, 160).trim().toLowerCase();
-      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : '';
-    })(),
-    telegramChatId: /^-?\d{1,20}$/.test(String(m.telegramChatId || '').trim())
-      ? String(m.telegramChatId).trim()
-      : '',
-    ...(sanitizeTextField(m.telegramBotTokenEnc, 600)
-      ? { telegramBotTokenEnc: sanitizeTextField(m.telegramBotTokenEnc, 600) }
-      : {}),
-    ...(sanitizeTextField(m.telegramWebhookSecretEnc, 600)
-      ? { telegramWebhookSecretEnc: sanitizeTextField(m.telegramWebhookSecretEnc, 600) }
-      : {}),
+    dailyExportEmail: '',
+    telegramChatId: '',
     ...(sanitizeTextField(m.geminiApiKeyEnc, 600)
       ? { geminiApiKeyEnc: sanitizeTextField(m.geminiApiKeyEnc, 600) }
       : {}),

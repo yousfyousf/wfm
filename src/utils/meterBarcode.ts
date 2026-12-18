@@ -4,10 +4,50 @@
  * Real-world failure that drove this: 132 photos, 0 linked, 130 barcodes
  * unreadable by a single ZXing pass — but the file names themselves were
  * the meter numbers (10603429.jpeg). So the number can come from three
- * sources, in this order of trust: barcode/QR printed on the meter,
+ * sources, in this order of trust: barcode printed on the meter (QR rejected by Youssef — barcode formats only),
  * numeric file name, or Youssef typing it for the unclear ones only.
  * Everything is on-device; no API key, no AI service.
  */
+
+/** Barcode-only formats (QR removed everywhere, audit 17:13): the
+ *  native BarcodeDetector names and the ZXing BarcodeFormat names. */
+export const BARCODE_ONLY_NATIVE_FORMATS = [
+  'code_128', 'code_39', 'code_93', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'itf', 'codabar',
+] as const;
+export const BARCODE_ONLY_ZXING_FORMATS = [
+  'CODE_128', 'CODE_39', 'CODE_93', 'EAN_13', 'EAN_8', 'UPC_A', 'UPC_E', 'ITF', 'CODABAR',
+] as const;
+
+/** Native detector restricted to 1D barcodes; null when unsupported. */
+export async function createBarcodeOnlyDetector(): Promise<any | null> {
+  const Detector = (window as any).BarcodeDetector;
+  if (!Detector) return null;
+  try {
+    const supported: string[] = Detector.getSupportedFormats
+      ? await Detector.getSupportedFormats()
+      : [...BARCODE_ONLY_NATIVE_FORMATS];
+    const formats = BARCODE_ONLY_NATIVE_FORMATS.filter((f) => supported.includes(f));
+    if (!formats.length) return null;
+    return new Detector({ formats });
+  } catch {
+    return null;
+  }
+}
+
+/** ZXing reader restricted to 1D barcodes (no QR/DataMatrix/Aztec). */
+export async function createBarcodeOnlyReader(): Promise<any> {
+  const [{ BrowserMultiFormatReader }, { BarcodeFormat, DecodeHintType }] = await Promise.all([
+    import('@zxing/browser'),
+    import('@zxing/library'),
+  ]);
+  const hints = new Map();
+  hints.set(
+    DecodeHintType.POSSIBLE_FORMATS,
+    BARCODE_ONLY_ZXING_FORMATS.map((name) => (BarcodeFormat as any)[name]).filter((v) => v !== undefined)
+  );
+  hints.set(DecodeHintType.TRY_HARDER, true);
+  return new BrowserMultiFormatReader(hints);
+}
 
 export type MeterNumberSource = 'barcode' | 'ocr' | 'filename' | 'manual' | 'template';
 
@@ -196,16 +236,15 @@ export async function decodeMeterBarcode(file: File | Blob): Promise<string | nu
   } catch {
     return null;
   }
-  const Detector = (window as any).BarcodeDetector;
-  if (Detector) {
+  const detector = await createBarcodeOnlyDetector();
+  if (detector) {
     try {
-      const codes = await new Detector().detect(bitmap);
+      const codes = await detector.detect(bitmap);
       if (codes?.[0]?.rawValue) return String(codes[0].rawValue);
     } catch { /* fall through to ZXing variants */ }
   }
 
-  const { BrowserMultiFormatReader } = await import('@zxing/browser');
-  const reader = new BrowserMultiFormatReader();
+  const reader = await createBarcodeOnlyReader();
   const MAX_SIDE = 1600;
 
   const makeCanvas = (
@@ -258,8 +297,8 @@ export async function decodeMeterBarcode(file: File | Blob): Promise<string | nu
   for (const args of attempts) {
     try {
       const canvas = makeCanvas(...args);
-      if (Detector) {
-        const codes = await new Detector().detect(canvas);
+      if (detector) {
+        const codes = await detector.detect(canvas);
         if (codes?.[0]?.rawValue) return String(codes[0].rawValue);
       }
       const result = reader.decodeFromCanvas(canvas);

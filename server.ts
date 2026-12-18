@@ -59,41 +59,9 @@ import {
 } from './server/socialStore.js';
 import { createWhatsAppSettingsStore } from './server/whatsappAlerts.js';
 import {
-  buildDailySummaryExcel,
-  buildFullMonthExcel,
-  isDailyExportDue,
-  isMonthlyExportDue,
-  previousMonthYear,
-  previousDayIso,
-  riyadhParts,
-} from './server/dailyWhatsAppExport.js';
-import {
-  parseWhatsAppMessage,
-  parsedToReportRecord,
-  stripRegisterCommand,
-} from './src/utils/whatsappImport.js';
-import {
   createWhatsAppImportStore,
   extractWhatsAppWebhookMessages,
 } from './server/whatsappImportStore.js';
-import {
-  buildFlowmeterWorkspaceRecord,
-  findDuplicateFlowmeterRecord,
-  flowmeterCommandHelpText,
-  isFlowmeterCommand,
-  isReportCommand,
-  parseFlowmeterCommand,
-  FLOWMETER_MONTHLY_TEMPLATE_ID,
-  looksLikeReportMessage,
-} from './server/whatsappCommands.js';
-import {
-  isTelegramConfigured,
-  parseTelegramUpdate,
-  sendTelegramDocument,
-  sendTelegramMessage,
-  telegramEnv,
-  verifyTelegramWebhookSecret,
-} from './server/telegramChannel.js';
 import {
   createMediaStore,
   parseByteRange,
@@ -105,7 +73,6 @@ import { createPostgresSocialAdapter } from './server/socialDurableStore.js';
 import {
   decryptAutomationSecret,
   encryptAutomationSecret,
-  generateWebhookSecret,
 } from './server/automationSecrets.js';
 import {
   buildFullBackupEnvelope,
@@ -154,7 +121,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.84';
+const APP_VERSION = '2.0.85';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -556,24 +523,6 @@ async function startServer() {
   });
   void whatsAppSettingsStore.refreshFromDurable().catch(() => undefined);
 
-  // Free automation activation from the dashboard (v2.0.39): selected
-  // daily-email recipient and Telegram chat/token live in the durable settings collection, so activation
-  // survives updates/republishes without editing publish env vars.
-  // Env vars remain a fallback for older deployments. Secrets are stored
-  // encrypted (token) or hashed (device key) and never returned.
-  const resolvedTelegramEnv = () => {
-    const settings = whatsAppSettingsStore.get();
-    const fromEnv = telegramEnv();
-    return {
-      botToken:
-        decryptAutomationSecret(settings.telegramBotTokenEnc, serverEnv.dashboardSigningSecret) ||
-        fromEnv.botToken,
-      chatId: settings.telegramChatId || fromEnv.chatId,
-      webhookSecret:
-        decryptAutomationSecret(settings.telegramWebhookSecretEnc, serverEnv.dashboardSigningSecret) ||
-        fromEnv.webhookSecret,
-    };
-  };
   // Owner-entered Gemini key (dashboard, AES-GCM ciphertext in durable
   // settings) wins over the publish-env GEMINI_API_KEY. The key value is
   // never returned to any client — only configured/source flags.
@@ -611,7 +560,7 @@ async function startServer() {
   };
   const publicAutomationSettings = () => {
     const settings = whatsAppSettingsStore.get();
-    const { telegramBotTokenEnc, telegramWebhookSecretEnc, geminiApiKeyEnc, aiApiKeys, ...rest } =
+    const { telegramBotTokenEnc: _tg1, telegramWebhookSecretEnc: _tg2, geminiApiKeyEnc, aiApiKeys, ...rest } =
       settings;
     return {
       ...rest,
@@ -641,37 +590,15 @@ async function startServer() {
         : (process.env.GEMINI_API_KEY || '').trim()
           ? 'env'
           : null,
-      telegramTokenConfigured: Boolean(
-        decryptAutomationSecret(telegramBotTokenEnc, serverEnv.dashboardSigningSecret) ||
-          telegramEnv().botToken
-      ),
     };
   };
 
-  // Supervisor alert on registration/import failure — free channels only
-  // (Telegram; v2.0.36 removed the potentially-paid WhatsApp Business API
-  // path from the UI/settings and from sending). Fire-and-forget with a
-  // small cooldown so failures cannot spam.
-  let lastSupervisorAlertAt = 0;
+  // Rejected paths stay rejected (audit 17:13): no Telegram, no
+  // group auto-registration, no Excel by Telegram/email caption.
+  // Failures are logged server-side; Youssef is alerted on WhatsApp
+  // by Caesar's monitoring, not by this server.
   const alertSupervisorOnFailure = (reason: string) => {
-    const settings = whatsAppSettingsStore.get();
-    if (!settings.alertsEnabled) return;
-    const telegram = resolvedTelegramEnv();
-    if (!isTelegramConfigured(telegram)) return;
-    if (Date.now() - lastSupervisorAlertAt < 5 * 60 * 1000) return;
-    lastSupervisorAlertAt = Date.now();
-    void sendTelegramMessage({
-      text: `تنبيه نظام المتابعة: حدثت مشكلة في تسجيل/استيراد البلاغات. ${reason}`,
-      env: telegram,
-    })
-      .then((outcome) => {
-        whatsAppSettingsStore.update(
-          outcome.ok
-            ? { lastAlertAt: new Date().toISOString(), lastAlertError: undefined }
-            : { lastAlertError: outcome.error || 'فشل إرسال تنبيه تيليجرام' }
-        );
-      })
-      .catch(() => undefined);
+    console.error('[wfm] registration/import failure:', reason);
   };
 
   // Signed, expiring media URLs: <video> cannot send auth headers, so the
@@ -1950,12 +1877,27 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         ])
       : null;
     const FREE_STORAGE_BYTES = 1024 * 1024 * 1024; // Neon free plan storage
+    const FREE_TRANSFER_BYTES = 5 * 1024 * 1024 * 1024; // Neon free monthly transfer (egress)
     const dbUsage = usage
       ? {
+          // This meter is STORAGE only — transfer/egress is estimated
+          // separately below and is NOT measured from Neon here.
+          kind: 'storage' as const,
           bytes: usage.bytes,
           payloadBytes: usage.payloadBytes,
           limitBytes: FREE_STORAGE_BYTES,
           percent: Math.min(100, Math.round((usage.bytes / FREE_STORAGE_BYTES) * 1000) / 10),
+          egressEstimate: {
+            measured: false,
+            freeTransferLimitBytes: FREE_TRANSFER_BYTES,
+            // One full payload download ≈ payloadBytes; version-checked
+            // sync normally transfers changes only, far less than this.
+            estimatedFullDownloadBytes: usage.payloadBytes,
+            fullDownloadsToLimit: usage.payloadBytes > 0
+              ? Math.floor(FREE_TRANSFER_BYTES / usage.payloadBytes)
+              : null,
+            level: usage.payloadBytes >= FREE_TRANSFER_BYTES / 10 ? 'warning' : 'ok',
+          },
           // Early-warning thresholds (Youssef 2026-12-18): 50% notice,
           // 70% warning, 90% critical — never a surprise full quota.
           level: usage.bytes >= FREE_STORAGE_BYTES * 0.9 ? 'critical'
@@ -3977,9 +3919,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       const appSecret = process.env.WHATSAPP_APP_SECRET || '';
       // Fail closed: without the app secret there is no way to tell a real
       // Meta delivery from a forged POST claiming the supervisor's number,
-      // and forged supervisor commands write reports/flowmeter readings
-      // straight into the supervisor workspace. The free Telegram
-      // intake does not use this endpoint, so refusing here costs nothing.
+      // and forged messages could pollute the pending-review queue.
       if (!appSecret) {
         res.status(503).json({
           ok: false,
@@ -4016,15 +3956,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       }
       await whatsAppImportStore.refreshFromDurable();
       const messages = extractWhatsAppWebhookMessages(payload);
-      const knownIds = new Set(
-        whatsAppImportStore.list().map((i) => i.messageId).filter(Boolean)
-      );
+      // Stored pending for manual review ONLY — never auto-registered.
       const outcome = whatsAppImportStore.addMessages(messages);
-      for (const message of messages) {
-        if (!message.messageId || !knownIds.has(message.messageId)) {
-          autoRegisterWhatsAppMessage(message);
-        }
-      }
       await whatsAppImportStore.flushPersistence().catch(() => undefined);
       // Always 200 for well-formed Meta deliveries (incl. status events).
       res.json({ ok: true, ...outcome });
@@ -4062,496 +3995,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true });
   });
 
-  // Always-on server-side registration: runs on the cloud intake whether
-  // or not the supervisor's device is on. Confident reports are saved
-  // immediately and confirmed to the supervisor on Telegram (free);
-  // doubtful ones stay pending and trigger a verify alert instead.
-  const notifySupervisorFree = (text: string) => {
-    // Confirmations/alerts go over the free Telegram channel only.
-    const telegram = resolvedTelegramEnv();
-    if (isTelegramConfigured(telegram)) {
-      void sendTelegramMessage({ text, env: telegram }).catch(() => undefined);
-    }
-  };
-  type AutoRegisterOutcome = {
-    status: 'registered' | 'duplicate' | 'needs_review' | 'pending' | 'refused' | 'failed';
-    detail: string;
-  };
-  const autoRegisterWhatsAppMessage = (
-    message: {
-      messageId: string;
-      from: string;
-      senderName: string;
-      text: string;
-    },
-    options?: {
-      /**
-       * Supervisor commands are executed only for the verified supervisor
-       * WhatsApp number. Chat intake (sender = display
-       * name) and Telegram intake pass false: a display name is not proof
-       * of identity, so commands there are treated as plain reports /
-       * sent to review instead of being executed.
-       */
-      allowCommands?: boolean;
-      /** Custom reply channel; default is Telegram to the supervisor (free). */
-      reply?: (text: string) => void;
-    }
-  ): AutoRegisterOutcome => {
-    const settings = whatsAppSettingsStore.get();
-    const allowCommands = options?.allowCommands !== false;
-    const replyToSender =
-      options?.reply ||
-      ((text: string) => {
-        // No WhatsApp Business API replies (potentially paid): the free
-        // confirmation path is Telegram to the supervisor.
-        notifySupervisorFree(text);
-      });
-    const markImportImported = () => {
-      const item = whatsAppImportStore
-        .list()
-        .find((i) => i.messageId === message.messageId && i.status === 'pending');
-      if (item) whatsAppImportStore.setStatus(item.id, 'imported');
-    };
-    const resolveSupervisorWorkspace = () =>
-      settings.alertPhone
-        ? userWorkspacesStore
-            .listSummaries()
-            .find(
-              (w) => (w.operatorPhone || '').replace(/\D/g, '').endsWith(settings.alertPhone.slice(-9))
-            )
-        : undefined;
-
-    // Explicit supervisor commands («سجل بلاغ» / «سجل قراءة فلوميتر») are
-    // executed only from the linked supervisor number; anyone else is
-    // refused and the supervisor is alerted. Commands run even when
-    // passive auto-registration is off — they are direct instructions.
-    const flowmeterCommand = isFlowmeterCommand(message.text);
-    const reportCommand = !flowmeterCommand && isReportCommand(message.text);
-    if ((flowmeterCommand || reportCommand) && !allowCommands) {
-      // Group-notification / Telegram intake: sender identity is a display
-      // name, not a verified number. A flowmeter command is never executed
-      // from here; it waits for review and the supervisor is alerted. A
-      // report command simply falls through as a normal report message.
-      if (flowmeterCommand) {
-        notifySupervisorFree(
-          'تنبيه نظام المتابعة: وصل أمر قراءة فلوميتر عبر الجروب/تيليجرام ولم يُنفَّذ تلقائياً (الأوامر تُنفَّذ من رقم المشرف فقط)؛ الرسالة بانتظار المراجعة في البرنامج.'
-        );
-        return {
-          status: 'needs_review',
-          detail: 'أمر فلوميتر من الجروب: لم يُنفَّذ تلقائياً وبانتظار المراجعة.',
-        };
-      }
-    } else if (flowmeterCommand || reportCommand) {
-      const supervisorDigits = settings.alertPhone.replace(/\D/g, '');
-      const senderDigits = message.from.replace(/\D/g, '');
-      if (!supervisorDigits) {
-        replyToSender(
-          'أوامر التسجيل غير مفعّلة بعد: يلزم ضبط رقم المشرف المربوط في لوحة التحكم (إعدادات واتساب) أولاً.'
-        );
-        return { status: 'refused', detail: 'رقم المشرف المربوط غير مضبوط بعد.' };
-      }
-      if (!senderDigits.endsWith(supervisorDigits.slice(-9))) {
-        replyToSender(
-          'تم رفض الأمر: أوامر تسجيل البلاغات وقراءات الفلوميتر تُنفَّذ فقط من رقم المشرف المربوط بالنظام.'
-        );
-        notifySupervisorFree(
-          `تنبيه نظام المتابعة: وصل أمر تسجيل واتساب من رقم غير مربوط (${message.from}) وتم رفضه ولم يُنفَّذ.`
-        );
-        return { status: 'refused', detail: 'أمر من رقم غير مربوط بالمشرف؛ تم الرفض.' };
-      }
-      if (flowmeterCommand) {
-        try {
-          const parsed = parseFlowmeterCommand(message.text, {
-            todayIso: riyadhParts(new Date()).date,
-          });
-          if (!parsed.ok || !parsed.data) {
-            replyToSender(flowmeterCommandHelpText(parsed));
-            return { status: 'needs_review', detail: flowmeterCommandHelpText(parsed) };
-          }
-          const data = parsed.data;
-          const supervisorWorkspace = resolveSupervisorWorkspace();
-          const targetKey = supervisorWorkspace?.userKey;
-          const existingWorkspace = targetKey
-            ? (userWorkspacesStore.getWorkspace(targetKey) as {
-                templateReports?: Record<string, Array<Record<string, unknown>>>;
-              } | null)
-            : null;
-          const existingReadings =
-            existingWorkspace?.templateReports?.[FLOWMETER_MONTHLY_TEMPLATE_ID] || [];
-          const duplicate = findDuplicateFlowmeterRecord(existingReadings, data);
-          if (duplicate) {
-            replyToSender(
-              `لم يتم التسجيل: توجد قراءة مسجلة مسبقاً لمنطقة «${data.region}» بتاريخ ${data.date} (قبل: ${duplicate.customValues?.flowmeter_reading_before ?? '-'}، بعد: ${duplicate.customValues?.flowmeter_reading ?? '-'}، الكمية: ${duplicate.customValues?.flowmeter_quantity ?? '-'}). لن يتم تكرارها أو استبدالها تلقائياً؛ عدّلها من قالب القراءة في البرنامج إن لزم.`
-            );
-            markImportImported();
-            return { status: 'duplicate', detail: 'قراءة فلوميتر مسجلة مسبقاً لنفس المنطقة والتاريخ.' };
-          }
-          const record = buildFlowmeterWorkspaceRecord(data, {
-            operatorName: message.senderName || 'المشرف (واتساب)',
-            operatorPhone: settings.alertPhone,
-          });
-          userWorkspacesStore.upsertWorkspace({
-            deviceId: targetKey ? undefined : 'whatsapp-cloud-import',
-            ownerKey: targetKey,
-            operatorName: supervisorWorkspace?.operatorName || 'المشرف (واتساب)',
-            operatorPhone: settings.alertPhone,
-            version: APP_VERSION,
-            templateReports: {
-              [FLOWMETER_MONTHLY_TEMPLATE_ID]: [record],
-            },
-          });
-          markImportImported();
-          const confirmation = `تم تسجيل قراءة الفلوميتر بنجاح في قالب القراءة:\nالمنطقة: ${data.region}\nالتاريخ: ${data.date}\nقبل: ${data.before}\nبعد: ${data.after}\nالكمية المحسوبة: ${data.quantity}`;
-          replyToSender(confirmation);
-          return { status: 'registered', detail: confirmation };
-        } catch (err) {
-          whatsAppImportStore.recordFailure(
-            `فشل تنفيذ أمر قراءة الفلوميتر: ${err instanceof Error ? err.message : 'خطأ غير معروف'}`
-          );
-          replyToSender('تعذر تنفيذ أمر تسجيل القراءة حالياً؛ حاول مرة أخرى أو سجّلها من البرنامج.');
-          return { status: 'failed', detail: 'تعذر تنفيذ أمر تسجيل القراءة حالياً.' };
-        }
-      }
-      // Report command from the supervisor: fall through to the report
-      // registration below (confirmation goes back to the supervisor).
-    } else if (!settings.autoRegisterEnabled) {
-      return {
-        status: 'pending',
-        detail: 'التسجيل التلقائي معطّل من لوحة التحكم؛ الرسالة محفوظة بانتظار المراجعة.',
-      };
-    }
-    try {
-      const { text: commandText, commanded } = stripRegisterCommand(message.text);
-      const parsed = parseWhatsAppMessage(commandText, {
-        senderName: message.senderName || message.from,
-        sentAt: new Date().toISOString(),
-      });
-      if (parsed.needsReview) {
-        // Ask the sender for exactly what is missing — never guess.
-        const clarification = `لم أستطع تسجيل البلاغ بعد؛ البيانات الناقصة: ${parsed.missingFields.join('، ') || 'بيانات غير واضحة'}. يرجى إرسالها بصيغة واضحة مثال:\nأمر العمل: WO-12345\nالموقع: الروضة\nنوع البلاغ: تسرب مياه\nوقت الاستلام: 08:10\nوقت الإسناد: 08:20\nثم اكتب «سجّلها».`;
-        replyToSender(clarification);
-        const supervisorDigits = settings.alertPhone.replace(/\D/g, '');
-        const senderIsSupervisor =
-          Boolean(supervisorDigits) &&
-          message.from.replace(/\D/g, '').endsWith(supervisorDigits.slice(-9));
-        if (!senderIsSupervisor) {
-          notifySupervisorFree(
-            `تنبيه نظام المتابعة: وصلت رسالة بلاغ${commanded ? ' بأمر «سجّلها»' : ''} لم تُسجَّل لعدم اكتمال بياناتها (${parsed.missingFields.join('، ') || 'ثقة منخفضة'}). الرسالة بانتظار المراجعة في البرنامج.`
-          );
-        }
-        return { status: 'needs_review', detail: clarification };
-      }
-      const record = parsedToReportRecord(parsed, {
-        name: message.senderName || 'استيراد واتساب',
-        phone: message.from,
-      });
-      // Save into the supervisor's own workspace when identifiable by
-      // phone, else a dedicated cloud-import workspace (dashboard +
-      // daily/monthly exports include it either way).
-      const supervisorWorkspace = settings.alertPhone
-        ? userWorkspacesStore
-            .listSummaries()
-            .find(
-              (w) => (w.operatorPhone || '').replace(/\D/g, '').endsWith(settings.alertPhone.slice(-9))
-            )
-        : undefined;
-      const targetKey = supervisorWorkspace?.userKey;
-      const existing = userWorkspacesStore.getWorkspace(
-        targetKey || 'whatsapp-cloud-import'
-      ) as { reports?: Array<{ workOrder?: string }> } | null;
-      const duplicate = (existing?.reports || []).some(
-        (r) => r.workOrder && r.workOrder === record.workOrder
-      );
-      if (!duplicate) {
-        userWorkspacesStore.upsertWorkspace({
-          deviceId: targetKey ? undefined : 'whatsapp-cloud-import',
-          ownerKey: targetKey,
-          operatorName: supervisorWorkspace?.operatorName || 'استيراد واتساب',
-          operatorPhone: settings.alertPhone || message.from,
-          version: APP_VERSION,
-          reports: [record],
-        });
-      }
-      const item = whatsAppImportStore
-        .list()
-        .find((i) => i.messageId === message.messageId && i.status === 'pending');
-      if (item) whatsAppImportStore.setStatus(item.id, 'imported');
-      if (settings.confirmationsEnabled || reportCommand) {
-        const confirmationText = duplicate
-          ? `تأكيد نظام المتابعة: بلاغ ${record.workOrder} مسجل مسبقاً ولم يُكرَّر.`
-          : `تم تسجيل البلاغ بنجاح:\nأمر العمل: ${record.workOrder}\nالموقع: ${record.location}\nالنوع: ${record.reportType || '-'}\nالمقاول: ${record.contractor || '-'}\nوقت الاستلام: ${record.whatsappReceivedTime || '-'} · وقت الإسناد: ${record.assignmentTime || '-'} · التأخير: ${record.assignmentDelayMinutes} دقيقة${record.assignmentIssue ? `\nسبب التأخير: ${record.assignmentIssue}` : ''}`;
-        const supervisorDigits = settings.alertPhone.replace(/\D/g, '');
-        const senderIsSupervisor =
-          Boolean(supervisorDigits) &&
-          message.from.replace(/\D/g, '').endsWith(supervisorDigits.slice(-9));
-        if (!senderIsSupervisor) replyToSender(confirmationText);
-        notifySupervisorFree(
-          duplicate
-            ? `تأكيد نظام المتابعة: بلاغ ${record.workOrder} مسجل مسبقاً ولم يُكرَّر.`
-            : `تم تسجيل بلاغ جديد تلقائياً:\nأمر العمل: ${record.workOrder}\nالموقع: ${record.location}\nالنوع: ${record.reportType || '-'}\nالمقاول: ${record.contractor || '-'}\nوقت الاستلام: ${record.whatsappReceivedTime || '-'} · وقت الإسناد: ${record.assignmentTime || '-'} · التأخير: ${record.assignmentDelayMinutes} دقيقة${record.assignmentIssue ? `\nسبب التأخير: ${record.assignmentIssue}` : ''}`
-        );
-      }
-      return {
-        status: duplicate ? 'duplicate' : 'registered',
-        detail: duplicate
-          ? `بلاغ ${record.workOrder} مسجل مسبقاً ولم يُكرَّر.`
-          : `تم تسجيل البلاغ ${record.workOrder} (${record.location}) بنجاح.`,
-      };
-    } catch (err) {
-      whatsAppImportStore.recordFailure(
-        `فشل التسجيل التلقائي: ${err instanceof Error ? err.message : 'خطأ غير معروف'}`
-      );
-      alertSupervisorOnFailure('فشل التسجيل التلقائي لبلاغ؛ يرجى التأكد في البرنامج.');
-      return { status: 'failed', detail: 'فشل التسجيل التلقائي؛ تم تنبيه المشرف.' };
-    }
-  };
-
-  // Optional Telegram group intake (official Bot API, free). Only the
-  // configured chat is accepted for registration; /start or /id replies
-  // with the chat id so setup needs no third-party tool.
-  app.post('/api/telegram/webhook', async (req, res) => {
-    const telegram = resolvedTelegramEnv();
-    if (!telegram.botToken || !telegram.webhookSecret) {
-      res.status(503).json({ ok: false, error: 'Telegram webhook is not configured.' });
-      return;
-    }
-    if (!verifyTelegramWebhookSecret(req.headers['x-telegram-bot-api-secret-token'], telegram)) {
-      res.status(403).json({ ok: false, error: 'Invalid secret token.' });
-      return;
-    }
-    const inbound = parseTelegramUpdate(req.body);
-    if (!inbound) {
-      res.json({ ok: true, ignored: true });
-      return;
-    }
-    const reply = (text: string) => {
-      void sendTelegramMessage({ chatId: inbound.chatId, text, env: telegram }).catch(
-        () => undefined
-      );
-    };
-    if (/^\/(start|id)\b/i.test(inbound.text)) {
-      reply(
-        `معرف هذه المحادثة (chat_id) هو: ${inbound.chatId}\nضعه في TELEGRAM_CHAT_ID على الخادم لتفعيل الاستقبال والتقارير اليومية هنا.`
-      );
-      res.json({ ok: true });
-      return;
-    }
-    if (!telegram.chatId || inbound.chatId !== telegram.chatId) {
-      res.json({ ok: true, ignored: true });
-      return;
-    }
-    if (!looksLikeReportMessage(inbound.text)) {
-      res.json({ ok: true, ignored: true });
-      return;
-    }
-    await whatsAppImportStore.refreshFromDurable();
-    const known = whatsAppImportStore.list().some((i) => i.messageId === inbound.messageId);
-    if (known) {
-      res.json({ ok: true, duplicate: true });
-      return;
-    }
-    whatsAppImportStore.addMessages([
-      {
-        messageId: inbound.messageId,
-        from: inbound.chatTitle ? `تيليجرام: ${inbound.chatTitle}`.slice(0, 40) : 'تيليجرام',
-        senderName: inbound.senderName,
-        text: inbound.text,
-      },
-    ]);
-    const outcome = autoRegisterWhatsAppMessage(
-      {
-        messageId: inbound.messageId,
-        from: '',
-        senderName: inbound.senderName,
-        text: inbound.text,
-      },
-      { allowCommands: false, reply }
-    );
-    await whatsAppImportStore.flushPersistence().catch(() => undefined);
-    res.json({ ok: true, ...outcome });
-  });
-
-  let dailyExportRunning = false;
-  /**
-   * Deliver an Excel file over the free channels only: Telegram (free Bot
-   * API) and email with attachment (existing SMTP/Resend setup;
-   * DAILY_EXPORT_EMAIL). The potentially-paid WhatsApp Business API path
-   * was removed in v2.0.36. Success = at least one channel delivered.
-   */
-  const deliverExcelToSupervisor = async (params: {
-    buffer: Buffer;
-    filename: string;
-    caption: string;
-  }): Promise<{ ok: boolean; error?: string; channels: string[] }> => {
-    const attempts: Array<{ channel: string; ok: boolean; error?: string }> = [];
-    const telegram = resolvedTelegramEnv();
-    if (isTelegramConfigured(telegram)) {
-      const outcome = await sendTelegramDocument({
-        buffer: params.buffer,
-        filename: params.filename,
-        caption: params.caption,
-        env: telegram,
-      });
-      attempts.push({ channel: 'telegram', ...outcome });
-    }
-    const dailyEmail = whatsAppSettingsStore.get().dailyExportEmail || (process.env.DAILY_EXPORT_EMAIL || '').trim();
-    if (dailyEmail) {
-      const outcome = await emailSummarySender.sendSummaryEmail({
-        recipient: dailyEmail,
-        subject: params.filename.replace(/\.xlsx$/i, ''),
-        body: params.caption,
-        attachments: [{ filename: params.filename, content: params.buffer }],
-      });
-      attempts.push({
-        channel: 'email',
-        ok: outcome.ok,
-        ...(outcome.ok ? {} : { error: outcome.message }),
-      });
-    }
-    const delivered = attempts.filter((attempt) => attempt.ok).map((a) => a.channel);
-    if (delivered.length > 0) return { ok: true, channels: delivered };
-    if (attempts.length === 0) {
-      return {
-        ok: false,
-        channels: [],
-        error:
-          'لا توجد قناة إرسال مجانية مفعّلة بعد: أدخل توكن تيليجرام ومعرف المحادثة أو بريد التقرير اليومي من الداشبورد، ثم أعد المحاولة.',
-      };
-    }
-    return {
-      ok: false,
-      channels: [],
-      error: attempts.map((a) => `${a.channel}: ${a.error || 'فشل'}`).join(' | ').slice(0, 300),
-    };
-  };
-  const runDailyWhatsAppExport = async (forDate: string) => {
-    if (dailyExportRunning) return { ok: false, error: 'التصدير اليومي يعمل بالفعل.' };
-    dailyExportRunning = true;
-    try {
-      const settings = whatsAppSettingsStore.get();
-      const allReports: unknown[] = [];
-      for (const summary of userWorkspacesStore.listSummaries()) {
-        const workspace = userWorkspacesStore.getWorkspace(summary.userKey) as
-          | { reports?: unknown[] }
-          | null;
-        if (Array.isArray(workspace?.reports)) allReports.push(...workspace.reports);
-      }
-      const built = await buildDailySummaryExcel(
-        allReports as Parameters<typeof buildDailySummaryExcel>[0],
-        forDate
-      );
-      const outcome = await deliverExcelToSupervisor({
-        buffer: built.buffer,
-        filename: built.filename,
-        caption: `متابعة البلاغات اليومية من ${built.fromDate} إلى ${built.toDate}: ${built.count} بلاغ (الأعمدة التسعة المعتادة).`,
-      });
-      whatsAppSettingsStore.update({
-        lastDailyExportAt: new Date().toISOString(),
-        lastDailyExportForDate: forDate,
-        lastDailyExportStatus: outcome.ok ? 'success' : 'failed',
-        lastDailyExportError: outcome.ok ? undefined : outcome.error,
-        lastDailyExportCount: built.count,
-      });
-      if (!outcome.ok) {
-        alertSupervisorOnFailure(`فشل إرسال Excel البلاغات اليومي (${forDate}).`);
-      }
-      return { ...outcome, count: built.count, forDate };
-    } catch (err) {
-      const error = err instanceof Error ? err.message : 'daily export failed';
-      whatsAppSettingsStore.update({
-        lastDailyExportAt: new Date().toISOString(),
-        lastDailyExportForDate: forDate,
-        lastDailyExportStatus: 'failed',
-        lastDailyExportError: error,
-      });
-      alertSupervisorOnFailure(`فشل تجهيز Excel البلاغات اليومي (${forDate}).`);
-      return { ok: false, error, forDate };
-    } finally {
-      dailyExportRunning = false;
-    }
-  };
-  const runMonthlyWhatsAppExport = async (monthYear: string) => {
-    if (dailyExportRunning) return { ok: false, error: 'تصدير واتساب يعمل بالفعل.' };
-    dailyExportRunning = true;
-    try {
-      const settings = whatsAppSettingsStore.get();
-      const allReports: unknown[] = [];
-      for (const summary of userWorkspacesStore.listSummaries()) {
-        const workspace = userWorkspacesStore.getWorkspace(summary.userKey) as
-          | { reports?: unknown[] }
-          | null;
-        if (Array.isArray(workspace?.reports)) allReports.push(...workspace.reports);
-      }
-      const built = await buildFullMonthExcel(
-        allReports as Parameters<typeof buildFullMonthExcel>[0],
-        monthYear
-      );
-      const outcome = await deliverExcelToSupervisor({
-        buffer: built.buffer,
-        filename: built.filename,
-        caption: `تقرير الشهر الكامل ${monthYear} بكل الأعمدة: ${built.count} بلاغ.`,
-      });
-      whatsAppSettingsStore.update({
-        lastMonthlyExportAt: new Date().toISOString(),
-        lastMonthlyExportForMonth: monthYear,
-        lastMonthlyExportStatus: outcome.ok ? 'success' : 'failed',
-        lastMonthlyExportError: outcome.ok ? undefined : outcome.error,
-        lastMonthlyExportCount: built.count,
-      });
-      if (!outcome.ok) {
-        alertSupervisorOnFailure(`فشل إرسال تقرير الشهر الكامل (${monthYear}).`);
-      }
-      return { ...outcome, count: built.count, monthYear };
-    } catch (err) {
-      const error = err instanceof Error ? err.message : 'monthly export failed';
-      whatsAppSettingsStore.update({
-        lastMonthlyExportAt: new Date().toISOString(),
-        lastMonthlyExportForMonth: monthYear,
-        lastMonthlyExportStatus: 'failed',
-        lastMonthlyExportError: error,
-      });
-      alertSupervisorOnFailure(`فشل تجهيز تقرير الشهر الكامل (${monthYear}).`);
-      return { ok: false, error, monthYear };
-    } finally {
-      dailyExportRunning = false;
-    }
-  };
-  const dailyExportTimer = setInterval(() => {
-    const settings = whatsAppSettingsStore.get();
-    const { due, forDate } = isDailyExportDue({
-      now: new Date(),
-      enabled: settings.dailyExportEnabled,
-      hour: settings.dailyExportHour,
-      minute: settings.dailyExportMinute,
-      lastRunForDate:
-        settings.lastDailyExportStatus === 'success'
-          ? settings.lastDailyExportForDate
-          : undefined,
-    });
-    const recentlyTried =
-      settings.lastDailyExportForDate === forDate &&
-      settings.lastDailyExportAt &&
-      Date.now() - Date.parse(settings.lastDailyExportAt) < 60 * 60 * 1000;
-    if (due && !recentlyTried) void runDailyWhatsAppExport(forDate);
-    const monthly = isMonthlyExportDue({
-      now: new Date(),
-      enabled: settings.monthlyExportEnabled,
-      hour: settings.dailyExportHour,
-      minute: settings.dailyExportMinute,
-      lastRunForMonth:
-        settings.lastMonthlyExportStatus === 'success'
-          ? settings.lastMonthlyExportForMonth
-          : undefined,
-    });
-    const monthlyRecentlyTried =
-      settings.lastMonthlyExportForMonth === monthly.monthYear &&
-      settings.lastMonthlyExportAt &&
-      Date.now() - Date.parse(settings.lastMonthlyExportAt) < 60 * 60 * 1000;
-    if (monthly.due && !monthlyRecentlyTried) {
-      void runMonthlyWhatsAppExport(monthly.monthYear);
-    }
-  }, 60_000);
-  dailyExportTimer.unref?.();
+  // Auto-registration from groups/webhooks is permanently removed
+  // (Youssef cancelled it: «احنا لغيناه»). Webhook messages above are
+  // stored pending for manual review only; nothing registers itself,
+  // and no Excel is sent by Telegram/email — the daily Excel goes to
+  // WhatsApp via Caesar's schedule, file alone, no caption.
 
   app.get('/api/dashboard/whatsapp-settings', async (req, res) => {
     if (!requireOwnerSession(req, res)) return;
@@ -4562,11 +4010,6 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       ok: true,
       settings: publicAutomationSettings(),
       connection: {
-        telegramConfigured: isTelegramConfigured(resolvedTelegramEnv()),
-        dailyEmailConfigured: Boolean(
-          whatsAppSettingsStore.get().dailyExportEmail ||
-            (process.env.DAILY_EXPORT_EMAIL || '').trim()
-        ),
         health: whatsAppImportStore.health(whatsAppWebhookConfigured),
         lastError: items.find((i) => i.status === 'failed')?.error || null,
       },
@@ -4581,40 +4024,6 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       ...(body.alertsEnabled !== undefined
         ? { alertsEnabled: body.alertsEnabled === true }
         : {}),
-      ...(body.dailyExportEnabled !== undefined
-        ? { dailyExportEnabled: body.dailyExportEnabled === true }
-        : {}),
-      ...(body.dailyExportHour !== undefined
-        ? { dailyExportHour: Number(body.dailyExportHour) }
-        : {}),
-      ...(body.dailyExportMinute !== undefined
-        ? { dailyExportMinute: Number(body.dailyExportMinute) }
-        : {}),
-      ...(body.monthlyExportEnabled !== undefined
-        ? { monthlyExportEnabled: body.monthlyExportEnabled === true }
-        : {}),
-      ...(body.autoRegisterEnabled !== undefined
-        ? { autoRegisterEnabled: body.autoRegisterEnabled === true }
-        : {}),
-      ...(body.confirmationsEnabled !== undefined
-        ? { confirmationsEnabled: body.confirmationsEnabled === true }
-        : {}),
-      ...(body.dailyExportEmail !== undefined
-        ? { dailyExportEmail: String(body.dailyExportEmail) }
-        : {}),
-      ...(body.telegramChatId !== undefined
-        ? { telegramChatId: String(body.telegramChatId) }
-        : {}),
-      ...(typeof body.telegramBotToken === 'string' && body.telegramBotToken.trim()
-        ? {
-            telegramBotTokenEnc: encryptAutomationSecret(
-              body.telegramBotToken,
-              serverEnv.dashboardSigningSecret
-            ),
-          }
-        : body.clearTelegramBotToken === true
-          ? { telegramBotTokenEnc: undefined }
-          : {}),
       ...(typeof body.geminiApiKey === 'string' && body.geminiApiKey.trim()
         ? {
             geminiApiKeyEnc: encryptAutomationSecret(
@@ -4683,97 +4092,6 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     void settings;
     await whatsAppSettingsStore.flushPersistence().catch(() => undefined);
     res.json({ ok: true, settings: publicAutomationSettings() });
-  });
-
-  app.post('/api/dashboard/whatsapp-settings/telegram-webhook', async (req, res) => {
-    if (!requireOwnerSession(req, res)) return;
-    const publicUrl = String((req.body || {}).publicUrl || '').trim().replace(/\/$/, '');
-    let parsed: URL;
-    try {
-      parsed = new URL(publicUrl);
-    } catch {
-      res.status(400).json({ ok: false, error: 'أدخل رابط البرنامج المنشور كاملاً ويبدأ بـ https://' });
-      return;
-    }
-    if (parsed.protocol !== 'https:') {
-      res.status(400).json({ ok: false, error: 'رابط البرنامج يجب أن يبدأ بـ https://' });
-      return;
-    }
-    const telegram = resolvedTelegramEnv();
-    if (!telegram.botToken) {
-      res.status(400).json({ ok: false, error: 'احفظ توكن بوت تيليجرام أولاً.' });
-      return;
-    }
-    const webhookSecret = generateWebhookSecret();
-    try {
-      const outcome = await fetch(`https://api.telegram.org/bot${telegram.botToken}/setWebhook`, {
-        method: 'POST',
-        signal: AbortSignal.timeout(15_000),
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          url: `${parsed.origin}/api/telegram/webhook`,
-          secret_token: webhookSecret,
-        }),
-      });
-      const payload = (await outcome.json().catch(() => ({}))) as { ok?: boolean; description?: string };
-      if (!outcome.ok || payload.ok === false) {
-        res.status(400).json({
-          ok: false,
-          error: `رفض تيليجرام ربط الاستقبال: ${(payload.description || outcome.status).toString().slice(0, 200)}`,
-        });
-        return;
-      }
-    } catch (err) {
-      res.status(400).json({
-        ok: false,
-        error: `تعذر الاتصال بتيليجرام: ${err instanceof Error ? err.message : 'خطأ شبكة'}`,
-      });
-      return;
-    }
-    whatsAppSettingsStore.update({
-      telegramWebhookSecretEnc: encryptAutomationSecret(
-        webhookSecret,
-        serverEnv.dashboardSigningSecret
-      ),
-    });
-    await whatsAppSettingsStore.flushPersistence().catch(() => undefined);
-    res.json({ ok: true, settings: publicAutomationSettings() });
-  });
-
-  app.post('/api/dashboard/whatsapp-settings/test-alert', async (req, res) => {
-    if (!requireOwnerSession(req, res)) return;
-    const telegram = resolvedTelegramEnv();
-    if (!isTelegramConfigured(telegram)) {
-      res.status(400).json({
-        ok: false,
-        error: 'تيليجرام غير مفعّل بعد. أدخل التوكن ومعرف المحادثة من الداشبورد ثم أعد المحاولة.',
-      });
-      return;
-    }
-    const outcome = await sendTelegramMessage({
-      text: 'تنبيه تجريبي من نظام المتابعة: تنبيهات تيليجرام المجانية تعمل.',
-      env: telegram,
-    });
-    whatsAppSettingsStore.update(
-      outcome.ok
-        ? { lastAlertAt: new Date().toISOString(), lastAlertError: undefined }
-        : { lastAlertError: outcome.error || 'فشل إرسال التنبيه التجريبي' }
-    );
-    res.status(outcome.ok ? 200 : 400).json({ ok: outcome.ok, error: outcome.error });
-  });
-
-  app.post('/api/dashboard/whatsapp-settings/test-daily-export', async (req, res) => {
-    if (!requireOwnerSession(req, res)) return;
-    const forDate = previousDayIso(riyadhParts(new Date()).date);
-    const outcome = await runDailyWhatsAppExport(forDate);
-    res.status(outcome.ok ? 200 : 400).json(outcome);
-  });
-
-  app.post('/api/dashboard/whatsapp-settings/test-monthly-export', async (req, res) => {
-    if (!requireOwnerSession(req, res)) return;
-    const monthYear = previousMonthYear(riyadhParts(new Date()).date);
-    const outcome = await runMonthlyWhatsAppExport(monthYear);
-    res.status(outcome.ok ? 200 : 400).json(outcome);
   });
 
   app.post('/api/posts', async (req, res) => {
@@ -5611,9 +4929,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       tombstones: social.tombstones as { posts: string[]; comments: string[]; chats: string[] },
       notes: JSON.parse(JSON.stringify(notes)) as Record<string, unknown>,
       templates: templatesStore.exportSnapshot(),
-      // Automation activation must survive a wipe+restore too, otherwise
-      // the owner re-does Telegram setup after every
-      // republish without DATABASE_URL. Secrets stay encrypted/hashed.
+      // AI-key settings must survive a wipe+restore too. Secrets stay
+      // encrypted; rejected automation fields are forced off on sanitize.
       whatsappSettings: JSON.parse(
         JSON.stringify(whatsAppSettingsStore.get())
       ) as Record<string, unknown>,
@@ -5712,9 +5029,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     if (data.whatsappSettings) {
       const current = whatsAppSettingsStore.get();
       const currentConfigured = Boolean(
-        current.telegramBotTokenEnc ||
-          current.telegramChatId ||
-          current.alertPhone
+        (current.aiApiKeys?.length ?? 0) > 0 || current.geminiApiKeyEnc || current.alertPhone
       );
       const backupUpdatedAt =
         typeof data.whatsappSettings.updatedAt === 'string'

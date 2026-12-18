@@ -7,22 +7,32 @@ import {
 import { sanitizeWhatsAppSettings, createWhatsAppSettingsStore } from './whatsappAlerts.js';
 
 test('automation secret encrypts at rest and decrypts only with same signing secret', () => {
-  const stored = encryptAutomationSecret('123:telegram-token', 'stable-secret');
+  const stored = encryptAutomationSecret('123:ai-key-secret', 'stable-secret');
   assert.ok(stored.startsWith('enc1.'));
-  assert.ok(!stored.includes('telegram-token'));
-  assert.equal(decryptAutomationSecret(stored, 'stable-secret'), '123:telegram-token');
+  assert.ok(!stored.includes('ai-key-secret'));
+  assert.equal(decryptAutomationSecret(stored, 'stable-secret'), '123:ai-key-secret');
   assert.equal(decryptAutomationSecret(stored, 'rotated-secret'), undefined);
   assert.equal(decryptAutomationSecret('plain', 'stable-secret'), undefined);
 });
 
-test('automation settings sanitize email/chat and keep newest on refresh', async () => {
+test('rejected automation stays permanently off; settings keep newest on refresh', async () => {
   const s = sanitizeWhatsAppSettings({
     dailyExportEmail: ' Owner@Example.com ',
     telegramChatId: ' -100123 ',
+    telegramBotTokenEnc: 'enc1.x.y.z',
+    autoRegisterEnabled: true,
+    dailyExportEnabled: true,
+    monthlyExportEnabled: true,
+    confirmationsEnabled: true,
     updatedAt: '2026-12-16T00:00:00.000Z',
-  });
-  assert.equal(s.dailyExportEmail, 'owner@example.com');
-  assert.equal(s.telegramChatId, '-100123');
+  } as never);
+  assert.equal(s.dailyExportEmail, '');
+  assert.equal(s.telegramChatId, '');
+  assert.equal(s.telegramBotTokenEnc, undefined);
+  assert.equal(s.autoRegisterEnabled, false);
+  assert.equal(s.dailyExportEnabled, false);
+  assert.equal(s.monthlyExportEnabled, false);
+  assert.equal(s.confirmationsEnabled, false);
 
   let remote: unknown = { ...s, alertPhone: '111', updatedAt: '2026-12-15T00:00:00.000Z' };
   const saved: unknown[] = [];

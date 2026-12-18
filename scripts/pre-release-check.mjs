@@ -13,6 +13,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { measureBuildSize, formatMB } from './build-size.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const step = (name) => console.log(`\n[pre-release] ${name}`);
@@ -30,6 +31,14 @@ function run(cmd, args, name) {
 run('npx', ['tsc', '--noEmit'], 'typecheck');
 run('npm', ['test'], 'full test suite (unit + UI)');
 run('npm', ['run', 'build'], 'production build');
+
+step('production build size guard (dist + prod deps < 240MB safe limit)');
+{
+  const m = measureBuildSize(root);
+  console.log(`  dist ${formatMB(m.distBytes)} + prod deps ${formatMB(m.prodDepsBytes)} (${m.prodDepCount} packages) = ${formatMB(m.totalBytes)} / ${formatMB(m.limitBytes)}`);
+  if (!m.ok) fail(`build size ${formatMB(m.totalBytes)} exceeds safe limit ${formatMB(m.limitBytes)} (AI Studio publish cap ~250MB)`);
+  console.log('  build size guard OK');
+}
 
 step('boot real server + HTTP probes');
 const port = await new Promise((resolve, reject) => {
@@ -95,6 +104,10 @@ try {
   const companion = await fetch(`${base}/api/companion/health`);
   if (companion.status !== 404) fail(`companion endpoint must be gone (404), got ${companion.status}`);
   console.log('  companion endpoint removed OK');
+
+  const telegram = await fetch(`${base}/api/telegram/webhook`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  if (telegram.status !== 404) fail(`telegram webhook must be gone (404), got ${telegram.status}`);
+  console.log('  telegram webhook removed OK');
 
   const dash = await fetch(`${base}/api/dashboard/system-status`);
   if (dash.status !== 401 && dash.status !== 403)

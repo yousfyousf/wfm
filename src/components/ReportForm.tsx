@@ -207,6 +207,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   const latestDraftRef = useRef(draft);
   latestDraftRef.current = draft;
   const latestOcrImageRef = useRef<string>('');
+  // A reading Youssef typed by hand is never overwritten by a photo
+  // reading (audit 17:13): OCR may only fill an empty/OCR-filled field.
+  const manualReadingRef = useRef<string | null>(null);
+  const ocrFilledReadingRef = useRef<string | null>(null);
   const [ocrState, setOcrState] = useState<{
     status: 'idle' | 'loading' | 'success' | 'warning' | 'error';
     message?: string;
@@ -350,6 +354,29 @@ export const ReportForm: React.FC<ReportFormProps> = ({
     if (res.ok && ext?.isClear && ext.reading !== null) {
       const currentDraft = latestDraftRef.current;
       const nextReadingStr = String(ext.reading);
+      const existingReading = String(
+        currentDraft.customValues?.[FLOWMETER_READING_CUSTOM_KEY] ??
+          (readingColId ? currentDraft.customValues?.[readingColId] : '') ??
+          ''
+      ).trim();
+      if (
+        existingReading &&
+        existingReading !== nextReadingStr &&
+        existingReading !== ocrFilledReadingRef.current
+      ) {
+        setOcrState({
+          status: 'warning',
+          meterType: ext.meterType,
+          rawDisplayText: ext.rawDisplayText,
+          multiplierApplied: ext.multiplierApplied,
+          confidence: ext.confidence,
+          message: isEn
+            ? `Photo reading ${nextReadingStr} was NOT applied — your manual value ${existingReading} stays.`
+            : `قراءة الصورة ${nextReadingStr} لم تُطبَّق — قيمتك اليدوية ${existingReading} ثابتة كما هي.`,
+        });
+        return;
+      }
+      ocrFilledReadingRef.current = nextReadingStr;
       const nextCustom: Record<string, string> = {
         ...(currentDraft.customValues || {}),
         [FLOWMETER_READING_CUSTOM_KEY]: nextReadingStr,
@@ -918,6 +945,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                         inputMode="decimal"
                         value={readingInputVal}
                         onValueChange={(nextVal) => {
+                          manualReadingRef.current = nextVal.trim() ? nextVal : null;
                           const nextCustom: Record<string, string> = {
                             ...(draft.customValues || {}),
                             [FLOWMETER_READING_CUSTOM_KEY]: nextVal,

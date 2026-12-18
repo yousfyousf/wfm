@@ -17,7 +17,7 @@ import {
   type BulkUnclearPhoto,
   saveMeterConfirmation,
 } from '../utils/meterBulkJob';
-import { photoContentHash } from '../utils/meterBarcode';
+import { photoContentHash, createBarcodeOnlyReader } from '../utils/meterBarcode';
 import { photoCompressionBudget } from '../utils/customerSync';
 import { scanValueForMeters, meterSourceLabelForKey, extractMeterNumbers, type MeterIndexEntry } from '../utils/meterIndex';
 
@@ -457,9 +457,9 @@ export function MeterSearchView({
       const { BrowserMultiFormatReader } = await import('@zxing/browser');
       await new Promise((r) => setTimeout(r, 60));
       if (!videoRef.current) return;
-      controlsRef.current = await new BrowserMultiFormatReader().decodeFromVideoDevice(
+      controlsRef.current = await (await createBarcodeOnlyReader()).decodeFromVideoDevice(
         undefined, videoRef.current,
-        (result) => { if (result) { setScannedCode(result.getText()); controlsRef.current?.stop(); } }
+        (result: any) => { if (result) { setScannedCode(result.getText()); controlsRef.current?.stop(); } }
       );
     } catch {
       onNotify?.('error', 'تعذّر فتح الكاميرا — اكتب رقم العداد يدويًا.');
@@ -763,7 +763,7 @@ export function MeterSearchView({
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3" role="dialog" aria-label="قراءة باركود العداد">
           <div className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-md p-5 space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="font-extrabold text-slate-900 dark:text-white">قراءة باركود/QR العداد</h3>
+              <h3 className="font-extrabold text-slate-900 dark:text-white">قراءة باركود العداد</h3>
               <button type="button" onClick={stopScanner} aria-label="إغلاق"><X className="w-5 h-5" /></button>
             </div>
             {!scannedCode ? (

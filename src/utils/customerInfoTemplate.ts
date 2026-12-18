@@ -752,6 +752,8 @@ export interface CustomerDiff {
   readingChanged: number;
   readingStopped: CustomerRecord[];
   balanceChanged: number;
+  /** Expandable list behind balanceChanged (audit 17:13). */
+  balanceChanges: Array<{ record: CustomerRecord; from: number | null; to: number | null }>;
   dailyAverageSpikes: Array<{ record: CustomerRecord; from: number; to: number }>;
   indicatorDelta: Array<{ labelAr: string; before: number; after: number }>;
   /** Duplicate account numbers inside the INCOMING file itself. */
@@ -804,7 +806,7 @@ export function diffCustomerRecords(prev: CustomerRecord[], next: CustomerRecord
     added,
     removed: removed.filter((r) => !r.manual),
     waterTransitions: [], sewerTransitions: [], meterTransitions: [], meterReplaced: [],
-    readingChanged: 0, readingStopped: [], balanceChanged: 0, dailyAverageSpikes: [],
+    readingChanged: 0, readingStopped: [], balanceChanged: 0, balanceChanges: [], dailyAverageSpikes: [],
     indicatorDelta: [], duplicateAccounts: duplicateAccountGroups(next),
   };
   for (const { old, record: r } of matchedPairs) {
@@ -819,7 +821,10 @@ export function diffCustomerRecords(prev: CustomerRecord[], next: CustomerRecord
     if (old.lastMeterRead !== r.lastMeterRead) diff.readingChanged += 1;
     if (old.lastMeterRead && old.lastMeterRead === r.lastMeterRead && isOn(r.meterStatus))
       diff.readingStopped.push(r);
-    if (old.currentBalance !== r.currentBalance) diff.balanceChanged += 1;
+    if (old.currentBalance !== r.currentBalance) {
+      diff.balanceChanged += 1;
+      diff.balanceChanges.push({ record: r, from: old.currentBalance, to: r.currentBalance });
+    }
     if (
       old.dailyAverage !== null && r.dailyAverage !== null &&
       r.dailyAverage > Math.max(old.dailyAverage * 3, old.dailyAverage + 2)
@@ -1998,4 +2003,84 @@ export function applyGenericCustomerImport(
     if (filledGap) summary.filled++;
   }
   return { records, summary };
+}
+
+/** Canceled/Closed archive (audit 17:13): hidden by default in the
+ *  customer table, shown on demand. A record is archived when its
+ *  water subscription is Canceled/Closed, or its sewer subscription
+ *  is Canceled/Closed while water is not Active/Pending — an Active
+ *  water customer with a closed sewer line stays visible. */
+export function isArchivedCustomer(r: CustomerRecord): boolean {
+  const w = r.waterSaStatus.trim().toLowerCase();
+  const sw = r.sewerSaStatus.trim().toLowerCase();
+  const dead = (v: string) => v === 'canceled' || v === 'cancelled' || v === 'closed';
+  if (dead(w)) return true;
+  return dead(sw) && w !== 'active' && !w.includes('pending');
+}
+
+export function customersWithoutMobile(records: CustomerRecord[]): CustomerRecord[] {
+  return records.filter((r) => !String(r.mobile ?? '').replace(/\D/g, ''));
+}
+
+export interface CustomerQuality {
+  /** Composite 0-100. */
+  percent: number;
+  components: Array<{ labelAr: string; percent: number; weight: number }>;
+}
+
+/** Composite data-quality % shown in the customer template: basic
+ *  fields, the three photos, coordinates, mobile/identity, and
+ *  freedom from duplicate account/meter numbers. */
+export function customerQualityScore(records: CustomerRecord[]): CustomerQuality {
+  const n = records.length;
+  const pct = (count: number, total: number) => (total ? Math.round((count / total) * 1000) / 10 : 0);
+  if (!n) return { percent: 0, components: [] };
+  const basicFields = records.reduce((sum, r) => sum + [
+    r.accountId, r.customerName, r.meterId, r.district, r.street,
+  ].filter((v) => String(v ?? '').trim()).length, 0);
+  const photoCount = records.reduce((sum, r) =>
+    sum + [r.photos?.meter, r.photos?.panel, r.photos?.location].filter(Boolean).length, 0);
+  const dupKeys = new Set(duplicateCustomerGroups(records).flatMap((g) => g.records.map((r) => r.key)));
+  const components = [
+    { labelAr: 'الحقول الأساسية (حساب/اسم/عداد/حي/شارع)', percent: pct(basicFields, n * 5), weight: 35 },
+    { labelAr: 'الصور الثلاث', percent: pct(photoCount, n * 3), weight: 20 },
+    { labelAr: 'الإحداثيات', percent: pct(records.filter((r) => r.coords).length, n), weight: 15 },
+    { labelAr: 'الجوال والهوية', percent: pct(records.reduce((sum, r) => sum + [r.mobile, r.nationalId].filter((v) => String(v ?? '').trim()).length, 0), n * 2), weight: 15 },
+    { labelAr: 'بلا تكرار حساب/عداد', percent: pct(n - dupKeys.size, n), weight: 15 },
+  ];
+  const percent = Math.round(
+    components.reduce((sum, c) => sum + c.percent * c.weight, 0) / 100 * 10
+  ) / 10;
+  return { percent, components };
+}
+
+export interface CustomerMonthlyAchievement {
+  monthKey: string;
+  photosAdded: number;
+  coordsCorrected: number;
+  /** Audit entries counted (the log is capped at 200 entries). */
+  entriesCounted: number;
+}
+
+/** This month's field achievement from the edit log: photos added and
+ *  coordinates corrected. Honest source: audit entries only — work
+ *  done before audit wording existed is not invented. */
+export function customerMonthlyAchievement(
+  auditLog: CustomerInfoState['auditLog'],
+  now: Date = new Date()
+): CustomerMonthlyAchievement {
+  const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  let photosAdded = 0;
+  let coordsCorrected = 0;
+  let entriesCounted = 0;
+  for (const entry of auditLog ?? []) {
+    const at = new Date(entry.at);
+    if (Number.isNaN(at.getTime())) continue;
+    const key = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}`;
+    if (key !== monthKey) continue;
+    entriesCounted += 1;
+    if (/إضافة صورة|أُضيفت صورة/.test(entry.what)) photosAdded += 1;
+    if (/تصحيح إحداثيات|تعديل إحداثي/.test(entry.what)) coordsCorrected += 1;
+  }
+  return { monthKey, photosAdded, coordsCorrected, entriesCounted };
 }

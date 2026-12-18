@@ -34,7 +34,7 @@ export interface FullBackupData {
   tombstones: { posts: string[]; comments: string[]; chats: string[] };
   notes: Record<string, unknown>;
   templates: { templates: unknown[]; deletedTemplateIds: string[] };
-  /** Automation activation (Telegram enc token). */
+  /** Automation/AI-key settings (encrypted). */
   whatsappSettings: Record<string, unknown> | null;
   whatsappImports: unknown[];
   notesTombstones: Record<string, unknown>;

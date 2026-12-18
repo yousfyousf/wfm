@@ -28,7 +28,7 @@ async function freePort(): Promise<number> {
 }
 
 test(
-  'community/chat: approved user posts+chats, unapproved rejected, stale token after secret change recovers via password, WhatsApp commands execute',
+  'community/chat: approved user posts+chats, unapproved rejected, stale token after secret change recovers via password, WhatsApp webhook stores pending only, never auto-registers',
   { timeout: 180_000 },
   async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wfm-community-recovery-'));
@@ -190,7 +190,9 @@ test(
       assert.equal(r.status, 401);
       assert.equal(r.json.code, 'operator_token_required');
 
-      // WhatsApp supervisor commands: flowmeter reading + report.
+      // WhatsApp webhook (audit 17:13): messages are stored pending
+      // for manual review ONLY — commands/reports never auto-register,
+      // even from the supervisor number with autoRegisterEnabled set.
       const wa = (id: string, from: string, text: string) => {
         const payload = {
           entry: [{
@@ -243,20 +245,16 @@ test(
         'سجل بلاغ\nأمر العمل: WO-777\nالموقع: الروضة\nنوع البلاغ: تسرب مياه\nالمقاول: شركة المثال\nوقت الاستلام: 08:10\nوقت الإسناد: 08:20');
       assert.equal(r.status, 200, r.text);
 
-      const workspacesFile = JSON.parse(
-        fs.readFileSync(path.join(dataDir, 'user-workspaces.json'), 'utf8')
-      ) as Array<Record<string, any>>;
-      const allTemplateReports = workspacesFile.flatMap((w) =>
-        Object.values(w.templateReports || {}).flat()
-      ) as Array<Record<string, any>>;
-      const readings = allTemplateReports.filter(
-        (x) => x.customValues?.flowmeter_source === 'whatsapp_command'
-      );
-      assert.equal(readings.length, 1, JSON.stringify(readings));
-      assert.equal(readings[0].location, 'الروضة الجديدة');
-      assert.equal(readings[0].customValues.flowmeter_quantity, '250');
-      const allReports = workspacesFile.flatMap((w) => w.reports || []);
-      assert.ok(allReports.some((x: any) => x.workOrder === 'WO-777'), JSON.stringify(allReports));
+      const importsFile = fs.existsSync(path.join(dataDir, 'whatsapp-imports.json'))
+        ? fs.readFileSync(path.join(dataDir, 'whatsapp-imports.json'), 'utf8')
+        : '';
+      assert.ok(importsFile.includes('wamid.flow1'), 'webhook message stored pending');
+      const workspacesPath = path.join(dataDir, 'user-workspaces.json');
+      const workspacesText = fs.existsSync(workspacesPath)
+        ? fs.readFileSync(workspacesPath, 'utf8')
+        : '[]';
+      assert.ok(!workspacesText.includes('whatsapp_command'), 'no flowmeter auto-registration');
+      assert.ok(!workspacesText.includes('WO-777'), 'no report auto-registration');
 
       // Republish with a different signing secret (ephemeral-secret wipe):
       // the old token is rejected with the exact reported error, silent

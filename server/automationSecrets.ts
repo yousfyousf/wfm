@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 
 /**
- * Owner-entered automation secrets (Telegram bot token / webhook secret)
+ * Owner-entered automation secrets (AI vision keys)
  * are stored only as AES-256-GCM ciphertext in the durable settings
  * collection. The encryption key is derived from the server signing
  * secret, which is itself derived from a stable publish secret

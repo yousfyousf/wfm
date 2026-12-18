@@ -15,6 +15,10 @@ import {
   detectGenericCustomerMapping,
   parseGenericCustomerRows,
   applyGenericCustomerImport,
+  customerQualityScore,
+  isArchivedCustomer,
+  customersWithoutMobile,
+  customerMonthlyAchievement,
 } from './customerInfoTemplate';
 
 const HEADERS = ['ACCOUNT ID', 'CUSTOMER NAME', 'STREET NAME', 'BRANCH NAME', 'DISTRICT NAME', 'CUSTOMER CLASS', 'METER ID', 'METER STATUS', 'LAST METER READ', 'DAILY AVERAGE', 'NO OF WATER SA', 'WATER SA STATUS', 'NO OF SEWER SA', 'SEWER SA STATUS', 'SMART METER', 'CURRENT BALANCE', 'DUE AMOUNT', 'LAST METER CHANGE DATE', 'PREMISE TYPE'];
@@ -558,4 +562,31 @@ test('generic any-design Excel: Arabic headers + value-shape meter, applied onto
   assert.equal(ahmed.mobile, '0551234567');
   assert.equal(ahmed.photos.meter, 'p');
   assert.equal(records.find((r) => r.accountId === '124')!.meterId, '88579563');
+});
+
+test('audit 17:13 customer quality/archive/no-mobile/monthly achievement', () => {
+  const recs = parseCustomerRows(sheet([
+    row(),
+    row({ 'ACCOUNT ID': '2', 'METER ID': 'M200', 'WATER SA STATUS': 'Canceled' }),
+    row({ 'ACCOUNT ID': '3', 'METER ID': 'M300', 'WATER SA STATUS': 'Active', 'SEWER SA STATUS': 'Closed' }),
+  ])).records;
+  recs[0].mobile = '0551234567'; recs[0].nationalId = '123'; recs[0].coords = { lat: 26.7, lng: 41.4, source: 'manual' };
+  recs[0].photos = { meter: 'a', panel: 'b', location: 'c' };
+  assert.equal(isArchivedCustomer(recs[1]), true);
+  assert.equal(isArchivedCustomer(recs[2]), false); // active water stays visible
+  assert.equal(customersWithoutMobile(recs).length, 2);
+  const q = customerQualityScore(recs);
+  assert.ok(q.percent > 0 && q.percent <= 100);
+  assert.equal(q.components.length, 5);
+  assert.equal(customerQualityScore([]).percent, 0);
+  const now = new Date(2026, 11, 18);
+  const ach = customerMonthlyAchievement([
+    { at: '2026-12-02T10:00:00', who: 'يوسف أحمد', what: 'إضافة صورة عداد لحساب 1' },
+    { at: '2026-12-03T10:00:00', who: 'يوسف أحمد', what: 'تصحيح إحداثيات حساب 1' },
+    { at: '2026-11-03T10:00:00', who: 'يوسف أحمد', what: 'إضافة صورة عداد لحساب 2' },
+  ], now);
+  assert.deepEqual([ach.photosAdded, ach.coordsCorrected], [1, 1]);
+  const diff = diffCustomerRecords(recs, recs.map((r, i) => i === 0 ? { ...r, currentBalance: 250 } : r));
+  assert.equal(diff.balanceChanged, 1);
+  assert.deepEqual([diff.balanceChanges[0].from, diff.balanceChanges[0].to], [100, 250]);
 });
