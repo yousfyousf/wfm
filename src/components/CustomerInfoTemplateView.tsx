@@ -61,6 +61,7 @@ import {
   customersWithoutMobile,
   customerMonthlyAchievement,
 } from '../utils/customerInfoTemplate';
+import { checkImageQuality, qualityWarningText } from '../utils/imageQuality';
 import { aiMapColumnsClient, aiSummarizeClient } from '../utils/aiAssistClient';
 import { loadIdbValue, loadIdbValueResult, saveIdbValue } from '../utils/appStorage';
 import { compressImageFileToDataUrl } from '../utils/socialClient';
@@ -981,6 +982,11 @@ export function CustomerInfoTemplateView({
   };
 
   const setPhoto = async (rec: CustomerRecord, field: (typeof PHOTO_FIELDS)[number]['key'], file: File | null) => {
+    if (file) {
+      // 11) فحص جودة صورة العداد قبل الحفظ: ضباب/إضاءة ضعيفة
+      const warning = qualityWarningText(await checkImageQuality(file).catch(() => null));
+      if (warning && !window.confirm(warning)) return;
+    }
     if (file && rec.meterId) {
       // Verify the barcode printed on the meter in the photo matches the
       // table meter number before saving; warn on mismatch (no API key).
