@@ -25,6 +25,8 @@ interface AiKeyMeta {
   label?: string;
   model?: string;
   enabled: boolean;
+  addedAt?: string | null;
+  last4?: string;
 }
 
 export default function GeminiKeySettings({
@@ -127,6 +129,18 @@ export default function GeminiKeySettings({
               <span dir="ltr" className="text-slate-500">
                 {k.model || PROVIDERS.find((p) => p.id === k.provider)?.model}
               </span>
+              {k.last4 ? (
+                <span dir="ltr" className="font-mono text-slate-600 dark:text-slate-300">
+                  ••••{k.last4}
+                </span>
+              ) : null}
+              <span className="text-slate-500">
+                {k.addedAt
+                  ? `${isEn ? 'Added' : 'أُضيف'} ${new Date(k.addedAt).toLocaleDateString(isEn ? 'en-GB' : 'ar-EG')}`
+                  : isEn
+                    ? 'Added earlier'
+                    : 'أُضيف قبل كده'}
+              </span>
               <label className="inline-flex items-center gap-1 ms-auto">
                 <input
                   type="checkbox"
@@ -167,13 +181,20 @@ export default function GeminiKeySettings({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() =>
-                  void save({ aiApiKeyRemoveId: k.id }, 'اتشال المفتاح.', 'Key removed.')
-                }
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      isEn
+                        ? `Delete this ${providerLabel(k.provider)} key${k.last4 ? ` (••••${k.last4})` : ''}?`
+                        : `تحذف مفتاح ${providerLabel(k.provider)}${k.last4 ? ` اللي آخره ${k.last4}` : ''}؟`
+                    )
+                  )
+                    void save({ aiApiKeyRemoveId: k.id }, 'اتحذف المفتاح.', 'Key deleted.')
+                }}
                 className="inline-flex items-center gap-1 text-red-600 dark:text-red-300 font-semibold"
               >
                 <Trash2 className="w-4 h-4" />
-                {isEn ? 'Remove' : 'إزالة'}
+                {isEn ? 'Delete' : 'حذف'}
               </button>
             </div>
           ))

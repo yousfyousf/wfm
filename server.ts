@@ -152,7 +152,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.75';
+const APP_VERSION = '2.0.76';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -531,6 +531,7 @@ async function startServer() {
       void bannedUsersStore.refreshFromDurable(true).catch(() => undefined);
       void telemetryStore.refreshFromDurable().catch(() => undefined);
       void userWorkspacesStore.refreshFromDurable().catch(() => undefined);
+      void userApprovalStore.refreshFromDurable().catch(() => undefined);
     }, 15000);
     banRefreshTimer.unref?.();
   }
@@ -619,6 +620,13 @@ async function startServer() {
         label: e.label ?? '',
         model: e.model ?? '',
         enabled: e.enabled,
+        addedAt: e.addedAt ?? null,
+        // Last 4 chars only so the owner can tell keys apart / delete
+        // the right one; legacy entries derive it server-side.
+        last4:
+          e.last4 ||
+          (decryptAutomationSecret(e.keyEnc, serverEnv.dashboardSigningSecret) || '').slice(-4) ||
+          '',
         source: 'dashboard',
       })),
       aiVisionConfigured: resolvedAiVisionKeys().length > 0,
@@ -2815,7 +2823,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.get('/api/dashboard/users', async (req, res) => {
     if (!requireOwnerSession(req, res)) return;
-    await bannedUsersStore.refreshFromDurable().catch(() => undefined);
+    await Promise.allSettled([
+      bannedUsersStore.refreshFromDurable(),
+      userWorkspacesStore.refreshFromDurable(),
+      userApprovalStore.refreshFromDurable(),
+    ]);
     const summaries = userWorkspacesStore.listSummaries();
     const seenKeys = new Set<string>();
     const enrichedUsers = summaries.map((u) => {
@@ -3036,7 +3048,10 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   app.get(['/api/dashboard/sync-requests', '/api/dashboard/user-requests'], async (req, res) => {
     if (!requireOwnerSession(req, res)) return;
-    await bannedUsersStore.refreshFromDurable().catch(() => undefined);
+    await Promise.allSettled([
+      bannedUsersStore.refreshFromDurable(),
+      userApprovalStore.refreshFromDurable(),
+    ]);
     const requests = userApprovalStore.listRequests().map((r) => {
       const ban = bannedUsersStore.isBanned({
         userKey: r.userKey,
@@ -4607,6 +4622,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
                   serverEnv.dashboardSigningSecret
                 ),
                 enabled: true,
+                addedAt: new Date().toISOString(),
+                last4: add.apiKey.trim().slice(-4),
               },
             ],
           };

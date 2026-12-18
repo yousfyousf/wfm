@@ -131,3 +131,29 @@ test('looksLikeReportMessage: report-shaped chat only', () => {
   assert.equal(looksLikeReportMessage('صباح الخير يا شباب'), false);
   assert.equal(looksLikeReportMessage(''), false);
 });
+
+test('approvals refresh from durable: user registered on another instance appears', async () => {
+  const collections = new Map<string, unknown>();
+  const adapter = {
+    loadCollection: async (name: string) => collections.get(name) ?? null,
+    save: async (name: string, data: unknown) => {
+      collections.set(name, JSON.parse(JSON.stringify(data)));
+    },
+  };
+  const dashboardInstance = createUserApprovalStore({ durableAdapter: adapter });
+  await dashboardInstance.initDurable();
+  assert.equal(dashboardInstance.listRequests().length, 0);
+  const appInstance = createUserApprovalStore({ durableAdapter: adapter });
+  await appInstance.initDurable();
+  appInstance.requestAccess({
+    userKey: 'dev_other_instance',
+    deviceId: 'dev_other_instance',
+    operatorName: 'يوسف أحمد',
+    operatorPhone: '0552222222',
+    deviceSecretHash: hashDeviceSecret('b'.repeat(64)),
+  });
+  await appInstance.flushPersistence();
+  await dashboardInstance.refreshFromDurable();
+  assert.equal(dashboardInstance.listRequests().length, 1);
+  assert.equal(dashboardInstance.listRequests()[0].operatorName, 'يوسف أحمد');
+});

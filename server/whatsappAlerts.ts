@@ -61,6 +61,10 @@ export interface WhatsAppSettings {
     model?: string;
     keyEnc: string;
     enabled: boolean;
+    /** ISO date the owner added it (shown in dashboard list). */
+    addedAt?: string;
+    /** Last 4 chars only, to tell keys apart; full key stays encrypted. */
+    last4?: string;
   }>;
   updatedAt: string;
 }
@@ -140,6 +144,10 @@ export function sanitizeWhatsAppSettings(raw: unknown): WhatsAppSettings {
                 : {}),
               keyEnc: sanitizeTextField(e.keyEnc, 600),
               enabled: e.enabled !== false,
+              ...(typeof e.addedAt === 'string' && !Number.isNaN(Date.parse(e.addedAt))
+                ? { addedAt: new Date(e.addedAt).toISOString() }
+                : {}),
+              ...(sanitizeTextField(e.last4, 4) ? { last4: sanitizeTextField(e.last4, 4) } : {}),
             }))
             .filter(
               (e) =>

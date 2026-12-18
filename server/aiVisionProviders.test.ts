@@ -95,7 +95,7 @@ test('settings sanitize keeps several keys per provider, drops bad entries', () 
   const s = sanitizeWhatsAppSettings({
     aiApiKeys: [
       { id: 'a', provider: 'gemini', keyEnc: 'enc1', enabled: true },
-      { id: 'b', provider: 'gemini', keyEnc: 'enc2', enabled: true, label: 'حساب 2' },
+      { id: 'b', provider: 'gemini', keyEnc: 'enc2', enabled: true, label: 'حساب 2', addedAt: '2026-12-18T11:00:00.000Z', last4: 'wxyz' },
       { id: 'c', provider: 'openrouter', keyEnc: 'enc3', enabled: false },
       { id: 'd', provider: 'evil', keyEnc: 'enc4', enabled: true },
       { id: 'e', provider: 'groq', keyEnc: '', enabled: true },
@@ -103,4 +103,6 @@ test('settings sanitize keeps several keys per provider, drops bad entries', () 
   });
   assert.equal(s.aiApiKeys?.length, 3);
   assert.equal(s.aiApiKeys?.[1].label, 'حساب 2');
+  assert.equal(s.aiApiKeys?.[1].last4, 'wxyz');
+  assert.equal(s.aiApiKeys?.[1].addedAt, '2026-12-18T11:00:00.000Z');
 });

@@ -3127,6 +3127,23 @@ export function createUserApprovalStore(options?: {
     return { durable: true };
   };
 
+  /**
+   * Converge with other instances (Youssef 2026-12-18: dashboard showed
+   * NO users while he was using the app). Approvals registered on one
+   * Cloud Run instance were invisible to another forever because this
+   * store only loaded durable state at boot. Version-checked load, so
+   * polling transfers nothing when unchanged.
+   */
+  const refreshFromDurable = async (): Promise<void> => {
+    if (!options?.durableAdapter) return;
+    try {
+      const loaded = await approvalsVersion.load(options.durableAdapter);
+      if (loaded.changed) mergeApprovalEntries(parseApprovals(loaded.payload));
+    } catch {
+      // local cache remains
+    }
+  };
+
   loadFromDisk();
 
   const evictOverflowPending = (protectedKey: string) => {
@@ -3650,6 +3667,7 @@ export function createUserApprovalStore(options?: {
     exportRaw,
     importMerge,
     initDurable,
+    refreshFromDurable,
     flushPersistence: durableSaver.flush,
   };
 }
