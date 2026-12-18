@@ -61,8 +61,10 @@ export interface CustomerRecord {
   nationalId?: string;
   mobile?: string;
   birthDate?: string;
-  /** Replaced meters for this account (oldest first, max 3 shown as
-   *  «العداد المستبدل 1/2/3»): when an import changes the meter
+  /** Replaced meters for this account (oldest first, shown as
+   *  «العداد المستبدل 1», 2, 3, … with no cap — a new column appears
+   *  for every further replacement, Youssef 2026-12-18): when an
+   *  import changes the meter
    *  number for the same account, the old number lands in the first
    *  empty replaced column with the replacement (Execution) date,
    *  preserved across imports. */
@@ -331,7 +333,7 @@ export function mergeDuplicateGroup(
       replaced.push({ meterId: r.meterId, replacedAt: '' });
     }
   }
-  kept.replacedMeters = replaced.slice(-3);
+  kept.replacedMeters = replaced;
   // Meter moved between customers: previous owner kept as history.
   const history = [...(kept.meterHistory ?? [])];
   for (const r of removed) {
@@ -865,8 +867,8 @@ export function mergeCustomerImport(
   return mergeCustomerImportCounted(current, imported, executionDate).records;
 }
 
-/** Append a replaced meter to the first empty slot (max 3 columns;
- *  a 4th replacement shifts, keeping the three most recent). */
+/** Append a replaced meter as the next «العداد المستبدل N» column.
+ *  No cap: columns grow with the number of replacements. */
 export function appendReplacedMeter(
   existing: CustomerRecord['replacedMeters'],
   oldMeterId: string,
@@ -875,7 +877,13 @@ export function appendReplacedMeter(
   const list = [...(existing ?? [])];
   if (list.some((x) => x.meterId === oldMeterId)) return list;
   list.push({ meterId: oldMeterId, replacedAt });
-  return list.slice(-3);
+  return list;
+}
+
+/** How many «العداد المستبدل N» columns to show: at least the original
+ *  three, growing with the most replacements any record has. */
+export function replacedMeterColumnCount(records: CustomerRecord[]): number {
+  return Math.max(3, ...records.map((r) => r.replacedMeters?.length ?? 0));
 }
 
 export function mergeCustomerImportCounted(

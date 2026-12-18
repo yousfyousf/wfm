@@ -312,6 +312,14 @@ test('replaced meters 1/2/3 fill in order per account with dates, preserved', as
   // Re-import same meter: history preserved, no duplicate entry.
   swap('10000004', '01/01/2027');
   assert.equal(records[0].replacedMeters?.length, 3);
+  // No cap at three (Youssef 2026-12-18): columns keep growing.
+  swap('10000005', '01/02/2027');
+  swap('10000006', '01/03/2027');
+  assert.deepEqual(records[0].replacedMeters?.map((x) => x.meterId),
+    ['10000001', '10000002', '10000003', '10000004', '10000005']);
+  const { replacedMeterColumnCount } = await import('./customerInfoTemplate');
+  assert.equal(replacedMeterColumnCount(records), 5);
+  assert.equal(replacedMeterColumnCount([]), 3);
   // Search finds a replaced meter number.
   assert.equal(filterCustomerRecords(records, { query: '10000002' }).length, 1);
 });

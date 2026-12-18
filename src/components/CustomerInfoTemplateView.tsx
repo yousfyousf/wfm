@@ -47,6 +47,7 @@ import {
   dedupeCustomersKeepNewest,
   customerRecordUpdatedAt,
   type BulkEditableField,
+  replacedMeterColumnCount,
 } from '../utils/customerInfoTemplate';
 import { loadIdbValue, loadIdbValueResult, saveIdbValue } from '../utils/appStorage';
 import { compressImageFileToDataUrl } from '../utils/socialClient';
@@ -803,10 +804,11 @@ export function CustomerInfoTemplateView({
       const wb = new ExcelJS.Workbook();
       const ws = wb.addWorksheet('بيانات العملاء والعدادات');
       const baseHeaders = state.headers.length ? state.headers : ['ACCOUNT ID', 'CUSTOMER NAME', 'METER ID', 'METER STATUS', 'WATER SA STATUS', 'SEWER SA STATUS'];
-      ws.addRow([...baseHeaders, 'العداد المستبدل 1', 'العداد المستبدل 2', 'العداد المستبدل 3', ...PHOTO_FIELDS.map((f) => f.label)]);
+      const replacedCols = replacedMeterColumnCount(records);
+      ws.addRow([...baseHeaders, ...Array.from({ length: replacedCols }, (_, i) => `العداد المستبدل ${i + 1}`), ...PHOTO_FIELDS.map((f) => f.label)]);
       ws.getRow(1).font = { bold: true };
       records.forEach((r, i) => {
-        const row = ws.addRow([...baseHeaders.map((h) => r.raw[h] ?? ''), ...[0, 1, 2].map((i) => { const rep = r.replacedMeters?.[i]; return rep ? `${rep.meterId} (${rep.replacedAt})` : ''; })]);
+        const row = ws.addRow([...baseHeaders.map((h) => r.raw[h] ?? ''), ...Array.from({ length: replacedCols }, (_, i) => { const rep = r.replacedMeters?.[i]; return rep ? `${rep.meterId} (${rep.replacedAt})` : ''; })]);
         const hasPhoto = PHOTO_FIELDS.some((f) => r.photos[f.key]);
         if (hasPhoto) row.height = 72;
         PHOTO_FIELDS.forEach((f, j) => {
@@ -818,13 +820,13 @@ export function CustomerInfoTemplateView({
           // Floating image anchored to the cell (moves/resizes with
           // column/row) for compatibility with all Excel versions.
           ws.addImage(imageId, {
-            tl: { col: baseHeaders.length + 3 + j, row: i + 1 },
-            br: { col: baseHeaders.length + 3 + j + 1, row: i + 2 },
+            tl: { col: baseHeaders.length + replacedCols + j, row: i + 1 },
+            br: { col: baseHeaders.length + replacedCols + j + 1, row: i + 2 },
             editAs: 'twoCell',
           } as any);
         });
       });
-      PHOTO_FIELDS.forEach((_, j) => { ws.getColumn(baseHeaders.length + 3 + j + 1).width = 16; });
+      PHOTO_FIELDS.forEach((_, j) => { ws.getColumn(baseHeaders.length + replacedCols + j + 1).width = 16; });
       const buf = await wb.xlsx.writeBuffer();
       const url = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
       const a = document.createElement('a');
@@ -1475,7 +1477,7 @@ export function CustomerInfoTemplateView({
                 <th className="py-2 px-2"><input type="checkbox" aria-label="تحديد الصفحة"
                   checked={pageRecords.length > 0 && pageRecords.every((r) => selectedKeys.has(r.key))}
                   onChange={(e) => setSelectedKeys(e.target.checked ? new Set(pageRecords.map((r) => r.key)) : new Set())} /></th>
-                {['رقم الحساب', 'العميل', 'الحي / الشارع', 'رقم العداد', 'العداد المستبدل 1', 'العداد المستبدل 2', 'العداد المستبدل 3', 'حالة العداد', 'المياه', 'الصرف', 'آخر قراءة', 'الرصيد', 'الهوية', 'الجوال', 'الميلاد'].map((h) => (
+                {['رقم الحساب', 'العميل', 'الحي / الشارع', 'رقم العداد', ...Array.from({ length: replacedMeterColumnCount(state.records) }, (_, i) => `العداد المستبدل ${i + 1}`), 'حالة العداد', 'المياه', 'الصرف', 'آخر قراءة', 'الرصيد', 'الهوية', 'الجوال', 'الميلاد'].map((h) => (
                   <th key={h} className="py-2 px-2 text-start font-bold whitespace-nowrap">{h}</th>
                 ))}
                 {PHOTO_FIELDS.map((f) => <th key={f.key} className="py-2 px-2 text-start font-bold whitespace-nowrap">{f.label}</th>)}
@@ -1530,7 +1532,7 @@ export function CustomerInfoTemplateView({
                     </span>
                   </td>
                   <td className="py-2 px-2 font-mono tabular-nums" dir="ltr">{r.meterId || '—'}</td>
-                  {[0, 1, 2].map((i) => {
+                  {Array.from({ length: replacedMeterColumnCount(state.records) }, (_, i) => i).map((i) => {
                     const rep = r.replacedMeters?.[i];
                     return (
                       <td key={i} className="py-2 px-2 font-mono tabular-nums whitespace-nowrap" dir="ltr" title={rep ? `استُبدل بتاريخ ${rep.replacedAt}` : undefined}>
