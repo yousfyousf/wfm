@@ -1727,3 +1727,275 @@ export function applyReadingsImport(
     analyses,
   };
 }
+
+/* ------------------------------------------------------------------ */
+/* أي Excel بأي تصميم (طلب يوسف 2026-12-18 16:57): يكتشف الأعمدة    */
+/* من العناوين العربية/الإنجليزية أو من شكل القيم، ويطبّق البيانات  */
+/* على الموجود (مطابقة بالحساب ثم العداد ثم الاسم الفريد) دون الكتابة */
+/* فوق الصور/اليدوي، ويضيف الجديد فقط إن فيه حساب أو عداد.            */
+/* ------------------------------------------------------------------ */
+
+export type GenericCustomerField =
+  | 'accountId' | 'meterId' | 'customerName' | 'district' | 'street' | 'branch'
+  | 'meterStatus' | 'waterSaStatus' | 'sewerSaStatus' | 'customerClass' | 'premiseType'
+  | 'smartMeter' | 'currentBalance' | 'dueAmount' | 'dailyAverage'
+  | 'lastMeterRead' | 'lastMeterReadDate' | 'nationalId' | 'mobile' | 'birthDate'
+  | 'latitude' | 'longitude';
+
+export const GENERIC_FIELD_LABELS_AR: Record<GenericCustomerField, string> = {
+  accountId: 'رقم الحساب', meterId: 'رقم العداد', customerName: 'الاسم', district: 'الحي',
+  street: 'الشارع', branch: 'الفرع', meterStatus: 'حالة العداد', waterSaStatus: 'حالة المياه',
+  sewerSaStatus: 'حالة الصرف', customerClass: 'الفئة', premiseType: 'نوع العقار',
+  smartMeter: 'عداد ذكي', currentBalance: 'الرصيد', dueAmount: 'المستحق',
+  dailyAverage: 'المتوسط اليومي', lastMeterRead: 'آخر قراءة', lastMeterReadDate: 'تاريخ القراءة',
+  nationalId: 'الهوية', mobile: 'الجوال', birthDate: 'تاريخ الميلاد',
+  latitude: 'خط العرض', longitude: 'خط الطول',
+};
+
+const GENERIC_SYNONYMS: Record<GenericCustomerField, string[]> = {
+  accountId: ['account id', 'account', 'account number', 'رقم الحساب', 'الحساب', 'رقم حساب', 'رقم الاشتراك', 'الاشتراك', 'customer info'],
+  meterId: ['meter id', 'meter', 'meter number', 'meter no', 'رقم العداد', 'العداد', 'رقم الساعة', 'الساعة الجديدة', 'رقم الساعة الجديد', 'عداد'],
+  customerName: ['customer name', 'name', 'subscriber', 'اسم العميل', 'اسم المشترك', 'الاسم', 'المشترك', 'العميل', 'صاحب الحساب'],
+  district: ['district', 'neighborhood', 'neighbourhood', 'الحي', 'حي', 'المنطقة', 'اسم الحي'],
+  street: ['street', 'road', 'الشارع', 'شارع', 'الطريق', 'اسم الشارع'],
+  branch: ['branch', 'الفرع', 'فرع'],
+  meterStatus: ['meter status', 'حالة العداد', 'حالة الساعة', 'on/off', 'on off'],
+  waterSaStatus: ['water status', 'water sa status', 'حالة المياه', 'حالة الماء', 'حالة خدمة المياه'],
+  sewerSaStatus: ['sewer status', 'sewer sa status', 'حالة الصرف', 'حالة خدمة الصرف'],
+  customerClass: ['class', 'customer class', 'الفئة', 'فئة العميل', 'نوع العميل'],
+  premiseType: ['premise type', 'premise', 'نوع العقار', 'نوع المنشأة'],
+  smartMeter: ['smart', 'smart meter', 'عداد ذكي', 'الذكي', 'ذكي'],
+  currentBalance: ['balance', 'current balance', 'الرصيد', 'رصيد', 'الرصيد الحالي'],
+  dueAmount: ['due', 'due amount', 'amount due', 'المستحق', 'المبلغ المستحق', 'المديونية', 'الدين'],
+  dailyAverage: ['daily average', 'avg daily', 'المتوسط اليومي', 'متوسط الاستهلاك', 'المعدل اليومي'],
+  lastMeterRead: ['last read', 'last reading', 'last meter read', 'آخر قراءة', 'القراءة', 'قراءة العداد'],
+  lastMeterReadDate: ['last read date', 'reading date', 'تاريخ القراءة', 'تاريخ آخر قراءة'],
+  nationalId: ['national id', 'id number', 'رقم الهوية', 'الهوية', 'رقم البطاقة', 'بطاقة الأحوال', 'رقم الأحوال'],
+  mobile: ['mobile', 'phone', 'رقم الجوال', 'الجوال', 'رقم الهاتف', 'الهاتف', 'رقم الموبايل'],
+  birthDate: ['birth date', 'date of birth', 'dob', 'تاريخ الميلاد', 'الميلاد'],
+  latitude: ['latitude', 'lat', 'خط العرض', 'العرض', 'x'],
+  longitude: ['longitude', 'lng', 'lon', 'خط الطول', 'الطول', 'y'],
+};
+
+const normHeader = (v: unknown): string =>
+  String(v ?? '').trim().toLowerCase().replace(/[_\-./()]+/g, ' ').replace(/\s+/g, ' ')
+    .replace(/[إأآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
+const normCell = (v: unknown): string => String(v ?? '').trim().replace(/\.0$/, '');
+const digitsOf = (v: string): string => v.replace(/\D/g, '');
+
+export interface GenericMapping {
+  headerRow: number;
+  columns: Partial<Record<GenericCustomerField, number>>;
+  headers: string[];
+  /** field -> how it was found: header name or value shape. */
+  source: Partial<Record<GenericCustomerField, 'header' | 'values'>>;
+}
+
+function inferFieldFromValues(samples: string[], taken: Set<GenericCustomerField>): GenericCustomerField | null {
+  const vals = samples.filter(Boolean);
+  if (vals.length < 2) return null;
+  const ratio = (fn: (v: string) => boolean) => vals.filter(fn).length / vals.length;
+  const candidates: Array<[GenericCustomerField, number]> = [
+    ['meterId', ratio((v) => /^\d{8}$/.test(digitsOf(v)) && digitsOf(v) === v.replace(/\s/g, ''))],
+    ['mobile', ratio((v) => /^(?:966|0)?5\d{8}$/.test(digitsOf(v)))],
+    ['nationalId', ratio((v) => /^[12]\d{9}$/.test(digitsOf(v)))],
+    ['meterStatus', ratio((v) => /^(on|off)$/i.test(v))],
+    ['waterSaStatus', ratio((v) => /^(active|pending|stopped|canceled|cancelled|closed|نشط|موقوف|ملغي|مغلق)/i.test(v))],
+    ['latitude', ratio((v) => { const n = Number(v); return Number.isFinite(n) && n >= 16 && n <= 32.5 && /\./.test(v); })],
+    ['longitude', ratio((v) => { const n = Number(v); return Number.isFinite(n) && n >= 34.5 && n <= 55.7 && /\./.test(v); })],
+  ];
+  candidates.sort((a, b) => b[1] - a[1]);
+  const [field, score] = candidates[0];
+  return score >= 0.7 && !taken.has(field) ? field : null;
+}
+
+/** Detect the header row + column mapping of any-design Excel rows. */
+export function detectGenericCustomerMapping(rows: unknown[][]): GenericMapping | null {
+  let best: GenericMapping | null = null;
+  let bestScore = 0;
+  const limit = Math.min(rows.length, 30);
+  for (let i = 0; i < limit; i++) {
+    const cells = (rows[i] || []).map((c) => normHeader(c));
+    if (cells.filter(Boolean).length < 2) continue;
+    const columns: Partial<Record<GenericCustomerField, number>> = {};
+    const source: GenericMapping['source'] = {};
+    (Object.keys(GENERIC_SYNONYMS) as GenericCustomerField[]).forEach((field) => {
+      const syns = GENERIC_SYNONYMS[field].map(normHeader);
+      let idx = cells.findIndex((c) => c && syns.includes(c));
+      if (idx < 0) idx = cells.findIndex((c) => c && syns.some((s) => s.length >= 4 && c.includes(s)));
+      if (idx >= 0 && !Object.values(columns).includes(idx)) {
+        columns[field] = idx;
+        source[field] = 'header';
+      }
+    });
+    const identity = columns.accountId !== undefined || columns.meterId !== undefined || columns.customerName !== undefined;
+    const score = Object.keys(columns).length + (identity ? 3 : 0);
+    if (score > bestScore && Object.keys(columns).length >= 2 && identity) {
+      bestScore = score;
+      best = { headerRow: i, columns, headers: (rows[i] || []).map((c) => String(c ?? '')), source };
+    }
+  }
+  if (!best) return null;
+  // Fill unmapped columns from value shapes (e.g. header «كود» over 8-digit meters).
+  const taken = new Set(Object.keys(best.columns) as GenericCustomerField[]);
+  const usedIdx = new Set(Object.values(best.columns));
+  const width = Math.max(...rows.slice(best.headerRow, best.headerRow + 60).map((r) => (r || []).length), 0);
+  for (let col = 0; col < width; col++) {
+    if (usedIdx.has(col)) continue;
+    const samples = rows.slice(best.headerRow + 1, best.headerRow + 61).map((r) => normCell((r || [])[col]));
+    const field = inferFieldFromValues(samples, taken);
+    if (field) {
+      best.columns[field] = col;
+      best.source[field] = 'values';
+      taken.add(field);
+      usedIdx.add(col);
+    }
+  }
+  return best;
+}
+
+export interface GenericCustomerRow {
+  values: Partial<Record<GenericCustomerField, string>>;
+  raw: Record<string, string>;
+}
+
+export function parseGenericCustomerRows(rows: unknown[][], mapping?: GenericMapping): { mapping: GenericMapping; rows: GenericCustomerRow[] } {
+  const map = mapping ?? detectGenericCustomerMapping(rows);
+  if (!map) throw new Error('لم أتعرف على أعمدة هذا الملف (لا حساب/عداد/اسم واضح). جرّب ملفًا فيه عناوين أو أرقام عدادات.');
+  const out: GenericCustomerRow[] = [];
+  for (let r = map.headerRow + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    const values: GenericCustomerRow['values'] = {};
+    (Object.entries(map.columns) as Array<[GenericCustomerField, number]>).forEach(([field, idx]) => {
+      const v = normCell(row[idx]);
+      if (v) values[field] = v;
+    });
+    if (!values.accountId && !values.meterId && !values.customerName) continue;
+    const raw: Record<string, string> = {};
+    map.headers.forEach((h, idx) => { const v = normCell(row[idx]); if (h && v) raw[h] = v; });
+    out.push({ values, raw });
+  }
+  return { mapping: map, rows: out };
+}
+
+const numOrNull = (v: string | undefined): number | null => {
+  if (!v) return null;
+  const n = Number(v.replace(/,/g, ''));
+  return Number.isFinite(n) ? n : null;
+};
+
+export interface GenericApplySummary {
+  total: number; matched: number; matchedByName: number; added: number;
+  updated: number; filled: number; conflicts: number; skipped: number;
+  ambiguousNames: Array<{ name: string; candidates: number }>;
+}
+
+/**
+ * Apply any-design rows onto existing customers: match account → meter
+ * → unique name. Non-manual fields update when the file has a value;
+ * identity/street/district/coords only fill gaps (manual never
+ * overwritten); photos untouched. New record only with account/meter.
+ */
+export function applyGenericCustomerImport(
+  existing: CustomerRecord[],
+  incoming: GenericCustomerRow[],
+  nowIso = new Date().toISOString(),
+): { records: CustomerRecord[]; summary: GenericApplySummary } {
+  const records = existing.map((r) => ({ ...r, raw: { ...r.raw }, photos: { ...r.photos } }));
+  const accountKey = (v: string) => digitsOf(v).replace(/^0+/, '') || v.trim().toLowerCase();
+  const byAccount = new Map<string, CustomerRecord>();
+  const byMeter = new Map<string, CustomerRecord>();
+  const byName = new Map<string, CustomerRecord[]>();
+  records.forEach((r) => {
+    if (r.accountId) byAccount.set(accountKey(r.accountId), r);
+    if (r.meterId) byMeter.set(digitsOf(r.meterId), r);
+    const n = normalizePersonName(r.customerName || '');
+    if (n) byName.set(n, [...(byName.get(n) ?? []), r]);
+  });
+  const summary: GenericApplySummary = { total: incoming.length, matched: 0, matchedByName: 0, added: 0, updated: 0, filled: 0, conflicts: 0, skipped: 0, ambiguousNames: [] };
+  const ambiguousSeen = new Set<string>();
+
+  for (const row of incoming) {
+    const v = row.values;
+    let target: CustomerRecord | undefined;
+    let byNameMatch = false;
+    if (v.accountId) target = byAccount.get(accountKey(v.accountId));
+    if (!target && v.meterId) target = byMeter.get(digitsOf(v.meterId));
+    if (!target && v.customerName) {
+      const cands = byName.get(normalizePersonName(v.customerName)) ?? [];
+      if (cands.length === 1) { target = cands[0]; byNameMatch = true; }
+      else if (cands.length > 1 && !ambiguousSeen.has(v.customerName)) {
+        ambiguousSeen.add(v.customerName);
+        summary.ambiguousNames.push({ name: v.customerName, candidates: cands.length });
+      }
+    }
+    if (!target) {
+      if (!v.accountId && !v.meterId) { summary.skipped++; continue; }
+      target = {
+        key: v.accountId || `meter:${digitsOf(v.meterId || '')}`,
+        accountId: v.accountId || '', customerName: v.customerName || '', street: v.street || '',
+        branch: v.branch || '', district: v.district || '', customerClass: v.customerClass || '',
+        premiseType: v.premiseType || '', meterId: v.meterId || '', meterStatus: v.meterStatus || '',
+        lastMeterRead: v.lastMeterRead || '', lastMeterReadDate: v.lastMeterReadDate || '',
+        dailyAverage: numOrNull(v.dailyAverage), noOfWaterSa: null,
+        waterSaStatus: v.waterSaStatus || '', waterSaClass: '', noOfSewerSa: null,
+        sewerSaStatus: v.sewerSaStatus || '', sewerSaClass: '', smartMeter: v.smartMeter || '',
+        currentBalance: numOrNull(v.currentBalance), dueAmount: numOrNull(v.dueAmount),
+        lastMeterChangeDate: '', activeHighBillComplaint: '', paymentArrangement: '',
+        raw: { ...row.raw }, photos: {}, coords: null,
+        nationalId: v.nationalId || '', mobile: v.mobile || '', birthDate: v.birthDate || '',
+        updatedAt: nowIso,
+      };
+      const lat = numOrNull(v.latitude); const lng = numOrNull(v.longitude);
+      if (lat !== null && lng !== null) {
+        const n = normalizeSaudiCoords(lat, lng);
+        if (n) target.coords = { lat: n.lat, lng: n.lng, source: 'import', updatedAt: nowIso, corrected: n.corrected };
+      }
+      records.push(target);
+      if (target.accountId) byAccount.set(accountKey(target.accountId), target);
+      if (target.meterId) byMeter.set(digitsOf(target.meterId), target);
+      summary.added++;
+      continue;
+    }
+    summary.matched++;
+    if (byNameMatch) summary.matchedByName++;
+    let changed = false;
+    let filledGap = false;
+    const setField = (field: 'meterStatus' | 'waterSaStatus' | 'sewerSaStatus' | 'customerClass' | 'premiseType' | 'smartMeter' | 'branch' | 'lastMeterRead' | 'lastMeterReadDate', value?: string) => {
+      if (value && target![field] !== value) { target![field] = value; changed = true; }
+    };
+    setField('meterStatus', v.meterStatus); setField('waterSaStatus', v.waterSaStatus);
+    setField('sewerSaStatus', v.sewerSaStatus); setField('customerClass', v.customerClass);
+    setField('premiseType', v.premiseType); setField('smartMeter', v.smartMeter);
+    setField('branch', v.branch); setField('lastMeterRead', v.lastMeterRead);
+    setField('lastMeterReadDate', v.lastMeterReadDate);
+    const setNum = (field: 'currentBalance' | 'dueAmount' | 'dailyAverage', value?: string) => {
+      const n = numOrNull(value);
+      if (n !== null && target![field] !== n) { target![field] = n; changed = true; }
+    };
+    setNum('currentBalance', v.currentBalance); setNum('dueAmount', v.dueAmount); setNum('dailyAverage', v.dailyAverage);
+    if (v.customerName && !target.customerName) { target.customerName = v.customerName; filledGap = true; }
+    if (v.accountId && !target.accountId) { target.accountId = v.accountId; filledGap = true; }
+    if (v.meterId && !target.meterId) { target.meterId = v.meterId; filledGap = true; }
+    else if (v.meterId && target.meterId && digitsOf(v.meterId) !== digitsOf(target.meterId)) summary.conflicts++;
+    if (v.street && !target.streetManual && !target.street) { target.street = v.street; filledGap = true; }
+    if (v.district && !target.districtManual && !target.district) { target.district = v.district; filledGap = true; }
+    (['nationalId', 'mobile', 'birthDate'] as const).forEach((f) => {
+      if (v[f] && !target![f]) { target![f] = v[f]; filledGap = true; }
+      else if (v[f] && target![f] && digitsOf(v[f]!) !== digitsOf(target![f]!)) summary.conflicts++;
+    });
+    const lat = numOrNull(v.latitude); const lng = numOrNull(v.longitude);
+    if (lat !== null && lng !== null && target.coords?.source !== 'manual') {
+      const n = normalizeSaudiCoords(lat, lng);
+      if (n && (!target.coords || Math.abs(target.coords.lat - n.lat) > 1e-6 || Math.abs(target.coords.lng - n.lng) > 1e-6)) {
+        if (!target.coords) filledGap = true; else changed = true;
+        target.coords = { lat: n.lat, lng: n.lng, source: 'import', updatedAt: nowIso, corrected: n.corrected };
+      }
+    }
+    Object.entries(row.raw).forEach(([k, val]) => { if (target!.raw[k] !== val) target!.raw[k] = val; });
+    if (changed || filledGap) target.updatedAt = nowIso;
+    if (changed) summary.updated++;
+    if (filledGap) summary.filled++;
+  }
+  return { records, summary };
+}

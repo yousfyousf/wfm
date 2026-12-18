@@ -125,6 +125,7 @@ import {
 import { extractFlowmeterReadingFromImageServer } from './server/flowmeterVision.js';
 import { extractMeterFromImageServer } from './server/meterVision.js';
 import { createTemplateWithAiServer } from './server/aiTemplate.js';
+import { aiMapColumns, aiSummarize, testAiVisionKeys } from './server/aiAssist.js';
 import {
   AI_VISION_PROVIDERS,
   isAiVisionProvider,
@@ -153,7 +154,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.83';
+const APP_VERSION = '2.0.84';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -6427,6 +6428,69 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     } catch (err) {
       console.error('AI template create error:', err instanceof Error ? err.message : 'unknown error');
       res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR', error: 'تعذر إنشاء القالب بالذكاء حالياً.' });
+    }
+  });
+
+  app.post('/api/ai/map-columns', async (req, res) => {
+    try {
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      const body = req.body as { headers?: unknown; samples?: unknown } | undefined;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ ok: false, errorCode: 'INVALID_BODY', error: 'بيانات مطابقة الأعمدة غير صالحة.' });
+        return;
+      }
+      if (!takeRateLimitSlot(`ai-map:${actor.callerKey}`, 20, 5 * 60 * 1000) || !takeRateLimitSlot('ai-map:global', 200, 5 * 60 * 1000)) {
+        res.status(429).json({ ok: false, errorCode: 'RATE_LIMITED', error: 'تم تجاوز الحد المؤقت لمطابقة الأعمدة بالذكاء — حاول بعد قليل.' });
+        return;
+      }
+      const result = await aiMapColumns({ headers: body.headers, samples: body.samples, getAiVisionKeys: resolvedAiVisionKeys });
+      res.status(result.statusCode || 200).json(result);
+    } catch (err) {
+      console.error('AI map columns error:', err instanceof Error ? err.message : 'unknown error');
+      res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR', error: 'تعذرت مطابقة الأعمدة بالذكاء — الاستيراد المحلي يعمل.' });
+    }
+  });
+
+  app.post('/api/ai/summarize', async (req, res) => {
+    try {
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      const body = req.body as { title?: unknown; stats?: unknown } | undefined;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ ok: false, errorCode: 'INVALID_BODY', error: 'بيانات الملخص غير صالحة.' });
+        return;
+      }
+      if (!takeRateLimitSlot(`ai-summary:${actor.callerKey}`, 20, 5 * 60 * 1000) || !takeRateLimitSlot('ai-summary:global', 200, 5 * 60 * 1000)) {
+        res.status(429).json({ ok: false, errorCode: 'RATE_LIMITED', error: 'تم تجاوز الحد المؤقت للملخصات بالذكاء — حاول بعد قليل.' });
+        return;
+      }
+      const result = await aiSummarize({ title: body.title, stats: body.stats, getAiVisionKeys: resolvedAiVisionKeys });
+      res.status(result.statusCode || 200).json(result);
+    } catch (err) {
+      console.error('AI summarize error:', err instanceof Error ? err.message : 'unknown error');
+      res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR', error: 'تعذر الملخص بالذكاء حالياً — الملخص المحلي متاح.' });
+    }
+  });
+
+  app.post('/api/dashboard/ai-vision-test', async (req, res) => {
+    try {
+      if (!requireOwnerSession(req, res)) return;
+      const actor = { callerKey: 'owner' };
+      const body = req.body as { imageDataUrl?: unknown; expected?: unknown } | undefined;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ ok: false, errorCode: 'INVALID_BODY', error: 'بيانات اختبار تحليل الصور غير صالحة.' });
+        return;
+      }
+      if (!takeRateLimitSlot(`ai-vision-test:${actor.callerKey}`, 6, 5 * 60 * 1000) || !takeRateLimitSlot('ai-vision-test:global', 60, 5 * 60 * 1000)) {
+        res.status(429).json({ ok: false, errorCode: 'RATE_LIMITED', error: 'تم تجاوز حد اختبار المفاتيح مؤقتًا — حاول بعد قليل.' });
+        return;
+      }
+      const result = await testAiVisionKeys({ imageDataUrl: body.imageDataUrl, expected: body.expected, getAiVisionKeys: resolvedAiVisionKeys });
+      res.status(result.statusCode || 200).json(result);
+    } catch (err) {
+      console.error('AI vision test error:', err instanceof Error ? err.message : 'unknown error');
+      res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR', error: 'تعذر اختبار مفاتيح تحليل الصور حالياً.' });
     }
   });
 

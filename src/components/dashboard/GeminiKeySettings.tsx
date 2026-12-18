@@ -4,6 +4,7 @@ import {
   getJsonFromBackendEndpoints,
   patchJsonToBackendEndpoints,
 } from '../../utils/telemetrySync';
+import { testAiKeysVision, testBuiltInOcr, type VisionTestLine } from '../../utils/aiAssistClient';
 
 /**
  * Owner-only free AI vision keys (Youssef 2026-12-18 13:43-13:44):
@@ -44,6 +45,21 @@ export default function GeminiKeySettings({
   const [label, setLabel] = useState('');
   const [model, setModel] = useState('');
   const [busy, setBusy] = useState(false);
+  const [visionTest, setVisionTest] = useState<VisionTestLine[] | null>(null);
+  const [visionTestBusy, setVisionTestBusy] = useState(false);
+  const [visionTestError, setVisionTestError] = useState('');
+
+  /** اختبار تحليل الصور بالمفاتيح والمدمج (يوسف 2026-12-18 16:58). */
+  const runVisionTest = async () => {
+    setVisionTestBusy(true);
+    setVisionTest(null);
+    setVisionTestError('');
+    try {
+      const [builtIn, keysRes] = await Promise.all([testBuiltInOcr(), testAiKeysVision()]);
+      setVisionTest([builtIn, ...keysRes.lines]);
+      if (keysRes.error) setVisionTestError(keysRes.error);
+    } finally { setVisionTestBusy(false); }
+  };
 
   const apply = useCallback((settings?: { aiApiKeys?: AiKeyMeta[] }) => {
     if (settings) setKeys(settings.aiApiKeys ?? []);
@@ -259,6 +275,31 @@ export default function GeminiKeySettings({
           {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
           {isEn ? 'Add key' : 'إضافة مفتاح'}
         </button>
+      </div>
+      <div className="mt-4 border-t border-slate-200 dark:border-slate-700 pt-3 space-y-2">
+        <button
+          type="button"
+          disabled={visionTestBusy}
+          onClick={() => void runVisionTest()}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-fuchsia-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
+          data-testid="ai-vision-test"
+        >
+          {visionTestBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+          {visionTestBusy ? 'جارٍ اختبار تحليل الصور…' : 'اختبار تحليل الصور: المفاتيح + المدمج'}
+        </button>
+        <p className="text-[11px] text-slate-500">
+          يولّد صورة عداد اختبار برقم معروف (12345678) ويقرأها بالمدمج داخل البرنامج وبكل مفتاح مضاف على حدة — دون إظهار أي مفتاح.
+        </p>
+        {visionTestError && <div className="text-xs font-bold text-red-600 dark:text-red-400">{visionTestError}</div>}
+        {visionTest && (
+          <ul className="space-y-1 text-xs font-bold" data-testid="ai-vision-test-results">
+            {visionTest.map((line, i) => (
+              <li key={i} className={line.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-600 dark:text-red-400'}>
+                {line.ok ? '✓' : '✗'} {line.label}: {line.detail}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </section>
   );

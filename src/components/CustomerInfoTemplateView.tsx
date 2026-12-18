@@ -50,7 +50,14 @@ import {
   replacedMeterColumnCount,
   customerExportGroups,
   isCustomerDataComplete,
+  detectGenericCustomerMapping,
+  parseGenericCustomerRows,
+  applyGenericCustomerImport,
+  GENERIC_FIELD_LABELS_AR,
+  type GenericCustomerRow,
+  type GenericMapping,
 } from '../utils/customerInfoTemplate';
+import { aiMapColumnsClient, aiSummarizeClient } from '../utils/aiAssistClient';
 import { loadIdbValue, loadIdbValueResult, saveIdbValue } from '../utils/appStorage';
 import { compressImageFileToDataUrl } from '../utils/socialClient';
 import { decodeMeterBarcode, meterNumberFromFileName } from '../utils/meterBarcode';
@@ -139,6 +146,10 @@ export function CustomerInfoTemplateView({
   const backupFileRef = useRef<HTMLInputElement>(null);
   const timelineFileRef = useRef<HTMLInputElement>(null);
   const suppFileRef = useRef<HTMLInputElement>(null);
+  const genericFileRef = useRef<HTMLInputElement>(null);
+  const [genericPending, setGenericPending] = useState<{ fileName: string; mappingText: string; rows: GenericCustomerRow[]; preview: string; viaAi: boolean } | null>(null);
+  const [aiSummary, setAiSummary] = useState('');
+  const [aiSummaryBusy, setAiSummaryBusy] = useState(false);
   const readingsFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -441,6 +452,83 @@ export function CustomerInfoTemplateView({
       setBackgroundJobCancel('customer-supplementary-import', null);
       setBusy(false);
     }
+  };
+
+  /**
+   * أي Excel بأي تصميم (يوسف 2026-12-18 16:57): اكتشاف محلي للأعمدة
+   * (عناوين عربي/إنجليزي أو شكل القيم)، وإن عجز فالذكاء بالمفاتيح
+   * يقترح المطابقة وتُتحقق محليًا. معاينة ثم تأكيد قبل التطبيق على
+   * الموجود — الصور واليدوي لا يُكتب فوقهما.
+   */
+  const handleGenericUpload = async (file: File) => {
+    setBusy(true);
+    try {
+      const sheets = await readWorkbookSheetsFast(file);
+      let best: { mapping: GenericMapping; rows: GenericCustomerRow[] } | null = null;
+      for (const sheet of sheets) {
+        const mapping = detectGenericCustomerMapping(sheet.rows);
+        if (!mapping) continue;
+        const parsed = parseGenericCustomerRows(sheet.rows, mapping);
+        if (!best || parsed.rows.length > best.rows.length) best = { mapping, rows: parsed.rows };
+      }
+      let viaAi = false;
+      if (!best || Object.keys(best.mapping.columns).length < 2) {
+        const rows = sheets[0]?.rows ?? [];
+        let headerRow = 0; let widest = -1;
+        rows.slice(0, 10).forEach((r, i) => { const n = (r || []).filter((c) => String(c ?? '').trim()).length; if (n > widest) { widest = n; headerRow = i; } });
+        const headers = (rows[headerRow] || []).map((c) => String(c ?? ''));
+        const samples = rows.slice(headerRow + 1, headerRow + 6).map((r) => (r || []).map((c) => String(c ?? '')));
+        const aiCols = await aiMapColumnsClient(headers, samples);
+        if (aiCols) {
+          const mapping: GenericMapping = { headerRow, columns: aiCols as GenericMapping['columns'], headers, source: {} };
+          best = { mapping, rows: parseGenericCustomerRows(rows, mapping).rows };
+          viaAi = true;
+        }
+      }
+      if (!best || best.rows.length === 0) throw new Error('لم أتعرف على بيانات عملاء/عدادات في هذا الملف لا محليًا ولا بالذكاء. تأكد أن فيه حسابًا أو عدادًا أو اسمًا.');
+      const dry = applyGenericCustomerImport(state.records, best.rows);
+      const sm = dry.summary;
+      const mappingText = (Object.entries(best.mapping.columns) as Array<[keyof typeof GENERIC_FIELD_LABELS_AR, number]>)
+        .map(([f, idx]) => `${GENERIC_FIELD_LABELS_AR[f]} ← «${best!.mapping.headers[idx] || `عمود ${idx + 1}`}»${best!.mapping.source[f] === 'values' ? ' (من شكل القيم)' : ''}`)
+        .join(' · ');
+      setGenericPending({
+        fileName: file.name, mappingText, rows: best.rows, viaAi,
+        preview: `إجمالي ${sm.total} صفًا · مطابق للموجود ${sm.matched} (منها بالاسم ${sm.matchedByName}) · سيُحدَّث ${sm.updated} · سيُكمَّل نقص في ${sm.filled} · جديد سيُضاف ${sm.added} · تعارضات لن تُكتب فوق الموجود ${sm.conflicts} · بلا حساب/عداد سيُتخطى ${sm.skipped}` +
+          (sm.ambiguousNames.length ? ` · أسماء متشابهة لن تُطبق: ${sm.ambiguousNames.slice(0, 8).map((x) => `${x.name} (${x.candidates})`).join('، ')}` : ''),
+      });
+    } catch (e) {
+      onNotify?.('error', e instanceof Error ? e.message : 'تعذّر قراءة هذا الملف.');
+    } finally { setBusy(false); }
+  };
+
+  const confirmGenericImport = async () => {
+    if (!genericPending) return;
+    const applied = applyGenericCustomerImport(state.records, genericPending.rows);
+    await persist(withAudit({ ...state, records: applied.records, undoState: state }, `استيراد أي Excel «${genericPending.fileName}»${genericPending.viaAi ? ' (مطابقة أعمدة بالذكاء)' : ''}: مطابق ${applied.summary.matched} · جديد ${applied.summary.added} · محدّث ${applied.summary.updated}`));
+    setCoordSummary(`تم تطبيق «${genericPending.fileName}» على الموجود: ${genericPending.preview}. الصور والتعديلات اليدوية لم تُمس.`);
+    setGenericPending(null);
+    onNotify?.('success', 'تم تطبيق الملف على بيانات العملاء الموجودة.');
+  };
+
+  /** ملخص مظبوط بالذكاء من المؤشرات الحالية (يوسف 16:58). */
+  const runAiSummary = async () => {
+    setAiSummaryBusy(true);
+    try {
+      const stats = {
+        executionDate: state.executionDate, total: state.records.length,
+        waterActive: indicators.waterActive, sewerActive: indicators.sewerActive,
+        metersOn: indicators.metersOn, metersOff: indicators.metersOff,
+        noMeterId: indicators.noMeterId, duplicateMeters: indicators.duplicateMeterIds,
+        duplicateAccounts: indicators.duplicateAccountIds,
+        complete: state.records.filter(isCustomerDataComplete).length,
+        incomplete: state.records.filter((r) => !isCustomerDataComplete(r)).length,
+        staleReads30: alerts.staleRead30.length,
+        byDistrict: indicators.byDistrict,
+      };
+      const { summary, error } = await aiSummarizeClient('ملخص بيانات العملاء والعدادات', stats);
+      if (summary) setAiSummary(summary);
+      else onNotify?.('error', error || 'تعذر الملخص بالذكاء — الملخص المحلي في «ملخص آخر رفع».');
+    } finally { setAiSummaryBusy(false); }
   };
 
   const handleReadingsUpload = async (file: File) => {
@@ -919,6 +1007,11 @@ export function CustomerInfoTemplateView({
             </button>
             <input ref={suppFileRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" data-testid="customer-info-supp-upload"
               onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleSupplementaryUpload(f); e.target.value = ''; }} />
+            <button type="button" disabled={busy} onClick={() => genericFileRef.current?.click()} className="inline-flex items-center gap-1.5 rounded-xl bg-fuchsia-600 text-white px-3.5 py-2 text-xs font-bold hover:bg-fuchsia-500 disabled:opacity-50" data-testid="customer-info-generic-import">
+              <Upload className="w-4 h-4" /> أي Excel بأي تصميم (يطبّق على الموجود)
+            </button>
+            <input ref={genericFileRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" data-testid="customer-info-generic-upload"
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleGenericUpload(f); e.target.value = ''; }} />
             <button type="button" disabled={busy} onClick={() => readingsFileRef.current?.click()} className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 text-white px-3.5 py-2 text-xs font-bold hover:bg-orange-500 disabled:opacity-50">
               <Upload className="w-4 h-4" /> ملف قراءات
             </button>
@@ -1032,6 +1125,9 @@ export function CustomerInfoTemplateView({
             تصفية التكرار: إبقاء الأحدث
           </button>
           <button type="button" onClick={() => setShowLastSummary((v) => !v)} className="rounded-xl border border-sky-400 text-sky-700 dark:text-sky-300 px-3 py-1.5 font-bold">ملخص آخر رفع</button>
+          <button type="button" disabled={aiSummaryBusy || state.records.length === 0} onClick={() => void runAiSummary()} className="rounded-xl border border-fuchsia-400 text-fuchsia-700 dark:text-fuchsia-300 px-3 py-1.5 font-bold disabled:opacity-50" data-testid="customer-info-ai-summary">
+            {aiSummaryBusy ? 'الذكاء يلخّص…' : 'ملخص بالذكاء'}
+          </button>
           <button type="button" className="rounded-xl border border-slate-300 dark:border-slate-600 px-3 py-1.5 font-bold"
             onClick={() => { setQuery(''); setDistrict(''); setBranch(''); setWaterStatus(''); setSewerStatus(''); setMeterStatus(''); setSmart(''); setCustomerClass(''); setPremiseType(''); setNoMeter(false); setStaleRead(false); setMissingPhotosOnly(false); setSuspiciousOnly(false); setReviewOnly(false); setDupAccountOnly(false); setDupCustomerOnly(false); setCompleteness(''); setPage(0); }}>
             مسح كل الفلاتر
@@ -1341,6 +1437,27 @@ export function CustomerInfoTemplateView({
 
       {coordSummary && (
         <div className="rounded-2xl border border-violet-400/50 bg-violet-50 dark:bg-violet-500/10 p-4 text-xs font-bold text-violet-900 dark:text-violet-100" data-testid="customer-info-coord-summary">{coordSummary}</div>
+      )}
+
+      {genericPending && (
+        <div className="rounded-2xl border-2 border-fuchsia-400 bg-fuchsia-50 dark:bg-fuchsia-500/10 p-4 space-y-2" data-testid="customer-info-generic-preview">
+          <div className="text-sm font-extrabold text-fuchsia-900 dark:text-fuchsia-100">
+            معاينة «{genericPending.fileName}»{genericPending.viaAi ? ' — مطابقة الأعمدة بالذكاء (متحقق منها محليًا)' : ' — أعمدة مكتشفة محليًا'} قبل التطبيق على الموجود
+          </div>
+          <div className="text-xs font-bold text-slate-700 dark:text-slate-200">{genericPending.mappingText}</div>
+          <div className="text-xs font-bold text-slate-700 dark:text-slate-200">{genericPending.preview}. الصور والتعديلات اليدوية لن تُمس، ويمكن التراجع بعد التطبيق.</div>
+          <div className="flex gap-2">
+            <button type="button" onClick={() => void confirmGenericImport()} className="rounded-xl bg-fuchsia-600 text-white px-4 py-2 text-xs font-bold" data-testid="customer-info-generic-confirm">تطبيق على الموجود</button>
+            <button type="button" onClick={() => setGenericPending(null)} className="rounded-xl border border-slate-300 dark:border-slate-600 px-4 py-2 text-xs font-bold">إلغاء</button>
+          </div>
+        </div>
+      )}
+
+      {aiSummary && (
+        <div className="rounded-2xl border border-fuchsia-400/50 bg-fuchsia-50 dark:bg-fuchsia-500/10 p-4 text-sm font-semibold whitespace-pre-wrap text-fuchsia-950 dark:text-fuchsia-50" data-testid="customer-info-ai-summary-text">
+          <div className="font-extrabold mb-1">ملخص الذكاء (من مؤشرات أحدث ملف{state.executionDate ? ` — ${state.executionDate}` : ''})</div>
+          {aiSummary}
+        </div>
       )}
 
       {showMap && (() => {

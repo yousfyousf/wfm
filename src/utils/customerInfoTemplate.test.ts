@@ -12,6 +12,9 @@ import {
   filterCustomerRecords,
   duplicateCustomerGroups,
   dedupeCustomersKeepNewest,
+  detectGenericCustomerMapping,
+  parseGenericCustomerRows,
+  applyGenericCustomerImport,
 } from './customerInfoTemplate';
 
 const HEADERS = ['ACCOUNT ID', 'CUSTOMER NAME', 'STREET NAME', 'BRANCH NAME', 'DISTRICT NAME', 'CUSTOMER CLASS', 'METER ID', 'METER STATUS', 'LAST METER READ', 'DAILY AVERAGE', 'NO OF WATER SA', 'WATER SA STATUS', 'NO OF SEWER SA', 'SEWER SA STATUS', 'SMART METER', 'CURRENT BALANCE', 'DUE AMOUNT', 'LAST METER CHANGE DATE', 'PREMISE TYPE'];
@@ -525,4 +528,34 @@ test('export groups: meter ON/OFF, water/sewer Active or not, complete/incomplet
     'sewer-active': 1, 'sewer-not-active': 1,
     complete: 1, incomplete: 1,
   });
+});
+
+test('generic any-design Excel: Arabic headers + value-shape meter, applied onto existing', () => {
+  const rows: unknown[][] = [
+    ['تقرير عشوائي', '', '', '', ''],
+    ['رقم الحساب', 'الاسم', 'الحي', 'كود', 'الجوال'],
+    ['00123', 'أحمد علي', 'النزهة', '10850003', '0551234567'],
+    ['124', 'سارة محمد', 'الروضة', '88579563', '0557654321'],
+    ['', 'اسم فقط', '', '', ''],
+  ];
+  const mapping = detectGenericCustomerMapping(rows);
+  assert.ok(mapping);
+  assert.equal(mapping!.headerRow, 1);
+  assert.equal(mapping!.columns.meterId, 3);
+  assert.equal(mapping!.source.meterId, 'values');
+  const parsed = parseGenericCustomerRows(rows, mapping!);
+  const base = parseCustomerRows(sheet([row({ 'ACCOUNT ID': '123', 'CUSTOMER NAME': 'أحمد علي', 'METER ID': '99999999' })])).records[0];
+  const existing = [{ ...base, street: 'شارع يدوي', streetManual: true, district: '', photos: { meter: 'p' } }];
+  const { records, summary } = applyGenericCustomerImport(existing, parsed.rows);
+  assert.equal(summary.matched, 1);
+  assert.equal(summary.added, 1);
+  assert.equal(summary.skipped, 1);
+  assert.equal(summary.conflicts, 1); // meter differs — kept existing, reported
+  const ahmed = records.find((r) => r.accountId === '123')!;
+  assert.equal(ahmed.meterId, '99999999');
+  assert.equal(ahmed.street, 'شارع يدوي');
+  assert.equal(ahmed.district, 'النزهة');
+  assert.equal(ahmed.mobile, '0551234567');
+  assert.equal(ahmed.photos.meter, 'p');
+  assert.equal(records.find((r) => r.accountId === '124')!.meterId, '88579563');
 });
