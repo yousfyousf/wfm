@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
-import { exportReportsToExcelBlob } from './excelExport';
+import { buildAssignmentDelayExcelFormula, exportReportsToExcelBlob } from './excelExport';
 import {
   FLOWMETER_PHOTO_CUSTOM_KEY,
   FLOWMETER_READING_CUSTOM_KEY,
@@ -262,3 +262,11 @@ test('exportReportsToExcelBlob builds Daily Pumping matrix with 2 leading cols, 
   assert.match(xml, /<xdr:col>5<\/xdr:col>[\s\S]*?<xdr:row>2<\/xdr:row>/);
 });
 
+test('audit 2.0.77: delay formula parses ISO and DD-MM-YYYY date cells', () => {
+  const formula = buildAssignmentDelayExcelFormula('F2', 'G2', 'I2', 'J2');
+  // ISO branch (separator at position 5) and DMY branch both present.
+  assert.ok(formula.includes('MID(I2,5,1)="-"'), formula);
+  assert.ok(formula.includes('DATE(VALUE(LEFT(I2,4)),VALUE(MID(I2,6,2)),VALUE(MID(I2,9,2)))'), formula);
+  assert.ok(formula.includes('DATE(VALUE(RIGHT(I2,4)),VALUE(MID(I2,4,2)),VALUE(LEFT(I2,2)))'), formula);
+  assert.ok(formula.includes('MID(F2,5,1)="-"'), formula);
+});

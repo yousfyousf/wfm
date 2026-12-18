@@ -9,7 +9,7 @@ import {
 test('daily report filename carries the reported day', () => {
   assert.equal(
     dailyReportFilename('2026-12-16'),
-    'متابعة البلاغات اليومية - 2026-12-16.xlsx'
+    'متابعة البلاغات اليومية - 16-12-2026.xlsx'
   );
   assert.equal(dailyReportFilename(''), 'متابعة البلاغات اليومية.xlsx');
 });

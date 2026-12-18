@@ -44,6 +44,8 @@ import {
   buildContractorPerformanceComparison,
   buildMonthlyOnTimeVsDelayedChartData,
   normalizeCustomColumnType,
+  normalizeMonthKey,
+  recordMonthKey,
   type CustomColumn,
   type ReportRecord,
 } from '../utils/reportLogic';
@@ -492,7 +494,7 @@ export const ComprehensiveAnalyticsView: React.FC<
   const scopedReports = useMemo(
     () =>
       scopedMonth
-        ? activeTemplateReports.filter((r) => r.monthYear === scopedMonth)
+        ? activeTemplateReports.filter((r) => recordMonthKey(r) === normalizeMonthKey(scopedMonth))
         : activeTemplateReports,
     [activeTemplateReports, scopedMonth]
   );
@@ -766,8 +768,8 @@ export const ComprehensiveAnalyticsView: React.FC<
   const availableYears = useMemo(() => {
     const set = new Set<string>([String(new Date().getFullYear())]);
     for (const r of activeTemplateReports) {
-      const yr = r.monthYear?.split('-')[1];
-      if (yr && /^\d{4}$/.test(yr)) set.add(yr);
+      const yr = recordMonthKey(r).slice(0, 4);
+      if (/^\d{4}$/.test(yr)) set.add(yr);
     }
     return Array.from(set).sort((a, b) => b.localeCompare(a));
   }, [activeTemplateReports]);
@@ -2030,7 +2032,7 @@ export const ComprehensiveAnalyticsView: React.FC<
                     data-testid="inspector-on-time-rate"
                     className="font-mono-num text-xl font-bold text-emerald-700 dark:text-emerald-400"
                   >
-                    {activeContractorSummary.onTimeRate}%
+                    {activeContractorSummary.onTimeRate === null ? '—' : `${activeContractorSummary.onTimeRate}%`}
                   </strong>
                 </div>
               </div>

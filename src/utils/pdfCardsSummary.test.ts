@@ -146,3 +146,19 @@ test('buildStructuredCardsPdfDocumentHtml escapes unsafe HTML and filters invali
   assert.ok(html.includes('data:image/png;base64,VALIDIMG'));
   assert.ok(html.includes('حي الشفاء'));
 });
+
+test('audit 2.0.77: PDF SLA null on zero reports, undated not on time, negative clamped', () => {
+  const empty = buildFilteredCardsPdfSummary([], {});
+  assert.equal(empty.kpis.slaComplianceRate, null);
+  const rows = [
+    { ...INITIAL_SEED_REPORTS[0], id: 'p1', assignmentDelayMinutes: -60 },
+    { ...INITIAL_SEED_REPORTS[0], id: 'p2', operationDate: '', assignmentDate: '', assignmentDelayMinutes: 5 },
+  ];
+  const summary = buildFilteredCardsPdfSummary(rows, {});
+  assert.equal(summary.kpis.onTimeCount, 1);
+  assert.equal(summary.kpis.slaComplianceRate, 50);
+  assert.equal(summary.kpis.avgDelayMinutes, 3); // (0 + 5) / 2 rounded
+  const html = buildStructuredCardsPdfDocumentHtml(empty, { language: 'ar' });
+  assert.ok(html.includes('—'));
+  assert.ok(!html.includes('null%'));
+});

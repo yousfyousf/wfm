@@ -36,8 +36,13 @@ import {
   getActiveAlertsMonth,
   extractUniqueIssueSuggestions,
   filterIssueSuggestions,
+  classifyReportDelay,
+  complianceRate,
+  normalizeMonthKey,
+  recordMonthKey,
   type CustomColumn,
   type ReportDraft,
+  type ReportRecord,
 } from './reportLogic';
 
 test('calculates rounded minutes between operation start and assignment', () => {
@@ -1026,7 +1031,55 @@ test('buildContractorProgressOverTime calculates multi-series timeline completio
   assert.equal(rowOct['المقاول أ'], 50); // 1 on-time out of 2
 });
 
+const auditRec = (patch: Partial<ReportRecord>): ReportRecord => ({
+  id: 'x', contractor: 'الخريف', reportType: 'تسرب عداد', location: 'الغزالة',
+  workOrder: 'WO-1', operationDate: '15-12-2026', operationStartTime: '08:00',
+  whatsappReceivedTime: '', assignmentDate: '15-12-2026', assignmentTime: '08:10',
+  reportIssue: '', assignmentDelayMinutes: 10, assignmentIssue: '',
+  beforeImageDataUrl: '', beforeImageName: '', afterImageDataUrl: '',
+  afterImageName: '', monthYear: '12-2026', createdAt: '', ...patch,
+});
 
+test('audit 2.0.77: month normalization accepts MM-YYYY and YYYY-MM and dates', () => {
+  assert.equal(normalizeMonthKey('12-2026'), '2026-12');
+  assert.equal(normalizeMonthKey('2026-12'), '2026-12');
+  assert.equal(normalizeMonthKey('15-12-2026'), '2026-12');
+  assert.equal(normalizeMonthKey('2026-12-15'), '2026-12');
+  assert.equal(normalizeMonthKey('13-2026'), '');
+  assert.equal(recordMonthKey(auditRec({ monthYear: '2026-12' })), '2026-12');
+  // Template-shaped record (YYYY-MM) matches a reports month filter.
+  const rows = [auditRec({ id: 'a', monthYear: '2026-12' }), auditRec({ id: 'b', monthYear: '11-2026', operationDate: '15-11-2026', assignmentDate: '15-11-2026' })];
+  assert.deepEqual(filterReports(rows, '12-2026', '').map((r) => r.id), ['a']);
+  assert.equal(buildSummaryBreakdown(rows, 'contractor', '2026-12')[0].count, 1);
+});
 
+test('audit 2.0.77: undated report is never on time; zero reports give null rate', () => {
+  assert.equal(classifyReportDelay(auditRec({ operationDate: '', assignmentDate: '31-02-2026' }), 15), 'unknown');
+  assert.equal(classifyReportDelay(auditRec({ assignmentDelayMinutes: -30 }), 15), 'onTime');
+  assert.equal(complianceRate(0, 0), null);
+  const perf = buildContractorPerformanceComparison([
+    auditRec({ id: 'ok' }),
+    auditRec({ id: 'undated', operationDate: '', assignmentDate: '' }),
+    auditRec({ id: 'neg', assignmentDelayMinutes: -120 }),
+  ], 15);
+  assert.equal(perf[0].onTimeCount, 2);
+  assert.equal(perf[0].unknownCount, 1);
+  assert.equal(perf[0].avgDelayMinutes, 7); // (10 + 10 + 0) / 3, negative clamped to 0
+  assert.equal(buildAssignmentIntelligenceSummary([]).overallSuccessRate, null);
+});
 
+test('audit 2.0.77: contractor progress months are chronological, absent month is null', () => {
+  const { data } = buildContractorProgressOverTime([
+    auditRec({ id: 'jan', monthYear: '01-2027', operationDate: '10-01-2027', assignmentDate: '10-01-2027' }),
+    auditRec({ id: 'dec', monthYear: '2026-12' }),
+    auditRec({ id: 'nov', monthYear: '11-2026', operationDate: '10-11-2026', assignmentDate: '10-11-2026', contractor: 'مقاول آخر' }),
+  ], 15);
+  assert.deepEqual(data.map((r) => r.monthYear), ['11-2026', '12-2026', '01-2027']);
+  assert.equal(data[0]['الخريف'], null);
+  assert.equal(data[1]['الخريف'], 100);
+});
 
+test('audit 2.0.77: assignment minutes accept ISO dates too', () => {
+  assert.equal(calculateAssignmentMinutes('2026-12-15', '23:50', '2026-12-16', '00:10'), 20);
+  assert.equal(calculateAssignmentMinutes('2026-12-15', '08:00', '15-12-2026', '08:30'), 30);
+});

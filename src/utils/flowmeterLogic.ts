@@ -1,6 +1,9 @@
 import {
   normalizeArabicDigits,
+  normalizeMonthKey,
   parseDateDDMMYYYY,
+  parseReportDateFlexible,
+  recordMonthKey,
   type CustomColumn,
   type ReportDraft,
   type ReportRecord,
@@ -442,9 +445,18 @@ export function buildFlowmeterMonthlyMatrix(params: {
   sharedGroups?: FlowmeterGroupMap;
 }): FlowmeterMonthlyMatrixResult {
   const { records, locations, customColumns, monthYear, sharedGroups } = params;
-  const filtered = monthYear
-    ? records.filter((r) => (!r.monthYear || r.monthYear === monthYear || extractMonthYearCached(r.operationDate) === monthYear))
-    : records;
+  const targetMonth = normalizeMonthKey(monthYear);
+  const seenIds = new Set<string>();
+  const filtered = records.filter((r) => {
+    // A duplicated record id must never double-count in the matrix.
+    if (r.id) {
+      if (seenIds.has(r.id)) return false;
+      seenIds.add(r.id);
+    }
+    if (!targetMonth) return true;
+    const key = recordMonthKey(r);
+    return !key || key === targetMonth;
+  });
 
   const dateSet = new Set<string>();
   filtered.forEach((r) => {
@@ -453,15 +465,17 @@ export function buildFlowmeterMonthlyMatrix(params: {
   });
 
   const dates = Array.from(dateSet).sort((a, b) => {
-    const ta = parseDateDDMMYYYY(a)?.getTime() ?? 0;
-    const tb = parseDateDDMMYYYY(b)?.getTime() ?? 0;
-    return ta - tb;
+    const ta = parseReportDateFlexible(a)?.getTime() ?? 0;
+    const tb = parseReportDateFlexible(b)?.getTime() ?? 0;
+    return ta - tb || a.localeCompare(b);
   });
   const isoDates = dates.map((d) => formatDateToIsoYmd(d));
 
   const seenLocBuckets = new Set<string>();
   const locList: string[] = [];
-  for (const rawLoc of [...locations, ...filtered.map((r) => (r.location || '').trim())]) {
+  // Records without a location get a visible «غير محدد» row so the
+  // grand total always equals the sum of the site totals.
+  for (const rawLoc of [...locations, ...filtered.map((r) => (r.location || '').trim() || 'غير محدد')]) {
     const trimmed = rawLoc.trim();
     if (!trimmed) continue;
     const bucket = normalizeLocationBucketKey(trimmed);
@@ -492,7 +506,7 @@ export function buildFlowmeterMonthlyMatrix(params: {
     dates.forEach((date) => {
       const matchingRecs = filtered.filter(
         (r) =>
-          normalizeLocationBucketKey(r.location) === locBucket &&
+          normalizeLocationBucketKey((r.location || '').trim() || 'غير محدد') === locBucket &&
           (r.operationDate || '').trim() === date
       );
       if (matchingRecs.length > 0) {
@@ -570,16 +584,13 @@ export function buildFlowmeterMonthlyMatrix(params: {
     cells,
     siteTotals,
     dateTotals,
-    grandTotal: computed.totalQuantity,
+    // Consistent by construction: sum of site totals (= date totals).
+    grandTotal: Math.round(
+      Object.values(siteTotals).reduce((sum, v) => sum + v, 0) * 1000
+    ) / 1000,
   };
 }
 
-function extractMonthYearCached(dateStr?: string): string {
-  if (!dateStr) return '';
-  const parts = dateStr.trim().split('-');
-  if (parts.length === 3) return `${parts[1]}-${parts[2]}`;
-  return '';
-}
 
 
 const FLOWMETER_KEYWORDS = [
@@ -705,6 +716,20 @@ export function resolveFlowmeterPhotoColumnId(
   return byName ? byName.id : null;
 }
 
+/** Explicit «قبل» stored on the record itself, if any. */
+export function resolveExplicitBeforeReading(
+  record: Pick<ReportRecord, 'readingBefore' | 'customValues'>
+): number | null {
+  if (typeof record.readingBefore === 'number' && Number.isFinite(record.readingBefore)) {
+    return record.readingBefore;
+  }
+  const cv = record.customValues || {};
+  return (
+    parseNumericReading(cv['flowmeter_reading_before']) ??
+    parseNumericReading(cv['قبل'])
+  );
+}
+
 export function resolveFlowmeterFieldValues(
   record: Pick<
     ReportRecord | ReportDraft,
@@ -780,7 +805,7 @@ export interface FlowmeterCarryForwardResult {
 }
 
 function getChronologicalTimestamp(rec: Pick<ReportRecord, 'operationDate' | 'createdAt'>): number {
-  const parsed = parseDateDDMMYYYY(rec.operationDate || '');
+  const parsed = parseReportDateFlexible(rec.operationDate || '');
   if (parsed) return parsed.getTime();
   const fallback = rec.createdAt ? Date.parse(rec.createdAt) : NaN;
   return Number.isFinite(fallback) ? fallback : 0;
@@ -792,8 +817,13 @@ export function applyFlowmeterCarryForward(
   sharedGroups?: FlowmeterGroupMap
 ): FlowmeterCarryForwardResult {
   const buckets = new Map<string, Array<{ rec: ReportRecord; idx: number; ts: number }>>();
+  const seenRecordIds = new Set<string>();
 
   records.forEach((rec, idx) => {
+    if (rec.id) {
+      if (seenRecordIds.has(rec.id)) return;
+      seenRecordIds.add(rec.id);
+    }
     const bucketKey = resolveFlowmeterBucketKey(rec.location, rec.customValues, sharedGroups);
     if (!buckets.has(bucketKey)) buckets.set(bucketKey, []);
     buckets.get(bucketKey)!.push({
@@ -834,12 +864,29 @@ export function applyFlowmeterCarryForward(
       let isNegativeDelta = false;
 
       if (prevReading === null) {
-        if (rawReading !== null) {
+        const explicitBefore = resolveExplicitBeforeReading(rec);
+        if (rawReading !== null && explicitBefore !== null) {
+          // First reading with an explicit «قبل»: quantity is بعد−قبل,
+          // not a zero baseline.
+          effectiveReading = rawReading;
+          previousReadingUsed = explicitBefore;
+          dailyQuantity = Math.round((rawReading - explicitBefore) * 1000) / 1000;
+          isBaseline = false;
+          isNegativeDelta = dailyQuantity < 0;
+          if (isNegativeDelta) negativeWarningsCount += 1;
+          prevReading = rawReading;
+        } else if (rawReading !== null) {
           effectiveReading = rawReading;
           previousReadingUsed = null;
           dailyQuantity = 0;
           isBaseline = true;
           prevReading = rawReading;
+        } else if (explicitBefore !== null) {
+          effectiveReading = explicitBefore;
+          previousReadingUsed = explicitBefore;
+          dailyQuantity = 0;
+          isBaseline = true;
+          prevReading = explicitBefore;
         }
       } else if (rawReading === null) {
         effectiveReading = prevReading;
@@ -923,13 +970,13 @@ export function previewFlowmeterDraftDelta(
 ): FlowmeterDraftPreview {
   const { reading: currentReading } = resolveFlowmeterFieldValues(draft, customColumns);
   const targetBucket = resolveFlowmeterBucketKey(draft.location, draft.customValues, sharedGroups);
-  const draftDateTs = parseDateDDMMYYYY(draft.operationDate || '')?.getTime() ?? Infinity;
+  const draftDateTs = parseReportDateFlexible(draft.operationDate || '')?.getTime() ?? Infinity;
 
   const sameMeterRecords = existingRecords.filter((rec) => {
     if (editingId && rec.id === editingId) return false;
     const recBucket = resolveFlowmeterBucketKey(rec.location, rec.customValues, sharedGroups);
     if (recBucket !== targetBucket) return false;
-    const recTs = parseDateDDMMYYYY(rec.operationDate || '')?.getTime() ?? 0;
+    const recTs = parseReportDateFlexible(rec.operationDate || '')?.getTime() ?? 0;
     return recTs <= draftDateTs;
   });
 
@@ -950,7 +997,7 @@ export function previewFlowmeterDraftDelta(
   let latestTs = -1;
   for (const row of computed.rows) {
     if (row.effectiveReading === null) continue;
-    const ts = parseDateDDMMYYYY(row.date)?.getTime() ?? 0;
+    const ts = parseReportDateFlexible(row.date)?.getTime() ?? 0;
     if (ts >= latestTs) {
       latestTs = ts;
       latestRow = row;

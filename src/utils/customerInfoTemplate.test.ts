@@ -6,6 +6,9 @@ import {
   customerAlerts,
   diffCustomerRecords,
   mergeCustomerImport,
+  mergeCustomerImportCounted,
+  parseLooseDate,
+  stoppedReadingMeters,
   filterCustomerRecords,
 } from './customerInfoTemplate';
 
@@ -69,7 +72,7 @@ test('customer template: smart diff transitions/spikes and merge preserves photo
   assert.equal(diff.dailyAverageSpikes.length, 1);
   assert.ok(diff.indicatorDelta.some((d) => d.labelAr === 'Water Active'));
   const merged = mergeCustomerImport([...prev, manual], next);
-  assert.equal(merged.find((r) => r.key === '0037810012')?.photos.meter, 'data:image/jpeg;base64,AAA');
+  assert.equal(merged.find((r) => r.key === '37810012')?.photos.meter, 'data:image/jpeg;base64,AAA');
   assert.ok(merged.some((r) => r.key === 'manual:1'), 'manual record survives import');
 });
 
@@ -419,4 +422,55 @@ test('timeline shows latest two periods, expandable; search anything; multi-colu
   assert.equal(multi.records[0].street, 'شارع واحد');
   assert.equal(multi.records[0].streetManual, true);
   assert.equal(multi.records[1].meterStatus, 'ON');
+});
+
+test('audit 2.0.77: parseLooseDate is calendar-valid and converts Excel serials', () => {
+  assert.equal(parseLooseDate('31/02/2026'), null);
+  assert.equal(parseLooseDate('2026-02-31'), null);
+  assert.equal(parseLooseDate('29/02/2024'), Date.UTC(2024, 1, 29));
+  assert.equal(parseLooseDate('46023'), Date.UTC(2026, 0, 1));
+  assert.equal(parseLooseDate('99999'), null);
+  assert.equal(parseLooseDate('12345'), null);
+});
+
+test('audit 2.0.77: stopped threshold is >=90 in both list and alert', () => {
+  const records = parseCustomerRows(sheet([
+    row({ 'LAST METER READ': '2025-07-03' }),
+  ])).records;
+  // 2025-07-03 -> 2025-10-01 is exactly 90 days.
+  assert.equal(stoppedReadingMeters(records, '01/10/2025').length, 1);
+  assert.equal(customerAlerts(records, '01/10/2025').staleRead90, 1);
+});
+
+test('audit 2.0.77: 00123 vs 123 is same customer in diff and merge (no added+removed)', () => {
+  const prev = parseCustomerRows(sheet([row({ 'ACCOUNT ID': '00123', 'METER ID': 'M1' })])).records;
+  prev[0].key = '00123'; // legacy stored key spelling
+  prev[0].photos = { meter: 'data:image/jpeg;base64,AAA' };
+  const next = parseCustomerRows(sheet([row({ 'ACCOUNT ID': '123', 'METER ID': 'M1' })])).records;
+  const diff = diffCustomerRecords(prev, next);
+  assert.equal(diff.added.length, 0);
+  assert.equal(diff.removed.length, 0);
+  assert.equal(diff.meterReplaced.length, 0);
+  const merged = mergeCustomerImportCounted(prev, next, '01/10/2025');
+  assert.equal(merged.records.length, 1);
+  assert.equal(merged.records[0].key, '00123');
+  assert.equal(merged.records[0].photos.meter, 'data:image/jpeg;base64,AAA');
+  assert.equal(merged.unchanged, 1);
+});
+
+test('audit 2.0.77: swapping duplicate-account rows invents no replaced meters', () => {
+  const prev = parseCustomerRows(sheet([
+    row({ 'ACCOUNT ID': '00123', 'METER ID': 'M1', 'CUSTOMER NAME': 'أ' }),
+    row({ 'ACCOUNT ID': '123', 'METER ID': 'M2', 'CUSTOMER NAME': 'ب' }),
+  ])).records;
+  const next = parseCustomerRows(sheet([
+    row({ 'ACCOUNT ID': '123', 'METER ID': 'M2', 'CUSTOMER NAME': 'ب' }),
+    row({ 'ACCOUNT ID': '00123', 'METER ID': 'M1', 'CUSTOMER NAME': 'أ' }),
+  ])).records;
+  const diff = diffCustomerRecords(prev, next);
+  assert.equal(diff.added.length, 0);
+  assert.equal(diff.removed.length, 0);
+  assert.equal(diff.meterReplaced.length, 0);
+  const merged = mergeCustomerImport(prev, next, '01/10/2025');
+  assert.ok(merged.every((r) => !r.replacedMeters?.length));
 });

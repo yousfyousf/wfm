@@ -5,7 +5,7 @@
  * إسناد بعينة كافية، وجودة البيانات (نقص/تكرار/صور). كل رؤية برقمها
  * ودليلها وتوصية عملية، مرتبة بالأهمية.
  */
-import type { ReportRecord } from './reportLogic';
+import { clampDelayForAverage, type ReportRecord } from './reportLogic';
 import { parseReportDateValue as parseReportDate } from './indicators';
 
 export interface SmartInsight {
@@ -211,9 +211,11 @@ export function buildSmartAnalyticsSummary(
   }
 
   // ---- تأخير الإسناد: الأسوأ بعينة كافية ----
+  // Negative delays clamp to 0 (same rule as every average), not dropped.
   const delays = records
     .map((r) => r.assignmentDelayMinutes)
-    .filter((d) => Number.isFinite(d) && d >= 0);
+    .filter((d) => Number.isFinite(d))
+    .map((d) => clampDelayForAverage(d));
   if (delays.length >= 10) {
     const sorted = [...delays].sort((a, b) => a - b);
     const p90 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.9))];

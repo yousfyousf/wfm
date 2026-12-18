@@ -6,8 +6,11 @@
  */
 
 import {
+  classifyReportDelay,
   EXCEL_COLUMNS,
   normalizeCustomColumnType,
+  normalizeMonthKey,
+  recordMonthKey,
   parseDateDDMMYYYY,
   type CustomColumn,
   type ReportRecord,
@@ -301,15 +304,15 @@ export function filterAndSortUserSheetRows(
   const threshold = options.delayThreshold && options.delayThreshold > 0 ? options.delayThreshold : 15;
 
   const filtered = reports.filter((rep) => {
-    if (monthFilter && monthFilter !== 'all' && rep.monthYear !== monthFilter) {
+    if (monthFilter && monthFilter !== 'all' && recordMonthKey(rep) !== normalizeMonthKey(monthFilter)) {
       return false;
     }
 
     const delay = Number(rep.assignmentDelayMinutes) || 0;
     const attachmentsCount = collectReportAttachments(rep).length;
 
-    if (delayFilter === 'delayed' && delay <= threshold) return false;
-    if (delayFilter === 'on_time' && delay > threshold) return false;
+    if (delayFilter === 'delayed' && classifyReportDelay(rep, threshold) !== 'delayed') return false;
+    if (delayFilter === 'on_time' && classifyReportDelay(rep, threshold) !== 'onTime') return false;
     if (delayFilter === 'with_attachments' && attachmentsCount === 0) return false;
 
     if (!q) return true;

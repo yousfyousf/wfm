@@ -44,6 +44,8 @@ import {
   getDelayReasonRequirement,
   getTodayDDMMYYYY,
   matchesReportAttributes,
+  normalizeMonthKey,
+  recordMonthKey,
   sortMonthYearsDesc,
   validateReportDraft,
   BASE_EXCEL_SPEC_COLUMNS,
@@ -2815,7 +2817,7 @@ export default function App() {
   );
 
   const selectedMonthReports = useMemo(
-    () => reports.filter((r) => r.monthYear === selectedMonth),
+    () => reports.filter((r) => recordMonthKey(r) === normalizeMonthKey(selectedMonth)),
     [reports, selectedMonth]
   );
 
@@ -4993,7 +4995,7 @@ export default function App() {
       if (stampedRecords.length > 0) {
         void triggerOsPushForReports(stampedRecords);
       }
-      const nextMonth = stampedRecords.some((r) => r.monthYear === selectedMonth)
+      const nextMonth = stampedRecords.some((r) => recordMonthKey(r) === normalizeMonthKey(selectedMonth))
         ? selectedMonth
         : stampedRecords[0]?.monthYear || selectedMonth;
       setSelectedMonth(nextMonth);
@@ -5210,7 +5212,7 @@ export default function App() {
       ![
         ...dedupedToAdd,
         ...payload.recordsToUpdate.map((u) => u.record),
-      ].some((r) => r.monthYear === selectedMonth)
+      ].some((r) => recordMonthKey(r) === normalizeMonthKey(selectedMonth))
         ? firstImported.monthYear
         : selectedMonth;
     setSelectedMonth(nextMonth);
@@ -7643,7 +7645,7 @@ export default function App() {
             ? pdfCardsRecords
             : exportMode === 'selected_month'
             ? showAllMonths
-              ? reports.filter((r) => r.monthYear === selectedMonth)
+              ? reports.filter((r) => recordMonthKey(r) === normalizeMonthKey(selectedMonth))
               : filteredReports
             : reports
         }
@@ -7672,7 +7674,7 @@ export default function App() {
               ? pdfCardsRecords
               : exportMode === 'selected_month'
               ? showAllMonths
-                ? reports.filter((r) => r.monthYear === selectedMonth)
+                ? reports.filter((r) => recordMonthKey(r) === normalizeMonthKey(selectedMonth))
                 : filteredReports
               : reports;
           const pdfScopeLabel =

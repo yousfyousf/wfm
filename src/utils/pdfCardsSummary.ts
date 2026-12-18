@@ -1,4 +1,11 @@
-import type { CustomColumn, DelayStatusFilter, ReportRecord } from './reportLogic';
+import {
+  classifyReportDelay,
+  clampDelayForAverage,
+  complianceRate,
+  type CustomColumn,
+  type DelayStatusFilter,
+  type ReportRecord,
+} from './reportLogic';
 
 export interface PdfCardsFilterContext {
   scopeLabel?: string;
@@ -19,7 +26,7 @@ export interface PdfCardsSummaryKpis {
   totalCount: number;
   exceededCount: number;
   onTimeCount: number;
-  slaComplianceRate: number;
+  slaComplianceRate: number | null;
   avgDelayMinutes: number;
   maxDelayMinutes: number;
   minDelayMinutes: number;
@@ -33,7 +40,7 @@ export interface PdfCardsContractorRow {
   exceededCount: number;
   onTimeCount: number;
   avgDelayMinutes: number;
-  slaRate: number;
+  slaRate: number | null;
 }
 
 export interface PdfCardCustomField {
@@ -172,6 +179,7 @@ export function buildFilteredCardsPdfSummary(
   const customColumns = options.customColumns || [];
 
   let exceededCount = 0;
+  let onTimeCount = 0;
   let delaySum = 0;
   let maxDelay = 0;
   let minDelay = reports.length > 0 ? Infinity : 0;
@@ -179,25 +187,28 @@ export function buildFilteredCardsPdfSummary(
 
   const byContractor = new Map<
     string,
-    { count: number; exceeded: number; delaySum: number }
+    { count: number; exceeded: number; onTime: number; delaySum: number }
   >();
 
   const cards: PdfStructuredCard[] = reports.map((rec, idx) => {
     const delay = Number(rec.assignmentDelayMinutes) || 0;
-    const isExceeded = delay > threshold;
+    const cls = classifyReportDelay(rec, threshold);
+    const isExceeded = cls === 'delayed';
     if (isExceeded) exceededCount += 1;
-    delaySum += delay;
+    if (cls === 'onTime') onTimeCount += 1;
+    delaySum += clampDelayForAverage(delay);
     if (delay > maxDelay) maxDelay = delay;
-    if (delay < minDelay) minDelay = delay;
+    if (clampDelayForAverage(delay) < minDelay) minDelay = clampDelayForAverage(delay);
     const hasBeforeImage = Boolean(rec.beforeImageDataUrl);
     const hasAfterImage = Boolean(rec.afterImageDataUrl);
     if (hasBeforeImage || hasAfterImage) withImagesCount += 1;
 
     const cKey = (rec.contractor || '').trim() || (lang === 'en' ? 'Unspecified' : 'غير محدد');
-    const cEntry = byContractor.get(cKey) || { count: 0, exceeded: 0, delaySum: 0 };
+    const cEntry = byContractor.get(cKey) || { count: 0, exceeded: 0, onTime: 0, delaySum: 0 };
     cEntry.count += 1;
     if (isExceeded) cEntry.exceeded += 1;
-    cEntry.delaySum += delay;
+    if (cls === 'onTime') cEntry.onTime += 1;
+    cEntry.delaySum += clampDelayForAverage(delay);
     byContractor.set(cKey, cEntry);
 
     const customFields: PdfCardCustomField[] = customColumns
@@ -238,21 +249,18 @@ export function buildFilteredCardsPdfSummary(
   });
 
   const totalCount = reports.length;
-  const onTimeCount = totalCount - exceededCount;
-  const slaComplianceRate =
-    totalCount > 0 ? Math.round((onTimeCount / totalCount) * 100) : 100;
+  const slaComplianceRate = complianceRate(onTimeCount, totalCount);
   const avgDelayMinutes = totalCount > 0 ? Math.round(delaySum / totalCount) : 0;
 
   const contractorBreakdown: PdfCardsContractorRow[] = Array.from(byContractor.entries())
     .map(([contractor, stats]) => {
-      const cOnTime = stats.count - stats.exceeded;
       return {
         contractor,
         count: stats.count,
         exceededCount: stats.exceeded,
-        onTimeCount: cOnTime,
+        onTimeCount: stats.onTime,
         avgDelayMinutes: Math.round(stats.delaySum / stats.count),
-        slaRate: Math.round((cOnTime / stats.count) * 100),
+        slaRate: complianceRate(stats.onTime, stats.count),
       };
     })
     .sort((a, b) => b.count - a.count || a.contractor.localeCompare(b.contractor, 'ar'));
@@ -344,7 +352,7 @@ export function buildStructuredCardsPdfDocumentHtml(
                     <td class="num ok">${row.onTimeCount}</td>
                     <td class="num ${row.exceededCount > 0 ? 'bad' : ''}">${row.exceededCount}</td>
                     <td class="num">${row.avgDelayMinutes} ${isEn ? 'm' : 'د'}</td>
-                    <td class="num">${row.slaRate}%</td>
+                    <td class="num">${row.slaRate === null ? '—' : `${row.slaRate}%`}</td>
                   </tr>`
                 )
                 .join('')}
@@ -477,7 +485,7 @@ export function buildStructuredCardsPdfDocumentHtml(
     <div class="kpi"><small>${isEn ? 'Filtered Cards' : 'إجمالي البطاقات'}</small><strong>${summary.kpis.totalCount}</strong></div>
     <div class="kpi"><small>${isEn ? 'On Time' : 'ضمن المدة'}</small><strong class="ok">${summary.kpis.onTimeCount}</strong></div>
     <div class="kpi"><small>${isEn ? 'Exceeded' : 'متجاوزة'}</small><strong class="bad">${summary.kpis.exceededCount}</strong></div>
-    <div class="kpi"><small>${isEn ? 'SLA Compliance' : 'نسبة الالتزام'}</small><strong>${summary.kpis.slaComplianceRate}%</strong></div>
+    <div class="kpi"><small>${isEn ? 'SLA Compliance' : 'نسبة الالتزام'}</small><strong>${summary.kpis.slaComplianceRate === null ? '—' : `${summary.kpis.slaComplianceRate}%`}</strong></div>
     <div class="kpi"><small>${isEn ? 'Avg / Peak Delay' : 'متوسط / أقصى تأخير'}</small><strong>${summary.kpis.avgDelayMinutes} / ${summary.kpis.maxDelayMinutes} ${isEn ? 'm' : 'د'}</strong></div>
   </section>
   ${breakdownHtml}

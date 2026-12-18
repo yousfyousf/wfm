@@ -130,3 +130,22 @@ test('month with only partial readings reports them instead of claiming no readi
   const insights = buildFlowmeterInsights(a);
   assert.ok(insights[0].includes('1 قراءة ناقصة'), insights[0]);
 });
+
+test('audit 2.0.77: completion excludes meter none; negative region cannot push share over 100%', () => {
+  const withNone = [
+    { city: 'A', name: 'منطقة أ', meter: 'own' as const },
+    { city: 'B', name: 'منطقة ب', meter: 'own' as const },
+    { city: 'C', name: 'منطقة ج', meter: 'none' as const },
+  ];
+  const data: FlowmeterMonthData = {
+    'منطقة أ': { '2026-12-01': { before: 0, after: 100 } },
+    'منطقة ب': { '2026-12-01': { before: 100, after: 50 } },
+  };
+  const a = computeFlowmeterAnalysis({ data, dates: ['2026-12-01'], regions: withNone });
+  assert.equal(a.eligibleRegionsCount, 2);
+  assert.equal(a.completionPercent, 100); // 2 filled / (2 eligible x 1 day)
+  const top = a.ranking.find((r) => r.name === 'منطقة أ');
+  assert.ok((top?.sharePercent ?? 101) <= 100, String(top?.sharePercent));
+  assert.equal(top?.sharePercent, 100);
+  assert.ok(a.ranking.every((r) => r.sharePercent <= 100 && r.sharePercent >= -100));
+});

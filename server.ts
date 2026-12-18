@@ -152,7 +152,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.76';
+const APP_VERSION = '2.0.77';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -2660,21 +2660,21 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         return res.json(usersList);
       }
       if (!req.user?.uid) {
-        return res.status(403).json({ error: 'Forbidden' });
+        return res.status(403).json({ error: 'غير مصرح بالوصول.' });
       }
       const selfRecord = await getOrCreateUser(req.user.uid, req.user.email || '');
       return res.json(selfRecord ? [selfRecord] : [{ uid: req.user.uid, email: req.user.email || '' }]);
     } catch (error: unknown) {
-      const msg = error instanceof Error ? error.message : 'Failed to fetch users';
-      console.warn('User list fallback:', msg);
-      res.status(503).json({ error: msg });
+      // Log details server-side only; never leak DB error text.
+      console.warn('User list fallback:', error instanceof Error ? error.message : error);
+      res.status(503).json({ error: 'تعذّر جلب قائمة المستخدمين مؤقتًا. حاول لاحقًا.' });
     }
   });
 
   app.post('/api/users/sync', requireAuth, async (req: AuthRequest, res) => {
     try {
       if (!req.user || !req.user.uid || !req.user.email) {
-        return res.status(400).json({ error: 'Missing user credentials in token' });
+        return res.status(400).json({ error: 'بيانات المستخدم غير مكتملة في جلسة الدخول.' });
       }
       const isVerifiedOwner =
         req.user.email.toLowerCase() === OWNER_EMAIL && req.user.email_verified === true;
@@ -2702,9 +2702,8 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         user: user || { uid: req.user.uid, email: req.user.email },
       });
     } catch (error: unknown) {
-      const msg = error instanceof Error ? error.message : 'Failed to sync user';
-      console.warn('User sync fallback:', msg);
-      res.status(503).json({ error: msg });
+      console.warn('User sync fallback:', error instanceof Error ? error.message : error);
+      res.status(503).json({ error: 'تعذّرت مزامنة بيانات المستخدم مؤقتًا. حاول لاحقًا.' });
     }
   });
 
@@ -3530,13 +3529,27 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     try {
       const actor = requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
+      if (
+        !takeRateLimitSlot(`customer-sync:${actor.callerKey}`, 120, 10 * 60 * 1000) ||
+        !takeRateLimitSlot(`customer-sync-ip:${getRequestIp(req)}`, 300, 10 * 60 * 1000)
+      ) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز عدد محاولات مزامنة بيانات العملاء مؤقتًا. حاول بعد دقائق.' });
+        return;
+      }
       const body = actor.body as {
         knownVersion?: unknown; changed?: unknown; deletedKeys?: unknown;
       };
       const knownVersion = Number(body.knownVersion) || 0;
-      const changed = Array.isArray(body.changed) ? body.changed.slice(0, 2000) : [];
+      if (
+        (Array.isArray(body.changed) && body.changed.length > 10000) ||
+        (Array.isArray(body.deletedKeys) && body.deletedKeys.length > 10000)
+      ) {
+        res.status(413).json({ ok: false, error: 'حجم دفعة المزامنة يتجاوز الحد المسموح.' });
+        return;
+      }
+      const changed = Array.isArray(body.changed) ? body.changed.slice(0, 10000) : [];
       const deletedKeys = Array.isArray(body.deletedKeys)
-        ? body.deletedKeys.map((v) => String(v)).slice(0, 2000) : [];
+        ? body.deletedKeys.map((v) => String(v).slice(0, 200)).slice(0, 10000) : [];
       type SyncEntry = { record: Record<string, unknown>; seq: number; deleted?: boolean };
       let store: { seq: number; entries: Record<string, SyncEntry> } = { seq: 0, entries: {} };
       if (socialDurableAdapter?.loadCollection) {
@@ -3591,10 +3604,23 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     try {
       const actor = requireOperatorOrOwnerSession(req, res);
       if (!actor) return;
+      if (
+        !takeRateLimitSlot(`ack-dual-deletes:${actor.callerKey}`, 120, 10 * 60 * 1000) ||
+        !takeRateLimitSlot(`ack-dual-deletes-ip:${getRequestIp(req)}`, 300, 10 * 60 * 1000)
+      ) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز عدد المحاولات مؤقتًا. حاول بعد دقائق.' });
+        return;
+      }
       const body = actor.body as { ids?: unknown };
-      const ids = Array.isArray(body.ids) ? body.ids.map((v) => String(v)) : [];
+      if (Array.isArray(body.ids) && body.ids.length > 1000) {
+        res.status(413).json({ ok: false, error: 'عدد المعرفات يتجاوز الحد المسموح.' });
+        return;
+      }
+      const ids = Array.isArray(body.ids)
+        ? body.ids.map((v) => String(v).slice(0, 200)).filter(Boolean)
+        : [];
       if (!actor.deviceId || ids.length === 0) {
-        res.status(400).json({ ok: false });
+        res.status(400).json({ ok: false, error: 'بيانات التأكيد غير مكتملة.' });
         return;
       }
       const acknowledged =
@@ -3602,7 +3628,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         userWorkspacesStore.ackDualDeletes(actor.deviceId, ids);
       res.json({ ok: true, acknowledged });
     } catch {
-      res.status(500).json({ ok: false });
+      res.status(500).json({ ok: false, error: 'تعذّر تأكيد الحذف مؤقتًا.' });
     }
   });
 

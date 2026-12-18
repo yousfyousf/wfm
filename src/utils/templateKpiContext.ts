@@ -1,5 +1,11 @@
 import type { LucideIcon } from 'lucide-react';
-import { calculateAssignmentMinutes, type ReportRecord } from './reportLogic';
+import {
+  calculateAssignmentMinutes,
+  classifyReportDelay,
+  clampDelayForAverage,
+  complianceRate,
+  type ReportRecord,
+} from './reportLogic';
 
 /**
  * سياق المؤشرات (KPIs) والتسميات لكل قالب على حدة — «كل قالب على روحه»:
@@ -21,7 +27,7 @@ export interface TemplateKpiCardDef {
   icon: KpiIconId;
   labelAr: string;
   labelEn: string;
-  value: number;
+  value: number | string;
   valueSuffix?: string;
   hintAr: string;
   hintEn: string;
@@ -57,17 +63,20 @@ export function buildComplaintsKpiCards(
             r.assignmentTime
           );
     if (typeof mins === 'number' && Number.isFinite(mins)) {
-      delaySum += mins;
+      delaySum += clampDelayForAverage(mins);
       delayCount += 1;
-      if (mins > threshold) delayed += 1;
-      else onTime += 1;
-    } else {
-      onTime += 1;
     }
+    const cls = classifyReportDelay(
+      { ...r, assignmentDelayMinutes: typeof mins === 'number' && Number.isFinite(mins) ? mins : 0 },
+      threshold
+    );
+    if (cls === 'delayed') delayed += 1;
+    else if (cls === 'onTime') onTime += 1;
+    // Undated/uncomputable: neither on time nor delayed.
   }
 
   const total = reports.length;
-  const compliancePct = total > 0 ? Math.round((onTime / total) * 100) : 100;
+  const compliancePct = complianceRate(onTime, total);
 
   return [
     {
@@ -106,8 +115,8 @@ export function buildComplaintsKpiCards(
       icon: 'shield',
       labelAr: 'نسبة الالتزام بالوقت',
       labelEn: 'SLA Compliance',
-      value: compliancePct,
-      valueSuffix: '%',
+      value: compliancePct === null ? '—' : compliancePct,
+      valueSuffix: compliancePct === null ? undefined : '%',
       hintAr: 'مؤشر الأداء الفوري',
       hintEn: 'Live response accuracy',
     },

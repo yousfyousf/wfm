@@ -418,6 +418,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   
   // User management states
   const [registeredUsers, setRegisteredUsers] = useState<Array<{ userKey: string; email: string; name: string; status: 'active' | 'suspended'; createdAt: string; addedBy: string }>>([]);
+  const [registeredUsersError, setRegisteredUsersError] = useState<string | null>(null);
   const [newUserEmail, setNewUserEmail] = useState('');
   const [newUserName, setNewUserName] = useState('');
   const [isAddingUser, setIsAddingUser] = useState(false);
@@ -2468,20 +2469,23 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     }
   };
 
-  // User management handlers
+  // User management handlers — same backend-origins helpers as every
+  // other dashboard call (raw relative fetch broke on native/file
+  // origins), and failures are shown to the owner, never swallowed.
   const fetchRegisteredUsers = async () => {
     const token = sessionTokenRef.current;
     if (!token) return;
-    try {
-      const res = await fetch('/api/dashboard/registered-users', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setRegisteredUsers(data.users || []);
-      }
-    } catch (err) {
-      console.error('Failed to fetch registered users:', err);
+    const res = await getJsonFromBackendEndpoints<{ users?: typeof registeredUsers }>(
+      '/api/dashboard/registered-users',
+      { headers: { Authorization: `Bearer ${token}` }, timeoutMs: 15_000 }
+    );
+    if (res.ok && res.data) {
+      setRegisteredUsers(res.data.users || []);
+      setRegisteredUsersError(null);
+    } else {
+      setRegisteredUsersError(
+        res.error || (isEn ? 'Could not load registered users.' : 'تعذّر تحميل المستخدمين المسجلين.')
+      );
     }
   };
 
@@ -2494,24 +2498,21 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     if (!newUserEmail.trim() || !token) return;
     setIsAddingUser(true);
     try {
-      const res = await fetch('/api/dashboard/registered-users', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ email: newUserEmail.trim(), name: newUserName.trim() }),
-      });
-      const data = await res.json();
+      const res = await postJsonToBackendEndpoints<{ error?: string }>(
+        '/api/dashboard/registered-users',
+        { email: newUserEmail.trim(), name: newUserName.trim() },
+        { headers: { Authorization: `Bearer ${token}` }, timeoutMs: 15_000 }
+      );
       if (res.ok) {
         setNewUserEmail('');
         setNewUserName('');
+        setRegisteredUsersError(null);
         fetchRegisteredUsers();
       } else {
-        alert(data.error || (isEn ? 'Failed to add user' : 'تعذر إضافة المستخدم'));
+        const msg = res.data?.error || res.error || (isEn ? 'Failed to add user' : 'تعذر إضافة المستخدم');
+        setRegisteredUsersError(msg);
+        alert(msg);
       }
-    } catch (err) {
-      alert(isEn ? 'Network error' : 'خطأ في الشبكة');
     } finally {
       setIsAddingUser(false);
     }
@@ -2521,19 +2522,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     const token = sessionTokenRef.current;
     if (!token) return;
     if (!confirm(isEn ? 'Remove this user?' : 'حذف هذا المستخدم؟')) return;
-    try {
-      const res = await fetch(`/api/dashboard/registered-users/${encodeURIComponent(email)}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        fetchRegisteredUsers();
-      } else {
-        const data = await res.json();
-        alert(data.error || (isEn ? 'Failed to remove user' : 'تعذر حذف المستخدم'));
-      }
-    } catch (err) {
-      alert(isEn ? 'Network error' : 'خطأ في الشبكة');
+    const res = await deleteJsonFromBackendEndpoints<{ error?: string }>(
+      `/api/dashboard/registered-users/${encodeURIComponent(email)}`,
+      { headers: { Authorization: `Bearer ${token}` }, timeoutMs: 15_000 }
+    );
+    if (res.ok) {
+      setRegisteredUsersError(null);
+      fetchRegisteredUsers();
+    } else {
+      const msg = res.data?.error || res.error || (isEn ? 'Failed to remove user' : 'تعذر حذف المستخدم');
+      setRegisteredUsersError(msg);
+      alert(msg);
     }
   };
 
@@ -2543,19 +2542,18 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     const user = registeredUsers.find((u) => u.email === email);
     if (!user) return;
     const action = user.status === 'active' ? 'suspend' : 'activate';
-    try {
-      const res = await fetch(`/api/dashboard/registered-users/${encodeURIComponent(email)}/${action}`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        fetchRegisteredUsers();
-      } else {
-        const data = await res.json();
-        alert(data.error || (isEn ? 'Failed to update user status' : 'تعذر تحديث حالة المستخدم'));
-      }
-    } catch (err) {
-      alert(isEn ? 'Network error' : 'خطأ في الشبكة');
+    const res = await postJsonToBackendEndpoints<{ error?: string }>(
+      `/api/dashboard/registered-users/${encodeURIComponent(email)}/${action}`,
+      {},
+      { headers: { Authorization: `Bearer ${token}` }, timeoutMs: 15_000 }
+    );
+    if (res.ok) {
+      setRegisteredUsersError(null);
+      fetchRegisteredUsers();
+    } else {
+      const msg = res.data?.error || res.error || (isEn ? 'Failed to update user status' : 'تعذر تحديث حالة المستخدم');
+      setRegisteredUsersError(msg);
+      alert(msg);
     }
   };
 
@@ -4110,6 +4108,23 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
 
           <button
             type="button"
+            data-testid="dashboard-tab-backup"
+            onClick={() => setActiveView('backup')}
+            className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
+              activeView === 'backup'
+                ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 shadow-sm'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
+            }`}
+          >
+            <Database className="w-4 h-4 shrink-0" />
+            <span>{isEn ? 'Persistence & Backup' : 'الحفظ الدائم والنسخ الاحتياطي'}</span>
+            <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
+              {systemStatus?.durableStorageConfigured ? '✓' : '!'}
+            </span>
+          </button>
+
+          <button
+            type="button"
             data-testid="dashboard-tab-security"
             onClick={() => { setActiveView('security'); void loadSecurityStatus(); }}
             className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
@@ -5574,6 +5589,14 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 </button>
               </div>
               
+              {registeredUsersError && (
+                <div role="alert" data-testid="registered-users-error" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-800 dark:text-red-200">
+                  <span>{registeredUsersError}</span>
+                  <button type="button" onClick={() => void fetchRegisteredUsers()} className="rounded-lg bg-red-600 px-3 py-1.5 font-bold text-white hover:bg-red-500 cursor-pointer">
+                    {isEn ? 'Retry' : 'إعادة المحاولة'}
+                  </button>
+                </div>
+              )}
               {registeredUsers.length > 0 ? (
                 <div className="space-y-2 max-h-64 overflow-y-auto">
                   {registeredUsers.map((user) => (

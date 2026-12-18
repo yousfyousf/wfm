@@ -58,6 +58,7 @@ import {
   isDataSaverOn, setDataSaver, photoCompressionBudget,
 } from '../utils/customerSync';
 import { postJsonToBackendEndpoints } from '../utils/telemetrySync';
+import { buildCustomerCardPrintHtml, buildCustomerTimelinePrintHtml } from '../utils/customerPrintHtml';
 
 const PHOTO_FIELDS = [
   { key: 'meter', label: 'صورة العداد' },
@@ -565,27 +566,14 @@ export function CustomerInfoTemplateView({
   const printCustomerCard = (r: CustomerRecord) => {
     const w = window.open('', '_blank');
     if (!w) return;
-    const photo = (label: string, src?: string) =>
-      `<div style="flex:1;text-align:center"><div>${label}</div>${src ? `<img src="${src}" style="width:100%;height:180px;object-fit:cover;border-radius:12px"/>` : '<div style="height:180px;border:1px dashed #999;border-radius:12px"></div>'}</div>`;
-    w.document.write(`<html dir="rtl" lang="ar"><head><title>بطاقة عميل</title><style>body{font-family:sans-serif;padding:24px}</style></head><body>
-      <h1>${r.customerName || 'بطاقة عميل'}</h1>
-      <p>الحساب: ${r.accountId || '—'} · العداد: ${r.meterId || '—'} (${r.meterStatus || '—'}) · الحي: ${r.district} · الشارع: ${r.street}</p>
-      <p>مياه: ${r.waterSaStatus || '—'} · صرف: ${r.sewerSaStatus || '—'} · الهوية: ${r.nationalId || '—'} · الجوال: ${r.mobile || '—'} · الميلاد: ${r.birthDate || '—'}</p>
-      <p>الإحداثي: ${r.coords ? `${r.coords.lat.toFixed(6)}, ${r.coords.lng.toFixed(6)}` : '—'}</p>
-      <div style="display:flex;gap:12px">${photo('صورة العداد', r.photos.meter)}${photo('صورة الطبلون', r.photos.panel)}${photo('صورة موقع العداد على البيت', r.photos.location)}</div>
-      <script>window.print()</script></body></html>`);
+    w.document.write(buildCustomerCardPrintHtml(r));
     w.document.close();
   };
 
   const printCustomerPdf = () => {
     const w = window.open('', '_blank');
     if (!w) return;
-    const rowsHtml = (timeline ?? []).map((t) => {
-      const d = t.diffFromPrevious;
-      return `<h2>${t.executionDate || t.label}</h2><p>إجمالي ${t.indicators.total} · Water Active ${t.indicators.waterActive} · Sewer Active ${t.indicators.sewerActive} · عدادات ON ${t.indicators.metersOn}</p>` +
-        (d ? `<p>جديد ${d.added.length} · اختفى ${d.removed.length} · انتقالات مياه ${d.waterTransitions.length} · صرف ${d.sewerTransitions.length} · عداد ${d.meterTransitions.length} · مستبدل ${d.meterReplaced.length} · قراءات توقفت ${d.readingStopped.length} · قفزات استهلاك ${d.dailyAverageSpikes.length}</p>` : '<p>الفترة الأولى (أساس المقارنة)</p>');
-    }).join('');
-    w.document.write(`<html dir="rtl" lang="ar"><head><title>تقرير العملاء الزمني</title><style>body{font-family:sans-serif;padding:24px}h1{font-size:20px}h2{font-size:15px;margin-top:20px}</style></head><body><h1>تقرير بيانات العملاء والعدادات — خط زمني</h1>${rowsHtml || `<p>إجمالي ${indicators.total} · Water Active ${indicators.waterActive} · Sewer Active ${indicators.sewerActive} · عدادات ON ${indicators.metersOn}</p>`}<script>window.print()</script></body></html>`);
+    w.document.write(buildCustomerTimelinePrintHtml(timeline, indicators));
     w.document.close();
   };
 

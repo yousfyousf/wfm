@@ -360,3 +360,20 @@ test('custom date range: from/to inclusive, reversed swapped, previous = same le
   assert.equal(series.length, 6);
   assert.equal(series.reduce((sum, p) => sum + p.total, 0), 2);
 });
+
+test('audit 2.0.77: undated not on time, negative delay clamped in average, groupBy أخرى', () => {
+  const rows = [
+    report({ assignmentDelayMinutes: 10 }),
+    report({ assignmentDelayMinutes: -50 }),
+    report({ operationDate: '', assignmentDate: '', monthYear: '', createdAt: '', assignmentDelayMinutes: 5 }),
+  ];
+  const kpis = computeKpis(rows, 15);
+  assert.equal(kpis.onTime, 2);
+  assert.equal(kpis.unknown, 1);
+  assert.equal(kpis.avgDelayMinutes, 5); // (10 + 0 + 5) / 3
+  const many = Array.from({ length: 12 }, (_, i) => report({ location: `حي ${i}` }));
+  const groups = groupBy(many, 'location', 15);
+  assert.equal(groups.length, 9);
+  assert.equal(groups.at(-1)?.label, 'أخرى');
+  assert.equal(groups.reduce((sum, g) => sum + g.total, 0), 12);
+});

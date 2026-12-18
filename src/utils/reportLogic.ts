@@ -637,10 +637,10 @@ export function calculateAssignmentMinutes(
   assignDate: string,
   assignTime: string
 ): number | null {
-  const d1 = parseDateDDMMYYYY(opDate);
-  const t1 = parseTimeHHMM(opTime);
-  const d2 = parseDateDDMMYYYY(assignDate);
-  const t2 = parseTimeHHMM(assignTime);
+  const d1 = parseReportDateFlexible(opDate);
+  const t1 = parseTimeHHMM(opTime) ?? (() => { const m = parseReportTimeFlexible(opTime); return m === null ? null : { hour: Math.floor(m / 60), minute: m % 60 }; })();
+  const d2 = parseReportDateFlexible(assignDate);
+  const t2 = parseTimeHHMM(assignTime) ?? (() => { const m = parseReportTimeFlexible(assignTime); return m === null ? null : { hour: Math.floor(m / 60), minute: m % 60 }; })();
   if (!d1 || !t1 || !d2 || !t2) return null;
 
   const startMs = new Date(
@@ -673,22 +673,95 @@ export function extractMonthYear(dateStr: string): string {
   return `${mm}-${yyyy}`;
 }
 
+/**
+ * Canonical month key YYYY-MM from any stored month/date shape:
+ * reports carry monthYear as MM-YYYY, templates as YYYY-MM, and dates
+ * as DD-MM-YYYY or YYYY-MM-DD. All month comparisons must go through
+ * this so the two conventions never silently miss each other
+ * (audit 2.0.77). Returns '' when unparseable.
+ */
+export function normalizeMonthKey(value?: string | null): string {
+  const clean = normalizeArabicDigits(String(value || '')).trim();
+  if (!clean) return '';
+  let m = /^(\d{4})[-\/.](\d{1,2})(?:[-\/.]\d{1,2})?$/.exec(clean);
+  if (m) {
+    const mm = Number(m[2]);
+    return mm >= 1 && mm <= 12 ? `${m[1]}-${String(mm).padStart(2, '0')}` : '';
+  }
+  m = /^(\d{1,2})[-\/.](\d{4})$/.exec(clean);
+  if (m) {
+    const mm = Number(m[1]);
+    return mm >= 1 && mm <= 12 ? `${m[2]}-${String(mm).padStart(2, '0')}` : '';
+  }
+  const dt = parseReportDateFlexible(clean);
+  if (!dt) return '';
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/** Month key of a record: its monthYear (either convention), else its dates. */
+export function recordMonthKey(
+  rec: Pick<ReportRecord, 'monthYear' | 'operationDate' | 'assignmentDate'>
+): string {
+  return (
+    normalizeMonthKey(rec.monthYear) ||
+    normalizeMonthKey(rec.operationDate) ||
+    normalizeMonthKey(rec.assignmentDate)
+  );
+}
+
+export function sameMonthKey(a?: string | null, b?: string | null): boolean {
+  const ka = normalizeMonthKey(a);
+  return Boolean(ka) && ka === normalizeMonthKey(b);
+}
+
+/** True when the report carries at least one calendar-valid date. */
+export function hasValidReportDate(
+  rec: Pick<ReportRecord, 'operationDate' | 'assignmentDate'>
+): boolean {
+  return Boolean(
+    parseReportDateFlexible(rec.operationDate) ||
+      parseReportDateFlexible(rec.assignmentDate)
+  );
+}
+
+/**
+ * SLA classification (audit 2.0.77), one rule everywhere:
+ * - delayed: delay exceeds the threshold;
+ * - on time: a calendar-valid date AND delay within threshold — an
+ *   undated report is never counted «ضمن المدة»;
+ * - otherwise unknown (undated, delay within threshold).
+ * Negative delays classify as on time; averages clamp them to 0 via
+ * clampDelayForAverage.
+ */
+export function classifyReportDelay(
+  rec: Pick<ReportRecord, 'operationDate' | 'assignmentDate' | 'assignmentDelayMinutes'>,
+  thresholdMinutes: number
+): 'onTime' | 'delayed' | 'unknown' {
+  const delay = Number(rec.assignmentDelayMinutes) || 0;
+  if (delay > thresholdMinutes) return 'delayed';
+  return hasValidReportDate(rec) ? 'onTime' : 'unknown';
+}
+
+export function clampDelayForAverage(delay: unknown): number {
+  const n = Number(delay);
+  return Number.isFinite(n) ? Math.max(0, n) : 0;
+}
+
+/** Compliance rate; null (shown «—») when there are no reports at all. */
+export function complianceRate(onTimeCount: number, total: number): number | null {
+  return total > 0 ? Math.round((onTimeCount / total) * 100) : null;
+}
+
 export function sortMonthYearsDesc(months: string[]): string[] {
-  return [...months].sort((a, b) => {
-    const [ma, ya] = a.split('-').map(Number);
-    const [mb, yb] = b.split('-').map(Number);
-    if (ya !== yb) return yb - ya;
-    return mb - ma;
-  });
+  return [...months].sort((a, b) =>
+    normalizeMonthKey(b).localeCompare(normalizeMonthKey(a)) || b.localeCompare(a)
+  );
 }
 
 export function sortMonthYearsAsc(months: string[]): string[] {
-  return [...months].sort((a, b) => {
-    const [ma, ya] = a.split('-').map(Number);
-    const [mb, yb] = b.split('-').map(Number);
-    if (ya !== yb) return ya - yb;
-    return ma - mb;
-  });
+  return [...months].sort((a, b) =>
+    normalizeMonthKey(a).localeCompare(normalizeMonthKey(b)) || a.localeCompare(b)
+  );
 }
 
 export function normalizeArabicDigits(input: string): string {
@@ -775,11 +848,10 @@ export function parseMonthYearFromSheetName(
 }
 
 export function formatArabicMonthLabel(monthYear: string): string {
-  const match = /^(\d{2})-(\d{4})$/.exec((monthYear || '').trim());
-  if (!match) return monthYear;
-  const idx = Number(match[1]) - 1;
-  const monthName = ARABIC_MONTH_NAMES[idx];
-  return monthName ? `${monthName} ${match[2]}` : monthYear;
+  const key = normalizeMonthKey(monthYear);
+  if (!key) return monthYear;
+  const monthName = ARABIC_MONTH_NAMES[Number(key.slice(5, 7)) - 1];
+  return monthName ? `${monthName} ${key.slice(0, 4)}` : monthYear;
 }
 
 export function getDelayReasonRequirement(
@@ -977,14 +1049,14 @@ export function matchesReportAttributes(
       typeof options.maxDelayThreshold === 'number' && options.maxDelayThreshold > 0
         ? options.maxDelayThreshold
         : 15;
-    const isExceeded = delay > threshold;
-    if (delayStatus === 'exceeded' && !isExceeded) return false;
-    if (delayStatus === 'on_time' && isExceeded) return false;
+    const cls = classifyReportDelay(rec, threshold);
+    if (delayStatus === 'exceeded' && cls !== 'delayed') return false;
+    if (delayStatus === 'on_time' && cls !== 'onTime') return false;
   }
   const fromMs = parseFlexibleDateBoundaryMs(options.dateFrom, false);
   const toMs = parseFlexibleDateBoundaryMs(options.dateTo, true);
   if (fromMs !== null || toMs !== null) {
-    const recDate = parseDateDDMMYYYY(rec.operationDate) || (rec.createdAt ? new Date(rec.createdAt) : null);
+    const recDate = parseReportDateFlexible(rec.operationDate) || (rec.createdAt ? new Date(rec.createdAt) : null);
     if (!recDate || Number.isNaN(recDate.getTime())) {
       return false;
     }
@@ -1012,7 +1084,7 @@ export function filterReports(
   const q = normalizeArabicDigits(searchQuery).trim().toLowerCase();
   const isAllMonths = !monthYear || monthYear === 'ALL';
   return reports.filter((rec) => {
-    if (!isAllMonths && rec.monthYear !== monthYear) return false;
+    if (!isAllMonths && recordMonthKey(rec) !== normalizeMonthKey(monthYear)) return false;
     if (!matchesReportAttributes(rec, options)) return false;
     if (!q) return true;
     const baseFields: Array<string | number | undefined> = [
@@ -1058,8 +1130,10 @@ export function groupReportsByMonth(
 ): Record<string, ReportRecord[]> {
   const grouped: Record<string, ReportRecord[]> = {};
   for (const r of reports) {
-    if (!grouped[r.monthYear]) grouped[r.monthYear] = [];
-    grouped[r.monthYear].push(r);
+    const key = normalizeMonthKey(recordMonthKey(r));
+    const label = key ? `${key.slice(5, 7)}-${key.slice(0, 4)}` : r.monthYear || 'غير محدد';
+    if (!grouped[label]) grouped[label] = [];
+    grouped[label].push(r);
   }
   const sortedKeys = sortMonthYearsAsc(Object.keys(grouped));
   const ordered: Record<string, ReportRecord[]> = {};
@@ -1113,7 +1187,7 @@ export function groupReportsByExportMode(
 ): Array<{ sheetName: string; rows: ReportRecord[] }> {
   if (mode === 'selected_month') {
     const rows = selectedMonth
-      ? reports.filter((r) => r.monthYear === selectedMonth)
+      ? reports.filter((r) => recordMonthKey(r) === normalizeMonthKey(selectedMonth))
       : reports;
     return [
       {
@@ -1155,7 +1229,7 @@ export function groupReportsByExportMode(
         parseReportDateFlexible(r.operationDate);
       const yr = dt
         ? String(dt.getFullYear())
-        : r.monthYear.split('-')[1] || 'غير محدد';
+        : normalizeMonthKey(r.monthYear).slice(0, 4) || 'غير محدد';
       if (!buckets.has(yr)) buckets.set(yr, []);
       buckets.get(yr)!.push(r);
     }
@@ -1261,7 +1335,7 @@ export function buildSummaryBreakdown(
   monthFilter: string = ''
 ): SummaryBreakdownItem[] {
   const scoped = monthFilter
-    ? reports.filter((r) => r.monthYear === monthFilter)
+    ? reports.filter((r) => recordMonthKey(r) === normalizeMonthKey(monthFilter))
     : reports;
 
   if (scoped.length === 0) return [];
@@ -1289,7 +1363,9 @@ export interface ContractorPerformanceItem {
   totalReports: number;
   onTimeCount: number;
   delayedCount: number;
-  onTimeRate: number;
+  /** Undated reports: never counted on time (audit 2.0.77). */
+  unknownCount: number;
+  onTimeRate: number | null;
   avgDelayMinutes: number;
   documentedCount: number;
   documentationRate: number;
@@ -1302,7 +1378,7 @@ export function buildContractorPerformanceComparison(
 ): ContractorPerformanceItem[] {
   const threshold = maxDelayThreshold > 0 ? maxDelayThreshold : 15;
   const scoped = monthFilter
-    ? reports.filter((r) => r.monthYear === monthFilter)
+    ? reports.filter((r) => recordMonthKey(r) === normalizeMonthKey(monthFilter))
     : reports;
 
   if (scoped.length === 0) return [];
@@ -1319,17 +1395,16 @@ export function buildContractorPerformanceComparison(
       const totalReports = items.length;
       let onTimeCount = 0;
       let delayedCount = 0;
+      let unknownCount = 0;
       let delaySum = 0;
       let documentedCount = 0;
 
       for (const item of items) {
-        const delay = Number(item.assignmentDelayMinutes) || 0;
-        delaySum += delay;
-        if (delay > threshold) {
-          delayedCount += 1;
-        } else {
-          onTimeCount += 1;
-        }
+        delaySum += clampDelayForAverage(item.assignmentDelayMinutes);
+        const cls = classifyReportDelay(item, threshold);
+        if (cls === 'delayed') delayedCount += 1;
+        else if (cls === 'onTime') onTimeCount += 1;
+        else unknownCount += 1;
         if (item.beforeImageDataUrl && item.afterImageDataUrl) {
           documentedCount += 1;
         }
@@ -1340,7 +1415,8 @@ export function buildContractorPerformanceComparison(
         totalReports,
         onTimeCount,
         delayedCount,
-        onTimeRate: Math.round((onTimeCount / totalReports) * 100),
+        unknownCount,
+        onTimeRate: complianceRate(onTimeCount, totalReports),
         avgDelayMinutes: Math.round(delaySum / totalReports),
         documentedCount,
         documentationRate: Math.round((documentedCount / totalReports) * 100),
@@ -1348,7 +1424,7 @@ export function buildContractorPerformanceComparison(
     })
     .sort((a, b) => {
       if (b.totalReports !== a.totalReports) return b.totalReports - a.totalReports;
-      return b.onTimeRate - a.onTimeRate;
+      return (b.onTimeRate ?? -1) - (a.onTimeRate ?? -1);
     });
 }
 
@@ -1357,7 +1433,8 @@ export interface ContractorAssignmentTimingItem {
   totalReports: number;
   onTimeCount: number;
   delayedCount: number;
-  onTimeRate: number;
+  unknownCount?: number;
+  onTimeRate: number | null;
   avgDelayMinutes: number;
   minDelayMinutes: number;
   maxDelayMinutes: number;
@@ -1365,14 +1442,14 @@ export interface ContractorAssignmentTimingItem {
 }
 
 export interface ContractorAssignmentIntelligenceItem extends ContractorAssignmentTimingItem {
-  successRate: number;
+  successRate: number | null;
   intelligenceRating: 'excellent' | 'very_good' | 'moderate' | 'critical';
   ratingLabel: string;
   smartInsight: string;
 }
 
 export interface AssignmentIntelligenceSummary {
-  overallSuccessRate: number;
+  overallSuccessRate: number | null;
   totalCompletedReports: number;
   totalOnTime: number;
   totalDelayed: number;
@@ -1386,7 +1463,7 @@ export function buildAssignmentIntelligenceSummary(
 ): AssignmentIntelligenceSummary {
   if (timingItems.length === 0) {
     return {
-      overallSuccessRate: 0,
+      overallSuccessRate: null,
       totalCompletedReports: 0,
       totalOnTime: 0,
       totalDelayed: 0,
@@ -1403,12 +1480,16 @@ export function buildAssignmentIntelligenceSummary(
     totalOnTime += item.onTimeCount;
     totalDelayed += item.delayedCount;
 
-    const successRate = item.totalReports > 0 ? item.onTimeRate : 0;
+    const successRate = item.totalReports > 0 ? item.onTimeRate : null;
     let intelligenceRating: 'excellent' | 'very_good' | 'moderate' | 'critical' = 'excellent';
     let ratingLabel = 'ممتاز (كفاءة عالية)';
     let smartInsight = 'أداء قياسي وإسناد منضبط في الوقت المحدد.';
 
-    if (successRate >= 90) {
+    if (successRate === null) {
+      intelligenceRating = 'critical';
+      ratingLabel = 'لا بيانات كافية';
+      smartInsight = 'لا توجد بلاغات مؤرخة لحساب نسبة الالتزام.';
+    } else if (successRate >= 90) {
       intelligenceRating = 'excellent';
       ratingLabel = 'ممتاز (كفاءة عالية)';
       smartInsight = 'التزام ممتاز، إسناد قياسي في الوقت المحدد بدون تأخير.';
@@ -1435,16 +1516,15 @@ export function buildAssignmentIntelligenceSummary(
     };
   });
 
-  const overallSuccessRate =
-    totalReports > 0 ? Math.round((totalOnTime / totalReports) * 100) : 0;
+  const overallSuccessRate = complianceRate(totalOnTime, totalReports);
 
   const sortedByBest = [...contractors].sort((a, b) => {
-    if (b.successRate !== a.successRate) return b.successRate - a.successRate;
+    if (b.successRate !== a.successRate) return (b.successRate ?? -1) - (a.successRate ?? -1);
     return b.totalReports - a.totalReports;
   });
 
   const sortedByWorst = [...contractors].sort((a, b) => {
-    if (a.successRate !== b.successRate) return a.successRate - b.successRate;
+    if (a.successRate !== b.successRate) return (a.successRate ?? -1) - (b.successRate ?? -1);
     return b.delayedCount - a.delayedCount;
   });
 
@@ -1454,7 +1534,7 @@ export function buildAssignmentIntelligenceSummary(
     totalOnTime,
     totalDelayed,
     bestContractor: sortedByBest[0],
-    needsAttentionContractor: sortedByWorst[0]?.successRate < 80 ? sortedByWorst[0] : undefined,
+    needsAttentionContractor: (sortedByWorst[0]?.successRate ?? 100) < 80 ? sortedByWorst[0] : undefined,
     contractors,
   };
 }
@@ -1468,7 +1548,7 @@ export function buildContractorAvgAssignmentByMonth(
   const targetMonth = (selectedMonth || '').trim();
   const scoped =
     targetMonth && targetMonth !== 'ALL'
-      ? reports.filter((r) => r.monthYear === targetMonth)
+      ? reports.filter((r) => recordMonthKey(r) === normalizeMonthKey(targetMonth))
       : reports;
 
   if (scoped.length === 0) return [];
@@ -1485,6 +1565,7 @@ export function buildContractorAvgAssignmentByMonth(
       const totalReports = items.length;
       let onTimeCount = 0;
       let delayedCount = 0;
+      let unknownCount = 0;
       let delaySum = 0;
       let minDelayMinutes = Infinity;
       let maxDelayMinutes = -Infinity;
@@ -1494,11 +1575,10 @@ export function buildContractorAvgAssignmentByMonth(
         delaySum += delay;
         if (delay < minDelayMinutes) minDelayMinutes = delay;
         if (delay > maxDelayMinutes) maxDelayMinutes = delay;
-        if (delay > threshold) {
-          delayedCount += 1;
-        } else {
-          onTimeCount += 1;
-        }
+        const cls = classifyReportDelay(item, threshold);
+        if (cls === 'delayed') delayedCount += 1;
+        else if (cls === 'onTime') onTimeCount += 1;
+        else unknownCount += 1;
       }
 
       const avgDelayMinutes = Math.round((delaySum / totalReports) * 10) / 10;
@@ -1508,7 +1588,8 @@ export function buildContractorAvgAssignmentByMonth(
         totalReports,
         onTimeCount,
         delayedCount,
-        onTimeRate: Math.round((onTimeCount / totalReports) * 100),
+        unknownCount,
+        onTimeRate: complianceRate(onTimeCount, totalReports),
         avgDelayMinutes,
         minDelayMinutes: Number.isFinite(minDelayMinutes) ? minDelayMinutes : 0,
         maxDelayMinutes: Number.isFinite(maxDelayMinutes) ? maxDelayMinutes : 0,
@@ -1638,7 +1719,7 @@ export function evaluateReportAlerts(
     ? settings.customTypeAlerts
     : DEFAULT_CUSTOM_TYPE_ALERTS;
   const monthReports = monthYearFilter
-    ? reports.filter((r) => r.monthYear === monthYearFilter)
+    ? reports.filter((r) => recordMonthKey(r) === normalizeMonthKey(monthYearFilter))
     : reports;
   const scopedReports = onlyReportIds
     ? monthReports.filter((r) => onlyReportIds.has(r.id))
@@ -1831,6 +1912,7 @@ export interface MonthlyOnTimeVsDelayedItem {
   monthLabel: string;
   onTimeCount: number;
   delayedCount: number;
+  unknownCount: number;
   total: number;
 }
 
@@ -1860,23 +1942,23 @@ export function buildMonthlyOnTimeVsDelayedChartData(
   return Array.from({ length: 12 }, (_, idx) => {
     const mm = String(idx + 1).padStart(2, '0');
     const monthYear = `${mm}-${cleanYear}`;
-    const matching = reports.filter((r) => r.monthYear === monthYear);
+    const matching = reports.filter((r) => recordMonthKey(r) === normalizeMonthKey(monthYear));
     let onTimeCount = 0;
     let delayedCount = 0;
+    let unknownCount = 0;
     for (const r of matching) {
-      const delay = Number(r.assignmentDelayMinutes) || 0;
-      if (delay > threshold) {
-        delayedCount += 1;
-      } else {
-        onTimeCount += 1;
-      }
+      const cls = classifyReportDelay(r, threshold);
+      if (cls === 'delayed') delayedCount += 1;
+      else if (cls === 'onTime') onTimeCount += 1;
+      else unknownCount += 1;
     }
     return {
       monthYear,
       monthLabel: ARABIC_MONTHS_SHORT[idx],
       onTimeCount,
       delayedCount,
-      total: onTimeCount + delayedCount,
+      unknownCount,
+      total: matching.length,
     };
   });
 }
@@ -1927,7 +2009,7 @@ export function filterIssueSuggestions(
 
 export interface ContractorProgressOverTimeItem {
   monthYear: string;
-  [contractorKey: string]: string | number;
+  [contractorKey: string]: string | number | null;
 }
 
 export function buildContractorProgressOverTime(
@@ -1939,7 +2021,8 @@ export function buildContractorProgressOverTime(
   const contractorSet = new Set<string>();
 
   for (const r of reports) {
-    const my = (r.monthYear || '').trim() || 'عام';
+    // Group by canonical YYYY-MM (either stored convention), label MM-YYYY.
+    const my = recordMonthKey(r) || 'عام';
     const c = (r.contractor || '').trim() || 'غير محدد';
     contractorSet.add(c);
 
@@ -1949,22 +2032,28 @@ export function buildContractorProgressOverTime(
 
     const entry = cMap.get(c)!;
     entry.total += 1;
-    const delay = Number(r.assignmentDelayMinutes) || 0;
-    if (delay <= threshold) {
+    if (classifyReportDelay(r, threshold) === 'onTime') {
       entry.onTime += 1;
     }
   }
 
   const contractors = Array.from(contractorSet).sort();
-  const sortedMonths = Array.from(monthMap.keys()).sort((a, b) => a.localeCompare(b));
+  // Chronological month order (never alphabetical MM-YYYY); undated last.
+  const sortedMonths = Array.from(monthMap.keys()).sort((a, b) => {
+    if (a === 'عام') return 1;
+    if (b === 'عام') return -1;
+    return a.localeCompare(b);
+  });
 
-  const data: ContractorProgressOverTimeItem[] = sortedMonths.map((monthYear) => {
-    const row: ContractorProgressOverTimeItem = { monthYear };
-    const cMap = monthMap.get(monthYear)!;
+  const data: ContractorProgressOverTimeItem[] = sortedMonths.map((monthKey) => {
+    const row: ContractorProgressOverTimeItem = {
+      monthYear: monthKey === 'عام' ? monthKey : `${monthKey.slice(5, 7)}-${monthKey.slice(0, 4)}`,
+    };
+    const cMap = monthMap.get(monthKey)!;
     for (const c of contractors) {
       const stats = cMap.get(c);
-      const rate = stats && stats.total > 0 ? Math.round((stats.onTime / stats.total) * 100) : 0;
-      row[c] = rate;
+      // No reports that month = no rate (null gap), never 0% or 100%.
+      row[c] = stats && stats.total > 0 ? Math.round((stats.onTime / stats.total) * 100) : null;
     }
     return row;
   });

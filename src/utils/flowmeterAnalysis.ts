@@ -48,6 +48,8 @@ export interface FlowmeterAnalysis {
   completionPercent: number;
   filledRegions: number;
   regionsCount: number;
+  /** Regions that can actually be filled (meter !== 'none'). */
+  eligibleRegionsCount: number;
   topRegion: FlowmeterRegionRank | null;
   lowestRegion: FlowmeterRegionRank | null;
   peakDay: FlowmeterDailyTotal | null;
@@ -124,9 +126,12 @@ export function computeFlowmeterAnalysis(params: {
     }
   }
 
+  const eligibleRegions = regions.filter((region) => region.meter !== 'none');
   const rawRanking = regions.map((region) => {
     const ind = computeRegionIndicators(data[region.name], dates);
-    filledCells += ind.filledDays;
+    // Completion denominator/numerator exclude meter:'none' regions —
+    // they have no flowmeter to fill.
+    if (region.meter !== 'none') filledCells += ind.filledDays;
     readingsCount += ind.filledDays;
     const prevInd = hasPrevious && params.previousDates
       ? computeRegionIndicators(params.previousData?.[region.name], params.previousDates)
@@ -155,10 +160,16 @@ export function computeFlowmeterAnalysis(params: {
   });
 
   const total = round2(rawRanking.reduce((sum, r) => sum + r.total, 0));
+  // Shares are of the positive total: a negative region must not push
+  // another region's share above 100%.
+  const positiveTotal = rawRanking.reduce((sum, r) => sum + Math.max(0, r.total), 0);
   const ranking: FlowmeterRegionRank[] = rawRanking
     .map((r) => ({
       ...r,
-      sharePercent: total !== 0 ? round2((r.total / total) * 100) : 0,
+      sharePercent:
+        positiveTotal > 0
+          ? Math.max(-100, Math.min(100, round2((r.total / positiveTotal) * 100)))
+          : 0,
       changePercent: r.previousTotal === null ? null : percentChange(r.total, r.previousTotal),
     }))
     .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name, 'ar'));
@@ -176,11 +187,12 @@ export function computeFlowmeterAnalysis(params: {
     readingsCount,
     partialReadingsCount,
     completionPercent:
-      regions.length > 0 && dates.length > 0
-        ? Math.round((filledCells / (regions.length * dates.length)) * 1000) / 10
+      eligibleRegions.length > 0 && dates.length > 0
+        ? Math.min(100, Math.round((filledCells / (eligibleRegions.length * dates.length)) * 1000) / 10)
         : 0,
     filledRegions: filledRanking.length,
     regionsCount: regions.length,
+    eligibleRegionsCount: eligibleRegions.length,
     topRegion: filledRanking[0] ?? null,
     lowestRegion: filledRanking.length > 0 ? filledRanking[filledRanking.length - 1] : null,
     peakDay: filledDaily.length > 0

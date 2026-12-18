@@ -180,3 +180,32 @@ test('scheduled daily/monthly exports: dd-mm-yyyy + ISO mixed, assignment ascend
   const monthly = await buildFullMonthExcel(rows, '12-2026');
   assert.deepEqual(await readOrders(monthly.buffer), ['WO-01', 'WO-02a', 'WO-02b', 'WO-03', 'WO-14']);
 });
+
+test('audit 2.0.77: daily export keeps previous-month operation + same-id different work order, DD-MM-YYYY name', async () => {
+  const { buildDailySummaryExcel, reportsInRange } = await import('./dailyWhatsAppExport.js');
+  const ExcelJS = (await import('exceljs')).default;
+  const base = {
+    contractor: 'مقاول', reportType: 'تسرب عداد', location: 'حي',
+    operationStartTime: '08:00', whatsappReceivedTime: '', assignmentTime: '08:10',
+    reportIssue: '', assignmentDelayMinutes: 10, assignmentIssue: '',
+    beforeImageDataUrl: '', beforeImageName: '', afterImageDataUrl: '', afterImageName: '',
+    createdAt: '2026-12-20T08:00:00.000Z',
+  } as Partial<ReportRecord>;
+  const rows = [
+    // Assigned 01-12 (in range) but operation/monthYear in November.
+    { ...base, id: 'dup', workOrder: 'WO-A', operationDate: '30-11-2026', assignmentDate: '01-12-2026', monthYear: '11-2026' },
+    // Same id, different work order: a second real report.
+    { ...base, id: 'dup', workOrder: 'WO-B', operationDate: '02-12-2026', assignmentDate: '02-12-2026', monthYear: '12-2026' },
+    // Exact duplicate of the first: dropped.
+    { ...base, id: 'dup', workOrder: 'WO-A', operationDate: '30-11-2026', assignmentDate: '01-12-2026', monthYear: '11-2026' },
+  ] as ReportRecord[];
+  assert.deepEqual(reportsInRange(rows, '2026-12-01', '2026-12-14').map((r) => r.workOrder), ['WO-A', 'WO-B']);
+  const daily = await buildDailySummaryExcel(rows, '2026-12-14');
+  assert.equal(daily.filename, 'متابعة البلاغات اليومية - 14-12-2026.xlsx');
+  assert.equal(daily.count, 2);
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(daily.buffer as unknown as ArrayBuffer);
+  const text = wb.worksheets[0].getSheetValues().flat().join('|');
+  assert.ok(text.includes('WO-A'), text);
+  assert.ok(text.includes('WO-B'), text);
+});

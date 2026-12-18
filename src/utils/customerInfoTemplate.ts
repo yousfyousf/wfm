@@ -160,7 +160,7 @@ export function parseCustomerRows(rows: unknown[][]): {
     const meterId = get(row, 'METER ID');
     const customerName = get(row, 'CUSTOMER NAME');
     if (!/^\d+$/.test(accountId) && !meterId) continue; // skips footer/merged note rows
-    let key = accountId || `meter:${meterId}` || `name:${customerName}`;
+    let key = normalizeAccountId(accountId) || `meter:${meterId}` || `name:${customerName}`;
     const dup = (seenKeys.get(key) || 0) + 1;
     seenKeys.set(key, dup);
     if (dup > 1) key = `${key}#${dup}`;
@@ -412,15 +412,26 @@ export function customerIndicators(records: CustomerRecord[]): CustomerIndicator
 export function parseLooseDate(s: string): number | null {
   const t = norm(s);
   if (!t) return null;
+  const makeUtc = (year: number, month: number, day: number): number | null => {
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const d = new Date(Date.UTC(year, month - 1, day));
+    // Calendar-valid only: 31/02 must not roll over into March.
+    return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day
+      ? d.getTime()
+      : null;
+  };
   const iso = t.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
-  if (iso) {
-    const d = Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
-    return Number.isNaN(d) ? null : d;
-  }
+  if (iso) return makeUtc(Number(iso[1]), Number(iso[2]), Number(iso[3]));
   const m = t.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
-  if (m) {
-    const d = Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
-    return Number.isNaN(d) ? null : d;
+  if (m) return makeUtc(Number(m[3]), Number(m[2]), Number(m[1]));
+  // Excel serial left as text (e.g. 46023 = 2026-01-01): convert with
+  // the 1899-12-30 epoch; implausible serials are rejected, not guessed.
+  if (/^\d{5}(?:\.\d+)?$/.test(t)) {
+    const serial = Number(t);
+    if (serial >= 25569 && serial <= 73415) {
+      return Date.UTC(1899, 11, 30) + Math.round(serial * 86_400_000);
+    }
+    return null;
   }
   const parsed = Date.parse(t);
   return Number.isNaN(parsed) ? null : parsed;
@@ -594,7 +605,7 @@ export function customerAlerts(records: CustomerRecord[], referenceDate: string 
     } else {
       const age = ref - readAt;
       if (age > 30 * day) stale30.push(r);
-      if (age > 90 * day) stale90 += 1;
+      if (age >= 90 * day) stale90 += 1; // same ≥90 threshold as stoppedReadingMeters
       if (age > 365 * day) stale365 += 1;
     }
   }
@@ -625,19 +636,56 @@ export interface CustomerDiff {
   duplicateAccounts: DuplicateAccountGroup[];
 }
 
+/**
+ * Pair previous/incoming records by NORMALIZED account key (00123 and
+ * 123 are the same customer), so a leading-zero change never shows as
+ * «جديد + محذوف». Duplicate accounts pair by meter number first, so
+ * swapping two duplicate rows never invents «مستبدل» transitions.
+ */
+export function pairCustomerRecords(
+  prev: CustomerRecord[],
+  next: CustomerRecord[]
+): { pairs: Array<{ old: CustomerRecord; record: CustomerRecord }>; added: CustomerRecord[]; removed: CustomerRecord[] } {
+  const baseKey = (r: CustomerRecord): string =>
+    normalizeAccountId(r.accountId) || r.key.replace(/#\d+$/, '');
+  const prevByBase = new Map<string, CustomerRecord[]>();
+  for (const r of prev) {
+    const list = prevByBase.get(baseKey(r));
+    if (list) list.push(r);
+    else prevByBase.set(baseKey(r), [r]);
+  }
+  const used = new Set<CustomerRecord>();
+  const pairs: Array<{ old: CustomerRecord; record: CustomerRecord }> = [];
+  const added: CustomerRecord[] = [];
+  for (const record of next) {
+    const candidates = (prevByBase.get(baseKey(record)) || []).filter((r) => !used.has(r));
+    const old =
+      candidates.find((r) => r.meterId && record.meterId && r.meterId.trim() === record.meterId.trim()) ||
+      candidates.find((r) => r.key === record.key) ||
+      candidates.find(
+        (r) => r.customerName && record.customerName && r.customerName.trim() === record.customerName.trim()
+      ) ||
+      candidates[0];
+    if (old) {
+      used.add(old);
+      pairs.push({ old, record });
+    } else {
+      added.push(record);
+    }
+  }
+  return { pairs, added, removed: prev.filter((r) => !used.has(r)) };
+}
+
 export function diffCustomerRecords(prev: CustomerRecord[], next: CustomerRecord[]): CustomerDiff {
-  const prevByKey = new Map(prev.map((r) => [r.key, r]));
-  const nextByKey = new Map(next.map((r) => [r.key, r]));
+  const { pairs: matchedPairs, added, removed } = pairCustomerRecords(prev, next);
   const diff: CustomerDiff = {
-    added: next.filter((r) => !prevByKey.has(r.key)),
-    removed: prev.filter((r) => !nextByKey.has(r.key) && !r.manual),
+    added,
+    removed: removed.filter((r) => !r.manual),
     waterTransitions: [], sewerTransitions: [], meterTransitions: [], meterReplaced: [],
     readingChanged: 0, readingStopped: [], balanceChanged: 0, dailyAverageSpikes: [],
     indicatorDelta: [], duplicateAccounts: duplicateAccountGroups(next),
   };
-  for (const r of next) {
-    const old = prevByKey.get(r.key);
-    if (!old) continue;
+  for (const { old, record: r } of matchedPairs) {
     if (old.waterSaStatus !== r.waterSaStatus)
       diff.waterTransitions.push({ record: r, from: old.waterSaStatus || '—', to: r.waterSaStatus || '—' });
     if (old.sewerSaStatus !== r.sewerSaStatus)
@@ -715,14 +763,25 @@ export function mergeCustomerImportCounted(
   imported: CustomerRecord[],
   executionDate?: string | null
 ): { records: CustomerRecord[]; changed: number; unchanged: number } {
-  const currentByKey = new Map(current.map((r) => [r.key, r]));
+  const { pairs, removed } = pairCustomerRecords(current, imported);
+  const oldByImported = new Map(pairs.map(({ old, record }) => [record, old]));
   let changed = 0;
   let unchanged = 0;
   const merged = imported.map((r) => {
-    const old = currentByKey.get(r.key);
+    const old = oldByImported.get(r);
     if (!old) { changed += 1; return r; }
+    const sameAccount =
+      normalizeAccountId(old.accountId) !== '' &&
+      normalizeAccountId(old.accountId) === normalizeAccountId(r.accountId);
     const candidate: CustomerRecord = {
       ...r,
+      // Keep the existing key/account spelling: 00123 -> 123 is the
+      // same customer, not a change (notes/photos stay attached).
+      key: old.key,
+      accountId: sameAccount ? old.accountId : r.accountId,
+      raw: sameAccount && r.raw && 'ACCOUNT ID' in r.raw
+        ? { ...r.raw, 'ACCOUNT ID': old.raw?.['ACCOUNT ID'] ?? old.accountId }
+        : r.raw,
       photos: old.photos,
       coords: old.coords?.source === 'manual' ? old.coords : (r.coords ?? repairCoords(old.coords) ?? null),
       customerName: r.customerName || old.customerName,
@@ -750,9 +809,8 @@ export function mergeCustomerImportCounted(
     changed += 1;
     return candidate;
   });
-  const importedKeys = new Set(imported.map((r) => r.key));
-  for (const old of current) {
-    if (old.manual && !importedKeys.has(old.key)) merged.push(old);
+  for (const old of removed) {
+    if (old.manual) merged.push(old);
   }
   return { records: merged, changed, unchanged };
 }

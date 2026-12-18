@@ -1,4 +1,4 @@
-import type { ReportRecord } from './reportLogic';
+import { normalizeMonthKey, recordMonthKey, type ReportRecord } from './reportLogic';
 import type { CustomerRecord } from './customerInfoTemplate';
 import type { MeterRegistryEntry } from './meterBarcode';
 import { METER_SOURCE_LABELS } from './meterBarcode';
@@ -81,6 +81,10 @@ export interface TemplateAnalyticsSummary {
   byType: AnalyticsBreakdownItem[];
   byContractor: AnalyticsBreakdownItem[];
   byLocation: AnalyticsBreakdownItem[];
+  /** True distinct counts (breakdowns are capped at 8 + «أخرى»). */
+  typeCount: number;
+  contractorCount: number;
+  locationCount: number;
   byMonth: Array<{ month: string; count: number }>;
   topType: string;
   summaryLines: string[];
@@ -93,10 +97,22 @@ function breakdown(values: string[], limit = 8): AnalyticsBreakdownItem[] {
     counts.set(label, (counts.get(label) || 0) + 1);
   }
   const total = values.length || 1;
-  return [...counts.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, limit)
-    .map(([label, count]) => ({ label, count, pct: Math.round((count / total) * 1000) / 10 }));
+  const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ar'));
+  const shown = sorted.slice(0, limit);
+  const rest = sorted.slice(limit);
+  // Truncated tail stays visible as «أخرى» so percentages sum honestly.
+  if (rest.length > 0) {
+    shown.push(['أخرى', rest.reduce((sum, [, count]) => sum + count, 0)]);
+  }
+  return shown.map(([label, count]) => ({
+    label,
+    count,
+    pct: Math.round((count / total) * 1000) / 10,
+  }));
+}
+
+function distinctCount(values: string[]): number {
+  return new Set(values.map((v) => (v || '').trim() || 'غير محدد')).size;
 }
 
 /** Generic per-template summary: KPIs, breakdowns, monthly trend. */
@@ -112,8 +128,9 @@ export function summarizeTemplateAnalytics(
   const byLocation = breakdown(reports.map((r) => r.location));
   const monthCounts = new Map<string, number>();
   for (const r of reports) {
-    const m = (r.monthYear || r.operationDate || '').slice(0, 7);
-    if (/^\d{4}-\d{2}$/.test(m)) monthCounts.set(m, (monthCounts.get(m) || 0) + 1);
+    // Reports store MM-YYYY, templates YYYY-MM — normalize both.
+    const m = recordMonthKey(r);
+    if (m) monthCounts.set(m, (monthCounts.get(m) || 0) + 1);
   }
   const byMonth = [...monthCounts.entries()].sort().map(([month, count]) => ({ month, count }));
   const periodLabel = byMonth.length
@@ -128,8 +145,16 @@ export function summarizeTemplateAnalytics(
       ? `الاتجاه الشهري: ${byMonth[0].month} (${byMonth[0].count}) ← ${byMonth[byMonth.length - 1].month} (${byMonth[byMonth.length - 1].count}).`
       : '',
   ].filter(Boolean);
-  return { templateName, nouns, total: reports.length, periodLabel, byType, byContractor, byLocation, byMonth, topType, summaryLines };
+  return {
+    templateName, nouns, total: reports.length, periodLabel, byType, byContractor, byLocation,
+    typeCount: distinctCount(reports.map((r) => r.reportType)),
+    contractorCount: distinctCount(reports.map((r) => r.contractor)),
+    locationCount: distinctCount(reports.map((r) => r.location)),
+    byMonth, topType, summaryLines,
+  };
 }
+
+export { normalizeMonthKey };
 
 const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -181,7 +206,7 @@ export function buildAnalyticsPresentationHtml(summary: TemplateAnalyticsSummary
   <div class="kpis">
     <div class="kpi"><div class="kpi-v">${summary.total.toLocaleString('en-US')}</div><div class="kpi-l">إجمالي ${summary.nouns?.pluralAr || 'السجلات'}</div></div>
     <div class="kpi"><div class="kpi-v">${esc(summary.topType)}</div><div class="kpi-l">الأكثر تكرارًا</div></div>
-    <div class="kpi"><div class="kpi-v">${summary.byLocation.length}</div><div class="kpi-l">مواقع/أحياء</div></div>
+    <div class="kpi"><div class="kpi-v">${summary.locationCount}</div><div class="kpi-l">مواقع/أحياء</div></div>
     <div class="kpi"><div class="kpi-v">${summary.byMonth.length}</div><div class="kpi-l">شهور في الفترة</div></div>
   </div>
 </section>

@@ -7,7 +7,10 @@ import type { ReportRecord } from './reportLogic';
  *    actually covered by the exported records (never invented).
  */
 export function dailyReportFilename(reportedDateIso: string): string {
-  const day = (reportedDateIso || '').slice(0, 10);
+  const raw = (reportedDateIso || '').trim().slice(0, 10);
+  // Youssef's spec: «متابعة البلاغات اليومية - DD-MM-YYYY.xlsx».
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  const day = iso ? `${iso[3]}-${iso[2]}-${iso[1]}` : /^\d{2}-\d{2}-\d{4}$/.test(raw) ? raw : '';
   return day
     ? `متابعة البلاغات اليومية - ${day}.xlsx`
     : 'متابعة البلاغات اليومية.xlsx';

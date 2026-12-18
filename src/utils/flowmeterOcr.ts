@@ -28,7 +28,16 @@ const UNIT_CONTEXT = /M\s*[3³]|TOTAL|FLOW|VOLUME|READING|CUMULATIVE|متر|كم
 /** Mechanical flowmeter marked ×10: recorded reading gains a
  * trailing zero (0104746 -> 1047460), Youssef 2026-12-18 06:48. */
 export function detectTimesTen(text: string | null | undefined): boolean {
-  return !!text && /[X×]\s*10\b/.test(String(text).toUpperCase());
+  return detectReadingMultiplier(text) === 10;
+}
+
+/** Multiplier printed on the meter face: ×10 or ×100 (X/x/× spellings). */
+export function detectReadingMultiplier(text: string | null | undefined): 1 | 10 | 100 {
+  if (!text) return 1;
+  const upper = String(text).toUpperCase();
+  if (/[X×]\s*100\b/.test(upper)) return 100;
+  if (/[X×]\s*10\b/.test(upper)) return 10;
+  return 1;
 }
 
 export function extractFlowmeterReadingsFromOcrText(
@@ -36,14 +45,14 @@ export function extractFlowmeterReadingsFromOcrText(
   before?: number | null
 ): FlowmeterReadingCandidate[] {
   if (!text) return [];
-  const timesTen = detectTimesTen(text);
+  const multiplier = detectReadingMultiplier(text);
   const clean = String(text).toUpperCase().replace(/[OQ]/g, '0')
     // Instantaneous flow rate (66.7 m3/h, 0.00) is never the total.
     .replace(/\d+(?:[.,]\d+)?\s*M\s*[3³]?\s*\/\s*H/g, ' ')
-    .replace(/[X×]\s*10\b/g, ' ');
-  const byValue = new Map<number, number>();
+    .replace(/[X×]\s*(?:100|10)\b/g, ' ');
+  const byValue = new Map<number, { score: number; raw: number }>();
   const push = (rawValue: number, score: number) => {
-    const value = timesTen ? rawValue * 10 : rawValue;
+    const value = rawValue * multiplier;
     if (!Number.isFinite(value) || value <= 0) return;
     if (before != null && Number.isFinite(before) && value < before) return;
     let s = score;
@@ -55,7 +64,7 @@ export function extractFlowmeterReadingsFromOcrText(
       else if (delta > before * 0.2) s -= 15;
       else s += 10;
     }
-    if ((byValue.get(value) ?? 0) < s) byValue.set(value, s);
+    if ((byValue.get(value)?.score ?? 0) < s) byValue.set(value, { score: s, raw: rawValue });
   };
 
   // Numbers with an explicit unit/total context nearby are the
@@ -93,9 +102,20 @@ export function extractFlowmeterReadingsFromOcrText(
     push(value, score);
   }
 
-  return [...byValue.entries()]
-    .map(([value, score]) => ({ value, score }))
+  const candidates = [...byValue.entries()]
+    .map(([value, entry]) => ({ value, score: entry.score, raw: entry.raw }))
     .sort((a, b) => b.score - a.score);
+  // A lone multiplier fragment («10»/«100» read as its own candidate)
+  // must never outrank a real (3+ digit) reading.
+  return candidates
+    .filter(
+      (c) =>
+        !(
+          (c.raw === 10 && candidates.some((o) => o !== c && o.raw >= 100)) ||
+          (c.raw === 100 && candidates.some((o) => o !== c && o.raw > 100))
+        )
+    )
+    .map(({ value, score }) => ({ value, score }));
 }
 
 export interface FlowmeterPhotoReading {
@@ -154,7 +174,7 @@ export async function readFlowmeterPhoto(
   // 13:25): whichever is confident first wins, neither blocks the
   // other, and a Gemini failure/timeout leaves the local result.
   const geminiPromise = readFlowmeterWithGemini(file).catch(() => null);
-  const texts = await ocrPhotoTexts(file, FLOWMETER_ATTEMPTS, '0123456789.,TOTALFLOWMETERVCUMULATIVE ');
+  const texts = await ocrPhotoTexts(file, FLOWMETER_ATTEMPTS, '0123456789.,TOTALFLOWMETERVCUMULATIVEXx× ');
   for (const text of texts) {
     for (const cand of extractFlowmeterReadingsFromOcrText(text, before)) {
       const v = votes.get(cand.value) ?? { count: 0, best: 0 };

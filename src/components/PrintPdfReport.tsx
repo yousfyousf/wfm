@@ -195,8 +195,8 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                 ? `Filtered reading cards: ${cardsSummary.kpis.totalCount} · Total quantity in table below`
                 : `بطاقات قراءات مصفاة: ${cardsSummary.kpis.totalCount} · الكمية اليومية موضحة في كل بطاقة`
               : isEn
-                ? `Max allowed assignment: ${cardsSummary.maxDelayThreshold}m · Filtered Cards: ${cardsSummary.kpis.totalCount} · Exceeded: ${cardsSummary.kpis.exceededCount} · SLA Compliance: ${cardsSummary.kpis.slaComplianceRate}%`
-                : `الحد الأقصى للإسناد: ${cardsSummary.maxDelayThreshold} دقيقة · إجمالي البطاقات: ${cardsSummary.kpis.totalCount} · تجاوزات: ${cardsSummary.kpis.exceededCount} · نسبة الالتزام: ${cardsSummary.kpis.slaComplianceRate}%`}
+                ? `Max allowed assignment: ${cardsSummary.maxDelayThreshold}m · Filtered Cards: ${cardsSummary.kpis.totalCount} · Exceeded: ${cardsSummary.kpis.exceededCount} · SLA Compliance: ${cardsSummary.kpis.slaComplianceRate === null ? '—' : `${cardsSummary.kpis.slaComplianceRate === null ? '—' : `${cardsSummary.kpis.slaComplianceRate}%`}`}`
+                : `الحد الأقصى للإسناد: ${cardsSummary.maxDelayThreshold} دقيقة · إجمالي البطاقات: ${cardsSummary.kpis.totalCount} · تجاوزات: ${cardsSummary.kpis.exceededCount} · نسبة الالتزام: ${cardsSummary.kpis.slaComplianceRate === null ? '—' : `${cardsSummary.kpis.slaComplianceRate === null ? '—' : `${cardsSummary.kpis.slaComplianceRate}%`}`}`}
           </p>
         </div>
         <div className="text-end text-[11px] text-slate-500 font-mono-num">
@@ -257,7 +257,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
             {isEn ? 'SLA Compliance' : 'نسبة الالتزام'}
           </div>
           <div className="text-base font-bold font-mono-num text-sky-900">
-            {cardsSummary.kpis.slaComplianceRate}%
+            {cardsSummary.kpis.slaComplianceRate === null ? '—' : `${cardsSummary.kpis.slaComplianceRate}%`}
           </div>
         </div>
         <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2">
@@ -322,7 +322,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                     {row.avgDelayMinutes} {isEn ? 'm' : 'د'}
                   </td>
                   <td className="border border-slate-300 px-2 py-1 font-mono-num font-bold">
-                    {row.slaRate}%
+                    {row.slaRate === null ? '—' : `${row.slaRate}%`}
                   </td>
                 </tr>
               ))}

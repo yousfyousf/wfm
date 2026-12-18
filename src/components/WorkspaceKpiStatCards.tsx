@@ -16,7 +16,13 @@ import {
   type KpiCardIconMap,
   type TemplateKpiCardDef,
 } from '../utils/templateKpiContext';
-import { calculateAssignmentMinutes, type ReportRecord } from '../utils/reportLogic';
+import {
+  calculateAssignmentMinutes,
+  classifyReportDelay,
+  clampDelayForAverage,
+  complianceRate,
+  type ReportRecord,
+} from '../utils/reportLogic';
 import { useLanguage } from '../utils/i18n';
 
 const KPI_ICON_MAP: KpiCardIconMap = {
@@ -90,7 +96,7 @@ export const WorkspaceKpiStatCards: React.FC<WorkspaceKpiStatCardsProps> = ({
                     data-testid={`kpi-card-${card.key}-value`}
                     className={`mt-1 text-2xl sm:text-3xl font-extrabold font-mono-num ${slotStyles.valueText}`}
                   >
-                    {card.value.toLocaleString('en-US')}
+                    {typeof card.value === 'number' ? card.value.toLocaleString('en-US') : card.value}
                     {card.valueSuffix || ''}
                   </p>
                 </div>
@@ -126,17 +132,19 @@ export const WorkspaceKpiStatCards: React.FC<WorkspaceKpiStatCardsProps> = ({
               r.assignmentTime
             );
       if (typeof mins === 'number' && Number.isFinite(mins)) {
-        delaySum += mins;
+        delaySum += clampDelayForAverage(mins);
         delayCount += 1;
-        if (mins > threshold) delayed += 1;
-        else onTime += 1;
-      } else {
-        onTime += 1;
       }
+      const cls = classifyReportDelay(
+        { ...r, assignmentDelayMinutes: typeof mins === 'number' && Number.isFinite(mins) ? mins : 0 },
+        threshold
+      );
+      if (cls === 'delayed') delayed += 1;
+      else if (cls === 'onTime') onTime += 1;
     }
 
     const total = reports.length;
-    const compliancePct = total > 0 ? Math.round((onTime / total) * 100) : 100;
+    const compliancePct = complianceRate(onTime, total);
     const avgDelay = delayCount > 0 ? Math.round((delaySum / delayCount) * 10) / 10 : 0;
 
     return {
@@ -267,7 +275,7 @@ export const WorkspaceKpiStatCards: React.FC<WorkspaceKpiStatCardsProps> = ({
                   {isEn ? 'SLA Compliance' : 'نسبة الالتزام بالوقت'}
                 </p>
                 <p className={`mt-1 text-2xl sm:text-3xl font-extrabold font-mono-num ${styles.compliance.valueText}`}>
-                  {metrics.compliancePct}%
+                  {metrics.compliancePct === null ? '—' : `${metrics.compliancePct}%`}
                 </p>
               </div>
               <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${styles.compliance.iconBg}`}>

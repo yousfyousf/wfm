@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  detectReadingMultiplier,
   extractFlowmeterReadingsFromOcrText,
   decideFlowmeterReading,
 } from './flowmeterOcr';
@@ -53,4 +54,15 @@ test('instantaneous flow rate is never the total', () => {
 test('seven-segment decimal restored (Siemens 0034344.9)', () => {
   const c = extractFlowmeterReadingsFromOcrText('00343449');
   assert.equal(c[0].value, 34344.9);
+});
+
+test('audit 2.0.77: x100 multiplier, lowercase x, and lone 10 never outranks a real reading', () => {
+  assert.equal(detectReadingMultiplier('0104746 ×100'), 100);
+  assert.equal(detectReadingMultiplier('0104746 x10'), 10);
+  assert.equal(extractFlowmeterReadingsFromOcrText('0104746 X10')[0].value, 1047460);
+  assert.equal(extractFlowmeterReadingsFromOcrText('0010474 ×100 m3')[0].value, 1047400);
+  assert.equal(extractFlowmeterReadingsFromOcrText('0010474 x100 m3')[0].value, 1047400);
+  const withFragment = extractFlowmeterReadingsFromOcrText('TOTAL 10 0104746 X10 m3');
+  assert.equal(withFragment[0].value, 1047460);
+  assert.ok(!withFragment.some((c) => c.value === 10 || c.value === 100));
 });

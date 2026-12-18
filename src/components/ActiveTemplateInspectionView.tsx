@@ -27,6 +27,8 @@ import {
   getDelayReasonRequirement,
   getTodayDDMMYYYY,
   matchesReportAttributes,
+  normalizeMonthKey,
+  recordMonthKey,
   sortMonthYearsDesc,
   validateReportDraft,
   type CustomColumn,
@@ -633,7 +635,7 @@ export const ActiveTemplateInspectionView: React.FC<
   ]);
 
   const selectedMonthReports = useMemo(
-    () => reports.filter((r) => r.monthYear === selectedMonth),
+    () => reports.filter((r) => recordMonthKey(r) === normalizeMonthKey(selectedMonth)),
     [reports, selectedMonth]
   );
 
@@ -2274,7 +2276,7 @@ export const ActiveTemplateInspectionView: React.FC<
             ? pdfCardsRecords
             : exportMode === 'selected_month'
             ? showAllMonths
-              ? reports.filter((r) => r.monthYear === selectedMonth)
+              ? reports.filter((r) => recordMonthKey(r) === normalizeMonthKey(selectedMonth))
               : filteredReports
             : reports
         }

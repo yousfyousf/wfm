@@ -19,7 +19,7 @@
  * `dd-mm-yyyy` outright — every real report parsed as dateless and the
  * default 30-day filter showed 0 / N with all KPI cards at zero.
  */
-import type { ReportRecord } from './reportLogic';
+import { classifyReportDelay, clampDelayForAverage, type ReportRecord } from './reportLogic';
 
 export type IndicatorStatus = 'all' | 'onTime' | 'delayed';
 export type IndicatorPeriod = 7 | 30 | 90 | 0; // days; 0 = all data
@@ -475,8 +475,8 @@ function matchesDimensions(
   if (filters.location && report.location !== filters.location) return false;
   if (filters.reportType && report.reportType !== filters.reportType) return false;
   if (filters.contractor && report.contractor !== filters.contractor) return false;
-  if (filters.status === 'delayed' && !isDelayed(report, thresholdMinutes)) return false;
-  if (filters.status === 'onTime' && isDelayed(report, thresholdMinutes)) return false;
+  if (filters.status === 'delayed' && classifyReportDelay(report, thresholdMinutes) !== 'delayed') return false;
+  if (filters.status === 'onTime' && classifyReportDelay(report, thresholdMinutes) !== 'onTime') return false;
   return true;
 }
 
@@ -520,6 +520,7 @@ export interface IndicatorKpis {
   total: number;
   onTime: number;
   delayed: number;
+  unknown: number;
   onTimeRate: number | null;
   avgDelayMinutes: number | null;
   maxDelayMinutes: number;
@@ -527,13 +528,22 @@ export interface IndicatorKpis {
 
 export function computeKpis(reports: ReportRecord[], thresholdMinutes: number): IndicatorKpis {
   const total = reports.length;
-  const delayed = reports.filter((r) => isDelayed(r, thresholdMinutes)).length;
-  const delays = reports.map((r) => r.assignmentDelayMinutes || 0);
+  let onTime = 0;
+  let delayed = 0;
+  let unknown = 0;
+  for (const r of reports) {
+    const cls = classifyReportDelay(r, thresholdMinutes);
+    if (cls === 'delayed') delayed += 1;
+    else if (cls === 'onTime') onTime += 1;
+    else unknown += 1;
+  }
+  const delays = reports.map((r) => clampDelayForAverage(r.assignmentDelayMinutes));
   return {
     total,
-    onTime: total - delayed,
+    onTime,
     delayed,
-    onTimeRate: total > 0 ? Math.round(((total - delayed) / total) * 1000) / 10 : null,
+    unknown,
+    onTimeRate: total > 0 ? Math.round((onTime / total) * 1000) / 10 : null,
     avgDelayMinutes:
       total > 0 ? Math.round((delays.reduce((a, b) => a + b, 0) / total) * 10) / 10 : null,
     maxDelayMinutes: delays.length ? Math.max(...delays) : 0,
@@ -609,8 +619,9 @@ export function buildSeries(
     const bucket = buckets[idx];
     if (!bucket) continue;
     bucket.total += 1;
-    if (isDelayed(report, thresholdMinutes)) bucket.delayed += 1;
-    else bucket.onTime += 1;
+    const cls = classifyReportDelay(report, thresholdMinutes);
+    if (cls === 'delayed') bucket.delayed += 1;
+    else if (cls === 'onTime') bucket.onTime += 1;
   }
   return buckets;
 }
@@ -638,7 +649,7 @@ export function groupBy(
     map.set(key, entry);
   }
   const totalAll = reports.length || 1;
-  return [...map.entries()]
+  const sorted = [...map.entries()]
     .map(([key, value]) => ({
       key,
       label: key,
@@ -646,8 +657,20 @@ export function groupBy(
       delayed: value.delayed,
       share: Math.round((value.total / totalAll) * 1000) / 10,
     }))
-    .sort((a, b) => b.total - a.total)
-    .slice(0, limit);
+    .sort((a, b) => b.total - a.total || a.key.localeCompare(b.key, 'ar'));
+  const shown = sorted.slice(0, limit);
+  const rest = sorted.slice(limit);
+  if (rest.length > 0) {
+    const restTotal = rest.reduce((sum, x) => sum + x.total, 0);
+    shown.push({
+      key: '__other__',
+      label: 'أخرى',
+      total: restTotal,
+      delayed: rest.reduce((sum, x) => sum + x.delayed, 0),
+      share: Math.round((restTotal / totalAll) * 1000) / 10,
+    });
+  }
+  return shown;
 }
 
 export function distinctValues(

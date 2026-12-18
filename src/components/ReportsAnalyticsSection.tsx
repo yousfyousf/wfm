@@ -42,6 +42,8 @@ import {
   buildMonthlyReportTypeChartData,
   buildSummaryBreakdown,
   formatArabicMonthLabel,
+  normalizeMonthKey,
+  recordMonthKey,
   type AssignmentIntelligenceSummary,
   type ContractorAssignmentIntelligenceItem,
   type ContractorAssignmentTimingItem,
@@ -162,7 +164,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
   const scopedReports = useMemo(
     () =>
       scopedMonth
-        ? reports.filter((r) => r.monthYear === scopedMonth)
+        ? reports.filter((r) => recordMonthKey(r) === normalizeMonthKey(scopedMonth))
         : reports,
     [reports, scopedMonth]
   );
@@ -1448,7 +1450,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                         {isEn ? 'SLA Rate' : 'الالتزام'}
                       </span>
                       <strong className="font-mono-num text-slate-800 dark:text-slate-200">
-                        {item.onTimeRate}%
+                        {item.onTimeRate === null ? '—' : `${item.onTimeRate}%`}
                       </strong>
                     </div>
                   </div>
@@ -2043,7 +2045,7 @@ export const ReportsAnalyticsSection: React.FC<ReportsAnalyticsSectionProps> = (
                         {isEn ? 'On-Time Compliance' : 'نسبة الالتزام بالوقت'}
                       </span>
                       <strong className="font-mono-num text-base text-slate-900 dark:text-slate-100">
-                        {activeInspectedContractor.onTimeRate}%
+                        {activeInspectedContractor.onTimeRate === null ? '—' : `${activeInspectedContractor.onTimeRate}%`}
                       </strong>
                     </div>
 

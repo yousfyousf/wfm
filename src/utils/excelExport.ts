@@ -1,6 +1,8 @@
 import type * as ExcelJS from 'exceljs';
 import { loadExcelJS } from './exceljsLazy';
 import {
+  calculateAssignmentMinutes,
+  clampDelayForAverage,
   EXCEL_COLUMNS,
   formatArabicMonthLabel,
   getTodayDDMMYYYY,
@@ -53,9 +55,25 @@ import { DAILY_PUMPING_DAY_SUBCOLUMNS, isDailyPumpingTemplate } from './dailyPum
 
 const COLUMN_WIDTHS = [6, 14, 22, 16, 20, 15, 15, 19, 15, 16, 22, 16, 28, 19, 19];
 
-function assignmentFormula(rowIdx: number): string {
-  return `IFERROR(ROUND(((DATE(VALUE(RIGHT(I${rowIdx},4)),VALUE(MID(I${rowIdx},4,2)),VALUE(LEFT(I${rowIdx},2)))+TIMEVALUE(J${rowIdx}))-(DATE(VALUE(RIGHT(F${rowIdx},4)),VALUE(MID(F${rowIdx},4,2)),VALUE(LEFT(F${rowIdx},2)))+TIMEVALUE(G${rowIdx})))*1440,0),0)`;
+/**
+ * Excel date-cell expression accepting BOTH stored shapes:
+ * DD-MM-YYYY (app) and YYYY-MM-DD (WhatsApp intake). The separator
+ * position decides: ISO has '-' at position 5, DMY at position 3.
+ * The old formula assumed DMY only, so ISO rows computed 0/garbage.
+ */
+export function excelDateCellExpr(cell: string): string {
+  return `IF(MID(${cell},5,1)="-",DATE(VALUE(LEFT(${cell},4)),VALUE(MID(${cell},6,2)),VALUE(MID(${cell},9,2))),DATE(VALUE(RIGHT(${cell},4)),VALUE(MID(${cell},4,2)),VALUE(LEFT(${cell},2))))`;
 }
+
+export function buildAssignmentDelayExcelFormula(
+  opDateCell: string,
+  opTimeCell: string,
+  assignDateCell: string,
+  assignTimeCell: string
+): string {
+  return `IFERROR(ROUND(((${excelDateCellExpr(assignDateCell)}+TIMEVALUE(${assignTimeCell}))-(${excelDateCellExpr(opDateCell)}+TIMEVALUE(${opTimeCell})))*1440,0),0)`;
+}
+
 
 function getExcelColumnLetter(colNum: number): string {
   let num = colNum;
@@ -81,6 +99,12 @@ export interface ExcelExportOptions {
   programName?: string;
   flowmeterLocations?: string[];
   sharedFlowmeterGroups?: FlowmeterGroupMap;
+  /**
+   * Rows were already scoped by the caller (e.g. daily export by
+   * assignment-date range): never re-filter by monthYear, which would
+   * drop a report assigned in range whose operation month is earlier.
+   */
+  rowsAlreadyScoped?: boolean;
 }
 
 export const SUMMARY_EXCEL_COLUMNS = [
@@ -502,11 +526,9 @@ export async function exportReportsToExcelBlob(
     .toUpperCase();
   const rightToLeft = resolveSheetRightToLeft(effStyle, options.language);
 
-  const sheetEntries = groupReportsByExportMode(
-    reports,
-    options.mode,
-    options.selectedMonth
-  );
+  const sheetEntries = options.rowsAlreadyScoped
+    ? [{ sheetName: (options.selectedMonth || 'البلاغات').slice(0, 31), rows: reports }]
+    : groupReportsByExportMode(reports, options.mode, options.selectedMonth);
 
   const resolvedColumns = resolveAllColumns(
     options.columnOrder || [],
@@ -663,8 +685,19 @@ export async function exportReportsToExcelBlob(
                   const I = getExcelColumnLetter(asDateIdx + 1);
                   const J = getExcelColumnLetter(asTimeIdx + 1);
                   return {
-                    formula: `IFERROR(ROUND(((DATE(VALUE(RIGHT(${I}${excelRowNum},4)),VALUE(MID(${I}${excelRowNum},4,2)),VALUE(LEFT(${I}${excelRowNum},2)))+TIMEVALUE(${J}${excelRowNum}))-(DATE(VALUE(RIGHT(${F}${excelRowNum},4)),VALUE(MID(${F}${excelRowNum},4,2)),VALUE(LEFT(${F}${excelRowNum},2)))+TIMEVALUE(${G}${excelRowNum})))*1440,0),0)`,
-                    result: rec.assignmentDelayMinutes,
+                    formula: buildAssignmentDelayExcelFormula(
+                      `${F}${excelRowNum}`,
+                      `${G}${excelRowNum}`,
+                      `${I}${excelRowNum}`,
+                      `${J}${excelRowNum}`
+                    ),
+                    result:
+                      calculateAssignmentMinutes(
+                        rec.operationDate,
+                        rec.operationStartTime,
+                        rec.assignmentDate,
+                        rec.assignmentTime
+                      ) ?? rec.assignmentDelayMinutes,
                   };
                 }
                 return rec.assignmentDelayMinutes;
@@ -797,7 +830,7 @@ export async function exportReportsToExcelBlob(
 
     if (effStyle.includeSummaryRow && rows.length > 0) {
       const avgDelay = Math.round(
-        rows.reduce((sum, r) => sum + (Number(r.assignmentDelayMinutes) || 0), 0) /
+        rows.reduce((sum, r) => sum + clampDelayForAverage(r.assignmentDelayMinutes), 0) /
           rows.length
       );
       const delayColIdx = !isSummary

@@ -306,3 +306,36 @@ test('buildFlowmeterMonthlyMatrix carries forward previous reading on completely
   assert.equal(matrix.grandTotal, 450);
 });
 
+test('audit 2.0.77: first reading with explicit قبل counts بعد−قبل, not zero baseline', () => {
+  const rec = makeRec({
+    id: 'first-before',
+    customValues: { [FLOWMETER_READING_CUSTOM_KEY]: '1500', flowmeter_reading_before: '1000' },
+  });
+  const out = applyFlowmeterCarryForward([rec], []);
+  assert.equal(out.rows[0].dailyQuantity, 500);
+  assert.equal(out.rows[0].previousReading, 1000);
+  assert.equal(out.rows[0].isBaseline, false);
+  assert.equal(out.totalQuantity, 500);
+  const rec2 = makeRec({ id: 'first-before-2', readingBefore: 200, readingAfter: 350,
+    customValues: { [FLOWMETER_READING_CUSTOM_KEY]: '350' } });
+  assert.equal(applyFlowmeterCarryForward([rec2], []).totalQuantity, 150);
+});
+
+test('audit 2.0.77: matrix grandTotal equals site totals; no-location row visible; duplicate id not doubled', () => {
+  const a1 = makeRec({ id: 'a1', location: 'الغزالة', operationDate: '01-12-2026',
+    customValues: { [FLOWMETER_READING_CUSTOM_KEY]: '1100', flowmeter_reading_before: '1000' } });
+  const a1dup = { ...a1 };
+  const noLoc = makeRec({ id: 'n1', location: '', operationDate: '01-12-2026',
+    customValues: { [FLOWMETER_READING_CUSTOM_KEY]: '260', flowmeter_reading_before: '200' } });
+  const matrix = buildFlowmeterMonthlyMatrix({
+    records: [a1, a1dup, noLoc], locations: ['الغزالة'], customColumns: [], monthYear: '2026-12',
+  });
+  assert.ok(matrix.locations.includes('غير محدد'));
+  assert.equal(matrix.siteTotals['الغزالة'], 100);
+  assert.equal(matrix.siteTotals['غير محدد'], 60);
+  assert.equal(matrix.grandTotal, 160);
+  assert.equal(
+    matrix.grandTotal,
+    Object.values(matrix.siteTotals).reduce((sum, v) => sum + v, 0)
+  );
+});

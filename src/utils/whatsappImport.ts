@@ -12,7 +12,7 @@
  * The parser is conservative: anything it cannot confidently extract is
  * left blank and flagged `needsReview` so a human approves before saving.
  */
-import type { ReportRecord } from './reportLogic';
+import { calculateAssignmentMinutes, DEFAULT_REPORT_TYPES, type ReportRecord } from './reportLogic';
 
 export interface ParsedWhatsAppReport {
   /** Raw message text, kept for the review screen and import log. */
@@ -31,6 +31,9 @@ export interface ParsedWhatsAppReport {
     reportIssue: string;
     assignmentIssue: string;
   };
+  /** True when reportType was guessed from keywords (one of the five
+   *  fixed types) rather than stated — always needs human review. */
+  reportTypeGuessed?: boolean;
   /** 0..1 — how much of the expected shape was confidently extracted. */
   confidence: number;
   missingFields: string[];
@@ -42,14 +45,25 @@ export function normalizeDigits(text: string): string {
   return text.replace(/[٠-٩]/g, (d) => String(ARABIC_DIGITS.indexOf(d)));
 }
 
+/**
+ * Keyword guesses map ONLY onto Youssef's five fixed report types.
+ * Ambiguous words (generic «تسرب», «ضعف مياه», «صيانة», «حفرية») guess
+ * nothing — the type stays blank for human review instead of being
+ * auto-filled with a value outside the five.
+ */
 const TYPE_KEYWORDS: Array<{ type: string; keywords: string[] }> = [
-  { type: 'تسرب مياه', keywords: ['تسرب', 'تسريب', 'انفجار ماسورة', 'كسر ماسورة', 'كسر خط'] },
-  { type: 'انسداد', keywords: ['انسداد', 'مسدود', 'طفح', 'فيضان صرف'] },
-  { type: 'ضعف مياه', keywords: ['ضعف مياه', 'ضعف المياه', 'انقطاع مياه', 'انقطاع المياه', 'لا توجد مياه'] },
-  { type: 'عداد', keywords: ['عداد', 'قراءة عداد', 'تغيير عداد'] },
-  { type: 'صيانة', keywords: ['صيانة', 'إصلاح', 'اصلاح', 'تركيب'] },
-  { type: 'حفرية', keywords: ['حفرية', 'حفر', 'ردم'] },
+  { type: 'تسرب من توصيلة منزلية', keywords: ['توصيلة منزلية', 'توصيله منزليه', 'تسرب توصيلة', 'تسريب توصيلة'] },
+  { type: 'تسرب عداد', keywords: ['تسرب عداد', 'تسريب عداد', 'عداد يسرب', 'تسرب من العداد', 'تسريب من العداد'] },
+  { type: 'تسرب شبكة المياه', keywords: ['تسرب شبكة', 'تسريب شبكة', 'شبكة المياه', 'انفجار ماسورة', 'كسر ماسورة', 'كسر خط', 'تسرب خط', 'تسريب خط'] },
+  { type: 'انقطاع مياه', keywords: ['انقطاع مياه', 'انقطاع المياه', 'لا توجد مياه', 'انقطعت المياه'] },
+  { type: 'خدمات البيئة', keywords: ['خدمات البيئة', 'انسداد', 'مسدود', 'طفح', 'فيضان صرف', 'تسرب صرف', 'طفح صرف'] },
 ];
+
+export function normalizeWhatsAppReportType(raw: string): { type: string; guessed: boolean } {
+  const value = (raw || '').trim();
+  if (DEFAULT_REPORT_TYPES.includes(value)) return { type: value, guessed: false };
+  return { type: '', guessed: false };
+}
 
 function fieldValue(text: string, labels: string[]): string {
   for (const label of labels) {
@@ -100,12 +114,17 @@ export function parseWhatsAppMessage(
     '';
   const location = fieldValue(text, ['الموقع', 'المنطقة', 'الحي', 'القرية', 'المدينة', 'المكان']);
   const contractor = fieldValue(text, ['المقاول', 'الشركة', 'الجهة المنفذة', 'المنفذ']);
-  let reportType = fieldValue(text, ['نوع البلاغ', 'النوع', 'التصنيف']);
+  const statedType = fieldValue(text, ['نوع البلاغ', 'النوع', 'التصنيف']);
+  let reportType = normalizeWhatsAppReportType(statedType).type;
+  let reportTypeGuessed = false;
   if (!reportType) {
     const hit = TYPE_KEYWORDS.find((entry) =>
       entry.keywords.some((keyword) => text.includes(keyword))
     );
-    reportType = hit?.type || '';
+    if (hit) {
+      reportType = hit.type;
+      reportTypeGuessed = true;
+    }
   }
   const reportIssue =
     fieldValue(text, ['المشكلة', 'وصف البلاغ', 'الوصف', 'التفاصيل']) ||
@@ -152,11 +171,13 @@ export function parseWhatsAppMessage(
     senderName: meta?.senderName,
     sentAt: meta?.sentAt,
     draft,
+    reportTypeGuessed,
     confidence,
     missingFields,
     // Anything missing a work order or location, or mostly unparsed,
     // must be reviewed by a human before it becomes a report.
-    needsReview: !draft.workOrder || !draft.location || confidence < 0.66,
+    // A guessed type is a suggestion for review, never auto-filed.
+    needsReview: reportTypeGuessed || !draft.workOrder || !draft.location || confidence < 0.66,
   };
 }
 
@@ -220,14 +241,15 @@ export function parsedToReportRecord(
   const now = new Date();
   const operationDate = parsed.draft.operationDate || now.toISOString().slice(0, 10);
   const monthYear = `${operationDate.slice(5, 7)}-${operationDate.slice(0, 4)}`;
-  const delay = (() => {
-    if (!parsed.draft.operationStartTime || !parsed.draft.assignmentTime) return 0;
-    const [oh, om] = parsed.draft.operationStartTime.split(':').map(Number);
-    const [ah, am] = parsed.draft.assignmentTime.split(':').map(Number);
-    let diff = ah * 60 + am - (oh * 60 + om);
-    if (diff < 0) diff += 24 * 60;
-    return diff;
-  })();
+  // Delay from date+time together (next-day assignment is real elapsed
+  // time); never a blind +1440 wrap of time-of-day alone.
+  const delay =
+    calculateAssignmentMinutes(
+      operationDate,
+      parsed.draft.operationStartTime,
+      parsed.draft.assignmentDate || operationDate,
+      parsed.draft.assignmentTime
+    ) ?? 0;
   return {
     id: `wa_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
     contractor: parsed.draft.contractor,
@@ -256,7 +278,7 @@ export function parsedToReportRecord(
 export const WHATSAPP_FORMAT_EXAMPLE_AR = `بلاغ جديد
 أمر العمل: WO-12345
 الموقع: الروضة
-نوع البلاغ: تسرب مياه
+نوع البلاغ: تسرب شبكة المياه
 المقاول: شركة المثال
 وقت الاستلام: 08:10
 وقت الإسناد: 08:20

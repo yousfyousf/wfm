@@ -918,7 +918,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
       value: analysis.topRegion ? analysis.topRegion.name : '—',
       hint: analysis.topRegion ? `${fmtNum(analysis.topRegion.total)} (${fmtNum(analysis.topRegion.sharePercent)}% من الإجمالي)` : 'لا توجد قراءات بعد',
     },
-    { label: 'نسبة اكتمال التعبئة', value: `${analysis.completionPercent}%`, hint: 'من كل المناطق × أيام الشهر' },
+    { label: 'نسبة اكتمال التعبئة', value: `${analysis.completionPercent}%`, hint: 'من المناطق ذات الفلوميتر × أيام الشهر' },
     { label: 'المناطق المعبأة', value: `${analysis.filledRegions}/${analysis.regionsCount}`, hint: `${analysis.unfilledRegions.length} منطقة لم تُعبأ` },
     {
       label: 'قراءات سالبة / شاذة',

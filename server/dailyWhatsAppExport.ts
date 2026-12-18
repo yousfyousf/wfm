@@ -4,6 +4,7 @@ import {
   type ReportRecord,
 } from '../src/utils/reportLogic.js';
 import { exportReportsToExcelBlob } from '../src/utils/excelExport.js';
+import { dailyReportFilename } from '../src/utils/exportFilenames.js';
 import type { WhatsAppAlertEnv } from './whatsappAlerts.js';
 
 /**
@@ -88,7 +89,9 @@ export function reportsInRange(
   const rows = reports.filter((r) => {
     const day = reportDayIso(r);
     if (!day || day < fromDate || day > toDate) return false;
-    const key = r.id || `${r.workOrder}|${day}|${r.assignmentTime}`;
+    // Same id + different work order = two real reports, keep both;
+    // only an exact id+work-order repeat is a duplicate.
+    const key = r.id ? `${r.id}|${r.workOrder || ''}` : `${r.workOrder}|${day}|${r.assignmentTime}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -116,10 +119,14 @@ export async function buildDailySummaryExcel(
     selectedMonth: monthYear,
     exportFormat: 'summary',
     language: 'ar',
+    // Rows are scoped by assignment-date range; re-filtering by
+    // monthYear dropped reports assigned in range whose operation
+    // month was the previous month.
+    rowsAlreadyScoped: true,
   });
   return {
     buffer: Buffer.from(await blob.arrayBuffer()),
-    filename: `متابعة البلاغات اليومية - ${forDate}.xlsx`,
+    filename: dailyReportFilename(forDate),
     count: rows.length,
     fromDate: range.from,
     toDate: range.to,
@@ -242,10 +249,15 @@ export async function buildFullMonthExcel(
   reports: ReportRecord[],
   monthYear: string
 ): Promise<{ buffer: Buffer; filename: string; count: number }> {
+  const seen = new Set<string>();
   const rows = sortReportsByAssignmentDateAsc(
     reports.filter((r) => {
       const day = reportDayIso(r);
-      return Boolean(day) && `${day.slice(5, 7)}-${day.slice(0, 4)}` === monthYear;
+      if (!day || `${day.slice(5, 7)}-${day.slice(0, 4)}` !== monthYear) return false;
+      const key = r.id ? `${r.id}|${r.workOrder || ''}` : `${r.workOrder}|${day}|${r.assignmentTime}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
     })
   );
   // Full detailed export: every column, same builder as in-app export.
@@ -254,6 +266,7 @@ export async function buildFullMonthExcel(
     selectedMonth: monthYear,
     exportFormat: 'detailed',
     language: 'ar',
+    rowsAlreadyScoped: true,
   });
   return {
     buffer: Buffer.from(await blob.arrayBuffer()),

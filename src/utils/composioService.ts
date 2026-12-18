@@ -1,4 +1,4 @@
-import type { ReportRecord } from './reportLogic';
+import { classifyReportDelay, type ReportRecord } from './reportLogic';
 import {
   deleteJsonFromBackendEndpoints,
   detectClientRuntimeKind,
@@ -263,9 +263,11 @@ export function buildComposioReportsSummary(
   const todayStr = new Date().toISOString().slice(0, 10);
   const totalCount = reports.length;
   const delayedReports = reports.filter(
-    (r) => (Number(r.assignmentDelayMinutes) || 0) > thresholdMinutes
+    (r) => classifyReportDelay(r, thresholdMinutes) === 'delayed'
   );
-  const onTimeCount = totalCount - delayedReports.length;
+  const onTimeCount = reports.filter(
+    (r) => classifyReportDelay(r, thresholdMinutes) === 'onTime'
+  ).length;
 
   const lines: string[] = isEn
     ? [
@@ -290,13 +292,18 @@ export function buildComposioReportsSummary(
       const type = r.reportType || (isEn ? 'Field Report' : 'بلاغ ميداني');
       const delay = Number(r.assignmentDelayMinutes) || 0;
       const dateStr = r.operationDate || '—';
+      const cls = classifyReportDelay(r, thresholdMinutes);
       const statusLabel = isEn
-        ? delay > thresholdMinutes
+        ? cls === 'delayed'
           ? 'Delayed'
-          : 'On Time'
-        : delay > thresholdMinutes
-        ? 'متأخر'
-        : 'ضمن الحد';
+          : cls === 'onTime'
+            ? 'On Time'
+            : 'Undated'
+        : cls === 'delayed'
+          ? 'متأخر'
+          : cls === 'onTime'
+            ? 'ضمن الحد'
+            : 'بلا تاريخ صالح';
       lines.push(
         isEn
           ? `- Work Order: ${wo} | ${type} (${loc}) | Date: ${dateStr} | Delay: ${delay}m (${statusLabel})`

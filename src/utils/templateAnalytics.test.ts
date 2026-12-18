@@ -48,3 +48,25 @@ test('summary + presentation are per-template with KPIs, charts, period summary'
   assert.ok(html.includes('bar-fill'));
   assert.equal((html.match(/class="slide/g) || []).length, 6);
 });
+
+test('audit 2.0.77: MM-YYYY reports and YYYY-MM templates share one month trend', () => {
+  const rows = [
+    ...customerAnalyticsRecords([cust({ key: 'a', lastMeterReadDate: '2026-12-01' })]),
+  ];
+  const report = { ...rows[0], id: 'r1', monthYear: '12-2026', operationDate: '15-12-2026' };
+  const summary = summarizeTemplateAnalytics('مختلط', [rows[0], report]);
+  assert.deepEqual(summary.byMonth, [{ month: '2026-12', count: 2 }]);
+});
+
+test('audit 2.0.77: breakdown over 8 gains أخرى and true distinct location count', () => {
+  const records = Array.from({ length: 12 }, (_, i) =>
+    cust({ key: `k${i}`, district: `حي ${i}`, branch: 'فرع', lastMeterReadDate: '2026-12-01' })
+  );
+  const summary = summarizeTemplateAnalytics('عملاء', customerAnalyticsRecords(records));
+  assert.equal(summary.locationCount, 12);
+  assert.equal(summary.byLocation.length, 9);
+  assert.equal(summary.byLocation.at(-1)?.label, 'أخرى');
+  assert.equal(summary.byLocation.at(-1)?.count, 4);
+  assert.equal(summary.byLocation.reduce((sum, x) => sum + x.count, 0), 12);
+  assert.ok(buildAnalyticsPresentationHtml(summary).includes('>12</div><div class="kpi-l">مواقع/أحياء'));
+});
