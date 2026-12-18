@@ -244,6 +244,7 @@ export async function readWorkbookSheetsFast(file: File): Promise<FastSheet[]> {
 export interface SupplementaryOutcome {
   records: CustomerRecord[];
   total: number; matched: number; filled: number; notInCustomers: number; conflicts: number;
+  matchedByName: number; ambiguousNames: Array<{ name: string; candidates: number }>;
 }
 
 /** GIZA-style supplementary file: parse + match entirely in a worker. */

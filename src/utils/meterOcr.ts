@@ -25,6 +25,7 @@
  */
 
 import { normalizeMeterNumber } from './meterBarcode';
+import { normalizeSaudiCoords } from './saudiCoords';
 
 export interface MeterOcrCandidate {
   value: string;
@@ -195,20 +196,75 @@ type OcrWorker = {
 
 let workerPromise: Promise<OcrWorker> | null = null;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
+let engineFailedAt = 0;
+let engineError = '';
 
+/** Why the OCR engine failed to load, for a clear user-facing note. */
+export function meterOcrEngineError(): string {
+  return engineError;
+}
+
+const withTimeout = <T,>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
+  Promise.race([
+    promise,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`${label} timeout ${ms}ms`)), ms)),
+  ]);
+
+/**
+ * Load the OCR engine robustly (Youssef 2026-12-18: it read NOTHING
+ * in his browser and asked about every photo). Failure modes fixed:
+ *  - relative 'ocr/' breaks depending on the page URL (SPA routes,
+ *    AI Studio preview paths) -> try page-relative, then site-root.
+ *  - createWorker could hang forever with no timeout -> 25s cap per
+ *    attempt, then the next base, then a free CDN fallback.
+ *  - a failed load was retried for EVERY photo (slow + memory) ->
+ *    failure is cached 5 minutes; barcode/file-name still register
+ *    automatically meanwhile, and the batch report says so plainly.
+ */
 async function getWorker(): Promise<OcrWorker> {
   if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
   if (!workerPromise) {
+    if (Date.now() - engineFailedAt < 5 * 60_000) {
+      throw new Error(engineError || 'OCR engine unavailable');
+    }
     workerPromise = (async () => {
       const { createWorker } = await import('tesseract.js');
-      const base = new URL('ocr/', document.baseURI).href;
-      const worker = await createWorker('eng', 1, {
-        workerPath: `${base}worker.min.js`,
-        corePath: base.replace(/\/$/, ''),
-        langPath: base.replace(/\/$/, ''),
-        gzip: true,
-      } as any);
-      return worker as unknown as OcrWorker;
+      const bases: string[] = [];
+      try { bases.push(new URL('ocr/', document.baseURI).href); } catch { /* ignore */ }
+      try {
+        const root = new URL('/ocr/', document.location.origin).href;
+        if (!bases.includes(root)) bases.push(root);
+      } catch { /* file:// etc. */ }
+      const attempts: Array<{ workerPath: string; corePath: string; langPath: string }> =
+        bases.map((base) => ({
+          workerPath: `${base}worker.min.js`,
+          corePath: base.replace(/\/$/, ''),
+          langPath: base.replace(/\/$/, ''),
+        }));
+      // Free CDN fallback (same open-source engine) when self-hosted
+      // assets are unreachable from this page URL.
+      attempts.push({
+        workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
+        corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',
+        langPath: 'https://tessdata.projectnaptha.com/4.0.0',
+      });
+      let lastError: unknown = null;
+      for (const attempt of attempts) {
+        try {
+          const worker = await withTimeout(
+            createWorker('eng', 1, { ...attempt, gzip: true } as any),
+            25_000,
+            'OCR engine load'
+          );
+          engineError = '';
+          return worker as unknown as OcrWorker;
+        } catch (err) {
+          lastError = err;
+        }
+      }
+      engineFailedAt = Date.now();
+      engineError = `تعذّر تحميل محرك قراءة الأرقام من الصورة (${lastError instanceof Error ? lastError.message : 'خطأ غير معروف'}) — الاعتماد على الكود واسم الملف.`;
+      throw lastError instanceof Error ? lastError : new Error(engineError);
     })().catch((err) => { workerPromise = null; throw err; });
   }
   return workerPromise;
@@ -463,7 +519,7 @@ export interface MeterOcrResult {
   candidates?: string[];
   /** GPS coordinates stamped on the photo, when read. Proposal only:
    * never applied without Youssef's explicit confirmation. */
-  gps?: { lat: number; lng: number } | null;
+  gps?: { lat: number; lng: number; corrected?: boolean } | null;
 }
 
 /**
@@ -474,7 +530,7 @@ export interface MeterOcrResult {
  */
 export function extractGpsFromOcrText(
   text: string | null | undefined
-): { lat: number; lng: number } | null {
+): { lat: number; lng: number; corrected?: boolean } | null {
   if (!text) return null;
   const clean = String(text).toUpperCase().replace(/[OQ]/g, '0');
   const num = (raw: string) => Number(raw.replace(',', '.'));
@@ -487,7 +543,8 @@ export function extractGpsFromOcrText(
     if (hemi[2] === 'S') lat = -lat;
     if (hemi[4] === 'W') lng = -lng;
     if (Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && lat !== 0 && lng !== 0) {
-      return { lat, lng };
+      const n = normalizeSaudiCoords(lat, lng);
+      return { lat: n.lat, lng: n.lng, ...(n.corrected ? { corrected: true } : {}) };
     }
   }
   // Plain decimal pair: 27.1327, 41.1424 — require 4+ decimals so
@@ -496,7 +553,10 @@ export function extractGpsFromOcrText(
   if (pair) {
     const lat = Number(pair[1]); const lng = Number(pair[2]);
     if (Math.abs(lat) > 0.5 && Math.abs(lat) <= 90 && Math.abs(lng) > 0.5 && Math.abs(lng) <= 180) {
-      return { lat, lng };
+      // Stamp may print lng first: outside Saudi + swap inside =
+      // reversed pair, corrected before it is proposed to Youssef.
+      const n = normalizeSaudiCoords(lat, lng);
+      return { lat: n.lat, lng: n.lng, ...(n.corrected ? { corrected: true } : {}) };
     }
   }
   return null;
@@ -618,7 +678,7 @@ export async function readMeterNumberByOcr(file: File | Blob): Promise<string> {
  */
 export async function readPhotoGps(
   file: File | Blob
-): Promise<{ lat: number; lng: number } | null> {
+): Promise<{ lat: number; lng: number; corrected?: boolean } | null> {
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(file);

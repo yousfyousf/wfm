@@ -209,3 +209,144 @@ test('readings file: consumption, backward/anomaly, unknown meters never created
   assert.ok(applied.analyses[0].anomalies.some((x) => x.includes('راجعة')));
   assert.equal(analyzeMeterReadings([{ date: '2025-09-01', value: 100 }, { date: '2025-10-01', value: 100 }]).consumed, false);
 });
+
+test('swapped coords corrected into Saudi everywhere; manual untouched', async () => {
+  const { parseXyz, parseCoordinateRows, applyCoordinateImport, repairSwappedCustomerCoords, parseSupplementaryRows } =
+    await import('./customerInfoTemplate');
+  // XYZ as lng,lat (another country) -> corrected + flagged.
+  assert.deepEqual(parseXyz('41.1424 27.1327'), { lat: 27.1327, lng: 41.1424, source: 'file', corrected: true });
+  assert.deepEqual(parseXyz('27.1327 41.1424'), { lat: 27.1327, lng: 41.1424, source: 'file' });
+  // Coordinate import with reversed columns.
+  const parsed = parseCoordinateRows([
+    ['Meter', 'latitude', 'longitude'],
+    ['M100', '41.1424', '27.1327'],
+  ]);
+  assert.equal(parsed.coords[0].lat, 27.1327);
+  assert.equal(parsed.coords[0].corrected, true);
+  const records = parseCustomerRows(sheet([row()])).records;
+  records[0].meterId = 'M100';
+  const applied = applyCoordinateImport(records, parsed.coords, parsed.invalid);
+  assert.equal(applied.summary.corrected, 1);
+  assert.equal(applied.records[0].coords?.lat, 27.1327);
+  assert.equal(applied.records[0].coords?.corrected, true);
+  // Stored swapped non-manual repaired; manual confirmed untouched.
+  const stored = parseCustomerRows(sheet([row(), row({ 'ACCOUNT ID': '2' })])).records;
+  stored[0].coords = { lat: 41.1424, lng: 27.1327, source: 'file' };
+  stored[1].coords = { lat: 41.1424, lng: 27.1327, source: 'manual' };
+  const repaired = repairSwappedCustomerCoords(stored);
+  assert.equal(repaired.repaired, 1);
+  assert.equal(repaired.records[0].coords?.lat, 27.1327);
+  assert.equal(repaired.records[0].coords?.corrected, true);
+  assert.equal(repaired.records[1].coords?.lat, 41.1424, 'manual never auto-corrected');
+  // Supplementary X/Y reversed.
+  const supp = parseSupplementaryRows([
+    ['رقم الساعة الجديد', 'احداثيات X', 'احداثيات Y'],
+    ['M100', '41.1424', '27.1327'],
+  ]);
+  assert.equal(supp[0].lat, 27.1327);
+  assert.equal(supp[0].corrected, true);
+});
+
+test('newest file by in-file Execution Date always shows on persons', async () => {
+  const { ensureLatestFileApplied, compareExecutionDates, emptyCustomerInfoState } =
+    await import('./customerInfoTemplate');
+  const oldRecords = parseCustomerRows(sheet([row({ 'CUSTOMER NAME': 'قديم' })])).records;
+  const newRecords = parseCustomerRows(sheet([row({ 'CUSTOMER NAME': 'جديد', 'METER STATUS': 'OFF' })])).records;
+  newRecords[0].photos = {};
+  oldRecords[0].photos = { meter: 'data:image/jpeg;base64,xx' };
+  const state = {
+    ...emptyCustomerInfoState(),
+    records: oldRecords,
+    executionDate: '01/10/2025',
+    sourceName: 'old.xlsx',
+    snapshots: [
+      { label: 'new.xlsx', executionDate: '01/10/2026', importedAt: '2026-10-02T00:00:00Z', records: newRecords },
+      { label: 'old.xlsx', executionDate: '01/10/2025', importedAt: '2025-10-02T00:00:00Z', records: oldRecords },
+    ],
+  };
+  const { state: next, applied } = ensureLatestFileApplied(state);
+  assert.equal(applied, true);
+  assert.equal(next.executionDate, '01/10/2026');
+  assert.equal(next.records[0].customerName, 'جديد');
+  assert.equal(next.records[0].meterStatus, 'OFF');
+  assert.equal(next.records[0].photos.meter, 'data:image/jpeg;base64,xx', 'photos survive');
+  assert.equal(compareExecutionDates('01/10/2025', '01/10/2026') < 0, true);
+  assert.equal(ensureLatestFileApplied(next).applied, false, 'already newest: no re-apply');
+});
+
+test('stopped-reading meters export list: months stopped, longest first', async () => {
+  const { stoppedReadingMeters } = await import('./customerInfoTemplate');
+  const records = parseCustomerRows(sheet([
+    row({ 'ACCOUNT ID': '1', 'METER ID': '11111111', 'LAST METER READ': '2025-01-01', 'METER STATUS': 'ON' }),
+    row({ 'ACCOUNT ID': '2', 'METER ID': '22222222', 'LAST METER READ': '2026-09-20', 'METER STATUS': 'ON' }),
+    row({ 'ACCOUNT ID': '3', 'METER ID': '33333333', 'LAST METER READ': '', 'METER STATUS': 'ON', 'SMART METER': 'Y' }),
+    row({ 'ACCOUNT ID': '4', 'METER ID': '44444444', 'LAST METER READ': '2025-06-01', 'METER STATUS': 'ON' }),
+  ])).records;
+  const stopped = stoppedReadingMeters(records, '01/10/2026');
+  assert.deepEqual(stopped.map((x) => x.record.meterId), ['33333333', '11111111', '44444444']);
+  assert.equal(stopped[1].daysStopped, 638);
+  assert.equal(stopped[1].monthsStopped, 21);
+  assert.match(stopped[0].reason, /ذكي/);
+});
+
+test('replaced meters 1/2/3 fill in order per account with dates, preserved', async () => {
+  const { mergeCustomerImportCounted } = await import('./customerInfoTemplate');
+  let records = parseCustomerRows(sheet([row({ 'METER ID': '10000001' })])).records;
+  const swap = (meter: string, date: string) => {
+    const imported = parseCustomerRows(sheet([row({ 'METER ID': meter })])).records;
+    records = mergeCustomerImportCounted(records, imported, date).records;
+  };
+  swap('10000002', '01/10/2026');
+  assert.deepEqual(records[0].replacedMeters, [{ meterId: '10000001', replacedAt: '01/10/2026' }]);
+  swap('10000003', '01/11/2026');
+  swap('10000004', '01/12/2026');
+  assert.deepEqual(records[0].replacedMeters?.map((x) => x.meterId),
+    ['10000001', '10000002', '10000003']);
+  assert.deepEqual(records[0].replacedMeters?.map((x) => x.replacedAt),
+    ['01/10/2026', '01/11/2026', '01/12/2026']);
+  // Re-import same meter: history preserved, no duplicate entry.
+  swap('10000004', '01/01/2027');
+  assert.equal(records[0].replacedMeters?.length, 3);
+  // Search finds a replaced meter number.
+  assert.equal(filterCustomerRecords(records, { query: '10000002' }).length, 1);
+});
+
+test('bulk edit filtered selection + supplementary match by unique name only', async () => {
+  const { bulkEditCustomerRecords, parseSupplementaryRows, applySupplementaryImport } =
+    await import('./customerInfoTemplate');
+  const records = parseCustomerRows(sheet([
+    row({ 'ACCOUNT ID': '1', 'CUSTOMER NAME': 'محمد أحمد علي', 'DISTRICT NAME': 'حي قديم' }),
+    row({ 'ACCOUNT ID': '2', 'CUSTOMER NAME': 'محمد أحمد علي', 'DISTRICT NAME': 'حي قديم' }),
+    row({ 'ACCOUNT ID': '3', 'CUSTOMER NAME': 'سارة خالد حسن', 'DISTRICT NAME': 'حي قديم' }),
+  ])).records;
+  const bulk = bulkEditCustomerRecords(records, new Set([records[0].key, records[2].key]), 'district', 'حي واحد');
+  assert.equal(bulk.changed, 2);
+  assert.equal(bulk.records[0].district, 'حي واحد');
+  assert.equal(bulk.records[1].district, 'حي قديم');
+  const parsed = parseSupplementaryRows([
+    ['اسم العميل', 'رقم بطاقة الاحوال', 'رقم الهاتف الاول'],
+    ['سارة خالد حسن', '1112223334', '0500000001'],
+    ['محمد أحمد علي', '9998887776', '0500000002'],
+  ]);
+  const applied = applySupplementaryImport(bulk.records, parsed);
+  assert.equal(applied.summary.matchedByName, 1);
+  assert.equal(applied.records[2].nationalId, '1112223334');
+  assert.equal(applied.records[2].mobile, '0500000001');
+  assert.equal(applied.summary.ambiguousNames.length, 1);
+  assert.equal(applied.records[0].nationalId, undefined, 'ambiguous name never guessed');
+});
+
+test('latest file summary: average/total quantity + debtors count and amount', async () => {
+  const { latestFileSummary } = await import('./customerInfoTemplate');
+  const records = parseCustomerRows(sheet([
+    row({ 'ACCOUNT ID': '1', 'DAILY AVERAGE': '2.5', 'CURRENT BALANCE': '100.25' }),
+    row({ 'ACCOUNT ID': '2', 'DAILY AVERAGE': '3.5', 'CURRENT BALANCE': '0' }),
+    row({ 'ACCOUNT ID': '3', 'DAILY AVERAGE': '', 'CURRENT BALANCE': '50' }),
+  ])).records;
+  const sum = latestFileSummary(records, '01/10/2026');
+  assert.equal(sum.executionDate, '01/10/2026');
+  assert.equal(sum.totalDailyQuantity, 6);
+  assert.equal(sum.averageDailyQuantity, 3);
+  assert.equal(sum.debtorsCount, 2);
+  assert.equal(sum.debtorsTotal, 150.25);
+});

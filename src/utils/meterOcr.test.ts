@@ -45,16 +45,28 @@ test('OCR source is labeled and conflicts with file name are flagged', () => {
 
 import { classifyBulkPhoto } from './meterBarcode';
 
-test('both methods: agreement auto, filename alone confirms, disagreement chooses', () => {
+test('both methods: agreement/high-confidence auto, ask only real ambiguity', () => {
   assert.equal(classifyBulkPhoto(null, '88579563.jpeg', '88579563').action, 'auto');
   assert.equal(classifyBulkPhoto('88579563', '88579563.jpeg', null).action, 'auto');
   assert.equal(classifyBulkPhoto(null, 'photo.jpg', '88579563').action, 'auto');
-  const confirm = classifyBulkPhoto(null, '88579563.jpeg', '');
-  assert.equal(confirm.action, 'confirm-filename');
-  assert.deepEqual(confirm.options, [{ value: '88579563', source: 'filename' }]);
+  // Exact 8-digit file name alone registers automatically — asking
+  // per photo was the complaint (2026-12-18 night).
+  const byName = classifyBulkPhoto(null, '88579563.jpeg', '');
+  assert.equal(byName.action, 'auto');
+  assert.deepEqual(byName.options, [{ value: '88579563', source: 'filename' }]);
+  // OCR rival candidates containing the file-name number = agreement.
+  assert.equal(classifyBulkPhoto(null, '10785052.jpeg', '', ['10785057', '10785052']).action, 'auto');
+  // OCR one digit off the file name = digit error, name wins.
+  const oneOff = classifyBulkPhoto(null, '10785052.jpeg', '10785057');
+  assert.equal(oneOff.action, 'auto');
+  assert.equal(oneOff.options[0].value, '10785052');
+  // Two sources agree, third differs: agreed value auto.
+  assert.equal(classifyBulkPhoto('88579563', '88579563.jpeg', '88579564').options[0].value, '88579563');
+  // Real ambiguity still asks.
   const choose = classifyBulkPhoto(null, '99999999.jpeg', '88579563');
   assert.equal(choose.action, 'choose');
   assert.equal(choose.options.length, 2);
+  assert.equal(classifyBulkPhoto('11111111', '99999999.jpeg', null).action, 'choose');
   assert.equal(classifyBulkPhoto(null, 'photo.jpg', '').action, 'manual');
 });
 
@@ -86,4 +98,31 @@ test('GPS stamp parsing from any corner format', () => {
   assert.deepEqual(extractGpsFromOcrText('10:56:05 2026/06/10 27.1327, 41.1424 172 S'), { lat: 27.1327, lng: 41.1424 });
   assert.equal(extractGpsFromOcrText('2019-24 SEN01 1078 5052'), null);
   assert.equal(extractGpsFromOcrText('10:56:05'), null);
+  // Stamp printed lng first: corrected into Saudi and flagged.
+  assert.deepEqual(extractGpsFromOcrText('41.1424, 27.1327'), { lat: 27.1327, lng: 41.1424, corrected: true });
+});
+
+test('confirmed photo identity: same bytes same hash, different bytes differ', async () => {
+  const { blobContentHash } = await import('./meterBarcode');
+  const a = await blobContentHash(new Blob(['meter-photo-bytes']));
+  const b = await blobContentHash(new Blob(['meter-photo-bytes']));
+  const c = await blobContentHash(new Blob(['other-photo-bytes!']));
+  assert.equal(a, b);
+  assert.notEqual(a, c);
+  const fs = await import('node:fs');
+  const bulk = fs.readFileSync('src/utils/meterBulkJob.ts', 'utf-8');
+  assert.ok(bulk.includes('CONFIRMATIONS_KEY'), 'permanent confirmations store');
+  assert.ok(bulk.includes('confirmedReused'), 're-upload registers without asking');
+  const view = fs.readFileSync('src/components/MeterSearchView.tsx', 'utf-8');
+  assert.ok(view.includes('saveMeterConfirmation(current.blobHash'), 'resolving saves confirmation permanently');
+});
+
+test('meter number is exactly 8 digits in every path', async () => {
+  const { isValidMeterNumber, classifyBulkPhoto: classify } = await import('./meterBarcode');
+  assert.equal(isValidMeterNumber('10850003'), true);
+  assert.equal(isValidMeterNumber('1085003'), false);
+  assert.equal(isValidMeterNumber('108500033'), false);
+  assert.equal(classify('1234567', 'photo.jpg', null).action, 'manual');
+  assert.equal(classify(null, 'photo.jpg', '123456789').action, 'manual');
+  assert.equal(classify(null, '10850003.jpeg', '123').action, 'auto');
 });

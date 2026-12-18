@@ -29,6 +29,15 @@ import {
   type CustomerDiff,
   parseCoordinateRows,
   applyCoordinateImport,
+  repairSwappedCustomerCoords,
+  repairCoords,
+  ensureLatestFileApplied,
+  compareExecutionDates,
+  sortSnapshotsByExecutionDate,
+  stoppedReadingMeters,
+  bulkEditCustomerRecords,
+  latestFileSummary,
+  type BulkEditableField,
 } from '../utils/customerInfoTemplate';
 import { loadIdbValue, saveIdbValue } from '../utils/appStorage';
 import { compressImageFileToDataUrl } from '../utils/socialClient';
@@ -97,6 +106,9 @@ export function CustomerInfoTemplateView({
   const [syncStatus, setSyncStatus] = useState('');
   const [resumeCheckpoint, setResumeCheckpoint] = useState<ResumableImport | null>(null);
   const [revealed, setRevealed] = useState<Set<string>>(new Set());
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [bulkField, setBulkField] = useState<BulkEditableField>('district');
+  const [bulkValue, setBulkValue] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannedCode, setScannedCode] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -114,8 +126,22 @@ export function CustomerInfoTemplateView({
     });
     loadIdbValue<CustomerInfoState>(storageKey).then((saved) => {
       if (alive && saved && Array.isArray(saved.records)) {
-        setState(saved);
-        void syncCustomers(saved.records);
+        // Already-stored swapped coords (map showed another country)
+        // are repaired once; manual confirmed coords untouched.
+        const { records: repairedRecords, repaired } = repairSwappedCustomerCoords(saved.records);
+        const repairedState = repaired ? { ...saved, records: repairedRecords } : saved;
+        // Persons always show the newest file by in-file Execution
+        // Date — never stuck on an older upload.
+        const { state: next, applied: latestApplied } = ensureLatestFileApplied(repairedState);
+        if (latestApplied) {
+          setCoordSummary(`بيانات الأشخاص محدّثة من أحدث ملف (تاريخ التنفيذ ${next.executionDate}) — لا تثبت على ملف قديم.`);
+        }
+        if (repaired || latestApplied) {
+          void saveIdbValue(storageKey, next);
+          setCoordSummary(`تم تصحيح ${repaired.toLocaleString('en-US')} إحداثيًا كان مقروءًا بالعكس (خارج السعودية) وإرجاعه داخل السعودية. الإحداثيات اليدوية لم تُمس.`);
+        }
+        setState(next);
+        void syncCustomers(next.records);
       }
       if (alive) setLoaded(true);
     });
@@ -285,6 +311,7 @@ export function CustomerInfoTemplateView({
       await persist({ ...state, records: nextRecords });
       setCoordSummary(
         `استيراد الإحداثيات: إجمالي ${summary.total} · طُبّق على ${summary.matched} عداد · غير موجود في العملاء ${summary.notInCustomers} · مكرر ${summary.duplicates} · إحداثي غير صالح ${summary.invalid}` +
+        (summary.corrected ? ` · صُحّح ${summary.corrected} إحداثيًا مقروءًا بالعكس وأُرجع داخل السعودية` : '') +
         (summary.conflicts.length ? ` · تعارض مع تعديل يدوي سابق (لم يُكتب فوقه): ${summary.conflicts.length} — ${summary.conflicts.slice(0, 5).map((c) => c.meterId).join('، ')}` : '')
       );
       onNotify?.('success', 'تم استيراد الإحداثيات ومطابقتها برقم العداد.');
@@ -323,7 +350,8 @@ export function CustomerInfoTemplateView({
       const outcome = await applySupplementaryFileFast(file, state.records);
       if (outcome.total === 0) throw new Error('لم أجد بيانات تكميلية مطابقة في أي ورقة.');
       await persist({ ...state, records: outcome.records });
-      setCoordSummary(`الملف التكميلي: إجمالي ${outcome.total} · مطابق ${outcome.matched} · كُمّل نقص في ${outcome.filled} سجلًا · غير موجود في العملاء ${outcome.notInCustomers} · تعارضات للمراجعة (لم تُكتب فوق الموجود) ${outcome.conflicts}.`);
+      setCoordSummary(`الملف التكميلي: إجمالي ${outcome.total} · مطابق ${outcome.matched} (منها بالاسم ${outcome.matchedByName}) · كُمّل نقص في ${outcome.filled} سجلًا · غير موجود في العملاء ${outcome.notInCustomers} · تعارضات للمراجعة (لم تُكتب فوق الموجود) ${outcome.conflicts}` +
+        (outcome.ambiguousNames.length ? ` · أسماء متشابهة لم تُطبق وتحتاج تأكيدك: ${outcome.ambiguousNames.slice(0, 8).map((x) => `${x.name} (${x.candidates})`).join('، ')}` : '') + '.');
       onNotify?.('success', 'تم تكميل البيانات الناقصة فقط دون الكتابة فوق الموجود.');
       finishBackgroundJob('customer-supplementary-import', 'تم استيراد الملف التكميلي.');
     } catch (e) {
@@ -414,6 +442,48 @@ export function CustomerInfoTemplateView({
     rec.start();
   };
 
+  /** Export meters stopped/no readings for months, from the current
+   *  file or any pending uploaded file (reference = its Execution Date). */
+  const exportStoppedReadings = async (
+    records: CustomerRecord[] = state.records,
+    referenceDate: string | null = state.executionDate,
+    sourceLabel = state.sourceName || 'الملف الحالي'
+  ) => {
+    const stopped = stoppedReadingMeters(records, referenceDate);
+    if (stopped.length === 0) {
+      onNotify?.('info', 'لا عدادات واقفة عن القراءة منذ 90 يومًا فأكثر في هذا الملف.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const ExcelJS = (await import('exceljs')).default;
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('عدادات واقفة عن القراءة');
+      ws.addRow(['رقم العداد', 'رقم الحساب', 'العميل', 'الحي', 'الشارع', 'الجوال', 'حالة العداد', 'ذكي', 'حالة المياه', 'آخر قراءة', 'تاريخ آخر قراءة', 'مدة التوقف (يوم)', 'مدة التوقف (شهر)', 'سبب الوقوف', 'متوسط الاستهلاك اليومي', 'تاريخ تنفيذ الملف']);
+      ws.getRow(1).font = { bold: true };
+      for (const item of stopped) {
+        const r = item.record;
+        ws.addRow([
+          r.meterId, r.accountId, r.customerName, r.district, r.street, r.mobile || '',
+          r.meterStatus, r.smartMeter, r.waterSaStatus, item.lastRead, item.lastReadDate,
+          item.daysStopped ?? 'غير معروف', item.monthsStopped ?? 'غير معروف',
+          item.reason, r.dailyAverage ?? '', referenceDate || '',
+        ]);
+      }
+      ws.columns.forEach((c) => { c.width = 18; });
+      const buf = await wb.xlsx.writeBuffer();
+      const url = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `العدادات الواقفة عن القراءة - ${referenceDate || new Date().toISOString().slice(0, 10)}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+      onNotify?.('success', `تم تصدير ${stopped.length} عدادًا واقفًا عن القراءة من ${sourceLabel}.`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const exportFullBackup = () => {
     const url = URL.createObjectURL(new Blob([JSON.stringify({ kind: 'wfm-customer-info-backup', exportedAt: new Date().toISOString(), state }, null, 2)], { type: 'application/json' }));
     const a = document.createElement('a');
@@ -471,7 +541,14 @@ export function CustomerInfoTemplateView({
 
   const approveImport = async () => {
     if (!pending) return;
-    const counted = mergeCustomerImportCounted(state.records, pending.records);
+    // Newest-by-Execution-Date always wins: an older file must not
+    // overwrite the persons shown from a newer one.
+    if (compareExecutionDates(pending.executionDate, state.executionDate) < 0) {
+      onNotify?.('error', `هذا الملف أقدم (تاريخ التنفيذ ${pending.executionDate}) من المعروض حاليًا (${state.executionDate}) — لن يُكتب فوق الأشخاص؛ الأحدث يظهر دائمًا.`);
+      setPending(null);
+      return;
+    }
+    const counted = mergeCustomerImportCounted(state.records, pending.records, pending.executionDate);
     const summaryText =
       `آخر رفع: ${pending.sourceName} (${pending.executionDate || 'بدون تاريخ تنفيذ'}) — ` +
       `جديد ${pending.diff.added.length}، اختفى ${pending.diff.removed.length}، ` +
@@ -487,10 +564,10 @@ export function CustomerInfoTemplateView({
       importedAt: new Date().toISOString(),
       sourceName: pending.sourceName,
       executionDate: pending.executionDate,
-      snapshots: [
+      snapshots: sortSnapshotsByExecutionDate([
         ...(state.snapshots ?? []),
         { label: pending.sourceName, executionDate: pending.executionDate, importedAt: new Date().toISOString(), records: pending.records },
-      ].slice(-12),
+      ]).slice(-12),
       lastSummary: summaryText,
     }, `اعتماد رفع ${pending.sourceName}`));
     setPending(null);
@@ -565,10 +642,10 @@ export function CustomerInfoTemplateView({
       const wb = new ExcelJS.Workbook();
       const ws = wb.addWorksheet('بيانات العملاء والعدادات');
       const baseHeaders = state.headers.length ? state.headers : ['ACCOUNT ID', 'CUSTOMER NAME', 'METER ID', 'METER STATUS', 'WATER SA STATUS', 'SEWER SA STATUS'];
-      ws.addRow([...baseHeaders, ...PHOTO_FIELDS.map((f) => f.label)]);
+      ws.addRow([...baseHeaders, 'العداد المستبدل 1', 'العداد المستبدل 2', 'العداد المستبدل 3', ...PHOTO_FIELDS.map((f) => f.label)]);
       ws.getRow(1).font = { bold: true };
       records.forEach((r, i) => {
-        const row = ws.addRow(baseHeaders.map((h) => r.raw[h] ?? ''));
+        const row = ws.addRow([...baseHeaders.map((h) => r.raw[h] ?? ''), ...[0, 1, 2].map((i) => { const rep = r.replacedMeters?.[i]; return rep ? `${rep.meterId} (${rep.replacedAt})` : ''; })]);
         const hasPhoto = PHOTO_FIELDS.some((f) => r.photos[f.key]);
         if (hasPhoto) row.height = 72;
         PHOTO_FIELDS.forEach((f, j) => {
@@ -580,13 +657,13 @@ export function CustomerInfoTemplateView({
           // Floating image anchored to the cell (moves/resizes with
           // column/row) for compatibility with all Excel versions.
           ws.addImage(imageId, {
-            tl: { col: baseHeaders.length + j, row: i + 1 },
-            br: { col: baseHeaders.length + j + 1, row: i + 2 },
+            tl: { col: baseHeaders.length + 3 + j, row: i + 1 },
+            br: { col: baseHeaders.length + 3 + j + 1, row: i + 2 },
             editAs: 'twoCell',
           } as any);
         });
       });
-      PHOTO_FIELDS.forEach((_, j) => { ws.getColumn(baseHeaders.length + j + 1).width = 16; });
+      PHOTO_FIELDS.forEach((_, j) => { ws.getColumn(baseHeaders.length + 3 + j + 1).width = 16; });
       const buf = await wb.xlsx.writeBuffer();
       const url = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
       const a = document.createElement('a');
@@ -768,10 +845,13 @@ export function CustomerInfoTemplateView({
           <button type="button" onClick={() => setShowLastSummary((v) => !v)} className="rounded-xl border border-sky-400 text-sky-700 dark:text-sky-300 px-3 py-1.5 font-bold">ملخص آخر رفع</button>
           <span className="self-center font-extrabold text-sky-700 dark:text-sky-300" data-testid="customer-info-total">
             Total النتائج المطابقة: {filtered.length.toLocaleString('en-US')} من {state.records.length.toLocaleString('en-US')}
-            {state.executionDate ? ` · تاريخ تنفيذ الملف: ${state.executionDate}` : ''}
+            {state.executionDate ? ` · الأشخاص من أحدث ملف — تاريخ التنفيذ: ${state.executionDate}` : ''}
           </span>
           <button type="button" disabled={busy || filtered.length === 0} onClick={() => void exportExcel(filtered)} className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40 px-3 py-1.5 font-bold disabled:opacity-50">
             <Download className="w-3.5 h-3.5" /> قائمة مهام Excel من الفلتر ({filtered.length.toLocaleString('en-US')})
+          </button>
+          <button type="button" disabled={busy || state.records.length === 0} onClick={() => void exportStoppedReadings()} data-testid="customer-info-stopped-export" className="inline-flex items-center gap-1.5 rounded-xl bg-red-600/15 text-red-700 dark:text-red-300 border border-red-500/40 px-3 py-1.5 font-bold disabled:opacity-50">
+            <Download className="w-3.5 h-3.5" /> تصدير العدادات الواقفة عن القراءة ({stoppedReadingMeters(state.records, state.executionDate).length.toLocaleString('en-US')})
           </button>
         </div>
       </div>
@@ -796,9 +876,17 @@ export function CustomerInfoTemplateView({
       </div>
 
       {/* تنبيهات */}
-      {(alerts.staleRead30.length > 0 || alerts.duplicateMeters.length > 0 || alerts.highBill.length > 0) && (
+      {state.records.length > 0 && (
         <div className="rounded-2xl border border-amber-400/50 bg-amber-50 dark:bg-amber-500/10 p-4 text-xs text-amber-900 dark:text-amber-100 space-y-1.5" data-testid="customer-info-alerts">
-          <div className="font-extrabold flex items-center gap-1.5"><AlertTriangle className="w-4 h-4" /> تنبيهات تستحق المتابعة</div>
+          <div className="font-extrabold flex items-center gap-1.5"><AlertTriangle className="w-4 h-4" /> تنبيهات تستحق المتابعة — على آخر ملف{state.executionDate ? ` (تاريخ التنفيذ ${state.executionDate})` : ''}</div>
+          {(() => { const sum = latestFileSummary(state.records, state.executionDate); return (
+            <p data-testid="customer-info-latest-summary">
+              ملخص آخر ملف: متوسط الكمية اليومية <strong>{sum.averageDailyQuantity.toLocaleString('en-US')}</strong> ·
+              الكمية الإجمالية اليومية <strong>{sum.totalDailyQuantity.toLocaleString('en-US')}</strong> (من {sum.quantityRecords.toLocaleString('en-US')} سجلًا له متوسط) ·
+              عملاء عليهم مديونيات <strong>{sum.debtorsCount.toLocaleString('en-US')}</strong> عميلًا بمبلغ إجمالي <strong>{sum.debtorsTotal.toLocaleString('en-US')}</strong>
+              {sum.dueTotal > 0 ? ` · إجمالي المستحق ${sum.dueTotal.toLocaleString('en-US')}` : ''}.
+            </p>
+          ); })()}
           <p>قراءات أقدم من 30 يومًا: {alerts.staleRead30.length} (أقدم من 90 يومًا: {alerts.staleRead90}، أقدم من سنة: {alerts.staleRead365}) · بلا تاريخ قراءة: {alerts.noReadDate}</p>
           <p>أرقام عداد مكررة على أكثر من حساب: {indicators.duplicateMeterIds} رقمًا ({alerts.duplicateMeters.length} سجلًا) · شكاوى فاتورة عالية نشطة: {indicators.highBillComplaints} · ترتيبات سداد: {indicators.paymentArrangements}</p>
           <p>متوسط الاستهلاك اليومي متاح لـ{indicators.dailyAverageAvailable} سجلًا، أعلى قيمة {indicators.dailyAverageMax ?? '—'}.</p>
@@ -839,7 +927,11 @@ export function CustomerInfoTemplateView({
           {uploadGuardWarnings(state, pending).map((w) => (
             <p key={w} className="rounded-xl border border-red-400/60 bg-red-50 dark:bg-red-500/10 px-3 py-2 text-xs font-bold text-red-800 dark:text-red-200">{w}</p>
           ))}
-          <p className="text-[11px] text-slate-500">الاعتماد يحافظ على الصور الثلاث والتعديلات اليدوية؛ السجلات اليدوية لا تُحذف حتى لو غابت عن الملف.</p>
+          <p className="text-xs font-bold text-red-700 dark:text-red-300">
+            عدادات واقفة عن القراءة منذ 90 يومًا فأكثر في هذا الملف: {stoppedReadingMeters(pending.records, pending.executionDate).length.toLocaleString('en-US')}
+            <button type="button" disabled={busy} onClick={() => void exportStoppedReadings(pending.records, pending.executionDate, pending.sourceName)} className="ms-2 rounded-lg border border-red-500/50 px-2 py-1 font-bold disabled:opacity-50">تصديرها Excel</button>
+          </p>
+          <p className="text-[11px] text-slate-500">الاعتماد يحافظ على الصور الثلاث والتعديلات اليدوية؛ السجلات اليدوية لا تُحذف حتى لو غابت عن الملف. الأشخاص يظهرون دائمًا من أحدث ملف بتاريخ التنفيذ داخل الملف.</p>
           <div className="flex gap-2">
             <button type="button" onClick={() => void approveImport()} className="rounded-xl bg-sky-600 text-white px-4 py-2 text-xs font-bold hover:bg-sky-500">اعتماد الرفع الجديد</button>
             <button type="button" onClick={() => setPending(null)} className="rounded-xl border border-slate-300 dark:border-slate-600 px-4 py-2 text-xs font-bold">إلغاء</button>
@@ -990,20 +1082,67 @@ export function CustomerInfoTemplateView({
               خريطة قمر صناعي لمواقع العدادات ({pts.length.toLocaleString('en-US')} نقطة من النتائج المفلترة) — اسحب للتحريك وعجلة الفأرة أو الأزرار للتقريب، واضغط نقطة لفتح السجل وتعديل إحداثيه يدويًا؛ التعديل اليدوي محفوظ ولا يضيع عند رفع ملف جديد.
             </div>
             <SatelliteMeterMap
-              points={pts.map((r) => ({
+              points={pts.map((r) => {
+                const shown = repairCoords(r.coords)!;
+                return {
                 key: r.key,
-                lat: r.coords!.lat,
-                lng: r.coords!.lng,
+                lat: shown.lat,
+                lng: shown.lng,
+                manual: r.coords!.source === 'manual',
                 color: r.coords!.source === 'manual' ? '#7c3aed' : r.meterStatus === 'ON' ? '#059669' : '#64748b',
                 radius: r.coords!.source === 'manual' ? 5 : 3.5,
-                title: `${r.customerName} · ${r.meterId} · ${r.coords!.lat.toFixed(6)}, ${r.coords!.lng.toFixed(6)}`,
-              }))}
+                title: `${r.customerName} · ${r.meterId} · ${shown.lat.toFixed(6)}, ${shown.lng.toFixed(6)}${shown.corrected ? ' · صُحّح (كان مقروءًا بالعكس)' : ''}`,
+                };
+              })}
               onPointClick={(key) => { const rec = byKey.get(key); if (rec) setEditing(rec); }}
             />
             <div className="text-[11px] text-slate-500">أخضر: عداد ON · رمادي: غير ذلك · بنفسجي: إحداثي معدّل يدويًا أو مجموعة عدادات مجمّعة (اضغطها للتقريب)</div>
           </div>
         );
       })()}
+
+      {/* تعديل جماعي للمحدد بعد الفلاتر */}
+      <div className="glass-surface rounded-3xl p-3 flex flex-wrap items-center gap-2 text-xs" data-testid="customer-info-bulk-edit">
+        <span className="font-extrabold">تعديل جماعي: محدد {selectedKeys.size.toLocaleString('en-US')}</span>
+        <button type="button" className="rounded-lg border border-slate-300 dark:border-slate-600 px-2 py-1.5 font-bold"
+          onClick={() => setSelectedKeys(new Set(filtered.map((r) => r.key)))}>
+          تحديد كل نتائج الفلتر ({filtered.length.toLocaleString('en-US')})
+        </button>
+        <button type="button" className="rounded-lg border border-slate-300 dark:border-slate-600 px-2 py-1.5 font-bold"
+          onClick={() => setSelectedKeys(new Set(pageRecords.map((r) => r.key)))}>
+          تحديد الصفحة
+        </button>
+        <button type="button" className="rounded-lg border border-slate-300 dark:border-slate-600 px-2 py-1.5 font-bold"
+          onClick={() => setSelectedKeys(new Set())}>
+          إلغاء التحديد
+        </button>
+        <select value={bulkField} onChange={(e) => setBulkField(e.target.value as BulkEditableField)}
+          className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 py-1.5 font-bold">
+          <option value="district">الحي</option>
+          <option value="street">الشارع</option>
+          <option value="branch">الفرع</option>
+          <option value="meterStatus">حالة العداد</option>
+          <option value="waterSaStatus">حالة المياه</option>
+          <option value="sewerSaStatus">حالة الصرف</option>
+          <option value="customerClass">تصنيف العميل</option>
+          <option value="smartMeter">عداد ذكي</option>
+        </select>
+        <input value={bulkValue} onChange={(e) => setBulkValue(e.target.value)}
+          placeholder="القيمة الجديدة لكل المحدد"
+          className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 py-1.5 font-bold min-w-44" />
+        <button type="button" disabled={busy || selectedKeys.size === 0 || !bulkValue.trim()}
+          className="rounded-lg bg-violet-600 text-white px-3 py-1.5 font-bold disabled:opacity-50"
+          onClick={() => {
+            if (!window.confirm(`تعديل ${selectedKeys.size} سجلًا دفعة واحدة إلى «${bulkValue.trim()}»؟`)) return;
+            const { records: next, changed } = bulkEditCustomerRecords(state.records, selectedKeys, bulkField, bulkValue.trim());
+            void persist(withAudit({ ...state, records: next }, `تعديل جماعي ${bulkField} لـ${changed} سجلًا`));
+            onNotify?.('success', `تم تعديل ${changed.toLocaleString('en-US')} سجلًا دفعة واحدة.`);
+            setSelectedKeys(new Set());
+            setBulkValue('');
+          }}>
+          طبّق على المحدد
+        </button>
+      </div>
 
       {/* الجدول + أعمدة الصور */}
       {state.records.length === 0 ? (
@@ -1015,7 +1154,10 @@ export function CustomerInfoTemplateView({
           <table className="w-full text-xs min-w-[980px]" data-testid="customer-info-table">
             <thead>
               <tr className="text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700">
-                {['رقم الحساب', 'العميل', 'الحي / الشارع', 'رقم العداد', 'حالة العداد', 'المياه', 'الصرف', 'آخر قراءة', 'الرصيد', 'الهوية', 'الجوال', 'الميلاد'].map((h) => (
+                <th className="py-2 px-2"><input type="checkbox" aria-label="تحديد الصفحة"
+                  checked={pageRecords.length > 0 && pageRecords.every((r) => selectedKeys.has(r.key))}
+                  onChange={(e) => setSelectedKeys(e.target.checked ? new Set(pageRecords.map((r) => r.key)) : new Set())} /></th>
+                {['رقم الحساب', 'العميل', 'الحي / الشارع', 'رقم العداد', 'العداد المستبدل 1', 'العداد المستبدل 2', 'العداد المستبدل 3', 'حالة العداد', 'المياه', 'الصرف', 'آخر قراءة', 'الرصيد', 'الهوية', 'الجوال', 'الميلاد'].map((h) => (
                   <th key={h} className="py-2 px-2 text-start font-bold whitespace-nowrap">{h}</th>
                 ))}
                 {PHOTO_FIELDS.map((f) => <th key={f.key} className="py-2 px-2 text-start font-bold whitespace-nowrap">{f.label}</th>)}
@@ -1025,10 +1167,20 @@ export function CustomerInfoTemplateView({
             <tbody>
               {pageRecords.map((r) => (
                 <tr key={r.key} className="border-b border-slate-100 dark:border-slate-800 align-middle hover:bg-sky-50/60 dark:hover:bg-sky-500/5">
+                  <td className="py-2 px-2"><input type="checkbox" aria-label="تحديد السجل" checked={selectedKeys.has(r.key)}
+                    onChange={(e) => setSelectedKeys((prev) => { const next = new Set(prev); if (e.target.checked) next.add(r.key); else next.delete(r.key); return next; })} /></td>
                   <td className="py-2 px-2 font-mono tabular-nums font-bold" dir="ltr">{r.accountId || '—'}</td>
                   <td className="py-2 px-2 font-semibold text-slate-800 dark:text-slate-100">{r.customerName || '—'}{r.manual ? ' ✎' : ''}</td>
                   <td className="py-2 px-2">{r.district}{r.street ? ` / ${r.street}` : ''}</td>
                   <td className="py-2 px-2 font-mono tabular-nums" dir="ltr">{r.meterId || '—'}</td>
+                  {[0, 1, 2].map((i) => {
+                    const rep = r.replacedMeters?.[i];
+                    return (
+                      <td key={i} className="py-2 px-2 font-mono tabular-nums whitespace-nowrap" dir="ltr" title={rep ? `استُبدل بتاريخ ${rep.replacedAt}` : undefined}>
+                        {rep ? <>{rep.meterId}<span className="block text-[10px] text-slate-500">{rep.replacedAt}</span></> : '—'}
+                      </td>
+                    );
+                  })}
                   <td className="py-2 px-2 font-bold">{r.meterStatus || '—'}{r.smartMeter === 'Y' ? ' · ذكي' : ''}</td>
                   <td className="py-2 px-2">{r.waterSaStatus || '—'}</td>
                   <td className="py-2 px-2">{r.sewerSaStatus || '—'}</td>

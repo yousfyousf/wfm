@@ -24,6 +24,12 @@ export function normalizeMeterNumber(value: string | null | undefined): string {
   return String(value).replace(/\D/g, '').replace(/^0+(?=\d)/, '');
 }
 
+/** Youssef's hard rule: a meter number is EXACTLY 8 digits, in
+ *  every reading/confirmation/save path. */
+export function isValidMeterNumber(value: string | null | undefined): boolean {
+  return /^\d{8}$/.test(String(value ?? '').replace(/\D/g, ''));
+}
+
 /**
  * Meter number hidden in a file name, e.g. "10603429.jpeg",
  * "IMG_31497997.jpg", "عداد 10630407.png". Returns '' when the name has
@@ -90,7 +96,7 @@ export interface MeterRegistryEntry {
   photoHash?: string;
   /** GPS stamped on the photo, read locally. Proposal only — applied
    * to a customer row solely after Youssef confirms it. */
-  gps?: { lat: number; lng: number } | null;
+  gps?: { lat: number; lng: number; corrected?: boolean } | null;
 }
 
 /** Small stable content hash (FNV-1a) for duplicate-photo detection. */
@@ -103,6 +109,20 @@ export function photoContentHash(dataUrl: string): string {
     h2 = Math.imul(h2 ^ (c + i), 0x811c9dc5) >>> 0;
   }
   return `${dataUrl.length.toString(36)}-${h1.toString(36)}${h2.toString(36)}`;
+}
+
+/** Hash of the ORIGINAL photo bytes: the same photo re-uploaded
+ *  (even renamed/recompressed) keeps the same identity, so a
+ *  confirmed meter number is never asked about again. */
+export async function blobContentHash(blob: Blob): Promise<string> {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < buf.length; i++) {
+    h1 = Math.imul(h1 ^ buf[i], 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (buf[i] + i), 0x811c9dc5) >>> 0;
+  }
+  return `${buf.length.toString(36)}-${h1.toString(36)}${h2.toString(36)}`;
 }
 
 export interface MeterRegistryState {
@@ -253,27 +273,60 @@ export interface BulkPhotoDecision {
 }
 
 /**
- * Both methods together (Youssef 2026-12-18): reading from the photo
- * (barcode/OCR) and the numeric file name. Agreement = auto-approve
- * with higher confidence; file name alone = propose it and ask
- * «هل هو كده صح ولا لأ» before approving; disagreement = show both
- * for him to choose; nothing read = manual typing.
+ * Both methods together (Youssef 2026-12-18, revised same night:
+ * he was being asked about EVERY photo). Auto-approve when two
+ * sources agree or one source is high-confidence; ask only on real
+ * ambiguity:
+ *  - barcode/OCR/file-name agreement (incl. OCR rival candidates
+ *    containing the file-name number) = auto.
+ *  - an exact 8-digit file name alone = auto (his batches are named
+ *    by meter number; asking per photo was the complaint).
+ *  - OCR differing from the file name by ONE digit = OCR digit
+ *    error, file name wins auto.
+ *  - barcode disagreeing with everything, or OCR vs file name
+ *    differing by 2+ digits = real ambiguity, he chooses.
+ *  - nothing read and no numeric name = manual typing.
  */
 export function classifyBulkPhoto(
   barcodeText: string | null | undefined,
   fileName: string,
-  ocrText?: string | null
+  ocrText?: string | null,
+  ocrCandidates?: string[]
 ): BulkPhotoDecision {
   const readings = [
     normalizeMeterNumber(barcodeText) && { value: normalizeMeterNumber(barcodeText), source: 'barcode' as const },
     normalizeMeterNumber(ocrText) && { value: normalizeMeterNumber(ocrText), source: 'ocr' as const },
     meterNumberFromFileName(fileName) && { value: meterNumberFromFileName(fileName), source: 'filename' as const },
   ].filter(Boolean) as Array<{ value: string; source: MeterNumberSource }>;
-  if (!readings.length) return { action: 'manual', options: [] };
+  const valid = readings.filter((r) => isValidMeterNumber(r.value));
+  if (!valid.length) return { action: 'manual', options: [] };
+  readings.splice(0, readings.length, ...valid);
   const distinct = [...new Map(readings.map((r) => [r.value, r])).values()];
-  if (distinct.length > 1) return { action: 'choose', options: distinct };
-  if (readings.length === 1 && readings[0].source === 'filename') {
-    return { action: 'confirm-filename', options: distinct };
+  if (distinct.length === 1) return { action: 'auto', options: distinct };
+
+  const bySource = (src: MeterNumberSource) => readings.find((r) => r.source === src)?.value;
+  const barcode = bySource('barcode');
+  const ocr = bySource('ocr');
+  const fromName = bySource('filename');
+  const candidates = (ocrCandidates ?? []).map((c) => normalizeMeterNumber(c)).filter(Boolean);
+
+  // Two sources agree (a third differing is the odd one out).
+  for (const value of distinct.map((d) => d.value)) {
+    const supporters = readings.filter((r) => r.value === value);
+    if (supporters.length >= 2) {
+      return { action: 'auto', options: [supporters[0], ...distinct.filter((d) => d.value !== value)] };
+    }
   }
-  return { action: 'auto', options: distinct };
+  // OCR rivals contain the file-name number: reading + name agree.
+  if (fromName && candidates.includes(fromName)) {
+    return { action: 'auto', options: [{ value: fromName, source: 'filename' }, ...distinct.filter((d) => d.value !== fromName)] };
+  }
+  // OCR off by one digit from the file name: digit error, name wins.
+  if (fromName && ocr && !barcode) {
+    const diff = [...fromName].filter((ch, i) => ch !== ocr[i]).length;
+    if (diff === 1) {
+      return { action: 'auto', options: [{ value: fromName, source: 'filename' }, ...distinct.filter((d) => d.value !== fromName)] };
+    }
+  }
+  return { action: 'choose', options: distinct };
 }

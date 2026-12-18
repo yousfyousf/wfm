@@ -11,16 +11,36 @@ import { compressImageFileToDataUrl } from './socialClient';
 import { photoCompressionBudget } from './customerSync';
 import {
   decodeMeterBarcode, classifyBulkPhoto, mergeMeterRegistry,
-  photoContentHash, EMPTY_METER_REGISTRY,
+  photoContentHash, blobContentHash, EMPTY_METER_REGISTRY,
   type MeterRegistryEntry, type MeterRegistryState,
 } from './meterBarcode';
-import { readMeterPhotoByOcr } from './meterOcr';
+import { readMeterPhotoByOcr, meterOcrEngineError } from './meterOcr';
 import {
   startBackgroundJob, updateBackgroundJob, finishBackgroundJob,
   isBackgroundJobRunning,
 } from './backgroundJobs';
 
 export const REGISTRY_KEY = 'balaghat_idb_meter_registry_v1';
+/** Permanent confirmations: photo hash -> meter number Youssef
+ *  confirmed (or auto-registered). Never ask about the same
+ *  photo/meter again, even after re-upload or reopening the app. */
+export const CONFIRMATIONS_KEY = 'balaghat_idb_meter_confirmations_v1';
+export type MeterConfirmations = Record<string, { meterNumber: string; fileName: string; confirmedAt: string }>;
+
+export async function loadMeterConfirmations(): Promise<MeterConfirmations> {
+  return (await loadIdbValue<MeterConfirmations>(CONFIRMATIONS_KEY).catch(() => null)) ?? {};
+}
+
+export async function saveMeterConfirmation(
+  photoHash: string,
+  meterNumber: string,
+  fileName: string
+): Promise<void> {
+  if (!photoHash || !/^\d{8}$/.test(meterNumber.replace(/\D/g, ''))) return;
+  const all = await loadMeterConfirmations();
+  all[photoHash] = { meterNumber, fileName, confirmedAt: new Date().toISOString() };
+  await saveIdbValue(CONFIRMATIONS_KEY, all).catch(() => false);
+}
 const CHECKPOINT_KEY = 'balaghat_idb_meter_bulk_checkpoint_v1';
 const JOB_ID = 'meter-bulk-photos';
 
@@ -31,7 +51,9 @@ export interface BulkUnclearPhoto {
   reason: string;
   kind: 'confirm-filename' | 'choose' | 'manual';
   options: Array<{ value: string; source: string }>;
-  gps?: { lat: number; lng: number } | null;
+  gps?: { lat: number; lng: number; corrected?: boolean } | null;
+  /** Original-bytes hash: confirming saves it permanently. */
+  blobHash?: string;
 }
 
 export interface MeterBulkJobState {
@@ -95,18 +117,42 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
   emit();
   startBackgroundJob(JOB_ID, 'تسجيل صور العدادات', cp.total);
   updateBackgroundJob(JOB_ID, cp.index);
+  const confirmations = await loadMeterConfirmations();
+  let confirmedReused = 0;
 
   for (let i = cp.index; i < cp.queue.length; i++) {
     const { name, blob } = cp.queue[i];
     const file = new File([blob], name, { type: blob.type || 'image/jpeg' });
     try {
+      const blobHash = await blobContentHash(blob).catch(() => '');
+      const confirmed = blobHash ? confirmations[blobHash] : undefined;
+      if (confirmed?.meterNumber) {
+        // Confirmed before: register instantly, never ask again.
+        confirmedReused += 1;
+        const photo = await compressImageFileToDataUrl(file, photoCompressionBudget());
+        cp.incoming.push({
+          meterNumber: confirmed.meterNumber,
+          source: 'manual',
+          photo,
+          photoHash: photoContentHash(photo),
+          gps: null,
+          fileName: name,
+          registeredAt: new Date().toISOString(),
+          matchedCustomerKey: null,
+        });
+        cp.index = i + 1;
+        state = { ...state, done: cp.index, unclear: cp.unclear, excluded: cp.excluded };
+        emit();
+        updateBackgroundJob(JOB_ID, cp.index);
+        continue;
+      }
       const code = await decodeMeterBarcode(file).catch(() => null);
       const ocr = code
         ? { number: '', hasMeterSignal: true, gps: null, candidates: [] as string[] }
         : await readMeterPhotoByOcr(file).catch(() => ({
             number: '', hasMeterSignal: false, gps: null, candidates: [] as string[],
           }));
-      const decision = classifyBulkPhoto(code, name, ocr.number);
+      const decision = classifyBulkPhoto(code, name, ocr.number, ocr.candidates);
       if (decision.action === 'manual' && !ocr.hasMeterSignal) {
         cp.excluded.push(name);
       } else if (decision.action !== 'auto') {
@@ -123,6 +169,7 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
           kind: decision.action,
           options,
           gps: ocr.gps ?? null,
+          blobHash,
           reason: decision.action === 'confirm-filename'
             ? `لم تُقرأ من الصورة، واسم الملف يقترح الرقم ${decision.options[0].value} — هل هو كده صح ولا لأ؟`
             : decision.action === 'choose'
@@ -135,6 +182,9 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
         else if (best.source === 'ocr') cp.counts.ocr += 1;
         else cp.counts.filename += 1;
         const photo = await compressImageFileToDataUrl(file, photoCompressionBudget());
+        if (blobHash) {
+          confirmations[blobHash] = { meterNumber: best.value, fileName: name, confirmedAt: new Date().toISOString() };
+        }
         cp.incoming.push({
           meterNumber: best.value,
           source: best.source as MeterRegistryEntry['source'],
@@ -158,6 +208,7 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
     await new Promise((r) => setTimeout(r, 0));
   }
 
+  await saveIdbValue(CONFIRMATIONS_KEY, confirmations).catch(() => false);
   const saved = await loadIdbValue<MeterRegistryState>(REGISTRY_KEY);
   const merged = mergeMeterRegistry(saved?.entries ? saved : EMPTY_METER_REGISTRY, cp.incoming);
   await saveIdbValue(REGISTRY_KEY, merged.state);
@@ -169,6 +220,8 @@ async function runCheckpoint(cp: Checkpoint): Promise<void> {
     `معالجة ${cp.total} صورة: سُجّل في قائمة العدادات ${merged.added} ` +
     `(باركود ${cp.counts.barcode} · قراءة الرقم من الصورة ${cp.counts.ocr} · اسم ملف ${cp.counts.filename}) · ` +
     `مكرر ${merged.duplicates} · تحتاج تأكيدك/توضيحك ${cp.unclear.length} · مستثناة بلا عداد ${cp.excluded.length}.` +
+    (confirmedReused ? ` · ${confirmedReused} صورة مؤكدة من قبل سُجّلت فورًا دون سؤال` : '') +
+    (meterOcrEngineError() ? ` تنبيه: ${meterOcrEngineError()}` : '') +
     (duplicatePhotoAlerts.length ? ` ${duplicatePhotoAlerts.join(' ')}` : '');
   state = {
     running: false, done: cp.total, total: cp.total, report,

@@ -42,7 +42,8 @@ ctx.onmessage = async (e) => {
     } else if (req.kind === 'supplementary') {
       const sheets = await readXlsxFast(req.buffer);
       let records = req.records ?? [];
-      let total = 0, matched = 0, filled = 0, notInCustomers = 0, conflicts = 0;
+      let total = 0, matched = 0, filled = 0, notInCustomers = 0, conflicts = 0, matchedByName = 0;
+      const ambiguousNames: Array<{ name: string; candidates: number }> = [];
       for (const sheet of sheets) {
         try {
           const parsed = parseSupplementaryRows(sheet.rows);
@@ -53,11 +54,13 @@ ctx.onmessage = async (e) => {
           filled += applied.summary.filled;
           notInCustomers += applied.summary.notInCustomers;
           conflicts += applied.summary.conflicts.length;
+          matchedByName += applied.summary.matchedByName;
+          ambiguousNames.push(...applied.summary.ambiguousNames);
         } catch { /* sheet without matching headers: skip */ }
       }
       ctx.postMessage({
         id: req.id, ok: true,
-        result: { records, total, matched, filled, notInCustomers, conflicts },
+        result: { records, total, matched, filled, notInCustomers, conflicts, matchedByName, ambiguousNames },
       });
     }
   } catch (err) {

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Minus, Plus, Maximize } from 'lucide-react';
+import { normalizeSaudiCoords } from '../utils/saudiCoords';
 
 /**
  * Satellite meter map (Youssef 2026-12-18): real Esri World Imagery
@@ -13,6 +14,8 @@ export interface SatelliteMapPoint {
   key: string;
   lat: number;
   lng: number;
+  /** Manual coordinate Youssef confirmed: never auto-corrected. */
+  manual?: boolean;
   color: string;
   radius?: number;
   title: string;
@@ -46,7 +49,7 @@ function fitZoom(points: SatelliteMapPoint[], width: number, height: number): nu
 }
 
 export function SatelliteMeterMap({
-  points,
+  points: rawPoints,
   onPointClick,
   height = 460,
 }: {
@@ -54,6 +57,15 @@ export function SatelliteMeterMap({
   onPointClick: (key: string) => void;
   height?: number;
 }) {
+  // Swapped lat/lng (point in another country) displays corrected
+  // inside Saudi; manual confirmed points are never moved.
+  const points = useMemo(
+    () => rawPoints.map((pt) => {
+      const n = normalizeSaudiCoords(pt.lat, pt.lng, { manual: pt.manual });
+      return n.corrected ? { ...pt, lat: n.lat, lng: n.lng } : pt;
+    }),
+    [rawPoints]
+  );
   const wrapRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(900);
   const [zoom, setZoom] = useState<number | null>(null);
@@ -158,15 +170,30 @@ export function SatelliteMeterMap({
   };
   const onPointerUp = () => { dragRef.current = null; };
 
+  // Mouse wheel over the map zooms the MAP only — never scrolls the
+  // page (Youssef 2026-12-18). React's onWheel is passive at the
+  // root, so preventDefault there cannot stop page scroll; attach a
+  // native non-passive listener on the map element instead.
+  const zoomByRef = useRef(zoomBy);
+  zoomByRef.current = zoomBy;
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const onWheelNative = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = el.getBoundingClientRect();
+      zoomByRef.current(e.deltaY < 0 ? 1 : -1, { x: e.clientX - rect.left, y: e.clientY - rect.top });
+    };
+    el.addEventListener('wheel', onWheelNative, { passive: false });
+    return () => el.removeEventListener('wheel', onWheelNative);
+  }, []);
+
   return (
     <div ref={wrapRef} className="relative w-full overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-200 dark:bg-slate-900 select-none"
       style={{ height }} data-testid="satellite-meter-map" dir="ltr">
       <div className="absolute inset-0 cursor-grab active:cursor-grabbing touch-none"
-        onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerLeave={onPointerUp}
-        onWheel={(e) => {
-          const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
-          zoomBy(e.deltaY < 0 ? 1 : -1, { x: e.clientX - rect.left, y: e.clientY - rect.top });
-        }}>
+        onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerLeave={onPointerUp}>
         {!tilesFailed && tiles.map((t) => (
           <img key={t.key} src={t.url} alt="" draggable={false}
             className="absolute pointer-events-none" style={{ left: t.left, top: t.top, width: TILE, height: TILE }}

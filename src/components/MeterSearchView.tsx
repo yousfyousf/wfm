@@ -15,6 +15,7 @@ import {
   startMeterBulkJob, resumeMeterBulkJobIfAny, subscribeMeterBulkJob,
   getMeterBulkJobState, dropMeterBulkUnclearAt, REGISTRY_KEY as BULK_REGISTRY_KEY,
   type BulkUnclearPhoto,
+  saveMeterConfirmation,
 } from '../utils/meterBulkJob';
 import { photoContentHash } from '../utils/meterBarcode';
 import { photoCompressionBudget } from '../utils/customerSync';
@@ -71,7 +72,7 @@ export function MeterSearchView({
   const [gpsProposals, setGpsProposals] = useState<Array<{
     key: string; meterNumber: string;
     current: { lat: number; lng: number; source: string } | null;
-    proposed: { lat: number; lng: number };
+    proposed: { lat: number; lng: number; corrected?: boolean };
   }>>([]);
   const bulkFileRef = useRef<HTMLInputElement>(null);
   const [reports, setReports] = useState<ReportRecord[]>([]);
@@ -198,7 +199,7 @@ export function MeterSearchView({
     if (!current) return;
     if (!skip) {
       const number = normalizeMeterNumber(chosen?.value ?? manualNumber);
-      if (!number) { onNotify?.('error', 'اكتب رقم العداد أولًا أو تخطَّ الصورة.'); return; }
+      if (!/^\d{8}$/.test(number)) { onNotify?.('error', 'رقم العداد لازم يكون 8 أرقام بالضبط — صحّحه أو تخطَّ الصورة.'); return; }
       const entry: MeterRegistryEntry = {
         meterNumber: number,
         source: (chosen?.source as MeterRegistryEntry['source']) || 'manual',
@@ -211,6 +212,8 @@ export function MeterSearchView({
       };
       const merged = mergeMeterRegistry(registry, [entry]);
       await persistRegistry(merged.state);
+      // Confirmation is permanent: same photo never asked again.
+      if (current.blobHash) await saveMeterConfirmation(current.blobHash, number, current.fileName);
       if (merged.duplicatePhotos.length > 0) {
         onNotify?.('error', `تنبيه: نفس الصورة مسجلة لعدادين مختلفين: ${merged.duplicatePhotos.map((d) => d.meters.join(' و ')).join('؛ ')}`);
       } else {
@@ -496,6 +499,7 @@ export function MeterSearchView({
                 <span>العداد <strong className="font-mono" dir="ltr">{p.meterNumber}</strong>:
                   الحالي {p.current ? <span className="font-mono" dir="ltr">{p.current.lat.toFixed(6)}, {p.current.lng.toFixed(6)}</span> : 'لا يوجد'}
                   {' '}← المقترح من الصورة <strong className="font-mono" dir="ltr">{p.proposed.lat.toFixed(6)}, {p.proposed.lng.toFixed(6)}</strong>
+                  {p.proposed.corrected ? ' (كان مقروءًا بالعكس وصُحّح داخل السعودية)' : ''}
                 </span>
                 <button type="button" onClick={() => void decideGpsProposal(p.key, true)}
                   className="rounded-xl bg-sky-600 text-white px-3 py-1.5 font-bold">أيوه، صحيحة — استبدل</button>

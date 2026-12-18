@@ -208,7 +208,7 @@ export function createGitHubUpdatesClient(deps?: {
   }): Promise<GitHubUpdateResponse> => {
     const env = getEnv();
     const repo = normalizeGitHubRepoSlug(env.GITHUB_REPO || PINNED_GITHUB_REPO);
-    const currentVersion = (params.currentVersion || '2.0.65').replace(/^[^\d]*/, '') || '2.0.65';
+    const currentVersion = (params.currentVersion || '2.0.66').replace(/^[^\d]*/, '') || '2.0.66';
     const token = (env.GITHUB_TOKEN || env.GH_TOKEN || '').trim();
 
     const headers: Record<string, string> = {
