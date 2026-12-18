@@ -23,14 +23,25 @@ const UNIT_CONTEXT = /M\s*[3³]|TOTAL|FLOW|VOLUME|READING|CUMULATIVE|متر|كم
  * below it are rejected (a cumulative meter does not run backwards)
  * and readings implausibly far above it are down-scored.
  */
+/** Mechanical flowmeter marked ×10: recorded reading gains a
+ * trailing zero (0104746 -> 1047460), Youssef 2026-12-18 06:48. */
+export function detectTimesTen(text: string | null | undefined): boolean {
+  return !!text && /[X×]\s*10\b/.test(String(text).toUpperCase());
+}
+
 export function extractFlowmeterReadingsFromOcrText(
   text: string | null | undefined,
   before?: number | null
 ): FlowmeterReadingCandidate[] {
   if (!text) return [];
-  const clean = String(text).toUpperCase().replace(/[OQ]/g, '0');
+  const timesTen = detectTimesTen(text);
+  const clean = String(text).toUpperCase().replace(/[OQ]/g, '0')
+    // Instantaneous flow rate (66.7 m3/h, 0.00) is never the total.
+    .replace(/\d+(?:[.,]\d+)?\s*M\s*[3³]?\s*\/\s*H/g, ' ')
+    .replace(/[X×]\s*10\b/g, ' ');
   const byValue = new Map<number, number>();
-  const push = (value: number, score: number) => {
+  const push = (rawValue: number, score: number) => {
+    const value = timesTen ? rawValue * 10 : rawValue;
     if (!Number.isFinite(value) || value <= 0) return;
     if (before != null && Number.isFinite(before) && value < before) return;
     let s = score;
@@ -65,8 +76,13 @@ export function extractFlowmeterReadingsFromOcrText(
     const raw = m[1];
     const value = Number(raw.replace(',', '.'));
     const intDigits = raw.split(/[.,]/)[0].length;
-    // 8-digit run with no decimal is a meter number, not a reading.
-    if (intDigits === 8 && !/[.,]/.test(raw)) continue;
+    // 8-digit run with no decimal is a meter number, not a reading —
+    // unless it starts with 0: seven-segment LCDs drop the decimal
+    // point in OCR (0034344.9 read as 00343449 -> restore /10).
+    if (intDigits === 8 && !/[.,]/.test(raw)) {
+      if (raw.startsWith('0')) push(value / 10, 88);
+      continue;
+    }
     if (/^20\d{6}$/.test(raw)) continue;
     let score = 55 + Math.min(20, intDigits * 3);
     if (/[.,]\d/.test(raw)) score += 12; // displays show decimals

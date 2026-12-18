@@ -26,6 +26,7 @@
 
 import { normalizeMeterNumber } from './meterBarcode';
 import { normalizeSaudiCoords } from './saudiCoords';
+import { paddleOcrCanvas, paddleRecognizeOnly } from './paddleOcr';
 
 export interface MeterOcrCandidate {
   value: string;
@@ -562,6 +563,99 @@ export function extractGpsFromOcrText(
   return null;
 }
 
+/** Colour canvas variant for PaddleOCR (it wants the real photo,
+ * not Tesseract's grayscale/threshold processing). */
+export function colorCanvas(
+  bitmap: ImageBitmap,
+  crop: { x: number; y: number; w: number; h: number } | null,
+  rotateDeg: number,
+  scale: number
+): HTMLCanvasElement {
+  const sx = crop ? bitmap.width * crop.x : 0;
+  const sy = crop ? bitmap.height * crop.y : 0;
+  const sw = crop ? bitmap.width * crop.w : bitmap.width;
+  const sh = crop ? bitmap.height * crop.h : bitmap.height;
+  const MAX_SIDE = 2000;
+  let s = scale;
+  if (Math.max(sw, sh) * s > MAX_SIDE) s *= MAX_SIDE / (Math.max(sw, sh) * s);
+  const dw = Math.max(1, Math.round(sw * s));
+  const dh = Math.max(1, Math.round(sh * s));
+  const rad = (rotateDeg * Math.PI) / 180;
+  const cos = Math.abs(Math.cos(rad)), sin = Math.abs(Math.sin(rad));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(dw * cos + dh * sin));
+  canvas.height = Math.max(1, Math.round(dw * sin + dh * cos));
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate(rad);
+  ctx.drawImage(bitmap, sx, sy, sw, sh, -dw / 2, -dh / 2, dw, dh);
+  return canvas;
+}
+
+/**
+ * PaddleOCR first pass (2026-12-18 radical fix): proven recipe on
+ * Youssef's samples — full frame, right-centre rotated 90° (HYDRUS
+ * vertical number), bottom strip 180°/90°/270° enlarged (SEN01).
+ * Stops at the first confident 8-digit reading; GPS comes free
+ * from the full-frame text. Returns null to fall through to the
+ * Tesseract tiers when nothing confident was read.
+ */
+async function paddleMeterPass(bitmap: ImageBitmap): Promise<MeterOcrResult | null> {
+  const variants: Array<{ crop: { x: number; y: number; w: number; h: number } | null; rot: number; scale: number }> = [
+    { crop: null, rot: 0, scale: 1 },
+    { crop: { x: 0.45, y: 0.15, w: 0.5, h: 0.6 }, rot: 90, scale: 2 },
+    { crop: { x: 0, y: 0.6, w: 1, h: 0.4 }, rot: 180, scale: 2 },
+    { crop: { x: 0, y: 0.6, w: 1, h: 0.4 }, rot: 90, scale: 2 },
+    { crop: { x: 0, y: 0.6, w: 1, h: 0.4 }, rot: 270, scale: 2 },
+    { crop: { x: 0.3, y: 0.1, w: 0.7, h: 0.7 }, rot: 90, scale: 2 },
+  ];
+  let allText = '';
+  const votes = new Map<string, { count: number; best: number }>();
+  for (const v of variants) {
+    const lines = await paddleOcrCanvas(colorCanvas(bitmap, v.crop, v.rot, v.scale));
+    if (lines.length === 0 && v.crop === null) {
+      // Engine unavailable/failed: do not burn time on variants.
+      return null;
+    }
+    for (const line of lines) {
+      allText += ` ${line.text}`;
+      for (const cand of extractMeterCandidatesFromOcrText(line.text)) {
+        const score = Math.min(100, cand.score + (line.score >= 0.95 ? 6 : 0));
+        const cur = votes.get(cand.value) ?? { count: 0, best: 0 };
+        cur.count++;
+        cur.best = Math.max(cur.best, score);
+        votes.set(cand.value, cur);
+        if (score >= 96) {
+          return { number: cand.value, hasMeterSignal: true, gps: extractGpsFromOcrText(allText) };
+        }
+      }
+    }
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  const ranked = [...votes.entries()]
+    .map(([value, v]) => ({ value, ...v }))
+    .sort((a, b) => b.count - a.count || b.best - a.best);
+  const gps = extractGpsFromOcrText(allText);
+  if (ranked[0] && ranked[0].count >= 2 && ranked[0].best >= 84) {
+    const rival = ranked.find((r) =>
+      r.value !== ranked[0].value &&
+      [...r.value].filter((ch, i) => ch !== ranked[0].value[i]).length === 1 &&
+      r.count >= ranked[0].count);
+    if (!rival) return { number: ranked[0].value, hasMeterSignal: true, gps };
+  }
+  if (ranked.length > 0 || /SEN|HYDRUS|DIEHL|QC|PASSED/i.test(allText)) {
+    return {
+      number: '', hasMeterSignal: true, gps,
+      candidates: ranked.slice(0, 4).map((r) => r.value),
+    };
+  }
+  return null;
+}
+
 const CONFIDENT_SCORE = 90;
 const PLAUSIBLE_SCORE = 72;
 /** Per-photo ceiling so one stubborn photo cannot stall a batch. */
@@ -578,6 +672,10 @@ export async function readMeterPhotoByOcr(file: File | Blob): Promise<MeterOcrRe
   const votes = new Map<string, { count: number; best: number }>();
   const started = Date.now();
   try {
+    // PaddleOCR first (radical accuracy fix); Tesseract tiers below
+    // remain the fallback when Paddle is unavailable or unsure.
+    const paddle = await paddleMeterPass(bitmap).catch(() => null);
+    if (paddle?.number) return paddle;
     const worker = await getWorker();
     let lastParams = '';
     for (let idx = 0; idx < OCR_ATTEMPTS.length; idx++) {
@@ -694,6 +792,10 @@ export async function readPhotoGps(
     { crop: { x: 0.45, y: 0.7, w: 0.55, h: 0.3 }, rotateDeg: 0, scale: 2.5, threshold: null, invert: true, psm: '11' },
   ];
   try {
+    // PaddleOCR reads GPS stamps exactly on every sample photo.
+    const paddleLines = await paddleOcrCanvas(colorCanvas(bitmap, null, 0, 1));
+    const paddleGps = extractGpsFromOcrText(paddleLines.map((l) => l.text).join(' '));
+    if (paddleGps) return paddleGps;
     const worker = await getWorker();
     await worker.setParameters({
       tessedit_char_whitelist: '0123456789.,NSEW ',
@@ -735,6 +837,22 @@ export async function ocrPhotoTexts(
   }
   const texts: string[] = [];
   try {
+    // PaddleOCR texts first (full frame + centre crop enlarged +
+    // rec-only tight display band for seven-segment LCDs), then
+    // the caller's Tesseract variants as fallback.
+    const paddleVariants = [
+      colorCanvas(bitmap, null, 0, 1),
+      colorCanvas(bitmap, { x: 0.05, y: 0.05, w: 0.9, h: 0.5 }, 0, 2),
+      colorCanvas(bitmap, { x: 0, y: 0.2, w: 1, h: 0.45 }, 0, 2),
+    ];
+    for (const canvas of paddleVariants) {
+      const lines = await paddleOcrCanvas(canvas);
+      if (lines.length) texts.push(lines.map((l) => l.text).join('\n'));
+    }
+    const recOnly = await paddleRecognizeOnly(
+      colorCanvas(bitmap, { x: 0.1, y: 0.34, w: 0.72, h: 0.13 }, 0, 2)
+    );
+    if (recOnly) texts.push(recOnly.text);
     const worker = await getWorker();
     let lastPsm = '';
     for (const attempt of attempts) {

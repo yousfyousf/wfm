@@ -36,3 +36,21 @@ test('decide: repeated value fills, rivals do not', () => {
   assert.equal(decideFlowmeterReading(rival).value, null);
   assert.equal(decideFlowmeterReading(new Map()).value, null);
 });
+
+test('mechanical x10 gains trailing zero (Youssef 2026-12-18)', () => {
+  const c = extractFlowmeterReadingsFromOcrText('0104746 X10 m3');
+  assert.equal(c[0].value, 1047460);
+});
+
+test('instantaneous flow rate is never the total', () => {
+  const c = extractFlowmeterReadingsFromOcrText('66.7 m3/h 2765043 m3');
+  assert.equal(c[0].value, 2765043);
+  assert.ok(!c.some((x) => x.value === 66.7));
+  const abb = extractFlowmeterReadingsFromOcrText('ABB 0.00 480084');
+  assert.equal(abb[0].value, 480084);
+});
+
+test('seven-segment decimal restored (Siemens 0034344.9)', () => {
+  const c = extractFlowmeterReadingsFromOcrText('00343449');
+  assert.equal(c[0].value, 34344.9);
+});

@@ -70,6 +70,14 @@ export default defineConfig(({mode}) => {
             const from = path.resolve(rootDir, src);
             if (fs.existsSync(from)) fs.copyFileSync(from, path.resolve(dest, name));
           }
+          // PaddleOCR (PP-OCRv4) via ONNX Runtime Web: wasm runtime
+          // copied next to public/ocr-paddle/{det,rec}.onnx models.
+          const paddleDest = path.resolve(outDir, 'ocr-paddle');
+          fs.mkdirSync(paddleDest, {recursive: true});
+          for (const name of ['ort-wasm-simd-threaded.wasm', 'ort-wasm-simd.wasm']) {
+            const from = path.resolve(rootDir, 'node_modules/onnxruntime-web/dist', name);
+            if (fs.existsSync(from)) fs.copyFileSync(from, path.resolve(paddleDest, name));
+          }
         },
       },
       {
