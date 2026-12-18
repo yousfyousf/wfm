@@ -36,6 +36,8 @@ import {
   sortSnapshotsByExecutionDate,
   stoppedReadingMeters,
   bulkEditCustomerRecords,
+  bulkEditCustomerRecordsMulti,
+  visibleTimelineEntries,
   latestFileSummary,
   duplicateAccountGroups,
   findAccountConflict,
@@ -57,7 +59,6 @@ import {
 } from '../utils/customerSync';
 import { postJsonToBackendEndpoints } from '../utils/telemetrySync';
 
-const PAGE_SIZE = 50;
 const PHOTO_FIELDS = [
   { key: 'meter', label: 'صورة العداد' },
   { key: 'panel', label: 'صورة الطبلون' },
@@ -99,6 +100,10 @@ export function CustomerInfoTemplateView({
   const [coordSummary, setCoordSummary] = useState<string | null>(null);
   const [showMap, setShowMap] = useState(false);
   const [timeline, setTimeline] = useState<CustomerTimelineEntry[] | null>(null);
+  const [timelineVisible, setTimelineVisible] = useState(2);
+  const [pageSize, setPageSize] = useState(50);
+  const [bulkUpdates, setBulkUpdates] = useState<Array<{ field: BulkEditableField; value: string }>>([{ field: 'district', value: '' }]);
+  const lastSelectedIndexRef = useRef<number | null>(null);
   const [missingPhotosOnly, setMissingPhotosOnly] = useState(false);
   const [suspiciousOnly, setSuspiciousOnly] = useState(false);
   const [compareA, setCompareA] = useState('');
@@ -112,8 +117,6 @@ export function CustomerInfoTemplateView({
   const [resumeCheckpoint, setResumeCheckpoint] = useState<ResumableImport | null>(null);
   const [revealed, setRevealed] = useState<Set<string>>(new Set());
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
-  const [bulkField, setBulkField] = useState<BulkEditableField>('district');
-  const [bulkValue, setBulkValue] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannedCode, setScannedCode] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -223,7 +226,8 @@ export function CustomerInfoTemplateView({
     }
     return list;
   }, [state.records, query, district, branch, waterStatus, meterStatus, sewerStatus, smart, customerClass, premiseType, noMeter, staleRead, missingPhotosOnly, suspiciousOnly, reviewOnly, dupAccountOnly, alerts]);
-  const pageRecords = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  const pageRecords = filtered.slice(page * pageSize, (page + 1) * pageSize);
+  const branches = useMemo(() => [...new Set(state.records.map((r) => r.branch).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ar')), [state.records]);
   const districts = useMemo(
     () => Object.keys(indicators.byDistrict).sort((a, b) => a.localeCompare(b, 'ar')),
     [indicators]
@@ -238,6 +242,7 @@ export function CustomerInfoTemplateView({
     await new Promise((r) => setTimeout(r, 0));
     const entries: CustomerTimelineEntry[] = buildCustomerTimeline(sorted);
     setTimeline(entries);
+    setTimelineVisible(2);
     const newest = sorted.at(-1)!;
     const diff = diffCustomerRecords(state.records, newest.records);
     setPending({ records: newest.records, headers: newest.headers, executionDate: newest.executionDate, sourceName: newest.label, diff });
@@ -830,7 +835,7 @@ export function CustomerInfoTemplateView({
             data-testid="customer-info-search"
             value={query}
             onChange={(e) => { setQuery(e.target.value); setPage(0); }}
-            placeholder="ابحث برقم العداد أو رقم الحساب أو اسم العميل…"
+            placeholder="ابحث بأي حاجة: عداد، حساب، اسم، حي، شارع، جوال، حالة… (كلمات متعددة = الكل معًا)"
             className="w-full rounded-2xl border-2 border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 ps-11 pe-24 py-3.5 text-base font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-sky-500"
           />
           <button type="button" onClick={() => void startScanner()} aria-label="قراءة باركود العداد" title="قراءة باركود/QR العداد بالكاميرا (محليًا، دون مفتاح)"
@@ -846,6 +851,10 @@ export function CustomerInfoTemplateView({
           <select value={district} onChange={(e) => { setDistrict(e.target.value); setPage(0); }} className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-1.5">
             <option value="">كل الأحياء</option>
             {districts.map((d) => <option key={d} value={d}>{d} ({indicators.byDistrict[d]})</option>)}
+          </select>
+          <select value={branch} onChange={(e) => { setBranch(e.target.value); setPage(0); }} className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-1.5">
+            <option value="">كل الفروع</option>
+            {branches.map((b) => <option key={b} value={b}>{b}</option>)}
           </select>
           <select value={waterStatus} onChange={(e) => { setWaterStatus(e.target.value); setPage(0); }} className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-1.5">
             <option value="">حالة المياه: الكل</option>
@@ -896,6 +905,15 @@ export function CustomerInfoTemplateView({
             أرقام حساب مكررة ({indicators.duplicateAccountIds} رقمًا)
           </label>
           <button type="button" onClick={() => setShowLastSummary((v) => !v)} className="rounded-xl border border-sky-400 text-sky-700 dark:text-sky-300 px-3 py-1.5 font-bold">ملخص آخر رفع</button>
+          <button type="button" className="rounded-xl border border-slate-300 dark:border-slate-600 px-3 py-1.5 font-bold"
+            onClick={() => { setQuery(''); setDistrict(''); setBranch(''); setWaterStatus(''); setSewerStatus(''); setMeterStatus(''); setSmart(''); setCustomerClass(''); setPremiseType(''); setNoMeter(false); setStaleRead(false); setMissingPhotosOnly(false); setSuspiciousOnly(false); setReviewOnly(false); setDupAccountOnly(false); setPage(0); }}>
+            مسح كل الفلاتر
+          </button>
+          <label className="inline-flex items-center gap-1.5 font-bold">صفوف الصفحة
+            <select value={pageSize} onChange={(e) => { setPageSize(Number(e.target.value)); setPage(0); }} className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-1.5">
+              {[20, 50, 100, 200].map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </label>
           <span className="self-center font-extrabold text-sky-700 dark:text-sky-300" data-testid="customer-info-total">
             Total النتائج المطابقة: {filtered.length.toLocaleString('en-US')} من {state.records.length.toLocaleString('en-US')}
             {state.executionDate ? ` · الأشخاص من أحدث ملف — تاريخ التنفيذ: ${state.executionDate}` : ''}
@@ -1127,8 +1145,29 @@ export function CustomerInfoTemplateView({
               <Download className="w-4 h-4" /> تصدير عرض تقديمي
             </button>
           </div>
-          <p className="text-[11px] text-slate-500">الترتيب والإحصائيات بتاريخ تنفيذ كل ملف (Execution Date) من داخله، لا بتاريخ الرفع.</p>
-          {timeline.map((t, i) => (
+          <p className="text-[11px] text-slate-500">الترتيب والإحصائيات بتاريخ تنفيذ كل ملف (Execution Date) من داخله، لا بتاريخ الرفع. يعرض أحدث فترتين افتراضيًا حتى لا تطول الصفحة — وسّع عند الحاجة.</p>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-bold" data-testid="customer-info-timeline-controls">
+            <span>المعروض {Math.min(timelineVisible, timeline.length).toLocaleString('en-US')} من {timeline.length.toLocaleString('en-US')} فترة (الأحدث)</span>
+            {timelineVisible < timeline.length && (
+              <>
+                <button type="button" className="rounded-lg border border-indigo-400 text-indigo-700 dark:text-indigo-300 px-3 py-1.5"
+                  onClick={() => setTimelineVisible((v) => Math.min(timeline.length, v + 2))}>
+                  عرض فترتين أقدم
+                </button>
+                <button type="button" className="rounded-lg border border-indigo-400 text-indigo-700 dark:text-indigo-300 px-3 py-1.5"
+                  onClick={() => setTimelineVisible(timeline.length)}>
+                  عرض كل الفترات
+                </button>
+              </>
+            )}
+            {timelineVisible > 2 && (
+              <button type="button" className="rounded-lg border border-slate-300 dark:border-slate-600 px-3 py-1.5"
+                onClick={() => setTimelineVisible(2)}>
+                طي — أحدث فترتين فقط
+              </button>
+            )}
+          </div>
+          {visibleTimelineEntries(timeline, timelineVisible).map((t) => { const i = timeline.indexOf(t); return (
             <div key={`${t.label}-${i}`} className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3.5 text-xs leading-6 text-slate-700 dark:text-slate-200">
               <div className="font-extrabold text-sm text-slate-900 dark:text-white">{t.executionDate || t.label}</div>
               <div>إجمالي {t.indicators.total} · Water Active {t.indicators.waterActive} · Water Pending (منتظر استكمال بيانات) {t.indicators.waterPending} · Sewer Active {t.indicators.sewerActive} · Sewer Pending {t.indicators.sewerPending} · عدادات ON {t.indicators.metersOn} / OFF {t.indicators.metersOff} · بلا عداد {t.indicators.noMeterId}</div>
@@ -1143,7 +1182,7 @@ export function CustomerInfoTemplateView({
                 </div>
               ) : <div>الفترة الأولى — أساس المقارنة.</div>}
             </div>
-          ))}
+          ); })}
           <p className="text-[11px] text-slate-500">التقرير تحليلي فقط ولا يكتب فوق بياناتك أو صورك أو إحداثياتك اليدوية. زر «PDF العملاء» يصدّره منفصلًا.</p>
         </div>
       )}
@@ -1181,47 +1220,82 @@ export function CustomerInfoTemplateView({
         );
       })()}
 
-      {/* تعديل جماعي للمحدد بعد الفلاتر */}
-      <div className="glass-surface rounded-3xl p-3 flex flex-wrap items-center gap-2 text-xs" data-testid="customer-info-bulk-edit">
-        <span className="font-extrabold">تعديل جماعي: محدد {selectedKeys.size.toLocaleString('en-US')}</span>
-        <button type="button" className="rounded-lg border border-slate-300 dark:border-slate-600 px-2 py-1.5 font-bold"
-          onClick={() => setSelectedKeys(new Set(filtered.map((r) => r.key)))}>
-          تحديد كل نتائج الفلتر ({filtered.length.toLocaleString('en-US')})
-        </button>
-        <button type="button" className="rounded-lg border border-slate-300 dark:border-slate-600 px-2 py-1.5 font-bold"
-          onClick={() => setSelectedKeys(new Set(pageRecords.map((r) => r.key)))}>
-          تحديد الصفحة
-        </button>
-        <button type="button" className="rounded-lg border border-slate-300 dark:border-slate-600 px-2 py-1.5 font-bold"
-          onClick={() => setSelectedKeys(new Set())}>
-          إلغاء التحديد
-        </button>
-        <select value={bulkField} onChange={(e) => setBulkField(e.target.value as BulkEditableField)}
-          className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 py-1.5 font-bold">
-          <option value="district">الحي</option>
-          <option value="street">الشارع</option>
-          <option value="branch">الفرع</option>
-          <option value="meterStatus">حالة العداد</option>
-          <option value="waterSaStatus">حالة المياه</option>
-          <option value="sewerSaStatus">حالة الصرف</option>
-          <option value="customerClass">تصنيف العميل</option>
-          <option value="smartMeter">عداد ذكي</option>
-        </select>
-        <input value={bulkValue} onChange={(e) => setBulkValue(e.target.value)}
-          placeholder="القيمة الجديدة لكل المحدد"
-          className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 py-1.5 font-bold min-w-44" />
-        <button type="button" disabled={busy || selectedKeys.size === 0 || !bulkValue.trim()}
-          className="rounded-lg bg-violet-600 text-white px-3 py-1.5 font-bold disabled:opacity-50"
-          onClick={() => {
-            if (!window.confirm(`تعديل ${selectedKeys.size} سجلًا دفعة واحدة إلى «${bulkValue.trim()}»؟`)) return;
-            const { records: next, changed } = bulkEditCustomerRecords(state.records, selectedKeys, bulkField, bulkValue.trim());
-            void persist(withAudit({ ...state, records: next }, `تعديل جماعي ${bulkField} لـ${changed} سجلًا`));
-            onNotify?.('success', `تم تعديل ${changed.toLocaleString('en-US')} سجلًا دفعة واحدة.`);
-            setSelectedKeys(new Set());
-            setBulkValue('');
-          }}>
-          طبّق على المحدد
-        </button>
+      {/* تعديل جماعي: عدة أعمدة لعدة صفوف بعد الفلاتر */}
+      <div className="glass-surface rounded-3xl p-3 space-y-2 text-xs" data-testid="customer-info-bulk-edit">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-extrabold">تعديل جماعي: محدد {selectedKeys.size.toLocaleString('en-US')} صفًا</span>
+          <button type="button" className="rounded-lg border border-slate-300 dark:border-slate-600 px-2 py-1.5 font-bold"
+            onClick={() => setSelectedKeys(new Set(filtered.map((r) => r.key)))}>
+            تحديد كل نتائج الفلتر ({filtered.length.toLocaleString('en-US')})
+          </button>
+          {[20, 100].map((n) => (
+            <button key={n} type="button" className="rounded-lg border border-slate-300 dark:border-slate-600 px-2 py-1.5 font-bold"
+              onClick={() => setSelectedKeys(new Set(filtered.slice(0, n).map((r) => r.key)))}>
+              تحديد أول {n} من الفلتر
+            </button>
+          ))}
+          <button type="button" className="rounded-lg border border-slate-300 dark:border-slate-600 px-2 py-1.5 font-bold"
+            onClick={() => setSelectedKeys(new Set(pageRecords.map((r) => r.key)))}>
+            تحديد الصفحة ({pageRecords.length.toLocaleString('en-US')})
+          </button>
+          <button type="button" className="rounded-lg border border-slate-300 dark:border-slate-600 px-2 py-1.5 font-bold"
+            onClick={() => { setSelectedKeys(new Set()); lastSelectedIndexRef.current = null; }}>
+            إلغاء التحديد
+          </button>
+          <span className="text-slate-500">تلميح: Shift + تحديد صف يحدد كل الصفوف بينهما.</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {bulkUpdates.map((u, idx) => (
+            <span key={idx} className="inline-flex items-center gap-1.5 rounded-xl border border-violet-300/60 dark:border-violet-700/60 px-2 py-1">
+              <select value={u.field} aria-label="عمود التعديل الجماعي"
+                onChange={(e) => setBulkUpdates((prev) => prev.map((x, i) => i === idx ? { ...x, field: e.target.value as BulkEditableField } : x))}
+                className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 py-1.5 font-bold">
+                <option value="district">الحي</option>
+                <option value="street">الشارع</option>
+                <option value="branch">الفرع</option>
+                <option value="meterStatus">حالة العداد</option>
+                <option value="waterSaStatus">حالة المياه</option>
+                <option value="sewerSaStatus">حالة الصرف</option>
+                <option value="customerClass">تصنيف العميل</option>
+                <option value="smartMeter">عداد ذكي</option>
+              </select>
+              <input value={u.value} aria-label="القيمة الجديدة"
+                onChange={(e) => setBulkUpdates((prev) => prev.map((x, i) => i === idx ? { ...x, value: e.target.value } : x))}
+                placeholder="القيمة الجديدة"
+                className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2 py-1.5 font-bold min-w-36" />
+              {bulkUpdates.length > 1 && (
+                <button type="button" aria-label="حذف عمود التعديل" className="font-extrabold text-red-600 px-1"
+                  onClick={() => setBulkUpdates((prev) => prev.filter((_, i) => i !== idx))}>×</button>
+              )}
+            </span>
+          ))}
+          <button type="button" className="rounded-lg border border-violet-400 text-violet-700 dark:text-violet-300 px-2.5 py-1.5 font-bold"
+            onClick={() => setBulkUpdates((prev) => {
+              const used = new Set(prev.map((x) => x.field));
+              const nextField = (['street', 'branch', 'meterStatus', 'waterSaStatus', 'sewerSaStatus', 'customerClass', 'smartMeter', 'district'] as BulkEditableField[])
+                .find((f) => !used.has(f)) ?? 'district';
+              return [...prev, { field: nextField, value: '' }];
+            })}>
+            + عمود آخر
+          </button>
+          <button type="button"
+            disabled={busy || selectedKeys.size === 0 || !bulkUpdates.some((u) => u.value.trim())}
+            className="rounded-lg bg-violet-600 text-white px-3 py-1.5 font-bold disabled:opacity-50"
+            onClick={() => {
+              const updates: Partial<Record<BulkEditableField, string>> = {};
+              for (const u of bulkUpdates) if (u.value.trim()) updates[u.field] = u.value.trim();
+              const label = Object.entries(updates).map(([f, v]) => `${f}=«${v}»`).join('، ');
+              if (!window.confirm(`تعديل ${selectedKeys.size} صفًا دفعة واحدة (${label})؟`)) return;
+              const { records: next, changed } = bulkEditCustomerRecordsMulti(state.records, selectedKeys, updates);
+              void persist(withAudit({ ...state, records: next }, `تعديل جماعي متعدد الأعمدة (${label}) لـ${changed} سجلًا`));
+              onNotify?.('success', `تم تعديل ${changed.toLocaleString('en-US')} صفًا في ${Object.keys(updates).length} عمود/أعمدة دفعة واحدة.`);
+              setSelectedKeys(new Set());
+              lastSelectedIndexRef.current = null;
+              setBulkUpdates([{ field: 'district', value: '' }]);
+            }}>
+            طبّق كل الأعمدة على المحدد
+          </button>
+        </div>
       </div>
 
       {/* الجدول + أعمدة الصور */}
@@ -1248,10 +1322,49 @@ export function CustomerInfoTemplateView({
               {pageRecords.map((r) => (
                 <tr key={r.key} className="border-b border-slate-100 dark:border-slate-800 align-middle hover:bg-sky-50/60 dark:hover:bg-sky-500/5">
                   <td className="py-2 px-2"><input type="checkbox" aria-label="تحديد السجل" checked={selectedKeys.has(r.key)}
-                    onChange={(e) => setSelectedKeys((prev) => { const next = new Set(prev); if (e.target.checked) next.add(r.key); else next.delete(r.key); return next; })} /></td>
+                    onChange={(e) => {
+                      const idx = filtered.findIndex((x) => x.key === r.key);
+                      const anchor = lastSelectedIndexRef.current;
+                      const shift = (e.nativeEvent as MouseEvent).shiftKey;
+                      setSelectedKeys((prev) => {
+                        const next = new Set(prev);
+                        if (shift && anchor !== null && idx >= 0) {
+                          const [from, to] = anchor < idx ? [anchor, idx] : [idx, anchor];
+                          for (let i = from; i <= to; i++) {
+                            if (e.target.checked) next.add(filtered[i].key); else next.delete(filtered[i].key);
+                          }
+                        } else if (e.target.checked) next.add(r.key); else next.delete(r.key);
+                        return next;
+                      });
+                      if (idx >= 0) lastSelectedIndexRef.current = idx;
+                    }} /></td>
                   <td className="py-2 px-2 font-mono tabular-nums font-bold" dir="ltr">{r.accountId || '—'}</td>
                   <td className="py-2 px-2 font-semibold text-slate-800 dark:text-slate-100">{r.customerName || '—'}{r.manual ? ' ✎' : ''}</td>
-                  <td className="py-2 px-2">{r.district}{r.street ? ` / ${r.street}` : ''}</td>
+                  <td className="py-2 px-2">
+                    <span className="flex flex-col gap-1 min-w-32">
+                      <input key={`d-${r.key}-${r.district}`} defaultValue={r.district} aria-label="الحي — عدّل في الصف نفسه"
+                        title="الحي: عدّل هنا واضغط Enter أو اخرج من الخانة للحفظ"
+                        className="rounded-md border border-transparent hover:border-slate-300 focus:border-sky-400 bg-transparent px-1.5 py-0.5 font-semibold focus:outline-none"
+                        onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+                        onBlur={(e) => {
+                          const v = e.target.value.trim();
+                          if (v === r.district) return;
+                          const { records: next } = bulkEditCustomerRecords(state.records, new Set([r.key]), 'district', v);
+                          void persist(withAudit({ ...state, records: next }, `تعديل حي ${r.accountId || r.customerName} إلى «${v}» من الصف`));
+                        }} />
+                      <input key={`s-${r.key}-${r.street}`} defaultValue={r.street} aria-label="الشارع — عدّل في الصف نفسه"
+                        placeholder="الشارع…"
+                        title="الشارع: عدّل هنا واضغط Enter أو اخرج من الخانة للحفظ (محمي من الاستيراد)"
+                        className="rounded-md border border-transparent hover:border-slate-300 focus:border-sky-400 bg-transparent px-1.5 py-0.5 text-slate-500 focus:outline-none"
+                        onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+                        onBlur={(e) => {
+                          const v = e.target.value.trim();
+                          if (v === r.street) return;
+                          const { records: next } = bulkEditCustomerRecords(state.records, new Set([r.key]), 'street', v);
+                          void persist(withAudit({ ...state, records: next }, `تعديل شارع ${r.accountId || r.customerName} إلى «${v}» من الصف`));
+                        }} />
+                    </span>
+                  </td>
                   <td className="py-2 px-2 font-mono tabular-nums" dir="ltr">{r.meterId || '—'}</td>
                   {[0, 1, 2].map((i) => {
                     const rep = r.replacedMeters?.[i];
@@ -1299,8 +1412,8 @@ export function CustomerInfoTemplateView({
           </table>
           <div className="flex items-center justify-between pt-3 text-xs font-bold text-slate-600 dark:text-slate-300">
             <button type="button" disabled={page === 0} onClick={() => setPage((p) => p - 1)} className="rounded-lg border border-slate-300 dark:border-slate-600 px-3 py-1.5 disabled:opacity-40">السابق</button>
-            <span>صفحة {page + 1} من {Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))}</span>
-            <button type="button" disabled={(page + 1) * PAGE_SIZE >= filtered.length} onClick={() => setPage((p) => p + 1)} className="rounded-lg border border-slate-300 dark:border-slate-600 px-3 py-1.5 disabled:opacity-40">التالي</button>
+            <span>صفحة {page + 1} من {Math.max(1, Math.ceil(filtered.length / pageSize))}</span>
+            <button type="button" disabled={(page + 1) * pageSize >= filtered.length} onClick={() => setPage((p) => p + 1)} className="rounded-lg border border-slate-300 dark:border-slate-600 px-3 py-1.5 disabled:opacity-40">التالي</button>
           </div>
         </div>
       )}

@@ -991,34 +991,73 @@ export function applyCoordinateImport(
   };
 }
 
+/** Arabic-tolerant search normalization: hamza/taa/yaa/diacritics and
+ *  Arabic-Indic digits all fold together so «ابحث بأي حاجة» just works. */
+export function normalizeCustomerSearchText(value: unknown): string {
+  return String(value ?? '')
+    .toLowerCase()
+    .replace(/[ً-ٰٟ]/g, '')
+    .replace(/[إأآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function customerSearchHaystack(r: CustomerRecord): string {
+  const values: unknown[] = [
+    r.key, r.accountId, r.customerName, r.street, r.branch, r.district,
+    r.customerClass, r.premiseType, r.meterId, r.meterStatus, r.lastMeterRead,
+    r.lastMeterReadDate, r.dailyAverage, r.noOfWaterSa, r.waterSaStatus,
+    r.waterSaClass, r.noOfSewerSa, r.sewerSaStatus, r.sewerSaClass,
+    r.smartMeter, r.currentBalance, r.dueAmount, r.lastMeterChangeDate,
+    r.activeHighBillComplaint, r.paymentArrangement, r.nationalId, r.mobile,
+    r.birthDate,
+    ...(r.replacedMeters ?? []).flatMap((x) => [x.meterId, x.replacedAt]),
+    r.coords ? `${r.coords.lat},${r.coords.lng}` : '',
+    ...Object.entries(r.raw).flatMap(([k, v]) => [k, v]),
+  ];
+  return normalizeCustomerSearchText(values.filter((v) => v !== null && v !== undefined && v !== '').join(' | '));
+}
+
 export function filterCustomerRecords(
   records: CustomerRecord[],
   filters: { query?: string; district?: string; branch?: string; waterStatus?: string; meterStatus?: string; sewerStatus?: string }
 ): CustomerRecord[] {
-  const q = (filters.query || '').trim().toLowerCase();
+  const terms = normalizeCustomerSearchText(filters.query || '').split(' ').filter(Boolean);
+  const stripZeros = (v: string) => v.replace(/^0+(?=\d)/, '');
   return records.filter((r) => {
     if (filters.district && r.district !== filters.district) return false;
     if (filters.branch && r.branch !== filters.branch) return false;
     if (filters.waterStatus && r.waterSaStatus !== filters.waterStatus) return false;
     if (filters.sewerStatus && r.sewerSaStatus !== filters.sewerStatus) return false;
     if (filters.meterStatus && r.meterStatus !== filters.meterStatus) return false;
-    if (!q) return true;
-    // Instant search by meter/account/name, tolerant of leading zeros:
-    // «37810012» finds account «0037810012» and vice versa.
-    const stripZeros = (v: string) => v.replace(/^0+(?=\d)/, '');
-    const qDigits = q.replace(/\D/g, '');
-    const idMatch = (v: string) => {
-      const lv = v.toLowerCase();
-      if (lv.includes(q)) return true;
-      if (!qDigits) return false;
-      const vDigits = lv.replace(/\D/g, '');
-      return stripZeros(vDigits).includes(stripZeros(qDigits));
-    };
-    if (idMatch(r.accountId) || idMatch(r.meterId) || (r.replacedMeters ?? []).some((x) => idMatch(x.meterId))) return true;
-    if ([r.customerName, r.street, r.district, r.branch].some((v) => v.toLowerCase().includes(q))) return true;
-    // Name/phone/any imported column (mobile numbers live in raw fields).
-    return Object.values(r.raw).some((v) => v.toLowerCase().includes(q));
+    if (!terms.length) return true;
+    // Search by ANYTHING: every field + every imported raw column.
+    // Multiple words are ANDed («الغزالة active», «محمد 0500»).
+    const haystack = customerSearchHaystack(r);
+    const haystackDigits = stripZeros(haystack.replace(/\D/g, ''));
+    return terms.every((term) => {
+      if (haystack.includes(term)) return true;
+      const digits = term.replace(/\D/g, '');
+      // Leading-zero tolerance for account/meter/mobile numbers.
+      return /^\d+$/.test(term) && digits.length >= 3 && haystackDigits.includes(stripZeros(digits));
+    });
   });
+}
+
+/**
+ * Timeline report paging (Youssef 2026-12-18): never dump every period
+ * at once — show the latest two, expand older periods on demand.
+ * Chronological order is preserved inside the visible window.
+ */
+export function visibleTimelineEntries<T>(timeline: T[], visibleCount: number): T[] {
+  const count = Math.max(1, Math.floor(visibleCount) || 2);
+  return timeline.slice(-count);
 }
 
 export interface CustomerSnapshot {
@@ -1187,6 +1226,44 @@ export function bulkEditCustomerRecords(
     };
   });
   return { records: changed ? next : records, changed };
+}
+
+/**
+ * Edit SEVERAL columns for the selected rows in one pass (Youssef
+ * 2026-12-18: select 20/100 rows and change district AND street AND
+ * any other columns together, not one column at a time).
+ */
+export function bulkEditCustomerRecordsMulti(
+  records: CustomerRecord[],
+  selectedKeys: Set<string>,
+  updates: Partial<Record<BulkEditableField, string>>
+): { records: CustomerRecord[]; changed: number; changedFields: BulkEditableField[] } {
+  const entries = (Object.entries(updates) as Array<[BulkEditableField, string]>)
+    .filter(([, v]) => typeof v === 'string' && v.trim() !== '')
+    .map(([f, v]) => [f, v.trim()] as [BulkEditableField, string]);
+  if (!entries.length || !selectedKeys.size) return { records, changed: 0, changedFields: [] };
+  let changed = 0;
+  const now = new Date().toISOString();
+  const next = records.map((r) => {
+    if (!selectedKeys.has(r.key)) return r;
+    const patch: Partial<CustomerRecord> = {};
+    for (const [field, value] of entries) {
+      if (r[field] !== value) (patch as Record<string, string>)[field] = value;
+    }
+    if (!Object.keys(patch).length) return r;
+    changed += 1;
+    return {
+      ...r,
+      ...patch,
+      ...(patch.street !== undefined ? { streetManual: true } : {}),
+      updatedAt: now,
+    };
+  });
+  return {
+    records: changed ? next : records,
+    changed,
+    changedFields: entries.map(([f]) => f),
+  };
 }
 
 const SUPP_HEADERS: Record<string, string[]> = {

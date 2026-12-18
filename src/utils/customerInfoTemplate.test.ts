@@ -393,3 +393,30 @@ test('duplicate account: detected in import/indicators/alerts/diff, manual confl
   assert.equal(duplicateAccountGroups(merged.records).length, 0);
   assert.equal(mergeDuplicateAccountGroup(parsed.records, '37810013', parsed.records[2].key), null, 'unique account: no merge');
 });
+
+test('timeline shows latest two periods, expandable; search anything; multi-column bulk edit', async () => {
+  const { visibleTimelineEntries, bulkEditCustomerRecordsMulti } = await import('./customerInfoTemplate');
+  assert.deepEqual(visibleTimelineEntries([1, 2, 3, 4, 5], 2), [4, 5], 'latest two only');
+  assert.deepEqual(visibleTimelineEntries([1, 2, 3, 4, 5], 4), [2, 3, 4, 5], 'expand older');
+  assert.deepEqual(visibleTimelineEntries([1, 2, 3], 99), [1, 2, 3], 'show all');
+  const records = parseCustomerRows(sheet([
+    row({ 'ACCOUNT ID': '0037810012', 'CUSTOMER NAME': 'إبراهيم الشمري', 'DISTRICT NAME': 'الغزالة', 'STREET NAME': 'شارع الملك فهد', 'WATER SA STATUS': 'Active' }),
+    row({ 'ACCOUNT ID': '2', 'CUSTOMER NAME': 'سارة', 'DISTRICT NAME': 'حي آخر', 'WATER SA STATUS': 'Stopped' }),
+  ])).records;
+  records[0].mobile = '0501234567';
+  // Search by anything, multi-word AND, Arabic folding, Arabic digits.
+  assert.equal(filterCustomerRecords(records, { query: 'ابراهيم الغزاله' }).length, 1);
+  assert.equal(filterCustomerRecords(records, { query: 'الملك active' }).length, 1);
+  assert.equal(filterCustomerRecords(records, { query: '٠٥٠١٢٣٤' }).length, 1);
+  assert.equal(filterCustomerRecords(records, { query: 'ابراهيم stopped' }).length, 0);
+  const multi = bulkEditCustomerRecordsMulti(
+    records, new Set([records[0].key, records[1].key]),
+    { district: 'حي واحد', street: 'شارع واحد', meterStatus: 'ON' }
+  );
+  assert.equal(multi.changed, 2);
+  assert.deepEqual(multi.changedFields, ['district', 'street', 'meterStatus']);
+  assert.equal(multi.records[0].district, 'حي واحد');
+  assert.equal(multi.records[0].street, 'شارع واحد');
+  assert.equal(multi.records[0].streetManual, true);
+  assert.equal(multi.records[1].meterStatus, 'ON');
+});
