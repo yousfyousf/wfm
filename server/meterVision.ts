@@ -1,4 +1,9 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
+import {
+  aiVisionErrorAr,
+  callAiVisionJson,
+  type AiVisionKeyEntry,
+} from './aiVisionProviders.js';
 import { parseFlowmeterImageDataUrl } from './flowmeterVision.js';
 
 /**
@@ -73,83 +78,62 @@ export function parseMeterVisionJson(rawText: string): MeterVisionExtraction {
 export async function extractMeterFromImageServer(params: {
   imageDataUrl: unknown;
   getGeminiKey?: () => string;
+  getAiVisionKeys?: () => AiVisionKeyEntry[];
   createAiClient?: (apiKey: string) => {
     models: {
       generateContent: (args: Record<string, unknown>) => Promise<{ text?: string }>;
     };
   };
+  fetchImpl?: typeof fetch;
 }): Promise<ExtractMeterResult> {
   const parsedImg = parseFlowmeterImageDataUrl(params.imageDataUrl);
   if (!parsedImg.ok) {
     return { ok: false, statusCode: 400, errorCode: 'INVALID_IMAGE', error: parsedImg.error };
   }
-  const apiKey = (params.getGeminiKey ?? (() => (process.env.GEMINI_API_KEY || '').trim()))();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return {
-      ok: false,
-      statusCode: 503,
-      errorCode: 'MISSING_GEMINI_API_KEY',
-      error:
-        'مفتاح Gemini غير مضبوط على الخادم. أدخله من الداشبورد (قسم الأمان) لتفعيل القراءة الذكية، أو أكمل بالقراءة المحلية.',
-    };
-  }
-  const ai = params.createAiClient
-    ? params.createAiClient(apiKey)
-    : new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
+  const providers: AiVisionKeyEntry[] =
+    params.getAiVisionKeys?.() ??
+    (() => {
+      const k = (params.getGeminiKey ?? (() => (process.env.GEMINI_API_KEY || '').trim()))();
+      return k ? [{ id: 'gemini-single', provider: 'gemini' as const, apiKey: k }] : [];
+    })();
   try {
-    const response = await ai.models.generateContent({
-      model: GEMINI_VISION_MODEL,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            { inlineData: { mimeType: parsedImg.mimeType, data: parsedImg.base64Data } },
-            {
-              text: 'اقرأ رقم العداد (8 أرقام) وإحداثيات GPS المختومة إن وجدت من هذه الصورة بدقة تامة دون أي تخمين.',
-            },
-          ],
+    const result = await callAiVisionJson({
+      providers,
+      systemInstruction: METER_OCR_SYSTEM_INSTRUCTION,
+      userText:
+        'اقرأ رقم العداد (8 أرقام) وإحداثيات GPS المختومة إن وجدت من هذه الصورة بدقة تامة دون أي تخمين. رقم العداد يذهب إلى حقل meterNumber، وخط العرض إلى latitude، وخط الطول إلى longitude.',
+      jsonShape:
+        '{"meterNumber":"12345678 أو null","latitude":null,"longitude":null,"isClear":true,"confidence":0.99,"warningAr":""}',
+      mimeType: parsedImg.mimeType,
+      base64Data: parsedImg.base64Data,
+      createGeminiClient: params.createAiClient,
+      fetchImpl: params.fetchImpl,
+      geminiSchema: {
+        type: Type.OBJECT,
+        properties: {
+          meterNumber: { type: Type.STRING, nullable: true, description: 'رقم العداد: 8 أرقام بالضبط، أو null إذا لم يكن واضحاً تماماً.' },
+          latitude: { type: Type.NUMBER, nullable: true, description: 'خط العرض المختوم أو null.' },
+          longitude: { type: Type.NUMBER, nullable: true, description: 'خط الطول المختوم أو null.' },
+          isClear: { type: Type.BOOLEAN, description: 'true فقط إذا كانت الأرقام الثمانية واضحة بثقة.' },
+          confidence: { type: Type.NUMBER, description: 'درجة الثقة من 0 إلى 1.' },
+          warningAr: { type: Type.STRING, description: 'تنبيه عربي عند عدم الوضوح.' },
         },
-      ],
-      config: {
-        systemInstruction: METER_OCR_SYSTEM_INSTRUCTION,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            meterNumber: {
-              type: Type.STRING,
-              nullable: true,
-              description: 'رقم العداد: 8 أرقام بالضبط، أو null إذا لم يكن واضحاً تماماً.',
-            },
-            latitude: { type: Type.NUMBER, nullable: true, description: 'خط العرض المختوم أو null.' },
-            longitude: { type: Type.NUMBER, nullable: true, description: 'خط الطول المختوم أو null.' },
-            isClear: { type: Type.BOOLEAN, description: 'true فقط إذا كانت الأرقام الثمانية واضحة بثقة.' },
-            confidence: { type: Type.NUMBER, description: 'درجة الثقة من 0 إلى 1.' },
-            warningAr: { type: Type.STRING, description: 'تنبيه عربي عند عدم الوضوح.' },
-          },
-          required: ['meterNumber', 'latitude', 'longitude', 'isClear', 'confidence', 'warningAr'],
-        },
-      },
+        required: ['meterNumber', 'latitude', 'longitude', 'isClear', 'confidence', 'warningAr'],
+      } as unknown as Record<string, unknown>,
     });
     return {
       ok: true,
       statusCode: 200,
-      model: GEMINI_VISION_MODEL,
-      extraction: parseMeterVisionJson(response.text || ''),
+      model: result.model,
+      extraction: parseMeterVisionJson(result.text),
     };
   } catch (err) {
-    const rawMsg = err instanceof Error ? err.message : String(err);
-    const isAuthErr = /api[_\s-]?key|unauthorized|permission|403|401/i.test(rawMsg);
-    const isQuota = /quota|rate|429|resource_exhausted/i.test(rawMsg);
+    const e = aiVisionErrorAr(err);
     return {
       ok: false,
-      statusCode: isAuthErr ? 401 : isQuota ? 429 : 502,
-      errorCode: isAuthErr ? 'GEMINI_AUTH_ERROR' : isQuota ? 'GEMINI_QUOTA' : 'GEMINI_VISION_ERROR',
-      error: isAuthErr
-        ? 'مفتاح Gemini غير صالح أو يفتقد الصلاحيات — غيّره من الداشبورد (قسم الأمان).'
-        : isQuota
-          ? 'بلغ مفتاح Gemini حد الاستخدام المجاني مؤقتاً — القراءة المحلية تعمل، وحاول لاحقاً.'
-          : 'تعذرت القراءة الذكية حالياً — القراءة المحلية تعمل.',
+      statusCode: e.statusCode,
+      errorCode: e.errorCode === 'MISSING_AI_API_KEY' ? 'MISSING_GEMINI_API_KEY' : e.errorCode,
+      error: e.error,
     };
   }
 }

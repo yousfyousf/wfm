@@ -50,6 +50,18 @@ export interface WhatsAppSettings {
   telegramWebhookSecretEnc?: string;
   /** AES-GCM ciphertext of owner-entered Gemini API key; never returned. */
   geminiApiKeyEnc?: string;
+  /**
+   * Owner-entered free AI vision keys (Gemini/OpenRouter/Groq/Mistral),
+   * in priority order. keyEnc is AES-GCM ciphertext, never returned.
+   */
+  aiApiKeys?: Array<{
+    id: string;
+    provider: string;
+    label?: string;
+    model?: string;
+    keyEnc: string;
+    enabled: boolean;
+  }>;
   updatedAt: string;
 }
 
@@ -111,6 +123,31 @@ export function sanitizeWhatsAppSettings(raw: unknown): WhatsAppSettings {
       : {}),
     ...(sanitizeTextField(m.geminiApiKeyEnc, 600)
       ? { geminiApiKeyEnc: sanitizeTextField(m.geminiApiKeyEnc, 600) }
+      : {}),
+    ...(Array.isArray(m.aiApiKeys)
+      ? {
+          aiApiKeys: m.aiApiKeys
+            .filter((e: unknown) => e && typeof e === 'object')
+            .slice(0, 12)
+            .map((e: Record<string, unknown>) => ({
+              id: sanitizeTextField(e.id, 80),
+              provider: sanitizeTextField(e.provider, 30),
+              ...(sanitizeTextField(e.label, 60)
+                ? { label: sanitizeTextField(e.label, 60) }
+                : {}),
+              ...(sanitizeTextField(e.model, 120)
+                ? { model: sanitizeTextField(e.model, 120) }
+                : {}),
+              keyEnc: sanitizeTextField(e.keyEnc, 600),
+              enabled: e.enabled !== false,
+            }))
+            .filter(
+              (e) =>
+                e.id &&
+                e.keyEnc &&
+                ['gemini', 'openrouter', 'groq', 'mistral'].includes(e.provider)
+            ),
+        }
       : {}),
     ...(sanitizeTextField(m.lastAlertError, 300)
       ? { lastAlertError: sanitizeTextField(m.lastAlertError, 300) }

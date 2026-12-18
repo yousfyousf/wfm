@@ -124,6 +124,11 @@ import {
 } from './server/envConfig.js';
 import { extractFlowmeterReadingFromImageServer } from './server/flowmeterVision.js';
 import { extractMeterFromImageServer } from './server/meterVision.js';
+import {
+  AI_VISION_PROVIDERS,
+  isAiVisionProvider,
+  type AiVisionKeyEntry,
+} from './server/aiVisionProviders.js';
 import { createSecurityMonitor, isBanExemptPath } from './server/securityMonitor.js';
 import { collectPythonFiles } from './server/pythonAppFiles.js';
 import {
@@ -147,7 +152,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.74';
+const APP_VERSION = '2.0.75';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -575,12 +580,48 @@ async function startServer() {
       serverEnv.dashboardSigningSecret
     ) ||
     (process.env.GEMINI_API_KEY || '').trim();
+  // All owner-entered free AI vision keys (several per provider allowed),
+  // in dashboard order, then legacy single Gemini key, then env keys.
+  // Values never leave the server.
+  const resolvedAiVisionKeys = (): AiVisionKeyEntry[] => {
+    const settings = whatsAppSettingsStore.get();
+    const out: AiVisionKeyEntry[] = [];
+    for (const e of settings.aiApiKeys ?? []) {
+      if (!e.enabled || !isAiVisionProvider(e.provider)) continue;
+      const apiKey = decryptAutomationSecret(e.keyEnc, serverEnv.dashboardSigningSecret);
+      if (apiKey) out.push({ id: e.id, provider: e.provider, apiKey, model: e.model, label: e.label });
+    }
+    const legacy = decryptAutomationSecret(
+      settings.geminiApiKeyEnc,
+      serverEnv.dashboardSigningSecret
+    );
+    if (legacy && !out.some((e) => e.apiKey === legacy)) {
+      out.push({ id: 'legacy-gemini', provider: 'gemini', apiKey: legacy });
+    }
+    for (const [provider, meta] of Object.entries(AI_VISION_PROVIDERS)) {
+      const apiKey = (process.env[meta.envKey] || '').trim();
+      if (apiKey && !out.some((e) => e.apiKey === apiKey)) {
+        out.push({ id: `env-${provider}`, provider: provider as AiVisionKeyEntry['provider'], apiKey });
+      }
+    }
+    return out;
+  };
   const publicAutomationSettings = () => {
     const settings = whatsAppSettingsStore.get();
-    const { telegramBotTokenEnc, telegramWebhookSecretEnc, geminiApiKeyEnc, ...rest } =
+    const { telegramBotTokenEnc, telegramWebhookSecretEnc, geminiApiKeyEnc, aiApiKeys, ...rest } =
       settings;
     return {
       ...rest,
+      // Metadata only — key values/ciphertext are never returned.
+      aiApiKeys: (aiApiKeys ?? []).map((e) => ({
+        id: e.id,
+        provider: e.provider,
+        label: e.label ?? '',
+        model: e.model ?? '',
+        enabled: e.enabled,
+        source: 'dashboard',
+      })),
+      aiVisionConfigured: resolvedAiVisionKeys().length > 0,
       geminiKeyConfigured: Boolean(resolvedGeminiKey()),
       geminiKeySource: decryptAutomationSecret(
         geminiApiKeyEnc,
@@ -1927,7 +1968,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         ? null
         : 'لا توجد قاعدة بيانات دائمة (DATABASE_URL): طلبات المزامنة والمنشورات والرسائل والملاحظات والقوالب قد تُفقد عند كل تحديث/إعادة نشر.',
       emailConfigured: serverEnv.emailConfigured,
-      geminiConfigured: Boolean(resolvedGeminiKey()),
+      geminiConfigured: resolvedAiVisionKeys().length > 0,
       dataDirWritable: (() => { try { fs.accessSync(serverDataDir, fs.constants.W_OK); return true; } catch { return false; } })(),
       security: securityMonitor.status(),
     });
@@ -4541,6 +4582,58 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         : body.clearGeminiApiKey === true
           ? { geminiApiKeyEnc: undefined }
           : {}),
+      ...(() => {
+        const current = whatsAppSettingsStore.get().aiApiKeys ?? [];
+        const add = body.aiApiKeyAdd as
+          | { provider?: unknown; apiKey?: unknown; label?: unknown; model?: unknown }
+          | undefined;
+        if (
+          add &&
+          isAiVisionProvider(add.provider) &&
+          typeof add.apiKey === 'string' &&
+          add.apiKey.trim().length >= 10 &&
+          current.length < 12
+        ) {
+          return {
+            aiApiKeys: [
+              ...current,
+              {
+                id: `ai-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+                provider: add.provider,
+                label: typeof add.label === 'string' ? add.label.slice(0, 60) : '',
+                model: typeof add.model === 'string' ? add.model.slice(0, 120) : '',
+                keyEnc: encryptAutomationSecret(
+                  add.apiKey.trim(),
+                  serverEnv.dashboardSigningSecret
+                ),
+                enabled: true,
+              },
+            ],
+          };
+        }
+        if (typeof body.aiApiKeyRemoveId === 'string') {
+          return { aiApiKeys: current.filter((e) => e.id !== body.aiApiKeyRemoveId) };
+        }
+        const toggle = body.aiApiKeyToggle as { id?: unknown; enabled?: unknown } | undefined;
+        if (toggle && typeof toggle.id === 'string') {
+          return {
+            aiApiKeys: current.map((e) =>
+              e.id === toggle.id ? { ...e, enabled: toggle.enabled === true } : e
+            ),
+          };
+        }
+        const move = body.aiApiKeyMove as { id?: unknown; dir?: unknown } | undefined;
+        if (move && typeof move.id === 'string' && (move.dir === -1 || move.dir === 1)) {
+          const idx = current.findIndex((e) => e.id === move.id);
+          const swap = idx + (move.dir as number);
+          if (idx >= 0 && swap >= 0 && swap < current.length) {
+            const next = [...current];
+            [next[idx], next[swap]] = [next[swap], next[idx]];
+            return { aiApiKeys: next };
+          }
+        }
+        return {};
+      })(),
     });
     void settings;
     await whatsAppSettingsStore.flushPersistence().catch(() => undefined);
@@ -6214,7 +6307,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       }
 
       const result = await extractFlowmeterReadingFromImageServer({
-        getGeminiKey: resolvedGeminiKey,
+        getAiVisionKeys: resolvedAiVisionKeys,
         imageDataUrl: body.imageDataUrl,
         hintLocation:
           typeof body.hintLocation === 'string' ? body.hintLocation : undefined,
@@ -6254,7 +6347,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         return;
       }
       const result = await extractMeterFromImageServer({
-        getGeminiKey: resolvedGeminiKey,
+        getAiVisionKeys: resolvedAiVisionKeys,
         imageDataUrl: body.imageDataUrl,
       });
       res.status(result.statusCode || 200).json(result);

@@ -1,4 +1,9 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
+import {
+  aiVisionErrorAr,
+  callAiVisionJson,
+  type AiVisionKeyEntry,
+} from './aiVisionProviders.js';
 
 export const FLOWMETER_VISION_MODEL =
   (process.env.GEMINI_VISION_MODEL || '').trim() || 'gemini-2.5-flash';
@@ -216,138 +221,65 @@ export async function extractFlowmeterReadingFromImageServer(params: {
   imageDataUrl: unknown;
   hintLocation?: string;
   getGeminiKey?: () => string;
+  getAiVisionKeys?: () => AiVisionKeyEntry[];
   createAiClient?: (apiKey: string) => {
     models: {
       generateContent: (args: Record<string, unknown>) => Promise<{ text?: string }>;
     };
   };
+  fetchImpl?: typeof fetch;
 }): Promise<ExtractFlowmeterReadingResult> {
   const parsedImg = parseFlowmeterImageDataUrl(params.imageDataUrl);
   if (!parsedImg.ok) {
-    return {
-      ok: false,
-      statusCode: 400,
-      errorCode: 'INVALID_IMAGE',
-      error: parsedImg.error,
-    };
+    return { ok: false, statusCode: 400, errorCode: 'INVALID_IMAGE', error: parsedImg.error };
   }
-
-  const getKey =
-    params.getGeminiKey ?? (() => (process.env.GEMINI_API_KEY || '').trim());
-  const apiKey = getKey();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return {
-      ok: false,
-      statusCode: 503,
-      errorCode: 'MISSING_GEMINI_API_KEY',
-      error:
-        'مفتاح GEMINI_API_KEY غير مضبوط على الخادم. يرجى إضافته في الإعدادات لتفعيل القراءة التلقائية، ويمكنك إدخال القراءة يدوياً الآن.',
-    };
-  }
-
-  const ai = params.createAiClient
-    ? params.createAiClient(apiKey)
-    : new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
-      });
-
+  const providers: AiVisionKeyEntry[] =
+    params.getAiVisionKeys?.() ??
+    (() => {
+      const k = (params.getGeminiKey ?? (() => (process.env.GEMINI_API_KEY || '').trim()))();
+      return k ? [{ id: 'gemini-single', provider: 'gemini' as const, apiKey: k }] : [];
+    })();
   const hint = params.hintLocation?.trim()
     ? `الموقع / القرية المحددة: "${params.hintLocation.trim()}". `
     : '';
-
   try {
-    const response = await ai.models.generateContent({
-      model: FLOWMETER_VISION_MODEL,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              inlineData: {
-                mimeType: parsedImg.mimeType,
-                data: parsedImg.base64Data,
-              },
-            },
-            {
-              text: `${hint}اقرأ القيمة التراكمية للفلوميتر من هذه الصورة بدقة تامة واتبع قواعد القراءة حسب نوع العداد دون أي تخمين لأرقام غير واضحة.`,
-            },
-          ],
+    const result = await callAiVisionJson({
+      providers,
+      systemInstruction: FLOWMETER_OCR_SYSTEM_INSTRUCTION,
+      userText: `${hint}اقرأ القيمة التراكمية للفلوميتر من هذه الصورة بدقة تامة واتبع قواعد القراءة حسب نوع العداد دون أي تخمين لأرقام غير واضحة. القراءة التراكمية النهائية تذهب إلى حقل reading (وهي التي تُعبَّأ في حقل «بعد»)، والنص الظاهر إلى rawDisplayText.`,
+      jsonShape:
+        '{"reading":12345.6,"rawDisplayText":"12345.6","meterType":"ModMAG","multiplierApplied":"لا يوجد","isClear":true,"confidence":0.99,"warningAr":""}',
+      mimeType: parsedImg.mimeType,
+      base64Data: parsedImg.base64Data,
+      createGeminiClient: params.createAiClient,
+      fetchImpl: params.fetchImpl,
+      geminiSchema: {
+        type: Type.OBJECT,
+        properties: {
+          reading: { type: Type.NUMBER, nullable: true, description: 'القراءة التراكمية النهائية للفلوميتر بعد تطبيق الفاصلة ومعامل الضرب إن وجد، أو null إذا لم تكن واضحة.' },
+          rawDisplayText: { type: Type.STRING, description: 'النص والأرقام الظاهرة على الشاشة كما هي.' },
+          meterType: { type: Type.STRING, description: 'نوع العداد المرجح.' },
+          multiplierApplied: { type: Type.STRING, description: 'معامل الضرب المطبق إن وجد (مثل x10 أو لا يوجد).' },
+          isClear: { type: Type.BOOLEAN, description: 'true فقط إذا كانت الأرقام التراكمية واضحة ومقروءة بثقة.' },
+          confidence: { type: Type.NUMBER, description: 'درجة الثقة من 0 إلى 1.' },
+          warningAr: { type: Type.STRING, description: 'تنبيه عربي عند عدم الوضوح.' },
         },
-      ],
-      config: {
-        systemInstruction: FLOWMETER_OCR_SYSTEM_INSTRUCTION,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            reading: {
-              type: Type.NUMBER,
-              nullable: true,
-              description:
-                'القراءة التراكمية النهائية للفلوميتر بعد تطبيق الفاصلة ومعامل الضرب إن وجد، أو null إذا لم تكن واضحة.',
-            },
-            rawDisplayText: {
-              type: Type.STRING,
-              description: 'النص والأرقام الظاهرة على الشاشة كما هي.',
-            },
-            meterType: {
-              type: Type.STRING,
-              description:
-                'نوع العداد المرجح (مثل شاشة LCD سطرين Q/∑+، Badger M5000، Siemens MAG 8000، ميكانيكي R100HV، إلخ).',
-            },
-            multiplierApplied: {
-              type: Type.STRING,
-              description: 'معامل الضرب المطبق إن وجد (مثل x10 أو x100 أو لا يوجد).',
-            },
-            isClear: {
-              type: Type.BOOLEAN,
-              description: 'true فقط إذا كانت الأرقام التراكمية واضحة ومقروءة بثقة.',
-            },
-            confidence: {
-              type: Type.NUMBER,
-              description: 'درجة الثقة من 0 إلى 1.',
-            },
-            warningAr: {
-              type: Type.STRING,
-              description: 'تنبيه عربي للمشغل إذا كانت القراءة غير واضحة أو تتطلب مراجعة يدوية.',
-            },
-          },
-          required: [
-            'reading',
-            'rawDisplayText',
-            'meterType',
-            'multiplierApplied',
-            'isClear',
-            'confidence',
-            'warningAr',
-          ],
-        },
-      },
+        required: ['reading', 'rawDisplayText', 'meterType', 'multiplierApplied', 'isClear', 'confidence', 'warningAr'],
+      } as unknown as Record<string, unknown>,
     });
-
-    const extraction = parseFlowmeterVisionJson(response.text || '');
     return {
       ok: true,
       statusCode: 200,
-      model: FLOWMETER_VISION_MODEL,
-      extraction,
+      model: result.model,
+      extraction: parseFlowmeterVisionJson(result.text),
     };
   } catch (err) {
-    const rawMsg = err instanceof Error ? err.message : String(err);
-    const isAuthErr =
-      /api[_\s-]?key|unauthorized|permission|403|401/i.test(rawMsg);
+    const e = aiVisionErrorAr(err);
     return {
       ok: false,
-      statusCode: isAuthErr ? 401 : 502,
-      errorCode: isAuthErr ? 'GEMINI_AUTH_ERROR' : 'GEMINI_VISION_ERROR',
-      error: isAuthErr
-        ? 'مفتاح GEMINI_API_KEY غير صالح أو يفتقد الصلاحيات — يرجى إدخال القراءة يدوياً أو فحص المفتاح.'
-        : 'تعذر استخراج قراءة الفلوميتر من الصورة حالياً — يمكنك إدخال القراءة يدوياً مباشرة.',
+      statusCode: e.statusCode,
+      errorCode: e.errorCode === 'MISSING_AI_API_KEY' ? 'MISSING_GEMINI_API_KEY' : e.errorCode,
+      error: e.error,
     };
   }
 }

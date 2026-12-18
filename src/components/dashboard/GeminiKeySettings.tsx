@@ -1,16 +1,32 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { KeyRound, Loader2, ShieldCheck, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, KeyRound, Loader2, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import {
   getJsonFromBackendEndpoints,
   patchJsonToBackendEndpoints,
 } from '../../utils/telemetrySync';
 
 /**
- * Owner-only Gemini API key entry (Youssef 2026-12-18 13:25).
- * The key is sent once to the server, stored encrypted in server
- * secrets, and never shown again — this card only ever displays
- * whether a key is configured and where it came from.
+ * Owner-only free AI vision keys (Youssef 2026-12-18 13:43-13:44):
+ * several keys, several per provider (Gemini/OpenRouter/Groq/Mistral),
+ * used in rotation with automatic switch on free-limit/failure.
+ * Keys are sent once, stored encrypted in server secrets, and never
+ * shown again — this card only displays provider/label/model/state.
  */
+const PROVIDERS = [
+  { id: 'gemini', label: 'Gemini (Google AI Studio)', model: 'gemini-2.5-flash' },
+  { id: 'openrouter', label: 'OpenRouter (مجاني)', model: 'qwen/qwen2.5-vl-72b-instruct:free' },
+  { id: 'groq', label: 'Groq (مجاني)', model: 'meta-llama/llama-4-scout-17b-16e-instruct' },
+  { id: 'mistral', label: 'Mistral (مجاني)', model: 'pixtral-12b-2409' },
+] as const;
+
+interface AiKeyMeta {
+  id: string;
+  provider: string;
+  label?: string;
+  model?: string;
+  enabled: boolean;
+}
+
 export default function GeminiKeySettings({
   isEn,
   authHeaders,
@@ -20,21 +36,24 @@ export default function GeminiKeySettings({
   authHeaders: () => Record<string, string> | undefined;
   showToast: (kind: 'success' | 'error', message: string) => void;
 }) {
-  const [configured, setConfigured] = useState<boolean | null>(null);
-  const [source, setSource] = useState<string | null>(null);
+  const [keys, setKeys] = useState<AiKeyMeta[] | null>(null);
+  const [provider, setProvider] = useState<string>('gemini');
   const [draft, setDraft] = useState('');
+  const [label, setLabel] = useState('');
+  const [model, setModel] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const apply = useCallback((settings?: { aiApiKeys?: AiKeyMeta[] }) => {
+    if (settings) setKeys(settings.aiApiKeys ?? []);
+  }, []);
 
   const load = useCallback(async () => {
     const res = await getJsonFromBackendEndpoints<{
       ok?: boolean;
-      settings?: { geminiKeyConfigured?: boolean; geminiKeySource?: string | null };
+      settings?: { aiApiKeys?: AiKeyMeta[] };
     }>('/api/dashboard/whatsapp-settings', { headers: authHeaders(), timeoutMs: 15_000 });
-    if (res.ok && res.data?.settings) {
-      setConfigured(Boolean(res.data.settings.geminiKeyConfigured));
-      setSource(res.data.settings.geminiKeySource ?? null);
-    }
-  }, [authHeaders]);
+    if (res.ok) apply(res.data?.settings);
+  }, [authHeaders, apply]);
 
   useEffect(() => {
     void load();
@@ -45,23 +64,26 @@ export default function GeminiKeySettings({
     try {
       const res = await patchJsonToBackendEndpoints<{
         ok?: boolean;
-        settings?: { geminiKeyConfigured?: boolean; geminiKeySource?: string | null };
+        settings?: { aiApiKeys?: AiKeyMeta[] };
       }>('/api/dashboard/whatsapp-settings', payload, {
         headers: authHeaders(),
         timeoutMs: 15_000,
       });
       if (res.ok) {
         setDraft('');
-        setConfigured(Boolean(res.data?.settings?.geminiKeyConfigured));
-        setSource(res.data?.settings?.geminiKeySource ?? null);
+        apply(res.data?.settings);
         showToast('success', isEn ? successEn : successAr);
       } else {
-        showToast('error', isEn ? 'Could not save the key.' : 'تعذّر حفظ المفتاح.');
+        showToast('error', isEn ? 'Could not save.' : 'تعذّر الحفظ.');
       }
     } finally {
       setBusy(false);
     }
   };
+
+  const providerLabel = (id: string) =>
+    PROVIDERS.find((p) => p.id === id)?.label ?? id;
+  const defaultModel = PROVIDERS.find((p) => p.id === provider)?.model ?? '';
 
   return (
     <section
@@ -70,39 +92,128 @@ export default function GeminiKeySettings({
     >
       <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
         <KeyRound className="w-5 h-5 text-sky-500" />
-        <span>{isEn ? 'Gemini key for smart photo reading' : 'مفتاح Gemini للقراءة الذكية للصور'}</span>
+        <span>
+          {isEn
+            ? 'Free AI keys for smart photo reading'
+            : 'مفاتيح الذكاء المجانية للقراءة الذكية للصور'}
+        </span>
       </h2>
       <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
         {isEn
-          ? 'Paste your free Gemini API key here. It is stored encrypted in server secrets only, is never shown again after saving, and powers meter-number, flowmeter and GPS reading together with the on-device OCR. To change it, paste a new key and save.'
-          : 'الصق مفتاح Gemini المجاني هنا. يُحفظ مشفّرًا في أسرار الخادم فقط، ولا يظهر أبدًا بعد الحفظ، ويشغّل قراءة رقم العداد والفلوميتر والإحداثيات مع القراءة المحلية على الجهاز. لتغييره الصق مفتاحًا جديدًا واحفظ.'}
+          ? 'Add several free keys — even several from the same provider (e.g. multiple Google AI Studio keys). They are stored encrypted in server secrets only, never shown again, used in rotation, and the app switches automatically when one hits its free limit or fails. Order = priority.'
+          : 'أضف عدة مفاتيح مجانية — حتى عدة مفاتيح من نفس المزود (مثل عدة مفاتيح Google AI Studio). تُحفظ مشفّرة في أسرار الخادم فقط ولا تظهر أبدًا بعد الحفظ، وتُستخدم بالتناوب، ويبدّل البرنامج تلقائيًا عند بلوغ حد مجاني أو فشل. الترتيب = الأولوية.'}
       </p>
-      <div className="text-xs flex items-center gap-2" role="status">
-        {configured === null ? (
-          <span className="text-slate-500">{isEn ? 'Checking…' : 'جارٍ التحقق…'}</span>
-        ) : configured ? (
-          <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 font-semibold">
-            <ShieldCheck className="w-4 h-4" />
+
+      <div className="space-y-2" role="status">
+        {keys === null ? (
+          <span className="text-xs text-slate-500">{isEn ? 'Checking…' : 'جارٍ التحقق…'}</span>
+        ) : keys.length === 0 ? (
+          <span className="text-xs text-amber-700 dark:text-amber-300 font-semibold">
             {isEn
-              ? `Key configured (${source === 'dashboard' ? 'from dashboard' : 'from server secrets'}) — smart reading is on.`
-              : `المفتاح مضبوط (${source === 'dashboard' ? 'من الداشبورد' : 'من أسرار الخادم'}) — القراءة الذكية تعمل.`}
+              ? 'No keys yet — photo reading uses on-device OCR only.'
+              : 'لا توجد مفاتيح بعد — قراءة الصور بالمحلي فقط.'}
           </span>
         ) : (
-          <span className="text-amber-700 dark:text-amber-300 font-semibold">
-            {isEn
-              ? 'No key yet — photo reading uses on-device OCR only.'
-              : 'لا يوجد مفتاح بعد — قراءة الصور بالمحلي فقط.'}
-          </span>
+          keys.map((k, i) => (
+            <div
+              key={k.id}
+              className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-300/60 dark:border-slate-700 px-3 py-2 text-xs"
+            >
+              <ShieldCheck className="w-4 h-4 text-emerald-600" />
+              <span className="font-bold text-slate-900 dark:text-white">
+                {i + 1}. {providerLabel(k.provider)}
+                {k.label ? ` — ${k.label}` : ''}
+              </span>
+              <span dir="ltr" className="text-slate-500">
+                {k.model || PROVIDERS.find((p) => p.id === k.provider)?.model}
+              </span>
+              <label className="inline-flex items-center gap-1 ms-auto">
+                <input
+                  type="checkbox"
+                  checked={k.enabled}
+                  disabled={busy}
+                  onChange={(e) =>
+                    void save(
+                      { aiApiKeyToggle: { id: k.id, enabled: e.target.checked } },
+                      'اتحدّثت حالة المفتاح.',
+                      'Key state updated.'
+                    )
+                  }
+                />
+                {isEn ? 'Enabled' : 'مفعّل'}
+              </label>
+              <button
+                type="button"
+                disabled={busy || i === 0}
+                aria-label={isEn ? 'Move up' : 'تقديم'}
+                onClick={() =>
+                  void save({ aiApiKeyMove: { id: k.id, dir: -1 } }, 'اتغيّر الترتيب.', 'Order updated.')
+                }
+                className="p-1 disabled:opacity-40"
+              >
+                <ArrowUp className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                disabled={busy || i === keys.length - 1}
+                aria-label={isEn ? 'Move down' : 'تأخير'}
+                onClick={() =>
+                  void save({ aiApiKeyMove: { id: k.id, dir: 1 } }, 'اتغيّر الترتيب.', 'Order updated.')
+                }
+                className="p-1 disabled:opacity-40"
+              >
+                <ArrowDown className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void save({ aiApiKeyRemoveId: k.id }, 'اتشال المفتاح.', 'Key removed.')
+                }
+                className="inline-flex items-center gap-1 text-red-600 dark:text-red-300 font-semibold"
+              >
+                <Trash2 className="w-4 h-4" />
+                {isEn ? 'Remove' : 'إزالة'}
+              </button>
+            </div>
+          ))
         )}
       </div>
+
       <div className="flex flex-wrap items-center gap-2">
+        <select
+          value={provider}
+          onChange={(e) => setProvider(e.target.value)}
+          className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/60 px-3 py-2 text-sm text-slate-900 dark:text-white"
+        >
+          {PROVIDERS.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+        <input
+          type="text"
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+          placeholder={isEn ? 'Label (optional)' : 'اسم تمييزي (اختياري)'}
+          className="w-36 rounded-xl border border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/60 px-3 py-2 text-sm text-slate-900 dark:text-white"
+        />
+        <input
+          type="text"
+          dir="ltr"
+          value={model}
+          onChange={(e) => setModel(e.target.value)}
+          placeholder={defaultModel}
+          className="w-56 rounded-xl border border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/60 px-3 py-2 text-sm text-slate-900 dark:text-white"
+        />
         <input
           type="password"
           autoComplete="off"
           dir="ltr"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder={isEn ? 'Paste the new Gemini key…' : 'الصق مفتاح Gemini الجديد…'}
+          placeholder={isEn ? 'Paste the free API key…' : 'الصق المفتاح المجاني…'}
           className="flex-1 min-w-[220px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/60 px-3 py-2 text-sm text-slate-900 dark:text-white"
         />
         <button
@@ -110,33 +221,23 @@ export default function GeminiKeySettings({
           disabled={busy || draft.trim().length < 10}
           onClick={() =>
             void save(
-              { geminiApiKey: draft.trim() },
-              'اتحفظ المفتاح في أسرار الخادم — القراءة الذكية تعمل الآن.',
-              'Key saved to server secrets — smart reading is on.'
+              {
+                aiApiKeyAdd: {
+                  provider,
+                  apiKey: draft.trim(),
+                  label: label.trim(),
+                  model: model.trim(),
+                },
+              },
+              'اتحفظ المفتاح في أسرار الخادم — القراءة الذكية تعمل بالتناوب.',
+              'Key saved to server secrets — smart reading rotates across keys.'
             )
           }
           className="inline-flex items-center gap-1 rounded-xl bg-sky-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
         >
-          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
-          {isEn ? 'Save key' : 'حفظ المفتاح'}
+          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+          {isEn ? 'Add key' : 'إضافة مفتاح'}
         </button>
-        {configured && source === 'dashboard' && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              void save(
-                { clearGeminiApiKey: true },
-                'اتشال مفتاح الداشبورد.',
-                'Dashboard key removed.'
-              )
-            }
-            className="inline-flex items-center gap-1 rounded-xl border border-red-400/60 px-3 py-2 text-sm font-semibold text-red-600 dark:text-red-300 disabled:opacity-50"
-          >
-            <Trash2 className="w-4 h-4" />
-            {isEn ? 'Remove' : 'إزالة'}
-          </button>
-        )}
       </div>
     </section>
   );

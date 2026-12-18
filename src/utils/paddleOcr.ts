@@ -75,6 +75,11 @@ function assetBases(): string[] {
     const root = new URL('/ocr-paddle/', document.location.origin).href;
     if (!bases.includes(root)) bases.push(root);
   } catch { /* file:// */ }
+  // Windows/Android apps load from file:// / app assets where fetch of
+  // .onnx/.wasm can be blocked — fall back to the live server copy
+  // (CORS-open static assets), same as the API endpoints do.
+  const live = 'https://service-99999999999999999-171805764837.asia-southeast1.run.app/ocr-paddle/';
+  if (!bases.includes(live)) bases.push(live);
   return bases;
 }
 

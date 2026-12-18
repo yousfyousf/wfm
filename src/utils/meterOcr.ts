@@ -240,6 +240,9 @@ async function getWorker(): Promise<OcrWorker> {
         const root = new URL('/ocr/', document.location.origin).href;
         if (!bases.includes(root)) bases.push(root);
       } catch { /* file:// etc. */ }
+      // Native Windows/Android (file://): live-server copy as fallback.
+      const liveBase = 'https://service-99999999999999999-171805764837.asia-southeast1.run.app/ocr/';
+      if (!bases.includes(liveBase)) bases.push(liveBase);
       const attempts: Array<{ workerPath: string; corePath: string; langPath: string }> =
         bases.map((base) => ({
           workerPath: `${base}worker.min.js`,
