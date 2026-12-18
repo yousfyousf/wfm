@@ -1581,6 +1581,40 @@ export function applySupplementaryImport(
   return { records: records.map((r) => updates.get(r.key) || r), summary };
 }
 
+
+/** بيانات مكتملة: حساب واسم وعداد وحي وشارع وإحداثيات وجوال وهوية وميلاد. */
+export function isCustomerDataComplete(r: CustomerRecord): boolean {
+  return Boolean(
+    r.accountId?.trim() && r.customerName?.trim() && r.meterId?.trim() &&
+    r.district?.trim() && r.street?.trim() && r.coords &&
+    r.mobile?.trim() && r.nationalId?.trim() && r.birthDate?.trim()
+  );
+}
+
+export interface CustomerExportGroup {
+  id: string;
+  label: string;
+  records: CustomerRecord[];
+}
+
+/** One-click Excel export groups (Youssef 2026-12-18): meter ON/OFF,
+ *  water Active or not, sewer Active or not, complete/incomplete data. */
+export function customerExportGroups(records: CustomerRecord[]): CustomerExportGroup[] {
+  const isActive = (v: string) => (v || '').trim().toLowerCase() === 'active';
+  const meterIs = (v: string) => (r: CustomerRecord) =>
+    (r.meterStatus || '').trim().toUpperCase() === v;
+  return [
+    { id: 'meter-on', label: 'عدادات ON', records: records.filter(meterIs('ON')) },
+    { id: 'meter-off', label: 'عدادات OFF', records: records.filter(meterIs('OFF')) },
+    { id: 'water-active', label: 'مياه Active', records: records.filter((r) => isActive(r.waterSaStatus)) },
+    { id: 'water-not-active', label: 'مياه غير Active', records: records.filter((r) => !isActive(r.waterSaStatus)) },
+    { id: 'sewer-active', label: 'صرف Active', records: records.filter((r) => isActive(r.sewerSaStatus)) },
+    { id: 'sewer-not-active', label: 'صرف غير Active', records: records.filter((r) => !isActive(r.sewerSaStatus)) },
+    { id: 'complete', label: 'بيانات مكتملة', records: records.filter(isCustomerDataComplete) },
+    { id: 'incomplete', label: 'بيانات غير مكتملة', records: records.filter((r) => !isCustomerDataComplete(r)) },
+  ];
+}
+
 export function identityCompleteness(records: CustomerRecord[]): { total: number; nationalId: number; mobile: number; birthDate: number; complete: number } {
   return {
     total: records.length,

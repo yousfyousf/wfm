@@ -505,3 +505,24 @@ test('dedupe account/meter: keep newest update, meter stays on newest customer, 
   assert.equal(kept.meterHistory?.[0].customerName, 'قديم');
   assert.equal(kept.meterHistory?.[0].accountId, '100');
 });
+
+test('export groups: meter ON/OFF, water/sewer Active or not, complete/incomplete (2026-12-18)', async () => {
+  const { customerExportGroups, isCustomerDataComplete } = await import('./customerInfoTemplate');
+  const base = parseCustomerRows(sheet([row({})])).records[0];
+  const complete = {
+    ...base, accountId: '1', customerName: 'أ', meterId: '10000001', district: 'الغزالة',
+    street: 'شارع 1', coords: { lat: 26.7, lng: 41.4, source: 'manual' as const },
+    mobile: '05', nationalId: '10', birthDate: '1999-01-01',
+    meterStatus: 'ON', waterSaStatus: 'Active', sewerSaStatus: 'Stopped',
+  };
+  const incomplete = { ...complete, accountId: '2', mobile: '', meterStatus: 'OFF', waterSaStatus: '', sewerSaStatus: 'Active' };
+  assert.equal(isCustomerDataComplete(complete), true);
+  assert.equal(isCustomerDataComplete(incomplete), false);
+  const groups = Object.fromEntries(customerExportGroups([complete, incomplete]).map((g) => [g.id, g.records.length]));
+  assert.deepEqual(groups, {
+    'meter-on': 1, 'meter-off': 1,
+    'water-active': 1, 'water-not-active': 1,
+    'sewer-active': 1, 'sewer-not-active': 1,
+    complete: 1, incomplete: 1,
+  });
+});

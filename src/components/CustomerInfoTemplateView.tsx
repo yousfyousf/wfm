@@ -48,6 +48,8 @@ import {
   customerRecordUpdatedAt,
   type BulkEditableField,
   replacedMeterColumnCount,
+  customerExportGroups,
+  isCustomerDataComplete,
 } from '../utils/customerInfoTemplate';
 import { loadIdbValue, loadIdbValueResult, saveIdbValue } from '../utils/appStorage';
 import { compressImageFileToDataUrl } from '../utils/socialClient';
@@ -122,6 +124,7 @@ export function CustomerInfoTemplateView({
   const [reviewOnly, setReviewOnly] = useState(false);
   const [dupAccountOnly, setDupAccountOnly] = useState(false);
   const [dupCustomerOnly, setDupCustomerOnly] = useState(false);
+  const [completeness, setCompleteness] = useState('');
   const [listening, setListening] = useState(false);
   const [dataSaver, setDataSaverState] = useState(isDataSaverOn());
   const [syncStatus, setSyncStatus] = useState('');
@@ -245,12 +248,14 @@ export function CustomerInfoTemplateView({
       const keys = new Set(duplicateCustomerGroups(state.records).flatMap((g) => g.records.map((r) => r.key)));
       list = list.filter((r) => keys.has(r.key));
     }
+    if (completeness === 'complete') list = list.filter(isCustomerDataComplete);
+    if (completeness === 'incomplete') list = list.filter((r) => !isCustomerDataComplete(r));
     if (suspiciousOnly) {
       const keys = new Set(suspiciousCoordinateRecords(state.records).map((r) => r.key));
       list = list.filter((r) => keys.has(r.key));
     }
     return list;
-  }, [state.records, query, district, branch, waterStatus, meterStatus, sewerStatus, smart, customerClass, premiseType, noMeter, staleRead, missingPhotosOnly, suspiciousOnly, reviewOnly, dupAccountOnly, dupCustomerOnly, alerts]);
+  }, [state.records, query, district, branch, waterStatus, meterStatus, sewerStatus, smart, customerClass, premiseType, noMeter, staleRead, missingPhotosOnly, suspiciousOnly, reviewOnly, dupAccountOnly, dupCustomerOnly, completeness, alerts]);
   const pageRecords = filtered.slice(page * pageSize, (page + 1) * pageSize);
   const branches = useMemo(() => [...new Set(state.records.map((r) => r.branch).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ar')), [state.records]);
   const districts = useMemo(
@@ -797,7 +802,7 @@ export function CustomerInfoTemplateView({
     if (editing?.key === rec.key) setEditing(next);
   };
 
-  const exportExcel = async (records: CustomerRecord[] = state.records) => {
+  const exportExcel = async (records: CustomerRecord[] = state.records, label?: string) => {
     setBusy(true);
     try {
       const ExcelJS = (await import('exceljs')).default;
@@ -831,7 +836,7 @@ export function CustomerInfoTemplateView({
       const url = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
       const a = document.createElement('a');
       a.href = url;
-      a.download = `بيانات العملاء والعدادات${records.length !== state.records.length ? ' - مفلترة' : ''} - ${new Date().toISOString().slice(0, 10)}.xlsx`;
+      a.download = `بيانات العملاء والعدادات${label ? ` - ${label}` : records.length !== state.records.length ? ' - مفلترة' : ''} - ${new Date().toISOString().slice(0, 10)}.xlsx`;
       a.click();
       URL.revokeObjectURL(url);
     } finally {
@@ -978,6 +983,11 @@ export function CustomerInfoTemplateView({
             <option value="ON">ON</option>
             <option value="OFF">OFF</option>
           </select>
+          <select value={completeness} onChange={(e) => { setCompleteness(e.target.value); setPage(0); }} className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-1.5" data-testid="customer-info-completeness-filter">
+            <option value="">اكتمال البيانات: الكل</option>
+            <option value="complete">بيانات مكتملة</option>
+            <option value="incomplete">بيانات غير مكتملة</option>
+          </select>
           <select value={smart} onChange={(e) => { setSmart(e.target.value); setPage(0); }} className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-1.5">
             <option value="">ذكي/عادي: الكل</option>
             <option value="Y">عداد ذكي</option>
@@ -1023,7 +1033,7 @@ export function CustomerInfoTemplateView({
           </button>
           <button type="button" onClick={() => setShowLastSummary((v) => !v)} className="rounded-xl border border-sky-400 text-sky-700 dark:text-sky-300 px-3 py-1.5 font-bold">ملخص آخر رفع</button>
           <button type="button" className="rounded-xl border border-slate-300 dark:border-slate-600 px-3 py-1.5 font-bold"
-            onClick={() => { setQuery(''); setDistrict(''); setBranch(''); setWaterStatus(''); setSewerStatus(''); setMeterStatus(''); setSmart(''); setCustomerClass(''); setPremiseType(''); setNoMeter(false); setStaleRead(false); setMissingPhotosOnly(false); setSuspiciousOnly(false); setReviewOnly(false); setDupAccountOnly(false); setDupCustomerOnly(false); setPage(0); }}>
+            onClick={() => { setQuery(''); setDistrict(''); setBranch(''); setWaterStatus(''); setSewerStatus(''); setMeterStatus(''); setSmart(''); setCustomerClass(''); setPremiseType(''); setNoMeter(false); setStaleRead(false); setMissingPhotosOnly(false); setSuspiciousOnly(false); setReviewOnly(false); setDupAccountOnly(false); setDupCustomerOnly(false); setCompleteness(''); setPage(0); }}>
             مسح كل الفلاتر
           </button>
           <label className="inline-flex items-center gap-1.5 font-bold">صفوف الصفحة
@@ -1038,6 +1048,14 @@ export function CustomerInfoTemplateView({
           <button type="button" disabled={busy || filtered.length === 0} onClick={() => void exportExcel(filtered)} className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40 px-3 py-1.5 font-bold disabled:opacity-50">
             <Download className="w-3.5 h-3.5" /> قائمة مهام Excel من الفلتر ({filtered.length.toLocaleString('en-US')})
           </button>
+          {customerExportGroups(state.records).map((group) => (
+            <button key={group.id} type="button" disabled={busy || group.records.length === 0}
+              onClick={() => void exportExcel(group.records, group.label)}
+              data-testid={`customer-info-export-${group.id}`}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600/15 text-sky-700 dark:text-sky-300 border border-sky-500/40 px-3 py-1.5 font-bold disabled:opacity-50">
+              <Download className="w-3.5 h-3.5" /> تصدير {group.label} ({group.records.length.toLocaleString('en-US')})
+            </button>
+          ))}
           <button type="button" disabled={busy || state.records.length === 0} onClick={() => void exportStoppedReadings()} data-testid="customer-info-stopped-export" className="inline-flex items-center gap-1.5 rounded-xl bg-red-600/15 text-red-700 dark:text-red-300 border border-red-500/40 px-3 py-1.5 font-bold disabled:opacity-50">
             <Download className="w-3.5 h-3.5" /> تصدير العدادات الواقفة عن القراءة ({stoppedReadingMeters(state.records, state.executionDate).length.toLocaleString('en-US')})
           </button>
