@@ -170,6 +170,8 @@ import {
 import {
   deleteIdbValue,
   loadIdbValue,
+  loadIdbValueResult,
+  requestPersistentStorage,
   mergePreservedActivityLogs,
   mergePreservedCustomColumns,
   mergePreservedReports,
@@ -864,12 +866,17 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    // Never write before hydration: the mount write of the initial state
+    // clobbered the localStorage list, which then blocked the IndexedDB
+    // copy from ever being restored (templates vanished after updates).
+    if (!storageHydratedRef.current) return;
+    if (failedIdbKeysRef.current.has(IDB_CUSTOM_TEMPLATES_KEY)) return;
     try {
       localStorage.setItem('balaghat_applied_template_tabs_v1', JSON.stringify(appliedTemplateTabs));
     } catch {}
-    if (storageHydratedRef.current) {
-      void saveIdbValue(IDB_CUSTOM_TEMPLATES_KEY, appliedTemplateTabs);
-    }
+    void saveIdbValue(IDB_CUSTOM_TEMPLATES_KEY, appliedTemplateTabs, {
+      allowEmptyOverwrite: true,
+    });
   }, [appliedTemplateTabs]);
 
   useEffect(() => {
@@ -897,10 +904,12 @@ export default function App() {
   }, [appliedTemplateTabs, isDefaultWorkspaceHidden, pinnedPrimaryTabId]);
 
   useEffect(() => {
+    if (!storageHydratedRef.current) return;
+    if (failedIdbKeysRef.current.has(IDB_TEMPLATE_SCHEMAS_KEY)) return;
     saveTemplateSchemasMap(templateSchemasMap);
-    if (storageHydratedRef.current) {
-      void saveIdbValue(IDB_TEMPLATE_SCHEMAS_KEY, templateSchemasMap);
-    }
+    void saveIdbValue(IDB_TEMPLATE_SCHEMAS_KEY, templateSchemasMap, {
+      allowEmptyOverwrite: true,
+    });
   }, [templateSchemasMap]);
 
   useEffect(() => {
@@ -1129,6 +1138,10 @@ export default function App() {
   const [newlyAddedReportIds, setNewlyAddedReportIds] = useState<string[]>([]);
   const [storageHydrated, setStorageHydrated] = useState<boolean>(false);
   const storageHydratedRef = useRef<boolean>(false);
+  // IndexedDB keys whose load FAILED at startup: their in-memory state may
+  // be an empty fallback, so save effects must not persist over the stored
+  // copy until a load succeeds (2026-12-18: data vanished after updates).
+  const failedIdbKeysRef = useRef<Set<string>>(new Set());
   const [whatsAppImportOpen, setWhatsAppImportOpen] = useState(false);
   const [pendingDelaySubmission, setPendingDelaySubmission] = useState<{
     draftSnapshot: ReportDraft;
@@ -1699,7 +1712,10 @@ export default function App() {
 
   useEffect(() => {
     if (!storageHydratedRef.current) return;
-    void saveIdbValue(IDB_ACTIVITY_LOGS_KEY, activityLogs).then((saved) => {
+    if (failedIdbKeysRef.current.has(IDB_ACTIVITY_LOGS_KEY)) return;
+    void saveIdbValue(IDB_ACTIVITY_LOGS_KEY, activityLogs, {
+      allowEmptyOverwrite: true,
+    }).then((saved) => {
       let serialized = '';
       try { serialized = JSON.stringify(activityLogs); } catch { serialized = ''; }
       if (saved && shouldDropLocalStorageCopy(serialized)) {
@@ -1827,7 +1843,8 @@ export default function App() {
     } catch {
       // ignore
     }
-    void saveIdbValue(IDB_CUSTOM_COLS_KEY, customColumns);
+    if (failedIdbKeysRef.current.has(IDB_CUSTOM_COLS_KEY)) return;
+    void saveIdbValue(IDB_CUSTOM_COLS_KEY, customColumns, { allowEmptyOverwrite: true });
   }, [customColumns, storageHydrated]);
 
   const [columnOrder, setColumnOrder] = useState<string[]>(() => {
@@ -1881,7 +1898,8 @@ export default function App() {
     } catch {
       // ignore
     }
-    void saveIdbValue(IDB_CUSTOM_EXCEL_ORDER_KEY, columnOrder);
+    if (failedIdbKeysRef.current.has(IDB_CUSTOM_EXCEL_ORDER_KEY)) return;
+    void saveIdbValue(IDB_CUSTOM_EXCEL_ORDER_KEY, columnOrder, { allowEmptyOverwrite: true });
   }, [columnOrder, storageHydrated]);
 
   useEffect(() => {
@@ -1892,7 +1910,8 @@ export default function App() {
       // ignore
     }
     setStoredColumnTitles(columnTitles);
-    void saveIdbValue(IDB_COLUMN_TITLES_KEY, columnTitles);
+    if (failedIdbKeysRef.current.has(IDB_COLUMN_TITLES_KEY)) return;
+    void saveIdbValue(IDB_COLUMN_TITLES_KEY, columnTitles, { allowEmptyOverwrite: true });
   }, [columnTitles, storageHydrated]);
 
   useEffect(() => {
@@ -1905,7 +1924,8 @@ export default function App() {
     } catch {
       // ignore
     }
-    void saveIdbValue(IDB_HIDDEN_EXCEL_COLUMNS_KEY, hiddenColumns);
+    if (failedIdbKeysRef.current.has(IDB_HIDDEN_EXCEL_COLUMNS_KEY)) return;
+    void saveIdbValue(IDB_HIDDEN_EXCEL_COLUMNS_KEY, hiddenColumns, { allowEmptyOverwrite: true });
   }, [hiddenColumns, storageHydrated]);
 
   const handleDeleteAnyExcelColumn = (
@@ -2147,6 +2167,11 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
+        const loadTracked = async <T,>(key: string): Promise<T | null> => {
+          const result = await loadIdbValueResult<T>(key);
+          if (!result.ok) failedIdbKeysRef.current.add(key);
+          return result.value;
+        };
         const [
           idbReports,
           idbActivityLogs,
@@ -2158,15 +2183,15 @@ export default function App() {
           idbTemplates,
           idbSchemas,
         ] = await Promise.all([
-          loadIdbValue<ReportRecord[]>(IDB_REPORTS_KEY),
-          loadIdbValue<ActivityLogEntry[]>(IDB_ACTIVITY_LOGS_KEY),
-          loadIdbValue<CustomColumn[]>(IDB_CUSTOM_COLS_KEY),
+          loadTracked<ReportRecord[]>(IDB_REPORTS_KEY),
+          loadTracked<ActivityLogEntry[]>(IDB_ACTIVITY_LOGS_KEY),
+          loadTracked<CustomColumn[]>(IDB_CUSTOM_COLS_KEY),
           loadSyncQueueWithIdbFallback(),
-          loadIdbValue<string[]>(IDB_CUSTOM_EXCEL_ORDER_KEY),
-          loadIdbValue<Record<string, string>>(IDB_COLUMN_TITLES_KEY),
-          loadIdbValue<string[]>(IDB_HIDDEN_EXCEL_COLUMNS_KEY),
-          loadIdbValue<Array<{ id: string; name: string; template: PublicSharedTemplate }>>(IDB_CUSTOM_TEMPLATES_KEY),
-          loadIdbValue<Record<string, TemplateWorkspaceSchema>>(IDB_TEMPLATE_SCHEMAS_KEY),
+          loadTracked<string[]>(IDB_CUSTOM_EXCEL_ORDER_KEY),
+          loadTracked<Record<string, string>>(IDB_COLUMN_TITLES_KEY),
+          loadTracked<string[]>(IDB_HIDDEN_EXCEL_COLUMNS_KEY),
+          loadTracked<Array<{ id: string; name: string; template: PublicSharedTemplate }>>(IDB_CUSTOM_TEMPLATES_KEY),
+          loadTracked<Record<string, TemplateWorkspaceSchema>>(IDB_TEMPLATE_SCHEMAS_KEY),
           hydrateTelemetryQueueFromIdb(),
           hydrateSocialOutboxesFromIdb(),
           hydrateNotesFromIdb(),
@@ -2274,6 +2299,14 @@ export default function App() {
         if (!cancelled) {
           storageHydratedRef.current = true;
           setStorageHydrated(true);
+          void requestPersistentStorage();
+          if (failedIdbKeysRef.current.size > 0) {
+            setDriveBackupToast({
+              type: 'error',
+              message:
+                'تعذّرت قراءة بعض البيانات المحلية المحفوظة، فلم يُكتب فوقها حتى لا تضيع. أعد تشغيل البرنامج، وإن استمرت المشكلة لا تحذف بيانات المتصفح/التطبيق.',
+            });
+          }
         }
       }
     })();
@@ -2284,6 +2317,9 @@ export default function App() {
 
   useEffect(() => {
     if (!storageHydratedRef.current || isAppLocked) return;
+    // Load failed at startup: in-memory reports may be a partial/empty
+    // fallback — never persist them over the stored copy.
+    if (failedIdbKeysRef.current.has(IDB_REPORTS_KEY)) return;
     if (appLockEnabled) {
       if (activeCryptoKeyRef.current) {
         void saveEncryptedReportsPayload(reports, activeCryptoKeyRef.current);
@@ -2300,7 +2336,9 @@ export default function App() {
         // ignore quota error; IndexedDB below holds the full copy
       }
     }
-    void saveIdbValue(IDB_REPORTS_KEY, reports).then((saved) => {
+    void saveIdbValue(IDB_REPORTS_KEY, reports, {
+      allowEmptyOverwrite: true,
+    }).then((saved) => {
       // Large report sets live in IndexedDB (+ Neon workspace sync once
       // approved); keeping a second copy in localStorage exhausts quota.
       if (saved && shouldDropLocalStorageCopy(serializedReports)) {
@@ -2924,6 +2962,41 @@ export default function App() {
   columnTitlesRef.current = columnTitles;
   const activityLogsRef = useRef<ActivityLogEntry[]>(activityLogs);
   activityLogsRef.current = activityLogs;
+
+  // Flush local data to IndexedDB when the app is hidden/closed or the
+  // desktop updater asks, so the newest records are on disk before an
+  // update restart instead of only in memory.
+  useEffect(() => {
+    const flushLocalData = () => {
+      if (!storageHydratedRef.current) return;
+      if (!failedIdbKeysRef.current.has(IDB_REPORTS_KEY)) {
+        void saveIdbValue(IDB_REPORTS_KEY, reportsRef.current, {
+          allowEmptyOverwrite: true,
+        });
+      }
+      if (!failedIdbKeysRef.current.has(IDB_ACTIVITY_LOGS_KEY)) {
+        void saveIdbValue(IDB_ACTIVITY_LOGS_KEY, activityLogsRef.current, {
+          allowEmptyOverwrite: true,
+        });
+      }
+      if (!failedIdbKeysRef.current.has(IDB_CUSTOM_COLS_KEY)) {
+        void saveIdbValue(IDB_CUSTOM_COLS_KEY, customColumnsRef.current, {
+          allowEmptyOverwrite: true,
+        });
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushLocalData();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('beforeunload', flushLocalData);
+    window.addEventListener('wfm:flush-local-data', flushLocalData);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('beforeunload', flushLocalData);
+      window.removeEventListener('wfm:flush-local-data', flushLocalData);
+    };
+  }, []);
   const flushPromiseRef = useRef<Promise<void> | null>(null);
   const pendingFlushRequestedRef = useRef<boolean>(false);
   const flushChainDepthRef = useRef<number>(0);

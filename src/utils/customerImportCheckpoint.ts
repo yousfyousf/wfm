@@ -18,7 +18,7 @@ export interface CheckpointStorage {
 }
 
 const idbStorage: CheckpointStorage = {
-  save: (k, v) => saveIdbValue(k, v),
+  save: (k, v) => saveIdbValue(k, v, { allowEmptyOverwrite: true }),
   load: (k) => loadIdbValue(k),
   remove: (k) => deleteIdbValue(k),
   keys: () => listIdbKeys(),

@@ -50,19 +50,90 @@ function openAppDb(): Promise<IDBDatabase | null> {
   });
 }
 
-export async function saveIdbValue<T>(key: string, value: T): Promise<boolean> {
+/**
+ * Empty-overwrite guard (2026-12-18, Youssef: «كل تحديث البيانات بتختفي»):
+ * a dataset whose IndexedDB copy failed to load hydrates as empty, and the
+ * save effect then wrote that empty state over the full stored copy —
+ * permanently. Saving an empty array/object over a non-empty stored value
+ * is therefore refused unless the caller explicitly allows it (a real
+ * user delete-all after a successful load, a drained queue, a checkpoint).
+ */
+export function isEmptyStoredValue(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (Array.isArray(value)) return value.length === 0;
+  if (typeof value === 'object') {
+    const rec = value as Record<string, unknown>;
+    const main = Array.isArray(rec.records)
+      ? rec.records
+      : Array.isArray(rec.entries)
+        ? rec.entries
+        : null;
+    if (main) {
+      if (main.length > 0) return false;
+      // records empty but trash/snapshots/history still hold data: the
+      // state object itself is not empty (e.g. last record deleted to trash).
+      return !Object.entries(rec).some(
+        ([k, v]) =>
+          k !== 'records' &&
+          k !== 'entries' &&
+          ((Array.isArray(v) && v.length > 0) ||
+            (v !== null && typeof v === 'object' && Object.keys(v as object).length > 0))
+      );
+    }
+    return Object.keys(rec).length === 0;
+  }
+  return false;
+}
+
+export function emptyOverwriteBlocked(
+  existing: unknown,
+  next: unknown,
+  allowEmptyOverwrite?: boolean
+): boolean {
+  if (allowEmptyOverwrite) return false;
+  return isEmptyStoredValue(next) && !isEmptyStoredValue(existing);
+}
+
+export interface SaveIdbOptions {
+  allowEmptyOverwrite?: boolean;
+}
+
+export async function saveIdbValue<T>(
+  key: string,
+  value: T,
+  options?: SaveIdbOptions
+): Promise<boolean> {
   const db = await openAppDb();
   if (!db) return false;
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      store.put(value, key);
+      let blocked = false;
+      const write = () => {
+        if (!blocked) store.put(value, key);
+      };
+      if (isEmptyStoredValue(value) && !options?.allowEmptyOverwrite) {
+        const getReq = store.get(key);
+        getReq.onsuccess = () => {
+          blocked = emptyOverwriteBlocked(getReq.result, value, options?.allowEmptyOverwrite);
+          write();
+        };
+        getReq.onerror = () => {
+          blocked = true;
+        };
+      } else {
+        write();
+      }
       tx.oncomplete = () => {
         db.close();
-        resolve(true);
+        resolve(!blocked);
       };
       tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+      tx.onabort = () => {
         db.close();
         resolve(false);
       };
@@ -73,28 +144,63 @@ export async function saveIdbValue<T>(key: string, value: T): Promise<boolean> {
   });
 }
 
-export async function loadIdbValue<T>(key: string): Promise<T | null> {
-  const db = await openAppDb();
-  if (!db) return null;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.get(key);
-      req.onsuccess = () => {
-        const val = req.result === undefined ? null : (req.result as T);
-        db.close();
-        resolve(val);
-      };
-      req.onerror = () => {
-        db.close();
-        resolve(null);
-      };
-    } catch {
-      db.close();
-      resolve(null);
+export type LoadIdbResult<T> =
+  | { ok: true; value: T | null }
+  | { ok: false; value: null };
+
+/**
+ * Load that distinguishes "absent" from "failed": callers must not persist
+ * state over a key whose load failed. Retries once (a blocked open during
+ * an update/restart is usually transient).
+ */
+export async function loadIdbValueResult<T>(key: string): Promise<LoadIdbResult<T>> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const db = await openAppDb();
+    if (db) {
+      const result = await new Promise<LoadIdbResult<T>>((resolve) => {
+        try {
+          const tx = db.transaction(STORE_NAME, 'readonly');
+          const req = tx.objectStore(STORE_NAME).get(key);
+          req.onsuccess = () => {
+            const val = req.result === undefined ? null : (req.result as T);
+            db.close();
+            resolve({ ok: true, value: val });
+          };
+          req.onerror = () => {
+            db.close();
+            resolve({ ok: false, value: null });
+          };
+        } catch {
+          db.close();
+          resolve({ ok: false, value: null });
+        }
+      });
+      if (result.ok) return result;
     }
-  });
+    if (attempt === 0) await new Promise((r) => setTimeout(r, 400));
+  }
+  return { ok: false, value: null };
+}
+
+export async function loadIdbValue<T>(key: string): Promise<T | null> {
+  const result = await loadIdbValueResult<T>(key);
+  return result.value;
+}
+
+/**
+ * Ask the browser/WebView to keep this origin's storage (localStorage +
+ * IndexedDB) instead of evicting it under pressure or after inactivity.
+ * Best-effort; resolves to whether storage is persisted.
+ */
+export async function requestPersistentStorage(): Promise<boolean> {
+  try {
+    const storage = (globalThis as { navigator?: Navigator }).navigator?.storage;
+    if (!storage?.persist) return false;
+    if (storage.persisted && (await storage.persisted())) return true;
+    return await storage.persist();
+  } catch {
+    return false;
+  }
 }
 
 export async function listIdbKeys(): Promise<string[]> {

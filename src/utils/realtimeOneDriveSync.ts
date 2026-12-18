@@ -235,7 +235,7 @@ export function saveSyncQueue(
   }
   idbQueueWriteChain = idbQueueWriteChain
     .catch(() => false)
-    .then(() => saveIdbValue(IDB_SYNC_QUEUE_KEY, bounded));
+    .then(() => saveIdbValue(IDB_SYNC_QUEUE_KEY, bounded, { allowEmptyOverwrite: true }));
   notifyOutboxChanged();
 }
 

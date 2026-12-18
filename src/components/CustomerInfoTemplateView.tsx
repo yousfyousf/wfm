@@ -48,7 +48,7 @@ import {
   customerRecordUpdatedAt,
   type BulkEditableField,
 } from '../utils/customerInfoTemplate';
-import { loadIdbValue, saveIdbValue } from '../utils/appStorage';
+import { loadIdbValue, loadIdbValueResult, saveIdbValue } from '../utils/appStorage';
 import { compressImageFileToDataUrl } from '../utils/socialClient';
 import { decodeMeterBarcode, meterNumberFromFileName } from '../utils/meterBarcode';
 import { readMeterNumberByOcr } from '../utils/meterOcr';
@@ -142,7 +142,17 @@ export function CustomerInfoTemplateView({
     CustomerImportCheckpoint.load().then((cp) => {
       if (alive && cp) setResumeCheckpoint(cp);
     });
-    loadIdbValue<CustomerInfoState>(storageKey).then((saved) => {
+    loadIdbValueResult<CustomerInfoState>(storageKey).then((result) => {
+      const saved = result.value;
+      if (!result.ok) {
+        // Load failed: keep the loading state (persist is unreachable)
+        // instead of showing an empty template whose next save would
+        // overwrite the stored customer data.
+        if (alive) {
+          onNotify?.('error', 'تعذّرت قراءة بيانات العملاء المحفوظة محليًا، فلم يُكتب فوقها حتى لا تضيع. أعد فتح القالب أو أعد تشغيل البرنامج.');
+        }
+        return;
+      }
       if (alive && saved && Array.isArray(saved.records)) {
         // Already-stored swapped coords (map showed another country)
         // are repaired once; manual confirmed coords untouched.

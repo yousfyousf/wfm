@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Search, ScanBarcode, X, Download } from 'lucide-react';
-import { loadIdbValue, listIdbKeys, saveIdbValue } from '../utils/appStorage';
+import { loadIdbValue, loadIdbValueResult, listIdbKeys, saveIdbValue } from '../utils/appStorage';
 import { compressImageFileToDataUrl } from '../utils/socialClient';
 import type { CustomerInfoState, CustomerRecord } from '../utils/customerInfoTemplate';
 import type { ReportRecord } from '../utils/reportLogic';
@@ -140,7 +140,8 @@ export function MeterSearchView({
         seen.add(r.id);
         return true;
       });
-      const savedRegistry = await loadIdbValue<MeterRegistryState>(REGISTRY_KEY);
+      const registryResult = await loadIdbValueResult<MeterRegistryState>(REGISTRY_KEY);
+      const savedRegistry = registryResult.value;
       // Universal meter index: gather 8-digit meter numbers from EVERY
       // template's stored data (reports, customers, quantities, any
       // custom template) so any meter search finds it with its source.
@@ -190,8 +191,11 @@ export function MeterSearchView({
       }
       const baseRegistry = savedRegistry?.entries ? savedRegistry : EMPTY_METER_REGISTRY;
       const mergedRegistry = mergeMeterRegistry(baseRegistry, collected);
-      if (mergedRegistry.added > 0) {
+      if (mergedRegistry.added > 0 && registryResult.ok) {
         await saveIdbValue(REGISTRY_KEY, mergedRegistry.state);
+      }
+      if (!registryResult.ok) {
+        onNotify?.('error', 'تعذّرت قراءة سجل العدادات المحفوظ محليًا، فلم يُكتب فوقه حتى لا تضيع الصور المسجلة. أعد فتح القالب أو أعد تشغيل البرنامج.');
       }
       setRegistry(mergedRegistry.state);
       setCustomers(customerStates);

@@ -7,6 +7,7 @@ const https = require('https');
 const net = require('net');
 const { spawn } = require('child_process');
 const { createResumableDownload } = require('./resumableDownload.cjs');
+const { resolveDataDir } = require('./dataDir.cjs');
 
 // Must match "appId" in desktop-electron/package.json: Windows only shows
 // notifications for the AppUserModelID registered by the installer shortcut.
@@ -44,7 +45,14 @@ function resolveDefaultBackupDir() {
   return path.join(app.getPath('documents'), 'BalaghatTrackerBackups');
 }
 
-const customDataPath = resolvePortableDataDir();
+// Adopt whichever known location already holds the user's storage
+// (portable beside-EXE or setup %APPDATA%), else one stable location —
+// launching a downloaded EXE from a new folder must not start empty.
+const customDataPath =
+  resolveDataDir({
+    appDataDir: (() => { try { return app.getPath('appData'); } catch { return ''; } })(),
+    portableDir: process.env.PORTABLE_EXECUTABLE_DIR || '',
+  }) || resolvePortableDataDir();
 try {
   fs.mkdirSync(customDataPath, { recursive: true });
   app.setPath('userData', customDataPath);
@@ -1306,6 +1314,18 @@ ipcMain.handle('install-in-app-update', async (event, { downloadUrl, expectedSiz
       }
     }
     sendProgress(100, 'جاري تثبيت التحديث وإعادة تشغيل البرنامج...');
+    // Flush the renderer's local data to disk before quitting for the
+    // update, so the newest records survive the restart.
+    try {
+      if (mainWindowRef && !mainWindowRef.isDestroyed()) {
+        await mainWindowRef.webContents.executeJavaScript(
+          "window.dispatchEvent(new Event('wfm:flush-local-data'))"
+        );
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+      }
+    } catch {
+      // renderer busy/gone: stored data is already guarded against loss
+    }
     const isSetupInstaller = /setup/i.test(safeFileName);
     const child = isSetupInstaller
       ? spawn(tempInstallerPath, ['/S'], {
