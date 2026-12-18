@@ -682,7 +682,7 @@ export function buildContentSecurityPolicy(options?: { isProduction?: boolean })
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' data: https://fonts.gstatic.com",
     "img-src 'self' data: blob: https:",
-    "connect-src 'self' https://*.run.app https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.github.com https://raw.githubusercontent.com https://backend.composio.dev https://cdn.jsdelivr.net https://tessdata.projectnaptha.com https://huggingface.co https://*.hf.co ws: wss:",
+    "connect-src 'self' https://*.run.app https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.github.com https://raw.githubusercontent.com https://backend.composio.dev https://cdn.jsdelivr.net https://tessdata.projectnaptha.com https://huggingface.co https://*.hf.co https://nominatim.openstreetmap.org ws: wss:",
     "frame-ancestors 'self' https://aistudio.google.com",
     "worker-src 'self' blob: https://cdn.jsdelivr.net",
     "object-src 'none'",

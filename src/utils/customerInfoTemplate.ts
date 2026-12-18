@@ -69,6 +69,8 @@ export interface CustomerRecord {
   replacedMeters?: Array<{ meterId: string; replacedAt: string }>;
   identityManual?: boolean;
   streetManual?: boolean;
+  /** District edited by hand / approved from map naming; imports never overwrite. */
+  districtManual?: boolean;
   /** Added/edited by hand in the app; imports never silently drop these. */
   manual?: boolean;
   updatedAt?: string;
@@ -301,6 +303,7 @@ export function mergeDuplicateAccountGroup(
     if (!kept.coords && r.coords) kept.coords = r.coords;
     if (r.identityManual) kept.identityManual = true;
     if (r.streetManual && r.street) { kept.street = r.street; kept.streetManual = true; }
+    if (r.districtManual && r.district) { kept.district = r.district; kept.districtManual = true; }
     if (r.manual) kept.manual = true;
   }
   // Replaced-meter history: union, plus a twin's different current
@@ -787,6 +790,8 @@ export function mergeCustomerImportCounted(
       customerName: r.customerName || old.customerName,
       street: old.streetManual && old.street ? old.street : r.street,
       streetManual: old.streetManual,
+      district: old.districtManual && old.district ? old.district : r.district,
+      districtManual: old.districtManual,
       nationalId: old.identityManual && old.nationalId ? old.nationalId : (r.nationalId || old.nationalId || undefined),
       mobile: old.identityManual && old.mobile ? old.mobile : (r.mobile || old.mobile || undefined),
       birthDate: old.identityManual && old.birthDate ? old.birthDate : (r.birthDate || old.birthDate || undefined),
@@ -1280,6 +1285,7 @@ export function bulkEditCustomerRecords(
       ...r,
       [field]: value,
       ...(field === 'street' ? { streetManual: true } : {}),
+      ...(field === 'district' ? { districtManual: true } : {}),
       updatedAt: new Date().toISOString(),
     };
   });
@@ -1314,6 +1320,7 @@ export function bulkEditCustomerRecordsMulti(
       ...r,
       ...patch,
       ...(patch.street !== undefined ? { streetManual: true } : {}),
+      ...(patch.district !== undefined ? { districtManual: true } : {}),
       updatedAt: now,
     };
   });

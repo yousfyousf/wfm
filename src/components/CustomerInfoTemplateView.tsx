@@ -50,6 +50,7 @@ import { compressImageFileToDataUrl } from '../utils/socialClient';
 import { decodeMeterBarcode, meterNumberFromFileName } from '../utils/meterBarcode';
 import { readMeterNumberByOcr } from '../utils/meterOcr';
 import { SatelliteMeterMap } from './SatelliteMeterMap';
+import { reverseGeocodePlace, placeProposalFor, applyPlaceProposals, type PlaceProposal } from '../utils/reverseGeocode';
 import { startBackgroundJob, updateBackgroundJob, finishBackgroundJob, setBackgroundJobCancel } from '../utils/backgroundJobs';
 import { parseCustomerFilesFast, readWorkbookSheetsFast, applySupplementaryFileFast, cancelExcelImport, ExcelImportCancelled, type ParsedCustomerFile } from '../utils/excelImportPool';
 import { CustomerImportCheckpoint, type ResumableImport } from '../utils/customerImportCheckpoint';
@@ -100,6 +101,10 @@ export function CustomerInfoTemplateView({
   const coordFileRef = useRef<HTMLInputElement>(null);
   const [coordSummary, setCoordSummary] = useState<string | null>(null);
   const [showMap, setShowMap] = useState(false);
+  const [placeProposals, setPlaceProposals] = useState<PlaceProposal[] | null>(null);
+  const [placeApproved, setPlaceApproved] = useState<Set<string>>(new Set());
+  const [placeBusy, setPlaceBusy] = useState('');
+  const [editingPlace, setEditingPlace] = useState('');
   const [timeline, setTimeline] = useState<CustomerTimelineEntry[] | null>(null);
   const [timelineVisible, setTimelineVisible] = useState(2);
   const [pageSize, setPageSize] = useState(50);
@@ -613,6 +618,43 @@ export function CustomerInfoTemplateView({
     onNotify?.('success', `تم اعتماد الرفع: تغيّر ${counted.changed} سجلًا وثبت ${counted.unchanged} دون إعادة كتابة. الصور والإحداثيات اليدوية محفوظة.`);
   };
 
+
+  // Map naming (Youssef 2026-12-18 16:10): district/street names from
+  // the map for the filtered points, shown as proposals for his
+  // approval; manual district/street are never overwritten.
+  const proposePlaceNames = async (targets: CustomerRecord[]) => {
+    const withCoords = targets.filter((r) => r.coords);
+    if (!withCoords.length) { onNotify?.('error', 'لا إحداثيات في النتائج الحالية لتسميتها من الخريطة.'); return; }
+    setPlaceBusy(`جارٍ جلب تسمية الحي والشارع من الخريطة… 0 من ${withCoords.length.toLocaleString('en-US')}`);
+    const proposals: PlaceProposal[] = [];
+    let failed = 0;
+    for (let i = 0; i < withCoords.length; i += 1) {
+      const r = withCoords[i];
+      const shown = repairCoords(r.coords)!;
+      try {
+        const proposal = placeProposalFor(r, await reverseGeocodePlace(shown.lat, shown.lng));
+        if (proposal) proposals.push(proposal);
+      } catch { failed += 1; }
+      if (i % 10 === 9 || i === withCoords.length - 1) {
+        setPlaceBusy(`جارٍ جلب تسمية الحي والشارع من الخريطة… ${(i + 1).toLocaleString('en-US')} من ${withCoords.length.toLocaleString('en-US')}`);
+      }
+    }
+    setPlaceBusy('');
+    setPlaceProposals(proposals);
+    setPlaceApproved(new Set(proposals.map((x) => x.key)));
+    onNotify?.(proposals.length ? 'success' : 'error',
+      proposals.length
+        ? `وصلت تسمية الخريطة لـ ${proposals.length.toLocaleString('en-US')} سجلًا — راجعها ووافق على اللي يعجبك قبل الحفظ.${failed ? ` تعذّر جلب ${failed.toLocaleString('en-US')} (اتصال/حد الخدمة المجانية).` : ''}`
+        : `الخريطة ما عندهاش تسمية مختلفة للنتائج الحالية.${failed ? ` تعذّر جلب ${failed.toLocaleString('en-US')} (اتصال/حد الخدمة المجانية).` : ''}`);
+  };
+  const applyApprovedPlaceNames = async () => {
+    if (!placeProposals?.length) return;
+    const { records, changed } = applyPlaceProposals(state.records, placeProposals, placeApproved);
+    if (!changed) { onNotify?.('error', 'ما اتغيّرش حاجة — اختر مقترحًا واحدًا على الأقل للموافقة.'); return; }
+    await persist(withAudit({ ...state, records }, `تسمية الحي/الشارع من الخريطة لـ ${changed} سجلًا بموافقة يوسف`));
+    setPlaceProposals(null);
+    onNotify?.('success', `اتحفظت تسمية الخريطة في ${changed.toLocaleString('en-US')} سجلًا (الحي/الشارع) وبقت محمية من الكتابة فوقها عند رفع ملف جديد.`);
+  };
   const updateRecord = async (next: CustomerRecord): Promise<boolean> => {
     // Account number must never repeat (Youssef 2026-12-18): manual
     // add/edit is blocked when another record already carries it.
@@ -1240,6 +1282,38 @@ export function CustomerInfoTemplateView({
               onPointClick={(key) => { const rec = byKey.get(key); if (rec) setEditing(rec); }}
             />
             <div className="text-[11px] text-slate-500">أخضر: عداد ON · رمادي: غير ذلك · بنفسجي: إحداثي معدّل يدويًا أو مجموعة عدادات مجمّعة (اضغطها للتقريب)</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" disabled={Boolean(placeBusy)} onClick={() => void proposePlaceNames(pts)}
+                className="rounded-xl bg-teal-600 text-white px-3 py-2 text-xs font-bold disabled:opacity-50">
+                تسمية الحي والشارع من الخريطة للنتائج الحالية
+              </button>
+              {placeBusy && <span className="text-xs font-bold text-teal-700 dark:text-teal-300">{placeBusy}</span>}
+              <span className="text-[11px] text-slate-500">التسمية من خرائط OpenStreetMap المجانية بالعربي (خرائط جوجل محتاجة مفتاح مدفوع)، وتظهر للموافقة قبل الحفظ، ولا تكتب فوق حي/شارع عدّلته يدويًا.</span>
+            </div>
+            {placeProposals && placeProposals.length > 0 && (
+              <div className="rounded-2xl border border-teal-400/50 bg-teal-50 dark:bg-teal-500/10 p-3 space-y-2" data-testid="customer-info-place-proposals">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-extrabold">
+                  <span>تسمية الخريطة المقترحة ({placeProposals.length.toLocaleString('en-US')} سجلًا) — وافق على اللي يعجبك:</span>
+                  <button type="button" className="rounded-lg border border-teal-500 px-2 py-1 font-bold" onClick={() => setPlaceApproved(new Set(placeProposals.map((x) => x.key)))}>موافقة على الكل</button>
+                  <button type="button" className="rounded-lg border border-slate-400 px-2 py-1 font-bold" onClick={() => setPlaceApproved(new Set())}>إلغاء الكل</button>
+                  <button type="button" className="rounded-lg bg-emerald-600 text-white px-3 py-1.5 font-bold" onClick={() => void applyApprovedPlaceNames()}>حفظ الموافق عليه ({placeApproved.size.toLocaleString('en-US')})</button>
+                  <button type="button" className="rounded-lg border border-slate-400 px-2 py-1 font-bold" onClick={() => setPlaceProposals(null)}>إغلاق دون حفظ</button>
+                </div>
+                <div className="max-h-64 overflow-auto space-y-1 text-xs">
+                  {placeProposals.slice(0, 200).map((x) => (
+                    <label key={x.key} className="flex flex-wrap items-center gap-2 rounded-xl bg-white/70 dark:bg-slate-800/70 px-2 py-1.5">
+                      <input type="checkbox" checked={placeApproved.has(x.key)}
+                        onChange={(e) => setPlaceApproved((prev) => { const next = new Set(prev); if (e.target.checked) next.add(x.key); else next.delete(x.key); return next; })} />
+                      <span className="font-bold">{x.customerName || x.meterId}</span>
+                      <span>الحي: {x.currentDistrict || '—'} ← <b>{x.proposedDistrict || '—'}</b>{x.districtLocked ? ' (يدوي، محفوظ)' : ''}</span>
+                      <span>الشارع: {x.currentStreet || '—'} ← <b>{x.proposedStreet || '—'}</b>{x.streetLocked ? ' (يدوي، محفوظ)' : ''}</span>
+                      {x.area && <span className="text-slate-500">المنطقة: {x.area}</span>}
+                    </label>
+                  ))}
+                  {placeProposals.length > 200 && <p className="text-slate-500">و{(placeProposals.length - 200).toLocaleString('en-US')} سجلًا آخر — «موافقة على الكل» تشملهم.</p>}
+                </div>
+              </div>
+            )}
           </div>
         );
       })()}
@@ -1493,7 +1567,7 @@ export function CustomerInfoTemplateView({
                   <span className="font-bold text-slate-600 dark:text-slate-300">{label}</span>
                   <input
                     value={String(editing[field] ?? '')}
-                    onChange={(e) => setEditing({ ...editing, [field]: e.target.value, identityManual: editing.identityManual || ['nationalId', 'mobile', 'birthDate'].includes(field as string), streetManual: editing.streetManual || field === 'street' })}
+                    onChange={(e) => setEditing({ ...editing, [field]: e.target.value, identityManual: editing.identityManual || ['nationalId', 'mobile', 'birthDate'].includes(field as string), streetManual: editing.streetManual || field === 'street', districtManual: editing.districtManual || field === 'district' })}
                     className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-2 text-sm"
                   />
                 </label>
@@ -1513,6 +1587,30 @@ export function CustomerInfoTemplateView({
                   className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-2 text-sm font-mono" />
               </label>
               <p className="col-span-2 text-[11px] text-slate-500">تعديل الإحداثي هنا يدوي ومحفوظ: لا يُكتب فوقه عند رفع ملف عملاء أو إحداثيات جديد، وأي تعارض يظهر في ملخص الاستيراد.</p>
+              <div className="col-span-2 flex flex-wrap items-center gap-2">
+                <button type="button" disabled={!editing.coords || Boolean(editingPlace)}
+                  onClick={() => {
+                    if (!editing.coords) return;
+                    setEditingPlace('جارٍ جلب التسمية من الخريطة…');
+                    const shown = repairCoords(editing.coords)!;
+                    void reverseGeocodePlace(shown.lat, shown.lng).then((place) => {
+                      setEditingPlace('');
+                      if (!place) { onNotify?.('error', 'الخريطة ما عندهاش تسمية عند الإحداثي ده.'); return; }
+                      setEditing((prev) => prev ? {
+                        ...prev,
+                        district: prev.districtManual && prev.district ? prev.district : (place.district || prev.district),
+                        street: prev.streetManual && prev.street ? prev.street : (place.street || prev.street),
+                        districtManual: true,
+                        streetManual: true,
+                      } : prev);
+                      onNotify?.('success', `تسمية الخريطة: الحي «${place.district || '—'}» · الشارع «${place.street || '—'}»${place.area ? ` · المنطقة «${place.area}»` : ''} — راجعها واضغط حفظ.`);
+                    }).catch(() => { setEditingPlace(''); onNotify?.('error', 'تعذّر جلب التسمية من الخريطة (اتصال/حد الخدمة المجانية) — جرّب تاني بعد شوية.'); });
+                  }}
+                  className="rounded-xl bg-teal-600 text-white px-3 py-2 text-xs font-bold disabled:opacity-50">
+                  تسمية الحي والشارع من الخريطة
+                </button>
+                {editingPlace && <span className="text-xs font-bold text-teal-700 dark:text-teal-300">{editingPlace}</span>}
+              </div>
             </div>
             <div className="grid grid-cols-3 gap-3">
               {PHOTO_FIELDS.map((f) => (
