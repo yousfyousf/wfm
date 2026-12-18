@@ -1,9 +1,9 @@
 {
-  "version": "2.0.78",
-  "releaseTitle": "الإصدار v2.0.78 — مطابقة الصور المسجلة مع العملاء في أي وقت",
+  "version": "2.0.79",
+  "releaseTitle": "الإصدار v2.0.79 — مطابقة الصور المسجلة مع العملاء في أي وقت",
   "releaseNotes": "تسمية الحي والشارع من الخريطة بموافقة يوسف",
   "exeDownloadUrl": "/api/download-exe",
   "apkDownloadUrl": "/api/download-apk",
   "publishedDate": "2026-12-18",
-  "publishedAt": "2026-12-18T13:11:38Z"
+  "publishedAt": "2026-12-18T13:19:02Z"
 }

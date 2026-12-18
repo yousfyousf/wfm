@@ -82,7 +82,7 @@ try {
   const csp = version.headers.get('content-security-policy') || '';
   if (!csp.includes("'wasm-unsafe-eval'")) fail('CSP missing wasm-unsafe-eval (OCR engines would be blocked)');
   console.log('  CSP allows on-device OCR (wasm-unsafe-eval) OK');
-  for (const asset of ['det.onnx', 'rec.onnx', 'ort-wasm-simd.wasm']) {
+  for (const asset of ['det.onnx', 'rec.onnx']) {
     const res = await fetch(`${base}/ocr-paddle/${asset}`, { method: 'HEAD' });
     if (!res.ok) fail(`/ocr-paddle/${asset} not served: ${res.status}`);
   }

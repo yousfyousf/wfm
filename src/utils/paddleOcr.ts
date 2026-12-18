@@ -51,8 +51,8 @@ const CHAR_BY_INDEX: Record<number, string> = {
   6624: ' ',
 };
 
-type OrtModule = typeof import('onnxruntime-web');
-type Session = Awaited<ReturnType<OrtModule['InferenceSession']['create']>>;
+type OrtModule = any;
+type Session = any;
 
 let sessionsPromise: Promise<{ ort: OrtModule; det: Session; rec: Session }> | null = null;
 let failedAt = 0;
@@ -87,7 +87,7 @@ async function loadSessions(): Promise<{ ort: OrtModule; det: Session; rec: Sess
   if (!sessionsPromise) {
     if (Date.now() - failedAt < 5 * 60_000) throw new Error(paddleError || 'PaddleOCR unavailable');
     sessionsPromise = (async () => {
-      const ort = await import('onnxruntime-web');
+      const ort = await import(/* @vite-ignore */ 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.3/dist/esm/ort.min.js' as any);
       const cores = (navigator as any).hardwareConcurrency || 4;
       const threaded = typeof (globalThis as any).SharedArrayBuffer !== 'undefined';
       ort.env.wasm.numThreads = threaded ? Math.min(8, cores) : 1;
@@ -95,7 +95,7 @@ async function loadSessions(): Promise<{ ort: OrtModule; det: Session; rec: Sess
       let lastError: unknown = null;
       for (const base of assetBases()) {
         try {
-          ort.env.wasm.wasmPaths = base;
+          ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.3/dist/';
           const opts = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' as const };
           const det = await withTimeout(ort.InferenceSession.create(`${base}det.onnx`, opts), 60_000, 'det load');
           const rec = await withTimeout(ort.InferenceSession.create(`${base}rec.onnx`, opts), 60_000, 'rec load');
@@ -270,7 +270,7 @@ export async function paddleOcrCanvas(canvas: HTMLCanvasElement): Promise<Paddle
     const dh = Math.max(32, Math.round((canvas.height * scale) / 32) * 32);
     const detCanvas = resizedCanvas(canvas, dw, dh);
     const input = toTensor(ort, detCanvas, 0.5, 0.5);
-    const out = await withTimeout(det.run({ [det.inputNames[0]]: input }), 60_000, 'det run');
+    const out: any = await withTimeout(det.run({ [det.inputNames[0]]: input }), 60_000, 'det run');
     const tensor = out[det.outputNames[0]];
     const prob = tensor.data as Float32Array;
     const boxes = dbBoxes(prob, dw, dh, canvas.width / dw, canvas.height / dh);

@@ -83,7 +83,7 @@ async function loadModel() {
       const adapter = await gpu.requestAdapter().catch(() => null);
       if (!adapter) throw new Error('WebGPU غير متاح على هذا الجهاز/المتصفح');
       const { AutoProcessor, AutoModelForVision2Seq, RawImage } =
-        await import('@huggingface/transformers');
+        await import(/* @vite-ignore */ 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/+esm' as any);
       const processor = await AutoProcessor.from_pretrained(MODEL_ID);
       const model = await AutoModelForVision2Seq.from_pretrained(MODEL_ID, {
         dtype: { embed_tokens: 'fp16', vision_encoder: 'fp16', decoder_model_merged: 'q4' },

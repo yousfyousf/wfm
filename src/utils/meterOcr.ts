@@ -233,7 +233,7 @@ async function getWorker(): Promise<OcrWorker> {
       throw new Error(engineError || 'OCR engine unavailable');
     }
     workerPromise = (async () => {
-      const { createWorker } = await import('tesseract.js');
+      const { createWorker } = await import(/* @vite-ignore */ 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js' as any);
       const bases: string[] = [];
       try { bases.push(new URL('ocr/', document.baseURI).href); } catch { /* ignore */ }
       try {
@@ -243,19 +243,18 @@ async function getWorker(): Promise<OcrWorker> {
       // Native Windows/Android (file://): live-server copy as fallback.
       const liveBase = 'https://service-99999999999999999-171805764837.asia-southeast1.run.app/ocr/';
       if (!bases.includes(liveBase)) bases.push(liveBase);
-      const attempts: Array<{ workerPath: string; corePath: string; langPath: string }> =
-        bases.map((base) => ({
-          workerPath: `${base}worker.min.js`,
-          corePath: base.replace(/\/$/, ''),
-          langPath: base.replace(/\/$/, ''),
-        }));
-      // Free CDN fallback (same open-source engine) when self-hosted
-      // assets are unreachable from this page URL.
-      attempts.push({
+      // Engine assets come from the free CDN (not bundled — keeps the
+      // production build under AI Studio's 250MB limit); self-hosted
+      // bases remain as fallback if a copy exists on the server.
+      const attempts: Array<{ workerPath: string; corePath: string; langPath: string }> = [{
         workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
         corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',
         langPath: 'https://tessdata.projectnaptha.com/4.0.0',
-      });
+      }, ...bases.map((base) => ({
+        workerPath: `${base}worker.min.js`,
+        corePath: base.replace(/\/$/, ''),
+        langPath: base.replace(/\/$/, ''),
+      }))];
       let lastError: unknown = null;
       for (const attempt of attempts) {
         try {
