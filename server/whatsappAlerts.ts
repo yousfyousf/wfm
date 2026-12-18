@@ -48,6 +48,8 @@ export interface WhatsAppSettings {
   /** AES-GCM ciphertext only; never returned to the client. */
   telegramBotTokenEnc?: string;
   telegramWebhookSecretEnc?: string;
+  /** AES-GCM ciphertext of owner-entered Gemini API key; never returned. */
+  geminiApiKeyEnc?: string;
   updatedAt: string;
 }
 
@@ -106,6 +108,9 @@ export function sanitizeWhatsAppSettings(raw: unknown): WhatsAppSettings {
       : {}),
     ...(sanitizeTextField(m.telegramWebhookSecretEnc, 600)
       ? { telegramWebhookSecretEnc: sanitizeTextField(m.telegramWebhookSecretEnc, 600) }
+      : {}),
+    ...(sanitizeTextField(m.geminiApiKeyEnc, 600)
+      ? { geminiApiKeyEnc: sanitizeTextField(m.geminiApiKeyEnc, 600) }
       : {}),
     ...(sanitizeTextField(m.lastAlertError, 300)
       ? { lastAlertError: sanitizeTextField(m.lastAlertError, 300) }

@@ -28,6 +28,7 @@ import { normalizeMeterNumber } from './meterBarcode';
 import { normalizeSaudiCoords } from './saudiCoords';
 import { paddleOcrCanvas, paddleOcrError, paddleRecognizeOnly } from './paddleOcr';
 import { vlmReadPhoto } from './vlmOcr';
+import { readMeterWithGemini } from './geminiVisionClient';
 
 export interface MeterOcrCandidate {
   value: string;
@@ -693,6 +694,27 @@ export async function readMeterPhotoByOcr(file: File | Blob): Promise<MeterOcrRe
     // remain the fallback when Paddle is unavailable or unsure.
     const paddle = await paddleMeterPass(bitmap).catch(() => null);
     if (paddle?.number) return paddle;
+    if (paddle?.candidates?.length) {
+      // Local tiers disagree on a digit: server Gemini settles it
+      // fast instead of burning the full Tesseract ladder. A clear
+      // Gemini read matching a local candidate is accepted; a
+      // contradicting one leads the candidate list for confirmation.
+      const gemini = await readMeterWithGemini(file).catch(() => null);
+      if (gemini?.meterNumber && gemini.isClear && gemini.confidence >= 0.8) {
+        const gps =
+          paddle.gps ??
+          (gemini.latitude != null && gemini.longitude != null
+            ? { lat: gemini.latitude, lng: gemini.longitude }
+            : undefined);
+        if (paddle.candidates.includes(gemini.meterNumber)) {
+          return { number: gemini.meterNumber, hasMeterSignal: true, gps };
+        }
+        return {
+          number: '', hasMeterSignal: true, gps,
+          candidates: [gemini.meterNumber, ...paddle.candidates],
+        };
+      }
+    }
     const worker = await getWorker();
     let lastParams = '';
     for (let idx = 0; idx < OCR_ATTEMPTS.length; idx++) {
@@ -771,16 +793,45 @@ export async function readMeterPhotoByOcr(file: File | Blob): Promise<MeterOcrRe
     const digits = signalText.replace(/\D/g, '').length;
     const keywords = /SEN|HYDRUS|DIEHL|TAWM|QC|PASSED|METER/i.test(signalText);
     const candidates = ranked.slice(0, 4).map((r) => r.value);
+    // Server Gemini tier (key in server secrets only): a clear
+    // 8-digit read that does not contradict local candidates is
+    // accepted; a contradicting read becomes the top candidate for
+    // Youssef to confirm — never silently registered over a rival.
+    const gemini = await readMeterWithGemini(file).catch(() => null);
+    const geminiGps =
+      gemini?.latitude != null && gemini?.longitude != null
+        ? { lat: gemini.latitude, lng: gemini.longitude }
+        : null;
+    if (gemini?.meterNumber && gemini.isClear && gemini.confidence >= 0.8) {
+      if (candidates.length === 0 || candidates.includes(gemini.meterNumber)) {
+        return { number: gemini.meterNumber, hasMeterSignal: true, gps: gps ?? geminiGps ?? undefined };
+      }
+      candidates.unshift(gemini.meterNumber);
+    } else if (gemini?.meterNumber && !candidates.includes(gemini.meterNumber)) {
+      candidates.unshift(gemini.meterNumber);
+    }
     // Last resort: light on-device vision model. Its answer is a
     // candidate for Youssef to confirm, never auto-registered —
     // a VLM can hallucinate a plausible digit.
     const vlm = await vlmReadPhoto(file, 'meter').catch(() => null);
     if (vlm && !candidates.includes(vlm)) candidates.unshift(vlm);
-    return { number: '', hasMeterSignal: keywords || digits >= 8 || votes.size > 0 || Boolean(vlm), gps: extractGpsFromOcrText(signalText), candidates };
+    return { number: '', hasMeterSignal: keywords || digits >= 8 || votes.size > 0 || Boolean(vlm) || candidates.length > 0, gps: gps ?? geminiGps ?? undefined, candidates };
   } catch {
+    const gemini = await readMeterWithGemini(file).catch(() => null);
+    if (gemini?.meterNumber && gemini.isClear && gemini.confidence >= 0.8) {
+      return {
+        number: gemini.meterNumber,
+        hasMeterSignal: true,
+        gps:
+          gemini.latitude != null && gemini.longitude != null
+            ? { lat: gemini.latitude, lng: gemini.longitude }
+            : undefined,
+      };
+    }
     const vlm = await vlmReadPhoto(file, 'meter').catch(() => null);
-    return vlm
-      ? { number: '', hasMeterSignal: true, candidates: [vlm] }
+    const cands = [gemini?.meterNumber, vlm].filter(Boolean) as string[];
+    return cands.length
+      ? { number: '', hasMeterSignal: true, candidates: [...new Set(cands)] }
       : { number: '', hasMeterSignal: false };
   } finally {
     bitmap.close?.();

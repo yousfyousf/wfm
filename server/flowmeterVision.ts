@@ -1,6 +1,7 @@
 import { GoogleGenAI, Type } from '@google/genai';
 
-export const FLOWMETER_VISION_MODEL = 'gemini-4-hydrogen';
+export const FLOWMETER_VISION_MODEL =
+  (process.env.GEMINI_VISION_MODEL || '').trim() || 'gemini-2.5-flash';
 const MAX_IMAGE_BASE64_BYTES = 12 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',

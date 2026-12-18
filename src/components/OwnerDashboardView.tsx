@@ -131,6 +131,7 @@ import { useAppearance } from '../utils/appearance';
 import { AppearanceModal, AppearanceTriggerButton } from './AppearanceModal';
 import { BrandLogoIcon } from './BrandLogoIcon';
 import { SecuritySourcesSection, type DashboardSecurityStatus } from './SecuritySourcesSection';
+import GeminiKeySettings from './dashboard/GeminiKeySettings';
 import {
   copyTextToClipboard,
   createTelemetryEventsCsvBlob,
@@ -4127,6 +4128,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         </div>
 
         {activeView === 'security' ? (
+          <>
           <SecuritySourcesSection security={securityStatus ?? systemStatus?.security} loadError={securityLoadError} onRetry={() => void loadSecurityStatus()} isEn={isEn} onUnbanIp={(ip) => {
             void postJsonToBackendEndpoints('/api/dashboard/security/unban', { ip }, { headers: buildAuthHeaders(), timeoutMs: 15_000 })
               .then((res) => {
@@ -4139,6 +4141,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 }
               });
           }} />
+          <GeminiKeySettings isEn={isEn} authHeaders={buildAuthHeaders} showToast={showToast} />
+          </>
         ) : activeView === 'backup' ? (
           <section data-testid="dashboard-backup-section" className="space-y-4">
             <div className="rounded-2xl glass-surface p-4 sm:p-6 space-y-4">

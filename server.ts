@@ -123,6 +123,7 @@ import {
   resolveServerEnvConfig,
 } from './server/envConfig.js';
 import { extractFlowmeterReadingFromImageServer } from './server/flowmeterVision.js';
+import { extractMeterFromImageServer } from './server/meterVision.js';
 import { createSecurityMonitor, isBanExemptPath } from './server/securityMonitor.js';
 import { collectPythonFiles } from './server/pythonAppFiles.js';
 import {
@@ -146,7 +147,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.73';
+const APP_VERSION = '2.0.74';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -565,12 +566,30 @@ async function startServer() {
         fromEnv.webhookSecret,
     };
   };
+  // Owner-entered Gemini key (dashboard, AES-GCM ciphertext in durable
+  // settings) wins over the publish-env GEMINI_API_KEY. The key value is
+  // never returned to any client — only configured/source flags.
+  const resolvedGeminiKey = (): string =>
+    decryptAutomationSecret(
+      whatsAppSettingsStore.get().geminiApiKeyEnc,
+      serverEnv.dashboardSigningSecret
+    ) ||
+    (process.env.GEMINI_API_KEY || '').trim();
   const publicAutomationSettings = () => {
     const settings = whatsAppSettingsStore.get();
-    const { telegramBotTokenEnc, telegramWebhookSecretEnc, ...rest } =
+    const { telegramBotTokenEnc, telegramWebhookSecretEnc, geminiApiKeyEnc, ...rest } =
       settings;
     return {
       ...rest,
+      geminiKeyConfigured: Boolean(resolvedGeminiKey()),
+      geminiKeySource: decryptAutomationSecret(
+        geminiApiKeyEnc,
+        serverEnv.dashboardSigningSecret
+      )
+        ? 'dashboard'
+        : (process.env.GEMINI_API_KEY || '').trim()
+          ? 'env'
+          : null,
       telegramTokenConfigured: Boolean(
         decryptAutomationSecret(telegramBotTokenEnc, serverEnv.dashboardSigningSecret) ||
           telegramEnv().botToken
@@ -1539,7 +1558,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   });
 
   const composioClient = createComposioClient();
-  const composioAiAgent = createComposioAiAgent({ composioClient });
+  const composioAiAgent = createComposioAiAgent({ composioClient, getGeminiKey: resolvedGeminiKey });
 
   const resolveRequestOrigin = (req: express.Request): string => {
     const rawHost =
@@ -1908,7 +1927,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         ? null
         : 'لا توجد قاعدة بيانات دائمة (DATABASE_URL): طلبات المزامنة والمنشورات والرسائل والملاحظات والقوالب قد تُفقد عند كل تحديث/إعادة نشر.',
       emailConfigured: serverEnv.emailConfigured,
-      geminiConfigured: serverEnv.geminiConfigured,
+      geminiConfigured: Boolean(resolvedGeminiKey()),
       dataDirWritable: (() => { try { fs.accessSync(serverDataDir, fs.constants.W_OK); return true; } catch { return false; } })(),
       security: securityMonitor.status(),
     });
@@ -4512,6 +4531,16 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         : body.clearTelegramBotToken === true
           ? { telegramBotTokenEnc: undefined }
           : {}),
+      ...(typeof body.geminiApiKey === 'string' && body.geminiApiKey.trim()
+        ? {
+            geminiApiKeyEnc: encryptAutomationSecret(
+              body.geminiApiKey,
+              serverEnv.dashboardSigningSecret
+            ),
+          }
+        : body.clearGeminiApiKey === true
+          ? { geminiApiKeyEnc: undefined }
+          : {}),
     });
     void settings;
     await whatsAppSettingsStore.flushPersistence().catch(() => undefined);
@@ -6185,6 +6214,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       }
 
       const result = await extractFlowmeterReadingFromImageServer({
+        getGeminiKey: resolvedGeminiKey,
         imageDataUrl: body.imageDataUrl,
         hintLocation:
           typeof body.hintLocation === 'string' ? body.hintLocation : undefined,
@@ -6200,6 +6230,37 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         errorCode: 'INTERNAL_ERROR',
         error: 'تعذر قراءة صورة الفلوميتر حالياً — يمكنك إدخال القراءة يدوياً.',
       });
+    }
+  });
+
+  app.post('/api/meter/extract-number', async (req, res) => {
+    try {
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      const body = req.body as { imageDataUrl?: unknown } | undefined;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        res.status(400).json({ ok: false, errorCode: 'INVALID_BODY', error: 'بيانات الصورة غير صالحة.' });
+        return;
+      }
+      if (
+        !takeRateLimitSlot(`meter-ocr:${actor.callerKey}`, 60, 5 * 60 * 1000) ||
+        !takeRateLimitSlot('meter-ocr:global', 600, 5 * 60 * 1000)
+      ) {
+        res.status(429).json({
+          ok: false,
+          errorCode: 'RATE_LIMITED',
+          error: 'تم تجاوز الحد المؤقت للقراءة الذكية — القراءة المحلية تعمل، وحاول بعد قليل.',
+        });
+        return;
+      }
+      const result = await extractMeterFromImageServer({
+        getGeminiKey: resolvedGeminiKey,
+        imageDataUrl: body.imageDataUrl,
+      });
+      res.status(result.statusCode || 200).json(result);
+    } catch (err) {
+      console.error('Meter vision extract error:', err instanceof Error ? err.message : 'unknown error');
+      res.status(500).json({ ok: false, errorCode: 'INTERNAL_ERROR', error: 'تعذرت القراءة الذكية حالياً — القراءة المحلية تعمل.' });
     }
   });
 

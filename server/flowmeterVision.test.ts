@@ -48,7 +48,7 @@ test('parseFlowmeterVisionJson normalizes valid readings and strictly refuses un
   assert.match(unclearResult.warningAr, /الطين/);
 });
 
-test('extractFlowmeterReadingFromImageServer returns 503 when GEMINI_API_KEY is missing and uses gemini-4-hydrogen with multi-meter prompt when configured', async () => {
+test('extractFlowmeterReadingFromImageServer returns 503 when GEMINI_API_KEY is missing and uses gemini-2.5-flash with multi-meter prompt when configured', async () => {
   const missingKeyRes = await extractFlowmeterReadingFromImageServer({
     imageDataUrl: TINY_PNG_DATA_URL,
     getGeminiKey: () => '',
@@ -83,7 +83,7 @@ test('extractFlowmeterReadingFromImageServer returns 503 when GEMINI_API_KEY is 
   });
 
   assert.equal(capturedModel, FLOWMETER_VISION_MODEL);
-  assert.equal(capturedModel, 'gemini-4-hydrogen');
+  assert.equal(capturedModel, 'gemini-2.5-flash');
   assert.equal(successRes.ok, true);
   assert.equal(successRes.extraction?.reading, 45210);
   assert.equal(successRes.extraction?.multiplierApplied, 'x10');

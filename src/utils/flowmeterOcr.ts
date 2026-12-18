@@ -7,6 +7,7 @@
  */
 import { ocrPhotoTexts, type OcrAttempt } from './meterOcr';
 import { vlmReadPhoto } from './vlmOcr';
+import { readFlowmeterWithGemini } from './geminiVisionClient';
 
 export interface FlowmeterReadingCandidate {
   value: number;
@@ -149,6 +150,10 @@ export async function readFlowmeterPhoto(
   before?: number | null
 ): Promise<FlowmeterPhotoReading> {
   const votes = new Map<number, { count: number; best: number }>();
+  // Local OCR and server Gemini run in parallel (Youssef 2026-12-18
+  // 13:25): whichever is confident first wins, neither blocks the
+  // other, and a Gemini failure/timeout leaves the local result.
+  const geminiPromise = readFlowmeterWithGemini(file).catch(() => null);
   const texts = await ocrPhotoTexts(file, FLOWMETER_ATTEMPTS, '0123456789.,TOTALFLOWMETERVCUMULATIVE ');
   for (const text of texts) {
     for (const cand of extractFlowmeterReadingsFromOcrText(text, before)) {
@@ -163,6 +168,13 @@ export async function readFlowmeterPhoto(
   }
   const decided = decideFlowmeterReading(votes);
   if (decided.value !== null) return decided;
+  const gemini = await geminiPromise;
+  if (gemini?.reading !== null && gemini?.reading !== undefined && gemini.isClear) {
+    const cands = extractFlowmeterReadingsFromOcrText(`${gemini.reading} m3`, before);
+    if (cands.length && cands[0].value === gemini.reading) {
+      return { value: gemini.reading, candidates: [gemini.reading, ...decided.candidates] };
+    }
+  }
   // Last resort: light on-device vision model (SmolVLM/WebGPU).
   // Its answer still passes the same plausibility checks (never
   // below «قبل», never the flow rate) and only pre-fills the
