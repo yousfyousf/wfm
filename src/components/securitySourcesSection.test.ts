@@ -15,3 +15,20 @@ test('dashboard has owner security page showing attack country/IP/time/type/coun
   assert.ok(sec.includes('غير معروف'), 'unknown country stated plainly');
   assert.ok(!/password|otpCode/i.test(sec.replace(/No passwords\/OTP are ever recorded or shown\.|Passwords and OTP codes are never recorded\.|لا تُسجَّل كلمات سر أو أكواد OTP أبدًا/g, '')), 'no credential fields rendered');
 });
+
+test('security status loads independently, never hangs behind dashboard Promise.all (2.0.62 live bug)', () => {
+  const dash = fs.readFileSync(path.join(process.cwd(), 'src/components/OwnerDashboardView.tsx'), 'utf-8');
+  assert.ok(dash.includes("'/api/dashboard/security-status'"), 'dedicated lightweight endpoint');
+  assert.ok(dash.includes('void loadSecurityStatus();'), 'fired independently, not awaited in Promise.all');
+  assert.ok(dash.includes('loadError={securityLoadError}'), 'error state passed to section');
+  const sec = fs.readFileSync(path.join(process.cwd(), 'src/components/SecuritySourcesSection.tsx'), 'utf-8');
+  assert.ok(sec.includes('dashboard-security-error') && sec.includes('dashboard-security-retry'),
+    'failure shows error + retry instead of infinite loading');
+  const server = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf-8');
+  assert.ok(server.includes("app.get('/api/dashboard/security-status'"), 'endpoint exists');
+  assert.ok(server.includes("req.path === '/api/dashboard/security-status'"),
+    'ban-exempt so owner on a banned/shared IP can still see + unban');
+  assert.ok(server.includes("req.path === '/api/dashboard/system-status'"), 'system-status ban-exempt too');
+  assert.ok(server.includes('Promise.race') && server.includes('databaseUsage'),
+    'DB usage query raced against timeout, cannot block security status');
+});

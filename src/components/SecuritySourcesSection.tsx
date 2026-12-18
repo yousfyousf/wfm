@@ -72,10 +72,14 @@ export function SecuritySourcesSection({
   security,
   isEn,
   onUnbanIp,
+  loadError,
+  onRetry,
 }: {
   security: DashboardSecurityStatus | null | undefined;
   isEn: boolean;
   onUnbanIp?: (ip: string) => void;
+  loadError?: string | null;
+  onRetry?: () => void;
 }) {
   const fmt = (iso: string) => {
     const d = new Date(iso);
@@ -118,7 +122,19 @@ export function SecuritySourcesSection({
           </div>
         )}
 
-        {!security ? (
+        {!security && loadError ? (
+          <div data-testid="dashboard-security-error" className="space-y-2">
+            <p className="text-sm font-semibold text-red-600 dark:text-red-300">
+              {isEn ? `Could not load security status (${loadError}).` : `تعذّر تحميل حالة الأمان (${loadError}).`}
+            </p>
+            {onRetry && (
+              <button type="button" data-testid="dashboard-security-retry" onClick={onRetry}
+                className="rounded-lg bg-sky-600 text-white px-3 py-1.5 text-xs font-extrabold hover:bg-sky-500">
+                {isEn ? 'Retry' : 'إعادة المحاولة'}
+              </button>
+            )}
+          </div>
+        ) : !security ? (
           <p className="text-sm text-slate-500">{isEn ? 'Loading security status…' : 'جارٍ تحميل حالة الأمان…'}</p>
         ) : (security.sources?.length ?? 0) === 0 ? (
           <p data-testid="dashboard-security-empty" className="text-sm font-semibold text-emerald-700 dark:text-emerald-300">

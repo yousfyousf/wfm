@@ -486,6 +486,32 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [systemStatus, setSystemStatus] = useState<{ sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null; dbUsage?: { bytes: number; payloadBytes: number; limitBytes: number; percent: number; level: 'ok'|'notice'|'warning'|'critical' } | null } | null>(null);
   const [backupBusy, setBackupBusy] = useState<'download' | 'restore' | null>(null);
+  // Security status loads independently of the big dashboard fetch:
+  // gating it behind Promise.all of every endpoint left the page on
+  // «جارٍ تحميل حالة الأمان…» for minutes when any endpoint hung.
+  const [securityStatus, setSecurityStatus] = useState<DashboardSecurityStatus | null>(null);
+  const [securityLoadError, setSecurityLoadError] = useState<string | null>(null);
+  const securityLoadInFlightRef = useRef(false);
+  const loadSecurityStatus = async () => {
+    if (securityLoadInFlightRef.current) return;
+    securityLoadInFlightRef.current = true;
+    try {
+      const res = await getJsonFromBackendEndpoints<{ ok?: boolean; security?: DashboardSecurityStatus | null }>(
+        '/api/dashboard/security-status',
+        { headers: buildAuthHeaders(), timeoutMs: 10_000 }
+      );
+      if (res.ok && res.data?.security) {
+        setSecurityStatus(res.data.security);
+        setSecurityLoadError(null);
+      } else {
+        setSecurityLoadError(res.error || 'Failed to fetch');
+      }
+    } catch (err) {
+      setSecurityLoadError(err instanceof Error ? err.message : 'Failed to fetch');
+    } finally {
+      securityLoadInFlightRef.current = false;
+    }
+  };
   const [backupResult, setBackupResult] = useState<string | null>(null);
   const backupFileInputRef = useRef<HTMLInputElement>(null);
   const pinnedGuardInFlightRef = useRef(false);
@@ -979,6 +1005,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       }
 
       const authHeaders = buildAuthHeaders(token);
+      void loadSecurityStatus();
       const [
         outcome,
         usersOutcome,
@@ -3386,7 +3413,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       key: 'security',
       icon: ShieldAlert,
       label: isEn ? 'Security & Attack Sources' : 'الأمان ومصدر الهجوم',
-      badge: String(systemStatus?.security?.sources?.reduce((sum, x) => sum + x.count, 0) ?? systemStatus?.security?.totalSuspicious ?? 0),
+      badge: String((securityStatus ?? systemStatus?.security)?.sources?.reduce((sum, x) => sum + x.count, 0) ?? (securityStatus ?? systemStatus?.security)?.totalSuspicious ?? 0),
     },
   ];
 
@@ -4083,7 +4110,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           <button
             type="button"
             data-testid="dashboard-tab-security"
-            onClick={() => setActiveView('security')}
+            onClick={() => { setActiveView('security'); void loadSecurityStatus(); }}
             className={`min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
               activeView === 'security'
                 ? 'bg-[#1E3A5F] text-white dark:bg-emerald-600 shadow-sm'
@@ -4093,17 +4120,18 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
             <ShieldAlert className="w-4 h-4 shrink-0" />
             <span>{isEn ? 'Security & Attack Sources' : 'الأمان ومصدر الهجوم'}</span>
             <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono tabular-nums">
-              {systemStatus?.security?.sources?.reduce((sum, x) => sum + x.count, 0) ?? systemStatus?.security?.totalSuspicious ?? 0}
+              {(securityStatus ?? systemStatus?.security)?.sources?.reduce((sum, x) => sum + x.count, 0) ?? (securityStatus ?? systemStatus?.security)?.totalSuspicious ?? 0}
             </span>
           </button>
 
         </div>
 
         {activeView === 'security' ? (
-          <SecuritySourcesSection security={systemStatus?.security} isEn={isEn} onUnbanIp={(ip) => {
+          <SecuritySourcesSection security={securityStatus ?? systemStatus?.security} loadError={securityLoadError} onRetry={() => void loadSecurityStatus()} isEn={isEn} onUnbanIp={(ip) => {
             void postJsonToBackendEndpoints('/api/dashboard/security/unban', { ip }, { headers: buildAuthHeaders(), timeoutMs: 15_000 })
               .then((res) => {
                 if (res.ok) {
+                  setSecurityStatus((prev: any) => prev ? { ...prev, bannedIps: (res.data as any)?.bannedIps ?? [] } : prev);
                   setSystemStatus((prev: any) => prev ? { ...prev, security: { ...prev.security, bannedIps: (res.data as any)?.bannedIps ?? [] } } : prev);
                   showToast('success', isEn ? 'IP unbanned.' : 'تم فك حظر العنوان.');
                 } else {

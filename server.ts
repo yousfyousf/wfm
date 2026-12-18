@@ -146,7 +146,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.62';
+const APP_VERSION = '2.0.63';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -182,6 +182,12 @@ async function startServer() {
       req.path.startsWith('/api/dashboard/password-login') ||
       req.path.startsWith('/api/dashboard/session') ||
       req.path.startsWith('/api/dashboard/security/unban') ||
+      // Owner-authenticated security/status reads must stay reachable
+      // even from a banned (shared) IP, otherwise the owner can never
+      // see the banned list to unban anyone (2.0.62 live bug: the
+      // security page hung on «جارٍ تحميل حالة الأمان…»).
+      req.path === '/api/dashboard/system-status' ||
+      req.path === '/api/dashboard/security-status' ||
       req.path === '/api/version';
     if (!banExempt && securityMonitor.isBannedIp(getRequestIp(req))) {
       res.status(403).json({ ok: false, code: 'ip_banned', error: 'تم حظر هذا العنوان بسبب محاولات هجوم متكررة.' });
@@ -1863,8 +1869,13 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   app.get('/api/dashboard/system-status', async (req, res) => {
     const auth = requireOwnerSession(req, res);
     if (!auth) return;
+    // Never let a slow/hung DB usage query block the security status:
+    // race it against a short timeout and answer without dbUsage.
     const usage = socialDurableAdapter?.databaseUsage
-      ? await socialDurableAdapter.databaseUsage().catch(() => null)
+      ? await Promise.race([
+          socialDurableAdapter.databaseUsage().catch(() => null),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+        ])
       : null;
     const FREE_STORAGE_BYTES = 1024 * 1024 * 1024; // Neon free plan storage
     const dbUsage = usage
@@ -1899,6 +1910,15 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       dataDirWritable: (() => { try { fs.accessSync(serverDataDir, fs.constants.W_OK); return true; } catch { return false; } })(),
       security: securityMonitor.status(),
     });
+  });
+
+  // Lightweight owner-only security status: in-memory only, no DB
+  // query, so the «الأمان ومصدر الهجوم» page (incl. banned IPs) loads
+  // even when other dashboard endpoints/DB are slow.
+  app.get('/api/dashboard/security-status', (req, res) => {
+    if (!requireOwnerSession(req, res)) return;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, version: APP_VERSION, security: securityMonitor.status() });
   });
 
   app.post('/api/dashboard/security/unban', (req, res) => {
