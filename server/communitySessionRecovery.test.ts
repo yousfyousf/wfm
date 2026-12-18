@@ -167,7 +167,7 @@ test(
       assert.equal(r.status, 200, r.text);
       assert.ok(JSON.stringify(r.json).includes('مرحباً من المحادثات'));
 
-      // Unapproved (pending) user is rejected everywhere.
+      // Auto-sync: registration approves automatically; only an owner suspension rejects.
       r = await call('POST', '/api/dashboard/user-requests', {
         userKey: 'dev_pending',
         deviceId: 'dev_pending',
@@ -176,6 +176,9 @@ test(
         deviceSecretHash: hashDeviceSecret(SECRET_PENDING),
         password: PASSWORD,
       });
+      assert.equal(r.status, 200, r.text);
+      assert.equal(r.json.status, 'approved');
+      r = await call('POST', '/api/dashboard/users/dev_pending/suspend', {}, { authorization: `Bearer ${ownerToken}` });
       assert.equal(r.status, 200, r.text);
       r = await call(
         'POST',

@@ -105,16 +105,15 @@ test(
       }
       assert.ok(ready, `server did not start:\n${serverLog}`);
 
-      // 1) First registration requires name + phone + password.
+      // 1) Auto-sync: first registration needs name + phone only (password optional) and is approved automatically.
       let r = await call('POST', '/api/dashboard/user-requests', {
         userKey: 'dev_new',
         deviceId: 'dev_new',
         operatorName: 'أحمد محمد',
-        operatorPhone: '0551111111',
         deviceSecretHash: hashDeviceSecret(SECRET_A),
       });
       assert.equal(r.status, 400);
-      assert.equal(r.json.code, 'password_required');
+      assert.equal(r.json.code, 'registration_fields_required');
 
       r = await call('POST', '/api/dashboard/user-requests', {
         userKey: 'dev_new',
@@ -125,7 +124,7 @@ test(
         password: PASSWORD,
       });
       assert.equal(r.status, 200);
-      assert.equal(r.json.status, 'pending');
+      assert.equal(r.json.status, 'approved');
       assert.equal(r.json.hasPassword, true);
       assert.ok(!r.text.includes(PASSWORD));
 
@@ -142,7 +141,12 @@ test(
       assert.ok(!r.text.includes('deviceSecretHash'));
       assert.ok(!r.text.includes('scrypt$'));
 
-      // 3) Owner approves once.
+      // Auto-sync user appears in dashboard users list before any data sync.
+      r = await call('GET', '/api/dashboard/users', undefined, ownerHeaders);
+      assert.equal(r.status, 200);
+      assert.ok(r.json.users.some((x: any) => x.userKey === 'dev_new'));
+
+      // 3) Already auto-approved; owner approve is a no-op success.
       r = await call('POST', '/api/dashboard/users/dev_new/approve', {}, ownerHeaders);
       assert.equal(r.status, 200);
       assert.equal(r.json.status, 'approved');
@@ -251,16 +255,16 @@ test(
       assert.equal(r.json.hasPassword, true);
       assert.ok(!r.text.includes('scrypt$'));
 
-      // 7) Legacy approved user without password must set one on the bound
-      // device — no new owner approval, approval preserved.
+      // 7) Auto-sync: approved user without password syncs directly on the
+      // bound device — no password setup, no owner approval.
       r = await call(
         'POST',
         '/api/operator/session',
         { deviceId: 'dev_legacy', operatorPhone: '0552222222' },
         { 'x-device-secret': SECRET_LEGACY }
       );
-      assert.equal(r.status, 403);
-      assert.equal(r.json.code, 'password_setup_required');
+      assert.equal(r.status, 200);
+      assert.ok(r.json.operatorToken);
 
       r = await call(
         'POST',
@@ -320,11 +324,12 @@ test(
       r = await call(
         'POST',
         '/api/operator/session',
-        { deviceId: 'dev_new', operatorPhone: '0551111111', password: 'brand new password' },
+        { deviceId: 'dev_new', operatorPhone: '0551111111' },
         { 'x-device-secret': SECRET_A }
       );
-      assert.equal(r.status, 403);
-      assert.equal(r.json.code, 'password_setup_required');
+      // Auto-sync: after owner password reset the bound device still syncs.
+      assert.equal(r.status, 200);
+      assert.ok(r.json.operatorToken);
 
       // 9) Revoking approval blocks login everywhere.
       r = await call(

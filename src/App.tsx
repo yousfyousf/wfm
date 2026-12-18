@@ -1054,8 +1054,8 @@ export default function App() {
   // skippable — the app itself never requires it).
   const decidePasswordGate = (res: UserApprovalStatusResult) => {
     if (res.status !== 'approved') return;
-    if (res.hasPassword === false) setPasswordGateMode('setup');
-    else if (res.passwordResetRequired) setPasswordGateMode('change');
+    // Auto-sync: no password setup gate; device secret issues the token.
+    if (res.passwordResetRequired && res.hasPassword) setPasswordGateMode('change');
     else if (!hasCachedOperatorToken()) setPasswordGateMode('login');
     else {
       // A cached token may be stale server-side (republish changed the
@@ -2349,10 +2349,10 @@ export default function App() {
     });
   }, [reports, storageHydrated, appLockEnabled, isAppLocked]);
 
-  // Sync status: check once at startup. Entry is never blocked — a pending
-  // or suspended sync only shows a dismissible notice, and an approved sync
-  // may ask for its password (skippable). No request is auto-created: sync
-  // starts only when the user opts in with a password.
+  // Auto-sync for every user (Youssef 2026-12-18 20:26): on startup the
+  // saved name + phone register on the server automatically, sync is
+  // approved automatically, and the user appears in the dashboard. Entry
+  // is never blocked; only an owner suspension/ban stops sync.
   useEffect(() => {
     if (syncCheckedRef.current || !storageHydrated || isAppLocked) return;
     const op = operatorProfileRef.current;
@@ -2360,6 +2360,10 @@ export default function App() {
     syncCheckedRef.current = true;
     let cancelled = false;
     void hydrateSecureTokenStorage([OPERATOR_SESSION_STORAGE_KEY, DEVICE_SECRET_STORAGE_KEY])
+      .catch(() => undefined)
+      .then(() =>
+        requestSyncAccess({ operatorName: op.name.trim(), operatorPhone: op.phone.trim() })
+      )
       .catch(() => undefined)
       .then(() => fetchSyncApprovalStatus())
       .then((res) => {
@@ -7218,11 +7222,17 @@ export default function App() {
         }}
         onClose={() => setUserRegModalOpen(false)}
         onSaved={async (nextProfile, credentials) => {
-          // Entry is already done with name + phone. Only an explicit sync
-          // opt-in (password) touches the server: an already sync-approved
-          // identity activates directly; otherwise a sync request goes to
-          // the owner. Failure never blocks using the app.
-          if (!credentials) return { ok: true };
+          // Auto-sync for every user: name + phone register and sync
+          // automatically (password optional). Failure never blocks entry.
+          if (!credentials) {
+            void requestSyncAccess({
+              operatorName: nextProfile.name,
+              operatorPhone: nextProfile.phone,
+            })
+              .then(() => ensureOperatorSessionToken({ forceRefresh: true }))
+              .catch(() => undefined);
+            return { ok: true };
+          }
           syncCheckedRef.current = true;
           try {
             const login = await loginWithCredentials({

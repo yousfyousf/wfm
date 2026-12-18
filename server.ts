@@ -121,7 +121,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PYTHON_APP_DIR = path.resolve(__dirname, 'python_app');
 const OWNER_EMAIL = 'youssef.i.ahmed.dev@gmail.com';
-const APP_VERSION = '2.0.89';
+const APP_VERSION = '2.0.90';
 const OWNER_SESSION_COOKIE_NAME = 'balaghat_owner_sess';
 const OWNER_SESSION_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
@@ -2093,6 +2093,27 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       expiresAt: issued.expiresAt,
     });
   };
+  /**
+   * Youssef 2026-12-18 20:26: EVERY user gets sync automatically and shows
+   * in the dashboard — no owner approval step. Pending records (including
+   * ones created before this change) are approved on sight, except banned
+   * identities; owner-suspended records stay suspended (explicit owner act).
+   */
+  const autoApproveAllPendingUsers = (): void => {
+    for (const r of userApprovalStore.listRequests()) {
+      if (r.status !== 'pending') continue;
+      if (
+        bannedUsersStore.isBanned({
+          userKey: r.userKey,
+          deviceId: r.deviceId,
+          operatorPhone: r.operatorPhone,
+        })
+      ) {
+        continue;
+      }
+      userApprovalStore.approveUserResult(r.userKey, 'auto-sync', { transfer: true });
+    }
+  };
   /** Resolve an approved identity from a bound device id + device secret. */
   const resolveBoundApprovedDevice = (
     req: express.Request,
@@ -2104,6 +2125,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     if (!deviceId || deviceId === 'unknown_device' || deviceId === 'unknown') {
       return { errorStatus: 400, errorCode: 'device_id_required', errorMessage: 'معرف الجهاز مطلوب.' };
     }
+    autoApproveAllPendingUsers();
     const approval = userApprovalStore.getByDeviceId(deviceId);
     if (!approval || approval.status === 'pending') {
       return {
@@ -2184,17 +2206,9 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         });
         return;
       }
-      // Legacy approved user without a password (or owner reset): they must
-      // set one on this already-approved device before login completes. No
-      // new owner approval is needed and approval/data are untouched.
-      if (!approval.passwordHash) {
-        res.status(403).json({
-          ok: false,
-          code: 'password_setup_required',
-          error: 'يلزم تعيين كلمة سر لحسابك أولاً لإكمال تسجيل الدخول.',
-        });
-        return;
-      }
+      // Auto-sync (Youssef 2026-12-18): no password is required to sync.
+      // The verified device secret issues the token directly; a password,
+      // when the user set one, is still verified whenever supplied.
       const suppliedPassword = typeof body.password === 'string' ? body.password : '';
       const lockKey = credentialLockKey(req, approval.operatorPhone);
       if (suppliedPassword) {
@@ -2223,7 +2237,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         issueOperatorTokenResponse(res, approval, deviceId);
         return;
       }
-      if (approval.passwordResetRequired) {
+      if (approval.passwordResetRequired && approval.passwordHash) {
         res.status(403).json({
           ok: false,
           code: 'password_change_required',
@@ -2775,6 +2789,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       userWorkspacesStore.refreshFromDurable(),
       userApprovalStore.refreshFromDurable(),
     ]);
+    autoApproveAllPendingUsers();
     const summaries = userWorkspacesStore.listSummaries();
     const seenKeys = new Set<string>();
     const enrichedUsers = summaries.map((u) => {
@@ -2792,6 +2807,34 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         bannedBy: ban?.bannedBy,
       };
     });
+
+    // Every registered user appears, even before their first synced data:
+    // approval-only identities (auto-sync) join the same one list.
+    for (const r of userApprovalStore.listRequests()) {
+      if (seenKeys.has(r.userKey)) continue;
+      seenKeys.add(r.userKey);
+      const ban = bannedUsersStore.isBanned({
+        userKey: r.userKey,
+        deviceId: r.deviceId,
+        operatorPhone: r.operatorPhone,
+      });
+      enrichedUsers.push({
+        userKey: r.userKey,
+        deviceId: r.deviceId || r.userKey,
+        operatorName: r.operatorName || 'مستخدم',
+        operatorPhone: r.operatorPhone || '',
+        version: APP_VERSION,
+        lastSyncedAt: r.lastLoginAt || r.registeredAt || r.requestedAt,
+        reportsCount: 0,
+        customColumnsCount: 0,
+        activityLogsCount: 0,
+        syncStatus: r.status,
+        isBanned: Boolean(ban),
+        bannedAt: ban?.bannedAt,
+        bannedReason: ban?.reason,
+        bannedBy: ban?.bannedBy,
+      } as (typeof enrichedUsers)[number]);
+    }
 
     for (const ban of bannedUsersStore.listBans()) {
       if (!seenKeys.has(ban.userKey)) {
@@ -2999,6 +3042,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       bannedUsersStore.refreshFromDurable(),
       userApprovalStore.refreshFromDurable(),
     ]);
+    autoApproveAllPendingUsers();
     const requests = userApprovalStore.listRequests().map((r) => {
       const ban = bannedUsersStore.isBanned({
         userKey: r.userKey,
@@ -3122,31 +3166,20 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         (existing.deviceSecretHash === deviceSecretHash ||
           (existing.devices || []).some((d) => d.deviceSecretHash === deviceSecretHash))
     );
-    // First registration (or a still-pending registration without a password)
-    // requires name + phone + password. An already-approved bound device
-    // re-requesting access needs none of them and is never re-approved; an
-    // unbound secret against an approved record is an owner-reviewed rebind.
+    // Auto-sync for every user (Youssef 2026-12-18 20:26): name + phone
+    // register and sync automatically — no password, no owner approval.
+    // A password is still accepted/stored when the user chooses one.
     const isFirstRegistration =
       !existing || (existing.status === 'pending' && !existing.passwordHash);
-    if (isFirstRegistration) {
-      if (!operatorName || !normalizeCanonicalPhoneDigits(operatorPhone)) {
-        res.status(400).json({
-          ok: false,
-          code: 'registration_fields_required',
-          error: 'يلزم إدخال الاسم ورقم الجوال وكلمة السر لطلب المزامنة.',
-        });
-        return;
-      }
-      if (!isValidOperatorPassword(body.password)) {
-        res.status(400).json({
-          ok: false,
-          code: 'password_required',
-          error: `يلزم تعيين كلمة سر (${OPERATOR_PASSWORD_MIN_LENGTH} أحرف على الأقل) لطلب المزامنة.`,
-        });
-        return;
-      }
+    if (isFirstRegistration && (!operatorName || !normalizeCanonicalPhoneDigits(operatorPhone))) {
+      res.status(400).json({
+        ok: false,
+        code: 'registration_fields_required',
+        error: 'يلزم إدخال الاسم ورقم الجوال.',
+      });
+      return;
     }
-    const entry = userApprovalStore.requestAccess({
+    let entry = userApprovalStore.requestAccess({
       userKey,
       deviceId,
       operatorName: operatorName || undefined,
@@ -3157,6 +3190,12 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         ? { password: body.password }
         : {}),
     });
+    if (entry.status === 'pending') {
+      const approved = userApprovalStore.approveUserResult(entry.userKey, 'auto-sync', {
+        transfer: true,
+      }).entry;
+      if (approved) entry = approved;
+    }
     const publicEntry = userApprovalStore.toPublicApproval(entry);
     res.json({
       ok: true,
@@ -3175,6 +3214,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       return;
     }
     await bannedUsersStore.refreshFromDurable().catch(() => undefined);
+    autoApproveAllPendingUsers();
     const entry = userApprovalStore.getByDeviceId(userKey);
     if (!entry) {
       const ban = bannedUsersStore.isBanned({ userKey, deviceId: userKey });

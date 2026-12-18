@@ -78,14 +78,15 @@ test('dashboard: sync merged into user data, no separate sync-requests nav', () 
   assert.doesNotMatch(modal, /طلب صلاحية دخول|direct-login-mode-request|join-request/);
 });
 
-test('server: sync request needs password, join-request endpoints are gone', () => {
+test('server: auto-sync for every user, join-request endpoints are gone', () => {
   const server = read('server.ts');
   assert.match(server, /'\/api\/sync-requests'/);
   assert.match(server, /'\/api\/sync-request\/status'/);
   assert.match(server, /'\/api\/dashboard\/sync-requests'/);
   assert.doesNotMatch(server, /\/api\/dashboard\/join-requests|\/api\/dashboard\/check-request-status/);
-  // Password is mandatory for a first sync request.
-  assert.match(server, /يلزم تعيين كلمة سر .* لطلب المزامنة/);
+  // Auto-sync (2026-12-18): name+phone register, approval is automatic.
+  assert.match(server, /autoApproveAllPendingUsers/);
+  assert.doesNotMatch(server, /يلزم تعيين كلمة سر .* لطلب المزامنة/);
   // Operator (sync) routes still require an approved record server-side.
   assert.match(server, /approval\.status !== 'approved'/);
 });
