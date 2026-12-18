@@ -174,6 +174,16 @@ export function MeterSearchView({
     () => (query.trim() ? reports.filter((r) => reportMentionsMeter(r, query)) : []),
     [reports, query]
   );
+  // Permanent later-matching (Youssef 2026-12-18): photos registered
+  // without pressing match stay matchable any time from this page.
+  const unmatchedRegistry = useMemo(
+    () => registry.entries.filter((e) => !e.matchedCustomerKey),
+    [registry.entries]
+  );
+  const matchableNow = useMemo(
+    () => matchableRegistryEntries(registry.entries, customers.map((r) => r.meterId)),
+    [registry.entries, customers]
+  );
 
   const persistRegistry = async (next: MeterRegistryState) => {
     setRegistry(next);
@@ -243,7 +253,13 @@ export function MeterSearchView({
       photoByKey.set(target.key, e.photo);
       return { ...e, matchedCustomerKey: target.key };
     });
-    if (photoByKey.size === 0) { setMatchPrompt(null); return; }
+    if (photoByKey.size === 0) {
+      setMatchPrompt(null);
+      onNotify?.('info', unmatchedRegistry.length > 0
+        ? `لا يوجد عميل مطابق بعد لـ${unmatchedRegistry.length.toLocaleString('en-US')} عدادًا مسجلًا — الصور محفوظة في قائمة العدادات، واعمل مطابقة دلوقتي بعد رفع بيانات العملاء.`
+        : 'كل العدادات المسجلة مطابقة مع العملاء بالفعل.');
+      return;
+    }
     const saved = await loadIdbValue<CustomerInfoState>(customerStateKey);
     if (saved?.records) {
       const nextRecords = saved.records.map((r) =>
@@ -254,7 +270,8 @@ export function MeterSearchView({
     }
     await persistRegistry({ entries: nextEntries });
     setMatchPrompt(null);
-    onNotify?.('success', `تمت مطابقة ${photoByKey.size} صورة وإضافتها في صفوف العملاء.`);
+    const remaining = nextEntries.filter((e) => !e.matchedCustomerKey).length;
+    onNotify?.('success', `تمت مطابقة ${photoByKey.size.toLocaleString('en-US')} صورة وإضافتها في صفوف العملاء.${remaining > 0 ? ` باقي ${remaining.toLocaleString('en-US')} عدادًا مسجلًا بلا عميل مطابق بعد.` : ''}`);
     // GPS stamped on the photos (any corner): propose only. Nothing
     // is replaced until Youssef confirms each proposal, and a manual
     // coordinate stays protected until he approves.
@@ -469,7 +486,17 @@ export function MeterSearchView({
             className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 text-white px-4 py-2.5 text-xs font-bold disabled:opacity-50">
             <Download className="w-4 h-4" /> تصدير Excel العدادات المسجلة ({registry.entries.length.toLocaleString('en-US')})
           </button>
+          <button type="button" disabled={unmatchedRegistry.length === 0} onClick={() => void applyRegistryMatch()}
+            data-testid="meter-match-now"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 text-white px-4 py-2.5 text-xs font-bold disabled:opacity-50">
+            اعمل مطابقة دلوقتي ({matchableNow.length.toLocaleString('en-US')} من {unmatchedRegistry.length.toLocaleString('en-US')} غير مطابق)
+          </button>
         </div>
+        {registry.entries.length > 0 && (
+          <p className="text-[11px] text-slate-500">
+            المسجل من الصور: {registry.entries.length.toLocaleString('en-US')} · مطابَق مع العملاء: {(registry.entries.length - unmatchedRegistry.length).toLocaleString('en-US')} · غير مطابق بعد: {unmatchedRegistry.length.toLocaleString('en-US')} — المطابقة اللاحقة متاحة في أي وقت من الزر ده، حتى لو ما ضغطتش مطابقة وقت رفع الصور.
+          </p>
+        )}
         {bulkProgress && (
           <div>
             <div className="h-3 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
