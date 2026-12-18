@@ -76,6 +76,7 @@ import {
 } from '../utils/whatsappShare';
 import { triggerDownloadFromBlob } from '../utils/bulkExport';
 import {
+  getLocalDateISO,
   isReportRegisteredOnDate,
   type DailySummaryFocusMode,
 } from '../utils/browserNotification';
@@ -548,7 +549,7 @@ export const ActiveTemplateInspectionView: React.FC<
   const availableReportTypes = useMemo(() => [...DEFAULT_REPORT_TYPES], []);
 
   const todayDDMMYYYY = getTodayDDMMYYYY();
-  const todayISO = new Date().toISOString().slice(0, 10);
+  const todayISO = getLocalDateISO();
 
   const todayReportsCount = useMemo(
     () =>

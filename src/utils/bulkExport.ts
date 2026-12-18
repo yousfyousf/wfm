@@ -70,8 +70,14 @@ export function triggerDownloadFromBlob(blob: Blob, filename: string): void {
   triggerBlobDownload(blob, filename);
 }
 
-function escapeCsvCell(val: unknown): string {
-  const str = String(val ?? '');
+export function escapeCsvCell(val: unknown): string {
+  let str = String(val ?? '');
+  // CSV formula injection: a cell starting with = + - @ (optionally after
+  // spaces/tab) is executed as a formula by Excel/Sheets. Prefix an
+  // apostrophe so it stays plain text.
+  if (/^\s*[=+\-@]/.test(str)) {
+    str = `'${str}`;
+  }
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }

@@ -285,3 +285,20 @@ test('sendEmailSummaryNotification calls /api/send-email-summary and builds mail
   }
 });
 
+
+test('isReportOnLocalDay matches DD-MM-YYYY report dates (was always zero vs UTC ISO)', async () => {
+  const { getLocalDateISO, isReportOnLocalDay } = await import('./browserNotification');
+  // 00:30 local on 18-12-2026: UTC may still be 17-12 (Riyadh is UTC+3),
+  // so the local day must come from local calendar fields, not toISOString.
+  const local = new Date(2026, 11, 18, 0, 30, 0);
+  assert.equal(getLocalDateISO(local), '2026-12-18');
+  const report = { operationDate: '18-12-2026', assignmentDate: '17-12-2026' };
+  assert.equal(isReportOnLocalDay(report, '18-12-2026', '2026-12-18'), true);
+  assert.equal(isReportOnLocalDay(report, '17-12-2026', '2026-12-17'), true);
+  assert.equal(isReportOnLocalDay(report, '19-12-2026', '2026-12-19'), false);
+  // ISO-stored dates still match.
+  assert.equal(
+    isReportOnLocalDay({ operationDate: '2026-12-18', assignmentDate: '' }, '18-12-2026', '2026-12-18'),
+    true
+  );
+});

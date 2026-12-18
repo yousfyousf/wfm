@@ -7019,7 +7019,7 @@ export default function App() {
         isOnline={isOnline}
         isSyncing={isSyncFlushing || Boolean(outboxStatus?.isSyncing)}
         pending={outboxStatus ? outboxStatus.pendingCount : syncQueue.length}
-        pendingBytes={(() => { try { return JSON.stringify(syncQueue).length; } catch { return 0; } })()}
+        pendingBytes={syncModalOpen ? (() => { try { return JSON.stringify(syncQueue).length; } catch { return 0; } })() : 0}
         lastError={outboxStatus?.lastError || syncIssueMessage}
         onSyncAll={async () => { await runOrderedReconnectSyncRef.current(); }}
       />

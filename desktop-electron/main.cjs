@@ -337,6 +337,10 @@ const ALLOWED_FORWARDED_HEADER_KEYS = new Set([
   'authorization',
   'x-requested-with',
   'x-device-id',
+  // Required by the server to verify the approved device (sync-session
+  // renewal, approval status, linked-device entry, password set/change).
+  // Dropping it made every such Windows request fail device_secret_invalid.
+  'x-device-secret',
   'x-operator-phone',
   'x-operator-token',
   'accept',

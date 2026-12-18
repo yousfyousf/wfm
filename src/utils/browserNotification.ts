@@ -64,6 +64,25 @@ export function isReportRegisteredOnDate(
   return false;
 }
 
+/**
+ * Report operation/assignment dates are stored DD-MM-YYYY (a few may be
+ * ISO). Matching them against a UTC ISO "today" string never matched —
+ * «بلاغات مسجلة اليوم» was always zero, and near midnight UTC vs
+ * Riyadh shifted the day. Callers pass the LOCAL day in both formats
+ * (getLocalDateISO + its DD-MM-YYYY rearrangement).
+ */
+export function isReportOnLocalDay(
+  report: Pick<ReportRecord, 'operationDate' | 'assignmentDate'>,
+  targetDDMMYYYY: string,
+  targetISO: string
+): boolean {
+  const matches = (value: string | undefined): boolean => {
+    const s = String(value || '').trim();
+    return s.startsWith(targetDDMMYYYY) || s.startsWith(targetISO);
+  };
+  return matches(report.operationDate) || matches(report.assignmentDate);
+}
+
 export function computeDailyBrowserSummaryStats(
   reports: ReportRecord[],
   maxDelayThreshold: number = 15,

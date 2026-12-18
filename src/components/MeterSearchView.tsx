@@ -20,6 +20,7 @@ import {
 import { photoContentHash, createBarcodeOnlyReader } from '../utils/meterBarcode';
 import { photoCompressionBudget } from '../utils/customerSync';
 import { scanValueForMeters, meterSourceLabelForKey, extractMeterNumbers, type MeterIndexEntry } from '../utils/meterIndex';
+import { getLocalDateISO, isReportOnLocalDay } from '../utils/browserNotification';
 
 const REGISTRY_KEY = BULK_REGISTRY_KEY;
 
@@ -506,12 +507,16 @@ export function MeterSearchView({
       </div>
 
       {(() => {
-        const today = new Date().toISOString().slice(0, 10);
+        // Local (Riyadh) day, not UTC; report dates are DD-MM-YYYY.
+        const today = getLocalDateISO();
+        const todayDDMMYYYY = `${today.slice(8, 10)}-${today.slice(5, 7)}-${today.slice(0, 4)}`;
         const month = today.slice(0, 7);
-        const regToday = registry.entries.filter((e) => e.registeredAt.startsWith(today)).length;
-        const regMonth = registry.entries.filter((e) => e.registeredAt.startsWith(month)).length;
-        const matchedMonth = registry.entries.filter((e) => e.matchedCustomerKey && e.registeredAt.startsWith(month)).length;
-        const reportsToday = reports.filter((r) => String(r.operationDate || '').includes(today) || String(r.assignmentDate || '').includes(today)).length;
+        const regLocalDay = (e: (typeof registry.entries)[number]) =>
+          getLocalDateISO(new Date(e.registeredAt));
+        const regToday = registry.entries.filter((e) => regLocalDay(e) === today).length;
+        const regMonth = registry.entries.filter((e) => regLocalDay(e).startsWith(month)).length;
+        const matchedMonth = registry.entries.filter((e) => e.matchedCustomerKey && regLocalDay(e).startsWith(month)).length;
+        const reportsToday = reports.filter((r) => isReportOnLocalDay(r, todayDDMMYYYY, today)).length;
         const withPhotos = customers.filter((r) => r.photos.meter).length;
         const withCoords = customers.filter((r) => r.coords).length;
         return (

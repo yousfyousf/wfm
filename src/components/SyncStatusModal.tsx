@@ -5,11 +5,14 @@ import { RefreshCw, X, ArrowUp, ArrowDown, Wifi, WifiOff } from 'lucide-react';
  * Sync page (Youssef 2026-12-18 18:32): tapping the connection dot
  * opens this — is it syncing or not, sync EVERYTHING now, upload /
  * download speed, how much finished and how much remains.
- * Speeds are measured live: download by fetching a known payload,
- * upload from the bytes of the pending queue over the sync time.
+ * Upload speed is measured from real sync traffic: the pending
+ * queue's bytes over the actual sync duration. Download bytes are
+ * not observable here, so download shows «غير مقاسة بعد» honestly
+ * instead of a fake probe (the old /version.json fetch failed in
+ * Electron and measured a tiny cached file on Android).
  */
 export function formatSpeed(bytesPerSec: number | null): string {
-  if (bytesPerSec === null || !Number.isFinite(bytesPerSec)) return '—';
+  if (bytesPerSec === null || !Number.isFinite(bytesPerSec)) return 'غير مقاسة بعد';
   if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} B/s`;
   if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(1)} KB/s`;
   return `${(bytesPerSec / (1024 * 1024)).toFixed(2)} MB/s`;
@@ -27,22 +30,10 @@ export default function SyncStatusModal({
   lastError: string | null;
   onSyncAll: () => Promise<void>;
 }) {
-  const [downloadSpeed, setDownloadSpeed] = useState<number | null>(null);
   const [uploadSpeed, setUploadSpeed] = useState<number | null>(null);
   const [startedPending, setStartedPending] = useState<number | null>(null);
   const [running, setRunning] = useState(false);
   const startedAtRef = useRef(0);
-
-  const measureDownload = async () => {
-    try {
-      const t0 = performance.now();
-      const res = await fetch(`/version.json?speed=${Date.now()}`, { cache: 'no-store' });
-      const buf = await res.arrayBuffer();
-      const secs = Math.max(0.01, (performance.now() - t0) / 1000);
-      // Small payload: report measured throughput, floored honestly.
-      setDownloadSpeed(buf.byteLength / secs);
-    } catch { setDownloadSpeed(null); }
-  };
 
   const syncAll = async () => {
     if (running) return;
@@ -51,15 +42,19 @@ export default function SyncStatusModal({
     startedAtRef.current = Date.now();
     const bytes = pendingBytes;
     try {
-      await Promise.all([onSyncAll(), measureDownload()]);
+      await onSyncAll();
       const secs = Math.max(0.01, (Date.now() - startedAtRef.current) / 1000);
       if (bytes > 0) setUploadSpeed(bytes / secs);
     } finally { setRunning(false); }
   };
 
+  // Fresh page every open: a previous session's started count/speed
+  // must not leak into the next one (done/total showed stale numbers).
   useEffect(() => {
-    if (open) { void measureDownload(); }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (!open) {
+      setStartedPending(null);
+      setUploadSpeed(null);
+    }
   }, [open]);
 
   if (!open) return null;
@@ -93,7 +88,7 @@ export default function SyncStatusModal({
           <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3">
             <ArrowDown className="w-4 h-4 mx-auto text-emerald-500" />
             <div className="text-[11px] text-slate-500">سرعة التنزيل</div>
-            <div className="font-extrabold tabular-nums" dir="ltr">{formatSpeed(downloadSpeed)}</div>
+            <div className="font-extrabold tabular-nums">{formatSpeed(null)}</div>
           </div>
           <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3">
             <div className="text-[11px] text-slate-500">خلص</div>
