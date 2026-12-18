@@ -5,14 +5,20 @@ import { compressImageFileToDataUrl } from '../utils/socialClient';
 import type { CustomerInfoState, CustomerRecord } from '../utils/customerInfoTemplate';
 import type { ReportRecord } from '../utils/reportLogic';
 import {
-  decodeMeterBarcode, resolveBulkPhotoMeter, normalizeMeterNumber,
+  decodeMeterBarcode, classifyBulkPhoto, normalizeMeterNumber,
   mergeMeterRegistry, matchableRegistryEntries, METER_SOURCE_LABELS,
   EMPTY_METER_REGISTRY,
   type MeterRegistryEntry, type MeterRegistryState,
 } from '../utils/meterBarcode';
+import { readMeterPhotoByOcr } from '../utils/meterOcr';
+import { photoCompressionBudget } from '../utils/customerSync';
 
 const REGISTRY_KEY = 'balaghat_idb_meter_registry_v1';
-interface UnclearPhoto { file: File; preview: string; reason: string }
+interface UnclearPhoto {
+  file: File; preview: string; reason: string;
+  kind: 'confirm-filename' | 'choose' | 'manual';
+  options: Array<{ value: string; source: string }>;
+}
 
 const stripZeros = (v: string) => v.replace(/^0+(?=\d)/, '');
 const idMatch = (value: string, query: string) => {
@@ -50,6 +56,7 @@ export function MeterSearchView({
   const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
   const [bulkReport, setBulkReport] = useState<string | null>(null);
   const [bulkFailed, setBulkFailed] = useState<string[]>([]);
+  const [bulkExcluded, setBulkExcluded] = useState<string[]>([]);
   const [registry, setRegistry] = useState<MeterRegistryState>(EMPTY_METER_REGISTRY);
   const [unclear, setUnclear] = useState<UnclearPhoto[]>([]);
   const [unclearIndex, setUnclearIndex] = useState(0);
@@ -129,34 +136,51 @@ export function MeterSearchView({
     const list = Array.from(files);
     const incoming: MeterRegistryEntry[] = [];
     const unclearNow: UnclearPhoto[] = [];
-    let byBarcode = 0, byFilename = 0;
-    setBulkReport(null); setBulkFailed([]); setMatchPrompt(null);
+    const excludedNow: string[] = [];
+    let byBarcode = 0, byOcr = 0, byFilename = 0;
+    setBulkReport(null); setBulkFailed([]); setBulkExcluded([]); setMatchPrompt(null);
     for (let i = 0; i < list.length; i++) {
       const file = list[i];
       setBulkProgress({ done: i, total: list.length });
       const code = await decodeMeterBarcode(file).catch(() => null);
-      const resolved = resolveBulkPhotoMeter(code, file.name);
-      if (!resolved.meterNumber || resolved.conflict) {
+      // Barcode unreadable on most meter models: read the printed
+      // number itself via local OCR before falling back to file name.
+      const ocr = code ? { number: '', hasMeterSignal: true }
+        : await readMeterPhotoByOcr(file).catch(() => ({ number: '', hasMeterSignal: false }));
+      const decision = classifyBulkPhoto(code, file.name, ocr.number);
+      if (decision.action === 'manual' && !ocr.hasMeterSignal) {
+        // No meter in this photo at all: exclude it from the batch and
+        // list it in the excluded report — never block processing or
+        // ask Youssef to clarify a number that is not there.
+        excludedNow.push(file.name);
+      } else if (decision.action !== 'auto') {
         unclearNow.push({
           file,
           preview: URL.createObjectURL(file),
-          reason: resolved.conflict
-            ? `الباركود يقول ${resolved.meterNumber} واسم الملف يقول غيره — أكّد الرقم الصحيح`
-            : 'لم يُقرأ باركودها ولا اسم ملفها رقم عداد',
+          kind: decision.action,
+          options: decision.options,
+          reason: decision.action === 'confirm-filename'
+            ? `لم تُقرأ من الصورة، واسم الملف يقترح الرقم ${decision.options[0].value} — هل هو كده صح ولا لأ؟`
+            : decision.action === 'choose'
+              ? 'القراءة من الصورة واسم الملف مختلفان — اختر الرقم الصحيح'
+              : 'لم يُقرأ باركودها ولا رقمها المطبوع ولا اسم ملفها رقم عداد',
         });
       } else {
-        if (resolved.source === 'barcode') byBarcode += 1; else byFilename += 1;
+        const best = decision.options[0];
+        if (best.source === 'barcode') byBarcode += 1;
+        else if (best.source === 'ocr') byOcr += 1;
+        else byFilename += 1;
         try {
           incoming.push({
-            meterNumber: resolved.meterNumber,
-            source: resolved.source!,
-            photo: await compressImageFileToDataUrl(file, { maxSide: 800, maxDataUrlLength: 220_000 }),
+            meterNumber: best.value,
+            source: best.source as MeterRegistryEntry['source'],
+            photo: await compressImageFileToDataUrl(file, photoCompressionBudget()),
             fileName: file.name,
             registeredAt: new Date().toISOString(),
             matchedCustomerKey: null,
           });
         } catch {
-          unclearNow.push({ file, preview: URL.createObjectURL(file), reason: 'تعذّرت معالجة الصورة' });
+          unclearNow.push({ file, preview: URL.createObjectURL(file), kind: 'manual', options: [], reason: 'تعذّرت معالجة الصورة' });
         }
       }
       if (i % 5 === 4) await new Promise((r) => setTimeout(r, 0));
@@ -168,26 +192,27 @@ export function MeterSearchView({
     setUnclearIndex(0);
     setManualNumber('');
     setBulkFailed(unclearNow.map((u) => u.file.name));
+    setBulkExcluded(excludedNow);
     setBulkReport(
       `معالجة ${list.length} صورة: سُجّل في قائمة العدادات ${merged.added} ` +
-      `(باركود ${byBarcode} · اسم ملف ${byFilename}) · مكرر ${merged.duplicates} · ` +
-      `غير واضحة تحتاج توضيحك ${unclearNow.length}.`
+      `(باركود ${byBarcode} · قراءة الرقم من الصورة ${byOcr} · اسم ملف ${byFilename}) · مكرر ${merged.duplicates} · ` +
+      `تحتاج تأكيدك/توضيحك ${unclearNow.length} · مستثناة بلا عداد ${excludedNow.length}.`
     );
     setBulkProgress(null);
     const matchable = matchableRegistryEntries(merged.state.entries, customers.map((r) => r.meterId));
     if (matchable.length > 0) setMatchPrompt(matchable.length);
   };
 
-  const resolveUnclear = async (skip: boolean) => {
+  const resolveUnclear = async (skip: boolean, chosen?: { value: string; source: string }) => {
     const current = unclear[unclearIndex];
     if (!current) return;
     if (!skip) {
-      const number = normalizeMeterNumber(manualNumber);
+      const number = normalizeMeterNumber(chosen?.value ?? manualNumber);
       if (!number) { onNotify?.('error', 'اكتب رقم العداد أولًا أو تخطَّ الصورة.'); return; }
       const entry: MeterRegistryEntry = {
         meterNumber: number,
-        source: 'manual',
-        photo: await compressImageFileToDataUrl(current.file, { maxSide: 800, maxDataUrlLength: 220_000 }),
+        source: (chosen?.source as MeterRegistryEntry['source']) || 'manual',
+        photo: await compressImageFileToDataUrl(current.file, photoCompressionBudget()),
         fileName: current.file.name,
         registeredAt: new Date().toISOString(),
         matchedCustomerKey: null,
@@ -195,7 +220,7 @@ export function MeterSearchView({
       const merged = mergeMeterRegistry(registry, [entry]);
       await persistRegistry(merged.state);
       onNotify?.(merged.added ? 'success' : 'info',
-        merged.added ? `سُجّل العداد ${number} يدويًا.` : `العداد ${number} مسجل من قبل — لم تُستبدل صورته.`);
+        merged.added ? `سُجّل العداد ${number}.` : `العداد ${number} مسجل من قبل — لم تُستبدل صورته.`);
       const matchable = matchableRegistryEntries(merged.state.entries, customers.map((r) => r.meterId));
       if (matchable.length > 0) setMatchPrompt(matchable.length);
     }
@@ -317,6 +342,10 @@ export function MeterSearchView({
     <div className="space-y-4" data-testid="meter-search-template">
       <div className="glass-surface rounded-3xl p-4 sm:p-5 space-y-3">
         <h2 className="text-base font-extrabold text-slate-900 dark:text-white">بحث العدادات</h2>
+        <details className="text-xs leading-6 text-slate-600 dark:text-slate-300" data-testid="meter-search-guide">
+          <summary className="font-bold cursor-pointer">دليل استخدام بحث العدادات</summary>
+          <p>ابحث برقم العداد كتابة أو بالباركود في العملاء والبلاغات معًا. لتسجيل صور كثيرة حدّدها دفعة واحدة: يُقرأ الرقم من الباركود أو المطبوع على العداد، وإن تعذّر يُقترح اسم الملف الرقمي لتأكيده، والصور بلا عداد تُستثنى في تقريرها. التسجيل مستقل أولًا، والمطابقة مع العملاء باختيارك بعدها.</p>
+        </details>
         <div className="relative">
           <Search className="w-5 h-5 text-sky-500 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
           <input
@@ -339,7 +368,7 @@ export function MeterSearchView({
 
       <div className="glass-surface rounded-3xl p-4 sm:p-5 space-y-3" data-testid="meter-bulk-photos">
         <h3 className="font-extrabold text-slate-900 dark:text-white">تسجيل صور العدادات دفعة واحدة</h3>
-        <p className="text-xs text-slate-500">حدّد مجموعة صور كبيرة (1,000–2,000 صورة): يسحب البرنامج رقم كل عداد من باركوده، وإن لم يُقرأ فمن اسم الملف إن كان رقم العداد، ويسجّله في قائمة هذا القالب المستقلة — لا يشترط وجود بيانات عملاء. المطابقة مع العملاء خطوة لاحقة باختيارك، وغير الواضحة فقط تُعرض عليك لتوضيح رقمها.</p>
+        <p className="text-xs text-slate-500">حدّد مجموعة صور كبيرة (1,000–2,000 صورة): يسحب البرنامج رقم كل عداد من باركوده أو من الرقم المطبوع على العداد نفسه، وإن لم يُقرأ فمن اسم الملف إن كان رقم العداد، ويسجّله في قائمة هذا القالب المستقلة — لا يشترط وجود بيانات عملاء. المطابقة مع العملاء خطوة لاحقة باختيارك، وغير الواضحة فقط تُعرض عليك لتوضيح رقمها.</p>
         <div className="flex flex-wrap gap-2">
           <label className="inline-block rounded-xl bg-violet-600 text-white px-4 py-2.5 text-xs font-bold cursor-pointer hover:bg-violet-500">
             اختيار صور العدادات
@@ -374,11 +403,27 @@ export function MeterSearchView({
         {unclearIndex < unclear.length && (
           <div className="rounded-2xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-500/10 p-3.5 space-y-2" data-testid="meter-unclear-clarify">
             <p className="text-xs font-extrabold">
-              صورة غير واضحة {unclearIndex + 1} من {unclear.length} — اكتب رقم عدادها لتوضيحها
+              صورة تحتاج تأكيدك {unclearIndex + 1} من {unclear.length}
             </p>
             <p className="text-[11px] text-slate-500">{unclear[unclearIndex].reason} · {unclear[unclearIndex].file.name}</p>
             <img src={unclear[unclearIndex].preview} alt="صورة عداد غير واضحة الرقم"
               className="max-h-64 w-auto rounded-xl border border-slate-200 dark:border-slate-700" />
+            {unclear[unclearIndex].options.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {unclear[unclearIndex].options.map((o) => (
+                  <button key={o.value + o.source} type="button"
+                    onClick={() => void resolveUnclear(false, o)}
+                    className="rounded-xl bg-emerald-600 text-white px-4 py-2 text-xs font-bold">
+                    {unclear[unclearIndex].kind === 'confirm-filename'
+                      ? `أيوه، صح: ${o.value}`
+                      : `${o.value} (${METER_SOURCE_LABELS[o.source as keyof typeof METER_SOURCE_LABELS] ?? o.source})`}
+                  </button>
+                ))}
+                {unclear[unclearIndex].kind === 'confirm-filename' && (
+                  <span className="text-[11px] font-bold self-center">لو مش صح اكتب الرقم الصحيح تحت أو تخطَّ.</span>
+                )}
+              </div>
+            )}
             <div className="flex flex-wrap gap-2">
               <input value={manualNumber} onChange={(e) => setManualNumber(e.target.value)}
                 inputMode="numeric" dir="ltr" placeholder="رقم العداد"
@@ -392,7 +437,16 @@ export function MeterSearchView({
           </div>
         )}
         {unclear.length > 0 && unclearIndex >= unclear.length && (
-          <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">انتهى توضيح الصور غير الواضحة.</p>
+          <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">انتهى تأكيد/توضيح الصور.</p>
+        )}
+        {bulkExcluded.length > 0 && (
+          <details className="text-xs" data-testid="meter-bulk-excluded">
+            <summary className="font-bold cursor-pointer">صور مستثناة بلا عداد ({bulkExcluded.length.toLocaleString('en-US')})</summary>
+            <ul className="mt-1.5 space-y-0.5 font-mono" dir="ltr">
+              {bulkExcluded.slice(0, 200).map((n) => <li key={n}>{n}</li>)}
+            </ul>
+            {bulkExcluded.length > 200 && <p className="text-[11px] text-slate-500">يُعرض أول 200 اسم.</p>}
+          </details>
         )}
         {registry.entries.length > 0 && (
           <details className="text-xs" data-testid="meter-registry-list">

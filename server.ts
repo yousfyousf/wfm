@@ -3414,6 +3414,71 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
   });
 
+  // Customer-data cross-device sync, diff-only (Youssef 2026-12-18):
+  // clients upload only changed records and download only records
+  // changed since their version — never the full customer payload,
+  // protecting the free Neon quota. Operator/owner session required.
+  app.post('/api/customer-sync/diff', async (req, res) => {
+    try {
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      const body = actor.body as {
+        knownVersion?: unknown; changed?: unknown; deletedKeys?: unknown;
+      };
+      const knownVersion = Number(body.knownVersion) || 0;
+      const changed = Array.isArray(body.changed) ? body.changed.slice(0, 2000) : [];
+      const deletedKeys = Array.isArray(body.deletedKeys)
+        ? body.deletedKeys.map((v) => String(v)).slice(0, 2000) : [];
+      type SyncEntry = { record: Record<string, unknown>; seq: number; deleted?: boolean };
+      let store: { seq: number; entries: Record<string, SyncEntry> } = { seq: 0, entries: {} };
+      if (socialDurableAdapter?.loadCollection) {
+        const saved = await socialDurableAdapter.loadCollection('customerSync').catch(() => null);
+        if (saved && typeof saved === 'object') store = saved as typeof store;
+      }
+      let dirty = false;
+      for (const raw of changed) {
+        if (!raw || typeof raw !== 'object') continue;
+        const record = raw as Record<string, unknown>;
+        const key = String(record.key ?? '');
+        if (!key || key.length > 200) continue;
+        store.seq += 1;
+        const prev = store.entries[key]?.record;
+        store.entries[key] = {
+          record: { ...(prev ?? {}), ...record },
+          seq: store.seq,
+        };
+        dirty = true;
+      }
+      for (const key of deletedKeys) {
+        if (!store.entries[key]) continue;
+        store.seq += 1;
+        store.entries[key] = { record: { key }, seq: store.seq, deleted: true };
+        dirty = true;
+      }
+      if (dirty && socialDurableAdapter) {
+        await socialDurableAdapter.save('customerSync', store).catch((err) => {
+          console.error('Customer sync durable save failed:', err);
+        });
+      }
+      const incoming = Object.values(store.entries)
+        .filter((e) => e.seq > knownVersion && !e.deleted)
+        .map((e) => e.record);
+      const incomingDeleted = Object.entries(store.entries)
+        .filter(([, e]) => e.seq > knownVersion && e.deleted)
+        .map(([key]) => key);
+      res.json({
+        ok: true,
+        version: store.seq,
+        durable: Boolean(socialDurableAdapter),
+        incoming,
+        deletedKeys: incomingDeleted,
+      });
+    } catch (err) {
+      console.error('Customer sync error:', err);
+      res.status(500).json({ ok: false, error: 'تعذّرت مزامنة بيانات العملاء.' });
+    }
+  });
+
   app.post('/api/workspace/ack-dual-deletes', (req, res) => {
     try {
       const actor = requireOperatorOrOwnerSession(req, res);

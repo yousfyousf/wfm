@@ -74,7 +74,7 @@ export function createPostgresSocialAdapterFromPool(
     async load() {
       await ensureTable();
       const res = await pool.query<{ collection: string; payload: unknown }>(
-        "SELECT collection, payload FROM wfm_social_store WHERE collection NOT IN ('media', 'notesTombstones', 'whatsappImports', 'whatsappSettings', 'userApprovals', 'bannedUsers', 'templates', 'registeredUsers', 'joinRequests', 'telemetryEvents', 'userWorkspaces')"
+        "SELECT collection, payload FROM wfm_social_store WHERE collection NOT IN ('media', 'notesTombstones', 'whatsappImports', 'whatsappSettings', 'userApprovals', 'bannedUsers', 'templates', 'registeredUsers', 'joinRequests', 'telemetryEvents', 'userWorkspaces', 'customerSync')"
       );
       const out: Partial<Record<SocialCollectionName, unknown>> = {};
       for (const row of res.rows) {

@@ -33,6 +33,13 @@ import {
 import { loadIdbValue, saveIdbValue } from '../utils/appStorage';
 import { compressImageFileToDataUrl } from '../utils/socialClient';
 import { decodeMeterBarcode, meterNumberFromFileName } from '../utils/meterBarcode';
+import { readMeterNumberByOcr } from '../utils/meterOcr';
+import { SatelliteMeterMap } from './SatelliteMeterMap';
+import {
+  diffSyncRecords, mergeSyncedCustomerRecords,
+  isDataSaverOn, setDataSaver, photoCompressionBudget,
+} from '../utils/customerSync';
+import { postJsonToBackendEndpoints } from '../utils/telemetrySync';
 
 const PAGE_SIZE = 50;
 const PHOTO_FIELDS = [
@@ -83,6 +90,8 @@ export function CustomerInfoTemplateView({
   const [showLastSummary, setShowLastSummary] = useState(false);
   const [reviewOnly, setReviewOnly] = useState(false);
   const [listening, setListening] = useState(false);
+  const [dataSaver, setDataSaverState] = useState(isDataSaverOn());
+  const [syncStatus, setSyncStatus] = useState('');
   const [revealed, setRevealed] = useState<Set<string>>(new Set());
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannedCode, setScannedCode] = useState<string | null>(null);
@@ -97,15 +106,52 @@ export function CustomerInfoTemplateView({
   useEffect(() => {
     let alive = true;
     loadIdbValue<CustomerInfoState>(storageKey).then((saved) => {
-      if (alive && saved && Array.isArray(saved.records)) setState(saved);
+      if (alive && saved && Array.isArray(saved.records)) {
+        setState(saved);
+        void syncCustomers(saved.records);
+      }
       if (alive) setLoaded(true);
     });
     return () => { alive = false; };
   }, [storageKey]);
 
+  const syncMetaKey = `${storageKey}_sync_meta`;
+  const syncCustomers = async (records: CustomerRecord[]) => {
+    try {
+      const meta = await loadIdbValue<{ version: number; hashes: Record<string, string> }>(syncMetaKey);
+      const includePhotos = !isDataSaverOn();
+      const diff = diffSyncRecords(records as any, meta?.hashes ?? {}, includePhotos);
+      if (!diff.changed.length && !diff.deletedKeys.length && meta) return;
+      const outcome = await postJsonToBackendEndpoints('/api/customer-sync/diff', {
+        knownVersion: meta?.version ?? 0,
+        changed: diff.changed,
+        deletedKeys: diff.deletedKeys,
+      }, { timeoutMs: 20_000 });
+      if (!outcome.ok || !outcome.data?.ok) {
+        setSyncStatus('المزامنة مؤجلة — ستتم عند عودة الاتصال/اعتماد الجهاز.');
+        return;
+      }
+      await saveIdbValue(syncMetaKey, { version: outcome.data.version, hashes: diff.hashes });
+      setSyncStatus(`تمت مزامنة التغييرات فقط (${diff.changed.length} سجل)${includePhotos ? '' : ' — الصور مؤجلة لوضع توفير البيانات'}.`);
+      const incoming = (outcome.data.incoming ?? []) as unknown as CustomerRecord[];
+      const incomingDeleted = (outcome.data.deletedKeys ?? []) as string[];
+      if (incoming.length || incomingDeleted.length) {
+        setState((prev) => {
+          const merged = mergeSyncedCustomerRecords(prev.records as any, incoming as any, incomingDeleted) as unknown as CustomerRecord[];
+          const next = { ...prev, records: merged };
+          void saveIdbValue(storageKey, next);
+          return next;
+        });
+      }
+    } catch {
+      setSyncStatus('المزامنة مؤجلة — ستتم عند عودة الاتصال.');
+    }
+  };
+
   const persist = async (next: CustomerInfoState) => {
     setState(next);
     await saveIdbValue(storageKey, next);
+    void syncCustomers(next.records);
   };
   const withAudit = (next: CustomerInfoState, what: string): CustomerInfoState => ({
     ...next,
@@ -347,7 +393,7 @@ export function CustomerInfoTemplateView({
     try {
       // Multi-attempt local decode (rotations/crops/contrast), then the
       // numeric file name as fallback — no API key anywhere.
-      const code = (await decodeMeterBarcode(file).catch(() => null)) || meterNumberFromFileName(file.name);
+      const code = (await decodeMeterBarcode(file).catch(() => null)) || (await readMeterNumberByOcr(file).catch(() => '')) || meterNumberFromFileName(file.name);
       if (code) { setScannedCode(code); setScannerOpen(true); return; }
       onNotify?.('error', 'لم أستطع قراءة باركود من الصورة — قرّب الكاميرا من الباركود المطبوع على العداد أو اكتب الرقم يدويًا.');
     } finally { setBusy(false); }
@@ -499,17 +545,17 @@ export function CustomerInfoTemplateView({
       // Verify the barcode printed on the meter in the photo matches the
       // table meter number before saving; warn on mismatch (no API key).
       try {
-        const code = await decodeMeterBarcode(file).catch(() => null);
+        const code = (await decodeMeterBarcode(file).catch(() => null)) || (await readMeterNumberByOcr(file).catch(() => ''));
         if (code && code.replace(/\D/g, '').replace(/^0+(?=\d)/, '') !== rec.meterId.replace(/\D/g, '').replace(/^0+(?=\d)/, '')) {
           const proceed = window.confirm(
-            `تنبيه: رقم العداد المقروء من باركود الصورة (${code}) لا يطابق رقم العداد في الجدول (${rec.meterId}). حفظ الصورة رغم ذلك؟`
+            `تنبيه: رقم العداد المقروء من الصورة (${code}) لا يطابق رقم العداد في الجدول (${rec.meterId}). حفظ الصورة رغم ذلك؟`
           );
           if (!proceed) return;
         }
       } catch { /* unreadable barcode: save photo without blocking */ }
     }
     const photos = { ...rec.photos };
-    if (file) photos[field] = await compressImageFileToDataUrl(file, { maxSide: 800, maxDataUrlLength: 220_000 });
+    if (file) photos[field] = await compressImageFileToDataUrl(file, photoCompressionBudget());
     else delete photos[field];
     const next = { ...rec, photos };
     await updateRecord(next);
@@ -576,10 +622,20 @@ export function CustomerInfoTemplateView({
 
   return (
     <div className="space-y-4" data-testid="customer-info-template">
+      {syncStatus && <p className="text-[11px] font-bold text-slate-500" data-testid="customer-sync-status">{syncStatus}</p>}
+      <details className="glass-surface rounded-3xl p-4 text-xs leading-6 text-slate-600 dark:text-slate-300" data-testid="customer-guide">
+        <summary className="font-extrabold cursor-pointer text-slate-900 dark:text-white">دليل استخدام قالب بيانات العملاء والعدادات</summary>
+        <p>ارفع ملف Customer Info (أو عدة ملفات) فيقارن البرنامج ويعرض التغييرات قبل الاعتماد. ابحث برقم العداد أو الحساب أو الاسم أو الجوال، واستخدم الفلاتر لعرض العدد. أضف صور العداد والطبلون والموقع من الجدول، وعدّل الإحداثي من الخريطة أو السجل — تعديلاتك وصورك لا يكتب فوقها أي استيراد. المزامنة بين الأجهزة بالتغييرات فقط، ووضع توفير البيانات يؤجل الصور ويصغّرها.</p>
+      </details>
       {/* محرك بحث بارز */}
       <div className="glass-surface rounded-3xl p-4 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-extrabold text-slate-900 dark:text-white">بيانات العملاء والعدادات</h2>
+          <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-600 dark:text-slate-300">
+            <input type="checkbox" checked={dataSaver} data-testid="data-saver-toggle"
+              onChange={(e) => { setDataSaver(e.target.checked); setDataSaverState(e.target.checked); }} />
+            وضع توفير البيانات (صور أصغر، مزامنة تغييرات فقط، تأجيل الصور)
+          </label>
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy} onClick={() => fileRef.current?.click()} className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 text-white px-3.5 py-2 text-xs font-bold hover:bg-sky-500 disabled:opacity-50">
               <Upload className="w-4 h-4" /> رفع ملف Excel جديد (أو عدة ملفات)
@@ -916,26 +972,24 @@ export function CustomerInfoTemplateView({
       {showMap && (() => {
         const pts = filtered.filter((r) => r.coords);
         if (pts.length === 0) return <div className="glass-surface rounded-3xl p-6 text-center text-sm text-slate-500">لا إحداثيات في النتائج الحالية — ارفع ملف العملاء (XYZ) أو استورد ملف إحداثيات.</div>;
-        const lats = pts.map((r) => r.coords!.lat); const lngs = pts.map((r) => r.coords!.lng);
-        const minLat = Math.min(...lats), maxLat = Math.max(...lats), minLng = Math.min(...lngs), maxLng = Math.max(...lngs);
-        const W = 900, H = 460, pad = 30;
-        const x = (lng: number) => pad + ((lng - minLng) / Math.max(1e-9, maxLng - minLng)) * (W - 2 * pad);
-        const y = (lat: number) => H - pad - ((lat - minLat) / Math.max(1e-9, maxLat - minLat)) * (H - 2 * pad);
+        const byKey = new Map(pts.map((r) => [r.key, r]));
         return (
           <div className="glass-surface rounded-3xl p-4 space-y-2" data-testid="customer-info-map">
             <div className="text-xs font-bold text-slate-600 dark:text-slate-300">
-              خريطة مواقع العدادات ({pts.length.toLocaleString('en-US')} نقطة من النتائج المفلترة) — اضغط نقطة لفتح السجل وتعديل إحداثيه يدويًا؛ التعديل اليدوي محفوظ ولا يضيع عند رفع ملف جديد.
+              خريطة قمر صناعي لمواقع العدادات ({pts.length.toLocaleString('en-US')} نقطة من النتائج المفلترة) — اسحب للتحريك وعجلة الفأرة أو الأزرار للتقريب، واضغط نقطة لفتح السجل وتعديل إحداثيه يدويًا؛ التعديل اليدوي محفوظ ولا يضيع عند رفع ملف جديد.
             </div>
-            <svg viewBox={`0 0 ${W} ${H}`} className="w-full rounded-2xl bg-sky-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700" role="img" aria-label="خريطة مواقع العدادات">
-              {pts.slice(0, 3000).map((r) => (
-                <circle key={r.key} cx={x(r.coords!.lng)} cy={y(r.coords!.lat)} r={r.coords!.source === 'manual' ? 5 : 3.5}
-                  fill={r.coords!.source === 'manual' ? '#7c3aed' : r.meterStatus === 'ON' ? '#059669' : '#94a3b8'}
-                  className="cursor-pointer" onClick={() => setEditing(r)}>
-                  <title>{`${r.customerName} · ${r.meterId} · ${r.coords!.lat.toFixed(6)}, ${r.coords!.lng.toFixed(6)}`}</title>
-                </circle>
-              ))}
-            </svg>
-            <div className="text-[11px] text-slate-500">أخضر: عداد ON · رمادي: غير ذلك · بنفسجي: إحداثي معدّل يدويًا</div>
+            <SatelliteMeterMap
+              points={pts.map((r) => ({
+                key: r.key,
+                lat: r.coords!.lat,
+                lng: r.coords!.lng,
+                color: r.coords!.source === 'manual' ? '#7c3aed' : r.meterStatus === 'ON' ? '#059669' : '#64748b',
+                radius: r.coords!.source === 'manual' ? 5 : 3.5,
+                title: `${r.customerName} · ${r.meterId} · ${r.coords!.lat.toFixed(6)}, ${r.coords!.lng.toFixed(6)}`,
+              }))}
+              onPointClick={(key) => { const rec = byKey.get(key); if (rec) setEditing(rec); }}
+            />
+            <div className="text-[11px] text-slate-500">أخضر: عداد ON · رمادي: غير ذلك · بنفسجي: إحداثي معدّل يدويًا أو مجموعة عدادات مجمّعة (اضغطها للتقريب)</div>
           </div>
         );
       })()}

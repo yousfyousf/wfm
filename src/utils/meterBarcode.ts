@@ -9,10 +9,11 @@
  * Everything is on-device; no API key, no AI service.
  */
 
-export type MeterNumberSource = 'barcode' | 'filename' | 'manual';
+export type MeterNumberSource = 'barcode' | 'ocr' | 'filename' | 'manual';
 
 export const METER_SOURCE_LABELS: Record<MeterNumberSource, string> = {
   barcode: 'باركود',
+  ocr: 'قراءة الرقم من الصورة',
   filename: 'اسم الملف',
   manual: 'يدوي',
 };
@@ -56,16 +57,20 @@ export interface BulkPhotoResolution {
  */
 export function resolveBulkPhotoMeter(
   barcodeText: string | null | undefined,
-  fileName: string
+  fileName: string,
+  ocrText?: string | null
 ): BulkPhotoResolution {
   const fromBarcode = normalizeMeterNumber(barcodeText);
+  const fromOcr = normalizeMeterNumber(ocrText);
   const fromName = meterNumberFromFileName(fileName);
-  if (fromBarcode && fromName && fromBarcode !== fromName) {
-    return { meterNumber: fromBarcode, source: 'barcode', conflict: true };
-  }
-  if (fromBarcode) return { meterNumber: fromBarcode, source: 'barcode', conflict: false };
-  if (fromName) return { meterNumber: fromName, source: 'filename', conflict: false };
-  return { meterNumber: '', source: null, conflict: false };
+  const readings = [
+    fromBarcode && { value: fromBarcode, source: 'barcode' as const },
+    fromOcr && { value: fromOcr, source: 'ocr' as const },
+    fromName && { value: fromName, source: 'filename' as const },
+  ].filter(Boolean) as Array<{ value: string; source: MeterNumberSource }>;
+  if (!readings.length) return { meterNumber: '', source: null, conflict: false };
+  const conflict = readings.some((r) => r.value !== readings[0].value);
+  return { meterNumber: readings[0].value, source: readings[0].source, conflict };
 }
 
 /** One independently-registered meter photo in «بحث العدادات». */
@@ -186,6 +191,12 @@ export async function decodeMeterBarcode(file: File | Blob): Promise<string | nu
     [0, { x: 0.4, y: 0.2, w: 0.6, h: 0.6 }, 2, 'grayscale(1) contrast(1.8)'],
     [90, { x: 0.4, y: 0.2, w: 0.6, h: 0.6 }, 2, 'grayscale(1) contrast(1.8)'],
     [0, null, 2, 'grayscale(1) contrast(1.3)'],
+    // Try-harder for very large batches: inverted and tight strips.
+    [0, null, 1, 'grayscale(1) invert(1) contrast(1.6)'],
+    [90, null, 1, 'grayscale(1) invert(1) contrast(1.6)'],
+    [270, null, 1, 'grayscale(1) invert(1) contrast(1.6)'],
+    [0, { x: 0.45, y: 0.55, w: 0.55, h: 0.45 }, 2.5, 'grayscale(1) contrast(1.8)'],
+    [90, { x: 0.45, y: 0.2, w: 0.4, h: 0.45 }, 2.5, 'grayscale(1) contrast(1.8)'],
   ];
 
   for (const args of attempts) {
@@ -200,4 +211,36 @@ export async function decodeMeterBarcode(file: File | Blob): Promise<string | nu
     } catch { /* next variant */ }
   }
   return null;
+}
+
+export interface BulkPhotoDecision {
+  action: 'auto' | 'confirm-filename' | 'choose' | 'manual';
+  /** Distinct candidate numbers with their sources, best first. */
+  options: Array<{ value: string; source: MeterNumberSource }>;
+}
+
+/**
+ * Both methods together (Youssef 2026-12-18): reading from the photo
+ * (barcode/OCR) and the numeric file name. Agreement = auto-approve
+ * with higher confidence; file name alone = propose it and ask
+ * «هل هو كده صح ولا لأ» before approving; disagreement = show both
+ * for him to choose; nothing read = manual typing.
+ */
+export function classifyBulkPhoto(
+  barcodeText: string | null | undefined,
+  fileName: string,
+  ocrText?: string | null
+): BulkPhotoDecision {
+  const readings = [
+    normalizeMeterNumber(barcodeText) && { value: normalizeMeterNumber(barcodeText), source: 'barcode' as const },
+    normalizeMeterNumber(ocrText) && { value: normalizeMeterNumber(ocrText), source: 'ocr' as const },
+    meterNumberFromFileName(fileName) && { value: meterNumberFromFileName(fileName), source: 'filename' as const },
+  ].filter(Boolean) as Array<{ value: string; source: MeterNumberSource }>;
+  if (!readings.length) return { action: 'manual', options: [] };
+  const distinct = [...new Map(readings.map((r) => [r.value, r])).values()];
+  if (distinct.length > 1) return { action: 'choose', options: distinct };
+  if (readings.length === 1 && readings[0].source === 'filename') {
+    return { action: 'confirm-filename', options: distinct };
+  }
+  return { action: 'auto', options: distinct };
 }
