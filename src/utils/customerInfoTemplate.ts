@@ -204,6 +204,126 @@ export function parseCustomerRows(rows: unknown[][]): {
   return { records, headers: headers.filter(Boolean), executionDate, declaredTotal };
 }
 
+/**
+ * Account number is the customer's unique identity (Youssef
+ * 2026-12-18: «رقم الحساب مش يتشابه»): it must never repeat.
+ * Normalization ignores surrounding spaces, a trailing ".0" from
+ * Excel numbers and leading zeros, so 00123 and 123 are the SAME
+ * account. Blank stays blank (records without an account are a
+ * separate review case, not duplicates of each other).
+ */
+export function normalizeAccountId(v: unknown): string {
+  const s = norm(v).replace(/\.0+$/, '').replace(/\s+/g, '');
+  if (!s) return '';
+  return /^\d+$/.test(s) ? s.replace(/^0+(?=\d)/, '') : s.toUpperCase();
+}
+
+export interface DuplicateAccountGroup {
+  /** Normalized account number shared by every record in the group. */
+  accountId: string;
+  records: CustomerRecord[];
+}
+
+/** Every account number carried by more than one record. */
+export function duplicateAccountGroups(records: CustomerRecord[]): DuplicateAccountGroup[] {
+  const byAccount = new Map<string, CustomerRecord[]>();
+  for (const r of records) {
+    const accountId = normalizeAccountId(r.accountId);
+    if (!accountId) continue;
+    const list = byAccount.get(accountId);
+    if (list) list.push(r);
+    else byAccount.set(accountId, [r]);
+  }
+  return [...byAccount.entries()]
+    .filter(([, list]) => list.length > 1)
+    .map(([accountId, list]) => ({ accountId, records: list }))
+    .sort((a, b) => b.records.length - a.records.length || a.accountId.localeCompare(b.accountId));
+}
+
+/**
+ * Would saving `candidate` duplicate an existing account number?
+ * Returns the conflicting record (a DIFFERENT key with the same
+ * normalized account), or null. Used to block manual add/edit.
+ */
+export function findAccountConflict(
+  records: CustomerRecord[],
+  candidate: Pick<CustomerRecord, 'key' | 'accountId'>
+): CustomerRecord | null {
+  const accountId = normalizeAccountId(candidate.accountId);
+  if (!accountId) return null;
+  return records.find((r) => r.key !== candidate.key && normalizeAccountId(r.accountId) === accountId) ?? null;
+}
+
+/**
+ * Merge one duplicate-account group into the record Youssef keeps,
+ * by HIS choice only — nothing is deleted silently: the removed
+ * records are returned so the caller can park them in the trash,
+ * and everything valuable they carried (photos, manual coords,
+ * identity, street, replaced meters, a different meter number)
+ * is folded into the kept record first.
+ */
+export function mergeDuplicateAccountGroup(
+  records: CustomerRecord[],
+  accountId: string,
+  keepKey: string
+): { records: CustomerRecord[]; kept: CustomerRecord; removed: CustomerRecord[] } | null {
+  const normAccount = normalizeAccountId(accountId);
+  const group = records.filter((r) => normalizeAccountId(r.accountId) === normAccount && normAccount);
+  const kept0 = group.find((r) => r.key === keepKey);
+  if (!kept0 || group.length < 2) return null;
+  const removed = group.filter((r) => r.key !== keepKey);
+  const kept: CustomerRecord = {
+    ...kept0,
+    accountId: kept0.accountId || normAccount,
+    photos: { ...kept0.photos },
+    raw: { ...kept0.raw },
+  };
+  const fill = <K extends keyof CustomerRecord>(field: K) => {
+    if (kept[field] === '' || kept[field] === null || kept[field] === undefined) {
+      const donor = removed.find((r) => r[field] !== '' && r[field] !== null && r[field] !== undefined);
+      if (donor) kept[field] = donor[field];
+    }
+  };
+  ([
+    'customerName', 'street', 'branch', 'district', 'customerClass', 'premiseType',
+    'meterId', 'meterStatus', 'lastMeterRead', 'lastMeterReadDate', 'dailyAverage',
+    'noOfWaterSa', 'waterSaStatus', 'waterSaClass', 'noOfSewerSa', 'sewerSaStatus',
+    'sewerSaClass', 'smartMeter', 'currentBalance', 'dueAmount', 'lastMeterChangeDate',
+    'activeHighBillComplaint', 'paymentArrangement', 'nationalId', 'mobile', 'birthDate',
+  ] as Array<keyof CustomerRecord>).forEach(fill);
+  for (const r of removed) {
+    for (const f of ['meter', 'panel', 'location'] as const) {
+      if (!kept.photos[f] && r.photos?.[f]) kept.photos[f] = r.photos[f];
+    }
+    for (const [k, v] of Object.entries(r.raw ?? {})) if (!kept.raw[k] && v) kept.raw[k] = v;
+    // Manual coords/identity/street from a removed twin outrank file data.
+    if (r.coords?.source === 'manual' && kept.coords?.source !== 'manual') kept.coords = r.coords;
+    if (!kept.coords && r.coords) kept.coords = r.coords;
+    if (r.identityManual) kept.identityManual = true;
+    if (r.streetManual && r.street) { kept.street = r.street; kept.streetManual = true; }
+    if (r.manual) kept.manual = true;
+  }
+  // Replaced-meter history: union, plus a twin's different current
+  // meter is preserved as a replaced meter, never lost.
+  const replaced = [...(kept.replacedMeters ?? [])];
+  for (const r of removed) {
+    for (const x of r.replacedMeters ?? []) {
+      if (!replaced.some((y) => y.meterId === x.meterId)) replaced.push(x);
+    }
+    if (r.meterId && kept.meterId && r.meterId !== kept.meterId
+      && !replaced.some((y) => y.meterId === r.meterId)) {
+      replaced.push({ meterId: r.meterId, replacedAt: '' });
+    }
+  }
+  kept.replacedMeters = replaced.slice(-3);
+  const removedKeys = new Set(removed.map((r) => r.key));
+  return {
+    records: records.filter((r) => !removedKeys.has(r.key)).map((r) => (r.key === keepKey ? kept : r)),
+    kept,
+    removed,
+  };
+}
+
 const isActive = (s: string) => s.trim().toLowerCase() === 'active';
 const isOn = (s: string) => s.trim().toUpperCase() === 'ON';
 
@@ -230,6 +350,8 @@ export interface CustomerIndicators {
   smartYes: number;
   smartNo: number;
   duplicateMeterIds: number;
+  /** Account numbers carried by more than one record (must be 0). */
+  duplicateAccountIds: number;
   highBillComplaints: number;
   paymentArrangements: number;
   dailyAverageAvailable: number;
@@ -245,7 +367,7 @@ export function customerIndicators(records: CustomerRecord[]): CustomerIndicator
     waterActive: 0, waterPending: 0, waterStopped: 0, waterCanceled: 0, waterClosed: 0, waterBlank: 0, waterSaTotal: 0,
     sewerActive: 0, sewerPending: 0, sewerStopped: 0, sewerCanceled: 0, sewerClosed: 0, sewerBlank: 0, sewerSaTotal: 0,
     metersOn: 0, metersOff: 0, metersNoStatus: 0, noMeterId: 0, smartYes: 0, smartNo: 0,
-    duplicateMeterIds: 0, highBillComplaints: 0, paymentArrangements: 0,
+    duplicateMeterIds: 0, duplicateAccountIds: 0, highBillComplaints: 0, paymentArrangements: 0,
     dailyAverageAvailable: 0, dailyAverageMax: null,
     byClass: {}, byPremiseType: {}, byDistrict: {},
   };
@@ -282,6 +404,7 @@ export function customerIndicators(records: CustomerRecord[]): CustomerIndicator
     if (r.district) ind.byDistrict[r.district] = (ind.byDistrict[r.district] || 0) + 1;
   }
   ind.duplicateMeterIds = [...meterCounts.values()].filter((n) => n > 1).length;
+  ind.duplicateAccountIds = duplicateAccountGroups(records).length;
   return ind;
 }
 
@@ -451,6 +574,7 @@ export interface CustomerAlerts {
   staleRead365: number;
   noReadDate: number;
   duplicateMeters: CustomerRecord[];
+  duplicateAccounts: DuplicateAccountGroup[];
   highBill: CustomerRecord[];
 }
 
@@ -480,6 +604,7 @@ export function customerAlerts(records: CustomerRecord[], referenceDate: string 
     staleRead365: stale365,
     noReadDate,
     duplicateMeters: records.filter((r) => r.meterId && (meterCounts.get(r.meterId) || 0) > 1),
+    duplicateAccounts: duplicateAccountGroups(records),
     highBill: records.filter((r) => /^(y|yes|1|true)$/i.test(r.activeHighBillComplaint.trim())),
   };
 }
@@ -496,6 +621,8 @@ export interface CustomerDiff {
   balanceChanged: number;
   dailyAverageSpikes: Array<{ record: CustomerRecord; from: number; to: number }>;
   indicatorDelta: Array<{ labelAr: string; before: number; after: number }>;
+  /** Duplicate account numbers inside the INCOMING file itself. */
+  duplicateAccounts: DuplicateAccountGroup[];
 }
 
 export function diffCustomerRecords(prev: CustomerRecord[], next: CustomerRecord[]): CustomerDiff {
@@ -506,7 +633,7 @@ export function diffCustomerRecords(prev: CustomerRecord[], next: CustomerRecord
     removed: prev.filter((r) => !nextByKey.has(r.key) && !r.manual),
     waterTransitions: [], sewerTransitions: [], meterTransitions: [], meterReplaced: [],
     readingChanged: 0, readingStopped: [], balanceChanged: 0, dailyAverageSpikes: [],
-    indicatorDelta: [],
+    indicatorDelta: [], duplicateAccounts: duplicateAccountGroups(next),
   };
   for (const r of next) {
     const old = prevByKey.get(r.key);
@@ -542,6 +669,7 @@ export function diffCustomerRecords(prev: CustomerRecord[], next: CustomerRecord
     ['عدادات OFF', a.metersOff, b.metersOff],
     ['بلا رقم عداد', a.noMeterId, b.noMeterId],
     ['عدادات ذكية', a.smartYes, b.smartYes],
+    ['أرقام حساب مكررة', a.duplicateAccountIds, b.duplicateAccountIds],
   ];
   diff.indicatorDelta = pairs
     .filter(([, before, after]) => before !== after)

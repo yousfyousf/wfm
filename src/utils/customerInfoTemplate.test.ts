@@ -350,3 +350,46 @@ test('latest file summary: average/total quantity + debtors count and amount', a
   assert.equal(sum.debtorsCount, 2);
   assert.equal(sum.debtorsTotal, 150.25);
 });
+
+test('duplicate account: detected in import/indicators/alerts/diff, manual conflict, merge by choice keeps data', async () => {
+  const {
+    normalizeAccountId, duplicateAccountGroups, findAccountConflict, mergeDuplicateAccountGroup,
+  } = await import('./customerInfoTemplate');
+  assert.equal(normalizeAccountId(' 0037810012.0 '), '37810012');
+  assert.equal(normalizeAccountId(''), '');
+  // Same account twice in one file (leading zeros differ) + a unique one.
+  const parsed = parseCustomerRows(sheet([
+    row({ 'ACCOUNT ID': '0037810012', 'METER ID': 'M100' }),
+    row({ 'ACCOUNT ID': '37810012', 'METER ID': 'M200', 'CUSTOMER NAME': 'عميل ب', 'CURRENT BALANCE': '' }),
+    row({ 'ACCOUNT ID': '0037810013', 'METER ID': 'M300' }),
+    row({ 'ACCOUNT ID': '', 'METER ID': 'M400' }),
+    row({ 'ACCOUNT ID': '', 'METER ID': 'M500' }),
+  ]));
+  assert.equal(parsed.records.length, 5, 'nothing silently deleted at parse');
+  const groups = duplicateAccountGroups(parsed.records);
+  assert.equal(groups.length, 1, 'blank accounts are not duplicates of each other');
+  assert.equal(groups[0].accountId, '37810012');
+  assert.equal(groups[0].records.length, 2);
+  assert.equal(customerIndicators(parsed.records).duplicateAccountIds, 1);
+  assert.equal(customerAlerts(parsed.records, parsed.executionDate).duplicateAccounts.length, 1);
+  assert.equal(diffCustomerRecords([], parsed.records).duplicateAccounts.length, 1, 'incoming file duplicates shown before approval');
+  // Manual add/edit guard: another key with same account conflicts, self does not.
+  const conflict = findAccountConflict(parsed.records, { key: 'manual:new', accountId: '037810012' });
+  assert.ok(conflict);
+  assert.equal(findAccountConflict(parsed.records.filter((r) => r.key !== parsed.records[1].key), { key: conflict!.key, accountId: '37810012' }), null);
+  assert.equal(findAccountConflict(parsed.records, { key: 'manual:new', accountId: '' }), null);
+  // Merge by choice: keep first, twin's photo/manual coords/identity fold in, twin returned for trash.
+  parsed.records[1].photos = { panel: 'data:image/jpeg;base64,BBB' };
+  parsed.records[1].coords = { lat: 27.1, lng: 41.1, source: 'manual' };
+  parsed.records[1].nationalId = '1234567890';
+  parsed.records[1].identityManual = true;
+  const merged = mergeDuplicateAccountGroup(parsed.records, '37810012', parsed.records[0].key)!;
+  assert.equal(merged.records.length, 4);
+  assert.equal(merged.removed.length, 1);
+  assert.equal(merged.kept.photos.panel, 'data:image/jpeg;base64,BBB');
+  assert.equal(merged.kept.coords?.source, 'manual');
+  assert.equal(merged.kept.nationalId, '1234567890');
+  assert.ok(merged.kept.replacedMeters?.some((x) => x.meterId === 'M200'), 'twin meter preserved as replaced');
+  assert.equal(duplicateAccountGroups(merged.records).length, 0);
+  assert.equal(mergeDuplicateAccountGroup(parsed.records, '37810013', parsed.records[2].key), null, 'unique account: no merge');
+});

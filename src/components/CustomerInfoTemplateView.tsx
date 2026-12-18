@@ -37,6 +37,10 @@ import {
   stoppedReadingMeters,
   bulkEditCustomerRecords,
   latestFileSummary,
+  duplicateAccountGroups,
+  findAccountConflict,
+  mergeDuplicateAccountGroup,
+  normalizeAccountId,
   type BulkEditableField,
 } from '../utils/customerInfoTemplate';
 import { loadIdbValue, saveIdbValue } from '../utils/appStorage';
@@ -101,6 +105,7 @@ export function CustomerInfoTemplateView({
   const [compareB, setCompareB] = useState('');
   const [showLastSummary, setShowLastSummary] = useState(false);
   const [reviewOnly, setReviewOnly] = useState(false);
+  const [dupAccountOnly, setDupAccountOnly] = useState(false);
   const [listening, setListening] = useState(false);
   const [dataSaver, setDataSaverState] = useState(isDataSaverOn());
   const [syncStatus, setSyncStatus] = useState('');
@@ -208,12 +213,16 @@ export function CustomerInfoTemplateView({
       list = list.filter((r) => keys.has(r.key));
     }
     if (reviewOnly) list = list.filter((r) => !r.meterId || !r.accountId);
+    if (dupAccountOnly) {
+      const keys = new Set(alerts.duplicateAccounts.flatMap((g) => g.records.map((r) => r.key)));
+      list = list.filter((r) => keys.has(r.key));
+    }
     if (suspiciousOnly) {
       const keys = new Set(suspiciousCoordinateRecords(state.records).map((r) => r.key));
       list = list.filter((r) => keys.has(r.key));
     }
     return list;
-  }, [state.records, query, district, branch, waterStatus, meterStatus, sewerStatus, smart, customerClass, premiseType, noMeter, staleRead, missingPhotosOnly, suspiciousOnly, reviewOnly, alerts]);
+  }, [state.records, query, district, branch, waterStatus, meterStatus, sewerStatus, smart, customerClass, premiseType, noMeter, staleRead, missingPhotosOnly, suspiciousOnly, reviewOnly, dupAccountOnly, alerts]);
   const pageRecords = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
   const districts = useMemo(
     () => Object.keys(indicators.byDistrict).sort((a, b) => a.localeCompare(b, 'ar')),
@@ -554,7 +563,7 @@ export function CustomerInfoTemplateView({
       `جديد ${pending.diff.added.length}، اختفى ${pending.diff.removed.length}، ` +
       `انتقالات مياه ${pending.diff.waterTransitions.length}، صرف ${pending.diff.sewerTransitions.length}، ` +
       `عداد ${pending.diff.meterTransitions.length}، مستبدل ${pending.diff.meterReplaced.length}، ` +
-      `قراءات توقفت ${pending.diff.readingStopped.length}، قفزات استهلاك ${pending.diff.dailyAverageSpikes.length}. ` +
+      `قراءات توقفت ${pending.diff.readingStopped.length}، قفزات استهلاك ${pending.diff.dailyAverageSpikes.length}، أرقام حساب مكررة في الملف ${pending.diff.duplicateAccounts.length}. ` +
       `كُتب ${counted.changed} سجلًا متغيرًا وثبت ${counted.unchanged} دون إعادة كتابة.`;
     await persist(withAudit({
       ...state,
@@ -575,11 +584,46 @@ export function CustomerInfoTemplateView({
     onNotify?.('success', `تم اعتماد الرفع: تغيّر ${counted.changed} سجلًا وثبت ${counted.unchanged} دون إعادة كتابة. الصور والإحداثيات اليدوية محفوظة.`);
   };
 
-  const updateRecord = async (next: CustomerRecord) => {
+  const updateRecord = async (next: CustomerRecord): Promise<boolean> => {
+    // Account number must never repeat (Youssef 2026-12-18): manual
+    // add/edit is blocked when another record already carries it.
+    const conflict = findAccountConflict(state.records, next);
+    if (conflict) {
+      onNotify?.('error', `رقم الحساب ${normalizeAccountId(next.accountId)} موجود أصلًا على سجل «${conflict.customerName || conflict.meterId || conflict.key}» — رقم الحساب لا يتكرر، عدّل الرقم أو ادمج السجلين من تنبيهات الحسابات المكررة.`);
+      return false;
+    }
     await persist(withAudit({
       ...state,
       records: state.records.map((r) => (r.key === next.key ? { ...next, manual: true, updatedAt: new Date().toISOString() } : r)),
     }, `تعديل سجل ${next.accountId || next.meterId || next.customerName}`));
+    return true;
+  };
+
+  // Merge a duplicate-account group into the record Youssef keeps;
+  // removed twins go to the trash (never silently deleted) and
+  // their photos/manual data are folded into the kept record.
+  const mergeDuplicateAccount = async (accountId: string, keepKey: string) => {
+    const group = duplicateAccountGroups(state.records).find((g) => g.accountId === accountId);
+    const keep = group?.records.find((r) => r.key === keepKey);
+    if (!group || !keep) return;
+    if (!window.confirm(`دمج ${group.records.length} سجلات برقم الحساب ${accountId} في سجل «${keep.customerName || keep.meterId || keep.key}»؟ الصور والتعديلات اليدوية تُحفظ، والسجلات الأخرى تذهب إلى سلة المهملات ويمكن استرجاعها.`)) return;
+    const merged = mergeDuplicateAccountGroup(state.records, accountId, keepKey);
+    if (!merged) return;
+    const notes = { ...(state.notes ?? {}) };
+    for (const r of merged.removed) {
+      if (notes[r.key] && !notes[keepKey]) notes[keepKey] = notes[r.key];
+      delete notes[r.key];
+    }
+    await persist(withAudit({
+      ...state,
+      records: merged.records,
+      notes,
+      trash: [
+        ...merged.removed.map((record) => ({ record, deletedAt: new Date().toISOString() })),
+        ...(state.trash ?? []),
+      ].slice(0, 100),
+    }, `دمج حساب مكرر ${accountId} في سجل ${keep.customerName || keepKey}`));
+    onNotify?.('success', `تم دمج الحساب ${accountId} في سجل واحد؛ ${merged.removed.length} سجلًا في سلة المهملات.`);
   };
 
   const addRecord = async () => {
@@ -606,6 +650,11 @@ export function CustomerInfoTemplateView({
   const restoreFromTrash = async (key: string) => {
     const item = (state.trash ?? []).find((t) => t.record.key === key);
     if (!item) return;
+    const conflict = findAccountConflict(state.records, item.record);
+    if (conflict) {
+      onNotify?.('error', `لا يمكن الاسترجاع: رقم الحساب ${normalizeAccountId(item.record.accountId)} موجود الآن على سجل «${conflict.customerName || conflict.key}» — رقم الحساب لا يتكرر.`);
+      return;
+    }
     await persist(withAudit({
       ...state,
       records: [item.record, ...state.records],
@@ -842,6 +891,10 @@ export function CustomerInfoTemplateView({
             <input type="checkbox" checked={reviewOnly} onChange={(e) => { setReviewOnly(e.target.checked); setPage(0); }} />
             مراجعة: عداد بلا حساب / حساب بلا عداد ({state.records.filter((r) => !r.meterId || !r.accountId).length})
           </label>
+          <label className="inline-flex items-center gap-1.5 rounded-lg border border-red-400/60 px-2.5 py-1.5 font-bold cursor-pointer">
+            <input type="checkbox" checked={dupAccountOnly} onChange={(e) => { setDupAccountOnly(e.target.checked); setPage(0); }} />
+            أرقام حساب مكررة ({indicators.duplicateAccountIds} رقمًا)
+          </label>
           <button type="button" onClick={() => setShowLastSummary((v) => !v)} className="rounded-xl border border-sky-400 text-sky-700 dark:text-sky-300 px-3 py-1.5 font-bold">ملخص آخر رفع</button>
           <span className="self-center font-extrabold text-sky-700 dark:text-sky-300" data-testid="customer-info-total">
             Total النتائج المطابقة: {filtered.length.toLocaleString('en-US')} من {state.records.length.toLocaleString('en-US')}
@@ -888,6 +941,27 @@ export function CustomerInfoTemplateView({
             </p>
           ); })()}
           <p>قراءات أقدم من 30 يومًا: {alerts.staleRead30.length} (أقدم من 90 يومًا: {alerts.staleRead90}، أقدم من سنة: {alerts.staleRead365}) · بلا تاريخ قراءة: {alerts.noReadDate}</p>
+          <p>أرقام حساب مكررة (المفروض صفر — رقم الحساب لا يتشابه): <strong>{indicators.duplicateAccountIds}</strong> رقمًا على {alerts.duplicateAccounts.reduce((a, g) => a + g.records.length, 0)} سجلًا</p>
+          {alerts.duplicateAccounts.length > 0 && (
+            <div className="space-y-2" data-testid="customer-info-duplicate-accounts">
+              {alerts.duplicateAccounts.slice(0, 50).map((g) => (
+                <div key={g.accountId} className="rounded-xl border border-red-400/50 bg-white/60 dark:bg-slate-900/40 p-2.5 space-y-1.5">
+                  <div className="font-extrabold">حساب <span className="font-mono tabular-nums" dir="ltr">{g.accountId}</span> مكرر على {g.records.length} سجلات — اختر السجل الذي يبقى ويُدمج الباقي فيه:</div>
+                  {g.records.map((r) => (
+                    <div key={r.key} className="flex flex-wrap items-center gap-2">
+                      <button type="button" className="font-bold underline" onClick={() => setEditing(r)}>{r.customerName || 'بلا اسم'}</button>
+                      <span>عداد <span className="font-mono tabular-nums" dir="ltr">{r.meterId || '—'}</span> ({r.meterStatus || '—'}) · {r.district || '—'} · مياه {r.waterSaStatus || '—'}{r.manual ? ' · يدوي' : ''}</span>
+                      <button type="button" onClick={() => void mergeDuplicateAccount(g.accountId, r.key)}
+                        className="rounded-lg bg-red-600 text-white px-2.5 py-1 font-bold">
+                        إبقاء هذا ودمج الباقي فيه
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ))}
+              {alerts.duplicateAccounts.length > 50 && <p>…و{alerts.duplicateAccounts.length - 50} رقمًا مكررًا آخر — فعّل فلتر «أرقام حساب مكررة» لعرضها كلها في الجدول.</p>}
+            </div>
+          )}
           <p>أرقام عداد مكررة على أكثر من حساب: {indicators.duplicateMeterIds} رقمًا ({alerts.duplicateMeters.length} سجلًا) · شكاوى فاتورة عالية نشطة: {indicators.highBillComplaints} · ترتيبات سداد: {indicators.paymentArrangements}</p>
           <p>متوسط الاستهلاك اليومي متاح لـ{indicators.dailyAverageAvailable} سجلًا، أعلى قيمة {indicators.dailyAverageMax ?? '—'}.</p>
         </div>
@@ -907,6 +981,12 @@ export function CustomerInfoTemplateView({
             <li>كتابة التغييرات فقط: سيتغيّر {mergeCustomerImportCounted(state.records, pending.records).changed} سجلًا، ويثبت {mergeCustomerImportCounted(state.records, pending.records).unchanged} دون إعادة كتابة (الصور والإحداثي اليدوي لا يُمسان أبدًا).</li>
             <li>انتقالات حالة المياه: {pending.diff.waterTransitions.length} · الصرف: {pending.diff.sewerTransitions.length} · العداد ON/OFF: {pending.diff.meterTransitions.length}</li>
             <li>عدادات مستبدلة (رقم عداد تغيّر): {pending.diff.meterReplaced.length} · قراءات تغيّرت: {pending.diff.readingChanged} · قراءات توقفت رغم ON: {pending.diff.readingStopped.length}</li>
+            <li className={pending.diff.duplicateAccounts.length ? 'font-extrabold text-red-700 dark:text-red-300' : ''}>
+              أرقام حساب مكررة داخل هذا الملف: {pending.diff.duplicateAccounts.length} رقمًا
+              {pending.diff.duplicateAccounts.length > 0
+                ? ` (${pending.diff.duplicateAccounts.slice(0, 10).map((g) => `${g.accountId} ×${g.records.length}`).join('، ')}${pending.diff.duplicateAccounts.length > 10 ? '…' : ''}) — الاعتماد لا يحذف شيئًا؛ بعد الاعتماد ادمج كل مجموعة باختيارك من تنبيهات الحسابات المكررة.`
+                : ' — رقم الحساب فريد في الملف ✓'}
+            </li>
             <li>أرصدة تغيّرت: {pending.diff.balanceChanged} · قفزات متوسط استهلاك يومي غير طبيعية: {pending.diff.dailyAverageSpikes.length}</li>
           </ul>
           {[
@@ -1343,7 +1423,7 @@ export function CustomerInfoTemplateView({
               </div>
             )}
             <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={() => { void updateRecord(editing); setEditing(null); onNotify?.('success', 'تم حفظ السجل.'); }} className="rounded-xl bg-emerald-600 text-white px-4 py-2 text-xs font-bold">حفظ</button>
+              <button type="button" onClick={() => { void updateRecord(editing).then((ok) => { if (ok) { setEditing(null); onNotify?.('success', 'تم حفظ السجل.'); } }); }} className="rounded-xl bg-emerald-600 text-white px-4 py-2 text-xs font-bold">حفظ</button>
               <button type="button" onClick={() => printCustomerCard(editing)} className="inline-flex items-center gap-1 rounded-xl border border-indigo-400 text-indigo-700 dark:text-indigo-300 px-4 py-2 text-xs font-bold"><Printer className="w-3.5 h-3.5" /> طباعة بطاقة العميل</button>
               <button type="button" onClick={() => void deleteRecord(editing)} className="inline-flex items-center gap-1 rounded-xl bg-red-600 text-white px-4 py-2 text-xs font-bold"><Trash2 className="w-3.5 h-3.5" /> حذف السجل</button>
               <button type="button" onClick={() => setEditing(null)} className="rounded-xl border border-slate-300 dark:border-slate-600 px-4 py-2 text-xs font-bold">إغلاق</button>
