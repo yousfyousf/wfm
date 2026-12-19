@@ -165,7 +165,13 @@ jobs:
 
       - name: Install Electron build tools
         working-directory: desktop-electron
-        run: npm ci --no-audit --no-fund
+        shell: bash
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
 
       - name: Use the tag as app version
         if: startsWith(github.ref, 'refs/tags/v')
@@ -318,7 +324,11 @@ jobs:
       - name: Install Capacitor & configure Android project
         working-directory: mobile-android
         run: |
-          npm ci --no-audit --no-fund
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
           if [ ! -d android ]; then
             npx cap add android
           fi
