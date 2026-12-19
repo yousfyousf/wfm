@@ -9,12 +9,15 @@ declare global {
 
 const TRANSIENT_POOL_ERROR_PATTERNS = [
   'connection terminated unexpectedly',
+  'connection terminated due to connection timeout',
   'terminating connection due to administrator command',
+  'cannot use a pool after calling end',
   'econnreset',
   'etimedout',
   'epipe',
   'connection reset by peer',
   'server closed the connection unexpectedly',
+  'socket hang up',
 ];
 
 export interface ResolvedPoolConfig {
@@ -176,6 +179,22 @@ export function attachPoolErrorHandler(
 
 let warnedInvalidDatabaseUrl = false;
 
+export function resetPoolHandle(targetPool?: Pool): void {
+  const stale = global._postgresPool;
+  if (!stale) return;
+  if (targetPool && stale !== targetPool) return;
+  global._postgresPool = undefined;
+  global._postgresDb = undefined;
+  // Delay pool.end() briefly so any query already holding this reference
+  // can finish instead of throwing "Cannot use a pool after calling end".
+  const timer = setTimeout(() => {
+    void stale.end().catch(() => {
+      // ignore cleanup errors on already-terminated sockets
+    });
+  }, 5_000);
+  timer.unref?.();
+}
+
 export const createPool = (): Pool | null => {
   const config = resolvePoolConfig();
   if (!config) {
@@ -206,14 +225,7 @@ export const createPool = (): Pool | null => {
     });
 
     attachPoolErrorHandler(newPool, () => {
-      const stale = global._postgresPool;
-      global._postgresPool = undefined;
-      global._postgresDb = undefined;
-      if (stale && stale === newPool) {
-        void stale.end().catch(() => {
-          // ignore cleanup errors on already-terminated sockets
-        });
-      }
+      resetPoolHandle(newPool);
     });
 
     global._postgresPool = newPool;

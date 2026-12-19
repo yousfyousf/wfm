@@ -92,6 +92,7 @@ test('postgres adapter: unchanged version selects only the version column', asyn
   const queries: string[] = [];
   const pool = {
     query: async <T = Record<string, unknown>>(sql: string): Promise<{ rows: T[] }> => {
+      if (sql.startsWith('SELECT 1 FROM wfm_social_store')) return { rows: [] as T[] };
       if (!sql.startsWith('CREATE TABLE')) queries.push(sql);
       if (sql.startsWith('CREATE TABLE')) return { rows: [] as T[] };
       if (sql.startsWith('SELECT version FROM')) return { rows: [{ version: '7' }] as T[] };

@@ -1,5 +1,5 @@
 import { relations } from 'drizzle-orm';
-import { pgTable, serial, text, timestamp, integer } from 'drizzle-orm/pg-core';
+import { pgTable, serial, text, timestamp, integer, jsonb, bigint } from 'drizzle-orm/pg-core';
 
 // Users table authenticated via Firebase Auth
 export const users = pgTable('users', {
@@ -55,3 +55,11 @@ export const commentsRelations = relations(comments, ({ one }) => ({
     references: [users.id],
   }),
 }));
+
+// Durable JSONB key-value store for community, approvals, bans, templates, and workspaces
+export const wfmSocialStore = pgTable('wfm_social_store', {
+  collection: text('collection').primaryKey(),
+  payload: jsonb('payload').notNull(),
+  version: bigint('version', { mode: 'number' }).notNull().default(1),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});

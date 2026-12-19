@@ -51,22 +51,41 @@ export function createPostgresSocialAdapterFromPool(
   pool: DurablePoolLike
 ): SocialDurableAdapter {
   let tableReady: Promise<void> | null = null;
+  let permissionBlockedUntil = 0;
+  let lastPermissionError: unknown = null;
   const ensureTable = () => {
+    if (permissionBlockedUntil > Date.now() && lastPermissionError) {
+      return Promise.reject(lastPermissionError);
+    }
     if (!tableReady) {
-      tableReady = pool
-        .query(
+      tableReady = (async () => {
+        try {
+          await pool.query('SELECT 1 FROM wfm_social_store LIMIT 0');
+          return;
+        } catch (probeErr: unknown) {
+          const probeCode = String((probeErr as { code?: unknown })?.code || '');
+          // Only attempt DDL when the table does not exist yet (42P01).
+          if (probeCode && probeCode !== '42P01') {
+            throw probeErr;
+          }
+        }
+        await pool.query(
           `CREATE TABLE IF NOT EXISTS wfm_social_store (
              collection TEXT PRIMARY KEY,
              payload JSONB NOT NULL,
              version BIGINT NOT NULL DEFAULT 1,
              updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
            )`
-        )
-        .then(() => undefined)
-        .catch((err) => {
-          tableReady = null;
-          throw err;
-        });
+        );
+      })().catch((err: unknown) => {
+        tableReady = null;
+        const code = String((err as { code?: unknown })?.code || '');
+        if (code === '42501') {
+          permissionBlockedUntil = Date.now() + 60_000;
+          lastPermissionError = err;
+        }
+        throw err;
+      });
     }
     return tableReady;
   };
