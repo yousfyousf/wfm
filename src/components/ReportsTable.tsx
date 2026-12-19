@@ -37,6 +37,7 @@ import {
   DEFAULT_REPORT_TYPES,
   filterColumnsForCompactView,
   paginateReportsMostRecent,
+  recomputeReportDelayMinutes,
   resolveAllColumns,
   type CustomColumn,
   type DelayStatusFilter,
@@ -876,7 +877,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
     const column = displayedColumns[col];
     if (!rec || !column) return '';
     if (column.key === 'م') return String(row + 1);
-    if (column.key === 'التسجيل&للاسناد') return String(rec.assignmentDelayMinutes ?? '');
+    if (column.key === 'التسجيل&للاسناد') return String(recomputeReportDelayMinutes(rec));
     if (column.key === 'صورة قبل') return rec.beforeImageDataUrl ? 'صورة قبل' : '';
     if (column.key === 'صورة بعد') return rec.afterImageDataUrl ? 'صورة بعد' : '';
     return readReportColumnValue(rec, column.key, column.title);
@@ -3096,16 +3097,17 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                                 </td>
                               );
                             case 'التسجيل&للاسناد': {
+                              const computedDelay = recomputeReportDelayMinutes(rec);
                               const isExceeded =
                                 alertSettings.alertsEnabled &&
                                 alertSettings.maxDelayMinutesThreshold > 0 &&
-                                rec.assignmentDelayMinutes >
+                                computedDelay >
                                   alertSettings.maxDelayMinutesThreshold;
                               if (isExceeded) {
                                 return (
                                   <td key={col.key} className="px-2 py-2.5 font-mono-num font-bold whitespace-nowrap">
                                     <span className="text-red-700 dark:text-red-400">
-                                      {formatNumberForStyle(rec.assignmentDelayMinutes || 0, excelStyle)} {isEn ? 'm · Overdue' : 'د · تجاوز'}
+                                      {formatNumberForStyle(computedDelay, excelStyle)} {isEn ? 'm · Overdue' : 'د · تجاوز'}
                                     </span>
                                   </td>
                                 );
@@ -3113,7 +3115,7 @@ export const ReportsTable: React.FC<ReportsTableProps> = ({
                               return (
                                 <td key={col.key} className="px-2 py-2.5 font-mono-num font-bold whitespace-nowrap">
                                   <span className="text-sky-700 dark:text-sky-400">
-                                    {formatNumberForStyle(rec.assignmentDelayMinutes || 0, excelStyle)} {isEn ? 'm' : 'د'}
+                                    {formatNumberForStyle(computedDelay, excelStyle)} {isEn ? 'm' : 'د'}
                                   </span>
                                 </td>
                               );

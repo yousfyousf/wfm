@@ -947,7 +947,18 @@ const LINKED_HEADER_MAP: Array<{ key: string; patterns: string[] }> = [
   },
   {
     key: 'assignmentIssue',
-    patterns: ['مشكلة الإسناد', 'مشكلة الاسناد', 'سبب التأخير', 'assignment issue'],
+    patterns: [
+      'مشكلة الإسناد',
+      'مشكلة الاسناد',
+      'سبب تأخير الإسناد',
+      'سبب تأخير الاسناد',
+      'سبب تاخير الإسناد',
+      'سبب تاخير الاسناد',
+      'سبب التأخير',
+      'مبرر التأخير',
+      'delay reason',
+      'assignment issue',
+    ],
   },
 ];
 
@@ -998,6 +1009,15 @@ export function matchLinkedHeaderKey(headerText: string): string | null {
     (norm.includes('بدء') || norm.includes('بدا') || norm.includes('عمليه') || norm.includes('تشغيل'))
   ) {
     return 'operationStartTime';
+  }
+  if (
+    !norm.includes('تاريخ') &&
+    !norm.includes('وقت') &&
+    !norm.includes('تسجيل') &&
+    norm.includes('اسناد') &&
+    (norm.includes('مشكله') || norm.includes('سبب') || norm.includes('تاخير') || norm.includes('مبرر'))
+  ) {
+    return 'assignmentIssue';
   }
   return null;
 }

@@ -236,7 +236,36 @@ export function resolveAllColumns(
     }
   }
 
-  return result;
+  // Prevent duplicate headers in both the UI table and exported Excel sheets:
+  // built-in columns always win over custom columns sharing the same normalized title,
+  // and duplicate assignment-issue aliases (e.g. 'سبب تأخير الإسناد') are never emitted.
+  const hasBaseAssignmentIssue = baseKeys.includes('مشكلة الإسناد');
+  const coreTitleNorms = new Set<string>();
+  for (const col of result) {
+    if (!col.isCustom) {
+      const tNorm = normalizeAliasLabel(col.title);
+      const kNorm = normalizeAliasLabel(col.key);
+      if (tNorm) coreTitleNorms.add(tNorm);
+      if (kNorm) coreTitleNorms.add(kNorm);
+    }
+  }
+  const seenCustomTitleNorms = new Set<string>();
+  return result.filter((col) => {
+    if (!col.isCustom) return true;
+    if (hasBaseAssignmentIssue && (isAssignmentIssueAlias(col.title) || isAssignmentIssueAlias(col.key))) {
+      return false;
+    }
+    const rawCustom = customColumns.find((c) => c.id === col.customId);
+    if (hasBaseAssignmentIssue && rawCustom && isAssignmentIssueAlias(rawCustom.name)) {
+      return false;
+    }
+    const tNorm = normalizeAliasLabel(col.title);
+    if (tNorm && (coreTitleNorms.has(tNorm) || seenCustomTitleNorms.has(tNorm))) {
+      return false;
+    }
+    if (tNorm) seenCustomTitleNorms.add(tNorm);
+    return true;
+  });
 }
 
 export const ESSENTIAL_MOBILE_COLUMN_KEYS = new Set<string>([
@@ -1656,6 +1685,116 @@ export function buildContractorAvgAssignmentByMonth(
     });
 }
 
+const ASSIGNMENT_ISSUE_ALIAS_NORMS = new Set([
+  'مشكله الاسناد',
+  'سبب تاخير الاسناد',
+  'سبب التاخير',
+  'تاخير الاسناد',
+  'مبرر التاخير',
+  'assignment issue',
+  'delay reason',
+]);
+
+function normalizeAliasLabel(raw: string): string {
+  return normalizeArabicDigits(raw || '')
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/[*:\\/|،,;؛\-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Returns true if a header/column name refers to the built-in
+ * `مشكلة الإسناد` column (including its default display title `سبب تأخير الإسناد`).
+ */
+export function isAssignmentIssueAlias(rawName: string): boolean {
+  const norm = normalizeAliasLabel(rawName);
+  if (!norm) return false;
+  if (ASSIGNMENT_ISSUE_ALIAS_NORMS.has(norm)) return true;
+  if (
+    !norm.includes('تاريخ') &&
+    !norm.includes('وقت') &&
+    norm.includes('اسناد') &&
+    (norm.includes('مشكله') || norm.includes('سبب') || norm.includes('تاخير') || norm.includes('مبرر')) &&
+    !norm.includes('تسجيل')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Losslessly merge any duplicate custom column whose name duplicates the
+ * built-in `مشكلة الإسناد` / `سبب تأخير الإسناد` field back into
+ * `rec.assignmentIssue` and remove the duplicate custom column definition.
+ * Returns identical references with `changed: false` when nothing needs cleanup.
+ */
+export function dedupeAssignmentIssueCustomColumns(
+  reports: ReportRecord[],
+  customColumns: CustomColumn[]
+): {
+  reports: ReportRecord[];
+  customColumns: CustomColumn[];
+  removedIds: string[];
+  changed: boolean;
+} {
+  if (!Array.isArray(customColumns) || customColumns.length === 0) {
+    return { reports, customColumns, removedIds: [], changed: false };
+  }
+  const dupCols = customColumns.filter((c) => c && isAssignmentIssueAlias(c.name));
+  if (dupCols.length === 0) {
+    return { reports, customColumns, removedIds: [], changed: false };
+  }
+  const dupIds = new Set(dupCols.map((c) => c.id));
+  const dupKeys = new Set<string>();
+  for (const c of dupCols) {
+    dupKeys.add(c.id);
+    dupKeys.add(c.name);
+  }
+  const nextCustomColumns = customColumns.filter((c) => !dupIds.has(c.id));
+
+  let reportsChanged = false;
+  const nextReports = reports.map((rec) => {
+    const cv = rec.customValues;
+    if (!cv || typeof cv !== 'object') return rec;
+    let recChanged = false;
+    let nextIssue = (rec.assignmentIssue || '').trim();
+    let nextCv: Record<string, string> | null = null;
+
+    for (const key of Object.keys(cv)) {
+      if (!dupKeys.has(key)) continue;
+      const val = String(cv[key] ?? '').trim();
+      if (val && !nextIssue) {
+        nextIssue = val;
+      }
+      if (!nextCv) nextCv = { ...cv };
+      delete nextCv[key];
+      recChanged = true;
+    }
+
+    if (!recChanged) return rec;
+    reportsChanged = true;
+    return {
+      ...rec,
+      assignmentIssue: nextIssue,
+      customValues: nextCv || cv,
+    };
+  });
+
+  return {
+    reports: reportsChanged ? nextReports : reports,
+    customColumns: nextCustomColumns,
+    removedIds: Array.from(dupIds),
+    changed: true,
+  };
+}
+
 export function createCustomColumn(
   rawName: string,
   existing: CustomColumn[],
@@ -1666,6 +1805,7 @@ export function createCustomColumn(
     return { error: 'يرجى كتابة اسم العمود المخصص.' };
   }
   if (
+    isAssignmentIssueAlias(name) ||
     existing.some((c) => c.name.trim().toLowerCase() === name.toLowerCase()) ||
     EXCEL_COLUMNS.some((base) => base.toLowerCase() === name.toLowerCase())
   ) {
@@ -1685,6 +1825,7 @@ export function renameCustomColumn(
     return { columns: existing, error: 'لا يمكن ترك اسم العمود فارغاً.' };
   }
   if (
+    isAssignmentIssueAlias(name) ||
     existing.some(
       (c) => c.id !== columnId && c.name.trim().toLowerCase() === name.toLowerCase()
     ) ||

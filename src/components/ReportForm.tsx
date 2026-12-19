@@ -17,6 +17,7 @@ import {
   DEFAULT_CONTRACTORS,
   calculateAssignmentMinutes,
   evaluateDraftAlert,
+  isAssignmentIssueAlias,
   normalizeCustomColumnType,
   type CustomColumn,
   type OneDriveSettings,
@@ -192,8 +193,11 @@ export const ReportForm: React.FC<ReportFormProps> = ({
     [customColumns]
   );
   const extraVisibleCustomColumns = useMemo(() => {
-    if (formModel.mode !== 'flowmeter') return formModel.visibleCustomColumns;
-    return formModel.visibleCustomColumns.filter(
+    const base = formModel.visibleCustomColumns.filter(
+      (c) => !isAssignmentIssueAlias(c.name)
+    );
+    if (formModel.mode !== 'flowmeter') return base;
+    return base.filter(
       (c) =>
         c.id !== FLOWMETER_READING_CUSTOM_KEY &&
         c.id !== FLOWMETER_PHOTO_CUSTOM_KEY &&

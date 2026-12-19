@@ -75,6 +75,17 @@ export function addTombstone(
   return next;
 }
 
+function normalizeTombstoneName(raw: string | undefined): string {
+  return String(raw || '')
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
 export function clearTombstone(
   key: string,
   idOrName: string,
@@ -82,9 +93,13 @@ export function clearTombstone(
 ): void {
   const clean = (idOrName || '').trim();
   if (!clean) return;
+  const cleanNorm = normalizeTombstoneName(clean);
   const current = loadTombstones(key, storage);
   const next = current.filter(
-    (e) => e.id !== clean && (e.name || '').trim() !== clean
+    (e) =>
+      e.id !== clean &&
+      (e.name || '').trim() !== clean &&
+      (!cleanNorm || normalizeTombstoneName(e.name) !== cleanNorm)
   );
   if (next.length !== current.length) saveTombstones(key, next, storage);
 }
@@ -106,10 +121,12 @@ export function filterTombstoned<T extends { id: string; name?: string }>(
   if (entries.length === 0) return items;
   const ids = new Set(entries.map((e) => e.id));
   const names = new Set(
-    entries.map((e) => (e.name || '').trim()).filter(Boolean)
+    entries.map((e) => normalizeTombstoneName(e.name)).filter(Boolean)
   );
   return items.filter(
-    (item) => !ids.has(item.id) && !(item.name && names.has(item.name.trim()))
+    (item) =>
+      !ids.has(item.id) &&
+      !(item.name && names.has(normalizeTombstoneName(item.name)))
   );
 }
 

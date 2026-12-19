@@ -6,6 +6,7 @@ import {
   createCustomColumn,
   extractMonthYear,
   getTodayDDMMYYYY,
+  isAssignmentIssueAlias,
   normalizeArabicDigits,
   parseDateDDMMYYYY,
   parseMonthYearFromSheetName,
@@ -213,7 +214,18 @@ const HEADER_ALIASES: Array<{ key: StandardFieldKey; patterns: string[] }> = [
   },
   {
     key: 'assignmentIssue',
-    patterns: ['مشكلة الإسناد', 'مشكلة الاسناد', 'سبب التأخير', 'assignment issue'],
+    patterns: [
+      'مشكلة الإسناد',
+      'مشكلة الاسناد',
+      'سبب تأخير الإسناد',
+      'سبب تأخير الاسناد',
+      'سبب تاخير الإسناد',
+      'سبب تاخير الاسناد',
+      'سبب التأخير',
+      'مبرر التأخير',
+      'delay reason',
+      'assignment issue',
+    ],
   },
   { key: 'beforeImage', patterns: ['صورة قبل', 'قبل', 'before'] },
   { key: 'afterImage', patterns: ['صورة بعد', 'بعد', 'after'] },
@@ -288,7 +300,13 @@ function matchStandardHeader(headerText: string): StandardFieldKey | null {
   ) {
     return 'delayMinutes';
   }
-  if (norm.includes('مشكله') && norm.includes('اسناد')) {
+  if (
+    !norm.includes('تاريخ') &&
+    !norm.includes('وقت') &&
+    !norm.includes('تسجيل') &&
+    norm.includes('اسناد') &&
+    (norm.includes('مشكله') || norm.includes('سبب') || norm.includes('تاخير') || norm.includes('مبرر'))
+  ) {
     return 'assignmentIssue';
   }
   if (norm.includes('مشكله') || norm.includes('report issue')) {
@@ -608,7 +626,28 @@ export interface ExcelImportOptions {
   maxDelayThreshold?: number;
   templateMode?: 'complaints' | 'flexible' | 'flowmeter';
   programNameHint?: string;
+  /** User-configured display titles for built-in columns (e.g. from Excel Formatting) so exported sheets round-trip smartly. */
+  columnTitles?: Record<string, string>;
+  /** Names of custom columns permanently deleted by the user so re-importing older files never resurrects them. */
+  deletedColumnNames?: string[];
 }
+
+const CORE_LABEL_TO_STD_KEY: Record<string, StandardFieldKey> = {
+  'المقاول': 'contractor',
+  'نوع البلاغ': 'reportType',
+  'الموقع': 'location',
+  'أمر العمل \\ العملية': 'workOrder',
+  'تاريخ العملية': 'operationDate',
+  'وقت بدء العملية': 'operationStartTime',
+  'وقت الاستلام بالواتساب': 'whatsappReceivedTime',
+  'تاريخ الإسناد': 'assignmentDate',
+  'وقت إسناد العملية': 'assignmentTime',
+  'مشكلة البلاغ': 'reportIssue',
+  'التسجيل&للاسناد': 'delayMinutes',
+  'مشكلة الإسناد': 'assignmentIssue',
+  'صورة قبل': 'beforeImage',
+  'صورة بعد': 'afterImage',
+};
 
 export async function parseExcelWorkbookBuffer(
   data: ArrayBuffer | Uint8Array,
@@ -649,6 +688,28 @@ export async function parseExcelWorkbookBuffer(
     customColIndex: Map<number, CustomColumn>;
   } | null = null;
 
+  const customTitleToStdKey = new Map<string, StandardFieldKey>();
+  if (options?.columnTitles && typeof options.columnTitles === 'object') {
+    for (const [coreKey, titleVal] of Object.entries(options.columnTitles)) {
+      const mappedStd = CORE_LABEL_TO_STD_KEY[coreKey];
+      if (!mappedStd || !titleVal) continue;
+      const normTitle = normalizeHeaderText(titleVal);
+      if (normTitle) customTitleToStdKey.set(normTitle, mappedStd);
+    }
+  }
+  const deletedColNorms = new Set<string>(
+    (options?.deletedColumnNames || [])
+      .map((n) => normalizeHeaderText(n))
+      .filter(Boolean)
+  );
+  const resolveSmartStandardHeader = (headerText: string): StandardFieldKey | null => {
+    const norm = normalizeHeaderText(headerText);
+    if (!norm) return null;
+    const fromCustomTitle = customTitleToStdKey.get(norm);
+    if (fromCustomTitle) return fromCustomTitle;
+    return matchStandardHeader(headerText);
+  };
+
   for (const ws of workbook.worksheets) {
     let headerRowNumber = 1;
     let bestScore = -1;
@@ -658,7 +719,7 @@ export async function parseExcelWorkbookBuffer(
       let score = 0;
       const seenKeys = new Set<StandardFieldKey>();
       row.eachCell((cell) => {
-        const matched = matchStandardHeader(formatCellAsText(cell.value));
+        const matched = resolveSmartStandardHeader(formatCellAsText(cell.value));
         if (matched && !seenKeys.has(matched)) {
           seenKeys.add(matched);
           score += matched === 'workOrder' ? 2 : 1;
@@ -755,18 +816,39 @@ export async function parseExcelWorkbookBuffer(
           return;
         }
 
-        // Explicit custom columns always take priority over fuzzy standard column matching
+        // Smart match: user-configured columnTitles and built-in standard columns
+        // (including 'سبب تأخير الإسناد') always map cleanly to the core field
+        // instead of duplicating as a custom column.
+        const normHeader = normalizeHeaderText(headerName);
+        const stdFromTitle = customTitleToStdKey.get(normHeader);
+        if (stdFromTitle) {
+          if (!stdColIndex.has(stdFromTitle)) {
+            stdColIndex.set(stdFromTitle, colNumber);
+          }
+          return;
+        }
+        const stdFirst = matchStandardHeader(headerName);
+        if (stdFirst === 'assignmentIssue' || isAssignmentIssueAlias(headerName)) {
+          if (!stdColIndex.has('assignmentIssue')) {
+            stdColIndex.set('assignmentIssue', colNumber);
+          }
+          return;
+        }
+        // Respect permanently deleted custom columns (never resurrect them on import)
+        if (normHeader && deletedColNorms.has(normHeader)) {
+          return;
+        }
+        // Explicit existing custom columns take priority over fuzzy standard matching
         const existingMatch = allCustomCols.find(
-          (c) => normalizeHeaderText(c.name) === normalizeHeaderText(headerName)
+          (c) => normalizeHeaderText(c.name) === normHeader
         );
         if (existingMatch) {
           customColIndex.set(colNumber, existingMatch);
           return;
         }
-        const std = matchStandardHeader(headerName);
-        if (std) {
-          if (!stdColIndex.has(std)) {
-            stdColIndex.set(std, colNumber);
+        if (stdFirst) {
+          if (!stdColIndex.has(stdFirst)) {
+            stdColIndex.set(stdFirst, colNumber);
           }
           return;
         }
@@ -1145,7 +1227,7 @@ export async function parseExcelWorkbookBuffer(
         suggestedAssignTime
       );
       const rawDelayNum = Number(unwrapCellValue(getVal('delayMinutes')));
-      const assignmentDelayMinutes = isFlexibleSheet
+      const assignmentDelayMinutes = sheetIsFlowmeter
         ? 0
         : computedDelay !== null
         ? computedDelay
@@ -1158,7 +1240,7 @@ export async function parseExcelWorkbookBuffer(
           ? options.maxDelayThreshold
           : 15;
       if (
-        !isFlexibleSheet &&
+        !sheetIsFlowmeter &&
         options?.requireDelayReason &&
         assignmentDelayMinutes > effectiveThreshold &&
         !assignmentIssue.trim()

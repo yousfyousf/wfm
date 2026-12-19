@@ -7,6 +7,8 @@ import {
   formatArabicMonthLabel,
   getTodayDDMMYYYY,
   groupReportsByExportMode,
+  isAssignmentIssueAlias,
+  recomputeReportDelayMinutes,
   resolveAllColumns,
   sortReportsByAssignmentDateAsc,
   type CustomColumn,
@@ -675,6 +677,7 @@ export async function exportReportsToExcelBlob(
               case 'مشكلة البلاغ':
                 return rec.reportIssue || '';
               case 'التسجيل&للاسناد': {
+                const safeDelay = recomputeReportDelayMinutes(rec);
                 const opDateIdx = resolvedColumns.findIndex((c) => c.key === 'تاريخ العملية');
                 const opTimeIdx = resolvedColumns.findIndex((c) => c.key === 'وقت بدء العملية');
                 const asDateIdx = resolvedColumns.findIndex((c) => c.key === 'تاريخ الإسناد');
@@ -691,19 +694,27 @@ export async function exportReportsToExcelBlob(
                       `${I}${excelRowNum}`,
                       `${J}${excelRowNum}`
                     ),
-                    result:
-                      calculateAssignmentMinutes(
-                        rec.operationDate,
-                        rec.operationStartTime,
-                        rec.assignmentDate,
-                        rec.assignmentTime
-                      ) ?? rec.assignmentDelayMinutes,
+                    result: safeDelay,
                   };
                 }
-                return rec.assignmentDelayMinutes;
+                return safeDelay;
               }
-              case 'مشكلة الإسناد':
-                return rec.assignmentIssue || '';
+              case 'مشكلة الإسناد': {
+                let issueText = (rec.assignmentIssue || '').trim();
+                if (!issueText && rec.customValues) {
+                  for (const [k, v] of Object.entries(rec.customValues)) {
+                    const colDef = customColumns.find((c) => c.id === k || c.name === k);
+                    if (isAssignmentIssueAlias(colDef?.name || k)) {
+                      const val = String(v ?? '').trim();
+                      if (val) {
+                        issueText = val;
+                        break;
+                      }
+                    }
+                  }
+                }
+                return issueText;
+              }
               case 'صورة قبل':
               case 'صورة بعد':
                 return '';

@@ -32,6 +32,8 @@ import {
   normalizeReportRecords,
   normalizeReportRecord,
   createCustomColumn,
+  dedupeAssignmentIssueCustomColumns,
+  isAssignmentIssueAlias,
   normalizeCustomColumnType,
   renameCustomColumn,
   removeCustomColumn,
@@ -188,6 +190,7 @@ import {
   clearTombstone,
   filterTombstoned,
   filterTombstonedSchemas,
+  loadTombstones,
   tombstoneIdSet,
   DELETED_CUSTOM_COLUMNS_KEY,
   DELETED_TEMPLATE_TABS_KEY,
@@ -1836,7 +1839,9 @@ export default function App() {
       const raw = localStorage.getItem(STORAGE_CUSTOM_COLS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return filterTombstoned(parsed, DELETED_CUSTOM_COLUMNS_KEY);
+        }
       }
     } catch {
       // ignore
@@ -2146,6 +2151,7 @@ export default function App() {
     addTombstone(DELETED_CUSTOM_COLUMNS_KEY, columnId, prevCol?.name);
     setCustomColumns(removeCustomColumn(columnId, customColumns));
     setColumnOrder((prev) => prev.filter((k) => k !== columnId && k !== prevCol?.name));
+    setHiddenColumns((prev) => prev.filter((k) => k !== columnId && k !== prevCol?.name));
     setColumnTitles((prev) => {
       const next = { ...prev };
       delete next[columnId];
@@ -2977,6 +2983,22 @@ export default function App() {
   const activityLogsRef = useRef<ActivityLogEntry[]>(activityLogs);
   activityLogsRef.current = activityLogs;
 
+  // Losslessly fold any legacy duplicate custom column named like
+  // 'سبب تأخير الإسناد' / 'مشكلة الإسناد' back into the built-in field.
+  useEffect(() => {
+    const res = dedupeAssignmentIssueCustomColumns(reports, customColumns);
+    if (!res.changed) return;
+    if (res.reports !== reports) {
+      setReports(res.reports);
+    }
+    setCustomColumns(res.customColumns);
+    const removedSet = new Set(res.removedIds);
+    setColumnOrder((prev) => {
+      const next = prev.filter((id) => !removedSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [reports, customColumns]);
+
   // Flush local data to IndexedDB when the app is hidden/closed or the
   // desktop updater asks, so the newest records are on disk before an
   // update restart instead of only in memory.
@@ -3718,7 +3740,12 @@ export default function App() {
       setColumnTitles(restoredTitles);
       setStoredColumnTitles(restoredTitles);
       if (Array.isArray(snap.customColumns)) {
-        setCustomColumns((prev) => mergePreservedCustomColumns(prev, snap.customColumns));
+        setCustomColumns((prev) =>
+          filterTombstoned(
+            mergePreservedCustomColumns(prev, snap.customColumns),
+            DELETED_CUSTOM_COLUMNS_KEY
+          )
+        );
       }
       if (snap.excelStyle) {
         setExcelStyleConfig(snap.excelStyle);
@@ -5009,10 +5036,19 @@ export default function App() {
 
   const mergeImportedMainCustomColumns = (incomingCols: CustomColumn[]) => {
     if (!incomingCols || incomingCols.length === 0) return;
-    setCustomColumns((prev) => mergePreservedCustomColumns(prev, incomingCols));
+    const allowedCols = filterTombstoned(incomingCols, DELETED_CUSTOM_COLUMNS_KEY).filter(
+      (c) => !isAssignmentIssueAlias(c.name)
+    );
+    if (allowedCols.length === 0) return;
+    setCustomColumns((prev) =>
+      filterTombstoned(
+        mergePreservedCustomColumns(prev, allowedCols),
+        DELETED_CUSTOM_COLUMNS_KEY
+      )
+    );
     setColumnOrder((prev) => {
       const existingSet = new Set(prev);
-      const toAdd = incomingCols.map((c) => c.id).filter((id) => !existingSet.has(id));
+      const toAdd = allowedCols.map((c) => c.id).filter((id) => !existingSet.has(id));
       return toAdd.length > 0 ? [...prev, ...toAdd] : prev;
     });
   };
@@ -5026,15 +5062,21 @@ export default function App() {
           ? settings.maxDelayMinutesThreshold
           : 15
       );
+      const deletedColumnNames = loadTombstones(DELETED_CUSTOM_COLUMNS_KEY)
+        .map((t) => t.name || '')
+        .filter(Boolean);
       const result = await parseExcelWorkbookBuffer(buffer, customColumns, reports, {
         requireDelayReason: !isMainFlowmeterMode,
         maxDelayThreshold,
         templateMode: isMainFlowmeterMode
           ? 'flowmeter'
-          : mainFormModel.mode === 'custom_template'
+          : customColumns.some((c) => !isAssignmentIssueAlias(c.name)) ||
+            hiddenColumns.length > 0
           ? 'flexible'
           : undefined,
         programNameHint: programName,
+        columnTitles,
+        deletedColumnNames,
       });
 
       if (result.reviewRows.length === 0) {
@@ -5064,13 +5106,15 @@ export default function App() {
       const storedProfile = loadOperatorProfile();
       const opName = (storedProfile.name || operatorProfileRef.current.name || '').trim();
       const opPhone = (storedProfile.phone || operatorProfileRef.current.phone || '').trim();
-      const stampedRecords = result.records.map((rec) =>
-        bindRecordToAccount(
-          {
-            ...rec,
-            updatedAt: rec.updatedAt || rec.createdAt || new Date().toISOString(),
-          },
-          { operatorName: opName, operatorPhone: opPhone }
+      const stampedRecords = normalizeReportRecords(
+        result.records.map((rec) =>
+          bindRecordToAccount(
+            {
+              ...rec,
+              updatedAt: rec.updatedAt || rec.createdAt || new Date().toISOString(),
+            },
+            { operatorName: opName, operatorPhone: opPhone }
+          )
         )
       );
 
@@ -5269,10 +5313,10 @@ export default function App() {
       if (!sanitized) continue;
       candidatesToAdd.push(
         bindRecordToAccount(
-          {
+          normalizeReportRecord({
             ...sanitized,
             updatedAt: sanitized.updatedAt || sanitized.createdAt || new Date().toISOString(),
-          },
+          }),
           { operatorName: opName, operatorPhone: opPhone }
         )
       );
@@ -5440,7 +5484,7 @@ export default function App() {
             nextTotalCount = incomingReports.length;
             setReports(incomingReports);
             if (incomingCols.length > 0) {
-              setCustomColumns(incomingCols);
+              setCustomColumns(filterTombstoned(incomingCols, DELETED_CUSTOM_COLUMNS_KEY));
             }
           } else {
             const { merged, addedCount: safeAdded } = mergeRestoredReportsSafely(
@@ -5452,7 +5496,12 @@ export default function App() {
             nextTotalCount = merged.length;
             setReports(merged);
             if (incomingCols.length > 0) {
-              setCustomColumns((prev) => mergePreservedCustomColumns(prev, incomingCols));
+              setCustomColumns((prev) =>
+                filterTombstoned(
+                  mergePreservedCustomColumns(prev, incomingCols),
+                  DELETED_CUSTOM_COLUMNS_KEY
+                )
+              );
             }
           }
 

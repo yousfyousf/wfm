@@ -1373,6 +1373,7 @@ export const ActiveTemplateInspectionView: React.FC<
           maxDelayThreshold,
           templateMode: isFlowmeterActive ? 'flowmeter' : 'flexible',
           programNameHint: templateTab.name,
+          columnTitles,
         }
       );
 

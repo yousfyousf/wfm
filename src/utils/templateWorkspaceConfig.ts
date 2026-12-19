@@ -312,11 +312,16 @@ export function mutateSchemaDeleteCustomColumn(
   schema: TemplateWorkspaceSchema,
   columnId: string
 ): TemplateWorkspaceSchema {
+  const prevCol = schema.customColumns.find((c) => c.id === columnId);
+  const nextTitles = { ...schema.columnTitles };
+  delete nextTitles[columnId];
+  if (prevCol) delete nextTitles[prevCol.name];
   return {
     ...schema,
     customColumns: removeCustomColumn(columnId, schema.customColumns),
-    columnOrder: schema.columnOrder.filter((k) => k !== columnId),
-    hiddenColumns: schema.hiddenColumns.filter((k) => k !== columnId),
+    columnOrder: schema.columnOrder.filter((k) => k !== columnId && k !== prevCol?.name),
+    hiddenColumns: schema.hiddenColumns.filter((k) => k !== columnId && k !== prevCol?.name),
+    columnTitles: nextTitles,
   };
 }
 
