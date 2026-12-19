@@ -569,11 +569,42 @@ html.dark .glass-subtle {
   background: linear-gradient(160deg, rgba(22, 48, 88, 0.58), rgba(10, 26, 52, 0.62));
   border-color: rgba(125, 211, 252, 0.13);
 }
-/* KPI cards: reference-style top glow + gradient progress feel */
+/* KPI cards: reference-style top glow + smooth hover scale & entry animation */
+@keyframes kpiCardEnter {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
 .ops-kpi-grid > div {
   position: relative;
   overflow: hidden;
   border-radius: 1.25rem;
+}
+.ops-kpi-card {
+  animation: kpiCardEnter 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition:
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.24s ease;
+  will-change: transform;
+}
+@media (hover: hover) and (pointer: fine) {
+  .ops-kpi-grid > div.ops-kpi-card:hover {
+    transform: translateY(-3px) scale(1.022);
+    box-shadow: 0 14px 32px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  }
+  html.dark .ops-kpi-grid > div.ops-kpi-card:hover {
+    box-shadow: 0 16px 36px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(125, 211, 252, 0.28), inset 0 1px 0 rgba(186, 230, 253, 0.14);
+  }
+  .ops-kpi-grid > div.ops-kpi-card:hover::before {
+    opacity: 1;
+    height: 4px;
+  }
 }
 .ops-kpi-grid > div::before {
   content: "";
@@ -582,6 +613,7 @@ html.dark .glass-subtle {
   height: 3px;
   background: linear-gradient(90deg, var(--wfm-sky), var(--wfm-violet), var(--wfm-mint));
   opacity: 0.9;
+  transition: opacity 0.22s ease, height 0.22s ease;
 }
 html.dark .ops-kpi-grid > div {
   background: linear-gradient(155deg, rgba(18, 44, 82, 0.94), rgba(7, 18, 38, 0.96));
@@ -614,7 +646,21 @@ textarea:focus-visible {
 .low-spec-mode .ops-kpi-grid > div {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18) !important;
 }
+.low-spec-mode .ops-kpi-card {
+  animation: none !important;
+  transition: none !important;
+}
+.low-spec-mode .ops-kpi-grid > div.ops-kpi-card:hover {
+  transform: none !important;
+}
 @media (prefers-reduced-motion: reduce) {
+  .ops-kpi-card {
+    animation: none !important;
+    transition: none !important;
+  }
+  .ops-kpi-grid > div.ops-kpi-card:hover {
+    transform: none !important;
+  }
   .ops-kpi-grid > div::before { transition: none; }
 }
 

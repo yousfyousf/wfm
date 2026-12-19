@@ -85,7 +85,8 @@ export const WorkspaceKpiStatCards: React.FC<WorkspaceKpiStatCardsProps> = ({
             <div
               key={card.key}
               data-testid={`kpi-stat-card-${card.key}`}
-              className={`glass-surface ui-card-hover rounded-2xl border p-3.5 sm:p-4 ${slotStyles.container}`}
+              style={{ animationDelay: `${idx * 65}ms` }}
+              className={`glass-surface ops-kpi-card ui-card-hover rounded-2xl border p-3.5 sm:p-4 ${slotStyles.container}`}
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
@@ -168,7 +169,8 @@ export const WorkspaceKpiStatCards: React.FC<WorkspaceKpiStatCardsProps> = ({
       {/* Card 1: Total Reports */}
       <div
         data-testid="kpi-stat-card-total"
-        className={`glass-surface ui-card-hover rounded-2xl border p-3.5 sm:p-4 ${styles.total.container}`}
+        style={{ animationDelay: '0ms' }}
+        className={`glass-surface ops-kpi-card ui-card-hover rounded-2xl border p-3.5 sm:p-4 ${styles.total.container}`}
       >
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
@@ -191,7 +193,8 @@ export const WorkspaceKpiStatCards: React.FC<WorkspaceKpiStatCardsProps> = ({
       {/* Card 2: On Time */}
       <div
         data-testid="kpi-stat-card-ontime"
-        className={`glass-surface ui-card-hover rounded-2xl border p-3.5 sm:p-4 ${styles.onTime.container}`}
+        style={{ animationDelay: '65ms' }}
+        className={`glass-surface ops-kpi-card ui-card-hover rounded-2xl border p-3.5 sm:p-4 ${styles.onTime.container}`}
       >
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
@@ -217,7 +220,8 @@ export const WorkspaceKpiStatCards: React.FC<WorkspaceKpiStatCardsProps> = ({
       {/* Card 3: Exceeded Delay */}
       <div
         data-testid="kpi-stat-card-delayed"
-        className={`glass-surface ui-card-hover rounded-2xl border p-3.5 sm:p-4 ${styles.delayed.container}`}
+        style={{ animationDelay: '130ms' }}
+        className={`glass-surface ops-kpi-card ui-card-hover rounded-2xl border p-3.5 sm:p-4 ${styles.delayed.container}`}
       >
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
@@ -243,7 +247,8 @@ export const WorkspaceKpiStatCards: React.FC<WorkspaceKpiStatCardsProps> = ({
       {/* Card 4: Compliance % or Flowmeter TOTAL */}
       <div
         data-testid="kpi-stat-card-compliance"
-        className={`glass-surface ui-card-hover rounded-2xl border p-3.5 sm:p-4 ${styles.compliance.container}`}
+        style={{ animationDelay: '195ms' }}
+        className={`glass-surface ops-kpi-card ui-card-hover rounded-2xl border p-3.5 sm:p-4 ${styles.compliance.container}`}
       >
         {isFlowmeterMode && typeof flowmeterTotalQuantity === 'number' ? (
           <>

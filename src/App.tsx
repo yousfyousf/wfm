@@ -68,6 +68,7 @@ import {
 import { ReportForm } from './components/ReportForm';
 import { ReportsTable } from './components/ReportsTable';
 import { WorkspaceKpiStatCards } from './components/WorkspaceKpiStatCards';
+import { WorkspaceHeaderAnalyticsSummary } from './components/WorkspaceHeaderAnalyticsSummary';
 import { OneDriveSettingsModal } from './components/OneDriveSettingsModal';
 import { ExcelSpecView, type ExcelHubSubsectionId } from './components/ExcelSpecView';
 const ReportsAnalyticsSection = lazy(() =>
@@ -5563,10 +5564,20 @@ export default function App() {
             </button>
           </div>
 
+          {activeTab === 'workspace' && (
+            <div className="order-4 xl:order-2 w-full xl:w-auto xl:flex-1 xl:flex xl:justify-center min-w-0">
+              <WorkspaceHeaderAnalyticsSummary
+                reports={filteredReports}
+                maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
+                onOpenAnalytics={() => setActiveTab('analytics')}
+              />
+            </div>
+          )}
+
           <nav
             data-testid="bottom-nav-bar"
             aria-label={language === 'en' ? 'Primary navigation' : 'شريط التنقل السفلي'}
-            className="order-3 w-full flex items-center justify-start gap-3 sm:gap-5 px-1 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 overflow-x-auto no-scrollbar scroll-smooth border-t border-slate-200/60 dark:border-white/10 pt-1.5"
+            className="order-5 w-full flex items-center justify-start gap-3 sm:gap-5 px-1 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 overflow-x-auto no-scrollbar scroll-smooth border-t border-slate-200/60 dark:border-white/10 pt-1.5"
           >
             {/* Tab 1: Workspace (لوحة البلاغات) — hideable when additional templates exist, restorable anytime */}
             {!isDefaultWorkspaceHidden ? (
@@ -5750,7 +5761,7 @@ export default function App() {
             </button>
           </nav>
 
-          <div className="order-2 flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="order-2 xl:order-3 flex items-center gap-1.5 sm:gap-2 shrink-0">
             {(() => {
               const pendingTotal = outboxStatus ? outboxStatus.pendingCount : syncQueue.length;
               const isSyncActive = isSyncFlushing || Boolean(outboxStatus?.isSyncing);
