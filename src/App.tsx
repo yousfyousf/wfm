@@ -29,6 +29,8 @@ import {
   DEFAULT_LOCATIONS,
   DEFAULT_REPORT_TYPES,
   calculateAssignmentMinutes,
+  normalizeReportRecords,
+  normalizeReportRecord,
   createCustomColumn,
   normalizeCustomColumnType,
   renameCustomColumn,
@@ -588,7 +590,7 @@ export default function App() {
         if (!raw) continue;
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          out[tab.id] = parsed;
+          out[tab.id] = normalizeReportRecords(parsed as ReportRecord[]);
         }
       } catch {
         // ignore storage read errors
@@ -957,7 +959,7 @@ export default function App() {
       const raw = localStorage.getItem(STORAGE_REPORTS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) return normalizeReportRecords(parsed);
       }
     } catch {
       // ignore storage errors
@@ -2209,7 +2211,9 @@ export default function App() {
               ? idbReports.filter((r) => !localDeleted.has(r.id))
               : idbReports;
           if (filteredIdbReports.length > 0) {
-            setReports((prev) => mergePreservedReports(prev, filteredIdbReports));
+            setReports((prev) =>
+              mergePreservedReports(prev, normalizeReportRecords(filteredIdbReports))
+            );
           }
         }
         if (Array.isArray(idbActivityLogs) && idbActivityLogs.length > 0) {
@@ -3165,9 +3169,11 @@ export default function App() {
         recordLocalDeletedReportIds(ownerBlockedIds);
       }
       const blockedIds = Array.from(new Set([...ownerBlockedIds, ...loadLocalDeletedReportIds()]));
-      const incomingReports = Array.isArray(result.reports)
-        ? (result.reports as unknown as ReportRecord[])
-        : [];
+      const incomingReports = normalizeReportRecords(
+        Array.isArray(result.reports)
+          ? (result.reports as unknown as ReportRecord[])
+          : []
+      );
       const currentOp = loadOperatorProfile();
       const opIdentity = {
         operatorName: (currentOp.name || operatorProfileRef.current.name || result.operatorName || '').trim(),
@@ -3578,7 +3584,7 @@ export default function App() {
           const raw = typeof window !== 'undefined' ? localStorage.getItem(`balaghat_tpl_workspace_${tab.id}_reports`) : null;
           if (raw) {
             const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) tplReports = parsed;
+            if (Array.isArray(parsed)) tplReports = normalizeReportRecords(parsed as ReportRecord[]);
           }
         } catch {
           // ignore
@@ -5181,7 +5187,9 @@ export default function App() {
       assignmentDate: String(raw.assignmentDate || '').trim(),
       assignmentTime: String(raw.assignmentTime || '').trim(),
       reportIssue: String(raw.reportIssue || '').trim(),
-      assignmentDelayMinutes: Number(raw.assignmentDelayMinutes || 0),
+      assignmentDelayMinutes: normalizeReportRecord(
+        raw as unknown as ReportRecord
+      ).assignmentDelayMinutes,
       assignmentIssue: String(raw.assignmentIssue || '').trim(),
       beforeImageDataUrl: typeof raw.beforeImageDataUrl === 'string' ? raw.beforeImageDataUrl : undefined,
       beforeImageName: typeof raw.beforeImageName === 'string' ? raw.beforeImageName : undefined,
@@ -5406,9 +5414,11 @@ export default function App() {
           });
         }}
         onPullUserWorkspace={(workspace, mode) => {
-          const incomingReports = Array.isArray(workspace.reports)
-            ? (workspace.reports as ReportRecord[])
-            : [];
+          const incomingReports = normalizeReportRecords(
+            Array.isArray(workspace.reports)
+              ? (workspace.reports as ReportRecord[])
+              : []
+          );
           const incomingCols = Array.isArray(workspace.customColumns)
             ? (workspace.customColumns as CustomColumn[]).map((c) => ({
                 id: c.id,
@@ -7592,7 +7602,7 @@ export default function App() {
           const res = await verifyAndUnlockDataLock(pass, fallbackPlain);
           if (!res.ok) return { ok: false, error: res.error };
           activeCryptoKeyRef.current = res.cryptoKey;
-          setReports(res.reports);
+          setReports(normalizeReportRecords(res.reports));
           setAppLockEnabled(true);
           setIsAppLocked(false);
           setAppLockModalOpen(false);
@@ -7627,7 +7637,7 @@ export default function App() {
           const res = await disableDataLock(currPass, reportsRef.current);
           if (!res.ok) return { ok: false, error: res.error };
           activeCryptoKeyRef.current = null;
-          setReports(res.reports);
+          setReports(normalizeReportRecords(res.reports));
           setAppLockEnabled(false);
           setIsAppLocked(false);
           setDriveBackupToast({

@@ -662,7 +662,61 @@ export function calculateAssignmentMinutes(
     0
   ).getTime();
 
-  return Math.round((endMs - startMs) / 60000);
+  const diffMins = Math.round((endMs - startMs) / 60000);
+  // Defensive: an assignment that predates the operation (or a clock
+  // skew) must never surface as a negative delay — clamp to zero.
+  return diffMins > 0 ? diffMins : 0;
+}
+
+/**
+ * Recompute the stored assignment-delay for a record from its four source
+ * fields (operation date/time + assignment date/time). Fixes legacy records
+ * that were saved with a stale or zeroed delay before the midnight-crossing
+ * fix. Falls back to the stored value (never negative) when the source
+ * fields are missing or unparseable, so we never destroy real data.
+ */
+export function recomputeReportDelayMinutes(rec: {
+  operationDate?: string;
+  operationStartTime?: string;
+  assignmentDate?: string;
+  assignmentTime?: string;
+  assignmentDelayMinutes?: number;
+}): number {
+  const fresh = calculateAssignmentMinutes(
+    rec.operationDate ?? '',
+    rec.operationStartTime ?? '',
+    rec.assignmentDate ?? '',
+    rec.assignmentTime ?? ''
+  );
+  if (fresh !== null) return fresh;
+  const stored = Number(rec.assignmentDelayMinutes) || 0;
+  return stored > 0 ? stored : 0;
+}
+
+/**
+ * Return a normalized copy of a single report record whose delay column
+ * was recomputed from its source fields, or the same reference when the
+ * value already matches (keeps unchanged lists allocation-free).
+ */
+export function normalizeReportRecord(rec: ReportRecord): ReportRecord {
+  const fixed = recomputeReportDelayMinutes(rec);
+  if (fixed === rec.assignmentDelayMinutes) return rec;
+  return { ...rec, assignmentDelayMinutes: fixed };
+}
+
+/**
+ * Normalize a list of report records in place of trusting the stored delay
+ * value. Rebuilds the array only when at least one value actually changes.
+ */
+export function normalizeReportRecords(list: ReportRecord[]): ReportRecord[] {
+  let changed = false;
+  const result = list.map((rec) => {
+    if (!rec || typeof rec !== 'object') return rec;
+    const normalized = normalizeReportRecord(rec);
+    if (normalized !== rec) changed = true;
+    return normalized;
+  });
+  return changed ? result : list;
 }
 
 export function extractMonthYear(dateStr: string): string {

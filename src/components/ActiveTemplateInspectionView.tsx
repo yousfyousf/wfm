@@ -18,6 +18,7 @@ import {
   DEFAULT_LOCATIONS,
   DEFAULT_REPORT_TYPES,
   calculateAssignmentMinutes,
+  normalizeReportRecords,
   evaluateReportAlerts,
   extractMonthYear,
   extractUniqueIssueSuggestions,
@@ -251,7 +252,7 @@ export const ActiveTemplateInspectionView: React.FC<
         const raw = localStorage.getItem(`balaghat_tpl_workspace_${templateTab.id}_reports`);
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) return parsed;
+          if (Array.isArray(parsed)) return normalizeReportRecords(parsed);
         }
       } catch {
         // ignore
@@ -264,7 +265,9 @@ export const ActiveTemplateInspectionView: React.FC<
       if (lsReports.length > 0) {
         setReports(lsReports);
       }
-      const idbFallback = await readTemplateReportsResilient<ReportRecord>(templateTab.id);
+      const idbFallback = normalizeReportRecords(
+        await readTemplateReportsResilient<ReportRecord>(templateTab.id)
+      );
       if (cancelled) return;
       if (idbFallback.length > lsReports.length) {
         setReports(idbFallback);
