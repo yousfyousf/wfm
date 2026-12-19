@@ -62,12 +62,14 @@ test('both methods: agreement/high-confidence auto, ask only real ambiguity', ()
   assert.equal(oneOff.options[0].value, '10785052');
   // Two sources agree, third differs: agreed value auto.
   assert.equal(classifyBulkPhoto('88579563', '88579563.jpeg', '88579564').options[0].value, '88579563');
-  // Exact file name wins over ONE dissenting misread (18:28: he
-  // was asked about every photo in meter-number-named batches).
+  // OCR differing from filename by 2+ digits flags mismatch and asks user to pick.
   const named = classifyBulkPhoto(null, '99999999.jpeg', '88579563');
-  assert.equal(named.action, 'auto');
-  assert.equal(named.options[0].value, '99999999');
-  assert.equal(classifyBulkPhoto('11111111', '99999999.jpeg', null).options[0].value, '99999999');
+  assert.equal(named.action, 'choose');
+  assert.deepEqual(named.options.map((o) => o.value), ['99999999', '88579563']);
+  // Barcode disagreeing with filename flags mismatch and asks user to pick.
+  const bcMismatch = classifyBulkPhoto('11111111', '99999999.jpeg', null);
+  assert.equal(bcMismatch.action, 'choose');
+  assert.deepEqual(bcMismatch.options.map((o) => o.value), ['11111111', '99999999']);
   // Barcode+OCR agreeing against the name overrides it.
   assert.equal(classifyBulkPhoto('88579563', '99999999.jpeg', '88579563').options[0].value, '88579563');
   // No name + barcode vs OCR disagreement still asks.

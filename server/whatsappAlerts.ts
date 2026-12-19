@@ -47,11 +47,6 @@ export interface WhatsAppSettings {
   lastAlertError?: string;
   /** Daily/monthly Excel recipient entered in the dashboard (free email). */
   dailyExportEmail: string;
-  /** Legacy rejected field: always '' (Telegram removed). */
-  telegramChatId: string;
-  /** AES-GCM ciphertext only; never returned to the client. */
-  telegramBotTokenEnc?: string;
-  telegramWebhookSecretEnc?: string;
   /** AES-GCM ciphertext of owner-entered Gemini API key; never returned. */
   geminiApiKeyEnc?: string;
   /**
@@ -117,7 +112,6 @@ export function sanitizeWhatsAppSettings(raw: unknown): WhatsAppSettings {
       : {}),
     ...(typeof m.lastAlertAt === 'string' ? { lastAlertAt: m.lastAlertAt } : {}),
     dailyExportEmail: '',
-    telegramChatId: '',
     ...(sanitizeTextField(m.geminiApiKeyEnc, 600)
       ? { geminiApiKeyEnc: sanitizeTextField(m.geminiApiKeyEnc, 600) }
       : {}),

@@ -577,6 +577,7 @@ export async function ensureOperatorSessionToken(opts?: {
       const operatorPhone = (opts?.operatorPhone ?? profile.phone ?? '').trim();
       const operatorName = (opts?.operatorName ?? profile.name ?? '').trim();
       if (!deviceId || deviceId === 'server_node') return null;
+      if (!opts?.password && !operatorPhone) return null;
 
       // Token this attempt is based on. An explicit credential login can
       // complete while this silent refresh is in flight and save a fresh
@@ -1718,9 +1719,14 @@ export async function flushTelemetryQueue(): Promise<void> {
     return;
   }
 
+  const profile = loadOperatorProfile();
+  const hasToken = Boolean(getCachedOperatorTokenHeader()['X-Operator-Token']);
+  if (!hasToken && (!profile.hasCompletedOnboarding || !profile.name.trim() || !profile.phone.trim())) {
+    return;
+  }
+
   isFlushing = true;
   const remaining: TelemetryPayload[] = [];
-  const profile = loadOperatorProfile();
 
   try {
     for (let i = 0; i < queue.length; i += 1) {
@@ -1806,7 +1812,14 @@ export async function sendTelemetryAction(params: {
       : {}),
   };
 
+  const hasToken = Boolean(getCachedOperatorTokenHeader()['X-Operator-Token']);
+  if (!hasToken && (!profile.hasCompletedOnboarding || !operatorName || !operatorPhone)) {
+    return false;
+  }
   await ensureOperatorSessionToken({ operatorName, operatorPhone }).catch(() => null);
+  if (!getCachedOperatorTokenHeader()['X-Operator-Token']) {
+    return false;
+  }
   const outcome = await postJsonToBackendEndpoints('/api/telemetry/report', payload);
 
   if (!outcome.ok) {

@@ -114,3 +114,35 @@ test('owner never bans himself: dashboard paths exempt, dashboard polls never co
   }
   assert.equal(mon.isBannedIp('8.8.8.8'), false);
 });
+
+test('security monitor persists IP bans across restarts and enforces daily write caps', async () => {
+  const { createSecurityMonitor, createDailyWriteLimiter } = await import('./securityMonitor.js');
+  let t = Date.parse('2026-12-18T10:00:00Z');
+  let savedBans: any[] = [];
+  const mon1 = createSecurityMonitor(() => t, {
+    lookupCountry: async () => ({ countryCode: null, city: null }),
+    onBansChanged: (bans) => { savedBans = bans; },
+  });
+  for (let i = 0; i < 20; i++) {
+    mon1.record({ method: 'POST', path: '/api/dashboard/password-login', status: 401, ip: '8.8.4.4' });
+  }
+  assert.equal(mon1.isBannedIp('8.8.4.4'), true);
+  assert.equal(savedBans.length, 1);
+
+  // Rehydrate into a brand-new monitor instance (simulates server restart).
+  const mon2 = createSecurityMonitor(() => t, {
+    lookupCountry: async () => ({ countryCode: null, city: null }),
+    initialBans: savedBans,
+  });
+  assert.equal(mon2.isBannedIp('8.8.4.4'), true);
+
+  // Daily write limiter caps a single device and resets on the next UTC day.
+  const limiter = createDailyWriteLimiter(3, () => t);
+  assert.equal(limiter.consume('dev-a').allowed, true);
+  assert.equal(limiter.consume('dev-a').allowed, true);
+  assert.equal(limiter.consume('dev-a').allowed, true);
+  assert.equal(limiter.consume('dev-a').allowed, false);
+  assert.equal(limiter.consume('dev-b').allowed, true);
+  t += 24 * 60 * 60 * 1000;
+  assert.equal(limiter.consume('dev-a').allowed, true);
+});

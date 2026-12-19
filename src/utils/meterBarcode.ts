@@ -379,12 +379,35 @@ export function classifyBulkPhoto(
   if (fromName && candidates.includes(fromName)) {
     return { action: 'auto', options: [{ value: fromName, source: 'filename' }, ...distinct.filter((d) => d.value !== fromName)] };
   }
-  // Exact 8-digit file name wins over ONE dissenting reading
-  // (2026-12-18 18:28: he was asked about EVERY photo — on-device
-  // OCR/barcode misreads differing by 2+ digits turned his
-  // meter-number-named batches into a question per photo). Only
-  // barcode+OCR agreeing together against the name (handled above
-  // as two-source agreement) overrides it.
+  const digitDiff = (a: string, b: string): number => {
+    if (a.length !== b.length) return Infinity;
+    let d = 0;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) d++;
+    return d;
+  };
+  // Barcode disagreeing with filename (no 2-source agreement): flag and ask user to pick.
+  if (fromName && barcode && barcode !== fromName) {
+    return {
+      action: 'choose',
+      options: [
+        { value: barcode, source: 'barcode' },
+        { value: fromName, source: 'filename' },
+        ...distinct.filter((d) => d.value !== barcode && d.value !== fromName),
+      ],
+    };
+  }
+  // OCR differing from filename by 2+ digits: flag and ask user to pick.
+  if (fromName && ocr && ocr !== fromName && digitDiff(ocr, fromName) >= 2) {
+    return {
+      action: 'choose',
+      options: [
+        { value: fromName, source: 'filename' },
+        { value: ocr, source: 'ocr' },
+        ...distinct.filter((d) => d.value !== fromName && d.value !== ocr),
+      ],
+    };
+  }
+  // Exact 8-digit file name alone or OCR differing by only 1 digit: filename wins.
   if (fromName) {
     return { action: 'auto', options: [{ value: fromName, source: 'filename' }, ...distinct.filter((d) => d.value !== fromName)] };
   }

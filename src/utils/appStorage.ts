@@ -85,6 +85,33 @@ export function isEmptyStoredValue(value: unknown): boolean {
   return false;
 }
 
+export const SAFETY_SNAPSHOT_PREFIX = 'balaghat_safety_snapshot__';
+export const SHARP_DROP_MIN_EXISTING_RECORDS = 10;
+export const SHARP_DROP_MAX_DROP_RATIO = 0.2;
+
+export function extractRecordCount(value: unknown): number | null {
+  if (Array.isArray(value)) return value.length;
+  if (value && typeof value === 'object') {
+    const rec = value as Record<string, unknown>;
+    if (Array.isArray(rec.records)) return rec.records.length;
+    if (Array.isArray(rec.entries)) return rec.entries.length;
+  }
+  return null;
+}
+
+export function sharpDropOverwriteBlocked(
+  existing: unknown,
+  next: unknown,
+  allowSharpDrop?: boolean
+): boolean {
+  if (allowSharpDrop) return false;
+  const prevCount = extractRecordCount(existing);
+  const nextCount = extractRecordCount(next);
+  if (prevCount === null || nextCount === null) return false;
+  if (prevCount < SHARP_DROP_MIN_EXISTING_RECORDS) return false;
+  return nextCount < Math.ceil(prevCount * (1 - SHARP_DROP_MAX_DROP_RATIO));
+}
+
 export function emptyOverwriteBlocked(
   existing: unknown,
   next: unknown,
@@ -96,6 +123,17 @@ export function emptyOverwriteBlocked(
 
 export interface SaveIdbOptions {
   allowEmptyOverwrite?: boolean;
+  allowSharpDrop?: boolean;
+}
+
+function shouldCheckOverwriteGuard(key: string, options?: SaveIdbOptions): boolean {
+  if (key.startsWith(SAFETY_SNAPSHOT_PREFIX)) return false;
+  if (options?.allowEmptyOverwrite && options?.allowSharpDrop) return false;
+  return true;
+}
+
+export async function loadIdbSafetySnapshot<T>(key: string): Promise<{ savedAt: string; count: number; value: T } | null> {
+  return loadIdbValue<{ savedAt: string; count: number; value: T }>(`${SAFETY_SNAPSHOT_PREFIX}${key}`);
 }
 
 export async function saveIdbValue<T>(
@@ -113,10 +151,31 @@ export async function saveIdbValue<T>(
       const write = () => {
         if (!blocked) store.put(value, key);
       };
-      if (isEmptyStoredValue(value) && !options?.allowEmptyOverwrite) {
+      const allowEmpty = Boolean(options?.allowEmptyOverwrite);
+      const allowDrop = Boolean(options?.allowSharpDrop || options?.allowEmptyOverwrite);
+      const checkGuard =
+        shouldCheckOverwriteGuard(key, options) &&
+        ((isEmptyStoredValue(value) && !allowEmpty) ||
+          (!allowDrop && extractRecordCount(value) !== null));
+
+      if (checkGuard) {
         const getReq = store.get(key);
         getReq.onsuccess = () => {
-          blocked = emptyOverwriteBlocked(getReq.result, value, options?.allowEmptyOverwrite);
+          const existing = getReq.result;
+          const emptyBlocked = emptyOverwriteBlocked(existing, value, allowEmpty);
+          const dropBlocked = sharpDropOverwriteBlocked(existing, value, allowDrop);
+          if (emptyBlocked || dropBlocked) {
+            blocked = true;
+            try {
+              const prevCount = extractRecordCount(existing) ?? 0;
+              store.put(
+                { savedAt: new Date().toISOString(), count: prevCount, value: existing },
+                `${SAFETY_SNAPSHOT_PREFIX}${key}`
+              );
+            } catch {
+              // ignore snapshot write error; still refuse destructive overwrite
+            }
+          }
           write();
         };
         getReq.onerror = () => {

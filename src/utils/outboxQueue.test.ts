@@ -46,11 +46,12 @@ test('computeOutboxCounts and getOutboxStatusSnapshot incorporate memory overrid
   const counts = computeOutboxCounts();
   assert.equal(counts.telemetry, 4);
   assert.equal(counts.posts, 2);
-  assert.equal(counts.totalPending, 6);
+  // Background telemetry is excluded from user-facing totalPending.
+  assert.equal(counts.totalPending, 2);
 
   const snapshot = getOutboxStatusSnapshot({ isOnline: true });
   assert.equal(snapshot.status, 'pending');
-  assert.equal(snapshot.pendingCount, 6);
+  assert.equal(snapshot.pendingCount, 2);
   assert.equal(snapshot.isOnline, true);
 
   const offlineSnap = getOutboxStatusSnapshot({ isOnline: false });

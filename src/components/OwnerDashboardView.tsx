@@ -486,7 +486,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const [searchFilter, setSearchFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState<ActionCategory>('ALL');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const [systemStatus, setSystemStatus] = useState<{ sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null; dbUsage?: { kind?: string; bytes: number; payloadBytes: number; limitBytes: number; percent: number; level: 'ok'|'notice'|'warning'|'critical'; egressEstimate?: { measured: boolean; freeTransferLimitBytes: number; estimatedFullDownloadBytes: number; fullDownloadsToLimit: number | null; level: string } } | null } | null>(null);
+  const [systemStatus, setSystemStatus] = useState<{ sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; durableStorageReachable?: boolean; durableStorageError?: string | null; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null; dbUsage?: { kind?: string; bytes: number; payloadBytes: number; limitBytes: number; percent: number; level: 'ok'|'notice'|'warning'|'critical'; egressEstimate?: { measured: boolean; freeTransferLimitBytes: number; estimatedFullDownloadBytes: number; fullDownloadsToLimit: number | null; level: string } } | null } | null>(null);
   const [backupBusy, setBackupBusy] = useState<'download' | 'restore' | null>(null);
   // Security status loads independently of the big dashboard fetch:
   // gating it behind Promise.all of every endpoint left the page on
@@ -1094,7 +1094,7 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
-        getJsonFromBackendEndpoints<{ ok?: boolean; sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null; dbUsage?: { kind?: string; bytes: number; payloadBytes: number; limitBytes: number; percent: number; level: 'ok'|'notice'|'warning'|'critical'; egressEstimate?: { measured: boolean; freeTransferLimitBytes: number; estimatedFullDownloadBytes: number; fullDownloadsToLimit: number | null; level: string } } | null }>('/api/dashboard/system-status', {
+        getJsonFromBackendEndpoints<{ ok?: boolean; sqlConfigured?: boolean; databaseUrlConfigured?: boolean; durableStorageConfigured?: boolean; durableStorageReachable?: boolean; durableStorageError?: string | null; persistenceWarning?: string | null; emailConfigured?: boolean; geminiConfigured?: boolean; dashboardSecretConfigured?: boolean; security?: DashboardSecurityStatus | null; dbUsage?: { kind?: string; bytes: number; payloadBytes: number; limitBytes: number; percent: number; level: 'ok'|'notice'|'warning'|'critical'; egressEstimate?: { measured: boolean; freeTransferLimitBytes: number; estimatedFullDownloadBytes: number; fullDownloadsToLimit: number | null; level: string } } | null }>('/api/dashboard/system-status', {
           headers: authHeaders,
           timeoutMs: 15_000,
         }),
@@ -3690,23 +3690,43 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
           </div>
         )}
 
-        {systemStatus && !systemStatus.durableStorageConfigured && (
+        {systemStatus && (!systemStatus.durableStorageConfigured || systemStatus.durableStorageReachable === false) && (
           <div
             role="alert"
             data-testid="dashboard-persistence-warning"
-            className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs sm:text-sm text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2"
+            className={`rounded-xl border px-4 py-3 text-xs sm:text-sm flex flex-wrap items-center justify-between gap-2 ${
+              systemStatus.durableStorageConfigured && systemStatus.durableStorageReachable === false
+                ? 'border-red-500/45 bg-red-500/10 text-red-900 dark:text-red-200'
+                : 'border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200'
+            }`}
           >
             <span className="min-w-0">
-              <strong>{isEn ? 'No permanent database (DATABASE_URL).' : 'لا توجد قاعدة بيانات دائمة (DATABASE_URL).'}</strong>{' '}
-              {isEn
-                ? 'Sync approvals, posts, messages, notes and templates may be lost on every update/republish. Download a backup before updating, or set up free Neon once.'
-                : 'موافقات المستخدمين والمنشورات والرسائل والملاحظات والقوالب قد تُفقد عند كل تحديث/إعادة نشر. نزّل نسخة احتياطية قبل التحديث، أو فعّل Neon المجاني مرة واحدة.'}
+              {systemStatus.durableStorageConfigured && systemStatus.durableStorageReachable === false ? (
+                <>
+                  <strong>{isEn ? 'Database configured but unreachable.' : 'قاعدة البيانات مهيأة لكنها غير قابلة للوصول.'}</strong>{' '}
+                  {systemStatus.durableStorageError ||
+                    (isEn
+                      ? 'Reads/writes are falling back to temporary local storage until the database recovers.'
+                      : 'القراءة والكتابة تعمل مؤقتاً على تخزين الخادم المحلي حتى تستعيد القاعدة الاتصال.')}
+                </>
+              ) : (
+                <>
+                  <strong>{isEn ? 'No permanent database (DATABASE_URL / SQL_*).' : 'لا توجد قاعدة بيانات دائمة (DATABASE_URL / SQL_*).'}</strong>{' '}
+                  {isEn
+                    ? 'Sync data, posts, messages, notes and templates may be lost on every update/republish. Download a backup before updating, or set up free Neon once.'
+                    : 'بيانات المزامنة والمنشورات والرسائل والملاحظات والقوالب قد تُفقد عند كل تحديث/إعادة نشر. نزّل نسخة احتياطية قبل التحديث، أو فعّل Neon المجاني مرة واحدة.'}
+                </>
+              )}
             </span>
             <button
               type="button"
               data-testid="dashboard-persistence-warning-btn"
               onClick={() => setActiveView('backup')}
-              className="shrink-0 rounded-xl bg-amber-600 px-3 py-2 text-xs font-bold text-white hover:bg-amber-500 cursor-pointer"
+              className={`shrink-0 rounded-xl px-3 py-2 text-xs font-bold text-white cursor-pointer ${
+                systemStatus.durableStorageConfigured && systemStatus.durableStorageReachable === false
+                  ? 'bg-red-600 hover:bg-red-500'
+                  : 'bg-amber-600 hover:bg-amber-500'
+              }`}
             >
               {isEn ? 'Backup & setup' : 'النسخة الاحتياطية والإعداد'}
             </button>
@@ -4172,18 +4192,26 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                 <Database className="w-5 h-5 text-sky-500" />
                 <span>{isEn ? 'Permanent storage & full backup' : 'الحفظ الدائم والنسخة الاحتياطية الكاملة'}</span>
               </h2>
-              {systemStatus?.durableStorageConfigured ? (
+              {systemStatus?.durableStorageConfigured && systemStatus.durableStorageReachable !== false ? (
                 <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-xs sm:text-sm text-emerald-800 dark:text-emerald-200" data-testid="dashboard-persistence-ok">
                   {isEn
-                    ? 'Permanent database is active: sync approvals, community, notes and templates survive updates and republishes. A backup download is still a good habit before big changes.'
-                    : 'قاعدة البيانات الدائمة مفعّلة: موافقات المزامنة والمجتمع والملاحظات والقوالب تبقى بعد التحديثات وإعادة النشر. ومع ذلك يُفضّل تنزيل نسخة احتياطية قبل التغييرات الكبيرة.'}
+                    ? 'Permanent database is active and reachable: sync records, community, notes and templates survive updates and republishes. A backup download is still a good habit before big changes.'
+                    : 'قاعدة البيانات الدائمة مفعّلة ومتصلة: بيانات المزامنة والمجتمع والملاحظات والقوالب تبقى بعد التحديثات وإعادة النشر. ومع ذلك يُفضّل تنزيل نسخة احتياطية قبل التغييرات الكبيرة.'}
+                </div>
+              ) : systemStatus?.durableStorageConfigured && systemStatus.durableStorageReachable === false ? (
+                <div className="rounded-xl border border-red-500/45 bg-red-500/10 px-4 py-3 text-xs sm:text-sm text-red-900 dark:text-red-200" data-testid="dashboard-persistence-unreachable">
+                  <strong>{isEn ? 'Warning: database unreachable.' : 'تحذير: قاعدة البيانات غير قابلة للوصول.'}</strong>{' '}
+                  {systemStatus.durableStorageError ||
+                    (isEn
+                      ? 'The database connection failed; downloads/backups are strongly recommended.'
+                      : 'فشل الاتصال بقاعدة البيانات؛ يُنصح بتنزيل نسخة احتياطية فوراً.')}
                 </div>
               ) : (
                 <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs sm:text-sm text-amber-900 dark:text-amber-200" data-testid="dashboard-persistence-missing">
-                  <strong>{isEn ? 'Warning: no DATABASE_URL.' : 'تحذير: لا يوجد DATABASE_URL.'}</strong>{' '}
+                  <strong>{isEn ? 'Warning: no DATABASE_URL / SQL_*.' : 'تحذير: لا يوجد DATABASE_URL / SQL_*.'}</strong>{' '}
                   {isEn
-                    ? 'Right now data lives in temporary server storage and may be lost on every update: users would need sync approval again and the pinned post would reset (your device now restores the pinned edit automatically, but sync approvals need the backup below or Neon).'
-                    : 'البيانات الآن في تخزين خادم مؤقت وقد تُفقد عند كل تحديث: سيحتاج المستخدمون موافقة مزامنة من جديد ويرجع المنشور المثبت للافتراضي (جهازك يستعيد تعديل المثبت تلقائياً الآن، لكن موافقات المزامنة تحتاج النسخة الاحتياطية بالأسفل أو Neon).'}
+                    ? 'Right now data lives in temporary server storage and may be lost on every update: users would need sync re-registration and the pinned post would reset.'
+                    : 'البيانات الآن في تخزين خادم مؤقت وقد تُفقد عند كل تحديث: قد تحتاج البيانات للنسخة الاحتياطية بالأسفل أو تفعيل Neon/Cloud SQL.'}
                 </div>
               )}
 

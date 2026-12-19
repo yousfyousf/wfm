@@ -221,11 +221,66 @@ export function isBanExemptPath(path: string): boolean {
   );
 }
 
+export interface DailyWriteLimitResult {
+  allowed: boolean;
+  count: number;
+  limit: number;
+  dayKey: string;
+}
+
+/**
+ * Per-device daily write cap (UTC day rollover). Protects free DB storage and
+ * egress from spam loops on passwordless auto-sync accounts without blocking
+ * normal field operators (default 1,500 writes/day/device).
+ */
+export function createDailyWriteLimiter(
+  limit = 1500,
+  now: () => number = Date.now
+) {
+  let activeDayKey = new Date(now()).toISOString().slice(0, 10);
+  const counts = new Map<string, number>();
+
+  const rollIfNeeded = () => {
+    const today = new Date(now()).toISOString().slice(0, 10);
+    if (today !== activeDayKey) {
+      activeDayKey = today;
+      counts.clear();
+    }
+  };
+
+  const consume = (deviceKey: string): DailyWriteLimitResult => {
+    rollIfNeeded();
+    const key = String(deviceKey || 'unknown').trim().slice(0, 128) || 'unknown';
+    const current = counts.get(key) || 0;
+    if (current >= limit) {
+      return { allowed: false, count: current, limit, dayKey: activeDayKey };
+    }
+    const next = current + 1;
+    counts.set(key, next);
+    if (counts.size > 10_000) {
+      const oldest = counts.keys().next().value;
+      if (oldest !== undefined) counts.delete(oldest);
+    }
+    return { allowed: true, count: next, limit, dayKey: activeDayKey };
+  };
+
+  const getCount = (deviceKey: string): number => {
+    rollIfNeeded();
+    return counts.get(String(deviceKey || 'unknown').trim().slice(0, 128) || 'unknown') || 0;
+  };
+
+  return { consume, getCount, limit };
+}
+
 export function createSecurityMonitor(
   now: () => number = Date.now,
   options: {
     /** Injectable for tests; default: free no-key ipwho.is lookup, cached per IP. */
     lookupCountry?: (ip: string) => Promise<{ countryCode: string | null; city: string | null }>;
+    /** Persisted bans loaded from durable storage or local disk on startup. */
+    initialBans?: BannedIp[];
+    /** Called whenever active bans change so callers can persist them. */
+    onBansChanged?: (bans: BannedIp[]) => void;
   } = {}
 ) {
   const events: SecurityEvent[] = [];
@@ -241,13 +296,61 @@ export function createSecurityMonitor(
     'payload_too_large', 'rate_limited',
   ]);
   const bans = new Map<string, BannedIp>();
+  const exportBans = (): BannedIp[] =>
+    [...bans.values()].filter((b) => Date.parse(b.expiresAt) > now());
+  const notifyBansChanged = () => {
+    if (!options.onBansChanged) return;
+    try {
+      options.onBansChanged(exportBans());
+    } catch {
+      // never break request flow on persistence error
+    }
+  };
+  const importBans = (list: unknown): number => {
+    if (!Array.isArray(list)) return 0;
+    const t = now();
+    let added = 0;
+    for (const raw of list) {
+      if (!raw || typeof raw !== 'object') continue;
+      const b = raw as Partial<BannedIp>;
+      const ip = String(b.ip || '').trim().slice(0, 64);
+      if (!ip || !isPublicIp(ip)) continue;
+      if (!b.expiresAt || Date.parse(b.expiresAt) <= t) continue;
+      const prev = bans.get(ip);
+      if (prev && Date.parse(prev.expiresAt) >= Date.parse(b.expiresAt)) continue;
+      bans.set(ip, {
+        ip,
+        ipMasked: String(b.ipMasked || maskIp(ip)),
+        countryCode: typeof b.countryCode === 'string' ? b.countryCode : null,
+        countryName: typeof b.countryName === 'string' ? b.countryName : null,
+        city: typeof b.city === 'string' ? b.city : null,
+        attacks: Number.isFinite(Number(b.attacks)) ? Number(b.attacks) : 0,
+        bannedAt: typeof b.bannedAt === 'string' ? b.bannedAt : new Date(t).toISOString(),
+        expiresAt: b.expiresAt,
+        reasonAr: typeof b.reasonAr === 'string' ? b.reasonAr : 'حظر تلقائي',
+      });
+      added += 1;
+    }
+    return added;
+  };
+  if (options.initialBans?.length) {
+    importBans(options.initialBans);
+  }
   const isBannedIp = (ip: string): boolean => {
     const ban = bans.get(String(ip || '').trim());
     if (!ban) return false;
-    if (Date.parse(ban.expiresAt) <= now()) { bans.delete(ban.ip); return false; }
+    if (Date.parse(ban.expiresAt) <= now()) {
+      bans.delete(ban.ip);
+      notifyBansChanged();
+      return false;
+    }
     return true;
   };
-  const unbanIp = (ip: string): boolean => bans.delete(String(ip || '').trim());
+  const unbanIp = (ip: string): boolean => {
+    const removed = bans.delete(String(ip || '').trim());
+    if (removed) notifyBansChanged();
+    return removed;
+  };
   const maybeBan = (ev: SecurityEvent) => {
     if (!ATTACK_KINDS.has(ev.kind) || !isPublicIp(ev.ip) || isBannedIp(ev.ip)) return;
     const t = now();
@@ -265,6 +368,7 @@ export function createSecurityMonitor(
         ? `${inHour} محاولة هجوم في ساعة`
         : `${inDay} محاولة هجوم في يوم`,
     });
+    notifyBansChanged();
   };
   const geoCache = new Map<string, { countryCode: string | null; city: string | null }>();
   const geoPending = new Set<string>();
@@ -466,7 +570,7 @@ export function createSecurityMonitor(
     };
   };
 
-  return { record, status, isBannedIp, unbanIp };
+  return { record, status, isBannedIp, unbanIp, exportBans, importBans };
 }
 
 export type SecurityMonitor = ReturnType<typeof createSecurityMonitor>;

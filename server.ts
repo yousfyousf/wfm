@@ -98,7 +98,7 @@ import {
   isAiVisionProvider,
   type AiVisionKeyEntry,
 } from './server/aiVisionProviders.js';
-import { createSecurityMonitor, isBanExemptPath } from './server/securityMonitor.js';
+import { createDailyWriteLimiter, createSecurityMonitor, isBanExemptPath, type BannedIp } from './server/securityMonitor.js';
 import { collectPythonFiles } from './server/pythonAppFiles.js';
 import {
   getCustomProfanityRules,
@@ -169,7 +169,28 @@ async function startServer() {
     }
   };
 
-  const securityMonitor = createSecurityMonitor();
+  const securityBansFilePath = path.join(serverDataDir, 'security-bans.json');
+  let persistSecurityBansToDurable: ((bans: BannedIp[]) => void) | null = null;
+  const loadLocalSecurityBans = (): BannedIp[] => {
+    try {
+      const { data } = readJsonWithBackupFallback<BannedIp[]>(securityBansFilePath);
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    }
+  };
+  const securityMonitor = createSecurityMonitor(Date.now, {
+    initialBans: loadLocalSecurityBans(),
+    onBansChanged: (bans) => {
+      try {
+        atomicWriteJsonSync(securityBansFilePath, bans);
+      } catch {
+        // ignore local write errors
+      }
+      persistSecurityBansToDurable?.(bans);
+    },
+  });
+  const dailyWriteLimiter = createDailyWriteLimiter(1500);
   app.use((req, res, next) => {
     // Full-access IP ban for attackers — but the owner dashboard
     // (page + all /api/dashboard/*, still behind owner auth) and any
@@ -470,6 +491,10 @@ async function startServer() {
     tombstonesFilePath: path.join(serverDataDir, 'social-tombstones.json'),
     ...(socialDurableAdapter ? { durableAdapter: socialDurableAdapter } : {}),
   });
+  persistSecurityBansToDurable = (bans) => {
+    if (!socialDurableAdapter) return;
+    void socialDurableAdapter.save('securityBans', bans).catch(() => undefined);
+  };
   if (socialDurableAdapter) {
     try {
       await userApprovalStore.initDurable();
@@ -479,6 +504,12 @@ async function startServer() {
       await socialStore.initDurable();
       await telemetryStore.initDurable();
       await userWorkspacesStore.initDurable();
+      if (socialDurableAdapter.loadCollection) {
+        const persistedBans = await socialDurableAdapter.loadCollection('securityBans').catch(() => null);
+        if (Array.isArray(persistedBans)) {
+          securityMonitor.importBans(persistedBans);
+        }
+      }
       console.log('Community store: durable Postgres storage active (survives deploys/restarts).');
     } catch (err) {
       console.error(
@@ -501,6 +532,11 @@ async function startServer() {
       void telemetryStore.refreshFromDurable().catch(() => undefined);
       void userWorkspacesStore.refreshFromDurable().catch(() => undefined);
       void userApprovalStore.refreshFromDurable().catch(() => undefined);
+      if (socialDurableAdapter.loadCollection) {
+        void socialDurableAdapter.loadCollection('securityBans')
+          .then((list) => { if (Array.isArray(list)) securityMonitor.importBans(list); })
+          .catch(() => undefined);
+      }
     }, 15000);
     banRefreshTimer.unref?.();
   }
@@ -560,7 +596,7 @@ async function startServer() {
   };
   const publicAutomationSettings = () => {
     const settings = whatsAppSettingsStore.get();
-    const { telegramBotTokenEnc: _tg1, telegramWebhookSecretEnc: _tg2, geminiApiKeyEnc, aiApiKeys, ...rest } =
+    const { geminiApiKeyEnc, aiApiKeys, ...rest } =
       settings;
     return {
       ...rest,
@@ -1868,6 +1904,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true, isOwner: true, email, sessionToken, expiresAt: createdInfo?.expiresAt, isContinuous: Boolean(createdInfo?.isContinuous), sessionTtlDays: createdInfo?.isContinuous ? 0 : Math.max(1, Math.round((createdInfo?.ttlMs || 0) / 86_400_000)), version: APP_VERSION });
   });
 
+  const probeDurableStorageHealthCache = { at: 0, reachable: false, error: null as string | null };
   // Join Requests Store & Endpoints
   app.get('/api/dashboard/system-status', async (req, res) => {
     const auth = requireOwnerSession(req, res);
@@ -1909,6 +1946,38 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
             : usage.bytes >= FREE_STORAGE_BYTES * 0.5 ? 'notice' : 'ok',
         }
       : null;
+    let durableStorageReachable = false;
+    let durableStorageError: string | null = null;
+    if (socialDurableAdapter) {
+      const nowMs = Date.now();
+      const cache = (probeDurableStorageHealthCache as { at: number; reachable: boolean; error: string | null });
+      if (nowMs - cache.at < 15_000) {
+        durableStorageReachable = cache.reachable;
+        durableStorageError = cache.error;
+      } else {
+        try {
+          if (usage) {
+            durableStorageReachable = true;
+            durableStorageError = null;
+          } else if (socialDurableAdapter.loadCollection) {
+            await Promise.race([
+              socialDurableAdapter.loadCollection('securityBans'),
+              new Promise((_, reject) => setTimeout(() => reject(new Error('DB probe timeout')), 2500)),
+            ]);
+            durableStorageReachable = true;
+            durableStorageError = null;
+          } else {
+            durableStorageReachable = true;
+          }
+        } catch (err) {
+          durableStorageReachable = false;
+          durableStorageError = err instanceof Error ? err.message : 'تعذر الوصول إلى قاعدة البيانات.';
+        }
+        cache.at = nowMs;
+        cache.reachable = durableStorageReachable;
+        cache.error = durableStorageError;
+      }
+    }
     res.json({
       dbUsage,
       ok: true,
@@ -1920,9 +1989,13 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       // v2.0.36 persistence setup card: booleans only, never the URL itself.
       databaseUrlConfigured: Boolean((process.env.DATABASE_URL || '').trim()),
       durableStorageConfigured: Boolean(socialDurableAdapter),
-      persistenceWarning: socialDurableAdapter
-        ? null
-        : 'لا توجد قاعدة بيانات دائمة (DATABASE_URL): طلبات المزامنة والمنشورات والرسائل والملاحظات والقوالب قد تُفقد عند كل تحديث/إعادة نشر.',
+      durableStorageReachable,
+      durableStorageError,
+      persistenceWarning: !socialDurableAdapter
+        ? 'لا توجد قاعدة بيانات دائمة (DATABASE_URL / SQL_*): بيانات المزامنة والمنشورات والرسائل والملاحظات والقوالب قد تُفقد عند كل تحديث/إعادة نشر.'
+        : !durableStorageReachable
+        ? `قاعدة البيانات مهيأة لكنها غير قابلة للوصول حالياً: ${durableStorageError || 'خطأ اتصال'}.`
+        : null,
       emailConfigured: serverEnv.emailConfigured,
       geminiConfigured: resolvedAiVisionKeys().length > 0,
       dataDirWritable: (() => { try { fs.accessSync(serverDataDir, fs.constants.W_OK); return true; } catch { return false; } })(),
@@ -2131,7 +2204,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       return {
         errorStatus: 403,
         errorCode: 'approval_required',
-        errorMessage: 'طلب المزامنة لهذا الجهاز ما زال بانتظار موافقة المالك.',
+        errorMessage: 'سجّل اسمك ورقم هاتفك داخل البرنامج لتفعيل المزامنة لهذا الجهاز.',
       };
     }
     if (approval.status === 'suspended') {
@@ -2145,7 +2218,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       return {
         errorStatus: 403,
         errorCode: 'approval_required',
-        errorMessage: 'طلب المزامنة لهذا الجهاز ما زال بانتظار موافقة المالك.',
+        errorMessage: 'سجّل اسمك ورقم هاتفك داخل البرنامج لتفعيل المزامنة لهذا الجهاز.',
       };
     }
     const rawSecret = req.headers['x-device-secret'];
@@ -2488,6 +2561,10 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       const deviceId = verifiedActor.deviceId;
       if (!takeRateLimitSlot(`telemetry:${getRequestIp(req)}:${deviceId}`, 180, 5 * 60 * 1000)) {
         res.status(429).json({ ok: false, error: 'تم تجاوز عدد الحركات المسموح بها مؤقتاً.' });
+        return;
+      }
+      if (!verifiedActor.isOwner && !dailyWriteLimiter.consume(deviceId).allowed) {
+        res.status(429).json({ ok: false, error: 'تم بلوغ الحد اليومي للكتابات لهذا الجهاز.' });
         return;
       }
 
@@ -4152,6 +4229,10 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         res.status(429).json({ ok: false, error: 'تم تجاوز حد النشر المؤقت.' });
         return;
       }
+      if (!actor.isOwner && !dailyWriteLimiter.consume(actor.deviceId).allowed) {
+        res.status(429).json({ ok: false, error: 'تم بلوغ الحد اليومي للكتابات لهذا الجهاز.' });
+        return;
+      }
 
       await mediaStore.refreshFromDurable();
       const videoCheck = validateVideoAttachment(actor.body.video, actor.callerKey, actor.isOwner);
@@ -4312,6 +4393,10 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         res.status(429).json({ ok: false, error: 'تم تجاوز حد التعليقات مؤقتاً. حاول بعد قليل.' });
         return;
       }
+      if (!actor.isOwner && !dailyWriteLimiter.consume(actor.deviceId).allowed) {
+        res.status(429).json({ ok: false, error: 'تم بلوغ الحد اليومي للكتابات لهذا الجهاز.' });
+        return;
+      }
       const created = socialStore.addComment({
         postId: req.params.id,
         callerKey: actor.callerKey,
@@ -4419,6 +4504,10 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         )
       ) {
         res.status(429).json({ ok: false, error: 'تم تجاوز عدد الرسائل المسموح بها مؤقتاً.' });
+        return;
+      }
+      if (!actor.isOwner && !dailyWriteLimiter.consume(actor.deviceId).allowed) {
+        res.status(429).json({ ok: false, error: 'تم بلوغ الحد اليومي للكتابات لهذا الجهاز.' });
         return;
       }
 

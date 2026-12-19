@@ -104,3 +104,23 @@ test('empty-overwrite guard: failed hydration can never wipe stored data (2026-1
   assert.equal(isEmptyStoredValue({ records: [], trash: [], auditLog: [] }), true);
   assert.equal(isEmptyStoredValue({ data: {}, photos: {} }), false);
 });
+
+test('sharp-drop overwrite guard blocks sudden >20% shrinkage on populated datasets', async () => {
+  const { extractRecordCount, sharpDropOverwriteBlocked } = await import('./appStorage.ts');
+  const make = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `r${i}` }));
+  assert.equal(extractRecordCount(make(100)), 100);
+  assert.equal(extractRecordCount({ records: make(50) }), 50);
+  assert.equal(extractRecordCount({ entries: make(25) }), 25);
+  assert.equal(extractRecordCount({ foo: 'bar' }), null);
+
+  // Sharp drop (100 -> 50, 100 -> 79) blocked.
+  assert.equal(sharpDropOverwriteBlocked(make(100), make(50)), true);
+  assert.equal(sharpDropOverwriteBlocked({ records: make(100) }, { records: make(79) }), true);
+  // Modest drop (100 -> 80) or growth (100 -> 105) allowed.
+  assert.equal(sharpDropOverwriteBlocked(make(100), make(80)), false);
+  assert.equal(sharpDropOverwriteBlocked(make(100), make(105)), false);
+  // Small datasets (<10) allow normal deletions.
+  assert.equal(sharpDropOverwriteBlocked(make(8), make(2)), false);
+  // Explicit override allows intentional bulk purge.
+  assert.equal(sharpDropOverwriteBlocked(make(100), make(5), true), false);
+});

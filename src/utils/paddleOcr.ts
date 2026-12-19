@@ -68,37 +68,99 @@ const withTimeout = <T,>(p: Promise<T>, ms: number, label: string): Promise<T> =
     new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`${label} timeout`)), ms)),
   ]);
 
-function assetBases(): string[] {
-  const bases: string[] = [];
-  try { bases.push(new URL('ocr-paddle/', document.baseURI).href); } catch { /* ignore */ }
+const PADDLE_MODEL_CACHE = 'balaghat-ocr-models-v1';
+const ORT_CDN_BASE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.3/dist/';
+const GUTENYE_MODELS_BASE = 'https://cdn.jsdelivr.net/npm/@gutenye/ocr-models@1.4.2/assets/';
+
+interface ModelSource {
+  detUrl: string;
+  recUrl: string;
+  label: string;
+}
+
+function modelSources(): ModelSource[] {
+  const sources: ModelSource[] = [
+    {
+      detUrl: `${GUTENYE_MODELS_BASE}ch_PP-OCRv4_det_infer.onnx`,
+      recUrl: `${GUTENYE_MODELS_BASE}ch_PP-OCRv4_rec_infer.onnx`,
+      label: 'jsdelivr:@gutenye/ocr-models@1.4.2',
+    },
+  ];
+  // Optional local override when self-hosted models exist alongside the app.
   try {
-    const root = new URL('/ocr-paddle/', document.location.origin).href;
-    if (!bases.includes(root)) bases.push(root);
-  } catch { /* file:// */ }
-  // Windows/Android apps load from file:// / app assets where fetch of
-  // .onnx/.wasm can be blocked — fall back to the live server copy
-  // (CORS-open static assets), same as the API endpoints do.
-  const live = 'https://service-99999999999999999-171805764837.asia-southeast1.run.app/ocr-paddle/';
-  if (!bases.includes(live)) bases.push(live);
-  return bases;
+    const localBase = new URL('ocr-paddle/', document.baseURI).href;
+    if (localBase.startsWith('http')) {
+      sources.unshift({
+        detUrl: `${localBase}det.onnx`,
+        recUrl: `${localBase}rec.onnx`,
+        label: 'local:ocr-paddle',
+      });
+    }
+  } catch { /* ignore */ }
+  return sources;
+}
+
+async function fetchModelBytes(url: string): Promise<Uint8Array> {
+  const cacheAvailable = typeof caches !== 'undefined' && typeof caches.open === 'function';
+  if (cacheAvailable) {
+    try {
+      const cache = await caches.open(PADDLE_MODEL_CACHE);
+      const cached = await cache.match(url);
+      if (cached && cached.ok) {
+        const ct = (cached.headers.get('content-type') || '').toLowerCase();
+        if (!ct.includes('text/html')) {
+          return new Uint8Array(await cached.arrayBuffer());
+        }
+        await cache.delete(url);
+      }
+    } catch { /* proceed to network */ }
+  }
+
+  const res = await fetch(url, { mode: 'cors' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html')) {
+    throw new Error('Unexpected HTML response instead of ONNX model');
+  }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes.byteLength < 1024) {
+    throw new Error('ONNX model response too small');
+  }
+  if (cacheAvailable) {
+    try {
+      const cache = await caches.open(PADDLE_MODEL_CACHE);
+      await cache.put(
+        url,
+        new Response(bytes, {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream' },
+        })
+      );
+    } catch { /* ignore quota errors */ }
+  }
+  return bytes;
 }
 
 async function loadSessions(): Promise<{ ort: OrtModule; det: Session; rec: Session }> {
   if (!sessionsPromise) {
     if (Date.now() - failedAt < 5 * 60_000) throw new Error(paddleError || 'PaddleOCR unavailable');
     sessionsPromise = (async () => {
-      const ort = await import(/* @vite-ignore */ 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.3/dist/esm/ort.min.js' as any);
+      const ort = await import(/* @vite-ignore */ `${ORT_CDN_BASE}esm/ort.min.js` as any);
       const cores = (navigator as any).hardwareConcurrency || 4;
       const threaded = typeof (globalThis as any).SharedArrayBuffer !== 'undefined';
       ort.env.wasm.numThreads = threaded ? Math.min(8, cores) : 1;
       ort.env.wasm.simd = true;
+      ort.env.wasm.wasmPaths = ORT_CDN_BASE;
       let lastError: unknown = null;
-      for (const base of assetBases()) {
+      for (const src of modelSources()) {
         try {
-          ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.3/dist/';
+          const [detBytes, recBytes] = await Promise.all([
+            withTimeout(fetchModelBytes(src.detUrl), 60_000, 'det fetch'),
+            withTimeout(fetchModelBytes(src.recUrl), 60_000, 'rec fetch'),
+          ]);
           const opts = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' as const };
-          const det = await withTimeout(ort.InferenceSession.create(`${base}det.onnx`, opts), 60_000, 'det load');
-          const rec = await withTimeout(ort.InferenceSession.create(`${base}rec.onnx`, opts), 60_000, 'rec load');
+          const det = await withTimeout(ort.InferenceSession.create(detBytes, opts), 60_000, 'det load');
+          const rec = await withTimeout(ort.InferenceSession.create(recBytes, opts), 60_000, 'rec load');
           paddleError = '';
           return { ort, det, rec };
         } catch (err) {

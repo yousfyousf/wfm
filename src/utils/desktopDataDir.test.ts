@@ -41,3 +41,27 @@ test('windows data dir adopts existing storage wherever it lives (2026-12-18)', 
     stableDataDir({ appDataDir, portableDir })
   );
 });
+
+test('populated older data dir outranks newer empty folder created by accidental launch', () => {
+  const appDataDir = 'C:\\Users\\y\\AppData\\Roaming';
+  const portableDir = 'D:\\Downloads';
+  const realData = path.join(appDataDir, 'BalaghatTracker', 'BalaghatTrackerData');
+  const emptyNew = path.join(portableDir, 'BalaghatTrackerData');
+  const fsMock = {
+    statSync(p: string) {
+      if (p.startsWith(realData)) {
+        if (p.endsWith('000003.log')) return { mtimeMs: 100, size: 4096 };
+        return { mtimeMs: 100, size: 0 };
+      }
+      if (p.startsWith(emptyNew)) return { mtimeMs: 9999, size: 0 };
+      throw new Error('ENOENT');
+    },
+    readdirSync(p: string) {
+      if (p === path.join(realData, 'Local Storage')) {
+        return [{ name: '000003.log', isDirectory: () => false }];
+      }
+      return [];
+    },
+  };
+  assert.equal(resolveDataDir({ appDataDir, portableDir }, fsMock), realData);
+});

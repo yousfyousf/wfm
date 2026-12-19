@@ -685,7 +685,10 @@ export default function App() {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       try {
         await hydrateSecureTokenStorage([DASHBOARD_SESSION_STORAGE_KEY, OPERATOR_SESSION_STORAGE_KEY]);
-        await ensureOperatorSessionToken().catch(() => null);
+        const op = operatorProfileRef.current;
+        if (!op.hasCompletedOnboarding || !op.name.trim() || !op.phone.trim()) return;
+        const token = await ensureOperatorSessionToken().catch(() => null);
+        if (!token) return;
         const [postsRes, threadsRes] = await Promise.all([
           fetchPostsFeed(),
           fetchChatThreads(),
@@ -2375,8 +2378,8 @@ export default function App() {
         if (res.status === 'pending') {
           setSyncNotice(
             language === 'en'
-              ? 'Your sync request is awaiting owner approval. You can use the app normally; synchronization starts after approval.'
-              : 'طلب المزامنة بانتظار موافقة المالك. تقدر تستخدم البرنامج عادياً، وتبدأ المزامنة بعد الموافقة.'
+              ? 'Activating automatic sync for your account. You can keep using the app normally.'
+              : 'جاري تفعيل المزامنة التلقائية لحسابك. تقدر تستخدم البرنامج بشكل طبيعي.'
           );
         } else if (res.status === 'suspended') {
           setSyncNotice(
@@ -7035,6 +7038,29 @@ export default function App() {
         pending={outboxStatus ? outboxStatus.pendingCount : syncQueue.length}
         pendingBytes={syncModalOpen ? (() => { try { return JSON.stringify(syncQueue).length; } catch { return 0; } })() : 0}
         lastError={outboxStatus?.lastError || syncIssueMessage}
+        localReportCount={reports.length}
+        telemetryPendingCount={outboxStatus?.counts.telemetry ?? 0}
+        channelBreakdown={
+          outboxStatus
+            ? {
+                syncQueue: outboxStatus.counts.syncQueue,
+                posts: outboxStatus.counts.posts,
+                chat: outboxStatus.counts.chat,
+                comments: outboxStatus.counts.comments,
+                notesPending: outboxStatus.counts.notesPending,
+                snapshotDirty: outboxStatus.counts.snapshotDirty,
+              }
+            : undefined
+        }
+        unsyncedItems={syncQueue.slice(-5).map((item, idx) => {
+          const rec = item as unknown as Record<string, unknown>;
+          const wo = String(rec.workOrder || (rec.report as Record<string, unknown> | undefined)?.workOrder || '').trim();
+          const summary = String(rec.description || rec.actionSummary || rec.action || 'تغيير معلق').trim();
+          const label = wo && wo !== '—' ? `${wo} · ${summary}` : summary;
+          const id = String(rec.id || `${wo || 'item'}-${idx}`);
+          const reason = rec.lastError ? String(rec.lastError) : undefined;
+          return { id, label, reason };
+        })}
         onSyncAll={async () => { await runOrderedReconnectSyncRef.current(); }}
       />
 

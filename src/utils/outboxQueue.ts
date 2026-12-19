@@ -113,7 +113,9 @@ export function computeOutboxCounts(): OutboxCounts {
   const comments = readLocalStorageArrayLength(STORAGE_COMMENTS_OUTBOX_KEY);
   const notesPending = readLocalStorageBooleanFlag(STORAGE_NOTES_PENDING_KEY);
   const snapshotDirty = readLocalStorageBooleanFlag(STORAGE_WORKSPACE_DIRTY_KEY);
-  const totalPending = syncQueue + telemetry + posts + chat + comments + notesPending + snapshotDirty;
+  // Background telemetry is tracked separately so automatic diagnostic events
+  // never inflate the user-facing pending sync count.
+  const totalPending = syncQueue + posts + chat + comments + notesPending + snapshotDirty;
   return {
     syncQueue,
     telemetry,
@@ -260,9 +262,16 @@ export function writeStorageJsonResilient(
   const serialized = (() => {
     try { return JSON.stringify(value) || ''; } catch { return ''; }
   })();
+  const isTransientQueue = Boolean(options?.trackArrayCount || options?.trackBooleanFlag);
   idbMirrorChain = idbMirrorChain
     .catch(() => false)
-    .then(() => saveIdbValue(idbKey, value))
+    .then(() =>
+      saveIdbValue(
+        idbKey,
+        value,
+        isTransientQueue ? { allowEmptyOverwrite: true, allowSharpDrop: true } : undefined
+      )
+    )
     .then((saved) => {
       // Big payload (notes/outboxes/template reports with images): once
       // IndexedDB holds it, drop the localStorage copy to free the quota.

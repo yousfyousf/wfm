@@ -27,8 +27,9 @@ test('rejected automation stays permanently off; settings keep newest on refresh
     updatedAt: '2026-12-16T00:00:00.000Z',
   } as never);
   assert.equal(s.dailyExportEmail, '');
-  assert.equal(s.telegramChatId, '');
-  assert.equal(s.telegramBotTokenEnc, undefined);
+  assert.equal('telegramChatId' in s, false);
+  assert.equal('telegramBotTokenEnc' in s, false);
+  assert.equal('telegramWebhookSecretEnc' in s, false);
   assert.equal(s.autoRegisterEnabled, false);
   assert.equal(s.dailyExportEnabled, false);
   assert.equal(s.monthlyExportEnabled, false);
