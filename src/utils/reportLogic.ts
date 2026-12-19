@@ -663,9 +663,7 @@ export function calculateAssignmentMinutes(
   ).getTime();
 
   const diffMins = Math.round((endMs - startMs) / 60000);
-  // Defensive: an assignment that predates the operation (or a clock
-  // skew) must never surface as a negative delay — clamp to zero.
-  return diffMins > 0 ? diffMins : 0;
+  return diffMins;
 }
 
 /**
