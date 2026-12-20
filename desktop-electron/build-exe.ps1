@@ -30,7 +30,11 @@ try {
 
     Set-Location $PSScriptRoot
     $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
-    Invoke-Step "3) Installing Electron build tools..." { npm ci --no-audit --no-fund }
+    if (Test-Path "package-lock.json") {
+        Invoke-Step "3) Installing Electron build tools..." { npm ci --no-audit --no-fund }
+    } else {
+        Invoke-Step "3) Installing Electron build tools..." { npm install --no-audit --no-fund }
+    }
     Invoke-Step "4) Building Windows installer + portable EXE..." { npm run dist:win }
 
     Write-Host ""

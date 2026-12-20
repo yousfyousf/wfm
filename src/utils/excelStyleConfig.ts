@@ -34,11 +34,17 @@ export interface ExcelTableStyleConfig {
   headerFontSize: number;
   headerBold: boolean;
   headerFontColor: string;
+  headerTextAlign: ExcelTextAlign;
   bodyFontSize: number;
+  bodyFontColor: string;
+  headerRowHeight: number;
   // الحدود والتظليل
   borderStyle: ExcelBorderStyle;
   borderColor: string;
   zebraColor: string;
+  summaryRowColor: string;
+  highlightOverdueRows: boolean;
+  overdueRowColor: string;
   // المحاذاة والاتجاه والالتفاف
   textAlign: ExcelTextAlign;
   wrapText: boolean;
@@ -50,6 +56,12 @@ export interface ExcelTableStyleConfig {
   autoFilter: boolean;
   // تنسيق الأرقام
   numberFormat: ExcelNumberFormatId;
+  // هوية الورقة والترويسة الاختيارية
+  customSheetName: string;
+  showBannerRow: boolean;
+  bannerSubtitle: string;
+  includeExportDateInBanner: boolean;
+  summaryLabel: string;
   // الطباعة
   printTitle: string;
   printFooter: string;
@@ -84,10 +96,16 @@ export const DEFAULT_EXCEL_STYLE_CONFIG: ExcelTableStyleConfig = {
   headerFontSize: 11,
   headerBold: true,
   headerFontColor: '#FFFFFF',
+  headerTextAlign: 'center',
   bodyFontSize: 10,
+  bodyFontColor: '#0F172A',
+  headerRowHeight: 0,
   borderStyle: 'thin',
   borderColor: '#CBD5E1',
   zebraColor: '#F8FAFC',
+  summaryRowColor: '#E2E8F0',
+  highlightOverdueRows: false,
+  overdueRowColor: '#FEE2E2',
   textAlign: 'center',
   wrapText: true,
   sheetDirection: 'auto',
@@ -96,6 +114,11 @@ export const DEFAULT_EXCEL_STYLE_CONFIG: ExcelTableStyleConfig = {
   freezeColumns: 0,
   autoFilter: true,
   numberFormat: 'general',
+  customSheetName: '',
+  showBannerRow: false,
+  bannerSubtitle: '',
+  includeExportDateInBanner: false,
+  summaryLabel: '',
   printTitle: '',
   printFooter: '',
   pageNumbers: true,
@@ -221,7 +244,18 @@ export function normalizeExcelStyleConfig(
     headerFontSize: Math.round(clampNumber(r.headerFontSize, d.headerFontSize, 9, 18)),
     headerBold: boolOr(r.headerBold, d.headerBold),
     headerFontColor: sanitizeHexColor(r.headerFontColor, d.headerFontColor),
+    headerTextAlign: pickEnum(
+      r.headerTextAlign,
+      ['center', 'right', 'left'] as const,
+      d.headerTextAlign
+    ),
     bodyFontSize: Math.round(clampNumber(r.bodyFontSize, d.bodyFontSize, 8, 16)),
+    bodyFontColor: sanitizeHexColor(r.bodyFontColor, d.bodyFontColor),
+    headerRowHeight: (() => {
+      const h = Number(r.headerRowHeight);
+      if (!Number.isFinite(h) || h <= 0) return 0;
+      return Math.round(Math.min(64, Math.max(20, h)));
+    })(),
     borderStyle: pickEnum(
       r.borderStyle,
       ['thin', 'medium', 'hair', 'none'] as const,
@@ -229,6 +263,9 @@ export function normalizeExcelStyleConfig(
     ),
     borderColor: sanitizeHexColor(r.borderColor, d.borderColor),
     zebraColor: sanitizeHexColor(r.zebraColor, d.zebraColor),
+    summaryRowColor: sanitizeHexColor(r.summaryRowColor, d.summaryRowColor),
+    highlightOverdueRows: boolOr(r.highlightOverdueRows, d.highlightOverdueRows),
+    overdueRowColor: sanitizeHexColor(r.overdueRowColor, d.overdueRowColor),
     textAlign: pickEnum(r.textAlign, ['center', 'right', 'left'] as const, d.textAlign),
     wrapText: boolOr(r.wrapText, d.wrapText),
     sheetDirection: pickEnum(
@@ -246,6 +283,14 @@ export function normalizeExcelStyleConfig(
       ['general', 'thousands', 'two_decimals'] as const,
       d.numberFormat
     ),
+    customSheetName: textOr(r.customSheetName, 31),
+    showBannerRow: boolOr(r.showBannerRow, d.showBannerRow),
+    bannerSubtitle: textOr(r.bannerSubtitle, 120),
+    includeExportDateInBanner: boolOr(
+      r.includeExportDateInBanner,
+      d.includeExportDateInBanner
+    ),
+    summaryLabel: textOr(r.summaryLabel, 40),
     printTitle: textOr(r.printTitle),
     printFooter: textOr(r.printFooter),
     pageNumbers: boolOr(r.pageNumbers, d.pageNumbers),
@@ -400,7 +445,15 @@ export function excelStyleCssVars(
     '--xl-header-font': `'${config.headerFontName}', sans-serif`,
     '--xl-header-size': `${config.headerFontSize + 1}px`,
     '--xl-header-weight': config.headerBold ? '700' : '400',
+    '--xl-header-align': config.headerTextAlign,
     '--xl-body-size': `${config.bodyFontSize + 1.5}px`,
+    '--xl-body-color': config.bodyFontColor,
+    '--xl-summary-bg': config.summaryRowColor,
+    '--xl-overdue-bg': config.overdueRowColor,
+    '--xl-header-height':
+      config.headerRowHeight > 0
+        ? `${Math.round(config.headerRowHeight * 1.4)}px`
+        : `${Math.round(Math.max(30, config.headerFontSize * 2.6) * 1.35)}px`,
     '--xl-border-width': borderWidth,
     '--xl-border-color': config.borderColor,
     '--xl-zebra': config.zebraStriping ? config.zebraColor : 'transparent',
@@ -410,3 +463,129 @@ export function excelStyleCssVars(
     '--xl-col-scale': String(config.columnWidthScale),
   };
 }
+
+export interface SavedExcelStylePreset {
+  id: string;
+  name: string;
+  createdAt: string;
+  config: ExcelTableStyleConfig;
+}
+
+export const EXCEL_SAVED_PRESETS_STORAGE_KEY = 'balaghat_excel_saved_style_presets_v1';
+export const MAX_SAVED_EXCEL_PRESETS = 20;
+
+export function normalizeSavedExcelPresets(raw: unknown): SavedExcelStylePreset[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: SavedExcelStylePreset[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<SavedExcelStylePreset>;
+    const id = textOr(rec.id, 64);
+    const name = textOr(rec.name, 48);
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      name,
+      createdAt:
+        typeof rec.createdAt === 'string' && rec.createdAt.trim()
+          ? rec.createdAt.trim().slice(0, 40)
+          : new Date().toISOString(),
+      config: normalizeExcelStyleConfig(rec.config),
+    });
+    if (out.length >= MAX_SAVED_EXCEL_PRESETS) break;
+  }
+  return out;
+}
+
+export function loadSavedExcelPresets(): SavedExcelStylePreset[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(EXCEL_SAVED_PRESETS_STORAGE_KEY);
+    if (!raw) return [];
+    return normalizeSavedExcelPresets(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+export function persistSavedExcelPresets(
+  presets: SavedExcelStylePreset[]
+): SavedExcelStylePreset[] {
+  const clean = normalizeSavedExcelPresets(presets);
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(EXCEL_SAVED_PRESETS_STORAGE_KEY, JSON.stringify(clean));
+    } catch {
+      // ignore storage write error
+    }
+  }
+  return clean;
+}
+
+export function upsertSavedExcelPreset(
+  name: string,
+  config: ExcelTableStyleConfig,
+  existing: SavedExcelStylePreset[]
+): { presets: SavedExcelStylePreset[]; saved: SavedExcelStylePreset } | { error: string } {
+  const cleanName = textOr(name, 48);
+  if (!cleanName) {
+    return { error: 'يرجى كتابة اسم للنمط قبل الحفظ.' };
+  }
+  const normalized = normalizeExcelStyleConfig(config);
+  const matchIdx = existing.findIndex(
+    (p) => p.name.trim().toLowerCase() === cleanName.toLowerCase()
+  );
+  const nowIso = new Date().toISOString();
+  if (matchIdx !== -1) {
+    const updated: SavedExcelStylePreset = {
+      ...existing[matchIdx],
+      name: cleanName,
+      createdAt: nowIso,
+      config: normalized,
+    };
+    const next = existing.map((p, i) => (i === matchIdx ? updated : p));
+    return { presets: normalizeSavedExcelPresets(next), saved: updated };
+  }
+  const saved: SavedExcelStylePreset = {
+    id: `preset_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    name: cleanName,
+    createdAt: nowIso,
+    config: normalized,
+  };
+  return {
+    presets: normalizeSavedExcelPresets([saved, ...existing]),
+    saved,
+  };
+}
+
+export function deleteSavedExcelPreset(
+  id: string,
+  existing: SavedExcelStylePreset[]
+): SavedExcelStylePreset[] {
+  return existing.filter((p) => p.id !== id);
+}
+
+export function renameSavedExcelPreset(
+  id: string,
+  newName: string,
+  existing: SavedExcelStylePreset[]
+): { presets: SavedExcelStylePreset[] } | { error: string } {
+  const cleanName = textOr(newName, 48);
+  if (!cleanName) {
+    return { error: 'يرجى كتابة اسم صالح للنمط.' };
+  }
+  const duplicate = existing.some(
+    (p) => p.id !== id && p.name.trim().toLowerCase() === cleanName.toLowerCase()
+  );
+  if (duplicate) {
+    return { error: 'يوجد نمط محفوظ بنفس الاسم بالفعل.' };
+  }
+  return {
+    presets: normalizeSavedExcelPresets(
+      existing.map((p) => (p.id === id ? { ...p, name: cleanName } : p))
+    ),
+  };
+}
+

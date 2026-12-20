@@ -62,6 +62,12 @@ test(
           PORT: String(port),
           DATA_DIR: dataDir,
           DASHBOARD_SECRET_KEY: SIGNING_SECRET,
+          DATABASE_URL: '',
+          SQL_HOST: '',
+          SQL_USER: '',
+          SQL_PASSWORD: '',
+          SQL_DB_NAME: '',
+          SQL_PORT: '',
         },
         stdio: ['ignore', 'pipe', 'pipe'],
       }

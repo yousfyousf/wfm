@@ -13,6 +13,11 @@ import {
   normalizeExcelStyleConfig,
   type ExcelTableStyleConfig,
 } from './excelStyleConfig';
+import {
+  sanitizeColumnWidthsMap,
+  sanitizeExcelFilename,
+  type TemplateFormattingBundle,
+} from './excelExportStability';
 import type { PublicSharedTemplate } from './templatesClient';
 
 export const MAIN_WORKSPACE_TEMPLATE_ID = 'workspace';
@@ -24,6 +29,7 @@ export interface TemplateWorkspaceSchema {
   columnOrder: string[];
   columnTitles: Record<string, string>;
   hiddenColumns: string[];
+  columnWidths?: Record<string, number>;
   excelStyle: ExcelTableStyleConfig;
   excelFilename?: string;
 }
@@ -99,7 +105,7 @@ export function createSchemaFromTemplate(
     : { ...fallbackStyle };
 
   const baseName = (tpl?.name || tpl?.programName || '').trim();
-  const excelFilename = baseName ? `${baseName}.xlsx` : undefined;
+  const excelFilename = baseName ? sanitizeExcelFilename(baseName) : undefined;
 
   const hiddenColumns = Array.isArray(tpl?.hiddenColumns)
     ? Array.from(new Set(tpl.hiddenColumns.filter((k): k is string => typeof k === 'string' && k.trim().length > 0)))
@@ -108,9 +114,10 @@ export function createSchemaFromTemplate(
   return {
     templateId,
     customColumns,
-    columnOrder,
+    columnOrder: Array.from(new Set(columnOrder)),
     columnTitles: sanitizeColumnTitles(tpl?.columnTitles),
     hiddenColumns,
+    columnWidths: {},
     excelStyle,
     ...(excelFilename ? { excelFilename } : {}),
   };
@@ -127,18 +134,19 @@ export function normalizeTemplateWorkspaceSchema(
 
   const customColumns: CustomColumn[] = Array.isArray(obj.customColumns)
     ? obj.customColumns
-        .filter((c): c is CustomColumn => Boolean(c && typeof c.id === 'string' && typeof c.name === 'string'))
+        .filter((c): c is CustomColumn => Boolean(c && typeof c.id === 'string' && typeof c.name === 'string' && c.id.trim() && c.name.trim()))
         .map((c) => ({
-          id: c.id,
-          name: c.name,
+          id: c.id.trim(),
+          name: c.name.trim(),
           type: normalizeCustomColumnType(c.type),
         }))
     : base.customColumns;
 
-  const columnOrder =
+  const rawColumnOrder =
     Array.isArray(obj.columnOrder) && obj.columnOrder.length > 0
-      ? obj.columnOrder.filter((k): k is string => typeof k === 'string' && k.length > 0)
-      : [...BASE_EXCEL_SPEC_COLUMNS, ...customColumns.map((c) => c.id)];
+      ? obj.columnOrder.filter((k): k is string => typeof k === 'string' && k.trim().length > 0).map((k) => k.trim())
+      : [...base.columnOrder, ...customColumns.map((c) => c.id)];
+  const columnOrder = Array.from(new Set(rawColumnOrder));
 
   const columnTitles =
     obj.columnTitles && typeof obj.columnTitles === 'object'
@@ -146,8 +154,10 @@ export function normalizeTemplateWorkspaceSchema(
       : base.columnTitles;
 
   const hiddenColumns = Array.isArray(obj.hiddenColumns)
-    ? obj.hiddenColumns.filter((k): k is string => typeof k === 'string' && k.length > 0)
+    ? Array.from(new Set(obj.hiddenColumns.filter((k): k is string => typeof k === 'string' && k.trim().length > 0)))
     : [];
+
+  const columnWidths = sanitizeColumnWidthsMap(obj.columnWidths);
 
   const excelStyle = obj.excelStyle
     ? normalizeExcelStyleConfig(obj.excelStyle)
@@ -159,9 +169,10 @@ export function normalizeTemplateWorkspaceSchema(
     columnOrder,
     columnTitles,
     hiddenColumns,
+    columnWidths,
     excelStyle,
     ...(typeof obj.excelFilename === 'string' && obj.excelFilename.trim()
-      ? { excelFilename: obj.excelFilename.trim() }
+      ? { excelFilename: sanitizeExcelFilename(obj.excelFilename) }
       : base.excelFilename
       ? { excelFilename: base.excelFilename }
       : {}),
@@ -316,12 +327,16 @@ export function mutateSchemaDeleteCustomColumn(
   const nextTitles = { ...schema.columnTitles };
   delete nextTitles[columnId];
   if (prevCol) delete nextTitles[prevCol.name];
+  const nextWidths = { ...(schema.columnWidths || {}) };
+  delete nextWidths[columnId];
+  if (prevCol) delete nextWidths[prevCol.name];
   return {
     ...schema,
     customColumns: removeCustomColumn(columnId, schema.customColumns),
     columnOrder: schema.columnOrder.filter((k) => k !== columnId && k !== prevCol?.name),
     hiddenColumns: schema.hiddenColumns.filter((k) => k !== columnId && k !== prevCol?.name),
     columnTitles: nextTitles,
+    columnWidths: nextWidths,
   };
 }
 
@@ -358,6 +373,72 @@ export function mutateSchemaRestoreAllColumns(
     ...schema,
     hiddenColumns: [],
   };
+}
+
+export function mutateSchemaColumnWidth(
+  schema: TemplateWorkspaceSchema,
+  colKey: string,
+  width: number | null
+): TemplateWorkspaceSchema {
+  const nextWidths = { ...(schema.columnWidths || {}) };
+  const cleanKey = colKey.trim();
+  if (!cleanKey) return schema;
+  if (width === null || !Number.isFinite(width) || width <= 0) {
+    delete nextWidths[cleanKey];
+  } else {
+    nextWidths[cleanKey] = Math.round(Math.min(80, Math.max(6, width)) * 10) / 10;
+  }
+  return {
+    ...schema,
+    columnWidths: nextWidths,
+  };
+}
+
+export function mutateSchemaExcelFilename(
+  schema: TemplateWorkspaceSchema,
+  rawFilename: string
+): TemplateWorkspaceSchema {
+  const trimmed = rawFilename.trim();
+  if (!trimmed) {
+    const next = { ...schema };
+    delete next.excelFilename;
+    return next;
+  }
+  return {
+    ...schema,
+    excelFilename: sanitizeExcelFilename(trimmed),
+  };
+}
+
+export function applyFormattingBundleToSchema(
+  schema: TemplateWorkspaceSchema,
+  bundle: TemplateFormattingBundle,
+  options?: { includeStructure?: boolean }
+): TemplateWorkspaceSchema {
+  const includeStructure = options?.includeStructure ?? true;
+  const next: TemplateWorkspaceSchema = {
+    ...schema,
+    excelStyle: normalizeExcelStyleConfig(bundle.excelStyle),
+    ...(bundle.excelFilename ? { excelFilename: sanitizeExcelFilename(bundle.excelFilename) } : {}),
+  };
+  if (includeStructure) {
+    if (bundle.columnWidths) {
+      next.columnWidths = sanitizeColumnWidthsMap(bundle.columnWidths);
+    }
+    if (bundle.columnTitles) {
+      next.columnTitles = sanitizeColumnTitles({
+        ...schema.columnTitles,
+        ...bundle.columnTitles,
+      });
+    }
+    if (Array.isArray(bundle.columnOrder) && bundle.columnOrder.length > 0) {
+      next.columnOrder = Array.from(new Set(bundle.columnOrder));
+    }
+    if (Array.isArray(bundle.hiddenColumns)) {
+      next.hiddenColumns = Array.from(new Set(bundle.hiddenColumns));
+    }
+  }
+  return next;
 }
 
 export function getCycleTemplateTargetId(

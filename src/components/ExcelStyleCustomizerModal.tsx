@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   FileSpreadsheet,
@@ -11,12 +11,22 @@ import {
   Layers,
   ChevronLeft,
   ChevronRight,
+  Download,
+  Upload,
 } from 'lucide-react';
 import {
   EXCEL_STYLE_PRESETS,
   resolveEffectiveExcelHeaderColor,
   type ExcelTableStyleConfig,
 } from '../utils/excelStyleConfig';
+import {
+  applyExcelPresetPreservingLayout,
+  parseTemplateFormattingBundle,
+  sanitizeExcelFilename,
+  serializeTemplateFormattingBundle,
+  type TemplateFormattingBundle,
+} from '../utils/excelExportStability';
+import { triggerBlobDownload } from '../utils/whatsappShare';
 import { useLanguage } from '../utils/i18n';
 import { ExcelStyleControls } from './ExcelStyleControls';
 import { ACCENT_SWATCHES } from '../utils/appearance';
@@ -32,7 +42,11 @@ interface ExcelStyleCustomizerModalProps {
   programName: string;
   domainName?: string;
   templateTitle?: string;
+  excelFilename?: string;
+  columnOrder?: string[];
   columnTitles: Record<string, string>;
+  hiddenColumns?: string[];
+  columnWidths?: Record<string, number>;
   customColumns: CustomColumn[];
   /** Actual columns of the selected template for the live preview. */
   baseColumns?: string[];
@@ -43,6 +57,8 @@ interface ExcelStyleCustomizerModalProps {
   onUpdateProgramName?: (name: string) => void;
   onUpdateDomainName?: (domain: string) => void;
   onUpdateTemplateTitle?: (title: string) => void;
+  onUpdateExcelFilename?: (filename: string) => void;
+  onApplyFormattingBundle?: (bundle: TemplateFormattingBundle) => void;
   onChange: (next: ExcelTableStyleConfig) => void;
   onReset: () => void;
   onClose: () => void;
@@ -55,7 +71,11 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
   programName,
   domainName,
   templateTitle,
+  excelFilename,
+  columnOrder,
   columnTitles,
+  hiddenColumns,
+  columnWidths,
   customColumns,
   baseColumns,
   analyticsPanels,
@@ -65,6 +85,8 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
   onUpdateProgramName,
   onUpdateDomainName,
   onUpdateTemplateTitle,
+  onUpdateExcelFilename,
+  onApplyFormattingBundle,
   onChange,
   onReset,
   onClose,
@@ -97,11 +119,66 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [bundleFeedback, setBundleFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const effectiveHeaderColor = resolveEffectiveExcelHeaderColor(
     config,
     activeAccentColor
   );
+
+  const handleExportBundle = () => {
+    const json = serializeTemplateFormattingBundle({
+      templateName: programName,
+      excelFilename,
+      excelStyle: config,
+      columnOrder,
+      columnTitles,
+      hiddenColumns,
+      columnWidths,
+      customColumns,
+    });
+    const safeName = sanitizeExcelFilename(programName || 'template', 'template').replace(/\.xlsx$/i, '');
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    triggerBlobDownload(blob, `تنسيق_${safeName}.json`);
+    setBundleFeedback({
+      type: 'success',
+      text: isEn ? 'Formatting template exported as JSON.' : 'تم تصدير قالب التنسيق بصيغة JSON بنجاح.',
+    });
+  };
+
+  const handleImportBundleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseTemplateFormattingBundle(text);
+      if (!parsed.ok) {
+        setBundleFeedback({ type: 'error', text: parsed.error });
+        return;
+      }
+      if (onApplyFormattingBundle) {
+        onApplyFormattingBundle(parsed.bundle);
+      } else {
+        onChange(parsed.bundle.excelStyle);
+      }
+      setBundleFeedback({
+        type: 'success',
+        text: isEn
+          ? 'Formatting template imported and applied safely!'
+          : 'تم استيراد قالب التنسيق وتطبيقه بأمان على القالب المحدد.',
+      });
+    } catch {
+      setBundleFeedback({
+        type: 'error',
+        text: isEn ? 'Could not read the selected JSON file.' : 'تعذر قراءة ملف JSON المحدد.',
+      });
+    }
+  };
 
   const handlePublishTemplate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -291,12 +368,7 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
                         type="button"
                         data-testid={`excel-preset-${preset.id}`}
                         onClick={() =>
-                          onChange({
-                            ...preset.config,
-                            syncHeaderWithTheme: config.syncHeaderWithTheme,
-                            printTitle: config.printTitle,
-                            printFooter: config.printFooter,
-                          })
+                          onChange(applyExcelPresetPreservingLayout(config, preset.config))
                         }
                         className={`text-start rounded-xl p-3 border transition-all ${
                           active
@@ -396,6 +468,68 @@ export const ExcelStyleCustomizerModal: React.FC<ExcelStyleCustomizerModalProps>
                       ]
                 }
               />
+
+              {/* Template Filename + Export/Import Formatting JSON */}
+              <div className="glass-subtle rounded-xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    {isEn ? 'Template File & Portable Backup' : 'اسم ملف التصدير وحفظ/استيراد التنسيق'}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="excel-modal-export-json-btn"
+                      onClick={handleExportBundle}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{isEn ? 'Export JSON' : 'تصدير التنسيق'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="excel-modal-import-json-btn"
+                      onClick={() => importInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-950/40 px-3 py-1.5 text-[11px] font-bold text-sky-800 dark:text-sky-200 hover:bg-sky-100 dark:hover:bg-sky-900/50 cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{isEn ? 'Import JSON' : 'استيراد التنسيق'}</span>
+                    </button>
+                    <input
+                      ref={importInputRef}
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={handleImportBundleFile}
+                    />
+                  </div>
+                </div>
+                {onUpdateExcelFilename && (
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      {isEn ? 'Default export filename (.xlsx)' : 'اسم ملف التصدير الافتراضي (.xlsx)'}
+                    </span>
+                    <input
+                      type="text"
+                      data-testid="excel-modal-filename-input"
+                      value={excelFilename || ''}
+                      onChange={(e) => onUpdateExcelFilename(e.target.value)}
+                      placeholder={isEn ? 'e.g. Monthly_Report.xlsx' : 'مثال: تقرير البلاغات.xlsx'}
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-800 dark:text-slate-100"
+                    />
+                  </label>
+                )}
+                {bundleFeedback && (
+                  <div
+                    className={`rounded-lg px-3 py-2 text-xs font-semibold ${
+                      bundleFeedback.type === 'success'
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-red-500/15 text-red-700 dark:text-red-300'
+                    }`}
+                  >
+                    {bundleFeedback.text}
+                  </div>
+                )}
+              </div>
 
               {/* Save as Shared System Template */}
               <div className="glass-subtle rounded-xl p-3.5 space-y-3">

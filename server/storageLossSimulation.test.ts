@@ -60,6 +60,7 @@ test(
           SQL_USER: '',
           SQL_PASSWORD: '',
           SQL_DB_NAME: '',
+          SQL_PORT: '',
         },
         stdio: ['ignore', 'pipe', 'pipe'],
       });

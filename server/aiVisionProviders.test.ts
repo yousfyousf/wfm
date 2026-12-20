@@ -106,3 +106,30 @@ test('settings sanitize keeps several keys per provider, drops bad entries', () 
   assert.equal(s.aiApiKeys?.[1].last4, 'wxyz');
   assert.equal(s.aiApiKeys?.[1].addedAt, '2026-12-18T11:00:00.000Z');
 });
+
+test('stalled gemini key times out and fails over automatically', async () => {
+  resetAiVisionCooldowns();
+  const r = await callAiVisionJson({
+    ...base,
+    timeoutMs: 30,
+    providers: [
+      { id: 'g-slow', provider: 'gemini', apiKey: 'slow' },
+      { id: 'g-ok', provider: 'gemini', apiKey: 'ok' },
+    ],
+    createGeminiClient: (apiKey: string) => ({
+      models: {
+        generateContent: async () => {
+          if (apiKey === 'slow') {
+            return new Promise(() => {
+              // intentionally never resolves
+            });
+          }
+          return { text: '{"meterNumber":"87654321"}' };
+        },
+      },
+    }),
+  });
+  assert.equal(JSON.parse(r.text).meterNumber, '87654321');
+  assert.equal(r.attempts, 2);
+});
+

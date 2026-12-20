@@ -126,25 +126,38 @@ async function callGemini(
         apiKey: entry.apiKey,
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
-  const response = await ai.models.generateContent({
-    model,
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          ...(p.base64Data && p.mimeType
-            ? [{ inlineData: { mimeType: p.mimeType, data: p.base64Data } }]
-            : []),
-          { text: p.userText },
-        ],
-      },
-    ],
-    config: {
-      systemInstruction: p.systemInstruction,
-      responseMimeType: 'application/json',
-      ...(p.geminiSchema ? { responseSchema: p.geminiSchema } : {}),
-    },
+  const timeoutMs = p.timeoutMs ?? 25_000;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`gemini timeout after ${timeoutMs}ms`)), timeoutMs);
   });
+  let response: { text?: string };
+  try {
+    response = await Promise.race([
+      ai.models.generateContent({
+        model,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              ...(p.base64Data && p.mimeType
+                ? [{ inlineData: { mimeType: p.mimeType, data: p.base64Data } }]
+                : []),
+              { text: p.userText },
+            ],
+          },
+        ],
+        config: {
+          systemInstruction: p.systemInstruction,
+          responseMimeType: 'application/json',
+          ...(p.geminiSchema ? { responseSchema: p.geminiSchema } : {}),
+        },
+      }),
+      timeoutPromise,
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   return response.text || '';
 }
 

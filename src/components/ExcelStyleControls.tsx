@@ -43,6 +43,9 @@ export const ExcelStyleControls: React.FC<ExcelStyleControlsProps> = ({
     { key: 'freezeHeader', ar: 'تجميد صف الترويسة عند التمرير', en: 'Freeze top header row' },
     { key: 'autoColumnWidth', ar: 'توسيع عرض الأعمدة تلقائياً', en: 'Auto-fit column widths' },
     { key: 'includeSummaryRow', ar: 'إضافة صف الإجمالي والمتوسط بالأسفل', en: 'Append Summary & Totals row' },
+    { key: 'showBannerRow', ar: 'إضافة صف عنوان مدمج أعلى الجدول داخل الملف', en: 'Add merged report banner row at top' },
+    { key: 'includeExportDateInBanner', ar: 'إضافة تاريخ التصدير داخل البانر', en: 'Stamp export date in banner row' },
+    { key: 'highlightOverdueRows', ar: 'تظليل الصفوف المتأخرة عن الحد تلقائياً', en: 'Highlight overdue rows automatically' },
     { key: 'headerBold', ar: 'خط الترويسة عريض', en: 'Bold header text' },
     { key: 'wrapText', ar: 'التفاف النص داخل الخلايا', en: 'Wrap text in cells' },
     { key: 'autoFilter', ar: 'فلاتر تلقائية على الترويسة', en: 'AutoFilter on header row' },
@@ -172,6 +175,16 @@ export const ExcelStyleControls: React.FC<ExcelStyleControlsProps> = ({
             />
           </label>
           <label className="space-y-1">
+            <span className={labelCls}>{isEn ? 'Body text color' : 'لون نص البيانات'}</span>
+            <input
+              type="color"
+              data-testid="excel-style-body-font-color"
+              className="w-full h-8 rounded-lg cursor-pointer bg-transparent border-0"
+              value={config.bodyFontColor}
+              onChange={(e) => set('bodyFontColor', e.target.value)}
+            />
+          </label>
+          <label className="space-y-1">
             <span className={labelCls}>{isEn ? 'Zebra row color' : 'لون الصفوف المتناوبة'}</span>
             <input
               type="color"
@@ -180,6 +193,39 @@ export const ExcelStyleControls: React.FC<ExcelStyleControlsProps> = ({
               value={config.zebraColor}
               onChange={(e) => set('zebraColor', e.target.value)}
             />
+          </label>
+          <label className="space-y-1">
+            <span className={labelCls}>{isEn ? 'Summary row color' : 'لون صف الإجمالي'}</span>
+            <input
+              type="color"
+              data-testid="excel-style-summary-color"
+              className="w-full h-8 rounded-lg cursor-pointer bg-transparent border-0"
+              value={config.summaryRowColor}
+              onChange={(e) => set('summaryRowColor', e.target.value)}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className={labelCls}>{isEn ? 'Overdue row color' : 'لون الصفوف المتأخرة'}</span>
+            <input
+              type="color"
+              data-testid="excel-style-overdue-color"
+              className="w-full h-8 rounded-lg cursor-pointer bg-transparent border-0"
+              value={config.overdueRowColor}
+              onChange={(e) => set('overdueRowColor', e.target.value)}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className={labelCls}>{isEn ? 'Header alignment' : 'محاذاة الترويسة'}</span>
+            <select
+              data-testid="excel-style-header-align"
+              className={`${inputCls} w-full`}
+              value={config.headerTextAlign}
+              onChange={(e) => set('headerTextAlign', e.target.value as never)}
+            >
+              <option value="center">{isEn ? 'Center' : 'وسط'}</option>
+              <option value="right">{isEn ? 'Right' : 'يمين'}</option>
+              <option value="left">{isEn ? 'Left' : 'يسار'}</option>
+            </select>
           </label>
           <label className="space-y-1">
             <span className={labelCls}>{isEn ? 'Text alignment' : 'محاذاة النص'}</span>
@@ -216,6 +262,24 @@ export const ExcelStyleControls: React.FC<ExcelStyleControlsProps> = ({
           {isEn ? 'Dimensions, Freeze & Numbers' : 'الأبعاد والتجميد والأرقام'}
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+          <label className="space-y-1">
+            <span className={labelCls}>
+              {isEn ? 'Header height' : 'ارتفاع الترويسة'} ({config.headerRowHeight > 0 ? config.headerRowHeight : isEn ? 'Auto' : 'تلقائي'})
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={64}
+              step={2}
+              data-testid="excel-style-header-height"
+              className="w-full accent-sky-600"
+              value={config.headerRowHeight}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                set('headerRowHeight', v > 0 && v < 20 ? 20 : v);
+              }}
+            />
+          </label>
           <label className="space-y-1">
             <span className={labelCls}>
               {isEn ? 'Row height' : 'ارتفاع الصفوف'} ({config.rowHeight})
@@ -284,7 +348,7 @@ export const ExcelStyleControls: React.FC<ExcelStyleControlsProps> = ({
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label className="space-y-1">
-            <span className={labelCls}>{isEn ? 'Report title (print header)' : 'عنوان التقرير (ترويسة الطباعة)'}</span>
+            <span className={labelCls}>{isEn ? 'Report title (print & banner)' : 'عنوان التقرير (للطباعة والبانر)'}</span>
             <input
               type="text"
               data-testid="excel-style-print-title"
@@ -293,6 +357,30 @@ export const ExcelStyleControls: React.FC<ExcelStyleControlsProps> = ({
               maxLength={80}
               placeholder={isEn ? 'e.g. Monthly reports' : 'مثال: تقرير البلاغات الشهري'}
               onChange={(e) => set('printTitle', e.target.value)}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className={labelCls}>{isEn ? 'Banner subtitle (optional)' : 'عنوان فرعي داخل البانر (اختياري)'}</span>
+            <input
+              type="text"
+              data-testid="excel-style-banner-subtitle"
+              className={`${inputCls} w-full`}
+              value={config.bannerSubtitle}
+              maxLength={120}
+              placeholder={isEn ? 'e.g. Operations division' : 'مثال: قطاع التشغيل والصيانة'}
+              onChange={(e) => set('bannerSubtitle', e.target.value)}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className={labelCls}>{isEn ? 'Custom sheet tab name' : 'اسم ورقة الإكسيل (اختياري)'}</span>
+            <input
+              type="text"
+              data-testid="excel-style-sheet-name"
+              className={`${inputCls} w-full`}
+              value={config.customSheetName}
+              maxLength={31}
+              placeholder={isEn ? 'Max 31 chars (auto-sanitized)' : 'حتى 31 حرفاً (يُنظَّف تلقائياً)'}
+              onChange={(e) => set('customSheetName', e.target.value)}
             />
           </label>
           <label className="space-y-1">
@@ -305,6 +393,18 @@ export const ExcelStyleControls: React.FC<ExcelStyleControlsProps> = ({
               maxLength={80}
               placeholder={isEn ? 'e.g. Operations dept.' : 'مثال: إدارة التشغيل'}
               onChange={(e) => set('printFooter', e.target.value)}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className={labelCls}>{isEn ? 'Summary row label' : 'تسمية صف الإجمالي'}</span>
+            <input
+              type="text"
+              data-testid="excel-style-summary-label"
+              className={`${inputCls} w-full`}
+              value={config.summaryLabel}
+              maxLength={40}
+              placeholder={isEn ? 'Default: Total' : 'افتراضي: الإجمالي'}
+              onChange={(e) => set('summaryLabel', e.target.value)}
             />
           </label>
           <label className="space-y-1">
@@ -356,6 +456,37 @@ export const ExcelStyleControls: React.FC<ExcelStyleControlsProps> = ({
         >
           <table className="w-full border-collapse" style={{ fontFamily: `'${config.headerFontName}', sans-serif` }}>
             <thead>
+              {config.showBannerRow && (
+                <tr
+                  data-testid="excel-style-preview-banner"
+                  style={{
+                    backgroundColor: effectiveHeaderColor,
+                    color: config.headerFontColor,
+                    fontSize: Math.min(20, config.headerFontSize + 2),
+                    fontWeight: 700,
+                  }}
+                >
+                  <th
+                    colSpan={headers.length}
+                    className="px-2 py-2 text-center"
+                    style={{ border: borderCss }}
+                  >
+                    {[
+                      config.printTitle || (isEn ? 'Report Title' : 'تقرير البلاغات'),
+                      config.bannerSubtitle,
+                      config.includeExportDateInBanner
+                        ? (() => {
+                            const d = new Date();
+                            const stamp = `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`;
+                            return isEn ? `Exported ${stamp}` : `تاريخ التصدير: ${stamp}`;
+                          })()
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join('  —  ')}
+                  </th>
+                </tr>
+              )}
               <tr
                 style={{
                   backgroundColor: effectiveHeaderColor,
@@ -364,13 +495,17 @@ export const ExcelStyleControls: React.FC<ExcelStyleControlsProps> = ({
                   fontWeight: config.headerBold ? 700 : 400,
                 }}
               >
-                {headers.map((h) => (
+                {headers.map((h, i) => (
                   <th
-                    key={h}
-                    className="px-2 text-center"
+                    key={`${h}-${i}`}
+                    className="px-2"
                     style={{
                       border: borderCss,
-                      height: Math.round(config.rowHeight * 1.4),
+                      textAlign: config.headerTextAlign,
+                      height:
+                        config.headerRowHeight > 0
+                          ? Math.round(config.headerRowHeight * 1.25)
+                          : Math.round(config.rowHeight * 1.4),
                       minWidth: Math.round(70 * config.columnWidthScale),
                     }}
                   >
@@ -380,13 +515,17 @@ export const ExcelStyleControls: React.FC<ExcelStyleControlsProps> = ({
                 ))}
               </tr>
             </thead>
-            <tbody style={{ fontSize: config.bodyFontSize + 1.5 }}>
+            <tbody style={{ fontSize: config.bodyFontSize + 1.5, color: config.bodyFontColor }}>
               {[1, 2, 3].map((rowIdx) => (
                 <tr
                   key={rowIdx}
                   style={{
                     backgroundColor:
-                      config.zebraStriping && rowIdx % 2 === 0 ? config.zebraColor : '#FFFFFF',
+                      config.highlightOverdueRows && rowIdx === 2
+                        ? config.overdueRowColor
+                        : config.zebraStriping && rowIdx % 2 === 0
+                          ? config.zebraColor
+                          : '#FFFFFF',
                     height: Math.round(config.rowHeight * 1.4),
                   }}
                 >
@@ -414,19 +553,25 @@ export const ExcelStyleControls: React.FC<ExcelStyleControlsProps> = ({
               {config.includeSummaryRow && (
                 <tr
                   style={{
-                    backgroundColor: '#E2E8F0',
+                    backgroundColor: config.summaryRowColor,
                     color: effectiveHeaderColor,
                     height: Math.round(config.rowHeight * 1.4),
                   }}
                   className="font-bold"
                 >
                   <td style={{ border: borderCss, textAlign: config.textAlign }} className="px-2">
-                    {isEn ? 'Total' : 'الإجمالي'}
+                    {config.summaryLabel.trim() || (isEn ? 'Total' : 'الإجمالي')}
                   </td>
                   <td style={{ border: borderCss, textAlign: config.textAlign }} className="px-2">
                     {isEn ? '3 records' : '3 سجل'}
                   </td>
-                  <td style={{ border: borderCss }} className="px-2" />
+                  <td style={{ border: borderCss, textAlign: config.textAlign }} className="px-2">
+                    {config.highlightOverdueRows
+                      ? isEn
+                        ? 'Overdue: 1'
+                        : 'متأخرة: 1'
+                      : ''}
+                  </td>
                   <td style={{ border: borderCss, textAlign: config.textAlign }} className="px-2 font-mono-num">
                     {formatNumberForStyle(2468, config)}
                   </td>
@@ -434,6 +579,12 @@ export const ExcelStyleControls: React.FC<ExcelStyleControlsProps> = ({
               )}
             </tbody>
           </table>
+          {config.customSheetName && (
+            <div className="border-t border-slate-200 bg-slate-50 px-3 py-1 text-[10px] font-semibold text-slate-600 flex items-center gap-1.5">
+              <span>{isEn ? 'Sheet tab:' : 'اسم الورقة:'}</span>
+              <span className="font-bold text-slate-800">{config.customSheetName}</span>
+            </div>
+          )}
         </div>
         {(config.printFooter || config.pageNumbers) && (
           <div className="text-center text-[11px] text-slate-500 dark:text-slate-400">

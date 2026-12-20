@@ -16,9 +16,15 @@ import {
   excelHeaderBorders,
   excelHeaderFill,
   excelHeaderFont,
+  excelSummaryFill,
   excelZebraFill,
+  resolvedHeaderRowHeight,
   scaledColumnWidth,
 } from './excelStyleApply';
+import {
+  dedupeExportHeaders,
+  sanitizeExcelSheetName,
+} from './excelExportStability';
 import {
   addFloatingCellImage,
   ensureExcelCompatibleImage,
@@ -84,7 +90,11 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
   const ExcelJS = await loadExcelJS();
   const workbook = new ExcelJS.Workbook();
   const dates = monthDayDates(params.year, params.month);
-  const ws = workbook.addWorksheet('قراءة الفلوميتر + الكمية', {
+  const mainSheetName = sanitizeExcelSheetName(
+    style.customSheetName || 'قراءة الفلوميتر + الكمية',
+    'قراءة الفلوميتر + الكمية'
+  );
+  const ws = workbook.addWorksheet(mainSheetName, {
     views: [
       {
         rightToLeft: resolveSheetRightToLeft(style, 'ar'),
@@ -122,8 +132,9 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
 
   const r1 = ws.addRow(row1);
   const r2 = ws.addRow(row2);
-  r1.height = Math.max(28, style.headerFontSize * 2.4);
-  r2.height = Math.max(28, style.headerFontSize * 2.4);
+  const flowH = resolvedHeaderRowHeight(style, 28, 2.4);
+  r1.height = flowH;
+  r2.height = flowH;
   ws.mergeCells(1, 1, 2, 1);
   ws.mergeCells(1, 2, 2, 2);
   dates.forEach((_, i) => {
@@ -236,7 +247,7 @@ export async function exportFlowmeterMonthlyToExcelBlob(params: {
     for (let c = 1; c <= lastCol; c += 1) {
       const cell = totalsRow.getCell(c);
       cell.font = excelBodyFont(style, { bold: true, color: { argb: `FF${headerHex}` } }) as never;
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } } as never;
+      cell.fill = excelSummaryFill(style) as never;
       cell.alignment = excelBodyAlignment(style) as never;
       cell.border = excelCellBorders(style) as never;
     }
@@ -333,7 +344,11 @@ export async function exportCodeTemplateToExcelBlob(params: {
           : v;
     }
   }
-  const ws = workbook.addWorksheet(definition.name.slice(0, 31) || 'قالب', {
+  const codeSheetName = sanitizeExcelSheetName(
+    style.customSheetName || definition.name,
+    'قالب'
+  );
+  const ws = workbook.addWorksheet(codeSheetName, {
     views: [
       {
         rightToLeft: resolveSheetRightToLeft(style, 'ar'),
@@ -352,14 +367,16 @@ export async function exportCodeTemplateToExcelBlob(params: {
     fallbackTitle: definition.name,
     headerRowCount: 1,
   });
-  const header = ws.addRow(['الصف / المنطقة', ...definition.columns.map((c) => c.name)]);
-  header.height = Math.max(28, style.headerFontSize * 2.4);
-  header.eachCell((cell) => {
+  const codeHeaders = dedupeExportHeaders(['الصف / المنطقة', ...definition.columns.map((c) => c.name)]);
+  const header = ws.addRow(codeHeaders);
+  header.height = resolvedHeaderRowHeight(style, 28, 2.4);
+  for (let c = 1; c <= codeHeaders.length; c += 1) {
+    const cell = header.getCell(c);
     cell.fill = excelHeaderFill(headerHex) as never;
     cell.font = excelHeaderFont(style) as never;
     cell.alignment = excelHeaderAlignment(style) as never;
     cell.border = excelHeaderBorders(style, headerHex) as never;
-  });
+  }
   ws.getColumn(1).width = scaledColumnWidth(32, style);
   definition.columns.forEach((col, i) => {
     ws.getColumn(i + 2).width =

@@ -313,6 +313,7 @@ export const ActiveTemplateInspectionView: React.FC<
   const columnOrder = templateSchema.columnOrder;
   const columnTitles = templateSchema.columnTitles;
   const hiddenColumns = templateSchema.hiddenColumns;
+  const columnWidths = templateSchema.columnWidths;
   const excelStyleConfig = templateSchema.excelStyle;
   const templateExcelFilename =
     templateSchema.excelFilename || `${templateTab.name || tpl.name || 'قالب'}.xlsx`;
@@ -1188,12 +1189,14 @@ export const ActiveTemplateInspectionView: React.FC<
           columnOrder,
           columnTitles,
           hiddenColumns,
+          columnWidths,
           styleConfig: excelStyleConfig,
           activeAccentColor,
           language,
           programName: templateTab.name,
           flowmeterLocations: isGazalaActive ? knownLocations : undefined,
           sharedFlowmeterGroups: isFlowmeterActive ? sharedFlowmeterGroups : undefined,
+          maxDelayThreshold: alertSettings.maxDelayMinutesThreshold || 15,
         });
         triggerBlobDownload(blob, finalFilename);
         onNotify?.('success', `تم تصدير "${finalFilename}" بنجاح.`);
@@ -1217,10 +1220,12 @@ export const ActiveTemplateInspectionView: React.FC<
           columnOrder,
           columnTitles,
           hiddenColumns,
+          columnWidths,
           styleConfig: excelStyleConfig,
           activeAccentColor,
           language,
           programName: templateTab.name,
+          maxDelayThreshold: alertSettings.maxDelayMinutesThreshold || 15,
         });
         triggerBlobDownload(blob, finalFilename);
         onNotify?.('success', `تم تصدير المختصر (${finalFilename}) بنجاح.`);
@@ -1236,12 +1241,14 @@ export const ActiveTemplateInspectionView: React.FC<
         columnOrder,
         columnTitles,
         hiddenColumns,
+        columnWidths,
         styleConfig: excelStyleConfig,
         activeAccentColor,
         language,
         programName: templateTab.name,
         flowmeterLocations: isGazalaActive ? knownLocations : undefined,
         sharedFlowmeterGroups: isFlowmeterActive ? sharedFlowmeterGroups : undefined,
+        maxDelayThreshold: alertSettings.maxDelayMinutesThreshold || 15,
       });
       const safeWo = (rec.workOrder || rec.id || 'report').replace(
         /[^\w\u0600-\u06FF-]/g,
@@ -1264,12 +1271,14 @@ export const ActiveTemplateInspectionView: React.FC<
         columnOrder,
         columnTitles,
         hiddenColumns,
+        columnWidths,
         styleConfig: excelStyleConfig,
         activeAccentColor,
         language,
         programName: templateTab.name,
         flowmeterLocations: isGazalaActive ? knownLocations : undefined,
         sharedFlowmeterGroups: isFlowmeterActive ? sharedFlowmeterGroups : undefined,
+        maxDelayThreshold: alertSettings.maxDelayMinutesThreshold || 15,
       });
       const stamp = new Date().toISOString().slice(0, 10);
       const filename = `${templateTab.name}_محدد_${targetRecords.length}_${stamp}.xlsx`;
@@ -1290,12 +1299,14 @@ export const ActiveTemplateInspectionView: React.FC<
       columnOrder,
       columnTitles,
       hiddenColumns,
+      columnWidths,
       styleConfig: excelStyleConfig,
       activeAccentColor,
       language,
       programName: templateTab.name,
       flowmeterLocations: isGazalaActive ? knownLocations : undefined,
       sharedFlowmeterGroups: isFlowmeterActive ? sharedFlowmeterGroups : undefined,
+      maxDelayThreshold: alertSettings.maxDelayMinutesThreshold || 15,
     });
     setPreparedMonthBlobState({ format, blob });
     return blob;

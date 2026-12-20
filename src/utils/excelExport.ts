@@ -32,9 +32,17 @@ import {
   excelHeaderBorders,
   excelHeaderFill,
   excelHeaderFont,
+  excelOverdueFill,
+  excelSummaryFill,
   excelZebraFill,
+  resolvedHeaderRowHeight,
   scaledColumnWidth,
 } from './excelStyleApply';
+import {
+  dedupeExportHeaders,
+  makeUniqueExcelSheetName,
+  sanitizeColumnWidthsMap,
+} from './excelExportStability';
 import type { SupportedLanguage } from './i18n';
 import {
   addFloatingCellImage,
@@ -95,12 +103,15 @@ export interface ExcelExportOptions {
   columnOrder?: string[];
   columnTitles?: Record<string, string>;
   hiddenColumns?: string[];
+  columnWidths?: Record<string, number>;
   styleConfig?: Partial<ExcelTableStyleConfig>;
   activeAccentColor?: string;
   language?: SupportedLanguage;
   programName?: string;
   flowmeterLocations?: string[];
   sharedFlowmeterGroups?: FlowmeterGroupMap;
+  /** Optional delay alert threshold (minutes) used when highlightOverdueRows is enabled. */
+  maxDelayThreshold?: number;
   /**
    * Rows were already scoped by the caller (e.g. daily export by
    * assignment-date range): never re-filter by monthYear, which would
@@ -228,8 +239,9 @@ function appendFlowmeterMatrixWorksheet(params: {
 
   const r1 = ws.addRow(row1Values);
   const r2 = ws.addRow(row2Values);
-  r1.height = Math.max(28, effStyle.headerFontSize * 2.4);
-  r2.height = Math.max(28, effStyle.headerFontSize * 2.4);
+  const flowHeaderH = resolvedHeaderRowHeight(effStyle, 28, 2.4);
+  r1.height = flowHeaderH;
+  r2.height = flowHeaderH;
 
   // Merge leading columns (CITY + name for daily-pumping) and each date header block
   for (let lc = 1; lc <= leadingCols; lc += 1) {
@@ -447,11 +459,7 @@ function appendFlowmeterMatrixWorksheet(params: {
         bold: true,
         color: { argb: `FF${headerHex}` },
       });
-      cell.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FFE2E8F0' },
-      };
+      cell.fill = excelSummaryFill(effStyle);
       cell.alignment = excelBodyAlignment(effStyle);
       cell.border = {
         top: { style: 'medium', color: { argb: `FF${headerHex}` } },
@@ -547,22 +555,20 @@ export async function exportReportsToExcelBlob(
       customColumns,
     });
 
-  const allHeaders = isSummary
+  const rawHeaders = isSummary
     ? [...SUMMARY_EXCEL_COLUMNS]
     : resolvedColumns.map((c) => c.title);
+  const allHeaders = dedupeExportHeaders(rawHeaders);
+  const customColumnWidths = sanitizeColumnWidthsMap(options.columnWidths);
   const lastColLetter = getExcelColumnLetter(allHeaders.length);
 
   const usedSheetNames = new Set<string>();
   for (const { sheetName: rawName, rows } of sheetEntries) {
-    let safeName = rawName.replace(/[\\/?*[\]:]/g, '-').slice(0, 31) || 'البلاغات';
-    if (usedSheetNames.has(safeName)) {
-      let suffix = 2;
-      while (usedSheetNames.has(`${safeName.slice(0, 27)}_${suffix}`)) {
-        suffix += 1;
-      }
-      safeName = `${safeName.slice(0, 27)}_${suffix}`;
-    }
-    usedSheetNames.add(safeName);
+    const preferredName =
+      sheetEntries.length === 1 && effStyle.customSheetName.trim()
+        ? effStyle.customSheetName.trim()
+        : rawName;
+    const safeName = makeUniqueExcelSheetName(preferredName, usedSheetNames, 'البلاغات');
 
     if (isFlowmeterMode) {
       appendFlowmeterMatrixWorksheet({
@@ -578,6 +584,9 @@ export async function exportReportsToExcelBlob(
       continue;
     }
 
+    const bannerEnabled = effStyle.showBannerRow && allHeaders.length > 0;
+    const headerRowIndex = bannerEnabled ? 2 : 1;
+
     const ws = workbook.addWorksheet(safeName, {
       views: [
         {
@@ -586,7 +595,7 @@ export async function exportReportsToExcelBlob(
             ? {
                 state: 'frozen' as const,
                 xSplit: effStyle.freezeColumns,
-                ySplit: effStyle.freezeHeader ? 1 : 0,
+                ySplit: effStyle.freezeHeader ? headerRowIndex : 0,
               }
             : {}),
           showGridLines: effStyle.showGridlines,
@@ -595,18 +604,65 @@ export async function exportReportsToExcelBlob(
     });
     applyExcelPrintSetup(ws, effStyle, {
       fallbackTitle: options.programName,
-      headerRowCount: 1,
+      headerRowCount: headerRowIndex,
     });
 
+    if (bannerEnabled) {
+      const bannerTitle =
+        effStyle.printTitle.trim() ||
+        options.programName?.trim() ||
+        safeName;
+      const bannerParts = [bannerTitle];
+      if (effStyle.bannerSubtitle.trim()) {
+        bannerParts.push(effStyle.bannerSubtitle.trim());
+      }
+      if (effStyle.includeExportDateInBanner) {
+        const now = new Date();
+        const dd = String(now.getDate()).padStart(2, '0');
+        const mm = String(now.getMonth() + 1).padStart(2, '0');
+        const yyyy = String(now.getFullYear());
+        bannerParts.push(
+          options.language === 'en' ? `Exported ${dd}-${mm}-${yyyy}` : `تاريخ التصدير: ${dd}-${mm}-${yyyy}`
+        );
+      }
+      const bannerText = bannerParts.join('  —  ');
+      const bannerRow = ws.addRow(allHeaders.map((_, idx) => (idx === 0 ? bannerText : '')));
+      bannerRow.height = Math.max(30, effStyle.headerFontSize * 2.5);
+      if (allHeaders.length > 1) {
+        ws.mergeCells(1, 1, 1, allHeaders.length);
+      }
+      for (let colNum = 1; colNum <= allHeaders.length; colNum += 1) {
+        const bCell = bannerRow.getCell(colNum);
+        bCell.fill = excelHeaderFill(headerHex);
+        bCell.font = {
+          name: effStyle.headerFontName,
+          size: Math.min(20, effStyle.headerFontSize + 2),
+          bold: true,
+          color: { argb: `FF${effStyle.headerFontColor.replace('#', '').toUpperCase()}` },
+        };
+        bCell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        bCell.border = excelHeaderBorders(effStyle, headerHex);
+      }
+    }
+
     const headerRow = ws.addRow(allHeaders);
-    headerRow.height = Math.max(30, effStyle.headerFontSize * 2.6);
+    headerRow.height = resolvedHeaderRowHeight(effStyle, 30, 2.6);
     const summaryWidths = [6, 14, 16, 20, 15, 16, 21, 15, 17];
     const measuredColWidths = allHeaders.map((hdr, idx) => {
       const colMeta = !isSummary ? resolvedColumns[idx] : undefined;
+      const explicitWidth =
+        !isSummary && colMeta
+          ? (customColumnWidths[colMeta.key] ??
+              (colMeta.customId ? customColumnWidths[colMeta.customId] : undefined) ??
+              customColumnWidths[colMeta.title])
+          : undefined;
       const isImageCol =
         colMeta?.key === 'صورة قبل' ||
         colMeta?.key === 'صورة بعد' ||
         (colMeta?.isCustom && colMeta.customType === 'image');
+      if (explicitWidth !== undefined) {
+        return Math.max(explicitWidth, isImageCol ? FLOATING_IMAGE_COLUMN_WIDTH : 6);
+      }
       const base = isSummary
         ? (summaryWidths[idx] ?? 16)
         : Math.max(
@@ -620,26 +676,36 @@ export async function exportReportsToExcelBlob(
 
     const cellBorders = excelCellBorders(effStyle);
 
-    headerRow.eachCell((cell, colNum) => {
+    for (let colNum = 1; colNum <= allHeaders.length; colNum += 1) {
+      const cell = headerRow.getCell(colNum);
       cell.fill = excelHeaderFill(headerHex);
       cell.font = excelHeaderFont(effStyle);
       cell.alignment = excelHeaderAlignment(effStyle);
       cell.border = excelHeaderBorders(effStyle, headerHex);
       const colMeta = !isSummary ? resolvedColumns[colNum - 1] : undefined;
+      const explicitWidth =
+        !isSummary && colMeta
+          ? (customColumnWidths[colMeta.key] ??
+              (colMeta.customId ? customColumnWidths[colMeta.customId] : undefined) ??
+              customColumnWidths[colMeta.title])
+          : undefined;
       const isImageCol =
         colMeta?.key === 'صورة قبل' ||
         colMeta?.key === 'صورة بعد' ||
         (colMeta?.isCustom && colMeta.customType === 'image');
-      ws.getColumn(colNum).width = scaledColumnWidth(
-        measuredColWidths[colNum - 1] ?? 18,
-        effStyle,
-        isImageCol ? FLOATING_IMAGE_COLUMN_WIDTH : 0
-      );
-    });
+      ws.getColumn(colNum).width =
+        explicitWidth !== undefined
+          ? Math.max(isImageCol ? FLOATING_IMAGE_COLUMN_WIDTH : 6, explicitWidth)
+          : scaledColumnWidth(
+              measuredColWidths[colNum - 1] ?? 18,
+              effStyle,
+              isImageCol ? FLOATING_IMAGE_COLUMN_WIDTH : 0
+            );
+    }
 
     rows.forEach((rec, index) => {
       const seq = index + 1;
-      const excelRowNum = seq + 1;
+      const excelRowNum = headerRowIndex + seq;
       const rowValues = isSummary
         ? [
             seq,
@@ -769,15 +835,34 @@ export async function exportReportsToExcelBlob(
         ? Math.max(FLOATING_IMAGE_ROW_HEIGHT, effStyle.rowHeight)
         : effStyle.rowHeight;
 
-      const woColIdx = resolvedColumns.findIndex((c) => c.key === 'أمر العمل \\ العملية');
-      row.eachCell((cell, colNum) => {
+      const TEXT_PRESERVED_CORE_KEYS = new Set([
+        'أمر العمل \\ العملية',
+        'تاريخ العملية',
+        'تاريخ الإسناد',
+        'وقت بدء العملية',
+        'وقت إسناد العملية',
+        'وقت الاستلام بالواتساب',
+      ]);
+      const delayThreshold =
+        options.maxDelayThreshold && options.maxDelayThreshold > 0
+          ? options.maxDelayThreshold
+          : 15;
+      const isOverdueRow =
+        !isSummary &&
+        effStyle.highlightOverdueRows &&
+        recomputeReportDelayMinutes(rec) > delayThreshold;
+      const overdueFill = isOverdueRow ? excelOverdueFill(effStyle) : undefined;
+      const numFmt = excelNumberFormatCode(effStyle);
+      for (let colNum = 1; colNum <= allHeaders.length; colNum += 1) {
+        const cell = row.getCell(colNum);
         cell.font = excelBodyFont(effStyle);
         cell.alignment = excelBodyAlignment(effStyle);
         cell.border = cellBorders;
-        if (effStyle.zebraStriping && seq % 2 === 0) {
+        if (overdueFill) {
+          cell.fill = overdueFill;
+        } else if (effStyle.zebraStriping && seq % 2 === 0) {
           cell.fill = excelZebraFill(effStyle);
         }
-        const numFmt = excelNumberFormatCode(effStyle);
         if (
           numFmt &&
           (typeof cell.value === 'number' ||
@@ -790,14 +875,14 @@ export async function exportReportsToExcelBlob(
         const colMeta = !isSummary ? resolvedColumns[colNum - 1] : undefined;
         if (
           (isSummary
-            ? colNum === 4 || colNum === 5 || colNum === 8
-            : (woColIdx !== -1 && colNum === woColIdx + 1) || colNum === 5) ||
+            ? colNum === 4 || colNum === 5 || colNum === 6 || colNum === 7 || colNum === 8 || colNum === 9
+            : Boolean(colMeta && TEXT_PRESERVED_CORE_KEYS.has(colMeta.key))) ||
           (colMeta?.isCustom &&
             (colMeta.customType === 'date' || colMeta.customType === 'time'))
         ) {
           cell.numFmt = '@';
         }
-      });
+      }
 
       const beforeColIdx = resolvedColumns.findIndex((c) => c.key === 'صورة قبل');
       const afterColIdx = resolvedColumns.findIndex((c) => c.key === 'صورة بعد');
@@ -827,6 +912,13 @@ export async function exportReportsToExcelBlob(
     if (effStyle.autoColumnWidth) {
       measuredColWidths.forEach((w, idx) => {
         const colMeta = !isSummary ? resolvedColumns[idx] : undefined;
+        const explicitWidth =
+          !isSummary && colMeta
+            ? (customColumnWidths[colMeta.key] ??
+                (colMeta.customId ? customColumnWidths[colMeta.customId] : undefined) ??
+                customColumnWidths[colMeta.title])
+            : undefined;
+        if (explicitWidth !== undefined) return;
         const isImageCol =
           colMeta?.key === 'صورة قبل' ||
           colMeta?.key === 'صورة بعد' ||
@@ -840,19 +932,34 @@ export async function exportReportsToExcelBlob(
     }
 
     if (effStyle.includeSummaryRow && rows.length > 0) {
+      const delayThreshold =
+        options.maxDelayThreshold && options.maxDelayThreshold > 0
+          ? options.maxDelayThreshold
+          : 15;
+      const overdueCount = rows.reduce(
+        (count, r) => count + (recomputeReportDelayMinutes(r) > delayThreshold ? 1 : 0),
+        0
+      );
       const avgDelay = Math.round(
-        rows.reduce((sum, r) => sum + clampDelayForAverage(r.assignmentDelayMinutes), 0) /
+        rows.reduce((sum, r) => sum + clampDelayForAverage(recomputeReportDelayMinutes(r)), 0) /
           rows.length
       );
       const delayColIdx = !isSummary
         ? resolvedColumns.findIndex((c) => c.key === 'التسجيل&للاسناد')
         : -1;
+      const summaryTitle =
+        effStyle.summaryLabel.trim() || (options.language === 'en' ? 'Total' : 'الإجمالي');
       const totalsValues = allHeaders.map((_, colIdx) => {
-        if (colIdx === 0) return options.language === 'en' ? 'Total' : 'الإجمالي';
+        if (colIdx === 0) return summaryTitle;
         if (colIdx === 1)
           return options.language === 'en'
             ? `${rows.length} records`
             : `${rows.length} سجل`;
+        if (effStyle.highlightOverdueRows && colIdx === 2 && colIdx !== delayColIdx) {
+          return options.language === 'en'
+            ? `Overdue: ${overdueCount}`
+            : `متأخرة: ${overdueCount}`;
+        }
         if (colIdx === delayColIdx)
           return options.language === 'en'
             ? `Avg: ${avgDelay}m`
@@ -861,16 +968,13 @@ export async function exportReportsToExcelBlob(
       });
       const totalsRow = ws.addRow(totalsValues);
       totalsRow.height = Math.max(26, effStyle.rowHeight);
-      totalsRow.eachCell((cell) => {
+      for (let colNum = 1; colNum <= allHeaders.length; colNum += 1) {
+        const cell = totalsRow.getCell(colNum);
         cell.font = excelBodyFont(effStyle, {
           bold: true,
           color: { argb: `FF${headerHex}` },
         });
-        cell.fill = {
-          type: 'pattern',
-          pattern: 'solid',
-          fgColor: { argb: 'FFE2E8F0' },
-        };
+        cell.fill = excelSummaryFill(effStyle);
         cell.alignment = excelBodyAlignment(effStyle);
         cell.border = {
           top: { style: 'medium', color: { argb: `FF${headerHex}` } },
@@ -878,11 +982,11 @@ export async function exportReportsToExcelBlob(
           left: cellBorders.left,
           right: cellBorders.right,
         };
-      });
+      }
     }
 
-    const lastRow = Math.max(1, rows.length + 1);
-    if (effStyle.autoFilter) ws.autoFilter = `A1:${lastColLetter}${lastRow}`;
+    const lastRow = Math.max(headerRowIndex, rows.length + headerRowIndex);
+    if (effStyle.autoFilter) ws.autoFilter = `A${headerRowIndex}:${lastColLetter}${lastRow}`;
   }
 
   const rawBuffer = await workbook.xlsx.writeBuffer();

@@ -55,6 +55,12 @@ test(
           PORT: String(port),
           DATA_DIR: dataDir,
           DASHBOARD_SECRET_KEY: signingSecret,
+          DATABASE_URL: '',
+          SQL_HOST: '',
+          SQL_USER: '',
+          SQL_PASSWORD: '',
+          SQL_DB_NAME: '',
+          SQL_PORT: '',
           // No real WhatsApp sending in tests: replies fail silently,
           // execution + stored records are what we assert.
           WHATSAPP_CLOUD_API_TOKEN: '',

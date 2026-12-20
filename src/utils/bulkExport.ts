@@ -3,6 +3,7 @@ import {loadExcelJS} from './exceljsLazy';
 import type { ActivityLogEntry } from './activityLog';
 import { sortReportsByAssignmentDateAsc, type CustomColumn, type ReportRecord } from './reportLogic';
 import { triggerBlobDownload } from './whatsappShare';
+import { dedupeExportHeaders, sanitizeExcelSheetName } from './excelExportStability';
 
 export interface TelemetryExportItem {
   id: string;
@@ -106,11 +107,15 @@ async function buildStyledWorkbookBlob(
   workbook.creator = isEn ? 'Follow-Up System v2' : 'نظام المتابعة v2';
   workbook.created = new Date();
 
-  const ws = workbook.addWorksheet(sheetName.slice(0, 31) || (isEn ? 'Data' : 'البيانات'), {
-    views: [{ rightToLeft: !isEn, state: 'frozen', ySplit: 1 }],
-  });
+  const safeHeaders = dedupeExportHeaders(headers);
+  const ws = workbook.addWorksheet(
+    sanitizeExcelSheetName(sheetName, isEn ? 'Data' : 'البيانات'),
+    {
+      views: [{ rightToLeft: !isEn, state: 'frozen', ySplit: 1 }],
+    }
+  );
 
-  const headerRow = ws.addRow(headers);
+  const headerRow = ws.addRow(safeHeaders);
   headerRow.height = 28;
   headerRow.eachCell((cell) => {
     cell.fill = {

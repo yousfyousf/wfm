@@ -322,12 +322,15 @@ import {
 } from './utils/templatesClient';
 import {
   MAIN_WORKSPACE_TEMPLATE_ID,
+  applyFormattingBundleToSchema,
   createSchemaFromTemplate,
   loadTemplateSchemasMap,
   mutateSchemaAddCustomColumn,
   mutateSchemaChangeCustomColumnType,
+  mutateSchemaColumnWidth,
   mutateSchemaDeleteAnyColumn,
   mutateSchemaDeleteCustomColumn,
+  mutateSchemaExcelFilename,
   mutateSchemaRenameColumn,
   mutateSchemaRestoreAllColumns,
   mutateSchemaRestoreHiddenColumn,
@@ -336,6 +339,10 @@ import {
   type TemplateSwitcherTarget,
   type TemplateWorkspaceSchema,
 } from './utils/templateWorkspaceConfig';
+import {
+  sanitizeColumnWidthsMap,
+  sanitizeExcelFilename,
+} from './utils/excelExportStability';
 import { builtinTemplateColumns } from './utils/templateWorkspaceConfig';
 import {
   applyFlowmeterCarryForward,
@@ -1904,6 +1911,27 @@ export default function App() {
     return [];
   });
 
+  const [columnWidths, setColumnWidths] = useState<Record<string, number>>(() => {
+    try {
+      const raw = localStorage.getItem('balaghat_excel_column_widths_v1');
+      if (raw) {
+        return sanitizeColumnWidthsMap(JSON.parse(raw));
+      }
+    } catch {
+      // ignore
+    }
+    return {};
+  });
+
+  useEffect(() => {
+    if (!storageHydratedRef.current) return;
+    try {
+      localStorage.setItem('balaghat_excel_column_widths_v1', JSON.stringify(columnWidths));
+    } catch {
+      // ignore
+    }
+  }, [columnWidths, storageHydrated]);
+
   useEffect(() => {
     if (!storageHydratedRef.current) return;
     try {
@@ -3378,6 +3406,7 @@ export default function App() {
       columnOrder,
       columnTitles,
       hiddenColumns,
+      columnWidths,
       excelStyle: excelStyleConfig,
       excelFilename: settings.excelFilename,
     }),
@@ -3386,6 +3415,7 @@ export default function App() {
       columnOrder,
       columnTitles,
       hiddenColumns,
+      columnWidths,
       excelStyleConfig,
       settings.excelFilename,
     ]
@@ -4738,10 +4768,12 @@ export default function App() {
           columnOrder,
           columnTitles,
           hiddenColumns,
+          columnWidths,
           styleConfig: excelStyleConfig,
           activeAccentColor: appearance.accentColor,
           language,
           programName,
+          maxDelayThreshold: settings.maxDelayMinutesThreshold || 15,
         });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -4780,10 +4812,12 @@ export default function App() {
           columnOrder,
           columnTitles,
           hiddenColumns,
+          columnWidths,
           styleConfig: excelStyleConfig,
           activeAccentColor: appearance.accentColor,
           language,
           programName,
+          maxDelayThreshold: settings.maxDelayMinutesThreshold || 15,
         });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -4811,10 +4845,12 @@ export default function App() {
         columnOrder,
         columnTitles,
         hiddenColumns,
+        columnWidths,
         styleConfig: excelStyleConfig,
         activeAccentColor: appearance.accentColor,
         language,
         programName,
+        maxDelayThreshold: settings.maxDelayMinutesThreshold || 15,
       });
       const safeWorkOrder = (rec.workOrder || rec.id || 'report').replace(/[^\w\u0600-\u06FF-]/g, '_');
       const finalFilename = `بلاغ_${safeWorkOrder}.xlsx`;
@@ -4846,10 +4882,12 @@ export default function App() {
         columnOrder,
         columnTitles,
         hiddenColumns,
+        columnWidths,
         styleConfig: excelStyleConfig,
         activeAccentColor: appearance.accentColor,
         language,
         programName,
+        maxDelayThreshold: settings.maxDelayMinutesThreshold || 15,
       });
       const stamp = new Date().toISOString().slice(0, 10);
       const filename = `بلاغات_محددة_${targetRecords.length}_${stamp}.xlsx`;
@@ -4882,10 +4920,12 @@ export default function App() {
       columnOrder,
       columnTitles,
       hiddenColumns,
+      columnWidths,
       styleConfig: excelStyleConfig,
       activeAccentColor: appearance.accentColor,
       language,
       programName,
+      maxDelayThreshold: settings.maxDelayMinutesThreshold || 15,
     });
     setPreparedMonthBlobState({ format, blob });
     return blob;
@@ -6581,6 +6621,74 @@ export default function App() {
                     ? excelStyleConfig
                     : activeExcelSpecSchema.excelStyle
                 }
+                excelFilename={activeExcelSpecSchema.excelFilename}
+                columnWidths={activeExcelSpecSchema.columnWidths || {}}
+                onChangeColumnWidth={(colKey, width) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    setColumnWidths((prev) => {
+                      const next = { ...prev };
+                      if (width === null || !Number.isFinite(width) || width <= 0) {
+                        delete next[colKey];
+                      } else {
+                        next[colKey] = Math.round(Math.min(80, Math.max(6, width)) * 10) / 10;
+                      }
+                      return next;
+                    });
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) =>
+                      mutateSchemaColumnWidth(s, colKey, width)
+                    );
+                  }
+                }}
+                onUpdateExcelFilename={(rawName) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    const nextName = rawName.trim() ? sanitizeExcelFilename(rawName) : 'متابعة البلاغات.xlsx';
+                    setSettings((prev) => ({ ...prev, excelFilename: nextName }));
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) =>
+                      mutateSchemaExcelFilename(s, rawName)
+                    );
+                  }
+                }}
+                onApplyFormattingBundle={(bundle) => {
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    const updated = applyFormattingBundleToSchema(mainWorkspaceSchema, bundle, {
+                      includeStructure: true,
+                    });
+                    setExcelStyleConfig(updated.excelStyle);
+                    saveExcelStyleConfig(updated.excelStyle);
+                    if (updated.excelFilename) {
+                      setSettings((prev) => ({ ...prev, excelFilename: updated.excelFilename! }));
+                    }
+                    if (updated.columnWidths) setColumnWidths(updated.columnWidths);
+                    if (updated.columnTitles) setColumnTitles(updated.columnTitles);
+                    if (updated.columnOrder.length > 0) setColumnOrder(updated.columnOrder);
+                    setHiddenColumns(updated.hiddenColumns);
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) =>
+                      applyFormattingBundleToSchema(s, bundle, { includeStructure: true })
+                    );
+                  }
+                }}
+                onCloneStyleFromTarget={(sourceTargetId) => {
+                  const sourceTab = appliedTemplateTabs.find((t) => t.id === sourceTargetId);
+                  const sourceSchema = resolveTargetSchema(
+                    sourceTargetId,
+                    mainWorkspaceSchema,
+                    templateSchemasMap,
+                    sourceTab
+                  );
+                  const clonedStyle = { ...sourceSchema.excelStyle };
+                  if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
+                    setExcelStyleConfig(clonedStyle);
+                    saveExcelStyleConfig(clonedStyle);
+                  } else {
+                    updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) => ({
+                      ...s,
+                      excelStyle: clonedStyle,
+                    }));
+                  }
+                }}
                 activeAccentColor={appearance.accentColor}
                 onChangeExcelStyle={(nextStyle) => {
                   if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
@@ -6597,10 +6705,12 @@ export default function App() {
                   if (resolvedExcelSpecTargetId === MAIN_WORKSPACE_TEMPLATE_ID) {
                     const resetCfg = resetExcelStyleConfig();
                     setExcelStyleConfig(resetCfg);
+                    setColumnWidths({});
                   } else {
                     updateIsolatedTemplateSchema(resolvedExcelSpecTargetId, (s) => ({
                       ...s,
                       excelStyle: { ...DEFAULT_EXCEL_STYLE_CONFIG },
+                      columnWidths: {},
                     }));
                   }
                 }}
@@ -7494,13 +7604,47 @@ export default function App() {
             ? programName
             : activeExcelStyleTab?.name || programName
         }
+        excelFilename={activeExcelStyleSchema.excelFilename}
+        columnOrder={activeExcelStyleSchema.columnOrder}
         columnTitles={activeExcelStyleSchema.columnTitles}
+        hiddenColumns={activeExcelStyleSchema.hiddenColumns}
+        columnWidths={activeExcelStyleSchema.columnWidths || {}}
         customColumns={activeExcelStyleSchema.customColumns}
         baseColumns={builtinTemplateColumns(activeExcelStyleTab?.template.kind) ?? undefined}
         analyticsPanels={analyticsPanels}
         appliedTemplates={appliedTemplateTabs.map((t) => ({ id: t.id, name: t.name }))}
         selectedTargetTemplateId={resolvedExcelStyleTargetId}
         onSelectTargetTemplateId={(targetId) => setExcelStyleTargetId(targetId)}
+        onUpdateExcelFilename={(rawName) => {
+          if (resolvedExcelStyleTargetId === 'main_workspace') {
+            const nextName = rawName.trim() ? sanitizeExcelFilename(rawName) : 'متابعة البلاغات.xlsx';
+            setSettings((prev) => ({ ...prev, excelFilename: nextName }));
+          } else {
+            updateIsolatedTemplateSchema(resolvedExcelStyleTargetId, (s) =>
+              mutateSchemaExcelFilename(s, rawName)
+            );
+          }
+        }}
+        onApplyFormattingBundle={(bundle) => {
+          if (resolvedExcelStyleTargetId === 'main_workspace') {
+            const updated = applyFormattingBundleToSchema(mainWorkspaceSchema, bundle, {
+              includeStructure: true,
+            });
+            setExcelStyleConfig(updated.excelStyle);
+            saveExcelStyleConfig(updated.excelStyle);
+            if (updated.excelFilename) {
+              setSettings((prev) => ({ ...prev, excelFilename: updated.excelFilename! }));
+            }
+            if (updated.columnWidths) setColumnWidths(updated.columnWidths);
+            if (updated.columnTitles) setColumnTitles(updated.columnTitles);
+            if (updated.columnOrder.length > 0) setColumnOrder(updated.columnOrder);
+            setHiddenColumns(updated.hiddenColumns);
+          } else {
+            updateIsolatedTemplateSchema(resolvedExcelStyleTargetId, (s) =>
+              applyFormattingBundleToSchema(s, bundle, { includeStructure: true })
+            );
+          }
+        }}
         onChange={(nextStyle) => {
           if (resolvedExcelStyleTargetId === 'main_workspace') {
             setExcelStyleConfig(nextStyle);

@@ -25,7 +25,7 @@ export function excelBodyFont(
   return {
     name: config.headerFontName,
     size: config.bodyFontSize,
-    color: { argb: 'FF0F172A' },
+    color: { argb: argbFromHex(config.bodyFontColor || '#0F172A') },
     ...overrides,
   };
 }
@@ -44,6 +44,33 @@ export function excelZebraFill(config: ExcelTableStyleConfig): ExcelJS.Fill {
     pattern: 'solid',
     fgColor: { argb: argbFromHex(config.zebraColor) },
   };
+}
+
+export function excelSummaryFill(config: ExcelTableStyleConfig): ExcelJS.Fill {
+  return {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: argbFromHex(config.summaryRowColor || '#E2E8F0') },
+  };
+}
+
+export function excelOverdueFill(config: ExcelTableStyleConfig): ExcelJS.Fill {
+  return {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: argbFromHex(config.overdueRowColor || '#FEE2E2') },
+  };
+}
+
+export function resolvedHeaderRowHeight(
+  config: ExcelTableStyleConfig,
+  minAuto = 30,
+  fontFactor = 2.6
+): number {
+  if (config.headerRowHeight && config.headerRowHeight > 0) {
+    return Math.round(Math.min(64, Math.max(20, config.headerRowHeight)));
+  }
+  return Math.max(minAuto, config.headerFontSize * fontFactor);
 }
 
 /** حدود خلية جسم الجدول حسب سماكة/لون الحدود وإظهار الشبكة. */
@@ -94,7 +121,11 @@ export function excelBodyAlignment(
 export function excelHeaderAlignment(
   config: ExcelTableStyleConfig
 ): Partial<ExcelJS.Alignment> {
-  return { horizontal: 'center', vertical: 'middle', wrapText: true };
+  return {
+    horizontal: config.headerTextAlign || 'center',
+    vertical: 'middle',
+    wrapText: true,
+  };
 }
 
 const PAPER_SIZE_CODES: Record<ExcelTableStyleConfig['paperSize'], number> = {

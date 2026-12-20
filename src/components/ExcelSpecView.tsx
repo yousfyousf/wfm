@@ -44,6 +44,9 @@ import {
   Eye,
   EyeOff,
   Sparkles,
+  Download,
+  Upload,
+  Copy,
 } from 'lucide-react';
 import {
   BASE_EXCEL_SPEC_COLUMNS,
@@ -59,9 +62,22 @@ import {
 } from '../utils/templateWorkspaceConfig';
 import {
   EXCEL_STYLE_PRESETS,
+  deleteSavedExcelPreset,
+  loadSavedExcelPresets,
+  persistSavedExcelPresets,
   resolveEffectiveExcelHeaderColor,
+  upsertSavedExcelPreset,
   type ExcelTableStyleConfig,
+  type SavedExcelStylePreset,
 } from '../utils/excelStyleConfig';
+import {
+  applyExcelPresetPreservingLayout,
+  parseTemplateFormattingBundle,
+  sanitizeExcelFilename,
+  serializeTemplateFormattingBundle,
+  type TemplateFormattingBundle,
+} from '../utils/excelExportStability';
+import { triggerBlobDownload } from '../utils/whatsappShare';
 import {
   analyticsPanelLabelsFor,
   DEFAULT_ANALYTICS_PANELS,
@@ -104,6 +120,12 @@ export interface ExcelSpecViewProps {
   onSelectSubsection?: (sub: ExcelHubSubsectionId) => void;
   onOpenProgramCustomizer?: () => void;
   excelStyleConfig?: ExcelTableStyleConfig;
+  excelFilename?: string;
+  columnWidths?: Record<string, number>;
+  onChangeColumnWidth?: (colKey: string, width: number | null) => void;
+  onUpdateExcelFilename?: (filename: string) => void;
+  onApplyFormattingBundle?: (bundle: TemplateFormattingBundle) => void;
+  onCloneStyleFromTarget?: (sourceTargetId: string) => void;
   activeAccentColor?: string;
   onChangeExcelStyle?: (next: ExcelTableStyleConfig) => void;
   onResetExcelStyle?: () => void;
@@ -137,6 +159,8 @@ interface SortableColumnRowProps {
   onMoveColumn: (fromIdx: number, toIdx: number) => void;
   onDeleteColumnRow: (col: ColumnMeta) => void;
   onChangeCustomColumnType?: (columnId: string, type: CustomColumnType) => void;
+  explicitWidth?: number;
+  onChangeColumnWidth?: (colKey: string, width: number | null) => void;
   isEn?: boolean;
 }
 
@@ -153,6 +177,8 @@ const SortableColumnRow: React.FC<SortableColumnRowProps> = ({
   onMoveColumn,
   onDeleteColumnRow,
   onChangeCustomColumnType,
+  explicitWidth,
+  onChangeColumnWidth,
   isEn = false,
 }) => {
   const {
@@ -312,6 +338,33 @@ const SortableColumnRow: React.FC<SortableColumnRowProps> = ({
               )}
             </select>
           )}
+          {onChangeColumnWidth && (
+            <label className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+              <span>{isEn ? 'W:' : 'العرض:'}</span>
+              <input
+                type="number"
+                min={6}
+                max={80}
+                step={1}
+                aria-label={isEn ? `Column width for ${col.title}` : `عرض عمود ${col.title}`}
+                data-testid={`excel-spec-col-width-${col.key}`}
+                value={explicitWidth ?? ''}
+                placeholder={isEn ? 'Auto' : 'تلقائي'}
+                onChange={(e) => {
+                  const raw = e.target.value.trim();
+                  if (!raw) {
+                    onChangeColumnWidth(col.key, null);
+                    return;
+                  }
+                  const num = Number(raw);
+                  if (Number.isFinite(num)) {
+                    onChangeColumnWidth(col.key, num);
+                  }
+                }}
+                className="w-16 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-1.5 py-0.5 text-[11px] font-mono-num text-center text-slate-700 dark:text-slate-200 focus:outline-none"
+              />
+            </label>
+          )}
         </div>
       </td>
       <td className="px-3 py-2.5">
@@ -397,6 +450,12 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
   onSelectSubsection,
   onOpenProgramCustomizer,
   excelStyleConfig,
+  excelFilename,
+  columnWidths = {},
+  onChangeColumnWidth,
+  onUpdateExcelFilename,
+  onApplyFormattingBundle,
+  onCloneStyleFromTarget,
   activeAccentColor = '#1E3A5F',
   onChangeExcelStyle,
   onResetExcelStyle,
@@ -423,6 +482,20 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [editingName, setEditingName] = useState<string>('');
+  const [bundleFeedback, setBundleFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [cloneSourceId, setCloneSourceId] = useState<string>('');
+  const [savedPresets, setSavedPresets] = useState<SavedExcelStylePreset[]>(() =>
+    loadSavedExcelPresets()
+  );
+  const [newPresetName, setNewPresetName] = useState('');
+  const [presetFeedback, setPresetFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const bundleInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const effectiveTargets: TemplateSwitcherTarget[] =
     templateTargets.length > 0
@@ -873,7 +946,7 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-2.5">
               {isEn ? 'Ready Table Presets' : 'الأنماط الجاهزة لجدول الإكسيل'}
             </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
               {EXCEL_STYLE_PRESETS.map((preset) => {
                 const active = effectiveStyleConfig.presetId === preset.id;
                 return (
@@ -881,12 +954,9 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
                     key={preset.id}
                     type="button"
                     onClick={() =>
-                      onChangeExcelStyle?.({
-                        ...preset.config,
-                        syncHeaderWithTheme: effectiveStyleConfig.syncHeaderWithTheme,
-                        printTitle: effectiveStyleConfig.printTitle,
-                        printFooter: effectiveStyleConfig.printFooter,
-                      })
+                      onChangeExcelStyle?.(
+                        applyExcelPresetPreservingLayout(effectiveStyleConfig, preset.config)
+                      )
                     }
                     className={`text-start rounded-xl p-3 border transition-all cursor-pointer ${
                       active
@@ -911,6 +981,144 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
                   </button>
                 );
               })}
+            </div>
+
+            {/* Saved Custom Presets Library */}
+            <div className="mt-3 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/60 dark:bg-slate-800/35 p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                  {isEn
+                    ? `Saved Custom Presets (${savedPresets.length})`
+                    : `أنماطك المحفوظة (${savedPresets.length})`}
+                </span>
+                <div className="flex items-center gap-2 flex-1 sm:flex-initial min-w-[220px]">
+                  <input
+                    type="text"
+                    data-testid="excel-spec-save-preset-input"
+                    value={newPresetName}
+                    maxLength={48}
+                    onChange={(e) => setNewPresetName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const res = upsertSavedExcelPreset(
+                          newPresetName,
+                          effectiveStyleConfig,
+                          savedPresets
+                        );
+                        if ('error' in res) {
+                          setPresetFeedback({ type: 'error', text: res.error });
+                          return;
+                        }
+                        const persisted = persistSavedExcelPresets(res.presets);
+                        setSavedPresets(persisted);
+                        setNewPresetName('');
+                        setPresetFeedback({
+                          type: 'success',
+                          text: isEn
+                            ? `Saved preset "${res.saved.name}".`
+                            : `تم حفظ النمط «${res.saved.name}» بنجاح.`,
+                        });
+                      }
+                    }}
+                    placeholder={isEn ? 'New preset name...' : 'اسم النمط الجديد...'}
+                    className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    data-testid="excel-spec-save-preset-btn"
+                    onClick={() => {
+                      const res = upsertSavedExcelPreset(
+                        newPresetName,
+                        effectiveStyleConfig,
+                        savedPresets
+                      );
+                      if ('error' in res) {
+                        setPresetFeedback({ type: 'error', text: res.error });
+                        return;
+                      }
+                      const persisted = persistSavedExcelPresets(res.presets);
+                      setSavedPresets(persisted);
+                      setNewPresetName('');
+                      setPresetFeedback({
+                        type: 'success',
+                        text: isEn
+                          ? `Saved preset "${res.saved.name}".`
+                          : `تم حفظ النمط «${res.saved.name}» بنجاح.`,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-sky-700 cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{isEn ? 'Save style' : 'حفظ النمط'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {savedPresets.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {savedPresets.map((sp) => (
+                    <div
+                      key={sp.id}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300/80 dark:border-slate-600/80 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs"
+                    >
+                      <button
+                        type="button"
+                        data-testid={`excel-spec-saved-preset-${sp.id}`}
+                        onClick={() => {
+                          onChangeExcelStyle?.(
+                            applyExcelPresetPreservingLayout(effectiveStyleConfig, sp.config)
+                          );
+                          setPresetFeedback({
+                            type: 'success',
+                            text: isEn
+                              ? `Applied "${sp.name}" (columns & data preserved).`
+                              : `تم تطبيق «${sp.name}» مع الحفاظ على الأعمدة والبيانات.`,
+                          });
+                        }}
+                        className="inline-flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-100 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer"
+                      >
+                        <span
+                          className="w-3 h-3 rounded-full border border-white/50 shrink-0"
+                          style={{ backgroundColor: sp.config.headerColor }}
+                        />
+                        <span>{sp.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={isEn ? `Delete ${sp.name}` : `حذف النمط ${sp.name}`}
+                        onClick={() => {
+                          const next = persistSavedExcelPresets(
+                            deleteSavedExcelPreset(sp.id, savedPresets)
+                          );
+                          setSavedPresets(next);
+                        }}
+                        className="text-slate-400 hover:text-red-500 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isEn
+                    ? 'Save your current colors, fonts, borders, and highlights to reuse across templates with one click.'
+                    : 'احفظ تنسيقك الحالي (الألوان والخطوط والحدود والتظليل) لإعادة تطبيقه على أي قالب بضغطة واحدة دون تعديل الأعمدة.'}
+                </p>
+              )}
+
+              {presetFeedback && (
+                <div
+                  className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold ${
+                    presetFeedback.type === 'success'
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-red-500/15 text-red-700 dark:text-red-300'
+                  }`}
+                >
+                  {presetFeedback.text}
+                </div>
+              )}
             </div>
           </div>
 
@@ -973,6 +1181,184 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
             onChange={(next) => onChangeExcelStyle?.(next)}
             previewHeaders={resolvedColumns.slice(0, 4).map((col) => col.title)}
           />
+
+          {/* Template Filename, Portable JSON Export/Import & Clone Style */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                  {isEn ? 'Template File, Backup & Cloning' : 'ملف التصدير وحفظ/استيراد التنسيق ونسخ الأنماط'}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isEn
+                    ? 'Save or reuse this template style independently across reports without altering other templates.'
+                    : 'صدّر إعدادات القالب كملف JSON أو استوردها أو انسخ تنسيق قالب آخر مع الحفاظ على ثبات الأعمدة والبيانات.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="excel-spec-export-json-btn"
+                  onClick={() => {
+                    const json = serializeTemplateFormattingBundle({
+                      templateName: templateName || activeTarget.label,
+                      excelFilename,
+                      excelStyle: effectiveStyleConfig,
+                      columnOrder,
+                      columnTitles,
+                      hiddenColumns,
+                      columnWidths,
+                      customColumns,
+                      savedPresets,
+                    });
+                    const safeBase = sanitizeExcelFilename(
+                      templateName || activeTarget.label || 'template',
+                      'template'
+                    ).replace(/\.xlsx$/i, '');
+                    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+                    triggerBlobDownload(blob, `تنسيق_${safeBase}.json`);
+                    setBundleFeedback({
+                      type: 'success',
+                      text: isEn
+                        ? 'Formatting bundle exported successfully.'
+                        : 'تم تصدير قالب التنسيق بصيغة JSON بنجاح.',
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{isEn ? 'Export JSON' : 'تصدير التنسيق (JSON)'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="excel-spec-import-json-btn"
+                  onClick={() => bundleInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 dark:border-sky-700 bg-sky-50 dark:bg-sky-950/40 px-3 py-1.5 text-xs font-bold text-sky-800 dark:text-sky-200 hover:bg-sky-100 dark:hover:bg-sky-900/50 cursor-pointer whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{isEn ? 'Import JSON' : 'استيراد التنسيق (JSON)'}</span>
+                </button>
+                <input
+                  ref={bundleInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    try {
+                      const parsed = parseTemplateFormattingBundle(await file.text());
+                      if (!parsed.ok) {
+                        setBundleFeedback({ type: 'error', text: parsed.error });
+                        return;
+                      }
+                      if (parsed.bundle.savedPresets && parsed.bundle.savedPresets.length > 0) {
+                        const merged = persistSavedExcelPresets([
+                          ...parsed.bundle.savedPresets,
+                          ...savedPresets.filter(
+                            (sp) => !parsed.bundle.savedPresets!.some((imp) => imp.id === sp.id)
+                          ),
+                        ]);
+                        setSavedPresets(merged);
+                      }
+                      if (onApplyFormattingBundle) {
+                        onApplyFormattingBundle(parsed.bundle);
+                      } else {
+                        onChangeExcelStyle?.(parsed.bundle.excelStyle);
+                      }
+                      setBundleFeedback({
+                        type: 'success',
+                        text: isEn
+                          ? 'Formatting imported and validated safely.'
+                          : 'تم استيراد التنسيق وتطبيقه بأمان على القالب الحالي.',
+                      });
+                    } catch {
+                      setBundleFeedback({
+                        type: 'error',
+                        text: isEn ? 'Failed to read JSON file.' : 'تعذر قراءة ملف JSON.',
+                      });
+                    }
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {onUpdateExcelFilename && (
+                <label className="space-y-1">
+                  <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                    {isEn ? 'Default export filename (.xlsx)' : 'اسم ملف التصدير الافتراضي (.xlsx)'}
+                  </span>
+                  <input
+                    type="text"
+                    data-testid="excel-spec-filename-input"
+                    value={excelFilename || ''}
+                    onChange={(e) => onUpdateExcelFilename(e.target.value)}
+                    placeholder={isEn ? 'e.g. Monthly_Report.xlsx' : 'مثال: تقرير البلاغات.xlsx'}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-800 dark:text-slate-100"
+                  />
+                </label>
+              )}
+
+              {onCloneStyleFromTarget && effectiveTargets.length > 1 && (
+                <div className="space-y-1">
+                  <span className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                    {isEn ? 'Copy style from another template' : 'نسخ التنسيق من قالب آخر'}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <select
+                      data-testid="excel-spec-clone-select"
+                      value={cloneSourceId}
+                      onChange={(e) => setCloneSourceId(e.target.value)}
+                      className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs text-slate-800 dark:text-slate-100"
+                    >
+                      <option value="">{isEn ? 'Choose source template...' : 'اختر القالب المصدر...'}</option>
+                      {effectiveTargets
+                        .filter((t) => t.id !== activeTarget.id)
+                        .map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.label}
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!cloneSourceId}
+                      data-testid="excel-spec-clone-btn"
+                      onClick={() => {
+                        if (!cloneSourceId) return;
+                        onCloneStyleFromTarget(cloneSourceId);
+                        setBundleFeedback({
+                          type: 'success',
+                          text: isEn
+                            ? 'Copied visual style without touching columns or data.'
+                            : 'تم نسخ التنسيق البصري بنجاح مع الحفاظ الكامل على أعمدة هذا القالب.',
+                        });
+                        setCloneSourceId('');
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#1E3A5F] px-3 py-2 text-xs font-bold text-white hover:bg-[#162D4A] disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>{isEn ? 'Copy' : 'نسخ'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {bundleFeedback && (
+              <div
+                className={`rounded-lg px-3 py-2 text-xs font-semibold ${
+                  bundleFeedback.type === 'success'
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-red-500/15 text-red-700 dark:text-red-300'
+                }`}
+              >
+                {bundleFeedback.text}
+              </div>
+            )}
+          </div>
 
           {onResetExcelStyle && (
             <div className="flex justify-end">
@@ -1281,6 +1667,11 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
                         onMoveColumn={moveColumn}
                         onDeleteColumnRow={handleDeleteColumnRow}
                         onChangeCustomColumnType={onChangeCustomColumnType}
+                        explicitWidth={
+                          columnWidths[col.key] ??
+                          (col.customId ? columnWidths[col.customId] : undefined)
+                        }
+                        onChangeColumnWidth={onChangeColumnWidth}
                         isEn={isEn}
                       />
                     ))}
