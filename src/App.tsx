@@ -70,7 +70,6 @@ import {
 import { ReportForm } from './components/ReportForm';
 import { ReportsTable } from './components/ReportsTable';
 import { WorkspaceKpiStatCards } from './components/WorkspaceKpiStatCards';
-import { WorkspaceHeaderAnalyticsSummary } from './components/WorkspaceHeaderAnalyticsSummary';
 import { OneDriveSettingsModal } from './components/OneDriveSettingsModal';
 import { ExcelSpecView, type ExcelHubSubsectionId } from './components/ExcelSpecView';
 const ReportsAnalyticsSection = lazy(() =>
@@ -5652,16 +5651,6 @@ export default function App() {
               )}
             </button>
           </div>
-
-          {activeTab === 'workspace' && (
-            <div className="order-4 xl:order-2 w-full xl:w-auto xl:flex-1 xl:flex xl:justify-center min-w-0">
-              <WorkspaceHeaderAnalyticsSummary
-                reports={filteredReports}
-                maxDelayThreshold={settings.maxDelayMinutesThreshold || 15}
-                onOpenAnalytics={() => setActiveTab('analytics')}
-              />
-            </div>
-          )}
 
           <nav
             data-testid="bottom-nav-bar"

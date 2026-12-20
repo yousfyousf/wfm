@@ -6,6 +6,11 @@ import {
   type DelayStatusFilter,
   type ReportRecord,
 } from './reportLogic';
+import {
+  buildPdfPageCss,
+  normalizePdfExportConfig,
+  type PdfExportConfig,
+} from './pdfExportConfig';
 
 export interface PdfCardsFilterContext {
   scopeLabel?: string;
@@ -310,15 +315,36 @@ export function buildStructuredCardsPdfDocumentHtml(
     includeImages?: boolean;
     columns?: 2 | 3;
     programName?: string;
+    pdfConfig?: Partial<PdfExportConfig>;
   } = {}
 ): string {
   const isEn = options.language === 'en';
   const dir = isEn ? 'ltr' : 'rtl';
   const includeImages = options.includeImages ?? true;
   const cols = options.columns === 3 ? 3 : 2;
+  const pdfCfg = options.pdfConfig ? normalizePdfExportConfig(options.pdfConfig) : null;
+  const pageCss = pdfCfg
+    ? buildPdfPageCss(pdfCfg)
+    : '@page { size: A4 landscape; margin: 10mm; }';
+  const headerBorderColor = pdfCfg?.headerBorderColor || '#1E3A5F';
+  const headerAlign =
+    pdfCfg?.headerTextAlign === 'center'
+      ? 'center'
+      : pdfCfg?.headerTextAlign === 'end'
+        ? isEn
+          ? 'right'
+          : 'left'
+        : isEn
+          ? 'left'
+          : 'right';
+  const showProgramName = pdfCfg ? pdfCfg.showProgramName : true;
+  const showExportDate = pdfCfg ? pdfCfg.showExportDate : true;
   const programName = escapeHtml(
     options.programName || (isEn ? 'Operations Follow-up System' : 'نظام المتابعة')
   );
+  const customHeaderTitle = pdfCfg?.headerTitle ? escapeHtml(pdfCfg.headerTitle) : '';
+  const customHeaderSubtitle = pdfCfg?.headerSubtitle ? escapeHtml(pdfCfg.headerSubtitle) : '';
+  const footerText = pdfCfg?.footerText ? escapeHtml(pdfCfg.footerText) : '';
   const dateDisplay = new Date(summary.generatedAtIso).toLocaleDateString('en-GB');
 
   const filterTagsHtml =
@@ -431,12 +457,13 @@ export function buildStructuredCardsPdfDocumentHtml(
 <meta charset="utf-8" />
 <title>${isEn ? 'Filtered Report Cards PDF Summary' : 'ملخص بطاقات البلاغات المصفاة'}</title>
 <style>
-  @page { size: A4 landscape; margin: 10mm; }
+  ${pageCss}
   * { box-sizing: border-box; }
   body { font-family: "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif; color: #0f172a; background: #fff; margin: 0; padding: 18px; }
-  .sheet-head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #1E3A5F; padding-bottom: 10px; margin-bottom: 12px; }
-  .sheet-head h1 { margin: 0; font-size: 18px; color: #1E3A5F; }
+  .sheet-head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid ${headerBorderColor}; padding-bottom: 10px; margin-bottom: 12px; text-align: ${headerAlign}; }
+  .sheet-head h1 { margin: 0; font-size: 18px; color: ${headerBorderColor}; }
   .sheet-head p { margin: 4px 0 0; font-size: 11px; color: #475569; }
+  .sheet-foot { margin-top: 16px; border-top: 1px solid #cbd5e1; padding-top: 8px; font-size: 10px; color: #64748b; display: flex; justify-content: space-between; align-items: center; }
   .filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
   .tag { background: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe; border-radius: 6px; padding: 3px 8px; font-size: 10px; font-weight: 600; }
   .kpis { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 14px; }
@@ -474,11 +501,20 @@ export function buildStructuredCardsPdfDocumentHtml(
 </head>
 <body>
   <header class="sheet-head">
-    <div>
-      <h1>${programName} — ${isEn ? 'Filtered Report Cards PDF Summary' : 'ملخص بطاقات البلاغات المصفاة (PDF)'}</h1>
-      <p>${isEn ? `Scope: ${escapeHtml(summary.scopeLabel)} · Cards: ${summary.kpis.totalCount} · Threshold: ${summary.maxDelayThreshold}m` : `النطاق: ${escapeHtml(summary.scopeLabel)} · عدد البطاقات: ${summary.kpis.totalCount} · حد التأخير: ${summary.maxDelayThreshold} دقيقة`}</p>
+    <div style="flex:1;min-width:0;">
+      <h1>${
+        customHeaderTitle ||
+        `${showProgramName ? `${programName} — ` : ''}${
+          isEn ? 'Filtered Report Cards PDF Summary' : 'ملخص بطاقات البلاغات المصفاة (PDF)'
+        }`
+      }</h1>
+      <p>${
+        customHeaderSubtitle
+          ? `${customHeaderSubtitle} · `
+          : ''
+      }${isEn ? `Scope: ${escapeHtml(summary.scopeLabel)} · Cards: ${summary.kpis.totalCount} · Threshold: ${summary.maxDelayThreshold}m` : `النطاق: ${escapeHtml(summary.scopeLabel)} · عدد البطاقات: ${summary.kpis.totalCount} · حد التأخير: ${summary.maxDelayThreshold} دقيقة`}</p>
     </div>
-    <div style="font-size:11px;color:#64748b;font-family:monospace;">${dateDisplay}</div>
+    ${showExportDate ? `<div style="font-size:11px;color:#64748b;font-family:monospace;white-space:nowrap;margin-inline-start:12px;">${dateDisplay}</div>` : ''}
   </header>
   ${filterTagsHtml}
   <section class="kpis">
@@ -490,6 +526,11 @@ export function buildStructuredCardsPdfDocumentHtml(
   </section>
   ${breakdownHtml}
   <section class="cards-grid">${cardsHtml}</section>
+  ${
+    footerText
+      ? `<footer class="sheet-foot"><span>${footerText}</span><span>${showExportDate ? dateDisplay : ''}</span></footer>`
+      : ''
+  }
 </body>
 </html>`;
 }

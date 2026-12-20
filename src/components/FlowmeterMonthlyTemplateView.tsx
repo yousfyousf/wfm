@@ -26,6 +26,7 @@ import {
 } from '../utils/flowmeterMonthlyTemplate';
 import { exportFlowmeterMonthlyToExcelBlob } from '../utils/flowmeterMonthlyExcel';
 import { buildFlowmeterPdfSummaryHtml } from '../utils/flowmeterPdfSummary';
+import { loadPdfExportConfig } from '../utils/pdfExportConfig';
 import {
   applyFlowmeterImport,
   parseFlowmeterExcelFile,
@@ -510,6 +511,7 @@ export const FlowmeterMonthlyTemplateView: React.FC<{
       regions,
       data,
       previousData: stored.data[previousMonthKey(year, month).key],
+      pdfConfig: loadPdfExportConfig(),
     });
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);

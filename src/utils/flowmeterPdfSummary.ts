@@ -15,6 +15,11 @@ import {
   previousMonthKey,
 } from './flowmeterAnalysis';
 import { monthDayDates } from './flowmeterMonthlyTemplate';
+import {
+  buildPdfPageCss,
+  normalizePdfExportConfig,
+  type PdfExportConfig,
+} from './pdfExportConfig';
 
 export function escapeFlowmeterPdfHtml(raw: unknown): string {
   return String(raw ?? '')
@@ -40,6 +45,7 @@ export interface FlowmeterPdfSummaryParams {
   previousData?: FlowmeterMonthData;
   generatedAt?: Date;
   programName?: string;
+  pdfConfig?: Partial<PdfExportConfig>;
 }
 
 /** رسم أعمدة الاتجاه اليومي كـSVG مستقل (بلا مكتبات) داخل صفحة الطباعة. */
@@ -95,6 +101,21 @@ export function buildFlowmeterPdfSummaryHtml(
   const monthLabel = `${MONTH_NAMES_AR[month - 1] || month} ${year}`;
   const generatedAt = params.generatedAt ?? new Date();
   const programName = escapeFlowmeterPdfHtml(params.programName || 'نظام المتابعة');
+  const pdfCfg = params.pdfConfig ? normalizePdfExportConfig(params.pdfConfig) : null;
+  const pageCss = pdfCfg
+    ? buildPdfPageCss(pdfCfg)
+    : '@page { size: A4; margin: 14mm; }';
+  const coverTitle = pdfCfg?.headerTitle
+    ? escapeFlowmeterPdfHtml(pdfCfg.headerTitle)
+    : 'ملخص قراءة الفلوميتر + الكمية';
+  const coverSubtitle = pdfCfg?.headerSubtitle
+    ? `${escapeFlowmeterPdfHtml(pdfCfg.headerSubtitle)} — ${escapeFlowmeterPdfHtml(monthLabel)}`
+    : `تقرير شهري للعرض والتقديم — ${escapeFlowmeterPdfHtml(monthLabel)}`;
+  const showProgramName = pdfCfg ? pdfCfg.showProgramName : true;
+  const showExportDate = pdfCfg ? pdfCfg.showExportDate : true;
+  const footerLeft = pdfCfg?.footerText
+    ? escapeFlowmeterPdfHtml(pdfCfg.footerText)
+    : `${programName} — قراءة الفلوميتر + الكمية`;
   const change = analysis.previous.changePercent;
   const maxRegionTotal = Math.max(0, ...analysis.ranking.map((r) => r.total));
 
@@ -178,7 +199,7 @@ export function buildFlowmeterPdfSummaryHtml(
 <meta charset="utf-8"/>
 <title>ملخص قراءة الفلوميتر + الكمية — ${escapeFlowmeterPdfHtml(monthLabel)}</title>
 <style>
-  @page { size: A4; margin: 14mm; }
+  ${pageCss}
   * { box-sizing: border-box; }
   body { font-family: "Segoe UI", Tahoma, Arial, sans-serif; color: #0f172a; margin: 0; background: #fff; }
   .cover { background: linear-gradient(135deg, #082f49, #0c4a6e 55%, #0369a1); color: #fff; border-radius: 18px; padding: 26px 28px; margin-bottom: 18px; }
@@ -217,14 +238,14 @@ export function buildFlowmeterPdfSummaryHtml(
 </head>
 <body>
   <div class="cover">
-    <div class="program">${programName}</div>
-    <h1>ملخص قراءة الفلوميتر + الكمية</h1>
-    <div class="sub">تقرير شهري للعرض والتقديم — ${escapeFlowmeterPdfHtml(monthLabel)}</div>
+    ${showProgramName ? `<div class="program">${programName}</div>` : ''}
+    <h1>${coverTitle}</h1>
+    <div class="sub">${coverSubtitle}</div>
     <div class="meta">
       <span>${regions.length} منطقة / مدينة</span>
       <span>${dates.length} يوم</span>
       <span>إجمالي الكمية: ${fmt(analysis.total)}</span>
-      <span>أُنشئ في ${generatedAt.toLocaleDateString('en-GB')}</span>
+      ${showExportDate ? `<span>أُنشئ في ${generatedAt.toLocaleDateString('en-GB')}</span>` : ''}
     </div>
   </div>
 
@@ -271,7 +292,7 @@ export function buildFlowmeterPdfSummaryHtml(
     </table>
   </section>
 
-  <footer><span>${programName} — قراءة الفلوميتر + الكمية</span><span>${escapeFlowmeterPdfHtml(monthLabel)}</span></footer>
+  <footer><span>${footerLeft}</span><span>${escapeFlowmeterPdfHtml(monthLabel)}</span></footer>
 </body>
 </html>`;
 }

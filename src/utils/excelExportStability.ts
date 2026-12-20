@@ -6,6 +6,7 @@ import {
   type SavedExcelStylePreset,
 } from './excelStyleConfig';
 import { normalizeCustomColumnType, type CustomColumn } from './reportLogic';
+import { normalizePdfExportConfig, type PdfExportConfig } from './pdfExportConfig';
 
 const ILLEGAL_SHEET_NAME_CHARS = /[\\/?*[\]:\u0000-\u001F\u007F]/g;
 const ILLEGAL_FILENAME_CHARS = /[\\/:*?"<>|\u0000-\u001F\u007F]/g;
@@ -186,6 +187,7 @@ export interface TemplateFormattingBundle {
   columnWidths?: Record<string, number>;
   customColumns?: CustomColumn[];
   savedPresets?: SavedExcelStylePreset[];
+  pdfExportConfig?: PdfExportConfig;
 }
 
 export function buildTemplateFormattingBundle(input: {
@@ -198,6 +200,7 @@ export function buildTemplateFormattingBundle(input: {
   columnWidths?: Record<string, number>;
   customColumns?: CustomColumn[];
   savedPresets?: SavedExcelStylePreset[];
+  pdfExportConfig?: Partial<PdfExportConfig>;
 }): TemplateFormattingBundle {
   const excelStyle = normalizeExcelStyleConfig(input.excelStyle);
   const cleanTitles: Record<string, string> = {};
@@ -240,6 +243,9 @@ export function buildTemplateFormattingBundle(input: {
     ...(Object.keys(cleanWidths).length > 0 ? { columnWidths: cleanWidths } : {}),
     ...(cleanCustom ? { customColumns: cleanCustom } : {}),
     ...(cleanPresets && cleanPresets.length > 0 ? { savedPresets: cleanPresets } : {}),
+    ...(input.pdfExportConfig
+      ? { pdfExportConfig: normalizePdfExportConfig(input.pdfExportConfig) }
+      : {}),
   };
 }
 
@@ -316,6 +322,12 @@ export function parseTemplateFormattingBundle(
     savedPresets: Array.isArray(obj.savedPresets)
       ? (obj.savedPresets as SavedExcelStylePreset[])
       : undefined,
+    pdfExportConfig:
+      obj.pdfExportConfig &&
+      typeof obj.pdfExportConfig === 'object' &&
+      !Array.isArray(obj.pdfExportConfig)
+        ? (obj.pdfExportConfig as Partial<PdfExportConfig>)
+        : undefined,
   });
 
   return { ok: true, bundle };

@@ -1,6 +1,8 @@
 import { ExcelStyleControls } from './ExcelStyleControls';
+import { PdfExportSettingsSection } from './PdfExportSettingsSection';
 import { AiTemplateCreatorModal } from './AiTemplateCreatorModal';
 import type { PublicSharedTemplate } from '../utils/templatesClient';
+import { loadPdfExportConfig, persistPdfExportConfig } from '../utils/pdfExportConfig';
 import React, { useState } from 'react';
 import {
   DndContext,
@@ -1182,6 +1184,8 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
             previewHeaders={resolvedColumns.slice(0, 4).map((col) => col.title)}
           />
 
+          <PdfExportSettingsSection isEn={isEn} programName={templateName} />
+
           {/* Template Filename, Portable JSON Export/Import & Clone Style */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1210,6 +1214,7 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
                       columnWidths,
                       customColumns,
                       savedPresets,
+                      pdfExportConfig: loadPdfExportConfig(),
                     });
                     const safeBase = sanitizeExcelFilename(
                       templateName || activeTarget.label || 'template',
@@ -1261,6 +1266,9 @@ export const ExcelSpecView: React.FC<ExcelSpecViewProps> = ({
                           ),
                         ]);
                         setSavedPresets(merged);
+                      }
+                      if (parsed.bundle.pdfExportConfig) {
+                        persistPdfExportConfig(parsed.bundle.pdfExportConfig);
                       }
                       if (onApplyFormattingBundle) {
                         onApplyFormattingBundle(parsed.bundle);

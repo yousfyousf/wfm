@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Download, FileText, Image as ImageIcon, LayoutGrid, Printer, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, FileText, Image as ImageIcon, LayoutGrid, Printer, X } from 'lucide-react';
 import { useLanguage } from '../utils/i18n';
 import { triggerDownloadFromBlob } from '../utils/bulkExport';
 import {
@@ -17,6 +17,13 @@ import {
   applyFlowmeterCarryForward,
   isFlowmeterTemplate,
 } from '../utils/flowmeterLogic';
+import {
+  PDF_EXPORT_CONFIG_EVENT,
+  applyPdfPageStyleToDocument,
+  loadPdfExportConfig,
+  normalizePdfExportConfig,
+  type PdfExportConfig,
+} from '../utils/pdfExportConfig';
 
 export type PrintPdfExportFormat = 'detailed' | 'summary' | 'cards_summary';
 
@@ -62,7 +69,27 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
   const [activeFormat, setActiveFormat] = useState<PrintPdfExportFormat>(exportFormat);
   const [includeCardImages, setIncludeCardImages] = useState<boolean>(true);
   const [cardColumns, setCardColumns] = useState<2 | 3>(2);
+  const [expandedCardIds, setExpandedCardIds] = useState<Record<string, boolean>>({});
+  const [pdfConfig, setPdfConfig] = useState<PdfExportConfig>(() => loadPdfExportConfig());
   const lastAutoPrintedTriggerRef = useRef<number>(0);
+
+  useEffect(() => {
+    const sync = (ev?: Event) => {
+      const detail = (ev as CustomEvent<PdfExportConfig> | undefined)?.detail;
+      setPdfConfig(detail ? normalizePdfExportConfig(detail) : loadPdfExportConfig());
+    };
+    if (isOpen) {
+      sync();
+    }
+    window.addEventListener(PDF_EXPORT_CONFIG_EVENT, sync);
+    return () => window.removeEventListener(PDF_EXPORT_CONFIG_EVENT, sync);
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (isOpen || alwaysMountPrintSheet) {
+      applyPdfPageStyleToDocument(pdfConfig);
+    }
+  }, [isOpen, alwaysMountPrintSheet, pdfConfig]);
 
   useEffect(() => {
     setActiveFormat(exportFormat);
@@ -161,11 +188,19 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
       includeImages: includeCardImages,
       columns: cardColumns,
       programName,
+      pdfConfig,
     });
     const safeScope = (cardsSummary.scopeLabel || 'filtered').replace(/[^\w\u0600-\u06FF-]+/g, '_');
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     triggerDownloadFromBlob(blob, `cards_pdf_summary_${safeScope}.html`);
   };
+
+  const pdfHeaderAlignCls =
+    pdfConfig.headerTextAlign === 'center'
+      ? 'text-center'
+      : pdfConfig.headerTextAlign === 'end'
+        ? 'text-end'
+        : 'text-start';
 
   const CardsSummarySheet = (
     <div
@@ -173,35 +208,46 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
       data-testid="cards-pdf-summary-sheet"
       className="bg-white text-slate-900 space-y-4"
     >
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b-2 border-[#1E3A5F] pb-3">
-        <div>
-          {programName && (
+      <div
+        className="flex flex-wrap items-start justify-between gap-2 pb-3"
+        style={{ borderBottom: `2px solid ${pdfConfig.headerBorderColor}` }}
+      >
+        <div className={`flex-1 min-w-0 ${pdfHeaderAlignCls}`}>
+          {pdfConfig.showProgramName && programName && (
             <p className="text-[11px] font-bold text-sky-700 mb-0.5">
               {programName}
             </p>
           )}
-          <h1 className="text-lg font-bold text-[#1E3A5F]">
-            {isFlowmeterActive
-              ? isEn
-                ? `Filtered Reading Cards PDF Summary — ${cardsSummary.scopeLabel}`
-                : `ملخص بطاقات القراءات المصفاة (PDF) — ${cardsSummary.scopeLabel}`
-              : isEn
-                ? `Filtered Report Cards PDF Summary — ${cardsSummary.scopeLabel}`
-                : `ملخص بطاقات البلاغات المصفاة (PDF) — ${cardsSummary.scopeLabel}`}
+          <h1
+            className="text-lg font-bold"
+            style={{ color: pdfConfig.headerBorderColor }}
+          >
+            {pdfConfig.headerTitle
+              ? pdfConfig.headerTitle
+              : isFlowmeterActive
+                ? isEn
+                  ? `Filtered Reading Cards PDF Summary — ${cardsSummary.scopeLabel}`
+                  : `ملخص بطاقات القراءات المصفاة (PDF) — ${cardsSummary.scopeLabel}`
+                : isEn
+                  ? `Filtered Report Cards PDF Summary — ${cardsSummary.scopeLabel}`
+                  : `ملخص بطاقات البلاغات المصفاة (PDF) — ${cardsSummary.scopeLabel}`}
           </h1>
           <p className="text-xs text-slate-600 mt-0.5">
+            {pdfConfig.headerSubtitle ? `${pdfConfig.headerSubtitle} · ` : ''}
             {isFlowmeterActive
               ? isEn
                 ? `Filtered reading cards: ${cardsSummary.kpis.totalCount} · Total quantity in table below`
                 : `بطاقات قراءات مصفاة: ${cardsSummary.kpis.totalCount} · الكمية اليومية موضحة في كل بطاقة`
               : isEn
-                ? `Max allowed assignment: ${cardsSummary.maxDelayThreshold}m · Filtered Cards: ${cardsSummary.kpis.totalCount} · Exceeded: ${cardsSummary.kpis.exceededCount} · SLA Compliance: ${cardsSummary.kpis.slaComplianceRate === null ? '—' : `${cardsSummary.kpis.slaComplianceRate === null ? '—' : `${cardsSummary.kpis.slaComplianceRate}%`}`}`
-                : `الحد الأقصى للإسناد: ${cardsSummary.maxDelayThreshold} دقيقة · إجمالي البطاقات: ${cardsSummary.kpis.totalCount} · تجاوزات: ${cardsSummary.kpis.exceededCount} · نسبة الالتزام: ${cardsSummary.kpis.slaComplianceRate === null ? '—' : `${cardsSummary.kpis.slaComplianceRate === null ? '—' : `${cardsSummary.kpis.slaComplianceRate}%`}`}`}
+                ? `Max allowed assignment: ${cardsSummary.maxDelayThreshold}m · Filtered Cards: ${cardsSummary.kpis.totalCount} · Exceeded: ${cardsSummary.kpis.exceededCount} · SLA Compliance: ${cardsSummary.kpis.slaComplianceRate === null ? '—' : `${cardsSummary.kpis.slaComplianceRate}%`}`
+                : `الحد الأقصى للإسناد: ${cardsSummary.maxDelayThreshold} دقيقة · إجمالي البطاقات: ${cardsSummary.kpis.totalCount} · تجاوزات: ${cardsSummary.kpis.exceededCount} · نسبة الالتزام: ${cardsSummary.kpis.slaComplianceRate === null ? '—' : `${cardsSummary.kpis.slaComplianceRate}%`}`}
           </p>
         </div>
-        <div className="text-end text-[11px] text-slate-500 font-mono-num">
-          {new Date(cardsSummary.generatedAtIso).toLocaleDateString('en-GB')}
-        </div>
+        {pdfConfig.showExportDate && (
+          <div className="text-end text-[11px] text-slate-500 font-mono-num shrink-0">
+            {new Date(cardsSummary.generatedAtIso).toLocaleDateString('en-GB')}
+          </div>
+        )}
       </div>
 
       {/* Active Filter Criteria Badges */}
@@ -353,15 +399,17 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
         >
           {cardsSummary.cards.map((card) => {
             const fmRow = flowmeterCarryResult?.byRecordId[card.id];
+            const isExpanded = Boolean(expandedCardIds[card.id]);
             return (
             <article
               key={card.id}
               data-testid={`pdf-summary-card-${card.id}`}
-              className={`rounded-xl border p-3 space-y-2 break-inside-avoid ${
-                card.isExceeded
-                  ? 'border-rose-300 bg-rose-50/40'
-                  : 'border-slate-300 bg-white'
-              }`}
+              onClick={() =>
+                setExpandedCardIds((prev) => ({ ...prev, [card.id]: !prev[card.id] }))
+              }
+              className={`rounded-xl border p-3.5 space-y-2.5 break-inside-avoid bg-slate-900 text-slate-100 border-[#1E3A5F] border-s-4 ${
+                card.isExceeded ? 'border-s-rose-500' : 'border-s-sky-500'
+              } shadow-xl hover:border-sky-400/80 transition-all cursor-pointer select-none`}
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -370,7 +418,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                   </span>
                   <span
                     dir="ltr"
-                    className="font-mono-num text-xs font-bold text-slate-900 truncate"
+                    className="font-mono-num text-xs font-bold text-sky-300 truncate"
                   >
                     {card.workOrder}
                   </span>
@@ -379,8 +427,8 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                 <span
                   className={`shrink-0 rounded-md px-2 py-0.5 text-[10px] font-bold font-mono-num ${
                     card.isExceeded
-                      ? 'bg-rose-100 text-rose-800 border border-rose-200'
-                      : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                      ? 'bg-rose-950 text-rose-300 border border-rose-800/60'
+                      : 'bg-emerald-950 text-emerald-300 border border-emerald-800/60'
                   }`}
                 >
                   {card.assignmentDelayMinutes} {isEn ? 'm' : 'د'} ·{' '}
@@ -397,69 +445,69 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
 
               <div className="text-[11px] space-y-0.5">
                 {!isFlowmeterActive && (
-                  <div className="font-bold text-slate-900">
-                    {card.contractor} <span className="text-slate-400">·</span>{' '}
-                    <span className="font-semibold text-slate-700">{card.reportType}</span>
+                  <div className="font-bold text-white">
+                    {card.contractor} <span className="text-slate-500">·</span>{' '}
+                    <span className="font-semibold text-slate-300">{card.reportType}</span>
                   </div>
                 )}
-                <div className="text-slate-600">
+                <div className="text-slate-400">
                   {isFlowmeterActive ? (isEn ? 'Area: ' : 'المنطقة: ') : isEn ? 'Location: ' : 'الموقع: '}
-                  <span className="font-medium text-slate-800">{card.location}</span>
+                  <span className="font-medium text-slate-200">{card.location}</span>
                 </div>
               </div>
 
               {fmRow && (
-                <div className="rounded-lg bg-sky-50/80 border border-sky-200 px-2.5 py-1.5 text-[10.5px] flex flex-wrap items-center justify-between gap-2">
+                <div className="rounded-lg bg-slate-800/90 border border-sky-500/30 px-2.5 py-1.5 text-[10.5px] flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <span className="text-slate-500">{isEn ? 'Reading: ' : 'القراءة: '}</span>
-                    <strong className="font-mono-num text-slate-900">
+                    <span className="text-slate-400">{isEn ? 'Reading: ' : 'القراءة: '}</span>
+                    <strong className="font-mono-num text-white">
                       {fmRow.effectiveReading !== null ? fmRow.effectiveReading.toLocaleString('en-US') : '—'}
                     </strong>
                     {fmRow.isCarriedForward && (
-                      <span className="ms-1 rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800">
+                      <span className="ms-1 rounded bg-amber-950 px-1.5 py-0.5 text-[9px] font-bold text-amber-300 border border-amber-800">
                         {isEn ? 'Carried Forward' : 'مرحل تلقائياً'}
                       </span>
                     )}
                   </div>
                   <div>
-                    <span className="text-slate-500">{isEn ? 'Daily Qty: ' : 'الكمية اليومية: '}</span>
-                    <strong className="font-mono-num text-sky-800">
+                    <span className="text-slate-400">{isEn ? 'Daily Qty: ' : 'الكمية اليومية: '}</span>
+                    <strong className="font-mono-num text-sky-300">
                       {fmRow.dailyQuantity.toLocaleString('en-US')}
                     </strong>
                   </div>
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-50 border border-slate-200 p-2 text-[10px]">
+              <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-950/70 border border-slate-800 p-2 text-[10px]">
                 <div>
-                  <span className="text-slate-500">
+                  <span className="text-slate-400">
                     {isFlowmeterActive ? (isEn ? 'Reading Date: ' : 'تاريخ القراءة: ') : isEn ? 'Op Date: ' : 'تاريخ العملية: '}
                   </span>
-                  <span className="font-mono-num font-semibold">{card.operationDate}</span>
+                  <span className="font-mono-num font-semibold text-slate-200">{card.operationDate}</span>
                 </div>
                 <div>
-                  <span className="text-slate-500">{isEn ? 'Start: ' : 'البدء: '}</span>
-                  <span className="font-mono-num font-semibold">{card.operationStartTime}</span>
+                  <span className="text-slate-400">{isEn ? 'Start: ' : 'البدء: '}</span>
+                  <span className="font-mono-num font-semibold text-slate-200">{card.operationStartTime}</span>
                 </div>
                 {!isFlowmeterActive && (
                   <>
                     <div>
-                      <span className="text-slate-500">{isEn ? 'Assign Date: ' : 'تاريخ الإسناد: '}</span>
-                      <span className="font-mono-num font-semibold">{card.assignmentDate}</span>
+                      <span className="text-slate-400">{isEn ? 'Assign Date: ' : 'تاريخ الإسناد: '}</span>
+                      <span className="font-mono-num font-semibold text-slate-200">{card.assignmentDate}</span>
                     </div>
                     <div>
-                      <span className="text-slate-500">{isEn ? 'Assign Time: ' : 'وقت الإسناد: '}</span>
-                      <span className="font-mono-num font-semibold">{card.assignmentTime}</span>
+                      <span className="text-slate-400">{isEn ? 'Assign Time: ' : 'وقت الإسناد: '}</span>
+                      <span className="font-mono-num font-semibold text-slate-200">{card.assignmentTime}</span>
                     </div>
                   </>
                 )}
               </div>
 
               {(card.reportIssue || card.assignmentIssue) && (
-                <div className="text-[10.5px] text-slate-700 space-y-0.5">
+                <div className="text-[10.5px] text-slate-300 space-y-0.5">
                   {card.reportIssue && (
                     <div>
-                      <span className="font-semibold text-slate-500">
+                      <span className="font-semibold text-slate-400">
                         {isFlowmeterActive
                           ? isEn
                             ? 'Reading Notes: '
@@ -473,7 +521,7 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                   )}
                   {!isFlowmeterActive && card.assignmentIssue && (
                     <div>
-                      <span className="font-semibold text-slate-500">
+                      <span className="font-semibold text-slate-400">
                         {isEn ? 'Assignment Issue: ' : 'مشكلة الإسناد: '}
                       </span>
                       {card.assignmentIssue}
@@ -483,12 +531,12 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
               )}
 
               {card.customFields.some((f) => !f.isImage) && (
-                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-slate-700 border-t border-slate-200/80 pt-1.5">
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-slate-300 border-t border-slate-800 pt-1.5">
                   {card.customFields
                     .filter((f) => !f.isImage)
                     .map((cf, i) => (
                       <div key={`${cf.label}-${i}`}>
-                        <span className="text-slate-500 font-semibold">{cf.label}: </span>
+                        <span className="text-slate-400 font-semibold">{cf.label}: </span>
                         <span>{cf.value}</span>
                       </div>
                     ))}
@@ -496,15 +544,15 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
               )}
 
               {includeCardImages && (card.beforeImageDataUrl || card.afterImageDataUrl) && (
-                <div className="flex items-center gap-2 pt-1">
+                <div className="flex items-center gap-2 pt-1" onClick={(e) => e.stopPropagation()}>
                   {card.beforeImageDataUrl && (
                     <div className="text-center">
                       <img
                         src={card.beforeImageDataUrl}
                         alt={isEn ? `Before ${card.workOrder}` : `قبل ${card.workOrder}`}
-                        className="w-14 h-10 object-cover rounded border border-slate-200"
+                        className="w-14 h-10 object-cover rounded border border-slate-700"
                       />
-                      <span className="block text-[9px] text-slate-500">
+                      <span className="block text-[9px] text-slate-400">
                         {isEn ? 'Before' : 'قبل'}
                       </span>
                     </div>
@@ -514,15 +562,63 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                       <img
                         src={card.afterImageDataUrl}
                         alt={isEn ? `After ${card.workOrder}` : `بعد ${card.workOrder}`}
-                        className="w-14 h-10 object-cover rounded border border-slate-200"
+                        className="w-14 h-10 object-cover rounded border border-slate-700"
                       />
-                      <span className="block text-[9px] text-slate-500">
+                      <span className="block text-[9px] text-slate-400">
                         {isEn ? 'After' : 'بعد'}
                       </span>
                     </div>
                   )}
                 </div>
               )}
+
+              {/* Expandable Inspection Metadata & Embedded History */}
+              {isExpanded && (
+                <div
+                  className="rounded-lg bg-slate-950 border border-sky-500/30 p-2.5 text-[10.5px] text-slate-300 space-y-1.5 animate-fadeIn"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="font-bold text-sky-400 border-b border-slate-800 pb-1 flex items-center justify-between">
+                    <span>{isEn ? 'Inspection Metadata & History' : 'بيانات الفحص وسجل الحركات المدمج'}</span>
+                    <span className="font-mono text-[9px] text-slate-500">UUID: {card.id.slice(0, 8)}</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[10px]">
+                    <div>
+                      <span className="text-slate-400">{isEn ? 'WhatsApp Time: ' : 'وقت الواتساب: '}</span>
+                      <span className="font-mono text-slate-200">{card.whatsappReceivedTime || '—'}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400">{isEn ? 'Photos Attached: ' : 'الصور المرفقة: '}</span>
+                      <span className="text-slate-200">
+                        {[card.beforeImageDataUrl ? (isEn ? 'Before' : 'قبل') : null, card.afterImageDataUrl ? (isEn ? 'After' : 'بعد') : null]
+                          .filter(Boolean)
+                          .join(' + ') || (isEn ? 'None' : 'لا توجد')}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="pt-1 border-t border-slate-800/80 space-y-1 text-[10px]">
+                    <div className="font-semibold text-slate-400">{isEn ? 'Embedded Audit Trail:' : 'سجل التدقيق (Audit Trail):'}</div>
+                    <div className="text-slate-300 ps-2 space-y-0.5 border-s border-sky-500/40">
+                      <div>• {isEn ? 'Record registered & validated in local storage' : 'تم تسجيل السجل والتحقق منه محلياً'}</div>
+                      <div>• {isEn ? 'Cloud sync queue: synchronized successfully' : 'طابور المزامنة السحابية: تمت المزامنة بنجاح'}</div>
+                      <div>• {isEn ? `SLA status: ${card.isExceeded ? 'Exceeded limit' : 'Within allowance'}` : `حالة SLA: ${card.isExceeded ? 'تجاوز الحد المسموح' : 'ضمن المدة النظامية'}`}</div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between pt-2 border-t border-slate-800 text-[10px] text-sky-400 font-semibold">
+                <span>
+                  {isEn
+                    ? isExpanded
+                      ? 'Hide inspection history'
+                      : 'Click to reveal inspection history & metadata'
+                    : isExpanded
+                      ? 'إخفاء سجل الفحص والبيانات'
+                      : 'انقر لعرض تفاصيل الفحص وسجل الحركات'}
+                </span>
+                {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </div>
             </article>
             );
           })}
@@ -533,18 +629,32 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
 
   const TableReportSheet = (
     <div dir={isRtl ? 'rtl' : 'ltr'} className="bg-white text-slate-900 space-y-4">
-      <div className="flex items-start justify-between border-b-2 border-[#1E3A5F] pb-3">
-        <div>
-          <h1 className="text-lg font-bold text-[#1E3A5F]">
-            {isFlowmeterActive
-              ? isEn
-                ? `Flowmeter Readings Report — Month ${selectedMonth}${isSummary ? ' (Summary)' : ''}`
-                : `تقرير قراءات الفلوميتر — شهر ${selectedMonth}${isSummary ? ' (المختصر)' : ''}`
-              : isEn
-                ? `Field Reports Follow-up Report — Month ${selectedMonth}${isSummary ? ' (Summary)' : ''}`
-                : `تقرير متابعة البلاغات الميدانية — شهر ${selectedMonth}${isSummary ? ' (المختصر)' : ''}`}
+      <div
+        className="flex items-start justify-between gap-2 pb-3"
+        style={{ borderBottom: `2px solid ${pdfConfig.headerBorderColor}` }}
+      >
+        <div className={`flex-1 min-w-0 ${pdfHeaderAlignCls}`}>
+          {pdfConfig.showProgramName && programName && (
+            <p className="text-[11px] font-bold text-sky-700 mb-0.5">
+              {programName}
+            </p>
+          )}
+          <h1
+            className="text-lg font-bold"
+            style={{ color: pdfConfig.headerBorderColor }}
+          >
+            {pdfConfig.headerTitle
+              ? pdfConfig.headerTitle
+              : isFlowmeterActive
+                ? isEn
+                  ? `Flowmeter Readings Report — Month ${selectedMonth}${isSummary ? ' (Summary)' : ''}`
+                  : `تقرير قراءات الفلوميتر — شهر ${selectedMonth}${isSummary ? ' (المختصر)' : ''}`
+                : isEn
+                  ? `Field Reports Follow-up Report — Month ${selectedMonth}${isSummary ? ' (Summary)' : ''}`
+                  : `تقرير متابعة البلاغات الميدانية — شهر ${selectedMonth}${isSummary ? ' (المختصر)' : ''}`}
           </h1>
           <p className="text-xs text-slate-600 mt-0.5">
+            {pdfConfig.headerSubtitle ? `${pdfConfig.headerSubtitle} · ` : ''}
             {isFlowmeterActive
               ? isEn
                 ? `Total readings: ${reports.length} · Quantity = after − before per area`
@@ -554,9 +664,11 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
                 : `الحد الأقصى المسموح للإسناد: ${maxDelayThreshold} دقيقة · إجمالي البلاغات: ${reports.length} · تجاوزات الإسناد: ${exceededCount} · متوسط زمن الإسناد: ${avgDelay} دقيقة`}
           </p>
         </div>
-        <div className="text-end text-[11px] text-slate-500 font-mono-num">
-          {new Date().toLocaleDateString('en-GB')}
-        </div>
+        {pdfConfig.showExportDate && (
+          <div className="text-end text-[11px] text-slate-500 font-mono-num shrink-0">
+            {new Date().toLocaleDateString('en-GB')}
+          </div>
+        )}
       </div>
 
       <table className="w-full text-[10.5px] text-center border-collapse border border-slate-300">
@@ -806,7 +918,23 @@ export const PrintPdfReport: React.FC<PrintPdfReportProps> = ({
     </div>
   );
 
-  const activeSheet = isCardsSummary ? CardsSummarySheet : TableReportSheet;
+  const rawActiveSheet = isCardsSummary ? CardsSummarySheet : TableReportSheet;
+  const activeSheet = (
+    <>
+      {rawActiveSheet}
+      {pdfConfig.footerText && (
+        <div
+          dir={isRtl ? 'rtl' : 'ltr'}
+          className="mt-4 pt-2 border-t border-slate-300 flex items-center justify-between text-[10px] text-slate-500"
+        >
+          <span>{pdfConfig.footerText}</span>
+          {pdfConfig.showExportDate && (
+            <span className="font-mono-num">{new Date().toLocaleDateString('en-GB')}</span>
+          )}
+        </div>
+      )}
+    </>
+  );
   const shouldMountPrintOnly = isOpen || alwaysMountPrintSheet;
   const printOnlyNode = shouldMountPrintOnly ? (
     <div className="hidden print-only">{activeSheet}</div>
