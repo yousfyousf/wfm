@@ -644,3 +644,53 @@ test('mergeUpdateCheckResults keeps known 2.0.48 when install re-check comes bac
   assert.equal(merged.hasUpdate, true);
   assert.equal(merged.portableExeSizeBytes, 78116717);
 });
+
+test('preview direct fallback detects a same-version build when GitHub assets were refreshed', async () => {
+  const originalFetch = globalThis.fetch;
+  const assetUpdatedAt = '2026-12-21T00:15:00Z';
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/api/github-updates')) {
+      return new Response('Unavailable', { status: 503 });
+    }
+    if (url.includes('/releases?per_page=30')) {
+      return new Response(JSON.stringify([
+        {
+          tag_name: 'v2.0.96-preview.1',
+          name: 'Preview v2.0.96',
+          prerelease: true,
+          draft: false,
+          published_at: '2026-12-20T18:00:00Z',
+          updated_at: '2026-12-20T18:10:00Z',
+          assets: [
+            {
+              name: 'BalaghatTracker-Setup-x64.exe',
+              browser_download_url: 'https://example.test/setup.exe',
+              updated_at: assetUpdatedAt,
+            },
+            {
+              name: 'BalaghatTracker-Android.apk',
+              browser_download_url: 'https://example.test/app.apk',
+              updated_at: assetUpdatedAt,
+            },
+          ],
+        },
+      ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const result = await checkAppUpdates('2.0.96', undefined, {
+      forceGithub: true,
+      channel: 'preview',
+      localPublishedDate: '2026-12-20T18:00:00Z',
+    });
+    assert.equal(result.latestVersion, '2.0.96');
+    assert.equal(result.hasUpdate, true);
+    assert.equal(result.updateReason, 'newer_publish_date');
+    assert.equal(result.publishedAt, assetUpdatedAt);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

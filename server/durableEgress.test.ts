@@ -386,3 +386,54 @@ test('legacy adapter without version check keeps old load-every-refresh behavior
   assert.ok(loads > before, 'legacy adapter still loads payload on refresh');
   assert.ok(!b.listOwnerTemplates().some((t) => t.id === 'builtin_al_ghazalah_water_distribution'));
 });
+
+test('postgres recovery verifier is replaced and consumed once across concurrent callers', async () => {
+  const verifiers = new Map<string, { verifier: string; expiresAt: string }>();
+  const queries: string[] = [];
+  const pool = {
+    query: async <T = Record<string, unknown>>(
+      sql: string,
+      params: unknown[] = []
+    ): Promise<{ rows: T[] }> => {
+      queries.push(sql);
+      if (sql.startsWith('SELECT 1 FROM wfm_social_store')) return { rows: [] as T[] };
+      if (sql.startsWith('CREATE TABLE')) return { rows: [] as T[] };
+      if (sql.startsWith('INSERT INTO wfm_password_recovery_codes')) {
+        verifiers.set(String(params[0]), {
+          verifier: String(params[1]),
+          expiresAt: String(params[2]),
+        });
+        return { rows: [] as T[] };
+      }
+      if (sql.startsWith('DELETE FROM wfm_password_recovery_codes')) {
+        const accountKey = String(params[0]);
+        const stored = verifiers.get(accountKey);
+        if (
+          stored &&
+          stored.verifier === String(params[1]) &&
+          Date.parse(stored.expiresAt) > Date.now()
+        ) {
+          verifiers.delete(accountKey);
+          return { rows: [{ account_key: accountKey }] as T[] };
+        }
+        return { rows: [] as T[] };
+      }
+      throw new Error(`unexpected query: ${sql}`);
+    },
+  };
+  const adapter = createPostgresSocialAdapterFromPool(pool);
+  const expiry = new Date(Date.now() + 60_000).toISOString();
+
+  await adapter.saveRecoveryCode!('account-hash', 'old-verifier', expiry);
+  await adapter.saveRecoveryCode!('account-hash', 'new-verifier', expiry);
+  assert.equal(await adapter.consumeRecoveryCode!('account-hash', 'old-verifier'), false);
+  const results = await Promise.all([
+    adapter.consumeRecoveryCode!('account-hash', 'new-verifier'),
+    adapter.consumeRecoveryCode!('account-hash', 'new-verifier'),
+  ]);
+  assert.deepEqual(results.sort(), [false, true]);
+  assert.ok(
+    queries.some((sql) => /DELETE FROM wfm_password_recovery_codes[\s\S]*RETURNING account_key/.test(sql)),
+    'consumption is one conditional DELETE ... RETURNING operation, not a read-then-delete race'
+  );
+});

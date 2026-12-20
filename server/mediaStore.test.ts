@@ -52,6 +52,19 @@ test('media store enforces mime/size caps and ownership on attach', () => {
   assert.equal(store.getMedia(added.item.id), undefined);
 });
 
+test('explicit backup restore revives deleted media bytes', () => {
+  const original = createMediaStore();
+  const added = original.addMedia({ ownerKey: 'usr_a', mimeType: 'video/webm', data: fakeVideo(32) });
+  assert.equal(added.ok, true);
+  if (!added.ok) return;
+  assert.equal(original.attachToPost({ postId: 'post_restore', mediaIds: [added.item.id], ownerKey: 'usr_a', isOwner: false }), null);
+  const backup = original.exportSnapshot();
+  assert.equal(original.deleteByPostId('post_restore'), 1);
+  const restored = createMediaStore();
+  assert.equal(restored.importBackupMerge(backup), 1);
+  assert.equal(restored.getMedia(added.item.id)?.dataBase64, added.item.dataBase64);
+});
+
 test('parseByteRange handles open, suffix, and unsatisfiable ranges', () => {
   assert.equal(parseByteRange(undefined, 1000), null);
   assert.deepEqual(parseByteRange('bytes=0-99', 1000), { start: 0, end: 99 });

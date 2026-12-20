@@ -51,6 +51,7 @@ export function createPostgresSocialAdapterFromPool(
   pool: DurablePoolLike
 ): SocialDurableAdapter {
   let tableReady: Promise<void> | null = null;
+  let recoveryCodeTableReady: Promise<void> | null = null;
   let permissionBlockedUntil = 0;
   let lastPermissionError: unknown = null;
   const ensureTable = () => {
@@ -89,11 +90,30 @@ export function createPostgresSocialAdapterFromPool(
     }
     return tableReady;
   };
+  const ensureRecoveryCodeTable = () => {
+    if (!recoveryCodeTableReady) {
+      recoveryCodeTableReady = (async () => {
+        await ensureTable();
+        await pool.query(
+          `CREATE TABLE IF NOT EXISTS wfm_password_recovery_codes (
+             account_key TEXT PRIMARY KEY,
+             verifier TEXT NOT NULL,
+             expires_at TIMESTAMPTZ NOT NULL,
+             updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+           )`
+        );
+      })().catch((err: unknown) => {
+        recoveryCodeTableReady = null;
+        throw err;
+      });
+    }
+    return recoveryCodeTableReady;
+  };
   return {
     async load() {
       await ensureTable();
       const res = await pool.query<{ collection: string; payload: unknown }>(
-        "SELECT collection, payload FROM wfm_social_store WHERE collection NOT IN ('media', 'notesTombstones', 'whatsappImports', 'whatsappSettings', 'userApprovals', 'bannedUsers', 'templates', 'registeredUsers', 'joinRequests', 'telemetryEvents', 'userWorkspaces', 'customerSync')"
+        "SELECT collection, payload FROM wfm_social_store WHERE collection NOT IN ('media', 'notesTombstones', 'whatsappImports', 'whatsappSettings', 'userApprovals', 'bannedUsers', 'templates', 'registeredUsers', 'joinRequests', 'telemetryEvents', 'userWorkspaces', 'customerSync', 'voiceSearchHistory')"
       );
       const out: Partial<Record<SocialCollectionName, unknown>> = {};
       for (const row of res.rows) {
@@ -180,6 +200,28 @@ export function createPostgresSocialAdapterFromPool(
       // Returning the new version lets the saving store skip reloading its
       // own payload on the next refresh.
       return res.rows[0] ? String(res.rows[0].version) : undefined;
+    },
+    async saveRecoveryCode(accountKey, verifier, expiresAt) {
+      await ensureRecoveryCodeTable();
+      await pool.query(
+        `INSERT INTO wfm_password_recovery_codes (account_key, verifier, expires_at, updated_at)
+         VALUES ($1, $2, $3::timestamptz, now())
+         ON CONFLICT (account_key) DO UPDATE
+           SET verifier = EXCLUDED.verifier,
+               expires_at = EXCLUDED.expires_at,
+               updated_at = now()`,
+        [accountKey, verifier, expiresAt]
+      );
+    },
+    async consumeRecoveryCode(accountKey, verifier) {
+      await ensureRecoveryCodeTable();
+      const res = await pool.query<{ account_key: string }>(
+        `DELETE FROM wfm_password_recovery_codes
+         WHERE account_key = $1 AND verifier = $2 AND expires_at > now()
+         RETURNING account_key`,
+        [accountKey, verifier]
+      );
+      return res.rows.length === 1;
     },
     async databaseUsage() {
       try {

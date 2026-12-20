@@ -7,7 +7,15 @@ import {
   getOutboxStatusSnapshot,
   runOrderedOutboxFlush,
   resetOutboxCoordinatorStateForTests,
+  readStorageArrayWithFallbackResult,
 } from './outboxQueue';
+
+const globals = globalThis as unknown as Record<string, unknown>;
+
+function restoreGlobal(name: string, descriptor: PropertyDescriptor | undefined): void {
+  if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+  else delete globals[name];
+}
 
 test('upsertFifoQueueItem adds items in strict FIFO order and deduplicates by id/clientTempId', () => {
   const q: Array<{ id?: string; clientTempId?: string; val: string }> = [];
@@ -122,3 +130,69 @@ test('runOrderedOutboxFlush executes steps in strict sequential order and respec
   resetOutboxCoordinatorStateForTests();
 });
 
+test('reports an unavailable read instead of treating missing storage as an empty queue', async () => {
+  const localStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const indexedDBDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+
+  try {
+    delete globals.localStorage;
+    delete globals.indexedDB;
+
+    const result = await readStorageArrayWithFallbackResult<{ id: string }>(
+      'test-outbox',
+      'test-outbox-idb'
+    );
+
+    assert.deepEqual(result, { ok: false, value: [] });
+  } finally {
+    restoreGlobal('localStorage', localStorageDescriptor);
+    restoreGlobal('indexedDB', indexedDBDescriptor);
+  }
+});
+
+test('uses a valid localStorage queue when IndexedDB is not supported', async () => {
+  const localStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const indexedDBDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+  const queue = [{ id: 'pending-event' }];
+
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: { getItem: () => JSON.stringify(queue) },
+    });
+    delete globals.indexedDB;
+
+    const result = await readStorageArrayWithFallbackResult<{ id: string }>(
+      'test-outbox',
+      'test-outbox-idb'
+    );
+
+    assert.deepEqual(result, { ok: true, value: queue });
+  } finally {
+    restoreGlobal('localStorage', localStorageDescriptor);
+    restoreGlobal('indexedDB', indexedDBDescriptor);
+  }
+});
+
+test('does not resurrect acknowledged events from a stale IndexedDB mirror', async () => {
+  const localStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const indexedDBDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: { getItem: () => '[]' },
+    });
+    Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: {} });
+
+    const result = await readStorageArrayWithFallbackResult<{ id: string }>(
+      'test-outbox',
+      'test-outbox-idb'
+    );
+
+    assert.deepEqual(result, { ok: true, value: [] });
+  } finally {
+    restoreGlobal('localStorage', localStorageDescriptor);
+    restoreGlobal('indexedDB', indexedDBDescriptor);
+  }
+});

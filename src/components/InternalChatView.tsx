@@ -35,7 +35,7 @@ import {
 } from '../utils/telemetrySync';
 import { toUserFacingError } from '../utils/userFacingError';
 import { playInteractionSound } from '../utils/interactionSounds';
-import { backoffDelayMs } from '../utils/adaptiveSync';
+import { backoffDelayMs, socialPollIntervalMs } from '../utils/adaptiveSync';
 import { useLanguage } from '../utils/i18n';
 import {
   setLastSyncError,
@@ -222,10 +222,15 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
     setSendError(null);
     void loadActiveConversation(selectedPeerKey);
 
-    const intervalMs = getNetworkQualitySnapshot().recommendedPollIntervalMs;
+    const intervalMs = socialPollIntervalMs(
+      getNetworkQualitySnapshot().recommendedPollIntervalMs
+    );
     let consecutiveFailures = 0;
     let nextPollAt = 0;
+    let nextSidebarRefreshAt = 0;
+    let pollInFlight = false;
     const pollOnce = () => {
+      if (pollInFlight) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       // Exponential backoff on failures: weak networks get quiet retries,
@@ -234,6 +239,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
       // Skip background polls while every backend origin is in failure
       // cooldown; polling resumes on the first tick after expiry.
       if (areAllBackendEndpointsCoolingDown()) return;
+      pollInFlight = true;
       void fetchChatMessages(selectedPeerKey, { limit: 40 }).then((res) => {
         if (res.ok) {
           consecutiveFailures = 0;
@@ -246,6 +252,10 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
               (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)
             );
           });
+          if (Date.now() >= nextSidebarRefreshAt) {
+            nextSidebarRefreshAt = Date.now() + 15_000;
+            void loadSidebar();
+          }
         } else {
           consecutiveFailures += 1;
           nextPollAt = Date.now() + backoffDelayMs(consecutiveFailures, intervalMs);
@@ -253,8 +263,9 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
       }).catch(() => {
         consecutiveFailures += 1;
         nextPollAt = Date.now() + backoffDelayMs(consecutiveFailures, intervalMs);
+      }).finally(() => {
+        pollInFlight = false;
       });
-      if (consecutiveFailures === 0) void loadSidebar();
     };
 
     const interval = setInterval(pollOnce, intervalMs);

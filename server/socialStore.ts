@@ -247,7 +247,7 @@ export function toPublicPost(post: StoredPost): PublicPost {
   return { ...rest, authorKey: pseudonymizeLegacyKey(rest.authorKey) };
 }
 
-export type SocialCollectionName = 'profiles' | 'posts' | 'chats' | 'comments' | 'tombstones' | 'notes' | 'notesTombstones' | 'media' | 'whatsappImports' | 'whatsappSettings' | 'userApprovals' | 'bannedUsers' | 'templates' | 'registeredUsers' | 'joinRequests' | 'telemetryEvents' | 'userWorkspaces' | 'customerSync' | 'securityBans';
+export type SocialCollectionName = 'profiles' | 'posts' | 'chats' | 'comments' | 'tombstones' | 'notes' | 'notesTombstones' | 'media' | 'whatsappImports' | 'whatsappSettings' | 'userApprovals' | 'bannedUsers' | 'templates' | 'registeredUsers' | 'joinRequests' | 'telemetryEvents' | 'userWorkspaces' | 'customerSync' | 'voiceSearchHistory' | 'securityBans';
 
 export interface SocialDurableAdapter {
   load(): Promise<Partial<Record<SocialCollectionName, unknown>>>;
@@ -273,6 +273,9 @@ export interface SocialDurableAdapter {
   ): Promise<DurableSnapshotLoadResult>;
   /** Database size for early quota warning in the owner dashboard. */
   databaseUsage?(): Promise<{ bytes: number; payloadBytes: number } | null>;
+  /** Atomic one-use recovery-code verifier, shared by all server instances. */
+  saveRecoveryCode?(accountKey: string, verifier: string, expiresAt: string): Promise<void>;
+  consumeRecoveryCode?(accountKey: string, verifier: string): Promise<boolean>;
 }
 
 export function createSocialStore(options?: {
@@ -378,6 +381,7 @@ export function createSocialStore(options?: {
 
   const loadFromDisk = (raw?: Partial<Record<SocialCollectionName, unknown>>) => {
     profiles.clear();
+    for (const key of ['posts', 'comments', 'chats'] as const) tombstones[key].clear();
     const rawArray = (collection: SocialCollectionName, filePath?: string): unknown[] =>
       Array.isArray(raw?.[collection]) ? (raw[collection] as unknown[]) : readJsonArray(filePath);
     const rawTombstones = (raw?.tombstones && typeof raw.tombstones === 'object' && !Array.isArray(raw.tombstones)
@@ -894,9 +898,49 @@ export function createSocialStore(options?: {
    * default. Current data is never deleted by a restore.
    */
   const importSnapshotMerge = (
-    raw: Partial<Record<SocialCollectionName, unknown>>
+    raw: Partial<Record<SocialCollectionName, unknown>>,
+    options?: { resurrectFromBackup?: boolean }
   ): { profiles: number; posts: number; comments: number; chats: number } => {
-    const merged = mergeSnapshots(snapshotRaw(), raw || {});
+    let current = snapshotRaw();
+    if (options?.resurrectFromBackup) {
+      const backupTombstones = raw?.tombstones && typeof raw.tombstones === 'object'
+        ? raw.tombstones as Record<string, unknown>
+        : {};
+      const activeBackupIds = (collection: 'posts' | 'comments' | 'chats'): Set<string> => {
+        const items = Array.isArray(raw?.[collection]) ? raw[collection] as unknown[] : [];
+        const deleted = new Set(
+          Array.isArray(backupTombstones[collection])
+            ? (backupTombstones[collection] as unknown[]).map((id) => sanitizeTextField(id, 80))
+            : []
+        );
+        return new Set(
+          items
+            .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+            .map((item) => sanitizeTextField(item.id, 80))
+            .filter((id) => id && !deleted.has(id))
+        );
+      };
+      const restoreIds = {
+        posts: activeBackupIds('posts'),
+        comments: activeBackupIds('comments'),
+        chats: activeBackupIds('chats'),
+      };
+      const existingTombstones = current.tombstones && typeof current.tombstones === 'object'
+        ? current.tombstones as Record<string, unknown>
+        : {};
+      current = {
+        ...current,
+        tombstones: {
+          posts: (Array.isArray(existingTombstones.posts) ? existingTombstones.posts as unknown[] : [])
+            .filter((id) => !restoreIds.posts.has(sanitizeTextField(id, 80))),
+          comments: (Array.isArray(existingTombstones.comments) ? existingTombstones.comments as unknown[] : [])
+            .filter((id) => !restoreIds.comments.has(sanitizeTextField(id, 80))),
+          chats: (Array.isArray(existingTombstones.chats) ? existingTombstones.chats as unknown[] : [])
+            .filter((id) => !restoreIds.chats.has(sanitizeTextField(id, 80))),
+        },
+      };
+    }
+    const merged = mergeSnapshots(current, raw || {});
     loadFromDisk(merged);
     persistAllCollections();
     ensureWelcomePost();

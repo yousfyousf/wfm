@@ -539,6 +539,9 @@ export function computeAccountSnapshotDigest(input: {
   reports: unknown[];
   customColumns?: unknown[];
   templateReports?: Record<string, unknown[]>;
+  templateSchemas?: unknown;
+  customTemplates?: unknown[];
+  activityLogs?: unknown[];
   notes?: unknown[];
   programName?: string;
   columnTitles?: Record<string, string>;
@@ -575,7 +578,10 @@ export function computeAccountSnapshotDigest(input: {
     input.programName || '',
     JSON.stringify(input.columnTitles || {}),
     JSON.stringify(input.customColumns || []),
-    String((input.notes || []).length),
+    JSON.stringify(input.templateSchemas || {}),
+    JSON.stringify(input.customTemplates || []),
+    JSON.stringify(input.activityLogs || []),
+    JSON.stringify(input.notes || []),
     reportTokens,
     tplTokens,
   ].join('##');

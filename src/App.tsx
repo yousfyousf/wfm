@@ -63,6 +63,11 @@ import {
 } from './utils/reportLogic';
 import { exportReportsToExcelBlob } from './utils/excelExport';
 import { historicalReportFilename } from './utils/exportFilenames';
+import { getDashboardClockNow, synchronizeDashboardClock } from './utils/dashboardClock';
+import {
+  filterReportsForExcel,
+  type ReportExcelFilters,
+} from './utils/reportExportFilters';
 import {
   parseExcelWorkbookBuffer,
   type ExcelImportRowReview,
@@ -267,6 +272,7 @@ import {
 import {
   fetchSyncApprovalStatus,
   loginWithCredentials,
+  recoverOperatorPassword,
   requestSyncAccess,
   type UserApprovalStatusResult,
 } from './utils/userApproval';
@@ -323,6 +329,7 @@ import {
   MAIN_WORKSPACE_TEMPLATE_ID,
   applyFormattingBundleToSchema,
   createSchemaFromTemplate,
+  mergeTemplateWorkspaceSchemaMaps,
   loadTemplateSchemasMap,
   mutateSchemaAddCustomColumn,
   mutateSchemaChangeCustomColumnType,
@@ -543,6 +550,8 @@ export default function App() {
   } = useAppearance();
   const { language, t, isRtl } = useLanguage();
   const [appearanceModalOpen, setAppearanceModalOpen] = useState<boolean>(false);
+  const [appearanceModalInitialTab, setAppearanceModalInitialTab] =
+    useState<'appearance' | 'tools'>('appearance');
   const [syncModalOpen, setSyncModalOpen] = useState<boolean>(false);
   const [sudokuModalOpen, setSudokuModalOpen] = useState<boolean>(false);
   const [programName, setProgramName] = useState<string>(() => getStoredProgramName(language));
@@ -618,6 +627,26 @@ export default function App() {
       }
       return next;
     });
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let stopped = false;
+    const syncClockIfOnline = () => {
+      if (!stopped && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        void synchronizeDashboardClock();
+      }
+    };
+    syncClockIfOnline();
+    const interval = window.setInterval(syncClockIfOnline, 60_000);
+    window.addEventListener('online', syncClockIfOnline);
+    window.addEventListener('focus', syncClockIfOnline);
+    return () => {
+      stopped = true;
+      window.clearInterval(interval);
+      window.removeEventListener('online', syncClockIfOnline);
+      window.removeEventListener('focus', syncClockIfOnline);
+    };
   }, []);
 
   useEffect(() => {
@@ -2283,10 +2312,9 @@ export default function App() {
           }
         }
         if (idbSchemas && typeof idbSchemas === 'object' && Object.keys(idbSchemas).length > 0) {
-          setTemplateSchemasMap((prev) => ({
-            ...filterTombstonedSchemas(idbSchemas),
-            ...prev,
-          }));
+          setTemplateSchemasMap((prev) => filterTombstonedSchemas(
+            mergeTemplateWorkspaceSchemaMaps(prev, filterTombstonedSchemas(idbSchemas))
+          ));
         }
         // ترتيب/عناوين/إخفاء الأعمدة: تعديل المستخدم في localStorage هو المرجع،
         // وIDB للاسترداد فقط عند غياب القيمة المحلية (حتى لا يرجع تعديل محذوف)
@@ -2390,10 +2418,8 @@ export default function App() {
     });
   }, [reports, storageHydrated, appLockEnabled, isAppLocked]);
 
-  // Auto-sync for every user (Youssef 2026-12-18 20:26): on startup the
-  // saved name + phone register on the server automatically, sync is
-  // approved automatically, and the user appears in the dashboard. Entry
-  // is never blocked; only an owner suspension/ban stops sync.
+  // Only inspect existing sync status on startup. A new device opts in with
+  // its password and waits for owner approval before a session is requested.
   useEffect(() => {
     if (syncCheckedRef.current || !storageHydrated || isAppLocked) return;
     const op = operatorProfileRef.current;
@@ -2402,18 +2428,14 @@ export default function App() {
     let cancelled = false;
     void hydrateSecureTokenStorage([OPERATOR_SESSION_STORAGE_KEY, DEVICE_SECRET_STORAGE_KEY])
       .catch(() => undefined)
-      .then(() =>
-        requestSyncAccess({ operatorName: op.name.trim(), operatorPhone: op.phone.trim() })
-      )
-      .catch(() => undefined)
       .then(() => fetchSyncApprovalStatus())
       .then((res) => {
         if (cancelled) return;
         if (res.status === 'pending') {
           setSyncNotice(
             language === 'en'
-              ? 'Activating automatic sync for your account. You can keep using the app normally.'
-              : 'جاري تفعيل المزامنة التلقائية لحسابك. تقدر تستخدم البرنامج بشكل طبيعي.'
+              ? 'Your sync request is waiting for owner approval. The app remains available locally.'
+              : 'طلب المزامنة بانتظار موافقة المالك. تقدر تستخدم البرنامج محلياً.'
           );
         } else if (res.status === 'suspended') {
           setSyncNotice(
@@ -3294,6 +3316,7 @@ export default function App() {
       const name = (opName || profile.name || operatorProfileRef.current.name || '').trim();
       const phone = (opPhone || profile.phone || operatorProfileRef.current.phone || '').trim();
       if (!name || !phone || isAppLocked) return;
+      if (!hasCachedOperatorToken()) return;
 
       accountDeltaSyncInFlightRef.current = true;
       try {
@@ -3433,9 +3456,14 @@ export default function App() {
         const current =
           prevMap[targetId] ||
           createSchemaFromTemplate(targetId, matchedTab?.template, excelStyleConfig);
+        const updated = updater(current);
         return {
           ...prevMap,
-          [targetId]: updater(current),
+          [targetId]: {
+            ...updated,
+            revision: (current.revision || 0) + 1,
+            updatedAt: getDashboardClockNow().toISOString(),
+          },
         };
       });
     },
@@ -3698,7 +3726,11 @@ export default function App() {
       setAppliedTemplateTabs(tabs);
       setTemplateSchemasMap((prevMap) => ({
         ...prevMap,
-        [targetTabId]: createSchemaFromTemplate(targetTabId, tpl, excelStyleConfig),
+          [targetTabId]: {
+            ...createSchemaFromTemplate(targetTabId, tpl, excelStyleConfig),
+            revision: 1,
+            updatedAt: tpl.updatedAt || getDashboardClockNow().toISOString(),
+          },
       }));
       setExcelSpecTargetId(targetTabId);
       setActiveTab(targetTabId);
@@ -3805,6 +3837,7 @@ export default function App() {
     }
 
     const initialQueue = overrideQueue || syncQueueRef.current;
+    const inFlightIds = new Set(initialQueue.map((item) => item.id));
     if (!initialQueue || initialQueue.length === 0) {
       setIsSyncFlushing(false);
       return true;
@@ -3837,9 +3870,15 @@ export default function App() {
         username: opName || undefined,
         userPhone: opPhone || undefined,
         onQueueUpdated: (workingQueue) => {
-          syncQueueRef.current = workingQueue;
-          setSyncQueue(workingQueue);
-          saveSyncQueue(workingQueue);
+          const addedWhileFlushing = syncQueueRef.current.filter(
+            (item) => !inFlightIds.has(item.id)
+          );
+          const reconciled = Array.from(
+            new Map([...workingQueue, ...addedWhileFlushing].map((item) => [item.id, item])).values()
+          );
+          syncQueueRef.current = reconciled;
+          setSyncQueue(reconciled);
+          void saveSyncQueue(reconciled);
         },
         onIssue: (msg) => {
           if (!msg) {
@@ -4274,7 +4313,7 @@ export default function App() {
           assignmentIssue: resolvedDraft.assignmentIssue.trim(),
           assignmentDelayMinutes: delayMins,
           monthYear,
-          updatedAt: new Date().toISOString(),
+          updatedAt: getDashboardClockNow().toISOString(),
         } as ReportRecord,
         { operatorName: opName, operatorPhone: opPhone },
         { isUpdate: true }
@@ -4316,7 +4355,7 @@ export default function App() {
       setDismissedAlertIds([]);
       void triggerOsPushForReports([updatedRec]);
     } else {
-      const nowIso = new Date().toISOString();
+      const nowIso = getDashboardClockNow().toISOString();
       const newRecord = bindRecordToAccount(
         {
           id: `rep-${Date.now()}`,
@@ -4735,7 +4774,8 @@ export default function App() {
     });
   };
 
-  const handleExportExcel = async () => {
+  const handleExportExcel = async (filters?: ReportExcelFilters) => {
+    const exportRecords = filters ? filterReportsForExcel(reports, filters) : reports;
     const baseName = (settings.excelFilename || 'متابعة البلاغات.xlsx').replace(
       /\.xlsx$/i,
       ''
@@ -4752,15 +4792,17 @@ export default function App() {
         : 'الكل';
     const defaultFilename =
       exportMode === 'selected_month'
-        ? `${baseName}_${suffix}.xlsx`
-        : historicalReportFilename(reports);
+        ? `${baseName}_${suffix}${filters ? '_مصفّى' : ''}.xlsx`
+        : historicalReportFilename(exportRecords);
 
     setPendingSaveFileRequest({
-      title: 'حفظ ملف تصدير البلاغات (.xlsx)',
+      title: filters
+        ? 'حفظ ملف تصدير البلاغات المصفّى (.xlsx)'
+        : 'حفظ ملف تصدير البلاغات (.xlsx)',
       defaultFilename,
       extension: 'xlsx',
       onConfirm: async (finalFilename) => {
-        const blob = await exportReportsToExcelBlob(reports, customColumns, {
+        const blob = await exportReportsToExcelBlob(exportRecords, customColumns, {
           mode: exportMode,
           selectedMonth,
           exportFormat: 'detailed',
@@ -4785,8 +4827,8 @@ export default function App() {
         trackExportActivity({
           format: 'excel',
           filename: finalFilename,
-          details: `بتصدير ملف إكسيل للبلاغات (${finalFilename}) - إجمالي السجلات: ${reports.length}`,
-          recordsCount: reports.length,
+          details: `بتصدير ملف إكسيل للبلاغات (${finalFilename}) - إجمالي السجلات: ${exportRecords.length}`,
+          recordsCount: exportRecords.length,
         });
       },
     });
@@ -5150,7 +5192,7 @@ export default function App() {
           bindRecordToAccount(
             {
               ...rec,
-              updatedAt: rec.updatedAt || rec.createdAt || new Date().toISOString(),
+              updatedAt: rec.updatedAt || rec.createdAt || getDashboardClockNow().toISOString(),
             },
             { operatorName: opName, operatorPhone: opPhone }
           )
@@ -5338,7 +5380,7 @@ export default function App() {
               id: rec.id,
               operatorName: rec.operatorName || undefined,
               operatorPhone: rec.operatorPhone || undefined,
-              updatedAt: new Date().toISOString(),
+              updatedAt: getDashboardClockNow().toISOString(),
             },
             { operatorName: opName, operatorPhone: opPhone },
             { isUpdate: true }
@@ -5354,7 +5396,7 @@ export default function App() {
         bindRecordToAccount(
           normalizeReportRecord({
             ...sanitized,
-            updatedAt: sanitized.updatedAt || sanitized.createdAt || new Date().toISOString(),
+            updatedAt: sanitized.updatedAt || sanitized.createdAt || getDashboardClockNow().toISOString(),
           }),
           { operatorName: opName, operatorPhone: opPhone }
         )
@@ -5960,7 +6002,10 @@ export default function App() {
 
             <AppearanceTriggerButton
               appearance={appearance}
-              onClick={() => setAppearanceModalOpen(true)}
+              onClick={() => {
+                setAppearanceModalInitialTab('appearance');
+                setAppearanceModalOpen(true);
+              }}
               testId="header-appearance-btn"
             />
 
@@ -6335,6 +6380,7 @@ export default function App() {
 
               <ReportsTable
                 reports={filteredReports}
+                allReportsForExport={reports}
                 alertSettings={settings}
                 months={availableMonths}
                 selectedMonth={selectedMonth}
@@ -6930,6 +6976,11 @@ export default function App() {
           });
         }}
         onClose={() => setSettingsOpen(false)}
+        onBack={() => {
+          setSettingsOpen(false);
+          setAppearanceModalInitialTab('tools');
+          setAppearanceModalOpen(true);
+        }}
         onSave={(next) => {
           setSettings(next);
           setOsPushPermission(getBrowserNotificationPermission());
@@ -7227,6 +7278,7 @@ export default function App() {
         isOpen={appearanceModalOpen}
         appearance={appearance}
         isDarkMode={isDarkMode}
+        initialTab={appearanceModalInitialTab}
         autoLowSpecEvaluation={autoLowSpecEvaluation}
         onSelectPreset={(presetId) => {
           selectPreset(presetId);
@@ -7386,11 +7438,6 @@ export default function App() {
           setOperatorProfile(nextProfile);
           operatorProfileRef.current = nextProfile;
           saveOperatorProfile(nextProfile);
-          void ensureOperatorSessionToken({
-            forceRefresh: true,
-            operatorPhone: nextProfile.phone,
-            operatorName: nextProfile.name,
-          });
           const cleanName = nextProfile.name.trim();
           const cleanPhone = nextProfile.phone.trim();
           if (cleanName) {
@@ -7403,61 +7450,67 @@ export default function App() {
               summary: `تسجيل دخول / تحديث بيانات المستخدم (${cleanName})`,
             });
             logActivity(loginEntry, { skipRemoteTelemetry: true });
-            enqueueAndSyncAction({
-              actionType: 'LOGIN',
-              summary: loginEntry.summary,
-              description: `قام المستخدم (${cleanName}) بتسجيل الدخول وتوثيق هويته في النظام`,
-              activityLog: loginEntry,
-              overrideUsername: cleanName,
-              overridePhone: cleanPhone,
-            });
-            void triggerLoginBackup(cleanName, cleanPhone);
-            void runBackgroundAccountDeltaSync(cleanName, cleanPhone);
+            if (hasCachedOperatorToken()) {
+              enqueueAndSyncAction({
+                actionType: 'LOGIN',
+                summary: loginEntry.summary,
+                description: `قام المستخدم (${cleanName}) بتسجيل الدخول وتوثيق هويته في النظام`,
+                activityLog: loginEntry,
+                overrideUsername: cleanName,
+                overridePhone: cleanPhone,
+              });
+              void triggerLoginBackup(cleanName, cleanPhone);
+              void runBackgroundAccountDeltaSync(cleanName, cleanPhone);
+            }
           }
         }}
         onClose={() => setUserRegModalOpen(false)}
         onSaved={async (nextProfile, credentials) => {
-          // Auto-sync for every user: name + phone register and sync
-          // automatically (password optional). Failure never blocks entry.
+          // Local profile setup does not activate sync; only the password
+          // opt-in submits a complete owner-approval request.
           if (!credentials) {
-            void requestSyncAccess({
-              operatorName: nextProfile.name,
-              operatorPhone: nextProfile.phone,
-            })
-              .then(() => ensureOperatorSessionToken({ forceRefresh: true }))
-              .catch(() => undefined);
             return { ok: true };
           }
           syncCheckedRef.current = true;
           try {
-            const login = await loginWithCredentials({
-              operatorName: nextProfile.name,
-              operatorPhone: nextProfile.phone,
-              password: credentials.password,
-            });
-            if (login.ok) {
+            if (credentials.mode === 'recover') {
+              const recovered = await recoverOperatorPassword({
+                operatorName: nextProfile.name,
+                operatorPhone: nextProfile.phone,
+                recoveryCode: credentials.recoveryCode || '',
+                newPassword: credentials.password,
+              });
+              if (!recovered.ok) {
+                return { ok: false, error: recovered.error || (language === 'en' ? 'Account recovery failed.' : 'تعذرت استعادة الحساب.') };
+              }
+              const recoveredLogin = await loginWithCredentials({
+                operatorName: nextProfile.name,
+                operatorPhone: nextProfile.phone,
+                password: credentials.password,
+              });
+              if (!recoveredLogin.ok) {
+                return {
+                  ok: false,
+                  error: language === 'en'
+                    ? 'Password was recovered. Sign in again with the new password.'
+                    : 'تمت استعادة كلمة المرور. سجّل الدخول مجدداً بكلمة المرور الجديدة.',
+                };
+              }
               setSyncNotice(
                 language === 'en'
-                  ? 'Synchronization is active on this device.'
-                  : 'المزامنة مفعّلة على هذا الجهاز.'
+                  ? 'Account recovered and synchronization is active on this device.'
+                  : 'تمت استعادة الحساب وتفعيل المزامنة على هذا الجهاز.'
               );
               setCommunityRefreshKey((k) => k + 1);
-              return { ok: true };
-            }
-            if (login.code === 'password_change_required') {
-              setPasswordGateMode('change');
+              void runBackgroundAccountDeltaSync(nextProfile.name, nextProfile.phone);
               return { ok: true };
             }
             const submitted = await requestSyncAccess({
               operatorName: nextProfile.name,
               operatorPhone: nextProfile.phone,
               password: credentials.password,
+              requireOwnerApproval: true,
             });
-            if (submitted.status === 'approved') {
-              const res = await fetchSyncApprovalStatus();
-              decidePasswordGate(res);
-              return { ok: true };
-            }
             if (submitted.status === 'pending') {
               setSyncNotice(
                 language === 'en'
@@ -7474,13 +7527,35 @@ export default function App() {
               );
               return { ok: true };
             }
-            setSyncNotice(
-              submitted.error ||
-                (language === 'en'
-                  ? 'Could not send the sync request. You can retry from your profile; the app works normally without sync.'
-                  : 'تعذر إرسال طلب المزامنة. تقدر تعيد المحاولة من بياناتك، والبرنامج يعمل عادياً بدون مزامنة.')
-            );
-            return { ok: true };
+            if (submitted.status !== 'approved') {
+              setSyncNotice(
+                submitted.error ||
+                  (language === 'en'
+                    ? 'Could not send the sync request. You can retry from your profile; the app works normally without sync.'
+                    : 'تعذر إرسال طلب المزامنة. تقدر تعيد المحاولة من بياناتك، والبرنامج يعمل عادياً بدون مزامنة.')
+              );
+              return { ok: true };
+            }
+            const login = await loginWithCredentials({
+              operatorName: nextProfile.name,
+              operatorPhone: nextProfile.phone,
+              password: credentials.password,
+            });
+            if (login.ok) {
+              setSyncNotice(
+                language === 'en'
+                  ? 'Synchronization is active on this device.'
+                  : 'المزامنة مفعّلة على هذا الجهاز.'
+              );
+              setCommunityRefreshKey((k) => k + 1);
+              void runBackgroundAccountDeltaSync(nextProfile.name, nextProfile.phone);
+              return { ok: true };
+            }
+            if (login.code === 'password_change_required') {
+              setPasswordGateMode('change');
+              return { ok: true };
+            }
+            return { ok: false, error: login.error || (language === 'en' ? 'Could not activate synchronization.' : 'تعذر تفعيل المزامنة.') };
           } catch {
             setSyncNotice(
               language === 'en'
@@ -7715,6 +7790,7 @@ export default function App() {
           }
 
           // Isolate custom / domain-preset template into its own side tab & schema without mutating لوحة البلاغات globals
+          const generatedAtIso = getDashboardClockNow().toISOString();
           const generatedTpl: PublicSharedTemplate = {
             id: `custom_preset_${cleanName.slice(0, 24)}`,
             name: cleanName,
@@ -7733,8 +7809,8 @@ export default function App() {
             excelStyle: excelStyleConfig,
             analyticsLayout: { panels: analyticsPanels },
             createdByName: operatorProfile.name || (language === 'en' ? 'Local' : 'محلي'),
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            createdAt: generatedAtIso,
+            updatedAt: generatedAtIso,
             isActive: true,
             trialsCount: 1,
           };
@@ -7747,7 +7823,11 @@ export default function App() {
           setAppliedTemplateTabs(tabs);
           setTemplateSchemasMap((prevMap) => ({
             ...prevMap,
-            [targetTabId]: createSchemaFromTemplate(targetTabId, generatedTpl, excelStyleConfig),
+            [targetTabId]: {
+              ...createSchemaFromTemplate(targetTabId, generatedTpl, excelStyleConfig),
+              revision: 1,
+              updatedAt: generatedTpl.updatedAt || generatedAtIso,
+            },
           }));
           setExcelSpecTargetId(targetTabId);
           setActiveTab(targetTabId);

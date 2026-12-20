@@ -268,13 +268,18 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
           },
           isDashboardAuthenticated: false,
           onOpenDashboardLogin: () => {},
+          onBack: () => {},
           onClose: () => {},
           onSave: () => {},
         })
       );
+      expect(settingsHtml).toContain('data-testid="settings-modal-back-btn"');
+      expect(settingsHtml).toContain('العودة إلى الشاشة السابقة');
       expect(settingsHtml).toContain('data-testid="settings-dashboard-access-card"');
       expect(settingsHtml).toContain('data-testid="settings-dashboard-status-badge"');
       expect(settingsHtml).toContain('data-testid="settings-dashboard-login-btn"');
+      expect(appSource).toContain("setAppearanceModalInitialTab('tools')");
+      expect(appSource).toContain('initialTab={appearanceModalInitialTab}');
     });
   });
 
@@ -440,9 +445,21 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
       expect(tableHtml).toContain('data-testid="dynamic-filter-value-select"');
       expect(tableHtml).toContain('data-testid="dynamic-filter-value-input"');
       expect(tableHtml).toContain('data-testid="dynamic-filter-add-btn"');
+      expect(tableHtml).toContain('data-testid="export-excel-with-filters-btn"');
       expect(tableHtml).toContain('بحث شامل في جميع أعمدة وبيانات الجدول');
       expect(tableHtml).not.toContain('voice-search-btn');
       expect(tableHtml).not.toContain('البحث الصوتي');
+
+      const reportsTableSource = readProjectTextFile('src/components/ReportsTable.tsx');
+      expect(reportsTableSource).toContain('data-testid="export-filter-modal"');
+      expect(reportsTableSource).toContain('label={isEn ? \'Report type\' : \'نوع البلاغ\'}');
+      expect(reportsTableSource).toContain('label={isEn ? \'Report issue\' : \'مشكلة البلاغ\'}');
+      expect(reportsTableSource).toContain('تضمين المحدد');
+      expect(reportsTableSource).toContain('استبعاد المحدد');
+      expect(reportsTableSource).toContain('onExportExcel(activeExportFilters)');
+      expect(reportsTableSource).toContain('onClick={() => onExportExcel()}');
+      const reportExportFilterSource = readProjectTextFile('src/utils/reportExportFilters.ts');
+      expect(reportExportFilterSource).toContain('filterReportsForExcel');
 
       const customizerHtml = renderToString(
         React.createElement(ProgramCustomizerModal, {
@@ -474,4 +491,3 @@ describe('UI Environment [Chrome Desktop Browser — 1440x900]', () => {
     });
   });
 });
-

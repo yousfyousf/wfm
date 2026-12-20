@@ -34,7 +34,7 @@ interface UserRegistrationModalProps {
   onSave: (nextProfile: OperatorProfile) => void;
   onSaved?: (
     nextProfile: OperatorProfile,
-    credentials?: { password: string; mode: 'sync' }
+    credentials?: { password: string; mode: 'sync' | 'recover'; recoveryCode?: string }
   ) => void | Promise<{ ok: boolean; error?: string } | void>;
   onRestoreFromDashboard?: (
     result: WorkspaceRestoreResult
@@ -61,6 +61,8 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [syncEnabled, setSyncEnabled] = useState(false);
+  const [recoveryMode, setRecoveryMode] = useState(false);
+  const [recoveryCode, setRecoveryCode] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const [isRestoring, setIsRestoring] = useState(false);
   const [restoreStatus, setRestoreStatus] = useState<string | null>(null);
@@ -73,6 +75,8 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
       setPassword('');
       setConfirmPassword('');
       setSyncEnabled(false);
+      setRecoveryMode(false);
+      setRecoveryCode('');
       setErrorMessage('');
       setRestoreStatus(null);
     }
@@ -94,12 +98,12 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
 
     // Entry needs only name + phone. A password is asked solely when the
     // user opts into synchronization (owner-approved in the dashboard).
-    if (syncEnabled) {
+    if (syncEnabled || recoveryMode) {
       if (password.length < 6) {
         setErrorMessage(
           isEn
-            ? 'Sync password must be at least 6 characters.'
-            : 'يلزم أن تكون كلمة سر المزامنة 6 أحرف على الأقل.'
+            ? 'Password must be at least 6 characters.'
+            : 'يلزم أن تكون كلمة السر 6 أحرف على الأقل.'
         );
         return;
       }
@@ -107,6 +111,10 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
         setErrorMessage(isEn ? 'Passwords do not match.' : 'كلمتا السر غير متطابقتين.');
         return;
       }
+    }
+    if (recoveryMode && !recoveryCode.trim()) {
+      setErrorMessage(isEn ? 'Enter the temporary recovery code.' : 'أدخل رمز الاستعادة المؤقت.');
+      return;
     }
     const nextProfile = {
       name: name.trim(),
@@ -120,7 +128,11 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
     try {
       const outcome = await onSaved?.(
         nextProfile,
-        syncEnabled ? { password, mode: 'sync' as const } : undefined
+        recoveryMode
+          ? { password, mode: 'recover' as const, recoveryCode: recoveryCode.trim() }
+          : syncEnabled
+            ? { password, mode: 'sync' as const }
+            : undefined
       );
       if (outcome && !outcome.ok) {
         // Wrong credentials etc.: stay open so the user can correct them.
@@ -135,6 +147,7 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
     }
     setPassword('');
     setConfirmPassword('');
+    setRecoveryCode('');
     onClose();
   };
 
@@ -347,6 +360,7 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                   </div>
                 </div>
 
+                {!recoveryMode && (
                 <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white/60 dark:bg-slate-900/50 p-3 space-y-3" data-testid="user-reg-sync-section">
                   <label className="flex items-center gap-2.5 text-xs font-bold text-slate-800 dark:text-slate-100 cursor-pointer">
                     <input
@@ -400,7 +414,83 @@ export const UserRegistrationModal: React.FC<UserRegistrationModalProps> = ({
                       </div>
                     </div>
                   )}
-                </div>
+              </div>
+                )}
+
+                {!recoveryMode ? (
+                  <button
+                    type="button"
+                    data-testid="user-reg-open-recovery"
+                    onClick={() => {
+                      setSyncEnabled(false);
+                      setPassword('');
+                      setConfirmPassword('');
+                      setRecoveryMode(true);
+                      setErrorMessage('');
+                    }}
+                    className="text-xs font-bold text-sky-700 dark:text-sky-300 hover:underline"
+                  >
+                    {isEn ? 'Forgot your password? Recover account' : 'نسيت كلمة المرور؟ دخول واستعادة الحساب'}
+                  </button>
+                ) : (
+                  <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/20 p-3 space-y-3" data-testid="user-reg-recovery-section">
+                    <div>
+                      <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                        {isEn ? 'Sign in & recover account' : 'دخول واستعادة الحساب'}
+                      </h3>
+                      <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {isEn
+                          ? 'Contact the system owner for a temporary recovery code, then set a new password. Your account and workspace stay the same.'
+                          : 'تواصل مع مالك النظام ليولّد لك رمزاً مؤقتاً، ثم عيّن كلمة مرور جديدة. يبقى حسابك وبيانات مساحة عملك كما هما.'}
+                      </p>
+                    </div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {isEn ? 'Temporary recovery code' : 'رمز الاستعادة المؤقت'}
+                      <input
+                        data-testid="user-reg-recovery-code-input"
+                        type="text"
+                        autoComplete="off"
+                        value={recoveryCode}
+                        onChange={(e) => { setRecoveryCode(e.target.value); if (errorMessage) setErrorMessage(''); }}
+                        className="mt-1 w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-base sm:text-xs font-mono text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] focus:outline-none"
+                        required
+                      />
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        {isEn ? 'New password' : 'كلمة المرور الجديدة'}
+                        <input
+                          data-testid="user-reg-recovery-password-input"
+                          type="password"
+                          autoComplete="new-password"
+                          value={password}
+                          onChange={(e) => { setPassword(e.target.value); if (errorMessage) setErrorMessage(''); }}
+                          className="mt-1 w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-base sm:text-xs text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] focus:outline-none"
+                          required
+                        />
+                      </label>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        {isEn ? 'Confirm new password' : 'تأكيد كلمة المرور الجديدة'}
+                        <input
+                          data-testid="user-reg-recovery-confirm-input"
+                          type="password"
+                          autoComplete="new-password"
+                          value={confirmPassword}
+                          onChange={(e) => { setConfirmPassword(e.target.value); if (errorMessage) setErrorMessage(''); }}
+                          className="mt-1 w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-base sm:text-xs text-slate-900 dark:text-slate-100 focus:border-[#1E3A5F] focus:outline-none"
+                          required
+                        />
+                      </label>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => { setRecoveryMode(false); setRecoveryCode(''); setPassword(''); setConfirmPassword(''); }}
+                      className="text-xs font-semibold text-slate-600 dark:text-slate-300 hover:underline"
+                    >
+                      {isEn ? 'Back to sync registration' : 'العودة إلى تسجيل المزامنة'}
+                    </button>
+                  </div>
+                )}
 
                 {errorMessage && (
                   <p

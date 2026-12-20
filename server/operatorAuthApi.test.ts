@@ -11,6 +11,7 @@ import { createUserApprovalStore, hashDeviceSecret } from './telemetryStore.ts';
 const SECRET_A = 'a'.repeat(64);
 const SECRET_B = 'b'.repeat(64);
 const SECRET_LEGACY = 'c'.repeat(64);
+const SECRET_OWNER_APPROVAL = 'd'.repeat(64);
 const PASSWORD = 'correct horse battery';
 const SIGNING_SECRET = 'operator-auth-api-test-secret';
 
@@ -110,6 +111,41 @@ test(
         }
       }
       assert.ok(ready, `server did not start:\n${serverLog}`);
+
+      // Explicit password-based opt-in stays pending through status/session
+      // checks until an owner approves it; the password never leaves storage.
+      let ownerRequest = await call('POST', '/api/sync-requests', {
+        userKey: 'dev_owner_pending',
+        deviceId: 'dev_owner_pending',
+        operatorName: 'طلب موافقة',
+        operatorPhone: '0557777777',
+        deviceSecretHash: hashDeviceSecret(SECRET_OWNER_APPROVAL),
+        password: PASSWORD,
+        requireOwnerApproval: true,
+      });
+      assert.equal(ownerRequest.status, 200);
+      assert.equal(ownerRequest.json.status, 'pending');
+      assert.equal(ownerRequest.json.hasPassword, true);
+      assert.ok(!ownerRequest.text.includes(PASSWORD));
+      ownerRequest = await call('GET', '/api/user-approval/status?userKey=dev_owner_pending', undefined, {
+        'x-device-secret': SECRET_OWNER_APPROVAL,
+      });
+      assert.equal(ownerRequest.json.status, 'pending', 'auto-approval must respect explicit owner intent');
+      ownerRequest = await call('POST', '/api/operator/session', {
+        deviceId: 'dev_owner_pending',
+        operatorPhone: '0557777777',
+      }, { 'x-device-secret': SECRET_OWNER_APPROVAL });
+      assert.equal(ownerRequest.status, 403);
+      assert.equal(ownerRequest.json.code, 'approval_required');
+      ownerRequest = await call('POST', '/api/dashboard/users/dev_owner_pending/approve', {}, ownerHeaders);
+      assert.equal(ownerRequest.status, 200);
+      assert.equal(ownerRequest.json.status, 'approved');
+      ownerRequest = await call('POST', '/api/operator/session', {
+        deviceId: 'dev_owner_pending',
+        operatorPhone: '0557777777',
+      }, { 'x-device-secret': SECRET_OWNER_APPROVAL });
+      assert.equal(ownerRequest.status, 200, 'session becomes available after explicit approval');
+      assert.ok(ownerRequest.json.operatorToken);
 
       // 1) Auto-sync: first registration needs name + phone only (password optional) and is approved automatically.
       let r = await call('POST', '/api/dashboard/user-requests', {
@@ -281,6 +317,91 @@ test(
       assert.equal(r.status, 200);
       assert.ok(r.json.operatorToken);
 
+      // Recovery code is owner-issued, temporary, and usable from an unbound device.
+      r = await call('GET', '/api/dashboard/user-requests', undefined, ownerHeaders);
+      const legacyPublicId = r.json.requests.find((x: any) => x.userKey === 'dev_legacy')?.publicId;
+      assert.ok(legacyPublicId);
+      const unauthorizedIssue = await call(
+        'POST',
+        '/api/dashboard/users/dev_legacy/password/recovery-code',
+        {}
+      );
+      assert.equal(unauthorizedIssue.status, 401);
+
+      const firstRecovery = await call(
+        'POST',
+        '/api/dashboard/users/dev_legacy/password/recovery-code',
+        {},
+        ownerHeaders
+      );
+      assert.equal(firstRecovery.status, 200);
+      assert.equal(firstRecovery.json.code.length, 32);
+      assert.ok(firstRecovery.json.expiresAt);
+      const secondRecovery = await call(
+        'POST',
+        '/api/dashboard/users/dev_legacy/password/recovery-code',
+        {},
+        ownerHeaders
+      );
+      assert.equal(secondRecovery.status, 200);
+      assert.notEqual(secondRecovery.json.code, firstRecovery.json.code);
+
+      let recoveryAttempt = await call('POST', '/api/operator/password/recover', {
+        operatorName: 'مستخدم قديم',
+        operatorPhone: '0552222222',
+        recoveryCode: firstRecovery.json.code,
+        newPassword: 'recovered password',
+      });
+      assert.equal(recoveryAttempt.status, 401, 'replacement invalidates previous code');
+      assert.equal(recoveryAttempt.json.code, 'invalid_credentials');
+      const genericRecoveryError = recoveryAttempt.json.error;
+      recoveryAttempt = await call('POST', '/api/operator/password/recover', {
+        operatorName: 'اسم غير صحيح',
+        operatorPhone: '0552222222',
+        recoveryCode: secondRecovery.json.code,
+        newPassword: 'recovered password',
+      });
+      assert.equal(recoveryAttempt.status, 401);
+      assert.equal(recoveryAttempt.json.error, genericRecoveryError);
+
+      recoveryAttempt = await call('POST', '/api/operator/password/recover', {
+        operatorName: 'مستخدم قديم',
+        operatorPhone: '0552222222',
+        recoveryCode: secondRecovery.json.code,
+        newPassword: 'recovered password',
+      });
+      assert.equal(recoveryAttempt.status, 200);
+      assert.equal(recoveryAttempt.json.ok, true);
+      assert.ok(!recoveryAttempt.text.includes(secondRecovery.json.code));
+      assert.ok(!recoveryAttempt.text.includes('recoveryCodeHash'));
+      r = await call('POST', '/api/operator/login', {
+        deviceId: 'dev_recovered',
+        operatorName: 'مستخدم قديم',
+        operatorPhone: '0552222222',
+        password: 'recovered password',
+        deviceSecretHash: hashDeviceSecret(SECRET_B),
+      }, { 'x-device-secret': SECRET_B });
+      assert.equal(r.status, 200);
+      assert.ok(r.json.operatorToken);
+      const recoveredStatus = await call('GET', '/api/user-approval/status?userKey=dev_recovered', undefined, {
+        'x-device-secret': SECRET_B,
+      });
+      assert.equal(recoveredStatus.json.status, 'approved');
+      r = await call('GET', '/api/dashboard/user-requests', undefined, ownerHeaders);
+      const recoveredPublicId = r.json.requests.find((x: any) => x.userKey === 'dev_legacy')?.publicId;
+      assert.equal(recoveredPublicId, legacyPublicId);
+      const replay = await call('POST', '/api/operator/password/recover', {
+        operatorName: 'مستخدم قديم',
+        operatorPhone: '0552222222',
+        recoveryCode: secondRecovery.json.code,
+        newPassword: 'replayed password',
+      });
+      assert.equal(replay.status, 401);
+      assert.equal(replay.json.code, 'invalid_credentials');
+      r = await call('GET', '/api/dashboard/user-requests', undefined, ownerHeaders);
+      assert.ok(!r.text.includes('recoveryCodeHash'));
+      assert.ok(!r.text.includes('recoveryCodeExpiresAt'));
+
       // 8) Owner force-change, then reset; dashboard never shows the password.
       r = await call(
         'POST',
@@ -378,7 +499,7 @@ test(
           {
             deviceId: 'dev_lock',
             operatorName: 'مستخدم قديم',
-            operatorPhone: '0552222222',
+            operatorPhone: '0553333333',
             password: 'wrong password',
             deviceSecretHash: hashDeviceSecret(SECRET_B),
           },
@@ -392,7 +513,7 @@ test(
         {
           deviceId: 'dev_lock',
           operatorName: 'مستخدم قديم',
-          operatorPhone: '0552222222',
+          operatorPhone: '0553333333',
           password: PASSWORD,
           deviceSecretHash: hashDeviceSecret(SECRET_B),
         },

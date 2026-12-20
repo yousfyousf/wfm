@@ -15,6 +15,7 @@ struct AppState {
 #[derive(Deserialize)]
 struct UpdatesQuery {
     currentVersion: Option<String>,
+    channel: Option<String>,
 }
 
 async fn github_updates_handler(
@@ -24,6 +25,7 @@ async fn github_updates_handler(
     let params = CheckParams {
         current_version: query.currentVersion.clone(),
         local_published_date: None,
+        channel: query.channel.clone(),
     };
     let res = state.client.check_latest_from_github(params).await;
     Json(serde_json::to_value(res).unwrap())
@@ -38,7 +40,10 @@ async fn github_download_files_handler(
     State(state): State<AppState>,
     query: Query<DownloadFilesQuery>,
 ) -> Json<serde_json::Value> {
-    let res = state.client.download_latest_github_files(query.targetVersion.clone()).await;
+    let res = state
+        .client
+        .download_latest_github_files(query.targetVersion.clone())
+        .await;
     Json(serde_json::to_value(res).unwrap())
 }
 
@@ -49,7 +54,10 @@ async fn main() {
 
     let app = Router::new()
         .route("/api/github-updates", get(github_updates_handler))
-        .route("/api/github-download-files", get(github_download_files_handler))
+        .route(
+            "/api/github-download-files",
+            get(github_download_files_handler),
+        )
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3001").await.unwrap();

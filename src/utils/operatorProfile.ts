@@ -15,14 +15,17 @@ import {
   extractSemver,
   formatVersion,
   fetchRemoteVersionJson,
+  getUpdateChannelPreference,
   getEffectiveLocalPublishedTimestamp,
   pickNewestTimestamp,
   saveInstalledPublishedTimestamp,
+  saveUpdateChannelPreference,
   verifyVersionAgainstRemote,
   notifyUserOfUpdateVersion,
   type PublishDateComparison,
   type VersionManifest,
   type VersionNotificationPayload,
+  type UpdateChannel,
 } from './versionTracker';
 import { createPreUpgradeBackup } from './appStorage';
 import { ResumableApkDownload } from './resumableApkDownload';
@@ -32,6 +35,8 @@ export {
   LOCKED_UPDATE_REPO,
   formatVersion,
   fetchRemoteVersionJson,
+  getUpdateChannelPreference,
+  saveUpdateChannelPreference,
   verifyVersionAgainstRemote,
   notifyUserOfUpdateVersion,
   comparePublishTimestamps,
@@ -39,7 +44,7 @@ export {
   getEffectiveLocalPublishedTimestamp,
   saveInstalledPublishedTimestamp,
 };
-export type { PublishDateComparison, VersionManifest, VersionNotificationPayload };
+export type { PublishDateComparison, VersionManifest, VersionNotificationPayload, UpdateChannel };
 
 export const DEFAULT_OPERATOR_PROFILE: OperatorProfile = {
   name: '',
@@ -185,6 +190,8 @@ export interface AppUpdateCheckResult {
     | 'mock';
   commitSha?: string;
   noticeMessage?: string;
+  channel?: UpdateChannel;
+  isPrerelease?: boolean;
 }
 
 export function formatReleaseAssetSize(
@@ -298,6 +305,7 @@ interface LocalVersionJson {
   exeDownloadUrl?: string;
   apkDownloadUrl?: string;
   publishedDate?: string;
+  publishedAt?: string;
 }
 
 export function formatUpdateSpeed(bytesPerSec: number | undefined | null, lang: 'ar' | 'en' = 'ar'): string | null {
@@ -340,10 +348,11 @@ export function parseGitHubAssetDigest(digest: unknown): string | undefined {
 export async function checkAppUpdates(
   currentVersion: string = CURRENT_APP_VERSION,
   mockTargetVersion?: string,
-  options?: { forceGithub?: boolean; localPublishedDate?: string; ignoreSkippedVersion?: boolean }
+  options?: { forceGithub?: boolean; localPublishedDate?: string; ignoreSkippedVersion?: boolean; channel?: UpdateChannel }
 ): Promise<AppUpdateCheckResult> {
   const now = new Date();
   const checkedAt = now.toLocaleString('ar-SA');
+  const channel = options?.channel || getUpdateChannelPreference();
   // A skipped version only silences automatic/background checks. A manual
   // check (user pressed "check again") must offer the update again —
   // otherwise the window claims "up to date" while GitHub is newer and
@@ -376,7 +385,7 @@ export async function checkAppUpdates(
   let localVersionMeta: LocalVersionJson | null = null;
   try {
     // 1) Check server-hosted ./version.json first (unless forceGithub is requested)
-    if (!options?.forceGithub) {
+    if (!options?.forceGithub && channel === 'stable') {
       const localVersionRes = await fetch('./version.json', { cache: 'no-store' });
       if (localVersionRes.ok) {
         const localData = (await localVersionRes.json()) as LocalVersionJson;
@@ -415,7 +424,7 @@ export async function checkAppUpdates(
     typeof window !== 'undefined' && window.location?.protocol === 'file:';
   if (!isFileProtocol) {
     try {
-      const qParams = new URLSearchParams({ currentVersion });
+      const qParams = new URLSearchParams({ currentVersion, channel });
       if (localVersionMeta?.publishedDate) {
         qParams.set('localPublishedDate', localVersionMeta.publishedDate);
       }
@@ -447,6 +456,8 @@ export async function checkAppUpdates(
           publishedDate?: string;
           commitSha?: string;
           dateComparison?: 'remote_newer' | 'same' | 'local_newer';
+          channel?: UpdateChannel;
+          isPrerelease?: boolean;
         };
 
         if (gh && gh.status === 'ok') {
@@ -493,6 +504,8 @@ export async function checkAppUpdates(
             checkedAt,
             source: 'github',
             commitSha: gh.commitSha,
+            channel: gh.channel || channel,
+            isPrerelease: gh.isPrerelease,
           };
           // A proxy "no update" answer is not proof: when the cloud
           // server's GitHub API access is rate-limited it answers ok
@@ -536,23 +549,36 @@ export async function checkAppUpdates(
     const directHeaders: Record<string, string> = { Accept: 'application/vnd.github.v3+json' };
 
     const latestRes = await fetch(
-      `https://api.github.com/repos/${repoTarget}/releases/latest`,
+      channel === 'preview'
+        ? `https://api.github.com/repos/${repoTarget}/releases?per_page=30`
+        : `https://api.github.com/repos/${repoTarget}/releases/latest`,
       { headers: directHeaders, cache: 'no-store' }
     );
     if (latestRes.ok) {
-      releaseData = (await latestRes.json()) as Record<string, unknown>;
+      const releasePayload = await latestRes.json();
+      if (channel === 'preview' && Array.isArray(releasePayload)) {
+        releaseData = (releasePayload as Array<Record<string, unknown>>).find(
+          (release) => release.prerelease === true && release.draft !== true
+        ) || null;
+      } else if (releasePayload && typeof releasePayload === 'object') {
+        releaseData = releasePayload as Record<string, unknown>;
+      }
     } else {
       if (latestRes.status === 404) sawNotFound = true;
       const listRes = await fetch(
         `https://api.github.com/repos/${repoTarget}/releases?per_page=5`,
         { headers: directHeaders, cache: 'no-store' }
       );
-      if (listRes.ok) {
-        const list = (await listRes.json()) as unknown;
-        if (Array.isArray(list) && list.length > 0) {
-          releaseData = list[0] as Record<string, unknown>;
-          sawNotFound = false;
-        }
+        if (listRes.ok) {
+          const list = (await listRes.json()) as unknown;
+          if (Array.isArray(list) && list.length > 0) {
+            releaseData = channel === 'preview'
+              ? (list as Array<Record<string, unknown>>).find(
+                  (release) => release.prerelease === true && release.draft !== true
+                ) || null
+              : list[0] as Record<string, unknown>;
+            if (releaseData) sawNotFound = false;
+          }
       } else if (listRes.status === 404) {
         sawNotFound = true;
       }
@@ -562,6 +588,7 @@ export async function checkAppUpdates(
     // Raw manifest first: no GitHub API rate limit / auth involved, so a
     // throttled API can no longer hide a newer release.
     try {
+      if (channel === 'preview') throw new Error('Preview releases do not use the stable manifest');
       const rawRes = await fetch(
         `https://raw.githubusercontent.com/${repoTarget}/main/public/version.json`,
         { cache: 'no-store' }
@@ -576,7 +603,7 @@ export async function checkAppUpdates(
     } catch {
       // fall through to API contents below
     }
-    for (const filePath of remoteManifest ? [] : ['public/version.json', 'version.json', 'package.json']) {
+    for (const filePath of channel === 'preview' || remoteManifest ? [] : ['public/version.json', 'version.json', 'package.json']) {
       try {
         const manifestRes = await fetch(
           `https://api.github.com/repos/${repoTarget}/contents/${filePath}`,
@@ -607,7 +634,7 @@ export async function checkAppUpdates(
       }
     }
 
-    if (releaseData || remoteManifest) {
+    if (releaseData || (channel === 'stable' && remoteManifest)) {
       const tagStr =
         typeof releaseData?.tag_name === 'string' ? releaseData.tag_name : '';
       const relName =
@@ -618,11 +645,20 @@ export async function checkAppUpdates(
         typeof releaseData?.published_at === 'string'
           ? releaseData.published_at
           : '';
+      const relUpdatedAt =
+        typeof releaseData?.updated_at === 'string'
+          ? releaseData.updated_at
+          : '';
+      const releaseAssetTimestamps = Array.isArray(releaseData?.assets)
+        ? (releaseData.assets as Array<{ created_at?: string; updated_at?: string }>).flatMap(
+            (asset) => [asset.updated_at, asset.created_at]
+          )
+        : [];
 
       const candidates = [
         extractSemverFromText(tagStr),
         extractSemverFromText(relName),
-        extractSemverFromText(remoteManifest?.version),
+        channel === 'stable' ? extractSemverFromText(remoteManifest?.version) : '',
       ].filter(Boolean);
 
       const latestVersion =
@@ -636,11 +672,19 @@ export async function checkAppUpdates(
       const cmp = compareSemver(currentVersion, latestVersion);
       const newerSemver = cmp > 0;
       const isSameSemver = cmp === 0;
-      const relDate = (
-        relPublishedAt ||
-        remoteManifest?.publishedDate ||
-        now.toISOString()
-      ).slice(0, 10);
+      const relPublishedTimestamp = pickNewestTimestamp(
+        relUpdatedAt,
+        relPublishedAt,
+        ...releaseAssetTimestamps,
+        remoteManifest?.publishedAt,
+        remoteManifest?.publishedDate
+      );
+      const relDate = (relPublishedTimestamp || now.toISOString()).slice(0, 10);
+      const dateComparison = comparePublishTimestamps(
+        options?.localPublishedDate || localVersionMeta?.publishedDate,
+        relPublishedTimestamp || relDate
+      );
+      const isNewerByDate = isSameSemver && dateComparison === 'remote_newer';
 
       let exeUrl = PINNED_EXE_DOWNLOAD_URL;
       let apkUrl = PINNED_APK_DOWNLOAD_URL;
@@ -659,6 +703,8 @@ export async function checkAppUpdates(
           browser_download_url?: string;
           size?: number;
           digest?: string;
+          created_at?: string;
+          updated_at?: string;
         }>;
         const exeAsset =
           assets.find(
@@ -689,6 +735,8 @@ export async function checkAppUpdates(
 
       const releaseTitle = newerSemver
         ? remoteManifest?.releaseTitle || relName || `تحديث جديد متاح (v${latestVersion})`
+        : isNewerByDate
+        ? relName || `يتوفر بناء أحدث بنفس الإصدار (v${latestVersion})`
         : cmp < 0
         ? `نسختك الحالية (v${currentVersion}) أحدث من مستودع GitHub (v${latestVersion})`
         : isSameSemver
@@ -699,19 +747,21 @@ export async function checkAppUpdates(
         ? remoteManifest?.releaseNotes ||
           relBody ||
           'يتوفر تحديث جديد جاهز للتحميل والتثبيت داخل البرنامج.'
+        : isNewerByDate
+        ? relBody || `تم نشر بناء أحدث للإصدار بتاريخ ${relDate}.`
         : cmp < 0
         ? `الإصدار المتاح على GitHub حالياً هو v${latestVersion} بتاريخ ${relDate}. نسختك الحالية أحدث ولا يوجد تحديث أرفع.`
         : `الإصدار وتاريخ النشر (${relDate}) متطابقان مع مستودع GitHub ولا يوجد إصدار أحدث.`;
 
       const isSkipped = isVersionSkipped(latestVersion);
-      const hasUpdate = newerSemver && !isSkipped;
+      const hasUpdate = (newerSemver || isNewerByDate) && !isSkipped;
 
       return {
         currentVersion,
         latestVersion,
         hasUpdate,
-        isSkippedVersion: isSkipped && newerSemver,
-        ...(hasUpdate ? { updateReason: 'newer_version' as const } : {}),
+        isSkippedVersion: isSkipped && (newerSemver || isNewerByDate),
+        ...(hasUpdate ? { updateReason: isNewerByDate ? 'newer_publish_date' as const : 'newer_version' as const } : {}),
         releaseTitle,
         releaseNotes,
         exeDownloadUrl: exeUrl,
@@ -726,9 +776,31 @@ export async function checkAppUpdates(
         ...(exeSha256 ? { exeSha256 } : {}),
         ...(apkSha256 ? { apkSha256 } : {}),
         publishedDate: relDate,
+        publishedAt: relPublishedTimestamp || undefined,
         localPublishedDate: localVersionMeta?.publishedDate,
+        dateComparison,
         checkedAt,
         source: 'github',
+        channel,
+        isPrerelease: releaseData?.prerelease === true,
+      };
+    }
+
+    if (sawNotFound && channel === 'preview') {
+      const previewUrl = `https://github.com/${repoTarget}/releases/download/preview-build`;
+      return {
+        currentVersion,
+        latestVersion: currentVersion,
+        hasUpdate: false,
+        releaseTitle: 'لا يوجد إصدار معاينة منشور حالياً',
+        releaseNotes: 'ستظهر تحديثات المعاينة هنا فور نشر إصدار تجريبي جديد.',
+        exeDownloadUrl: `${previewUrl}/BalaghatTracker-Setup-x64.exe`,
+        apkDownloadUrl: `${previewUrl}/BalaghatTracker-Android.apk`,
+        publishedDate: now.toISOString().slice(0, 10),
+        checkedAt,
+        source: 'github',
+        channel,
+        isPrerelease: false,
       };
     }
 
@@ -754,6 +826,23 @@ export async function checkAppUpdates(
   // 4) Graceful fallback: a proxy "no update" answer that direct GitHub
   // verification could neither confirm nor refute, then offline defaults.
   if (proxyNoUpdateResult) return proxyNoUpdateResult;
+  if (channel === 'preview') {
+    const previewUrl = `https://github.com/${LOCKED_UPDATE_REPO}/releases/download/preview-build`;
+    return {
+      currentVersion,
+      latestVersion: currentVersion,
+      hasUpdate: false,
+      releaseTitle: 'تعذر فحص إصدارات المعاينة',
+      releaseNotes: 'تعذر الاتصال بصفحة إصدارات المعاينة. أعد المحاولة عند توفر اتصال بالإنترنت.',
+      exeDownloadUrl: `${previewUrl}/BalaghatTracker-Setup-x64.exe`,
+      apkDownloadUrl: `${previewUrl}/BalaghatTracker-Android.apk`,
+      publishedDate: now.toISOString().slice(0, 10),
+      checkedAt,
+      source: 'offline',
+      channel,
+      isPrerelease: false,
+    };
+  }
   return {
     currentVersion,
     latestVersion: extractSemverFromText(localVersionMeta?.version) || currentVersion,
@@ -851,6 +940,7 @@ export async function performInAppUpdate(
       CURRENT_APP_VERSION;
     let targetVer =
       extractSemver(updateInfo?.latestVersion) || currentVer;
+    const channel: UpdateChannel = updateInfo?.channel || getUpdateChannelPreference();
 
     const isStaticOrigin =
       typeof window !== 'undefined' &&
@@ -875,6 +965,7 @@ export async function performInAppUpdate(
     const verification = await verifyVersionAgainstRemote({
       currentVersion: currentVer,
       localPublishedDate: localEffectivePublishedTs,
+      channel,
     });
 
     // Re-verification may only raise the target, never lower it below the

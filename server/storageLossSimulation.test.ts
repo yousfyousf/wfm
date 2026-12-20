@@ -131,6 +131,67 @@ test(
       r = await call('POST', '/api/dashboard/users/dev_sim/approve', {}, ownerHeaders);
       assert.equal(r.status, 200, r.text);
       assert.equal(r.json.status, 'approved');
+      r = await call(
+        'POST',
+        '/api/operator/session',
+        { deviceId: 'dev_sim', operatorPhone: '0553333333', password: PASSWORD },
+        { 'x-device-secret': DEVICE_SECRET }
+      );
+      assert.equal(r.status, 200, r.text);
+      const publicId = r.json.canonicalKey as string;
+      assert.ok(publicId);
+      assert.equal(r.json.canonicalKey, publicId);
+      let operatorHeaders = { 'x-operator-token': r.json.operatorToken as string };
+
+      r = await call('POST', '/api/telemetry/snapshot', {
+        deviceId: 'dev_sim',
+        operatorName: 'مستخدم المحاكاة',
+        operatorPhone: '0553333333',
+        version: '2.0.36',
+        reports: [{ id: 'report_account_restore', workOrder: 'WO-ACCOUNT-RESTORE', createdAt: '2026-12-20T10:00:00.000Z' }],
+      }, operatorHeaders);
+      assert.equal(r.status, 200, r.text);
+      r = await call('POST', '/api/customer-sync/diff', {
+        deviceId: 'dev_sim',
+        operatorName: 'مستخدم المحاكاة',
+        operatorPhone: '0553333333',
+        knownVersion: 0,
+        changed: [{ key: 'customer_account_restore', name: 'عميل استعادة النسخة' }],
+      }, operatorHeaders);
+      assert.equal(r.status, 200, r.text);
+      const noteRestoreFixture = {
+        id: 'note_account_restore',
+        title: 'ملاحظة الاستعادة',
+        content: 'تعود من النسخة السابقة',
+        color: 'sky',
+        pinned: false,
+        checklist: [],
+        createdAt: '2026-12-20T10:00:00.000Z',
+        updatedAt: '2026-12-20T10:00:00.000Z',
+      };
+      r = await call('PUT', '/api/notes', {
+        deviceId: 'dev_sim',
+        operatorName: 'مستخدم المحاكاة',
+        operatorPhone: '0553333333',
+        notes: [noteRestoreFixture],
+        deletedNoteIds: [],
+      }, operatorHeaders);
+      assert.equal(r.status, 200, r.text);
+      const voiceTranscript = {
+        id: 'voice_account_restore',
+        text: 'ابحث عن العداد في الحي',
+        createdAt: '2026-12-20T10:30:00.000Z',
+      };
+      r = await call('PUT', '/api/voice-search-history', {
+        deviceId: 'dev_sim', history: [voiceTranscript],
+      }, operatorHeaders);
+      assert.equal(r.status, 200, r.text);
+      assert.deepEqual(r.json.history, [voiceTranscript]);
+      r = await call('GET', '/api/voice-search-history');
+      assert.ok(r.status === 401 || r.status === 403, `expected auth failure, got ${r.status}`);
+      r = await call('GET', '/api/voice-search-history', undefined, operatorHeaders);
+      assert.equal(r.status, 200, r.text);
+      assert.deepEqual(r.json.history, [voiceTranscript]);
 
       // Owner edits the pinned welcome post (title + text).
       r = await call('GET', '/api/dashboard/posts', undefined, ownerHeaders);
@@ -179,8 +240,70 @@ test(
         'backup carries the approved user with credential hash'
       );
       assert.ok(
+        backup.data.userWorkspaces.some((w: any) =>
+          w.userKey === publicId && w.reports.some((report: any) => report.id === 'report_account_restore')
+        ),
+        'workspace backup is keyed by stable account publicId'
+      );
+      assert.equal(
+        backup.data.customerSync.entries.customer_account_restore.record.name,
+        'عميل استعادة النسخة'
+      );
+      assert.ok(backup.data.notes[publicId].some((note: any) => note.id === 'note_account_restore'));
+      assert.ok(backup.data.voiceSearchHistory[publicId].some((item: any) => item.id === 'voice_account_restore'));
+      assert.ok(
         backup.data.posts.some((p: any) => p.id === WELCOME_PINNED_POST_ID && p.text === PINNED_TEXT)
       );
+
+      // Older backups used device IDs as workspace/note keys. Keep the
+      // approved account record so restore can migrate those keys to publicId.
+      backup.data.userWorkspaces[0].userKey = 'dev_sim';
+      backup.data.notes.dev_sim = backup.data.notes[publicId];
+      delete backup.data.notes[publicId];
+      backup.data.voiceSearchHistory.dev_sim = backup.data.voiceSearchHistory[publicId];
+      delete backup.data.voiceSearchHistory[publicId];
+
+      // Delete these records after the backup. Ordinary sync honors the new
+      // tombstones; explicitly restoring this backup brings them back.
+      r = await call('DELETE', `/api/dashboard/users/${publicId}/reports/report_account_restore`, {
+        mode: 'dashboard_and_user',
+      }, ownerHeaders);
+      assert.equal(r.status, 200, r.text);
+      r = await call('POST', '/api/customer-sync/diff', {
+        deviceId: 'dev_sim', operatorName: 'مستخدم المحاكاة', operatorPhone: '0553333333',
+        knownVersion: 0, deletedKeys: ['customer_account_restore'],
+      }, operatorHeaders);
+      assert.equal(r.status, 200, r.text);
+      r = await call('PUT', '/api/notes', {
+        deviceId: 'dev_sim', operatorName: 'مستخدم المحاكاة', operatorPhone: '0553333333',
+        notes: [], deletedNoteIds: ['note_account_restore'],
+      }, operatorHeaders);
+      assert.equal(r.status, 200, r.text);
+      r = await call('DELETE', `/api/dashboard/posts/${normalPostId}`, undefined, ownerHeaders);
+      assert.equal(r.status, 200, r.text);
+
+      r = await call('POST', '/api/dashboard/full-backup/restore', { backup }, ownerHeaders);
+      assert.equal(r.status, 200, r.text);
+      assert.ok(r.json.counts.userWorkspaces >= 1);
+      assert.ok(r.json.counts.customerSyncEntries >= 1);
+      r = await call('POST', '/api/workspace/restore', {
+        operatorName: 'مستخدم المحاكاة', operatorPhone: '0553333333',
+      }, operatorHeaders);
+      assert.equal(r.status, 200, r.text);
+      assert.ok(r.json.reports.some((report: any) => report.id === 'report_account_restore'));
+      r = await call('GET', '/api/notes', undefined, operatorHeaders);
+      assert.equal(r.status, 200, r.text);
+      assert.ok(r.json.notes.some((note: any) => note.id === 'note_account_restore'));
+      r = await call('GET', '/api/voice-search-history', undefined, operatorHeaders);
+      assert.equal(r.status, 200, r.text);
+      assert.ok(r.json.history.some((item: any) => item.id === 'voice_account_restore'));
+      r = await call('POST', '/api/customer-sync/diff', {
+        deviceId: 'dev_sim', operatorName: 'مستخدم المحاكاة', operatorPhone: '0553333333', knownVersion: 0,
+      }, operatorHeaders);
+      assert.equal(r.status, 200, r.text);
+      assert.ok(r.json.incoming.some((record: any) => record.key === 'customer_account_restore'));
+      r = await call('GET', '/api/dashboard/posts', undefined, ownerHeaders);
+      assert.ok(r.json.posts.some((p: any) => p.id === normalPostId), 'deleted post is restored from backup');
 
       // ---- Republish without DATABASE_URL: DATA_DIR wiped entirely. ----
       await stopServer();
@@ -254,6 +377,8 @@ test(
       );
       assert.equal(r.status, 200, r.text);
       assert.ok(r.json.operatorToken);
+      assert.equal(r.json.canonicalKey, publicId, 'password login after restore resolves to the same account ID');
+      operatorHeaders = { 'x-operator-token': r.json.operatorToken as string };
 
       r = await call('GET', '/api/dashboard/posts', undefined, ownerHeaders);
       const pinnedFinal = r.json.posts.find((p: any) => p.id === WELCOME_PINNED_POST_ID);

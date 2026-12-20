@@ -302,6 +302,26 @@ export function createMediaStore(options?: {
     return removed;
   };
 
+  const exportSnapshot = (): StoredMediaItem[] =>
+    JSON.parse(JSON.stringify([...items.values()])) as StoredMediaItem[];
+
+  /** Explicit backup restore revives media present in the chosen snapshot. */
+  const importBackupMerge = (raw: unknown): number => {
+    if (!Array.isArray(raw)) return 0;
+    let restored = 0;
+    for (const value of raw.slice(0, MAX_MEDIA_ITEMS)) {
+      const item = sanitizeMediaItem(value);
+      if (!item || Buffer.from(item.dataBase64, 'base64').length !== item.sizeBytes) continue;
+      const previous = items.get(item.id);
+      const nextBytes = totalBytes() - (previous?.sizeBytes || 0) + item.sizeBytes;
+      if ((!previous && items.size >= MAX_MEDIA_ITEMS) || nextBytes > MAX_MEDIA_TOTAL_BYTES) continue;
+      items.set(item.id, item);
+      restored += 1;
+    }
+    if (restored > 0) persist();
+    return restored;
+  };
+
   const flushPersistence = async (): Promise<void> => {
     await pendingPersistence;
     if (persistenceError) {
@@ -316,6 +336,8 @@ export function createMediaStore(options?: {
     getMedia,
     attachToPost,
     deleteByPostId,
+    exportSnapshot,
+    importBackupMerge,
     pruneOrphans,
     refreshFromDurable,
     flushPersistence,

@@ -347,3 +347,76 @@ test('throttled GitHub API with no manifest is an error, never ok/no-update', as
   assert.equal(res.ok, false);
   assert.equal(res.status, 'rate_limited');
 });
+
+test('preview channel selects only a published prerelease and accepts a newer same-version build', async () => {
+  const requestedUrls: string[] = [];
+  const client = createGitHubUpdatesClient({
+    getEnv: () => ({}),
+    fetchImpl: (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes('/releases?per_page=30')) {
+        return new Response(JSON.stringify([
+          { tag_name: 'v2.0.96', name: 'Stable 2.0.96', prerelease: false, draft: false },
+          {
+            tag_name: 'v2.0.95-beta.2',
+            name: 'Preview 2.0.95 beta 2',
+            prerelease: true,
+            draft: false,
+            published_at: '2026-12-21T10:00:00Z',
+            assets: [
+              { name: 'BalaghatTracker-Setup-x64.exe', browser_download_url: 'https://github.com/yousfyousf/wfm/releases/download/v2.0.95-beta.2/BalaghatTracker-Setup-x64.exe' },
+            ],
+          },
+        ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch,
+  });
+
+  const res = await client.checkLatestFromGitHub({
+    currentVersion: '2.0.95',
+    localPublishedDate: '2026-12-20T10:00:00Z',
+    channel: 'preview',
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.channel, 'preview');
+  assert.equal(res.isPrerelease, true);
+  assert.equal(res.releaseTag, 'v2.0.95-beta.2');
+  assert.equal(res.hasUpdate, true);
+  assert.equal(res.updateReason, 'newer_publish_date');
+  assert.ok(res.exeDownloadUrl.includes('/v2.0.95-beta.2/'));
+  assert.equal(requestedUrls.some((url) => url.includes('/releases/latest')), false);
+  assert.equal(requestedUrls.some((url) => url.includes('/contents/')), false);
+  assert.equal(requestedUrls.some((url) => url.includes('raw.githubusercontent.com')), false);
+});
+
+test('preview channel reports no prerelease and never falls back to stable release metadata', async () => {
+  const requestedUrls: string[] = [];
+  const client = createGitHubUpdatesClient({
+    getEnv: () => ({}),
+    fetchImpl: (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes('/releases?per_page=30')) {
+        return new Response(JSON.stringify([
+          { tag_name: 'v2.0.96', name: 'Stable 2.0.96', prerelease: false, draft: false },
+        ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch,
+  });
+
+  const res = await client.checkLatestFromGitHub({ currentVersion: '2.0.95', channel: 'preview' });
+  assert.equal(res.ok, true);
+  assert.equal(res.channel, 'preview');
+  assert.equal(res.isPrerelease, false);
+  assert.equal(res.hasUpdate, false);
+  assert.equal(res.latestVersion, '2.0.95');
+  assert.match(res.releaseTitle, /لا يوجد إصدار معاينة/);
+  assert.ok(res.exeDownloadUrl.includes('/preview-build/'));
+  assert.equal(requestedUrls.some((url) => url.includes('/releases/latest')), false);
+  assert.equal(requestedUrls.some((url) => url.includes('/contents/')), false);
+  assert.equal(requestedUrls.some((url) => url.includes('raw.githubusercontent.com')), false);
+});

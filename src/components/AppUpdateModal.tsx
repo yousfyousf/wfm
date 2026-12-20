@@ -24,9 +24,12 @@ import {
   pauseActiveUpdateDownload,
   performInAppUpdate,
   resumeActiveUpdateDownload,
+  getUpdateChannelPreference,
+  saveUpdateChannelPreference,
   skipAppUpdateVersion,
   type AppUpdateCheckResult,
   type InAppUpdateProgress,
+  type UpdateChannel,
 } from '../utils/operatorProfile';
 import { getAppDownloadLinks } from '../utils/runtimeEnv';
 import { useLanguage } from '../utils/i18n';
@@ -62,10 +65,12 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
   const [localProgress, setLocalProgress] = useState<InAppUpdateProgress | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [isPaused, setIsPaused] = useState(false);
+  const [updateChannel, setUpdateChannel] = useState<UpdateChannel>(() => getUpdateChannelPreference());
 
   useEffect(() => {
     if (isOpen) {
       setLocalError(null);
+      setUpdateChannel(getUpdateChannelPreference());
       if (!externalUpdating) setLocalProgress(null);
     }
   }, [isOpen, externalUpdating]);
@@ -82,6 +87,13 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
   const isUpdating = externalUpdating ?? localUpdating;
   const progress = externalProgress ?? localProgress;
   const errorMsg = externalError ?? localError;
+
+  const handleChannelChange = (channel: UpdateChannel) => {
+    if (isUpdating || isChecking || channel === updateChannel) return;
+    setUpdateChannel(channel);
+    saveUpdateChannelPreference(channel);
+    if (onCheckAgain) void onCheckAgain();
+  };
 
   const links = getAppDownloadLinks();
   const isHttpUrl = (val?: string) => Boolean(val && /^https?:\/\//i.test(val));
@@ -247,6 +259,53 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
             </div>
 
             <div className="p-5 space-y-4">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white/70 dark:bg-slate-900/40 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    {isEn ? 'Update channel' : 'قناة التحديث'}
+                  </span>
+                  <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-1" role="group" aria-label={isEn ? 'Update channel' : 'قناة التحديث'}>
+                    <button
+                      type="button"
+                      data-testid="update-channel-stable"
+                      aria-pressed={updateChannel === 'stable'}
+                      disabled={isUpdating || isChecking}
+                      onClick={() => handleChannelChange('stable')}
+                      className={`rounded-md px-3 py-1.5 text-[11px] font-semibold transition-colors disabled:opacity-60 ${updateChannel === 'stable' ? 'bg-white dark:bg-slate-700 text-sky-800 dark:text-sky-200 shadow-sm' : 'text-slate-600 dark:text-slate-300'}`}
+                    >
+                      {isEn ? 'Stable' : 'مستقرة'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="update-channel-preview"
+                      aria-pressed={updateChannel === 'preview'}
+                      disabled={isUpdating || isChecking}
+                      onClick={() => handleChannelChange('preview')}
+                      className={`rounded-md px-3 py-1.5 text-[11px] font-semibold transition-colors disabled:opacity-60 ${updateChannel === 'preview' ? 'bg-white dark:bg-slate-700 text-amber-800 dark:text-amber-200 shadow-sm' : 'text-slate-600 dark:text-slate-300'}`}
+                    >
+                      {isEn ? 'Beta / Preview' : 'تجريبية / معاينة'}
+                    </button>
+                  </div>
+                </div>
+                <p className="mt-2 text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
+                  {updateChannel === 'preview'
+                    ? isEn
+                      ? 'Preview builds may be unfinished. Only GitHub prereleases are checked.'
+                      : 'قد تكون إصدارات المعاينة غير مكتملة؛ سيُفحص فقط ما نُشر كإصدار تجريبي.'
+                    : isEn
+                    ? 'Stable checks only published stable releases.'
+                    : 'يفحص هذا الخيار الإصدارات المستقرة المنشورة فقط.'}
+                  {' · '}
+                  <a
+                    href="https://github.com/yousfyousf/wfm/releases?q=is%3Aprerelease"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-sky-700 dark:text-sky-300 underline underline-offset-2"
+                  >
+                    {isEn ? 'Preview releases' : 'إصدارات المعاينة'}
+                  </a>
+                </p>
+              </div>
               {isChecking && !updateInfo ? (
                 <div
                   data-testid="update-modal-checking-state"

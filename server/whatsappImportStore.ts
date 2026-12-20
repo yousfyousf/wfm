@@ -109,6 +109,8 @@ export function createWhatsAppImportStore(options?: {
   const durableAdapter = options?.durableAdapter || null;
   let items: WhatsAppImportItem[] = [];
   let pendingPersistence: Promise<void> = Promise.resolve();
+  let localPersistenceError: Error | null = null;
+  let durablePersistenceError: Error | null = null;
   let lastDurableLoadAt = 0;
   const importsVersion = createDurableVersionTracker('whatsappImports');
 
@@ -126,8 +128,9 @@ export function createWhatsAppImportStore(options?: {
     if (filePath) {
       try {
         atomicWriteJsonSync(filePath, items);
-      } catch {
-        // durable adapter below remains authoritative when configured
+        localPersistenceError = null;
+      } catch (err) {
+        localPersistenceError = err instanceof Error ? err : new Error(String(err));
       }
     }
     if (durableAdapter) {
@@ -137,9 +140,11 @@ export function createWhatsAppImportStore(options?: {
           importsVersion.noteSaved(
             await durableAdapter.save('whatsappImports', snapshot)
           );
+          durablePersistenceError = null;
         })
-        .catch(() => {
+        .catch((err) => {
           importsVersion.noteSaveFailed();
+          durablePersistenceError = err instanceof Error ? err : new Error(String(err));
         });
     }
   };
@@ -156,9 +161,13 @@ export function createWhatsAppImportStore(options?: {
       const raw = loaded.payload;
       if (Array.isArray(raw)) {
         const known = new Set(items.map((i) => i.id));
+        const knownMessages = new Set(items.map((i) => i.messageId).filter(Boolean));
         for (const entry of raw) {
           const item = sanitizeWhatsAppImportItem(entry);
-          if (item && !known.has(item.id)) items.push(item);
+          if (!item || known.has(item.id) || (item.messageId && knownMessages.has(item.messageId))) continue;
+          known.add(item.id);
+          if (item.messageId) knownMessages.add(item.messageId);
+          items.push(item);
         }
         items.sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt));
         items = items.slice(0, MAX_ITEMS);
@@ -169,7 +178,7 @@ export function createWhatsAppImportStore(options?: {
   };
 
   const addMessages = (
-    messages: Array<{ messageId: string; from: string; senderName: string; text: string }>
+    messages: Array<{ messageId: string; from: string; senderName: string; text: string; timestamp?: string }>
   ): { added: number; duplicates: number } => {
     let added = 0;
     let duplicates = 0;
@@ -181,13 +190,25 @@ export function createWhatsAppImportStore(options?: {
         duplicates += 1;
         continue;
       }
+      const numericTimestamp = /^\d{9,13}$/.test(message.timestamp || '')
+        ? Number(message.timestamp)
+        : NaN;
+      const timestampMs = Number.isFinite(numericTimestamp)
+        ? numericTimestamp < 100_000_000_000 ? numericTimestamp * 1000 : numericTimestamp
+        : NaN;
+      const timestampDate = Number.isFinite(timestampMs)
+        ? new Date(timestampMs)
+        : new Date(message.timestamp || '');
+      const receivedAt = message.timestamp && !Number.isNaN(timestampDate.getTime())
+        ? timestampDate.toISOString()
+        : new Date().toISOString();
       items.unshift({
         id: `waimp_${crypto.randomBytes(8).toString('hex')}`,
         messageId: sanitizeTextField(message.messageId, 128),
         from: sanitizeTextField(message.from, 40),
         senderName: sanitizeTextField(message.senderName, 100),
         text: sanitizeTextField(message.text, 4000),
-        receivedAt: new Date().toISOString(),
+        receivedAt,
         status: 'pending',
       });
       added += 1;
@@ -235,11 +256,13 @@ export function createWhatsAppImportStore(options?: {
   const importMerge = (raw: unknown): number => {
     if (!Array.isArray(raw)) return 0;
     const known = new Set(items.map((i) => i.id));
+    const knownMessages = new Set(items.map((i) => i.messageId).filter(Boolean));
     let added = 0;
     for (const entry of raw) {
       const item = sanitizeWhatsAppImportItem(entry);
-      if (!item || known.has(item.id)) continue;
+      if (!item || known.has(item.id) || (item.messageId && knownMessages.has(item.messageId))) continue;
       known.add(item.id);
+      if (item.messageId) knownMessages.add(item.messageId);
       items.push(item);
       added += 1;
     }
@@ -261,6 +284,20 @@ export function createWhatsAppImportStore(options?: {
     list: () => [...items],
     flushPersistence: async () => {
       await pendingPersistence;
+      if (durablePersistenceError || (!durableAdapter && localPersistenceError)) {
+        // A webhook retry can carry a message already present in memory. Retry
+        // the full snapshot before acknowledging that duplicate delivery.
+        durablePersistenceError = null;
+        localPersistenceError = null;
+        persist();
+        await pendingPersistence;
+      }
+      if (durablePersistenceError) {
+        throw durablePersistenceError;
+      }
+      if (!durableAdapter && localPersistenceError) {
+        throw localPersistenceError;
+      }
     },
   };
 }

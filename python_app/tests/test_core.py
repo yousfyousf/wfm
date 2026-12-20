@@ -156,6 +156,63 @@ class CorePythonTests(unittest.TestCase):
             conn.close()
             self.assertEqual(count, 1)
 
+    def test_portable_backup_contains_and_restores_report_images(self) -> None:
+        import json
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image_source = root / "meter-before.png"
+            image_bytes = b"fake-png-image-data-for-backup-test"
+            image_source.write_bytes(image_bytes)
+            db = DatabaseManager(
+                db_path=root / "reports.db",
+                attachments_dir=root / "attachments",
+            )
+            report_id = db.insert_report(
+                ReportRecord(
+                    id=None,
+                    contractor="الخريف",
+                    report_type="تسرب عداد",
+                    location="حائل",
+                    work_order="15027062015551",
+                    operation_date="28-11-2026",
+                    operation_start_time="08:15",
+                    whatsapp_received_time="08:20",
+                    assignment_date="28-11-2026",
+                    assignment_time="08:47",
+                    report_issue="",
+                    assignment_delay_minutes=0,
+                    assignment_issue="",
+                    before_image_path=str(image_source),
+                    after_image_path="",
+                    month_year="",
+                )
+            )
+
+            archive_path = db.create_portable_backup(
+                root / "backups", keep_count=2, date_str="2026-11-30"
+            )
+            extract_dir = root / "restored"
+            extract_dir.mkdir()
+            with zipfile.ZipFile(archive_path) as archive:
+                names = archive.namelist()
+                image_members = [name for name in names if name.startswith("attachments/")]
+                self.assertEqual(len(image_members), 1)
+                self.assertEqual(archive.read(image_members[0]), image_bytes)
+                manifest = json.loads(archive.read("manifest.json"))
+                self.assertEqual(manifest["attachments"], 1)
+                archive.extractall(extract_dir)
+
+            restored_db = DatabaseManager(
+                db_path=extract_dir / "reports_backup_2026-11-30.db",
+                attachments_dir=extract_dir / "attachments",
+            )
+            restored = restored_db.get_report_by_id(report_id)
+            self.assertIsNotNone(restored)
+            assert restored is not None
+            self.assertEqual(Path(restored.before_image_path).read_bytes(), image_bytes)
+
     def test_duplicate_work_order_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db = DatabaseManager(
@@ -187,4 +244,3 @@ class CorePythonTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

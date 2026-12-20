@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
   X,
   Bell,
   BellRing,
@@ -95,6 +97,7 @@ interface OneDriveSettingsModalProps {
   reports?: ReportRecord[];
   backupBusy?: boolean;
   onClose: () => void;
+  onBack?: () => void;
   onSave: (next: OneDriveSettings) => void;
   onRunBackupNow?: (draftSettings: OneDriveSettings) => Promise<void> | void;
   onRestoreAutoBackup?: (
@@ -142,6 +145,7 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
   reports = [],
   backupBusy = false,
   onClose,
+  onBack,
   onSave,
   onRunBackupNow,
   onRestoreAutoBackup,
@@ -382,14 +386,32 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
           >
             {isEn ? 'Alerts & Auto Backup Settings' : 'إعدادات التنبيهات والنسخ الاحتياطي التلقائي'}
           </h2>
-          <button
-            type="button"
-            aria-label={isEn ? 'Close settings modal' : 'إغلاق نافذة الإعدادات'}
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            {onBack && (
+              <button
+                type="button"
+                data-testid="settings-modal-back-btn"
+                aria-label={isEn ? 'Back to previous screen' : 'العودة إلى الشاشة السابقة'}
+                onClick={onBack}
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                {isRtl ? (
+                  <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                )}
+                <span>{isEn ? 'Back' : 'العودة'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label={isEn ? 'Close settings modal' : 'إغلاق نافذة الإعدادات'}
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
@@ -1207,4 +1229,3 @@ export const OneDriveSettingsModal: React.FC<OneDriveSettingsModalProps> = ({
     </div>
   );
 };
-

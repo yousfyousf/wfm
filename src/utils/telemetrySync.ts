@@ -12,8 +12,9 @@ import { loadOperatorProfile } from './operatorProfile.ts';
 import {
   IDB_TELEMETRY_QUEUE_KEY,
   notifyOutboxChanged,
-  readStorageArrayWithFallback,
+  readStorageArrayWithFallbackResult,
   setMemoryPendingCount,
+  setLastSyncError,
   upsertFifoQueueItem,
   writeStorageJsonResilient,
 } from './outboxQueue.ts';
@@ -1666,37 +1667,31 @@ export function getJsonFromBackendEndpoints<T = Record<string, unknown>>(
 
 let telemetryMemoryQueue: TelemetryPayload[] = [];
 
-function loadQueue(): TelemetryPayload[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = localStorage.getItem(STORAGE_OFFLINE_QUEUE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return parsed.length >= telemetryMemoryQueue.length ? parsed : telemetryMemoryQueue;
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return telemetryMemoryQueue;
+function telemetryQueueItemId(item: TelemetryPayload): string {
+  return item.eventId || `${item.deviceId}:${item.timestamp}:${item.actionType}`;
 }
 
-function saveQueue(queue: TelemetryPayload[]): void {
+function saveQueue(queue: TelemetryPayload[]): Promise<boolean> {
   const bounded = queue.slice(-50);
   telemetryMemoryQueue = bounded;
-  if (typeof window === 'undefined') return;
-  writeStorageJsonResilient(STORAGE_OFFLINE_QUEUE_KEY, IDB_TELEMETRY_QUEUE_KEY, bounded, {
+  if (typeof window === 'undefined') return Promise.resolve(false);
+  return writeStorageJsonResilient(STORAGE_OFFLINE_QUEUE_KEY, IDB_TELEMETRY_QUEUE_KEY, bounded, {
     trackArrayCount: true,
+  }).then((saved) => {
+    if (!saved) setLastSyncError('تعذر حفظ طابور الأحداث على هذا الجهاز.');
+    else setLastSyncError(null);
+    return saved;
   });
 }
 
 export async function hydrateTelemetryQueueFromIdb(): Promise<TelemetryPayload[]> {
   if (typeof window === 'undefined') return [];
-  const hydrated = await readStorageArrayWithFallback<TelemetryPayload>(
+  const result = await readStorageArrayWithFallbackResult<TelemetryPayload>(
     STORAGE_OFFLINE_QUEUE_KEY,
     IDB_TELEMETRY_QUEUE_KEY
   );
+  if (!result.ok) return telemetryMemoryQueue;
+  const hydrated = result.value;
   if (hydrated.length > 0) {
     telemetryMemoryQueue = hydrated;
     setMemoryPendingCount(STORAGE_OFFLINE_QUEUE_KEY, hydrated.length);
@@ -1710,12 +1705,18 @@ let isFlushing = false;
 export async function flushTelemetryQueue(): Promise<void> {
   if (isFlushing || typeof window === 'undefined') return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-  const queue = await readStorageArrayWithFallback<TelemetryPayload>(
+  const queueResult = await readStorageArrayWithFallbackResult<TelemetryPayload>(
     STORAGE_OFFLINE_QUEUE_KEY,
     IDB_TELEMETRY_QUEUE_KEY
   );
+  if (!queueResult.ok) {
+    setLastSyncError('تعذر قراءة طابور الأحداث؛ ستبقى البيانات محفوظة كما هي حتى يمكن قراءتها.');
+    return;
+  }
+  const queue = queueResult.value;
   if (queue.length === 0) {
-    saveQueue([]);
+    // Do not persist an empty list when the backing store was unavailable.
+    await saveQueue([]);
     return;
   }
 
@@ -1726,7 +1727,7 @@ export async function flushTelemetryQueue(): Promise<void> {
   }
 
   isFlushing = true;
-  const remaining: TelemetryPayload[] = [];
+  const acknowledgedIds = new Set<string>();
 
   try {
     for (let i = 0; i < queue.length; i += 1) {
@@ -1737,23 +1738,27 @@ export async function flushTelemetryQueue(): Promise<void> {
         operatorPhone: (item.operatorPhone || profile.phone || '').trim(),
       };
       const outcome = await postJsonToBackendEndpoints('/api/telemetry/report', enrichedItem);
-      if (!outcome.ok) {
-        if (outcome.statusCode === 403 && (outcome.data as { banned?: boolean } | undefined)?.banned) {
-          remaining.length = 0;
-          break;
-        }
-        if (shouldKeepQueued(outcome)) {
-          // Preserve strict FIFO ordering: pause and keep current + subsequent items.
-          // 401/403 after a redeploy keeps the queue too (never silently drop).
-          remaining.push(enrichedItem, ...queue.slice(i + 1));
-          break;
-        }
+      if (outcome.ok || !shouldKeepQueued(outcome)) {
+        acknowledgedIds.add(telemetryQueueItemId(enrichedItem));
+        continue;
       }
+      // Preserve FIFO ordering on retriable errors (including auth/deploy issues).
+      break;
     }
-    saveQueue(remaining);
   } finally {
     isFlushing = false;
   }
+
+  const latest = await readStorageArrayWithFallbackResult<TelemetryPayload>(
+    STORAGE_OFFLINE_QUEUE_KEY,
+    IDB_TELEMETRY_QUEUE_KEY
+  );
+  if (!latest.ok) {
+    setLastSyncError('تعذر تحديث طابور الأحداث بعد الإرسال؛ ستبقى نسخة الإعادة محفوظة.');
+    return;
+  }
+  const remaining = latest.value.filter((item) => !acknowledgedIds.has(telemetryQueueItemId(item)));
+  await saveQueue(remaining);
 }
 
 /**
@@ -1787,7 +1792,7 @@ export async function sendTelemetryAction(params: {
   );
 
   const payload: TelemetryPayload = {
-    ...(params.eventId ? { eventId: params.eventId } : {}),
+    eventId: params.eventId || `evt_${deviceId}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
     deviceId,
     operatorName: operatorName || 'مشغل_ميداني',
     operatorPhone,
@@ -1824,13 +1829,26 @@ export async function sendTelemetryAction(params: {
 
   if (!outcome.ok) {
     if (shouldKeepQueued(outcome)) {
-      const queue = loadQueue();
+      const queueResult = await readStorageArrayWithFallbackResult<TelemetryPayload>(
+        STORAGE_OFFLINE_QUEUE_KEY,
+        IDB_TELEMETRY_QUEUE_KEY
+      );
+      if (!queueResult.ok) {
+        const payloadId = telemetryQueueItemId(payload);
+        if (!telemetryMemoryQueue.some((queued) => telemetryQueueItemId(queued) === payloadId)) {
+          telemetryMemoryQueue = [...telemetryMemoryQueue, payload].slice(-50);
+        }
+        setMemoryPendingCount(STORAGE_OFFLINE_QUEUE_KEY, telemetryMemoryQueue.length);
+        setLastSyncError('تعذر قراءة الطابور الدائم؛ احتُفظ بالحدث مؤقتاً في الذاكرة.');
+        return false;
+      }
+      const queue = queueResult.value;
       const next = upsertFifoQueueItem(
         queue.map((q) => ({ ...q, id: q.eventId || `${q.timestamp}_${q.actionType}` })),
         { ...payload, id: payload.eventId || `${payload.timestamp}_${payload.actionType}` },
         50
       ).map(({ id: _omit, ...rest }) => rest as TelemetryPayload);
-      saveQueue(next);
+      if (!(await saveQueue(next))) return false;
     }
   } else {
     void flushTelemetryQueue();
@@ -2092,6 +2110,9 @@ export async function syncUserWorkspaceSnapshot(params: {
         reports: lightReports,
         customColumns: Array.isArray(params.customColumns) ? params.customColumns.slice(0, 60) : [],
         templateReports: lightTemplateReports,
+        templateSchemas: params.templateSchemas,
+        customTemplates: Array.isArray(params.customTemplates) ? params.customTemplates : [],
+        activityLogs: Array.isArray(params.activityLogs) ? params.activityLogs.slice(0, 500) : [],
         notes: Array.isArray(params.notes) ? params.notes.slice(0, 100) : [],
         programName: params.programName,
         columnTitles: params.columnTitles,
@@ -2272,6 +2293,3 @@ export function mergeRestoredReportsSafely<T extends object>(
     identity
   );
 }
-
-
-

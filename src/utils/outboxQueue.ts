@@ -1,4 +1,4 @@
-import { loadIdbValue, saveIdbValue, shouldDropLocalStorageCopy } from './appStorage';
+import { loadIdbValue, loadIdbValueResult, saveIdbValue, shouldDropLocalStorageCopy } from './appStorage';
 
 export const STORAGE_SYNC_QUEUE_KEY = 'balaghat_onedrive_realtime_queue_v1';
 export const STORAGE_TELEMETRY_QUEUE_KEY = 'balaghat_telemetry_queue_v2';
@@ -234,13 +234,14 @@ export function writeStorageJsonResilient(
   idbKey: string,
   value: unknown,
   options?: { trackArrayCount?: boolean; trackBooleanFlag?: boolean }
-): void {
+): Promise<boolean> {
   if (options?.trackArrayCount && Array.isArray(value)) {
     setMemoryPendingCount(lsKey, value.length);
   } else if (options?.trackBooleanFlag) {
     setMemoryPendingCount(lsKey, value === true || value === 'true' ? 1 : 0);
   }
 
+  let localStorageSaved = false;
   if (typeof localStorage !== 'undefined') {
     try {
       if (value === null || value === undefined || value === false) {
@@ -249,10 +250,13 @@ export function writeStorageJsonResilient(
         } else {
           localStorage.setItem(lsKey, JSON.stringify(value));
         }
+        localStorageSaved = true;
       } else if (options?.trackBooleanFlag && value === true) {
         localStorage.setItem(lsKey, 'true');
+        localStorageSaved = true;
       } else {
         localStorage.setItem(lsKey, JSON.stringify(value));
+        localStorageSaved = true;
       }
     } catch {
       // localStorage quota exceeded — IDB holds full copy including attachments
@@ -263,7 +267,7 @@ export function writeStorageJsonResilient(
     try { return JSON.stringify(value) || ''; } catch { return ''; }
   })();
   const isTransientQueue = Boolean(options?.trackArrayCount || options?.trackBooleanFlag);
-  idbMirrorChain = idbMirrorChain
+  const idbWrite = idbMirrorChain
     .catch(() => false)
     .then(() =>
       saveIdbValue(
@@ -273,6 +277,15 @@ export function writeStorageJsonResilient(
       )
     )
     .then((saved) => {
+      if (saved && !localStorageSaved && typeof localStorage !== 'undefined') {
+        try {
+          // If quota blocked the new local copy, remove the stale one so the
+          // next read can fall back to the freshly written IndexedDB value.
+          localStorage.removeItem(lsKey);
+        } catch {
+          return false;
+        }
+      }
       // Big payload (notes/outboxes/template reports with images): once
       // IndexedDB holds it, drop the localStorage copy to free the quota.
       // Counts stay correct via the in-memory pending overrides.
@@ -283,6 +296,57 @@ export function writeStorageJsonResilient(
     });
 
   notifyOutboxChanged();
+  idbMirrorChain = idbWrite;
+  return idbWrite.then((idbSaved) => localStorageSaved || idbSaved);
+}
+
+export interface ReadStorageArrayResult<T> {
+  ok: boolean;
+  value: T[];
+}
+
+/** Read both mirrors without mistaking an IndexedDB failure for an empty queue. */
+export async function readStorageArrayWithFallbackResult<T>(
+  lsKey: string,
+  idbKey: string
+): Promise<ReadStorageArrayResult<T>> {
+  let lsItems: T[] = [];
+  let localOk = false;
+  let localKeyPresent = false;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(lsKey);
+      if (raw === null) {
+        localOk = true;
+      } else {
+        localKeyPresent = true;
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return { ok: false, value: [] };
+        lsItems = parsed as T[];
+        localOk = true;
+      }
+    } catch {
+      localOk = false;
+    }
+  }
+
+  // A present local queue is authoritative: unioning it with a stale IDB
+  // mirror can resurrect events that were already acknowledged and removed.
+  if (localOk && localKeyPresent) return { ok: true, value: lsItems };
+
+  let idbItems: T[] = [];
+  const indexedDbAvailable = typeof indexedDB !== 'undefined';
+  let idbOk = false;
+  if (indexedDbAvailable) {
+    const result = await loadIdbValueResult<T[]>(idbKey);
+    idbOk = result.ok;
+    if (Array.isArray(result.value)) idbItems = result.value;
+  }
+
+  if (!localOk && !idbOk) return { ok: false, value: [] };
+  if (!localOk) return { ok: idbOk, value: idbItems };
+  if (!idbOk) return { ok: !indexedDbAvailable, value: lsItems };
+  return { ok: true, value: idbItems };
 }
 
 export async function readStorageArrayWithFallback<T>(
@@ -293,11 +357,9 @@ export async function readStorageArrayWithFallback<T>(
   if (typeof localStorage !== 'undefined') {
     try {
       const raw = localStorage.getItem(lsKey);
-      if (raw) {
+      if (raw !== null) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          lsItems = parsed as T[];
-        }
+        if (Array.isArray(parsed)) return parsed as T[];
       }
     } catch {
       lsItems = [];
@@ -305,16 +367,7 @@ export async function readStorageArrayWithFallback<T>(
   }
 
   const idbItems = await loadIdbValue<T[]>(idbKey);
-  if (Array.isArray(idbItems) && idbItems.length > 0) {
-    if (lsItems.length === 0) {
-      return idbItems;
-    }
-    // Prefer whichever has more entries or preserve FIFO order with unique keys
-    if (idbItems.length > lsItems.length) {
-      return idbItems;
-    }
-  }
-  return lsItems;
+  return Array.isArray(idbItems) ? idbItems : lsItems;
 }
 
 export function writeTemplateReportsResilient<T>(tabId: string, reports: T[]): void {

@@ -15,6 +15,8 @@ import {
   evaluateUpdateAvailability,
   saveInstalledPublishedTimestamp,
   loadInstalledPublishedTimestamp,
+  getUpdateChannelPreference,
+  saveUpdateChannelPreference,
 } from './versionTracker';
 import {
   STORAGE_APP_VERSION_MARKER_KEY,
@@ -338,3 +340,80 @@ test('evaluateUpdateAvailability and verifyVersionAgainstRemote detect newer pub
   }
 });
 
+test('update channel preference defaults to stable and persists preview choice', () => {
+  const originalStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  const store = new Map<string, string>();
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => store.set(key, value),
+  };
+  try {
+    assert.equal(getUpdateChannelPreference(), 'stable');
+    saveUpdateChannelPreference('preview');
+    assert.equal(getUpdateChannelPreference(), 'preview');
+    saveUpdateChannelPreference('stable');
+    assert.equal(getUpdateChannelPreference(), 'stable');
+  } finally {
+    if (originalStorage === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
+    else (globalThis as { localStorage?: unknown }).localStorage = originalStorage;
+  }
+});
+
+test('preview lookup selects a GitHub prerelease and never falls back to stable manifest', async () => {
+  const originalFetch = globalThis.fetch;
+  const requestedUrls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    requestedUrls.push(url);
+    if (url.includes('/api/github-updates')) return new Response('Unavailable', { status: 503 });
+    if (url.includes('/releases?per_page=30')) {
+      return new Response(JSON.stringify([
+        { tag_name: 'v2.0.97', name: 'Stable v2.0.97', prerelease: false, draft: false },
+        {
+          tag_name: 'v2.0.96-beta.2',
+          name: 'Preview v2.0.96',
+          prerelease: true,
+          draft: false,
+          published_at: '2026-12-20T18:00:00Z',
+          updated_at: '2026-12-20T18:10:00Z',
+          assets: [{ name: 'BalaghatTracker-Setup-x64.exe', browser_download_url: 'https://github.com/yousfyousf/wfm/releases/download/v2.0.96-beta.2/BalaghatTracker-Setup-x64.exe', updated_at: '2026-12-21T00:15:00Z' }],
+        },
+      ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+  try {
+    const manifest = await fetchRemoteVersionJson({ currentVersion: '2.0.95', channel: 'preview' });
+    assert.ok(manifest);
+    assert.equal(manifest.channel, 'preview');
+    assert.equal(manifest.isPrerelease, true);
+    assert.equal(manifest.version, '2.0.96');
+    assert.equal(manifest.releaseTag, 'v2.0.96-beta.2');
+    assert.equal(manifest.publishedAt, '2026-12-21T00:15:00Z');
+    assert.equal(manifest.publishedDate, '2026-12-21');
+    assert.ok(manifest.exeDownloadUrl?.includes('/v2.0.96-beta.2/'));
+    assert.equal(requestedUrls.some((url) => url.includes('raw.githubusercontent.com')), false);
+    assert.equal(requestedUrls.some((url) => url.includes('/contents/')), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('preview lookup returns null when no prerelease exists', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/api/github-updates')) return new Response('Unavailable', { status: 503 });
+    if (url.includes('/releases?per_page=30')) {
+      return new Response(JSON.stringify([
+        { tag_name: 'v2.0.97', prerelease: false, draft: false },
+      ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+  try {
+    assert.equal(await fetchRemoteVersionJson({ currentVersion: '2.0.95', channel: 'preview' }), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

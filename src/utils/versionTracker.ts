@@ -9,6 +9,28 @@ import { getJsonFromBackendEndpoints } from './telemetrySync';
 export const CURRENT_APP_VERSION = '2.0.95';
 export const LOCKED_UPDATE_REPO = 'yousfyousf/wfm';
 export const STORAGE_INSTALLED_PUBLISHED_AT_KEY = 'balaghat_installed_published_at_v1';
+export const STORAGE_UPDATE_CHANNEL_KEY = 'balaghat_update_channel_v1';
+export type UpdateChannel = 'stable' | 'preview';
+
+export function getUpdateChannelPreference(): UpdateChannel {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_UPDATE_CHANNEL_KEY) === 'preview'
+      ? 'preview'
+      : 'stable';
+  } catch {
+    return 'stable';
+  }
+}
+
+export function saveUpdateChannelPreference(channel: UpdateChannel): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STORAGE_UPDATE_CHANNEL_KEY, channel === 'preview' ? 'preview' : 'stable');
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export type PublishDateComparison = 'remote_newer' | 'same' | 'local_newer';
 
@@ -22,6 +44,9 @@ export interface VersionManifest {
   publishedAt?: string;
   gitCommit?: string;
   buildCount?: number;
+  releaseTag?: string;
+  channel?: UpdateChannel;
+  isPrerelease?: boolean;
 }
 
 export interface VersionVerificationResult {
@@ -327,8 +352,10 @@ export async function fetchLocalVersionManifest(): Promise<VersionManifest | nul
 export async function fetchRemoteVersionJson(options?: {
   currentVersion?: string;
   localPublishedDate?: string;
+  channel?: UpdateChannel;
 }): Promise<VersionManifest | null> {
   const repo = LOCKED_UPDATE_REPO;
+  const channel: UpdateChannel = options?.channel === 'preview' ? 'preview' : 'stable';
 
   // 1) First attempt: Backend proxy endpoint via centralized resolver (/api/github-updates on Web, cloud HTTPS on EXE/APK)
   try {
@@ -337,6 +364,7 @@ export async function fetchRemoteVersionJson(options?: {
     if (options?.localPublishedDate) {
       qParams.set('localPublishedDate', options.localPublishedDate.trim());
     }
+    qParams.set('channel', channel);
     const querySuffix = qParams.toString() ? `?${qParams.toString()}` : '';
     const outcome = await getJsonFromBackendEndpoints<{
       ok?: boolean;
@@ -347,6 +375,9 @@ export async function fetchRemoteVersionJson(options?: {
       apkDownloadUrl?: string;
       publishedDate?: string;
       publishedAt?: string;
+      releaseTag?: string;
+      channel?: UpdateChannel;
+      isPrerelease?: boolean;
     }>(`/api/github-updates${querySuffix}`, {
       timeoutMs: 6_000,
     });
@@ -373,11 +404,61 @@ export async function fetchRemoteVersionJson(options?: {
           apkDownloadUrl: json.apkDownloadUrl,
           publishedDate: json.publishedDate,
           publishedAt: json.publishedAt,
+          releaseTag: json.releaseTag,
+          channel: json.channel || channel,
+          isPrerelease: json.isPrerelease,
         };
       }
     }
   } catch {
     // Fallback to direct GitHub API
+  }
+
+  if (channel === 'preview' && typeof fetch !== 'undefined') {
+    try {
+      const releasesRes = await fetch(
+        `https://api.github.com/repos/${repo}/releases?per_page=30`,
+        { headers: { Accept: 'application/vnd.github.v3+json' }, cache: 'no-store' }
+      );
+      if (!releasesRes.ok) return null;
+      const releases = (await releasesRes.json()) as Array<Record<string, unknown>>;
+      const release = Array.isArray(releases)
+        ? releases.find((candidate) => candidate.prerelease === true && candidate.draft !== true)
+        : undefined;
+      if (!release) return null;
+      const tag = typeof release.tag_name === 'string' ? release.tag_name : '';
+      const name = typeof release.name === 'string' ? release.name : tag;
+      const version = extractSemver(tag) || extractSemver(name) || options?.currentVersion || '';
+      const assets = Array.isArray(release.assets)
+        ? (release.assets as Array<{
+            name?: string;
+            browser_download_url?: string;
+            created_at?: string;
+            updated_at?: string;
+          }>)
+        : [];
+      const exe = assets.find((asset) => /setup.*\.exe$/i.test(asset.name || '')) || assets.find((asset) => /\.exe$/i.test(asset.name || ''));
+      const apk = assets.find((asset) => /\.apk$/i.test(asset.name || ''));
+      const publishedAt = pickNewestTimestamp(
+        typeof release.updated_at === 'string' ? release.updated_at : undefined,
+        typeof release.published_at === 'string' ? release.published_at : undefined,
+        ...assets.flatMap((asset) => [asset.updated_at, asset.created_at])
+      );
+      return {
+        version,
+        releaseTitle: name,
+        releaseNotes: typeof release.body === 'string' ? release.body : '',
+        publishedDate: publishedAt ? publishedAt.slice(0, 10) : undefined,
+        publishedAt: publishedAt || undefined,
+        releaseTag: tag,
+        channel: 'preview',
+        isPrerelease: true,
+        exeDownloadUrl: exe?.browser_download_url,
+        apkDownloadUrl: apk?.browser_download_url,
+      };
+    } catch {
+      return null;
+    }
   }
 
   // 2) Raw manifest on the pinned repo: no GitHub API rate limit/auth.
@@ -444,6 +525,7 @@ export async function fetchRemoteVersionJson(options?: {
 export async function verifyVersionAgainstRemote(options?: {
   currentVersion?: string;
   localPublishedDate?: string;
+  channel?: UpdateChannel;
 }): Promise<VersionVerificationResult> {
   const currentVer = extractSemver(options?.currentVersion) || getCurrentVersion();
   const explicitLocalDate = (options?.localPublishedDate || '').trim();
@@ -453,6 +535,7 @@ export async function verifyVersionAgainstRemote(options?: {
   const manifest = await fetchRemoteVersionJson({
     currentVersion: currentVer,
     localPublishedDate: effectiveLocalDate,
+    channel: options?.channel,
   });
 
   if (!manifest || !manifest.version) {

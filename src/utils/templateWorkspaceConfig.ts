@@ -25,6 +25,8 @@ export const TEMPLATE_SCHEMAS_STORAGE_KEY = 'balaghat_template_schemas_v1';
 
 export interface TemplateWorkspaceSchema {
   templateId: string;
+  revision?: number;
+  updatedAt?: string;
   customColumns: CustomColumn[];
   columnOrder: string[];
   columnTitles: Record<string, string>;
@@ -32,6 +34,34 @@ export interface TemplateWorkspaceSchema {
   columnWidths?: Record<string, number>;
   excelStyle: ExcelTableStyleConfig;
   excelFilename?: string;
+}
+
+export function mergeTemplateWorkspaceSchemaMaps(
+  preferred: Record<string, TemplateWorkspaceSchema>,
+  fallback: Record<string, TemplateWorkspaceSchema>,
+): Record<string, TemplateWorkspaceSchema> {
+  const merged = { ...fallback };
+  for (const [templateId, candidate] of Object.entries(preferred)) {
+    const existing = merged[templateId];
+    if (!existing) {
+      merged[templateId] = candidate;
+      continue;
+    }
+
+    const candidateTime = Date.parse(candidate.updatedAt || '');
+    const existingTime = Date.parse(existing.updatedAt || '');
+    const normalizedCandidateTime = Number.isFinite(candidateTime) ? candidateTime : 0;
+    const normalizedExistingTime = Number.isFinite(existingTime) ? existingTime : 0;
+    if (normalizedCandidateTime !== normalizedExistingTime) {
+      if (normalizedCandidateTime > normalizedExistingTime) merged[templateId] = candidate;
+      continue;
+    }
+
+    const candidateRevision = Number.isSafeInteger(candidate.revision) ? candidate.revision! : -1;
+    const existingRevision = Number.isSafeInteger(existing.revision) ? existing.revision! : -1;
+    if (candidateRevision >= existingRevision) merged[templateId] = candidate;
+  }
+  return merged;
 }
 
 export interface TemplateSwitcherTarget {
@@ -165,6 +195,12 @@ export function normalizeTemplateWorkspaceSchema(
 
   return {
     templateId,
+    ...(Number.isSafeInteger(obj.revision) && typeof obj.revision === 'number'
+      ? { revision: Math.max(0, obj.revision) }
+      : {}),
+    ...(typeof obj.updatedAt === 'string' && Number.isFinite(Date.parse(obj.updatedAt))
+      ? { updatedAt: new Date(obj.updatedAt).toISOString() }
+      : {}),
     customColumns,
     columnOrder,
     columnTitles,

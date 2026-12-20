@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Search, Upload, Download, Plus, Trash2, Pencil, Camera, X, Droplets, Gauge, Waves, AlertTriangle, Mic, Undo2, Printer, ScanBarcode } from 'lucide-react';
+import { Search, Upload, Download, Plus, Trash2, Pencil, Camera, X, Droplets, Gauge, Waves, AlertTriangle, Mic, Undo2, Printer, ScanBarcode, History } from 'lucide-react';
 import {
   parseCustomerRows,
   customerIndicators,
@@ -74,12 +74,21 @@ import { reverseGeocodePlace, placeProposalFor, applyPlaceProposals, type PlaceP
 import { startBackgroundJob, updateBackgroundJob, finishBackgroundJob, setBackgroundJobCancel } from '../utils/backgroundJobs';
 import { parseCustomerFilesFast, readWorkbookSheetsFast, applySupplementaryFileFast, cancelExcelImport, ExcelImportCancelled, type ParsedCustomerFile } from '../utils/excelImportPool';
 import { CustomerImportCheckpoint, type ResumableImport } from '../utils/customerImportCheckpoint';
+import { getDashboardClockNow } from '../utils/dashboardClock';
 import {
   diffSyncRecords, mergeSyncedCustomerRecords,
   isDataSaverOn, setDataSaver, photoCompressionBudget,
 } from '../utils/customerSync';
 import { postJsonToBackendEndpoints } from '../utils/telemetrySync';
 import { buildCustomerCardPrintHtml, buildCustomerTimelinePrintHtml } from '../utils/customerPrintHtml';
+import {
+  appendVoiceSearchTranscript,
+  loadLocalVoiceSearchHistory,
+  mergeVoiceSearchHistories,
+  saveLocalVoiceSearchHistory,
+  syncVoiceSearchHistory,
+  type VoiceSearchTranscript,
+} from '../utils/voiceSearchHistory';
 
 const PHOTO_FIELDS = [
   { key: 'meter', label: 'صورة العداد' },
@@ -175,6 +184,9 @@ export function CustomerInfoTemplateView({
   const [dupCustomerOnly, setDupCustomerOnly] = useState(false);
   const [completeness, setCompleteness] = useState('');
   const [listening, setListening] = useState(false);
+  const [voiceSearchHistory, setVoiceSearchHistory] = useState<VoiceSearchTranscript[]>([]);
+  const [showVoiceSearchHistory, setShowVoiceSearchHistory] = useState(false);
+  const voiceSearchHistoryRef = useRef<VoiceSearchTranscript[]>([]);
   const [dataSaver, setDataSaverState] = useState(isDataSaverOn());
   const [syncStatus, setSyncStatus] = useState('');
   const [resumeCheckpoint, setResumeCheckpoint] = useState<ResumableImport | null>(null);
@@ -232,6 +244,32 @@ export function CustomerInfoTemplateView({
       localStorage.setItem(`wfm_customer_favorite_filters_${templateTabId}`, JSON.stringify(favoriteFilters));
     } catch { /* ignore */ }
   }, [favoriteFilters, templateTabId]);
+
+  useEffect(() => {
+    let alive = true;
+    const syncHistory = async () => {
+      const local = await loadLocalVoiceSearchHistory();
+      if (!alive) return;
+      const mergedLocal = mergeVoiceSearchHistories(voiceSearchHistoryRef.current, local);
+      voiceSearchHistoryRef.current = mergedLocal;
+      setVoiceSearchHistory(mergedLocal);
+      const outcome = await syncVoiceSearchHistory(mergedLocal).catch(() => ({
+        synced: false,
+        history: mergedLocal,
+      }));
+      if (!alive || !outcome.synced) return;
+      const latest = mergeVoiceSearchHistories(voiceSearchHistoryRef.current, outcome.history);
+      voiceSearchHistoryRef.current = latest;
+      setVoiceSearchHistory(latest);
+      void saveLocalVoiceSearchHistory(latest);
+    };
+    void syncHistory();
+    window.addEventListener('online', syncHistory);
+    return () => {
+      alive = false;
+      window.removeEventListener('online', syncHistory);
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -312,7 +350,7 @@ export function CustomerInfoTemplateView({
   };
   const withAudit = (next: CustomerInfoState, what: string): CustomerInfoState => ({
     ...next,
-    auditLog: [{ at: new Date().toISOString(), who: 'يوسف أحمد', what }, ...(next.auditLog ?? state.auditLog ?? [])].slice(0, 200),
+    auditLog: [{ at: getDashboardClockNow().toISOString(), who: 'يوسف أحمد', what }, ...(next.auditLog ?? state.auditLog ?? [])].slice(0, 200),
   });
 
   const indicators = useMemo(() => customerIndicators(state.records), [state.records]);
@@ -711,7 +749,21 @@ export function CustomerInfoTemplateView({
     setListening(true);
     rec.onresult = (e: any) => {
       const text = e.results?.[0]?.[0]?.transcript || '';
-      if (text) { setQuery(text.trim()); setPage(0); }
+      const transcript = text.trim();
+      if (!transcript) return;
+      setQuery(transcript);
+      setPage(0);
+      const nextHistory = appendVoiceSearchTranscript(voiceSearchHistoryRef.current, transcript);
+      voiceSearchHistoryRef.current = nextHistory;
+      setVoiceSearchHistory(nextHistory);
+      void saveLocalVoiceSearchHistory(nextHistory);
+      void syncVoiceSearchHistory(nextHistory).then(async (outcome) => {
+        if (!outcome.synced) return;
+        const merged = mergeVoiceSearchHistories(voiceSearchHistoryRef.current, outcome.history);
+        voiceSearchHistoryRef.current = merged;
+        setVoiceSearchHistory(merged);
+        await saveLocalVoiceSearchHistory(merged);
+      }).catch(() => undefined);
     };
     rec.onend = () => setListening(false);
     rec.onerror = () => setListening(false);
@@ -892,7 +944,7 @@ export function CustomerInfoTemplateView({
         : `تعديل سجل ${next.accountId || next.meterId || next.customerName}`;
     await persist(withAudit({
       ...state,
-      records: state.records.map((r) => (r.key === next.key ? { ...next, manual: true, updatedAt: new Date().toISOString() } : r)),
+      records: state.records.map((r) => (r.key === next.key ? { ...next, manual: true, updatedAt: getDashboardClockNow().toISOString() } : r)),
     }, what));
     return true;
   };
@@ -917,7 +969,7 @@ export function CustomerInfoTemplateView({
       records: merged.records,
       notes,
       trash: [
-        ...merged.removed.map((record) => ({ record, deletedAt: new Date().toISOString() })),
+        ...merged.removed.map((record) => ({ record, deletedAt: getDashboardClockNow().toISOString() })),
         ...(state.trash ?? []),
       ].slice(0, 100),
     }, `دمج حساب مكرر ${accountId} في سجل ${keep.customerName || keepKey}`));
@@ -940,7 +992,7 @@ export function CustomerInfoTemplateView({
       records: result.records,
       notes,
       trash: [
-        ...result.removed.map((record) => ({ record, deletedAt: new Date().toISOString() })),
+        ...result.removed.map((record) => ({ record, deletedAt: getDashboardClockNow().toISOString() })),
         ...(state.trash ?? []),
       ].slice(0, 100),
     }, `تصفية تكرار العملاء: ${result.groups} مجموعة، أُبقي الأحدث ودُمج ${result.removed.length}`));
@@ -964,7 +1016,7 @@ export function CustomerInfoTemplateView({
     await persist(withAudit({
       ...state,
       records: state.records.filter((r) => r.key !== rec.key),
-      trash: [{ record: rec, deletedAt: new Date().toISOString() }, ...(state.trash ?? [])].slice(0, 100),
+      trash: [{ record: rec, deletedAt: getDashboardClockNow().toISOString() }, ...(state.trash ?? [])].slice(0, 100),
     }, `حذف سجل ${rec.accountId || rec.meterId}`));
     setEditing(null);
   };
@@ -1174,6 +1226,26 @@ export function CustomerInfoTemplateView({
             <Mic className="w-5 h-5" />
           </button>
         </div>
+        {voiceSearchHistory.length > 0 && (
+          <div className="mt-2">
+            <button type="button" onClick={() => setShowVoiceSearchHistory((open) => !open)}
+              aria-expanded={showVoiceSearchHistory} aria-controls="customer-voice-search-history"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-slate-800">
+              <History className="h-3.5 w-3.5" /> سجل البحث الصوتي · {voiceSearchHistory.length}
+            </button>
+            {showVoiceSearchHistory && (
+              <div id="customer-voice-search-history" className="mt-1 flex flex-wrap gap-2" data-testid="customer-voice-search-history">
+                {voiceSearchHistory.slice(0, 5).map((item) => (
+                  <button key={item.id} type="button" onClick={() => { setQuery(item.text); setPage(0); }}
+                    title={new Date(item.createdAt).toLocaleString('ar-SA')}
+                    className="max-w-full truncate rounded-full border border-sky-200 bg-white px-3 py-1.5 text-xs text-slate-700 dark:border-sky-800 dark:bg-slate-900 dark:text-slate-200">
+                    {item.text}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         <div className="flex flex-wrap gap-2 text-xs">
           <select value={district} onChange={(e) => { setDistrict(e.target.value); setPage(0); }} className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-1.5">
             <option value="">كل الأحياء</option>

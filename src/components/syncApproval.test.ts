@@ -97,3 +97,17 @@ test('app no longer renders an approval gate blocking entry', () => {
   assert.match(app, /data-testid="sync-notice"/);
   assert.match(app, /requestSyncAccess/);
 });
+
+test('password opt-in sends a complete owner-approval request before login or sync session', () => {
+  const app = read('src/App.tsx');
+  const submitFlow = app.slice(app.indexOf('onSaved={async (nextProfile, credentials) => {'));
+  const requestAt = submitFlow.indexOf('const submitted = await requestSyncAccess({');
+  const loginAt = submitFlow.indexOf('const login = await loginWithCredentials({');
+  assert.ok(requestAt >= 0 && loginAt > requestAt, 'sync request must precede credential login');
+  assert.match(submitFlow.slice(requestAt, loginAt), /password: credentials\.password/);
+  assert.match(submitFlow.slice(requestAt, loginAt), /requireOwnerApproval: true/);
+  const server = read('server.ts');
+  assert.match(server, /if \(r\.ownerApprovalRequired\) continue/);
+  assert.match(server, /body\.requireOwnerApproval === true/);
+  assert.match(read('server/telemetryStore.ts'), /ownerApprovalRequired\?: boolean/);
+});

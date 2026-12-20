@@ -1,4 +1,5 @@
 import { getJsonFromBackendEndpoints, getOrCreateDeviceId, putJsonToBackendEndpoints } from './telemetrySync';
+import { getDashboardClockNow } from './dashboardClock';
 import { loadOperatorProfile } from './operatorProfile';
 import { loadIdbValue } from './appStorage';
 import {
@@ -70,7 +71,7 @@ export function sanitizeNoteColor(raw: unknown): NoteThemeColor {
 }
 
 export function createEmptyNote(color: NoteThemeColor = 'amber'): SamsungNoteItem {
-  const now = new Date().toISOString();
+  const now = getDashboardClockNow().toISOString();
   return {
     id: `note_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
     title: '',
@@ -96,7 +97,7 @@ export function normalizeNotesArray(raw: unknown): SamsungNoteItem[] {
     const createdAt =
       typeof rec.createdAt === 'string' && !Number.isNaN(Date.parse(rec.createdAt))
         ? new Date(rec.createdAt).toISOString()
-        : new Date().toISOString();
+        : getDashboardClockNow().toISOString();
     const updatedAt =
       typeof rec.updatedAt === 'string' && !Number.isNaN(Date.parse(rec.updatedAt))
         ? new Date(rec.updatedAt).toISOString()
@@ -279,7 +280,7 @@ export function addChecklistItemToNote(
   return {
     ...note,
     checklist: [...note.checklist, item],
-    updatedAt: new Date().toISOString(),
+    updatedAt: getDashboardClockNow().toISOString(),
   };
 }
 
@@ -292,7 +293,7 @@ export function toggleChecklistItemInNote(
     checklist: note.checklist.map((c) =>
       c.id === itemId ? { ...c, checked: !c.checked } : c
     ),
-    updatedAt: new Date().toISOString(),
+    updatedAt: getDashboardClockNow().toISOString(),
   };
 }
 

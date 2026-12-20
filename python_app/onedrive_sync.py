@@ -239,27 +239,27 @@ class AutoBackupWorker(QThread):
         today_str = datetime.now().strftime("%Y-%m-%d")
         try:
             if self.settings.auto_backup_mode == "cloud":
-                # Keep a local safety backup copy as well, then upload SQLite .db to OneDrive cloud
+                # Keep a local portable backup, then upload the same full archive to OneDrive.
                 local_dir = self.settings.resolved_backup_dir()
-                backup_path = self.db.create_sqlite_backup(
+                backup_path = self.db.create_portable_backup(
                     local_dir,
                     keep_count=self.settings.auto_backup_keep_count,
                     date_str=today_str,
                 )
-                db_bytes = backup_path.read_bytes()
+                backup_bytes = backup_path.read_bytes()
                 cloud_folder = (self.settings.auto_backup_cloud_path or "متابعة البلاغات/Backups").strip("/")
-                remote_path = f"{cloud_folder}/reports_backup_{today_str}.db"
+                remote_path = f"{cloud_folder}/reports_backup_{today_str}.zip"
                 self.graph_client.upload_binary_bytes(
                     self.settings.graph_client_id,
                     self.settings.graph_tenant_id,
                     remote_path,
-                    db_bytes,
-                    content_type="application/x-sqlite3",
+                    backup_bytes,
+                    content_type="application/zip",
                 )
                 self.finished_ok.emit(today_str, f"السحابة ({remote_path})")
             else:
                 local_dir = self.settings.resolved_backup_dir()
-                backup_path = self.db.create_sqlite_backup(
+                backup_path = self.db.create_portable_backup(
                     local_dir,
                     keep_count=self.settings.auto_backup_keep_count,
                     date_str=today_str,
@@ -267,4 +267,3 @@ class AutoBackupWorker(QThread):
                 self.finished_ok.emit(today_str, str(backup_path))
         except Exception as exc:
             self.failed.emit(str(exc))
-

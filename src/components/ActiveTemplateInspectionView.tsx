@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { getDashboardClockNow } from '../utils/dashboardClock';
 import {
   ArrowRight,
   ArrowLeft,
@@ -61,6 +62,10 @@ import {
 } from '../utils/outboxQueue';
 import { exportReportsToExcelBlob } from '../utils/excelExport';
 import { historicalReportFilename } from '../utils/exportFilenames';
+import {
+  filterReportsForExcel,
+  type ReportExcelFilters,
+} from '../utils/reportExportFilters';
 import {
   parseExcelWorkbookBuffer,
   type ExcelImportRowReview,
@@ -754,11 +759,11 @@ export const ActiveTemplateInspectionView: React.FC<
             ...(rec.customValues || {}),
             [FLOWMETER_READING_CUSTOM_KEY]: trimmed,
           };
-          return bindRecordToAccount(
-            {
-              ...rec,
-              customValues: nextCustom,
-              updatedAt: new Date().toISOString(),
+            return bindRecordToAccount(
+              {
+                ...rec,
+                customValues: nextCustom,
+                updatedAt: getDashboardClockNow().toISOString(),
             },
             { operatorName: opName, operatorPhone: opPhone },
             { isUpdate: true }
@@ -770,7 +775,7 @@ export const ActiveTemplateInspectionView: React.FC<
 
     if (trimmed === '') return;
 
-    const nowIso = new Date().toISOString();
+    const nowIso = getDashboardClockNow().toISOString();
     const monthYear = extractMonthYear(date) || selectedMonth;
     const newRec = bindRecordToAccount(
       {
@@ -890,7 +895,7 @@ export const ActiveTemplateInspectionView: React.FC<
           assignmentIssue: resolvedDraft.assignmentIssue.trim(),
           assignmentDelayMinutes: delayMins,
           monthYear,
-          updatedAt: new Date().toISOString(),
+          updatedAt: getDashboardClockNow().toISOString(),
           programName: templateTab.name,
         } as ReportRecord,
         { operatorName: opName, operatorPhone: opPhone },
@@ -905,7 +910,7 @@ export const ActiveTemplateInspectionView: React.FC<
       );
       // Delay tones pruned (community sounds only).
     } else {
-      const nowIso = new Date().toISOString();
+      const nowIso = getDashboardClockNow().toISOString();
       const newRecord = bindRecordToAccount(
         {
           id: `tpl-rec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1160,7 +1165,8 @@ export const ActiveTemplateInspectionView: React.FC<
     onNotify?.('success', `تم حذف ${count} سجل لـ "${contractor}" من القالب.`);
   };
 
-  const handleExportExcel = async () => {
+  const handleExportExcel = async (filters?: ReportExcelFilters) => {
+    const exportRecords = filters ? filterReportsForExcel(reports, filters) : reports;
     const baseName = templateExcelFilename.replace(/\.xlsx$/i, '');
     const suffix =
       exportMode === 'selected_month'
@@ -1174,15 +1180,17 @@ export const ActiveTemplateInspectionView: React.FC<
         : 'الكل';
     const defaultFilename =
       exportMode === 'selected_month'
-        ? `${baseName}_${suffix}.xlsx`
-        : historicalReportFilename(reports);
+        ? `${baseName}_${suffix}${filters ? '_مصفّى' : ''}.xlsx`
+        : historicalReportFilename(exportRecords);
 
     setPendingSaveFileRequest({
-      title: `حفظ ملف تصدير "${templateTab.name}" (.xlsx)`,
+      title: filters
+        ? `حفظ ملف تصدير "${templateTab.name}" المصفّى (.xlsx)`
+        : `حفظ ملف تصدير "${templateTab.name}" (.xlsx)`,
       defaultFilename,
       extension: 'xlsx',
       onConfirm: async (finalFilename) => {
-        const blob = await exportReportsToExcelBlob(reports, customColumns, {
+        const blob = await exportReportsToExcelBlob(exportRecords, customColumns, {
           mode: exportMode,
           selectedMonth,
           exportFormat: 'detailed',
@@ -1417,7 +1425,7 @@ export const ActiveTemplateInspectionView: React.FC<
         bindRecordToAccount(
           {
             ...rec,
-            updatedAt: rec.updatedAt || rec.createdAt || new Date().toISOString(),
+            updatedAt: getDashboardClockNow().toISOString(),
             programName: templateTab.name,
           },
           { operatorName: opName, operatorPhone: opPhone }
@@ -1473,7 +1481,7 @@ export const ActiveTemplateInspectionView: React.FC<
               id: rec.id,
               operatorName: rec.operatorName || undefined,
               operatorPhone: rec.operatorPhone || undefined,
-              updatedAt: new Date().toISOString(),
+              updatedAt: getDashboardClockNow().toISOString(),
               programName: templateTab.name,
             },
             { operatorName: opName, operatorPhone: opPhone },
@@ -1486,7 +1494,7 @@ export const ActiveTemplateInspectionView: React.FC<
       bindRecordToAccount(
         {
           ...rec,
-          updatedAt: rec.updatedAt || rec.createdAt || new Date().toISOString(),
+          updatedAt: getDashboardClockNow().toISOString(),
           programName: templateTab.name,
         },
         { operatorName: opName, operatorPhone: opPhone }
@@ -1937,6 +1945,7 @@ export const ActiveTemplateInspectionView: React.FC<
 
         <ReportsTable
           reports={filteredReports}
+          allReportsForExport={reports}
           alertSettings={alertSettings}
           months={availableMonths}
           selectedMonth={selectedMonth}

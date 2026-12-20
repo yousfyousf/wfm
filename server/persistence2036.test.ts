@@ -86,7 +86,21 @@ test('social snapshot merge: edited pinned beats newer factory default, tombston
     operatorPhone: '0501234567',
     text: 'منشور سيُحذف',
   });
+  const comment = source.addComment({
+    postId: created.id,
+    callerKey: 'usr_commenter',
+    callerName: 'معلق',
+    text: 'تعليق سيُستعاد',
+  });
+  const message = source.sendMessage({
+    callerKey: 'usr_sender',
+    senderName: 'مرسل',
+    recipientKey: 'usr_recipient',
+    text: 'رسالة ستُستعاد',
+  });
   const snapshotBeforeDelete = source.exportSnapshot();
+  source.deleteComment({ commentId: comment.id, postId: created.id, callerKey: 'owner', isOwner: true });
+  source.deleteChatMessage(message.id);
   source.deletePost({ postId: created.id, callerKey: 'owner', isOwner: true });
   const snapshotAfterDelete = source.exportSnapshot();
 
@@ -100,7 +114,26 @@ test('social snapshot merge: edited pinned beats newer factory default, tombston
   // Restoring the later snapshot applies the deletion tombstone.
   fresh.importSnapshotMerge(snapshotAfterDelete);
   assert.ok(!fresh.listPosts().some((p) => p.id === created.id));
+  assert.ok(!fresh.listAllPostComments().some((c) => c.id === comment.id));
+  assert.ok(!fresh.listAllChatMessages().some((m) => m.id === message.id));
   assert.equal(fresh.getWelcomePostState().post?.text, 'نص معدل');
+
+  // A routine old snapshot still cannot override tombstones.
+  fresh.importSnapshotMerge(snapshotBeforeDelete);
+  assert.ok(!fresh.listPosts().some((p) => p.id === created.id));
+
+  // Explicit restore of the selected older backup revives only items that
+  // were active in that backup, for every tombstoned social collection.
+  fresh.importSnapshotMerge(snapshotBeforeDelete, { resurrectFromBackup: true });
+  assert.ok(fresh.listPosts().some((p) => p.id === created.id));
+  assert.ok(fresh.listAllPostComments().some((c) => c.id === comment.id));
+  assert.ok(fresh.listAllChatMessages().some((m) => m.id === message.id));
+
+  // If the selected backup itself contains the deletion, it remains deleted.
+  fresh.importSnapshotMerge(snapshotAfterDelete, { resurrectFromBackup: true });
+  assert.ok(!fresh.listPosts().some((p) => p.id === created.id));
+  assert.ok(!fresh.listAllPostComments().some((c) => c.id === comment.id));
+  assert.ok(!fresh.listAllChatMessages().some((m) => m.id === message.id));
 });
 
 test('post likes toggle once per user and reject anonymous identity', () => {

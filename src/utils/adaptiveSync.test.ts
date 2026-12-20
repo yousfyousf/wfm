@@ -6,6 +6,7 @@ import {
   calmSyncState,
   createAdaptivePoller,
   isDefinitiveRejection,
+  socialPollIntervalMs,
   shouldKeepQueued,
 } from './adaptiveSync';
 import {
@@ -34,6 +35,12 @@ test('adaptive poller resets on success', () => {
   poller.nextDelayMs(false);
   poller.reset();
   assert.equal(poller.failures(), 0);
+});
+
+test('active social polling is fast on normal networks and gentler on weak ones', () => {
+  assert.equal(socialPollIntervalMs(8_000), 5_000);
+  assert.equal(socialPollIntervalMs(24_000), 10_000);
+  assert.equal(socialPollIntervalMs(Number.NaN), 5_000);
 });
 
 test('calm sync labels never alarm on weak network', () => {

@@ -63,7 +63,7 @@ const CommunityVideoPlayer = lazy(() =>
 // could fail/stall on weak networks, leaving only the Sudoku card visible.
 import { CommunityGamesPanel } from './CommunityGames';
 import { playInteractionSound } from '../utils/interactionSounds';
-import { createAdaptivePoller } from '../utils/adaptiveSync';
+import { createAdaptivePoller, socialPollIntervalMs } from '../utils/adaptiveSync';
 import {
   WELCOME_PINNED_POST_ID,
   rememberPinnedPostDeletion,
@@ -76,7 +76,7 @@ const CommunityNotesView = lazy(() =>
   import('./CommunityNotesView').then((m) => ({ default: m.CommunityNotesView }))
 );
 import { containsProfanity } from '../utils/profanityFilter';
-import { getOrCreateDeviceId } from '../utils/telemetrySync';
+import { getNetworkQualitySnapshot, getOrCreateDeviceId } from '../utils/telemetrySync';
 import { toUserFacingError } from '../utils/userFacingError';
 import { useLanguage } from '../utils/i18n';
 import {
@@ -255,10 +255,13 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
   // Live sync: silently refresh the feed so other users' posts and owner
   // deletions appear without a manual reload/update.
   useEffect(() => {
-    // Adaptive polling: 20s when healthy, exponential backoff to 2min on
-    // failures, paused while hidden/offline. Background failures stay
+    // Active feed refresh: 5s on a normal network, 10s on a weak one, with
+    // exponential backoff to 2min on failures. Background failures stay
     // silent — the calm badge says «سيُزامن لاحقاً» instead of an error.
-    const poller = createAdaptivePoller(20_000);
+    const pollIntervalMs = socialPollIntervalMs(
+      getNetworkQualitySnapshot().recommendedPollIntervalMs
+    );
+    const poller = createAdaptivePoller(pollIntervalMs);
     let timer = 0;
     let cancelled = false;
     const schedule = (delayMs: number) => {
@@ -267,7 +270,6 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
     const tick = async () => {
       if (cancelled) return;
       if (document.visibilityState !== 'visible' || navigator.onLine === false) {
-        schedule(20_000);
         return;
       }
       let ok = false;
@@ -283,17 +285,20 @@ export const PostsFeedView: React.FC<PostsFeedViewProps> = ({
       }
       if (!cancelled) schedule(poller.nextDelayMs(ok));
     };
-    schedule(20_000);
-    const onOnline = () => {
+    schedule(pollIntervalMs);
+    const resume = () => {
+      if (document.visibilityState !== 'visible' || navigator.onLine === false) return;
       poller.reset();
       window.clearTimeout(timer);
       schedule(500);
     };
-    window.addEventListener('online', onOnline);
+    window.addEventListener('online', resume);
+    document.addEventListener('visibilitychange', resume);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
-      window.removeEventListener('online', onOnline);
+      window.removeEventListener('online', resume);
+      document.removeEventListener('visibilitychange', resume);
     };
   }, []);
 

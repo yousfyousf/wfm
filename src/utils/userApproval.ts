@@ -47,6 +47,8 @@ export async function requestSyncAccess(params: {
   operatorPhone?: string;
   /** First-registration password; sent once over HTTPS, hashed server-side. */
   password?: string;
+  /** Keep this request pending until an owner explicitly approves it. */
+  requireOwnerApproval?: boolean;
 }): Promise<{ status: UserApprovalStatus | null; hasPassword?: boolean; error?: string; code?: string }> {
   const userKey = getUserApprovalKey();
   const payload: Record<string, unknown> = {
@@ -56,6 +58,7 @@ export async function requestSyncAccess(params: {
   if (params.operatorName?.trim()) payload.operatorName = params.operatorName.trim();
   if (params.operatorPhone?.trim()) payload.operatorPhone = params.operatorPhone.trim();
   if (params.password) payload.password = params.password;
+  if (params.requireOwnerApproval) payload.requireOwnerApproval = true;
   payload.deviceSecretHash = await getDeviceSecretHash();
   const outcome = await postJsonToBackendEndpoints<{
     ok?: boolean;
@@ -172,6 +175,35 @@ export async function loginWithCredentials(params: {
     };
   }
   return acceptOperatorToken(outcome.data, params.operatorPhone);
+}
+
+export async function recoverOperatorPassword(params: {
+  operatorName: string;
+  operatorPhone: string;
+  recoveryCode: string;
+  newPassword: string;
+}): Promise<{ ok: boolean; error?: string; code?: string }> {
+  const outcome = await postJsonToBackendEndpoints<{
+    ok?: boolean;
+    error?: string;
+    code?: string;
+  }>(
+    '/api/operator/password/recover',
+    {
+      operatorName: params.operatorName.trim(),
+      operatorPhone: params.operatorPhone.trim(),
+      recoveryCode: params.recoveryCode.trim(),
+      newPassword: params.newPassword,
+    },
+    { timeoutMs: 15_000 }
+  );
+  return outcome.ok
+    ? { ok: true }
+    : {
+        ok: false,
+        code: outcome.data?.code,
+        error: outcome.data?.error || outcome.error || 'تعذر استعادة الحساب.',
+      };
 }
 
 /** Password sync-login on an already-bound sync-approved device. */

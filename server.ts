@@ -79,6 +79,12 @@ import {
   parseFullBackupEnvelope,
 } from './server/fullBackup.js';
 import {
+  mergeVoiceSearchHistories,
+  mergeVoiceSearchHistoryMaps,
+  normalizeVoiceSearchHistory,
+  normalizeVoiceSearchHistoryMap,
+} from './server/voiceSearchHistoryStore.js';
+import {
   atomicWriteJsonSync,
   atomicWriteTextSync,
   createCloudBackupManager,
@@ -339,7 +345,7 @@ async function startServer() {
   const PAYLOAD_LIMIT_ROUTES: Array<{ prefix: string; limit: string }> = [
     { prefix: '/api/telemetry/snapshot', limit: '25mb' },
     { prefix: '/api/auto-backup', limit: '25mb' },
-    { prefix: '/api/dashboard/full-backup', limit: '25mb' },
+    { prefix: '/api/dashboard/full-backup', limit: '200mb' },
     { prefix: '/api/users/sync', limit: '10mb' },
     { prefix: '/api/composio/sync-reports', limit: '10mb' },
     { prefix: '/api/flowmeter/extract-reading', limit: '12mb' },
@@ -1117,6 +1123,16 @@ async function startServer() {
     };
   };
 
+  app.get('/api/time', (_req, res) => {
+    const serverEpochMs = Date.now();
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.json({
+      ok: true,
+      serverEpochMs,
+      serverTime: new Date(serverEpochMs).toISOString(),
+    });
+  });
   app.get('/api/version', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
@@ -1448,9 +1464,11 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         typeof req.query.localPublishedDate === 'string'
           ? req.query.localPublishedDate
           : undefined;
+      const channel = req.query.channel === 'preview' ? 'preview' : 'stable';
       const result = await githubUpdatesClient.checkLatestFromGitHub({
         currentVersion,
         localPublishedDate,
+        channel,
       });
       res.json(result);
     } catch (err) {
@@ -2175,6 +2193,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   const autoApproveAllPendingUsers = (): void => {
     for (const r of userApprovalStore.listRequests()) {
       if (r.status !== 'pending') continue;
+      if (r.ownerApprovalRequired) continue;
       if (
         bannedUsersStore.isBanned({
           userKey: r.userKey,
@@ -2348,8 +2367,79 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       // device (credential login) and is verified whenever supplied.
       issueOperatorTokenResponse(res, approval, deviceId);
     } catch (err) {
-      console.error('Operator session issue error:', err);
-      res.status(500).json({ ok: false, error: 'تعذر إصدار رمز جلسة المستخدم.' });
+      console.error('Operator login error:', err);
+      res.status(500).json({ ok: false, error: 'تعذر إكمال تسجيل الدخول.' });
+    }
+  });
+
+  /** Owner-issued, one-time recovery: restore password access without changing account identity. */
+  app.post('/api/operator/password/recover', async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const ip = getRequestIp(req);
+      if (!takeRateLimitSlot(`operator-recovery-ip:${ip}`, 20, 15 * 60 * 1000)) {
+        res.status(429).json({ ok: false, code: 'credential_locked', error: 'تعذر إكمال الاستعادة. حاول بعد قليل.' });
+        return;
+      }
+      const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? req.body
+        : {}) as Record<string, unknown>;
+      if (!isValidOperatorPassword(body.newPassword)) {
+        res.status(400).json({
+          ok: false,
+          code: 'password_too_short',
+          error: `يلزم أن تكون كلمة السر الجديدة ${OPERATOR_PASSWORD_MIN_LENGTH} أحرف على الأقل.`,
+        });
+        return;
+      }
+      const lockKey = credentialLockKey(req, body.operatorPhone ?? body.phone);
+      if (isCredentialLocked(lockKey)) {
+        res.status(429).json({ ok: false, code: 'credential_locked', error: 'تعذر إكمال الاستعادة. حاول بعد قليل.' });
+        return;
+      }
+      const recoveryParams = {
+        operatorName: body.operatorName ?? body.name,
+        operatorPhone: body.operatorPhone ?? body.phone,
+        recoveryCode: body.recoveryCode,
+        newPassword: body.newPassword,
+      };
+      let updated;
+      if (socialDurableAdapter) {
+        if (!socialDurableAdapter.consumeRecoveryCode || !socialDurableAdapter.saveRecoveryCode) {
+          throw new Error('Durable adapter does not support atomic recovery codes.');
+        }
+        await userApprovalStore.refreshFromDurable();
+        const checked = userApprovalStore.checkPasswordRecoveryCode(recoveryParams);
+        const phoneDigits = normalizeCanonicalPhoneDigits(
+          typeof recoveryParams.operatorPhone === 'string' ? recoveryParams.operatorPhone : ''
+        );
+        const code = typeof recoveryParams.recoveryCode === 'string' ? recoveryParams.recoveryCode : '';
+        const consumed = checked && phoneDigits
+          ? await socialDurableAdapter.consumeRecoveryCode(
+              crypto.createHash('sha256').update(phoneDigits).digest('hex'),
+              crypto.createHash('sha256').update(code.slice(0, 256), 'utf8').digest('hex')
+            )
+          : false;
+        if (!consumed) {
+          recordCredentialFailure(lockKey);
+          genericCredentialError(res);
+          return;
+        }
+        updated = userApprovalStore.redeemPasswordRecoveryCode(recoveryParams);
+      } else {
+        updated = userApprovalStore.redeemPasswordRecoveryCode(recoveryParams);
+      }
+      if (!updated) {
+        recordCredentialFailure(lockKey);
+        genericCredentialError(res);
+        return;
+      }
+      clearCredentialFailures(lockKey);
+      await userApprovalStore.flushPersistence();
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Operator password recovery failed:', err);
+      res.status(500).json({ ok: false, error: 'تعذر إكمال استعادة الحساب.' });
     }
   });
 
@@ -2564,7 +2654,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
   });
 
-  app.post('/api/telemetry/report', (req, res) => {
+  app.post('/api/telemetry/report', async (req, res) => {
     try {
       const body = req.body as Record<string, unknown> | undefined;
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -2627,6 +2717,14 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         metadata,
       });
 
+      try {
+        await telemetryStore.flushPersistence();
+      } catch (err) {
+        console.error('Telemetry persistence failed:', err instanceof Error ? err.message : err);
+        res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر تأكيد حفظ الحركة؛ أعد المحاولة.' });
+        return;
+      }
+
       recordTelemetryEvent({
         deviceId: recorded.deviceId,
         operatorName: recorded.operatorName,
@@ -2651,7 +2749,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
   });
 
-  app.post('/api/telemetry/snapshot', (req, res) => {
+  app.post('/api/telemetry/snapshot', async (req, res) => {
     try {
       const body = req.body as Record<string, unknown> | undefined;
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -2691,6 +2789,14 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         templateReports: body.templateReports,
         notes: body.notes,
       });
+
+      try {
+        await userWorkspacesStore.flushPersistence();
+      } catch (err) {
+        console.error('Workspace snapshot persistence failed:', err instanceof Error ? err.message : err);
+        res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر تأكيد حفظ المزامنة؛ ستتم إعادة المحاولة.' });
+        return;
+      }
 
       res.json({
         ok: true,
@@ -3223,6 +3329,45 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     res.json({ ok: true, user: userApprovalStore.toPublicApproval(entry) });
   });
 
+  app.post('/api/dashboard/users/:userKey/password/recovery-code', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const owner = requireOwnerSession(req, res);
+    if (!owner) return;
+    const userKey = sanitizeTextField(req.params.userKey, 120);
+    if (!takeRateLimitSlot(`recovery-code:${owner.email}:${userKey}`, 5, 60 * 60 * 1000)) {
+      res.status(429).json({ ok: false, error: 'تم تجاوز عدد رموز الاستعادة لهذا الحساب. حاول لاحقاً.' });
+      return;
+    }
+    try {
+      await userApprovalStore.refreshFromDurable();
+      const account = userApprovalStore.getStatus(userKey);
+      const phoneDigits = normalizeCanonicalPhoneDigits(account?.operatorPhone || '');
+      if (
+        socialDurableAdapter &&
+        (!phoneDigits || !socialDurableAdapter.saveRecoveryCode || !socialDurableAdapter.consumeRecoveryCode)
+      ) {
+        throw new Error('Durable recovery-code storage is unavailable for this account.');
+      }
+      const issued = userApprovalStore.issuePasswordRecoveryCode(userKey);
+      if (!issued) {
+        res.status(404).json({ ok: false, error: 'الحساب المعتمد غير موجود.' });
+        return;
+      }
+      await userApprovalStore.flushPersistence();
+      if (socialDurableAdapter && phoneDigits) {
+        await socialDurableAdapter.saveRecoveryCode!(
+          crypto.createHash('sha256').update(phoneDigits).digest('hex'),
+          crypto.createHash('sha256').update(issued.code, 'utf8').digest('hex'),
+          issued.expiresAt
+        );
+      }
+      res.json({ ok: true, code: issued.code, expiresAt: issued.expiresAt });
+    } catch (err) {
+      console.error('Owner recovery-code issuance failed:', err);
+      res.status(500).json({ ok: false, error: 'تعذر إنشاء رمز الاستعادة.' });
+    }
+  });
+
   app.post(['/api/sync-requests', '/api/dashboard/user-requests'], async (req, res) => {
     const ip = getRequestIp(req);
     if (!takeRateLimitSlot(`dashboard-user-req-ip:${ip}`, 12, 15 * 60 * 1000)) {
@@ -3284,12 +3429,13 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       operatorName: operatorName || undefined,
       operatorPhone: operatorPhone || undefined,
       deviceSecretHash,
+      ownerApprovalRequired: body.requireOwnerApproval === true,
       // The store hashes it and ignores it for already-approved identities.
       ...(isFirstRegistration && typeof body.password === 'string'
         ? { password: body.password }
         : {}),
     });
-    if (entry.status === 'pending') {
+    if (entry.status === 'pending' && !entry.ownerApprovalRequired) {
       const approved = userApprovalStore.approveUserResult(entry.userKey, 'auto-sync', {
         transfer: true,
       }).entry;
@@ -3612,6 +3758,91 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   // clients upload only changed records and download only records
   // changed since their version — never the full customer payload,
   // protecting the free Neon quota. Operator/owner session required.
+  type CustomerSyncEntry = { record: Record<string, unknown>; seq: number; deleted?: boolean };
+  type CustomerSyncStore = { seq: number; entries: Record<string, CustomerSyncEntry> };
+  const customerSyncFilePath = path.join(serverDataDir, 'customer-sync.json');
+  const sanitizeCustomerSyncStore = (raw: unknown): CustomerSyncStore => {
+    const source = raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? raw as Record<string, unknown>
+      : {};
+    const rawEntries = source.entries && typeof source.entries === 'object' && !Array.isArray(source.entries)
+      ? source.entries as Record<string, unknown>
+      : {};
+    const entries: Record<string, CustomerSyncEntry> = {};
+    for (const [key, value] of Object.entries(rawEntries)) {
+      if (!key || key.length > 200 || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+      if (Object.keys(entries).length >= 10_000) break;
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+      const entry = value as Record<string, unknown>;
+      if (!entry.record || typeof entry.record !== 'object' || Array.isArray(entry.record)) continue;
+      entries[key] = {
+        record: entry.record as Record<string, unknown>,
+        seq: Math.max(0, Math.floor(Number(entry.seq) || 0)),
+        ...(entry.deleted === true ? { deleted: true } : {}),
+      };
+    }
+    return { seq: Math.max(0, Math.floor(Number(source.seq) || 0)), entries };
+  };
+  const mergeCustomerSyncStores = (...sources: CustomerSyncStore[]): CustomerSyncStore => {
+    const merged: CustomerSyncStore = { seq: 0, entries: {} };
+    for (const source of sources) {
+      merged.seq = Math.max(merged.seq, source.seq);
+      for (const [key, entry] of Object.entries(source.entries)) {
+        if (!merged.entries[key] || entry.seq >= merged.entries[key].seq) merged.entries[key] = entry;
+      }
+    }
+    return merged;
+  };
+  const loadCustomerSyncStore = async (): Promise<CustomerSyncStore> => {
+    let local: CustomerSyncStore = { seq: 0, entries: {} };
+    try {
+      local = sanitizeCustomerSyncStore(readJsonWithBackupFallback<unknown>(customerSyncFilePath).data);
+    } catch { /* first run */ }
+    if (!socialDurableAdapter?.loadCollection) return local;
+    const remoteRaw = await socialDurableAdapter.loadCollection('customerSync').catch(() => null);
+    return mergeCustomerSyncStores(local, sanitizeCustomerSyncStore(remoteRaw));
+  };
+  const saveCustomerSyncStore = async (store: CustomerSyncStore): Promise<void> => {
+    let localError: unknown;
+    try {
+      atomicWriteJsonSync(customerSyncFilePath, store);
+    } catch (err) {
+      localError = err;
+    }
+    if (socialDurableAdapter) {
+      await socialDurableAdapter.save('customerSync', store);
+      return;
+    }
+    if (localError) throw localError;
+  };
+  const importCustomerSyncBackup = async (raw: unknown): Promise<number> => {
+    const current = await loadCustomerSyncStore();
+    const backup = sanitizeCustomerSyncStore(raw);
+    // Any revival must receive a sequence higher than both snapshots.
+    current.seq = Math.max(current.seq, backup.seq);
+    let restored = 0;
+    for (const [key, incoming] of Object.entries(backup.entries)) {
+      const existing = current.entries[key];
+      if (!existing) {
+        current.entries[key] = incoming;
+        restored += incoming.deleted ? 0 : 1;
+      } else if (incoming.deleted) {
+        // A backup deletion marker never deletes a currently live record.
+        if (existing.deleted && incoming.seq > existing.seq) current.entries[key] = incoming;
+      } else if (existing.deleted) {
+        // Explicitly restoring an older backup revives the saved record.
+        current.seq += 1;
+        current.entries[key] = { ...incoming, seq: current.seq, deleted: undefined };
+        delete current.entries[key].deleted;
+        restored += 1;
+      } else if (incoming.seq > existing.seq) {
+        current.entries[key] = incoming;
+      }
+    }
+    current.seq = Math.max(current.seq, backup.seq);
+    await saveCustomerSyncStore(current);
+    return restored;
+  };
   app.post('/api/customer-sync/diff', async (req, res) => {
     try {
       const actor = requireOperatorOrOwnerSession(req, res);
@@ -3637,12 +3868,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       const changed = Array.isArray(body.changed) ? body.changed.slice(0, 10000) : [];
       const deletedKeys = Array.isArray(body.deletedKeys)
         ? body.deletedKeys.map((v) => String(v).slice(0, 200)).slice(0, 10000) : [];
-      type SyncEntry = { record: Record<string, unknown>; seq: number; deleted?: boolean };
-      let store: { seq: number; entries: Record<string, SyncEntry> } = { seq: 0, entries: {} };
-      if (socialDurableAdapter?.loadCollection) {
-        const saved = await socialDurableAdapter.loadCollection('customerSync').catch(() => null);
-        if (saved && typeof saved === 'object') store = saved as typeof store;
-      }
+      const store = await loadCustomerSyncStore();
       let dirty = false;
       for (const raw of changed) {
         if (!raw || typeof raw !== 'object') continue;
@@ -3663,11 +3889,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         store.entries[key] = { record: { key }, seq: store.seq, deleted: true };
         dirty = true;
       }
-      if (dirty && socialDurableAdapter) {
-        await socialDurableAdapter.save('customerSync', store).catch((err) => {
-          console.error('Customer sync durable save failed:', err);
-        });
-      }
+      if (dirty) await saveCustomerSyncStore(store);
       const incoming = Object.values(store.entries)
         .filter((e) => e.seq > knownVersion && !e.deleted)
         .map((e) => e.record);
@@ -4101,8 +4323,14 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       const messages = extractWhatsAppWebhookMessages(payload);
       // Stored pending for manual review ONLY — never auto-registered.
       const outcome = whatsAppImportStore.addMessages(messages);
-      await whatsAppImportStore.flushPersistence().catch(() => undefined);
-      // Always 200 for well-formed Meta deliveries (incl. status events).
+      try {
+        await whatsAppImportStore.flushPersistence();
+      } catch (err) {
+        console.error('WhatsApp import persistence failed:', err instanceof Error ? err.message : err);
+        res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر حفظ الرسالة الواردة؛ ستتم إعادة المحاولة.' });
+        return;
+      }
+      // Acknowledge only after the message is durably stored; Meta retries 5xx.
       res.json({ ok: true, ...outcome });
     }
   );
@@ -4134,7 +4362,13 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       res.status(404).json({ ok: false, error: 'عنصر الاستيراد غير موجود.' });
       return;
     }
-    await whatsAppImportStore.flushPersistence().catch(() => undefined);
+    try {
+      await whatsAppImportStore.flushPersistence();
+    } catch (err) {
+      console.error('WhatsApp import status persistence failed:', err instanceof Error ? err.message : err);
+      res.status(503).json({ ok: false, code: 'persistence_unavailable', error: 'تعذر حفظ الحالة الجديدة؛ أعد المحاولة.' });
+      return;
+    }
     res.json({ ok: true });
   });
 
@@ -4574,6 +4808,82 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     const updatedCount = socialStore.markThreadRead(actor.callerKey, peerKey);
     if (!(await flushSocialOr503(res))) return;
     res.json({ ok: true, updatedCount });
+  });
+
+  // Voice search saves only browser-transcribed text, never microphone audio.
+  const voiceSearchHistoryFilePath = path.join(serverDataDir, 'voice-search-history.json');
+  let voiceSearchHistoryCache: Record<string, ReturnType<typeof normalizeVoiceSearchHistory>> | null = null;
+  const loadVoiceSearchHistoryMap = async () => {
+    if (!voiceSearchHistoryCache) {
+      try {
+        const { data } = readJsonWithBackupFallback<unknown>(voiceSearchHistoryFilePath);
+        voiceSearchHistoryCache = normalizeVoiceSearchHistoryMap(data);
+      } catch {
+        voiceSearchHistoryCache = {};
+      }
+    }
+    if (socialDurableAdapter?.loadCollection) {
+      try {
+        const remote = await socialDurableAdapter.loadCollection('voiceSearchHistory');
+        voiceSearchHistoryCache = mergeVoiceSearchHistoryMaps(voiceSearchHistoryCache, remote);
+      } catch {
+        // Keep the local history available; a later request retries the durable read.
+      }
+    }
+    return voiceSearchHistoryCache;
+  };
+  const saveVoiceSearchHistoryMap = async (
+    map: Record<string, ReturnType<typeof normalizeVoiceSearchHistory>>
+  ) => {
+    const normalized = mergeVoiceSearchHistoryMaps(map);
+    voiceSearchHistoryCache = normalized;
+    let localWriteError: unknown;
+    try {
+      atomicWriteJsonSync(voiceSearchHistoryFilePath, normalized);
+    } catch (err) {
+      localWriteError = err;
+    }
+    if (socialDurableAdapter) {
+      await socialDurableAdapter.save('voiceSearchHistory', normalized);
+      return;
+    }
+    if (localWriteError) throw localWriteError;
+  };
+  app.get('/api/voice-search-history', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const actor = requireOperatorOrOwnerSession(req, res);
+    if (!actor) return;
+    if (actor.callerKey === 'unknown_user') {
+      res.status(400).json({ ok: false, error: 'هوية المستخدم مطلوبة لمزامنة سجل البحث الصوتي.' });
+      return;
+    }
+    const historyMap = await loadVoiceSearchHistoryMap();
+    res.json({ ok: true, history: historyMap[actor.callerKey] || [] });
+  });
+  app.put('/api/voice-search-history', async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const actor = requireOperatorOrOwnerSession(req, res);
+      if (!actor) return;
+      if (actor.callerKey === 'unknown_user') {
+        res.status(400).json({ ok: false, error: 'هوية المستخدم مطلوبة لمزامنة سجل البحث الصوتي.' });
+        return;
+      }
+      if (!takeRateLimitSlot(`voice-search-history:${getRequestIp(req)}:${actor.callerKey}`, 90, 5 * 60 * 1000)) {
+        res.status(429).json({ ok: false, error: 'تم تجاوز حد مزامنة سجل البحث الصوتي مؤقتًا.' });
+        return;
+      }
+      const historyMap = await loadVoiceSearchHistoryMap();
+      const merged = mergeVoiceSearchHistories(
+        historyMap[actor.callerKey] || [],
+        normalizeVoiceSearchHistory(actor.body.history)
+      );
+      historyMap[actor.callerKey] = merged;
+      await saveVoiceSearchHistoryMap(historyMap);
+      res.json({ ok: true, history: merged });
+    } catch {
+      res.status(500).json({ ok: false, error: 'تعذّرت مزامنة سجل البحث الصوتي.' });
+    }
   });
 
   // ---------------- User Samsung-Notes Cloud Auto-Save ----------------
@@ -5027,8 +5337,9 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
   // owner-session-only: (1) the owner's device re-pushes its saved pinned
   // edit, but only while the server post is still the untouched default and
   // never after an owner deletion; (2) a full backup file (approvals with
-  // credential hashes, posts, comments, chats, notes, templates) that the
-  // owner downloads before updating and merge-restores afterwards.
+  // credential hashes, account-keyed workspaces, customer records, posts,
+  // comments, chats, notes and tombstones, templates) that the owner downloads
+  // before updating and merge-restores afterwards.
   // Composio Drive/Sheets are deliberately NOT used as this store: they need
   // a per-user connected account + API key and would park credential hashes
   // in a personal Drive/Sheet. See docs/persistence-and-backup.md.
@@ -5066,14 +5377,21 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
 
   const collectFullBackupData = async () => {
     await socialStore.refreshFromDurable();
+    await userWorkspacesStore.refreshFromDurable().catch(() => undefined);
     await bannedUsersStore.refreshFromDurable().catch(() => undefined);
     await whatsAppSettingsStore.refreshFromDurable().catch(() => undefined);
     await whatsAppImportStore.refreshFromDurable().catch(() => undefined);
+    await telemetryStore.refreshFromDurable().catch(() => undefined);
+    await mediaStore.refreshFromDurable(true).catch(() => undefined);
     const social = socialStore.exportSnapshot();
     const notes = await loadNotesCache();
     const notesTombstones = await loadNotesTombstones();
+    const voiceSearchHistory = await loadVoiceSearchHistoryMap();
+    const customerSync = await loadCustomerSyncStore();
     return {
       userApprovals: userApprovalStore.exportRaw(),
+      userWorkspaces: userWorkspacesStore.exportRaw(),
+      customerSync,
       bannedUsers: bannedUsersStore.exportRaw(),
       registeredUsers: userRegistrationStore.exportRaw(),
       joinRequests: [] as unknown[], // legacy field: access requests were removed (sync approval only)
@@ -5082,7 +5400,10 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
       comments: (social.comments as unknown[]) || [],
       chats: (social.chats as unknown[]) || [],
       tombstones: social.tombstones as { posts: string[]; comments: string[]; chats: string[] },
+      media: mediaStore.exportSnapshot(),
+      telemetryEvents: telemetryStore.exportBackupSnapshot(),
       notes: JSON.parse(JSON.stringify(notes)) as Record<string, unknown>,
+      voiceSearchHistory: JSON.parse(JSON.stringify(voiceSearchHistory)) as Record<string, unknown[]>,
       templates: templatesStore.exportSnapshot(),
       // AI-key settings must survive a wipe+restore too. Secrets stay
       // encrypted; rejected automation fields are forced off on sanitize.
@@ -5131,10 +5452,48 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     }
     const data = parsed.envelope.data;
     await socialStore.refreshFromDurable();
+    await telemetryStore.refreshFromDurable().catch(() => undefined);
+    await mediaStore.refreshFromDurable(true).catch(() => undefined);
+    const accountKeyByLegacyKey = new Map<string, string>();
+    for (const rawApproval of data.userApprovals) {
+      if (!rawApproval || typeof rawApproval !== 'object' || Array.isArray(rawApproval)) continue;
+      const approval = rawApproval as Record<string, unknown>;
+      const publicId = sanitizeTextField(approval.publicId, 80);
+      if (!/^usr_[0-9a-f]{32}$/.test(publicId)) continue;
+      const addLegacyKey = (value: unknown) => {
+        const key = sanitizeTextField(value, 80);
+        if (key) accountKeyByLegacyKey.set(key, publicId);
+      };
+      addLegacyKey(approval.userKey);
+      addLegacyKey(approval.deviceId);
+      if (Array.isArray(approval.devices)) {
+        for (const rawDevice of approval.devices) {
+          if (rawDevice && typeof rawDevice === 'object' && !Array.isArray(rawDevice)) {
+            addLegacyKey((rawDevice as Record<string, unknown>).deviceId);
+          }
+        }
+      }
+    }
+    const remapAccountMap = (source: Record<string, unknown>): Record<string, unknown> => {
+      const out: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(source)) {
+        const stableKey = accountKeyByLegacyKey.get(key) || key;
+        const incoming = Array.isArray(value) ? value : [];
+        out[stableKey] = [...(Array.isArray(out[stableKey]) ? out[stableKey] as unknown[] : []), ...incoming];
+      }
+      return out;
+    };
+    const backupNotes = remapAccountMap(data.notes);
+    const backupNoteTombstones = remapAccountMap(data.notesTombstones);
+    const backupVoiceSearchHistory = remapAccountMap(data.voiceSearchHistory);
     // Safe merge everywhere: union by id, newer/safer record wins,
     // tombstones win. A restore never deletes current server data.
     const counts = {
       userApprovals: userApprovalStore.importMerge(data.userApprovals),
+      userWorkspaces: userWorkspacesStore.importBackupMerge(data.userWorkspaces, {
+        accountKeyByLegacyKey,
+      }).workspaces,
+      customerSyncEntries: await importCustomerSyncBackup(data.customerSync),
       bannedUsers: bannedUsersStore.importMerge(data.bannedUsers),
       registeredUsers: userRegistrationStore.importMerge(data.registeredUsers),
       joinRequests: 0, // legacy backup field ignored
@@ -5145,15 +5504,41 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         comments: data.comments,
         chats: data.chats,
         tombstones: data.tombstones,
-      }),
+      }, { resurrectFromBackup: true }),
+      mediaItems: mediaStore.importBackupMerge(data.media),
+      telemetryEvents: telemetryStore.importBackupMerge(data.telemetryEvents),
     };
+    const allVoiceSearchHistory = await loadVoiceSearchHistoryMap();
+    let voiceSearchHistoryUsersRestored = 0;
+    for (const [userKey, history] of Object.entries(backupVoiceSearchHistory)) {
+      const merged = mergeVoiceSearchHistories(
+        allVoiceSearchHistory[userKey] || [],
+        normalizeVoiceSearchHistory(history)
+      );
+      if (merged.length > 0) {
+        allVoiceSearchHistory[userKey] = merged;
+        voiceSearchHistoryUsersRestored += 1;
+      }
+    }
+    (counts as Record<string, number>).voiceSearchHistoryUsers = voiceSearchHistoryUsersRestored;
     // Notes: merge per user/note id, newer updatedAt wins (same rule as PUT).
     const allNotes = await loadNotesCache();
-    for (const [userKey, rawNotes] of Object.entries(data.notes)) {
+    const allTombstones = await loadNotesTombstones();
+    const restoredTombstones = sanitizeNoteTombstonesMap(backupNoteTombstones);
+    const backupRevivedIds = new Map<string, Set<string>>();
+    for (const [userKey, rawNotes] of Object.entries(backupNotes)) {
       const incoming = sanitizeStoredNotesArray(rawNotes);
       if (incoming.length === 0) continue;
+      const backupDeletedAt = new Map(
+        (restoredTombstones[userKey] || []).map((t) => [t.id, Date.parse(t.deletedAt)])
+      );
       const byId = new Map((allNotes[userKey] || []).map((n) => [n.id, n]));
       for (const note of incoming) {
+        const backupDeletion = backupDeletedAt.get(note.id);
+        if (backupDeletion !== undefined && Date.parse(note.updatedAt) <= backupDeletion) continue;
+        const revived = backupRevivedIds.get(userKey) || new Set<string>();
+        revived.add(note.id);
+        backupRevivedIds.set(userKey, revived);
         const existing = byId.get(note.id);
         if (!existing || Date.parse(note.updatedAt) >= Date.parse(existing.updatedAt)) {
           byId.set(note.id, note);
@@ -5164,12 +5549,16 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         .slice(0, 200);
     }
     // Note tombstones + automation settings/imports from the backup.
-    const allTombstones = await loadNotesTombstones();
-    const restoredTombstones = sanitizeNoteTombstonesMap(data.notesTombstones);
-    for (const [userKey, list] of Object.entries(restoredTombstones)) {
+    for (const userKey of new Set([
+      ...Object.keys(restoredTombstones),
+      ...Object.keys(backupRevivedIds),
+    ])) {
+      const list = restoredTombstones[userKey] || [];
       allTombstones[userKey] = sanitizeNoteTombstonesMap({
         [userKey]: [...(allTombstones[userKey] || []), ...list],
       })[userKey];
+      const revivedIds = backupRevivedIds.get(userKey) || new Set<string>();
+      allTombstones[userKey] = allTombstones[userKey].filter((t) => !revivedIds.has(t.id));
       const deadAt = new Map(
         allTombstones[userKey].map((t) => [t.id, Date.parse(t.deletedAt)])
       );
@@ -5204,6 +5593,7 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
     (counts as Record<string, number>).whatsappSettings = whatsappSettingsRestored ? 1 : 0;
     let persistenceWarning: string | null = null;
     try {
+      await saveVoiceSearchHistoryMap(allVoiceSearchHistory);
       await writeUserNotesMap(allNotes);
       await writeNotesTombstones(allTombstones);
       await whatsAppSettingsStore.flushPersistence().catch(() => undefined);
@@ -5214,6 +5604,9 @@ async function proxyToRust(req: any, res: any): Promise<boolean> {
         bannedUsersStore.flushPersistence(),
         userRegistrationStore.flushPersistence(),
         templatesStore.flushPersistence(),
+        userWorkspacesStore.flushPersistence(),
+        mediaStore.flushPersistence(),
+        telemetryStore.flushPersistence(),
       ]);
     } catch (err) {
       console.error(

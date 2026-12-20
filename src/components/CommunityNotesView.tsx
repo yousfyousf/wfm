@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useLanguage } from '../utils/i18n';
+import { getDashboardClockNow } from '../utils/dashboardClock';
 import {
   addChecklistItemToNote,
   appendBulletToContent,
@@ -270,7 +271,7 @@ export const CommunityNotesView: React.FC = () => {
   };
 
   const handleDuplicateNote = (source: SamsungNoteItem) => {
-    const now = new Date().toISOString();
+    const now = getDashboardClockNow().toISOString();
     const copy: SamsungNoteItem = {
       ...source,
       id: `note_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -663,7 +664,7 @@ export const CommunityNotesView: React.FC = () => {
                         handleUpdateNote(activeNote.id, (cur) => ({
                           ...cur,
                           color: colorKey,
-                          updatedAt: new Date().toISOString(),
+                          updatedAt: getDashboardClockNow().toISOString(),
                         }))
                       }
                       className={`w-6 h-6 rounded-full ${meta.swatch} cursor-pointer transition-transform ${
@@ -682,7 +683,7 @@ export const CommunityNotesView: React.FC = () => {
                     handleUpdateNote(activeNote.id, (cur) => ({
                       ...cur,
                       pinned: !cur.pinned,
-                      updatedAt: new Date().toISOString(),
+                      updatedAt: getDashboardClockNow().toISOString(),
                     }))
                   }
                   className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold border cursor-pointer transition-colors ${
@@ -710,7 +711,7 @@ export const CommunityNotesView: React.FC = () => {
                     handleUpdateNote(activeNote.id, (cur) => ({
                       ...cur,
                       content: appendBulletToContent(cur.content),
-                      updatedAt: new Date().toISOString(),
+                      updatedAt: getDashboardClockNow().toISOString(),
                     }))
                   }
                   className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold border bg-white/80 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-white cursor-pointer"
@@ -807,7 +808,7 @@ export const CommunityNotesView: React.FC = () => {
                   handleUpdateNote(activeNote.id, (cur) => ({
                     ...cur,
                     title: e.target.value,
-                    updatedAt: new Date().toISOString(),
+                    updatedAt: getDashboardClockNow().toISOString(),
                   }))
                 }
                 placeholder={language === 'en' ? 'Note Title...' : 'عنوان الملاحظة...'}
@@ -851,7 +852,7 @@ export const CommunityNotesView: React.FC = () => {
                     handleUpdateNote(activeNote.id, (cur) => ({
                       ...cur,
                       content: e.target.value,
-                      updatedAt: new Date().toISOString(),
+                      updatedAt: getDashboardClockNow().toISOString(),
                     }))
                   }
                   placeholder={
@@ -938,9 +939,9 @@ export const CommunityNotesView: React.FC = () => {
                             handleUpdateNote(activeNote.id, (cur) => ({
                               ...cur,
                               checklist: cur.checklist.map((c) =>
-                                c.id === item.id ? { ...c, text: val } : c
+                              c.id === item.id ? { ...c, text: val } : c
                               ),
-                              updatedAt: new Date().toISOString(),
+                              updatedAt: getDashboardClockNow().toISOString(),
                             }));
                           }}
                           className={`flex-1 bg-transparent text-xs focus:outline-none ${
@@ -960,7 +961,7 @@ export const CommunityNotesView: React.FC = () => {
                             handleUpdateNote(activeNote.id, (cur) => ({
                               ...cur,
                               checklist: cur.checklist.filter((c) => c.id !== item.id),
-                              updatedAt: new Date().toISOString(),
+                              updatedAt: getDashboardClockNow().toISOString(),
                             }))
                           }
                           aria-label="Remove task"

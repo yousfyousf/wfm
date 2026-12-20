@@ -104,6 +104,11 @@ import {
   putJsonToBackendEndpoints,
   sanitizeTelHref,
 } from '../utils/telemetrySync';
+import {
+  getDashboardClockSnapshot,
+  subscribeDashboardClock,
+  synchronizeDashboardClock,
+} from '../utils/dashboardClock';
 import { banDashboardUser, unbanDashboardUser } from '../utils/accessControl';
 import {
   fetchOwnerDashboardTemplates,
@@ -267,6 +272,8 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const { language, toggleLanguage, isRtl } = useLanguage();
   const isEn = language === 'en';
   const dateLocale = isEn ? 'en-US' : 'ar-SA';
+  const [clockTick, setClockTick] = useState(0);
+  const dashboardClock = useMemo(() => getDashboardClockSnapshot(), [clockTick]);
   const [appearanceModalOpen, setAppearanceModalOpen] = useState<boolean>(false);
   const [notifSoundEnabled, setNotifSoundEnabled] = useState<boolean>(() =>
     loadNotifSoundEnabled()
@@ -311,6 +318,11 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
     }>
   >([]);
   const [syncRequestBusyId, setSyncRequestBusyId] = useState<string | null>(null);
+  const [recoveryCodeReveal, setRecoveryCodeReveal] = useState<{
+    userKey: string;
+    code: string;
+    expiresAt: string;
+  } | null>(null);
 
   const [emailInput, setEmailInput] = useState('');
   const [otpCode, setOtpCode] = useState('');
@@ -604,6 +616,17 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
   const showToast = (type: 'success' | 'info' | 'error', message: string) => {
     setToast({ type, message });
   };
+
+  useEffect(() => {
+    const refreshDisplay = () => setClockTick((tick) => tick + 1);
+    const unsubscribe = subscribeDashboardClock(refreshDisplay);
+    void synchronizeDashboardClock();
+    const interval = window.setInterval(refreshDisplay, 1000);
+    return () => {
+      unsubscribe();
+      window.clearInterval(interval);
+    };
+  }, []);
 
   useEffect(() => {
     if (!toast) return;
@@ -1469,6 +1492,9 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         <button type="button" disabled={syncRequestBusyId === reqItem.userKey || !reqItem.hasPassword} data-testid={`reset-user-password-${reqItem.userKey}`} onClick={() => void handleResetUserPassword(reqItem.userKey, 'reset')} className="px-2.5 py-1.5 rounded-lg bg-slate-600 hover:bg-slate-500 text-white text-[11px] font-bold disabled:opacity-45 cursor-pointer">
           {isEn ? 'Reset password' : 'إعادة تعيين كلمة السر'}
         </button>
+        <button type="button" disabled={syncRequestBusyId === reqItem.userKey || reqItem.status !== 'approved'} data-testid={`generate-recovery-code-${reqItem.userKey}`} onClick={() => void handleGenerateRecoveryCode(reqItem)} className="px-2.5 py-1.5 rounded-lg bg-violet-700 hover:bg-violet-600 text-white text-[11px] font-bold disabled:opacity-45 cursor-pointer">
+          {isEn ? 'Generate recovery code' : 'إنشاء رمز استعادة'}
+        </button>
         {reqItem.isBanned ? (
           <button type="button" disabled={syncRequestBusyId === reqItem.userKey} data-testid={`unblock-sync-user-${reqItem.userKey}`} onClick={() => void handleUnblockSyncUser(reqItem)} className="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-[11px] font-bold disabled:opacity-45 cursor-pointer">
             {isEn ? 'Unblock' : 'فك الحظر'}
@@ -2162,6 +2188,36 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
         );
       } else {
         showToast('error', res.error || (isEn ? 'Could not reset password.' : 'تعذر إعادة تعيين كلمة السر.'));
+      }
+    } finally {
+      setSyncRequestBusyId(null);
+    }
+  };
+
+  const handleGenerateRecoveryCode = async (reqItem: (typeof syncRequests)[number]) => {
+    if (!isAuthenticated || syncRequestBusyId || reqItem.status !== 'approved') return;
+    setSyncRequestBusyId(reqItem.userKey);
+    try {
+      const res = await postJsonToBackendEndpoints<{
+        ok?: boolean;
+        code?: string;
+        expiresAt?: string;
+        error?: string;
+      }>(
+        `/api/dashboard/users/${encodeURIComponent(reqItem.userKey)}/password/recovery-code`,
+        {},
+        { headers: buildAuthHeaders(), timeoutMs: 15_000 }
+      );
+      if (res.statusCode === 401) {
+        resetAuthToLoginGuard(
+          isEn ? 'Session ended. Please verify via email.' : 'انتهت الجلسة. يرجى التحقق عبر البريد الإلكتروني.'
+        );
+        return;
+      }
+      if (res.ok && res.data?.code && res.data.expiresAt) {
+        setRecoveryCodeReveal({ userKey: reqItem.userKey, code: res.data.code, expiresAt: res.data.expiresAt });
+      } else {
+        showToast('error', res.error || (isEn ? 'Could not generate recovery code.' : 'تعذر إنشاء رمز الاستعادة.'));
       }
     } finally {
       setSyncRequestBusyId(null);
@@ -3455,6 +3511,34 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
                   {isEn ? 'Youssef Ahmed' : 'يوسف أحمد'}
                 </span>
               </p>
+            </div>
+          </div>
+
+          <div
+            data-testid="dashboard-clock-panel"
+            className="min-w-[205px] rounded-xl border border-slate-200/70 dark:border-white/10 bg-white/50 dark:bg-slate-950/25 px-3 py-2 text-[10px] sm:text-[11px]"
+            title={isEn ? 'The backend clock is the shared timestamp reference; the device clock is shown for comparison.' : 'ساعة الخادم هي مرجع التوقيت المشترك بين الأجهزة، وتُعرض ساعة الجهاز للمقارنة.'}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-slate-500 dark:text-slate-400">{isEn ? 'Dashboard clock' : 'ساعة الداشبورد'}</span>
+              <time className="font-mono font-bold text-slate-800 dark:text-slate-100" data-testid="dashboard-clock-server-time">
+                {dashboardClock.dashboardNow.toLocaleTimeString(dateLocale, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+              </time>
+            </div>
+            <div className="mt-1 flex items-center justify-between gap-3">
+              <span className="text-slate-500 dark:text-slate-400">{isEn ? 'Device clock' : 'ساعة الجهاز'}</span>
+              <time className="font-mono font-semibold text-slate-700 dark:text-slate-200" data-testid="dashboard-clock-device-time">
+                {dashboardClock.deviceNow.toLocaleTimeString(dateLocale, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+              </time>
+            </div>
+            <div className={`mt-1 text-[9px] ${dashboardClock.synchronized ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}`} data-testid="dashboard-clock-sync-status">
+              {dashboardClock.synchronized
+                ? Math.abs(dashboardClock.offsetMs || 0) < 2500
+                  ? isEn ? 'Clocks aligned' : 'الساعتان متوافقتان'
+                  : isEn
+                    ? `Server is sync reference · device differs ${Math.round(Math.abs(dashboardClock.offsetMs || 0) / 1000)}s`
+                    : `الخادم مرجع المزامنة · فرق الجهاز ${Math.round(Math.abs(dashboardClock.offsetMs || 0) / 1000)} ث`
+                : isEn ? 'Using device time until online sync' : 'يُستخدم وقت الجهاز حتى الاتصال بالخادم'}
             </div>
           </div>
 
@@ -8866,6 +8950,65 @@ export const OwnerDashboardView: React.FC<OwnerDashboardViewProps> = ({
       />
 
       <AnimatePresence>
+      {recoveryCodeReveal && (
+        <motion.div
+          key="recovery-code-reveal"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="recovery-code-title"
+          data-testid="recovery-code-dialog"
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4"
+        >
+          <motion.div
+            initial={{ opacity: 0, y: 12, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 8, scale: 0.98 }}
+            className="w-full max-w-lg rounded-2xl border border-violet-200 dark:border-violet-900 bg-white dark:bg-slate-900 p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="recovery-code-title" className="text-base font-bold text-slate-900 dark:text-white">
+                  {isEn ? 'Temporary account recovery code' : 'رمز استعادة الحساب المؤقت'}
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  {isEn
+                    ? 'Deliver this code to the account owner manually. It is shown only now, works once, and expires at:'
+                    : 'سلّم الرمز لصاحب الحساب يدوياً. يظهر الآن فقط، ويُستخدم مرة واحدة وينتهي في:'}
+                  {' '}{new Date(recoveryCodeReveal.expiresAt).toLocaleString(dateLocale)}
+                </p>
+              </div>
+              <button type="button" aria-label={isEn ? 'Close recovery code' : 'إغلاق رمز الاستعادة'} onClick={() => setRecoveryCodeReveal(null)} className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div dir="ltr" className="select-all break-all rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-3 text-center font-mono text-sm font-bold tracking-wide text-slate-900 dark:text-white" data-testid="recovery-code-value">
+              {recoveryCodeReveal.code}
+            </div>
+            <p className="text-[11px] text-amber-700 dark:text-amber-300">
+              {isEn ? 'Keep this code private; generating another code invalidates this one.' : 'احتفظ بالرمز سرياً؛ إنشاء رمز آخر يلغي هذا الرمز.'}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => void navigator.clipboard.writeText(recoveryCodeReveal.code).then(
+                  () => showToast('success', isEn ? 'Recovery code copied.' : 'تم نسخ رمز الاستعادة.'),
+                  () => showToast('error', isEn ? 'Could not copy the code.' : 'تعذر نسخ الرمز.')
+                )}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-violet-700 px-3 py-2 text-xs font-bold text-white hover:bg-violet-600"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                {isEn ? 'Copy code' : 'نسخ الرمز'}
+              </button>
+              <button type="button" onClick={() => setRecoveryCodeReveal(null)} className="min-h-[40px] rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200">
+                {isEn ? 'Done' : 'تم'}
+              </button>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
       {toast && (
         <motion.div
           key="dashboard-live-toast"
