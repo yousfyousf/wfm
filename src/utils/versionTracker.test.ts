@@ -230,17 +230,20 @@ test('runSafeUpgradeMigrationIfNeeded detects clean fresh install and losslessly
   }
 });
 
-test('all package/public manifests share consistent version 2.0.95 and Capacitor routes updates via HTTPS cloud backend', async () => {
+test('all package/public manifests share one version and Capacitor routes updates via HTTPS cloud backend', async () => {
   const fs = await import('node:fs');
   const path = await import('node:path');
   const readVersion = (rel: string) =>
     JSON.parse(fs.readFileSync(path.join(process.cwd(), rel), 'utf-8')).version;
+  const expectedVersion = readVersion('package.json');
 
-  assert.equal(CURRENT_APP_VERSION, '2.0.95');
-  assert.equal(readVersion('package.json'), '2.0.95');
-  assert.equal(readVersion('desktop-electron/package.json'), '2.0.95');
-  assert.equal(readVersion('mobile-android/package.json'), '2.0.95');
-  assert.equal(readVersion('public/version.json'), '2.0.95');
+  assert.equal(CURRENT_APP_VERSION, expectedVersion);
+  assert.equal(readVersion('desktop-electron/package.json'), expectedVersion);
+  assert.equal(readVersion('mobile-android/package.json'), expectedVersion);
+  assert.equal(readVersion('public/version.json'), expectedVersion);
+  const packageLock = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package-lock.json'), 'utf-8'));
+  assert.equal(packageLock.version, expectedVersion);
+  assert.equal(packageLock.packages[''].version, expectedVersion);
 
   const prevWindow = (globalThis as { window?: unknown }).window;
   const prevFetch = globalThis.fetch;

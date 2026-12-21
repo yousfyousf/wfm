@@ -158,7 +158,9 @@ class CorePythonTests(unittest.TestCase):
 
     def test_portable_backup_contains_and_restores_report_images(self) -> None:
         import json
+        import sqlite3
         import zipfile
+        from unittest.mock import patch
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -190,9 +192,22 @@ class CorePythonTests(unittest.TestCase):
                 )
             )
 
-            archive_path = db.create_portable_backup(
-                root / "backups", keep_count=2, date_str="2026-11-30"
-            )
+            real_connect = sqlite3.connect
+            opened_connections = []
+
+            def track_connection(*args, **kwargs):
+                connection = real_connect(*args, **kwargs)
+                opened_connections.append(connection)
+                return connection
+
+            with patch("database.sqlite3.connect", side_effect=track_connection):
+                archive_path = db.create_portable_backup(
+                    root / "backups", keep_count=2, date_str="2026-11-30"
+                )
+            self.assertGreaterEqual(len(opened_connections), 3)
+            with self.assertRaises(sqlite3.ProgrammingError):
+                opened_connections[-1].execute("SELECT 1")
+
             extract_dir = root / "restored"
             extract_dir.mkdir()
             with zipfile.ZipFile(archive_path) as archive:

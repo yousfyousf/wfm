@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
@@ -407,35 +407,35 @@ class DatabaseManager:
                 Path(temp_dir), keep_count=0, date_str=stamp
             )
             attachment_members: dict[str, tuple[Path, str]] = {}
-            with sqlite3.connect(snapshot_path) as conn:
-                rows = conn.execute(
-                    "SELECT id, before_image_path, after_image_path FROM reports"
-                ).fetchall()
-                for report_id, before_path, after_path in rows:
-                    updated_paths: list[str] = []
-                    for raw_path in (before_path or "", after_path or ""):
-                        if not raw_path:
-                            updated_paths.append("")
-                            continue
-                        source = Path(self._resolve_attachment_path(raw_path))
-                        if not source.is_file():
-                            manifest["missing_attachments"] += 1
-                            updated_paths.append(raw_path)
-                            continue
-                        cache_key = str(source.resolve())
-                        member = attachment_members.get(cache_key)
-                        if member is None:
-                            content_hash = hashlib.sha256(source.read_bytes()).hexdigest()[:16]
-                            safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", source.name) or "image"
-                            member_name = f"attachments/{content_hash}_{safe_name}"
-                            member = (source, member_name)
-                            attachment_members[cache_key] = member
-                        updated_paths.append(member[1])
-                    conn.execute(
-                        "UPDATE reports SET before_image_path = ?, after_image_path = ? WHERE id = ?",
-                        (updated_paths[0], updated_paths[1], report_id),
-                    )
-                conn.commit()
+            with closing(sqlite3.connect(snapshot_path)) as conn:
+                with conn:
+                    rows = conn.execute(
+                        "SELECT id, before_image_path, after_image_path FROM reports"
+                    ).fetchall()
+                    for report_id, before_path, after_path in rows:
+                        updated_paths: list[str] = []
+                        for raw_path in (before_path or "", after_path or ""):
+                            if not raw_path:
+                                updated_paths.append("")
+                                continue
+                            source = Path(self._resolve_attachment_path(raw_path))
+                            if not source.is_file():
+                                manifest["missing_attachments"] += 1
+                                updated_paths.append(raw_path)
+                                continue
+                            cache_key = str(source.resolve())
+                            member = attachment_members.get(cache_key)
+                            if member is None:
+                                content_hash = hashlib.sha256(source.read_bytes()).hexdigest()[:16]
+                                safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", source.name) or "image"
+                                member_name = f"attachments/{content_hash}_{safe_name}"
+                                member = (source, member_name)
+                                attachment_members[cache_key] = member
+                            updated_paths.append(member[1])
+                        conn.execute(
+                            "UPDATE reports SET before_image_path = ?, after_image_path = ? WHERE id = ?",
+                            (updated_paths[0], updated_paths[1], report_id),
+                        )
 
             manifest["attachments"] = len(attachment_members)
             with zipfile.ZipFile(tmp_archive, "w", compression=zipfile.ZIP_DEFLATED) as archive:
